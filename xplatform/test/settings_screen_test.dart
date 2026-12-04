@@ -43,7 +43,10 @@ void main() {
       ),
     );
 
-    final listView = find.byType(Scrollable);
+    final listView = find.descendant(
+      of: find.byType(ListView),
+      matching: find.byType(Scrollable),
+    );
     await tester.scrollUntilVisible(
       find.text('Email the developer'),
       200,
@@ -98,7 +101,10 @@ void main() {
       ),
     );
 
-    final listView = find.byType(Scrollable);
+    final listView = find.descendant(
+      of: find.byType(ListView),
+      matching: find.byType(Scrollable),
+    );
     await tester.scrollUntilVisible(
       find.text('Email the developer'),
       200,
