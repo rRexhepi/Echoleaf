@@ -3,9 +3,57 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sherpa_onnx/sherpa_onnx.dart' as so;
 
 import '../alignment/aligner.dart';
+
+/// Minimal native recognizer handle owned by a worker isolate. Extracted so
+/// unit tests can exercise real [Isolate.spawn] lifecycle and shutdown paths
+/// without requiring native sherpa-onnx shared libraries.
+@visibleForTesting
+abstract interface class WhisperRecognizerHandle {
+  List<AudioWord> decode(Float32List samples, int sampleRate);
+  void free();
+}
+
+@visibleForTesting
+typedef WhisperRecognizerFactory =
+    WhisperRecognizerHandle Function({
+      required String encoderPath,
+      required String decoderPath,
+      required String tokensPath,
+      required bool useNNAPI,
+      required int numThreads,
+    });
+
+class _SherpaRecognizerHandle implements WhisperRecognizerHandle {
+  _SherpaRecognizerHandle(this._recognizer);
+
+  final so.OfflineRecognizer _recognizer;
+
+  @override
+  List<AudioWord> decode(Float32List samples, int sampleRate) {
+    final stream = _recognizer.createStream();
+    try {
+      stream.acceptWaveform(samples: samples, sampleRate: sampleRate);
+      _recognizer.decode(stream);
+      final result = _recognizer.getResult(stream);
+      return _tokensToWords(
+        tokens: result.tokens,
+        timestamps: result.timestamps,
+        clipDurationSeconds: samples.length / sampleRate,
+      );
+    } finally {
+      stream.free();
+    }
+  }
+
+  @override
+  void free() {
+    _recognizer.free();
+  }
+}
 
 /// Configuration handed to a freshly spawned worker isolate so it can stand
 /// up its own [so.OfflineRecognizer] without needing any shared state
@@ -18,6 +66,7 @@ class _WorkerInit {
     required this.tokensPath,
     required this.useNNAPI,
     required this.numThreads,
+    this.recognizerFactory,
   });
 
   final SendPort mainPort;
@@ -26,6 +75,7 @@ class _WorkerInit {
   final String tokensPath;
   final bool useNNAPI;
   final int numThreads;
+  final WhisperRecognizerFactory? recognizerFactory;
 }
 
 /// One transcribe request shipped from host → worker. Carries the PCM
@@ -51,6 +101,19 @@ class _Response {
   final String? error;
 }
 
+class _InitError {
+  const _InitError(this.error);
+  final String error;
+}
+
+class _Shutdown {
+  const _Shutdown();
+}
+
+class _ShutdownAck {
+  const _ShutdownAck();
+}
+
 /// A single Whisper inference worker, backed by a dedicated Dart isolate.
 /// The isolate owns its own sherpa_onnx [so.OfflineRecognizer]; the host
 /// just hands it sample buffers and awaits the resulting [AudioWord]s.
@@ -63,11 +126,28 @@ class WhisperWorker {
   Isolate? _isolate;
   SendPort? _sendPort;
   final ReceivePort _receivePort = ReceivePort();
+  final ReceivePort _exitPort = ReceivePort();
+  final ReceivePort _errorPort = ReceivePort();
+  final Completer<void> _closed = Completer<void>();
   int _nextId = 0;
   Completer<List<AudioWord>>? _pending;
   bool _disposed = false;
+  bool _portsClosed = false;
 
   bool get isBusy => _pending != null;
+
+  void _closePorts() {
+    if (_portsClosed) return;
+    _portsClosed = true;
+    _isolate = null;
+    _sendPort = null;
+    _receivePort.close();
+    _exitPort.close();
+    _errorPort.close();
+    if (!_closed.isCompleted) {
+      _closed.complete();
+    }
+  }
 
   /// Spawn the worker and wait for it to load the model. Throws if the
   /// recognizer fails to initialise.
@@ -77,19 +157,40 @@ class WhisperWorker {
     required String tokensPath,
     required bool useNNAPI,
     required int numThreads,
+    @visibleForTesting WhisperRecognizerFactory? recognizerFactory,
   }) async {
     final worker = WhisperWorker._();
     final ready = Completer<SendPort>();
+
+    void failOpenWork(Object error) {
+      if (!ready.isCompleted) {
+        ready.completeError(error);
+      }
+      final pending = worker._pending;
+      worker._pending = null;
+      if (pending != null && !pending.isCompleted) {
+        pending.completeError(error);
+      }
+    }
 
     worker._receivePort.listen((msg) {
       if (msg is SendPort && !ready.isCompleted) {
         ready.complete(msg);
         return;
       }
+      if (msg is _InitError) {
+        failOpenWork(StateError(msg.error));
+        worker._closePorts();
+        return;
+      }
+      if (msg is _ShutdownAck) {
+        worker._closePorts();
+        return;
+      }
       if (msg is _Response) {
         final c = worker._pending;
         worker._pending = null;
-        if (c == null) return;
+        if (c == null || c.isCompleted) return;
         if (msg.error != null) {
           c.completeError(StateError(msg.error!));
         } else {
@@ -98,26 +199,47 @@ class WhisperWorker {
       }
     });
 
-    worker._isolate = await Isolate.spawn<_WorkerInit>(
-      _entry,
-      _WorkerInit(
-        mainPort: worker._receivePort.sendPort,
-        encoderPath: encoderPath,
-        decoderPath: decoderPath,
-        tokensPath: tokensPath,
-        useNNAPI: useNNAPI,
-        numThreads: numThreads,
-      ),
-    );
+    worker._errorPort.listen((msg) {
+      final description = msg is List && msg.isNotEmpty
+          ? msg.first.toString()
+          : '$msg';
+      failOpenWork(StateError('WhisperWorker isolate error: $description'));
+      worker._closePorts();
+    });
 
-    worker._sendPort = await ready.future;
-    return worker;
+    worker._exitPort.listen((_) {
+      failOpenWork(StateError('WhisperWorker isolate exited unexpectedly'));
+      worker._closePorts();
+    });
+
+    try {
+      worker._isolate = await Isolate.spawn<_WorkerInit>(
+        _entry,
+        _WorkerInit(
+          mainPort: worker._receivePort.sendPort,
+          encoderPath: encoderPath,
+          decoderPath: decoderPath,
+          tokensPath: tokensPath,
+          useNNAPI: useNNAPI,
+          numThreads: numThreads,
+          recognizerFactory: recognizerFactory,
+        ),
+        onExit: worker._exitPort.sendPort,
+        onError: worker._errorPort.sendPort,
+      );
+      worker._sendPort = await ready.future;
+      return worker;
+    } catch (_) {
+      worker._isolate?.kill(priority: Isolate.immediate);
+      worker._closePorts();
+      rethrow;
+    }
   }
 
   /// Send a chunk of PCM samples to the worker. One request at a time —
   /// callers should consult [isBusy] and route to a different worker if so.
   Future<List<AudioWord>> transcribe(Float32List samples, int sampleRate) {
-    if (_disposed) {
+    if (_disposed || _portsClosed) {
       throw StateError('WhisperWorker is disposed');
     }
     if (_pending != null) {
@@ -147,17 +269,25 @@ class WhisperWorker {
     return c.future;
   }
 
-  void dispose() {
-    if (_disposed) return;
+  /// Gracefully shuts down the worker isolate so it frees its native
+  /// [so.OfflineRecognizer] once any in-flight decode completes.
+  Future<void> dispose() {
+    if (_disposed) return _closed.future;
     _disposed = true;
-    _isolate?.kill(priority: Isolate.immediate);
-    _isolate = null;
-    _receivePort.close();
     final c = _pending;
     _pending = null;
     if (c != null && !c.isCompleted) {
       c.completeError(StateError('WhisperWorker disposed'));
     }
+    if (_portsClosed) return _closed.future;
+    final port = _sendPort;
+    if (port != null) {
+      port.send(const _Shutdown());
+      return _closed.future;
+    }
+    _isolate?.kill(priority: Isolate.immediate);
+    _closePorts();
+    return _closed.future;
   }
 }
 
@@ -166,7 +296,7 @@ class WhisperWorker {
 abstract interface class WhisperInferencePool {
   int get size;
   Future<List<AudioWord>> transcribe(Float32List samples, int sampleRate);
-  void dispose();
+  Future<void> dispose();
 }
 
 /// Manages a pool of [WhisperWorker]s. Callers dispatch transcribe
@@ -179,11 +309,14 @@ class WhisperWorkerPool implements WhisperInferencePool {
   final List<WhisperWorker> _workers;
   final List<Completer<void>> _waiters = [];
   bool _disposed = false;
+  Future<void>? _disposeFuture;
 
   @override
   int get size => _workers.length;
 
-  /// Spawn [count] workers in parallel.
+  /// Spawn [count] workers in parallel. If any worker fails to initialise,
+  /// already-spawned workers are gracefully disposed so their native
+  /// recognizers are freed before rethrowing.
   static Future<WhisperWorkerPool> spawn({
     required String encoderPath,
     required String decoderPath,
@@ -191,8 +324,13 @@ class WhisperWorkerPool implements WhisperInferencePool {
     required bool useNNAPI,
     required int count,
     required int numThreadsPerWorker,
+    @visibleForTesting WhisperRecognizerFactory? recognizerFactory,
   }) async {
-    final workers = await Future.wait([
+    final spawned = <WhisperWorker>[];
+    Object? firstError;
+    StackTrace? firstStack;
+
+    await Future.wait([
       for (var i = 0; i < count; i++)
         WhisperWorker.spawn(
           encoderPath: encoderPath,
@@ -200,9 +338,24 @@ class WhisperWorkerPool implements WhisperInferencePool {
           tokensPath: tokensPath,
           useNNAPI: useNNAPI,
           numThreads: numThreadsPerWorker,
+          recognizerFactory: recognizerFactory,
+        ).then(
+          spawned.add,
+          onError: (Object error, StackTrace stack) {
+            if (firstError == null) {
+              firstError = error;
+              firstStack = stack;
+            }
+          },
         ),
     ]);
-    return WhisperWorkerPool._(workers);
+
+    if (firstError != null) {
+      await Future.wait(spawned.map((w) => w.dispose()));
+      Error.throwWithStackTrace(firstError!, firstStack!);
+    }
+
+    return WhisperWorkerPool._(spawned);
   }
 
   /// Send a chunk for transcription. Resolves with the resulting word list
@@ -245,52 +398,77 @@ class WhisperWorkerPool implements WhisperInferencePool {
   }
 
   @override
-  void dispose() {
-    if (_disposed) return;
+  Future<void> dispose() {
+    if (_disposed) return _disposeFuture ?? Future.value();
     _disposed = true;
-    for (final w in _workers) {
-      w.dispose();
-    }
     for (final c in _waiters) {
       if (!c.isCompleted) c.completeError(StateError('Pool disposed'));
     }
     _waiters.clear();
+    final future = Future.wait(_workers.map((w) => w.dispose())).then((_) {});
+    _disposeFuture = future;
+    return future;
   }
 }
 
 // --- Worker isolate entry point ------------------------------------------
 
 void _entry(_WorkerInit init) {
-  so.initBindings();
-
-  final whisper = so.OfflineWhisperModelConfig(
-    encoder: init.encoderPath,
-    decoder: init.decoderPath,
-    language: 'en',
-    task: 'transcribe',
-    enableTokenTimestamps: true,
-  );
-  // XNNPACK is the same numerical precision as the default CPU EP
-  // (no NNAPI-style int8 drift) but its hand-tuned NEON kernels give
-  // ~30-50% faster matmul on ARM. Keep desktop on the stock CPU EP
-  // where ORT's MKL/oneDNN path is already well-optimized.
-  final provider = init.useNNAPI
-      ? 'nnapi'
-      : (Platform.isAndroid ? 'xnnpack' : 'cpu');
-  final modelConfig = so.OfflineModelConfig(
-    whisper: whisper,
-    tokens: init.tokensPath,
-    modelType: 'whisper',
-    numThreads: init.numThreads,
-    provider: provider,
-  );
-  final config = so.OfflineRecognizerConfig(model: modelConfig);
-  final recognizer = so.OfflineRecognizer(config);
+  final WhisperRecognizerHandle recognizer;
+  try {
+    final factory = init.recognizerFactory;
+    if (factory != null) {
+      recognizer = factory(
+        encoderPath: init.encoderPath,
+        decoderPath: init.decoderPath,
+        tokensPath: init.tokensPath,
+        useNNAPI: init.useNNAPI,
+        numThreads: init.numThreads,
+      );
+    } else {
+      so.initBindings();
+      final whisper = so.OfflineWhisperModelConfig(
+        encoder: init.encoderPath,
+        decoder: init.decoderPath,
+        language: 'en',
+        task: 'transcribe',
+        enableTokenTimestamps: true,
+      );
+      // XNNPACK is the same numerical precision as the default CPU EP
+      // (no NNAPI-style int8 drift) but its hand-tuned NEON kernels give
+      // ~30-50% faster matmul on ARM. Keep desktop on the stock CPU EP
+      // where ORT's MKL/oneDNN path is already well-optimized.
+      final provider = init.useNNAPI
+          ? 'nnapi'
+          : (Platform.isAndroid ? 'xnnpack' : 'cpu');
+      final modelConfig = so.OfflineModelConfig(
+        whisper: whisper,
+        tokens: init.tokensPath,
+        modelType: 'whisper',
+        numThreads: init.numThreads,
+        provider: provider,
+      );
+      final config = so.OfflineRecognizerConfig(model: modelConfig);
+      recognizer = _SherpaRecognizerHandle(so.OfflineRecognizer(config));
+    }
+  } catch (e) {
+    init.mainPort.send(_InitError(e.toString()));
+    return;
+  }
 
   final port = ReceivePort();
   init.mainPort.send(port.sendPort);
 
   port.listen((message) {
+    if (message is _Shutdown) {
+      port.close();
+      try {
+        recognizer.free();
+      } finally {
+        init.mainPort.send(const _ShutdownAck());
+      }
+      return;
+    }
     if (message is! _Request) return;
     try {
       // Materialise the samples on this isolate's heap (zero-copy from
@@ -301,21 +479,8 @@ void _entry(_WorkerInit init) {
         bytes.offsetInBytes,
         message.sampleCount,
       );
-
-      final stream = recognizer.createStream();
-      try {
-        stream.acceptWaveform(samples: samples, sampleRate: message.sampleRate);
-        recognizer.decode(stream);
-        final result = recognizer.getResult(stream);
-        final words = _tokensToWords(
-          tokens: result.tokens,
-          timestamps: result.timestamps,
-          clipDurationSeconds: samples.length / message.sampleRate,
-        );
-        init.mainPort.send(_Response(id: message.id, words: words));
-      } finally {
-        stream.free();
-      }
+      final words = recognizer.decode(samples, message.sampleRate);
+      init.mainPort.send(_Response(id: message.id, words: words));
     } catch (e) {
       init.mainPort.send(_Response(id: message.id, error: e.toString()));
     }

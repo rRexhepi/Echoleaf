@@ -41,15 +41,19 @@ class TranscribeProgress {
 /// Mirrors iOS's WhisperKit / Core ML / Apple Neural Engine path.
 ///
 /// Model files (encoder.int8.onnx, decoder.int8.onnx, tokens.txt) are
-/// downloaded on first run from k2-fsa's HuggingFace mirror — ~270 MB
-/// for base.en int8 quantized (Standard) or ~80 MB for tiny.en int8 (Fast).
+/// downloaded on first run from k2-fsa's HuggingFace mirror — ~161 MB
+/// for base.en int8 quantized (Standard) or ~104 MB for tiny.en int8 (Fast).
 class WhisperTranscriber {
   static bool _bindingsInitialized = false;
+  static int _nextTempFileId = 0;
 
-  /// Currently cached worker pool (keyed by model + config) and any
-  /// retired pools still finishing an in-flight transcription.
+  /// Currently cached worker pool (keyed by model + config), retired pools
+  /// still finishing an in-flight transcription, and pending async pool
+  /// disposals so [dispose] can wait for native recognizers to free cleanly.
   _ManagedPool? _currentPool;
   final Set<_ManagedPool> _retiredPools = {};
+  final Set<Future<void>> _pendingDisposals = {};
+  final Map<TranscriptionModel, _ActiveDownload> _activeDownloads = {};
 
   WhisperTranscriber({
     WhisperConfig? config,
@@ -103,11 +107,18 @@ class WhisperTranscriber {
     return true;
   }
 
+  File _uniqueTempFile(File dest) =>
+      File('${dest.path}.part.$pid.${_nextTempFileId++}');
+
   /// Stream the model download with progress fractions in [0, 1].
   ///
   /// We download three files in sequence (encoder, decoder, tokens). The
   /// fraction we emit is the global byte progress across all three so the
   /// UI bar advances monotonically instead of resetting per file.
+  ///
+  /// Concurrent callers for the same [model] share one in-flight download
+  /// and receive its progress events; each download also stages into a
+  /// unique temporary file before atomically renaming into place.
   Stream<TranscribeProgress> downloadModel({
     TranscriptionModel model = TranscriptionModel.standard,
   }) async* {
@@ -115,11 +126,45 @@ class WhisperTranscriber {
       yield const TranscribeProgress('Model ready.', fraction: 1.0);
       return;
     }
-    yield TranscribeProgress(
-      'Downloading ${model.modelName} model…',
-      fraction: 0.0,
-    );
 
+    final existing = _activeDownloads[model];
+    if (existing != null) {
+      yield* existing.subscribe();
+      return;
+    }
+
+    final download = _ActiveDownload(
+      initialProgress: TranscribeProgress(
+        'Downloading ${model.modelName} model…',
+        fraction: 0.0,
+      ),
+    );
+    _activeDownloads[model] = download;
+    unawaited(_runSharedDownload(model, download));
+    yield* download.subscribe();
+  }
+
+  Future<void> _runSharedDownload(
+    TranscriptionModel model,
+    _ActiveDownload download,
+  ) async {
+    try {
+      await for (final progress in _downloadModelOnce(model)) {
+        download.emit(progress);
+      }
+      download.complete();
+    } catch (error, stackTrace) {
+      download.fail(error, stackTrace);
+    } finally {
+      if (identical(_activeDownloads[model], download)) {
+        _activeDownloads.remove(model);
+      }
+    }
+  }
+
+  Stream<TranscribeProgress> _downloadModelOnce(
+    TranscriptionModel model,
+  ) async* {
     final dir = await _modelDir(model);
     final files = model.fileNames;
     final huggingFaceRoot = _downloadRoot(model);
@@ -152,8 +197,7 @@ class WhisperTranscriber {
       var written = 0;
       for (final name in files) {
         final dest = File('${dir.path}/$name');
-        final tmp = File('${dest.path}.part');
-        if (tmp.existsSync()) await tmp.delete();
+        final tmp = _uniqueTempFile(dest);
 
         final uri = Uri.parse('$huggingFaceRoot/$name');
         final req = await client.getUrl(uri);
@@ -179,12 +223,12 @@ class WhisperTranscriber {
             }
           }
           await sink.close();
+          await tmp.rename(dest.path);
         } catch (_) {
           await sink.close();
           if (tmp.existsSync()) await tmp.delete();
           rethrow;
         }
-        await tmp.rename(dest.path);
       }
 
       yield const TranscribeProgress('Model ready.', fraction: 1.0);
@@ -217,46 +261,49 @@ class WhisperTranscriber {
     var written = 0;
     for (final name in files) {
       final dest = File('${dir.path}/$name');
-      final tmp = File('${dest.path}.part');
-      if (tmp.existsSync()) await tmp.delete();
+      final tmp = _uniqueTempFile(dest);
 
       final base = written;
-      final process = await Process.start('curl.exe', [
-        '-fL',
-        '-s',
-        '-o',
-        tmp.path,
-        '$huggingFaceRoot/$name',
-      ]);
-      final stderrBuf = StringBuffer();
-      process.stderr.transform(utf8.decoder).listen(stderrBuf.write);
-      final exitFuture = process.exitCode;
-      var done = false;
-      // ignore: unawaited_futures
-      exitFuture.whenComplete(() => done = true);
+      try {
+        final process = await Process.start('curl.exe', [
+          '-fL',
+          '-s',
+          '-o',
+          tmp.path,
+          '$huggingFaceRoot/$name',
+        ]);
+        final stderrBuf = StringBuffer();
+        process.stderr.transform(utf8.decoder).listen(stderrBuf.write);
+        final exitFuture = process.exitCode;
+        var done = false;
+        // ignore: unawaited_futures
+        exitFuture.whenComplete(() => done = true);
 
-      while (!done) {
-        await Future<void>.delayed(const Duration(milliseconds: 250));
-        if (tmp.existsSync() && totalBytes > 0) {
-          final cur = base + tmp.lengthSync();
-          yield TranscribeProgress(
-            'Downloading model… '
-            '${(cur / 1024 / 1024).toStringAsFixed(0)} MB',
-            fraction: (cur / totalBytes).clamp(0.0, 1.0),
+        while (!done) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          if (tmp.existsSync() && totalBytes > 0) {
+            final cur = base + tmp.lengthSync();
+            yield TranscribeProgress(
+              'Downloading model… '
+              '${(cur / 1024 / 1024).toStringAsFixed(0)} MB',
+              fraction: (cur / totalBytes).clamp(0.0, 1.0),
+            );
+          }
+        }
+
+        final code = await exitFuture;
+        if (code != 0) {
+          throw Exception(
+            'curl failed for $name (exit $code): ${stderrBuf.toString().trim()}',
           );
         }
-      }
-
-      final code = await exitFuture;
-      if (code != 0) {
+        written =
+            base + (sizes[name] ?? (tmp.existsSync() ? tmp.lengthSync() : 0));
+        await tmp.rename(dest.path);
+      } catch (_) {
         if (tmp.existsSync()) await tmp.delete();
-        throw Exception(
-          'curl failed for $name (exit $code): ${stderrBuf.toString().trim()}',
-        );
+        rethrow;
       }
-      written =
-          base + (sizes[name] ?? (tmp.existsSync() ? tmp.lengthSync() : 0));
-      await tmp.rename(dest.path);
     }
 
     yield const TranscribeProgress('Model ready.', fraction: 1.0);
@@ -381,11 +428,11 @@ class WhisperTranscriber {
     final pool = managed.pool;
     if (pool == null) return;
     managed.disposed = true;
-    try {
-      pool.dispose();
-    } catch (e) {
+    final future = Future<void>.sync(pool.dispose).catchError((Object e) {
       debugPrint('WhisperWorkerPool dispose: $e');
-    }
+    });
+    _pendingDisposals.add(future);
+    unawaited(future.whenComplete(() => _pendingDisposals.remove(future)));
   }
 
   /// Run transcription on a whole file. Used only when the audio is short
@@ -756,6 +803,9 @@ class WhisperTranscriber {
       managed.activeLeases = 0;
       _disposeManagedPool(managed);
     }
+    if (_pendingDisposals.isNotEmpty) {
+      await Future.wait(List.of(_pendingDisposals));
+    }
   }
 
   /// Retires the cached worker pool so the next transcription respawns it
@@ -806,6 +856,69 @@ class _ManagedPool {
   int activeLeases = 0;
   bool retired = false;
   bool disposed = false;
+}
+
+class _ActiveDownload {
+  _ActiveDownload({required TranscribeProgress initialProgress})
+    : _latestProgress = initialProgress;
+
+  TranscribeProgress _latestProgress;
+  final Set<StreamController<TranscribeProgress>> _subscribers = {};
+  bool _done = false;
+  Object? _error;
+  StackTrace? _stackTrace;
+
+  Stream<TranscribeProgress> subscribe() {
+    late final StreamController<TranscribeProgress> controller;
+    controller = StreamController<TranscribeProgress>(
+      onListen: () {
+        controller.add(_latestProgress);
+        if (_done) {
+          if (_error != null) {
+            controller.addError(_error!, _stackTrace);
+          }
+          unawaited(controller.close());
+          return;
+        }
+        _subscribers.add(controller);
+      },
+      onCancel: () {
+        _subscribers.remove(controller);
+      },
+    );
+    return controller.stream;
+  }
+
+  void emit(TranscribeProgress progress) {
+    if (_done) return;
+    _latestProgress = progress;
+    for (final sub in List.of(_subscribers)) {
+      if (!sub.isClosed) sub.add(progress);
+    }
+  }
+
+  void complete() {
+    if (_done) return;
+    _done = true;
+    for (final sub in List.of(_subscribers)) {
+      if (!sub.isClosed) unawaited(sub.close());
+    }
+    _subscribers.clear();
+  }
+
+  void fail(Object error, StackTrace stackTrace) {
+    if (_done) return;
+    _done = true;
+    _error = error;
+    _stackTrace = stackTrace;
+    for (final sub in List.of(_subscribers)) {
+      if (!sub.isClosed) {
+        sub.addError(error, stackTrace);
+        unawaited(sub.close());
+      }
+    }
+    _subscribers.clear();
+  }
 }
 
 /// A chunk that's been handed off to the worker pool but whose words

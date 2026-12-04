@@ -61,9 +61,63 @@ class _FakePool implements WhisperInferencePool {
   }
 
   @override
-  void dispose() {
+  Future<void> dispose() async {
     disposed = true;
   }
+}
+
+class _TestFileRecognizer implements WhisperRecognizerHandle {
+  _TestFileRecognizer({required this.markerDir, required this.label});
+
+  final String markerDir;
+  final String label;
+
+  @override
+  List<AudioWord> decode(Float32List samples, int sampleRate) {
+    if (label == 'slow') {
+      sleep(const Duration(milliseconds: 60));
+    }
+    return [
+      AudioWord(text: label, startSeconds: 0.0, endSeconds: 0.5, confidence: 1),
+    ];
+  }
+
+  @override
+  void free() {
+    File(
+      '$markerDir/freed-$label-${DateTime.now().microsecondsSinceEpoch}.txt',
+    ).writeAsStringSync(label);
+  }
+}
+
+/// Top-level factory sendable across [Isolate.spawn] for testing real
+/// [WhisperWorker] / [WhisperWorkerPool] shutdown and init-error paths.
+///
+/// Uses `decoderPath` as the marker directory and `tokensPath` as a mode:
+/// - `'fail'`: always throws on init
+/// - `'fail-second'`: first worker creates a claim file and succeeds, second
+///   worker sees the claim file and throws so partial-spawn cleanup runs
+/// - any other string: succeeds and records a file in `markerDir` on `free()`
+WhisperRecognizerHandle _testRecognizerFactory({
+  required String encoderPath,
+  required String decoderPath,
+  required String tokensPath,
+  required bool useNNAPI,
+  required int numThreads,
+}) {
+  if (tokensPath == 'fail') {
+    throw StateError('simulated recognizer init failure');
+  }
+  if (tokensPath == 'fail-second') {
+    final claim = File('$decoderPath/first-worker.claim');
+    try {
+      claim.createSync(exclusive: true);
+    } on FileSystemException {
+      throw StateError('simulated second worker init failure');
+    }
+    return _TestFileRecognizer(markerDir: decoderPath, label: 'first');
+  }
+  return _TestFileRecognizer(markerDir: decoderPath, label: tokensPath);
 }
 
 class _RecordingTranscriber extends WhisperTranscriber {
@@ -245,13 +299,150 @@ void main() {
         await transcriber.isModelDownloaded(model: TranscriptionModel.fast),
         isFalse,
       );
-      expect(
-        File(
-          '${temp.path}/sherpa_onnx_whisper_tiny_en/tiny.en-decoder.int8.onnx.part',
-        ).existsSync(),
-        isFalse,
-      );
+      final tinyDir = Directory('${temp.path}/sherpa_onnx_whisper_tiny_en');
+      final tempFiles = tinyDir.existsSync()
+          ? tinyDir
+                .listSync()
+                .whereType<File>()
+                .where((f) => f.path.contains('.part'))
+                .toList()
+          : const <File>[];
+      expect(tempFiles, isEmpty);
     });
+
+    test(
+      'shares a single in-flight download across concurrent callers on one transcriber',
+      () async {
+        final transcriber = makeTranscriber();
+        final results = await Future.wait([
+          transcriber.downloadModel(model: TranscriptionModel.fast).toList(),
+          transcriber.downloadModel(model: TranscriptionModel.fast).toList(),
+        ]);
+
+        for (final events in results) {
+          expect(events.first.label, 'Downloading tiny.en model…');
+          expect(events.last.label, 'Model ready.');
+          expect(events.last.fraction, 1.0);
+        }
+        final getRequests = requestedPaths
+            .where((p) => p.startsWith('GET /tiny/'))
+            .toList();
+        expect(getRequests, hasLength(3));
+        expect(
+          await transcriber.isModelDownloaded(model: TranscriptionModel.fast),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'stages concurrent downloads from separate transcribers via unique temp paths',
+      () async {
+        final first = makeTranscriber();
+        final second = makeTranscriber();
+
+        final results = await Future.wait([
+          first.downloadModel(model: TranscriptionModel.fast).toList(),
+          second.downloadModel(model: TranscriptionModel.fast).toList(),
+        ]);
+
+        for (final events in results) {
+          expect(events.last.label, 'Model ready.');
+          expect(events.last.fraction, 1.0);
+        }
+        final tinyDir = Directory('${temp.path}/sherpa_onnx_whisper_tiny_en');
+        expect(
+          File('${tinyDir.path}/tiny.en-tokens.txt').readAsStringSync(),
+          'tiny tokens',
+        );
+        final lingeringPartFiles = tinyDir
+            .listSync()
+            .whereType<File>()
+            .where((f) => f.path.contains('.part'))
+            .toList();
+        expect(lingeringPartFiles, isEmpty);
+      },
+    );
+  });
+
+  group('WhisperWorker graceful shutdown', () {
+    late Directory temp;
+    late Float32List samples;
+
+    setUp(() async {
+      temp = await Directory.systemTemp.createTemp('inkecho-worker-test-');
+      samples = Float32List.fromList([0.0, 0.25, -0.25]);
+    });
+
+    tearDown(() async {
+      await temp.delete(recursive: true);
+    });
+
+    List<File> freedMarkers() => temp
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.uri.pathSegments.last.startsWith('freed-'))
+        .toList();
+
+    test(
+      'frees native recognizer on dispose after idle and in-flight work',
+      () async {
+        final worker = await WhisperWorker.spawn(
+          encoderPath: 'unused',
+          decoderPath: temp.path,
+          tokensPath: 'slow',
+          useNNAPI: false,
+          numThreads: 1,
+          recognizerFactory: _testRecognizerFactory,
+        );
+
+        final words = await worker.transcribe(samples, 16000);
+        expect(words.single.text, 'slow');
+        expect(freedMarkers(), isEmpty);
+
+        // Start a second decode and dispose mid-flight; worker should drain
+        // the synchronous decode and still invoke free() before exiting.
+        final inFlight = worker.transcribe(samples, 16000);
+        final disposing = worker.dispose();
+        await expectLater(inFlight, throwsA(isA<StateError>()));
+        await disposing;
+
+        expect(freedMarkers(), hasLength(1));
+      },
+    );
+
+    test(
+      'surfaces init failure without hanging and cleans up partial pool spawns',
+      () async {
+        await expectLater(
+          WhisperWorker.spawn(
+            encoderPath: 'unused',
+            decoderPath: temp.path,
+            tokensPath: 'fail',
+            useNNAPI: false,
+            numThreads: 1,
+            recognizerFactory: _testRecognizerFactory,
+          ),
+          throwsA(isA<StateError>()),
+        );
+
+        await expectLater(
+          WhisperWorkerPool.spawn(
+            encoderPath: 'unused',
+            decoderPath: temp.path,
+            tokensPath: 'fail-second',
+            useNNAPI: false,
+            count: 2,
+            numThreadsPerWorker: 1,
+            recognizerFactory: _testRecognizerFactory,
+          ),
+          throwsA(isA<StateError>()),
+        );
+
+        // Worker 1 succeeded before worker 2 failed and must have freed its recognizer.
+        expect(freedMarkers(), hasLength(1));
+      },
+    );
   });
 
   group('WhisperTranscriber worker pool lifecycle', () {

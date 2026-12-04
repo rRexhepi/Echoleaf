@@ -4,7 +4,7 @@
 /// Hugging Face repository, ONNX filenames, local cache directory name,
 /// and cross-platform [modelIdentifier].
 enum TranscriptionModel {
-  /// Default. Whisper base.en int8 (~270 MB), matching the model size
+  /// Default. Whisper base.en int8 (~161 MB), matching the model size
   /// the Apple build uses.
   standard(
     modelIdentifier: 'sherpa-onnx-whisper-base.en-int8',
@@ -17,7 +17,7 @@ enum TranscriptionModel {
     tokensFileName: 'base.en-tokens.txt',
   ),
 
-  /// Smaller, faster model. Whisper tiny.en int8 (~80 MB), trading some
+  /// Smaller, faster model. Whisper tiny.en int8 (~104 MB), trading some
   /// transcription accuracy for substantially lower latency.
   fast(
     modelIdentifier: 'sherpa-onnx-whisper-tiny.en-int8',
