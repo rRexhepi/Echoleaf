@@ -18,9 +18,12 @@ public struct AudiobookChapters: Codable, Sendable, Equatable {
     }
 
     public let chapters: [Chapter]
+    /// SHA-256 digests of the original files in playback order.
+    public let partsSha256: [String]?
 
-    public init(chapters: [Chapter]) {
+    public init(chapters: [Chapter], partsSha256: [String]? = nil) {
         self.chapters = chapters
+        self.partsSha256 = partsSha256
     }
 
     public func write(to url: URL) throws {

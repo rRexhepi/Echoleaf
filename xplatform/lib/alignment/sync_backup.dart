@@ -16,6 +16,7 @@ class SyncBackup {
   final ({String platform, String version}) app;
   final ({String sha256, double durationSeconds, String originalFileName})
   audio;
+  final List<String>? partsSha256;
   final AudioTranscript? transcript;
   // Keep the nested JSON as stored, including fields Flutter doesn't use.
   final Map<String, dynamic> alignment;
@@ -25,6 +26,7 @@ class SyncBackup {
     required this.createdAt,
     required this.app,
     required this.audio,
+    this.partsSha256,
     this.transcript,
     required this.alignment,
     required this.book,
@@ -47,6 +49,7 @@ class SyncBackup {
       final bookHash = book['wordListSha256'] as String;
       final sourceName = audio['originalFileName'] as String;
       final duration = (audio['durationSeconds'] as num).toDouble();
+      final rawParts = audio['partsSha256'] as List<dynamic>?;
       if (createdAt == null ||
           iso8601UtcSeconds(createdAt) != timestamp ||
           !_platforms.contains(platform) ||
@@ -60,7 +63,12 @@ class SyncBackup {
           sourceName == '..' ||
           sourceName.contains('/') ||
           sourceName.contains('\u0000') ||
-          (platform == 'windows' && sourceName.contains('\\'))) {
+          (platform == 'windows' && sourceName.contains('\\')) ||
+          (rawParts != null &&
+              (rawParts.length < 2 ||
+                  !rawParts.every(
+                    (part) => part is String && isSha256(part),
+                  )))) {
         throw const FormatException('Invalid sync backup metadata.');
       }
       final transcript = json['transcript'] as Map<String, dynamic>?;
@@ -72,6 +80,9 @@ class SyncBackup {
           durationSeconds: duration,
           originalFileName: sourceName,
         ),
+        partsSha256: rawParts == null
+            ? null
+            : List<String>.unmodifiable(rawParts),
         transcript: transcript == null ? null : _decodeTranscript(transcript),
         alignment: json['alignment'] as Map<String, dynamic>,
         book: (
@@ -121,6 +132,7 @@ class SyncBackup {
         'sha256': audio.sha256,
         'durationSeconds': audio.durationSeconds,
         'originalFileName': audio.originalFileName,
+        if (partsSha256 != null) 'partsSha256': partsSha256,
       },
       if (transcript != null)
         'transcript': {

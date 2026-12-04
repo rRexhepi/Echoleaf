@@ -27,6 +27,7 @@ public struct SyncBackup: Codable, Sendable {
         public let sha256: String
         public let durationSeconds: Double
         public let originalFileName: String
+        public let partsSha256: [String]?
     }
 
     public struct Book: Codable, Sendable {
@@ -90,6 +91,7 @@ public struct SyncBackup: Codable, Sendable {
         audioURL: URL,
         durationSeconds: Double,
         originalFileName: String,
+        partsSha256: [String]? = nil,
         alignment: AlignmentMap,
         title: String,
         author: String,
@@ -104,7 +106,8 @@ public struct SyncBackup: Codable, Sendable {
             audio: Audio(
                 sha256: digest,
                 durationSeconds: durationSeconds.isFinite ? max(0, durationSeconds) : 0,
-                originalFileName: originalFileName
+                originalFileName: originalFileName,
+                partsSha256: partsSha256
             ),
             transcript: cached.map { Transcript(modelIdentifier: $0.model, words: $0.words.map(Word.init)) },
             alignment: alignment,
@@ -217,6 +220,9 @@ extension SyncBackup {
         book = try values.decode(Book.self, forKey: .book)
         guard Self.isSHA256(audio.sha256), Self.isSHA256(book.wordListSha256),
               audio.durationSeconds.isFinite, audio.durationSeconds >= 0 else {
+            throw SyncBackupError.invalidMetadata
+        }
+        if let parts = audio.partsSha256, parts.count < 2 || !parts.allSatisfy(Self.isSHA256) {
             throw SyncBackupError.invalidMetadata
         }
         transcript = try values.decodeIfPresent(Transcript.self, forKey: .transcript)

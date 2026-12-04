@@ -8,7 +8,11 @@
   "audio": {
     "sha256": "924d76feaef3acfd453ceb9eaa5e56aae4b1ba1c22d6eca419895ec6430f9747",
     "durationSeconds": 3.5,
-    "originalFileName": "Fixture.m4b"
+    "originalFileName": "Fixture.m4b",
+    "partsSha256": [
+      "1d731f7cc5e0f60e06ee6cf1c7ece3e71610f69591fb35230a6c80be598818f7",
+      "5f17509f8a020dd210a4d7c9a9b2295aaa70e4fa8d6f835604c188d56a4c3f3e"
+    ]
   },
   "transcript": {
     "modelIdentifier": "openai_whisper-base.en",
