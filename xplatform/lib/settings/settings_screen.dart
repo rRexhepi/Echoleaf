@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../annotations/annotation_types.dart';
 import '../main.dart' show AppThemeChoice;
@@ -10,7 +11,19 @@ import '../widgets/app_header.dart';
 import '../widgets/app_list.dart';
 import '../widgets/app_scaffold.dart';
 
+typedef ExternalUrlLauncher = Future<bool> Function(
+  Uri uri, {
+  LaunchMode mode,
+});
+
 class SettingsScreen extends StatelessWidget {
+  static final Uri donateUri = Uri.parse(r'https://cash.app/$Rexhep');
+  static final Uri reportProblemUri =
+      Uri.parse('https://github.com/rRexhepi/ink-and-echo-app/issues');
+  static final Uri emailDeveloperUri = Uri.parse(
+    'mailto:rexhep.rexhepi.5@gmail.com?subject=Ink%20and%20Echo%20feedback',
+  );
+
   final AppThemeChoice currentTheme;
   final ValueChanged<AppThemeChoice> onThemeChanged;
   final bool animationsEnabled;
@@ -22,6 +35,7 @@ class SettingsScreen extends StatelessWidget {
   final TranscriptionPerformance transcriptionPerformance;
   final ValueChanged<TranscriptionPerformance>
       onTranscriptionPerformanceChanged;
+  final ExternalUrlLauncher urlLauncher;
 
   const SettingsScreen({
     super.key,
@@ -35,6 +49,7 @@ class SettingsScreen extends StatelessWidget {
     required this.onSwipeToFlipChanged,
     required this.transcriptionPerformance,
     required this.onTranscriptionPerformanceChanged,
+    this.urlLauncher = launchUrl,
   });
 
   static String _themeLabel(AppThemeChoice c) {
@@ -84,6 +99,24 @@ class SettingsScreen extends StatelessWidget {
     }
   }
 
+  Future<void> _openSupportLink(BuildContext context, Uri uri) async {
+    bool launched = false;
+    try {
+      launched = await urlLauncher(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (_) {
+      launched = false;
+    }
+    if (!launched && context.mounted) {
+      final target = uri.scheme == 'mailto' ? uri.path : uri.toString();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not open $target')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
@@ -99,7 +132,12 @@ class SettingsScreen extends StatelessWidget {
         ),
       ),
       body: ListView(
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        padding: EdgeInsets.fromLTRB(
+          0,
+          8,
+          0,
+          16 + MediaQuery.paddingOf(context).bottom,
+        ),
         children: [
           const AppSectionHeader('Appearance'),
           RadioGroup<AppThemeChoice>(
@@ -193,7 +231,52 @@ class SettingsScreen extends StatelessWidget {
             subtitle: Text(
                 'Audiobook + ebook sync reader. Cross-platform port from the Apple build.'),
           ),
+          const SizedBox(height: 8),
+          const AppSectionHeader('Support'),
+          _SupportLinkTile(
+            icon: Icons.favorite_border,
+            label: 'Donate',
+            onTap: () => _openSupportLink(context, donateUri),
+          ),
+          _SupportLinkTile(
+            icon: Icons.bug_report_outlined,
+            label: 'Report a problem',
+            onTap: () => _openSupportLink(context, reportProblemUri),
+          ),
+          _SupportLinkTile(
+            icon: Icons.mail_outline,
+            label: 'Email the developer',
+            onTap: () => _openSupportLink(context, emailDeveloperUri),
+          ),
         ],
+      ),
+    );
+  }
+}
+
+class _SupportLinkTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  const _SupportLinkTile({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Semantics(
+      link: true,
+      child: AppListTile(
+        leading: Icon(icon, size: 20, color: colors.accent),
+        title: Text(
+          label,
+          style: TextStyle(color: colors.accent),
+        ),
+        onTap: onTap,
       ),
     );
   }
