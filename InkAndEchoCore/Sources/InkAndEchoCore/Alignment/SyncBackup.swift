@@ -1,0 +1,254 @@
+import CryptoKit
+import Foundation
+
+/// The per-book interchange file. Alignment uses the same JSON encoding as
+/// alignment.json. Only the optional transcript has a backup-specific encoding.
+public struct SyncBackup: Codable, Sendable {
+    public enum Platform: String, Codable, Sendable {
+        case ios, macos, android, linux, windows
+    }
+
+    public struct App: Codable, Sendable {
+        public let platform: Platform
+        public let version: String
+
+        public init(platform: Platform, version: String) {
+            self.platform = platform
+            self.version = version
+        }
+    }
+
+    public struct Audio: Codable, Sendable {
+        public let sha256: String
+        public let durationSeconds: Double
+        public let originalFileName: String
+    }
+
+    public struct Book: Codable, Sendable {
+        public let title: String
+        public let author: String
+        public let wordListSha256: String
+    }
+
+    struct Transcript: Codable, Sendable {
+        let modelIdentifier: String
+        let words: [Word]
+    }
+
+    struct Word: Codable, Sendable {
+        let text: String
+        let start: Double
+        let end: Double
+
+        init(_ word: AudioWord) {
+            text = word.text
+            start = word.startSeconds
+            end = word.endSeconds
+        }
+
+        init(from decoder: any Decoder) throws {
+            var values = try decoder.unkeyedContainer()
+            text = try values.decode(String.self)
+            start = try values.decode(Double.self)
+            end = try values.decode(Double.self)
+            guard values.isAtEnd, start.isFinite, end.isFinite, start >= 0, end >= start else {
+                throw SyncBackupError.invalidTranscript
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var values = encoder.unkeyedContainer()
+            try values.encode(text)
+            try values.encode(start)
+            try values.encode(end)
+        }
+
+        var audioWord: AudioWord {
+            AudioWord(text: text, startSeconds: start, endSeconds: end, confidence: 1)
+        }
+    }
+
+    public let format: Int
+    public let createdAt: Date
+    public let app: App
+    public let audio: Audio
+    let transcript: Transcript?
+    public let alignment: AlignmentMap
+    public let book: Book
+
+    private enum CodingKeys: String, CodingKey {
+        case format, createdAt, app, audio, transcript, alignment, book
+    }
+
+    public static func make(
+        app: App,
+        audioURL: URL,
+        durationSeconds: Double,
+        originalFileName: String,
+        alignment: AlignmentMap,
+        title: String,
+        author: String,
+        input: AlignmentInput
+    ) throws -> SyncBackup {
+        let digest = try sha256(ofFileAt: audioURL)
+        let cached = TranscriptCache().load(forAudioSHA256: digest, preferredModel: alignment.modelIdentifier)
+        return SyncBackup(
+            format: 1,
+            createdAt: .now,
+            app: app,
+            audio: Audio(
+                sha256: digest,
+                durationSeconds: durationSeconds.isFinite ? max(0, durationSeconds) : 0,
+                originalFileName: originalFileName
+            ),
+            transcript: cached.map { Transcript(modelIdentifier: $0.model, words: $0.words.map(Word.init)) },
+            alignment: alignment,
+            book: Book(title: title, author: author, wordListSha256: wordListSHA256(input.segments))
+        )
+    }
+
+    public static func decode(_ data: Data) throws -> SyncBackup {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(Self.self, from: data)
+    }
+
+    public func encoded() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(self)
+    }
+
+    public static func fileName(for title: String) -> String {
+        let forbidden = CharacterSet(charactersIn: "<>:\"/\\|?*")
+        var name = ""
+        var bytes = 0
+        for character in title {
+            let unsafe = character.unicodeScalars.contains { $0.value < 32 || $0.value == 127 || forbidden.contains($0) }
+            let safe = unsafe ? "_" : String(character)
+            bytes += safe.utf8.count
+            guard bytes <= 180 else { break }
+            name += safe
+        }
+        name = name.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        let stem = name.split(separator: ".", maxSplits: 1).first?.uppercased() ?? ""
+        let reserved = ["CON", "PRN", "AUX", "NUL"] + (1...9).flatMap { ["COM\($0)", "LPT\($0)"] }
+        if reserved.contains(stem) { name = "_" + name }
+        return "\(name.isEmpty ? "Book" : name).inkecho-sync.json"
+    }
+
+    public func restore(forAudioAt url: URL, input: AlignmentInput) throws -> AlignmentMap {
+        try restore(forAudioAt: url, input: input, cache: TranscriptCache())
+    }
+
+    func restore(forAudioAt url: URL, input: AlignmentInput, cache: TranscriptCache) throws -> AlignmentMap {
+        let digest = try sha256(ofFileAt: url)
+        guard digest == audio.sha256 else { throw SyncBackupError.audioMismatch }
+
+        let audioWords = transcript?.words.map(\.audioWord) ?? []
+        let matchesBook = Self.wordListSHA256(input.segments) == book.wordListSha256
+        let map: AlignmentMap
+        if matchesBook {
+            try alignment.validateBackupAnchors(for: input)
+            if alignment.wordTimes.isEmpty {
+                let dense = transcript.map {
+                    WhisperAligner(modelIdentifier: $0.modelIdentifier)
+                        .alignTranscript(audioWords, input: input).wordTimes
+                } ?? []
+                map = alignment.withWordTimes(dense.isEmpty ? alignment.interpolateBackupWordTimes(for: input) : dense)
+            } else {
+                map = alignment
+            }
+        } else {
+            guard let transcript, !audioWords.isEmpty else { throw SyncBackupError.bookMismatchWithoutTranscript }
+            map = WhisperAligner(modelIdentifier: transcript.modelIdentifier).alignTranscript(audioWords, input: input)
+            guard !map.words.isEmpty else { throw SyncBackupError.unusableTranscript }
+        }
+
+        try Task.checkCancellation()
+        if let transcript, !audioWords.isEmpty {
+            guard let key = TranscriptCache.key(audioSHA256: digest, model: transcript.modelIdentifier) else {
+                throw SyncBackupError.invalidTranscript
+            }
+            try cache.write(audioWords, key: key)
+        }
+        return map
+    }
+
+    static func wordListSHA256(_ segments: [TextSegment]) -> String {
+        var hasher = SHA256()
+        for segment in segments {
+            let words = segment.text.unicodeScalars.split(whereSeparator: isWordSeparator)
+                .map(String.init).joined(separator: " ")
+            for string in [segment.id, words] {
+                hasher.update(data: Data("\(string.utf8.count):".utf8))
+                hasher.update(data: Data(string.utf8))
+            }
+        }
+        return sha256Hex(hasher.finalize())
+    }
+
+    private static func isWordSeparator(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0009...0x000D, 0x0020, 0x0085, 0x00A0, 0x1680, 0x2000...0x200A,
+             0x2028, 0x2029, 0x202F, 0x205F, 0x3000:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isSHA256(_ string: String) -> Bool {
+        string.utf8.count == 64 && string.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+}
+
+extension SyncBackup {
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        format = try values.decode(Int.self, forKey: .format)
+        guard format == 1 else { throw SyncBackupError.unsupportedFormat(format) }
+        createdAt = try values.decode(Date.self, forKey: .createdAt)
+        app = try values.decode(App.self, forKey: .app)
+        audio = try values.decode(Audio.self, forKey: .audio)
+        book = try values.decode(Book.self, forKey: .book)
+        guard Self.isSHA256(audio.sha256), Self.isSHA256(book.wordListSha256),
+              audio.durationSeconds.isFinite, audio.durationSeconds >= 0 else {
+            throw SyncBackupError.invalidMetadata
+        }
+        transcript = try values.decodeIfPresent(Transcript.self, forKey: .transcript)
+        if let transcript, !TranscriptCache.isSafeModelIdentifier(transcript.modelIdentifier) {
+            throw SyncBackupError.invalidTranscript
+        }
+        alignment = try values.decode(AlignmentMap.self, forKey: .alignment)
+    }
+}
+
+public enum SyncBackupError: LocalizedError, Equatable {
+    case unsupportedFormat(Int)
+    case invalidMetadata
+    case invalidTranscript
+    case invalidAlignment
+    case audioMismatch
+    case bookMismatchWithoutTranscript
+    case unusableTranscript
+
+    public var errorDescription: String? {
+        switch self {
+        case .unsupportedFormat(let version):
+            return "This app does not support sync backup format \(version)."
+        case .invalidMetadata:
+            return "The sync backup has invalid audio or book information."
+        case .invalidTranscript:
+            return "The sync backup contains an invalid transcript."
+        case .invalidAlignment:
+            return "The sync backup contains invalid alignment data for this book."
+        case .audioMismatch:
+            return "This sync backup was made for a different audiobook file. Attach the original audiobook and try again."
+        case .bookMismatchWithoutTranscript:
+            return "This ebook differs from the backup, and the backup has no transcript to rebuild its sync."
+        case .unusableTranscript:
+            return "The backup’s transcript could not be aligned to this ebook."
+        }
+    }
+}

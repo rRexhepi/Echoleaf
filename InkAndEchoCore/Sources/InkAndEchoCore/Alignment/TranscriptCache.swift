@@ -28,14 +28,22 @@ struct TranscriptCache: Sendable {
     /// memory just to be hashed. nil when the file can't be read — the
     /// caller simply skips the cache.
     func key(forAudioAt url: URL, model: String) -> String? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty {
-            hasher.update(data: chunk)
+        guard Self.isSafeModelIdentifier(model), let digest = try? sha256(ofFileAt: url) else { return nil }
+        return Self.key(audioSHA256: digest, model: model)
+    }
+
+    static func key(audioSHA256: String, model: String) -> String? {
+        guard isSafeModelIdentifier(model) else { return nil }
+        return "\(audioSHA256)-\(model)"
+    }
+
+    static func isSafeModelIdentifier(_ model: String) -> Bool {
+        func isAlphanumeric(_ byte: UInt8) -> Bool {
+            (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte)
         }
-        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-        return "\(digest)-\(model)"
+        let bytes = model.utf8
+        guard let first = bytes.first, isAlphanumeric(first) else { return false }
+        return bytes.dropFirst().allSatisfy { isAlphanumeric($0) || $0 == 45 || $0 == 46 || $0 == 95 }
     }
 
     func load(key: String) -> [AudioWord]? {
@@ -45,11 +53,31 @@ struct TranscriptCache: Sendable {
         return payload.words
     }
 
+    func load(forAudioSHA256 digest: String, preferredModel: String) -> (model: String, words: [AudioWord])? {
+        if let key = Self.key(audioSHA256: digest, model: preferredModel),
+           let words = load(key: key), !words.isEmpty {
+            return (preferredModel, words)
+        }
+        let prefix = "\(digest)-"
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        for name in names.sorted() where name.hasPrefix(prefix) && name.hasSuffix(".json") {
+            let model = String(name.dropFirst(prefix.count).dropLast(5))
+            guard let key = Self.key(audioSHA256: digest, model: model),
+                  let words = load(key: key), !words.isEmpty else { continue }
+            return (model, words)
+        }
+        return nil
+    }
+
     /// Best-effort: a failed cache write must never fail the alignment.
     func store(_ words: [AudioWord], key: String) {
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        guard let data = try? JSONEncoder().encode(Payload(version: Self.version, words: words)) else { return }
-        try? data.write(to: fileURL(key: key), options: .atomic)
+        try? write(words, key: key)
+    }
+
+    func write(_ words: [AudioWord], key: String) throws {
+        let data = try JSONEncoder().encode(Payload(version: Self.version, words: words))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: fileURL(key: key), options: .atomic)
     }
 
     private func fileURL(key: String) -> URL {
@@ -60,4 +88,19 @@ struct TranscriptCache: Sendable {
         let version: Int
         let words: [AudioWord]
     }
+}
+
+func sha256(ofFileAt url: URL) throws -> String {
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    var hasher = SHA256()
+    while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+        try Task.checkCancellation()
+        hasher.update(data: chunk)
+    }
+    return sha256Hex(hasher.finalize())
+}
+
+func sha256Hex(_ digest: SHA256.Digest) -> String {
+    digest.map { String(format: "%02x", $0) }.joined()
 }

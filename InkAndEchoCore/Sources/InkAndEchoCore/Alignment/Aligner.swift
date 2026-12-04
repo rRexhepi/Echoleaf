@@ -96,7 +96,7 @@ public struct WhisperAligner: AudioTextAligner {
         let cacheKey = cache.key(forAudioAt: audioURL, model: modelIdentifier)
         if let cacheKey, let cached = cache.load(key: cacheKey) {
             progress(.aligning)
-            let map = alignWords(audio: cached, book: book, segments: input.segments)
+            let map = alignWords(audio: Self.normalizedTranscript(cached), book: book, segments: input.segments)
             progress(.complete(wordsAligned: map.words.count, sentencesAligned: map.sentences.count))
             return map
         }
@@ -271,6 +271,7 @@ public struct WhisperAligner: AudioTextAligner {
         // time order, so settle it once here.
         audioWords.sort { ($0.startSeconds, $0.endSeconds) < ($1.startSeconds, $1.endSeconds) }
 
+        try Task.checkCancellation()
         if let cacheKey {
             cache.store(audioWords, key: cacheKey)
         }
@@ -287,6 +288,25 @@ public struct WhisperAligner: AudioTextAligner {
     static let minHealthyAnchorsPerMinute: Double = 1.0
 
     // MARK: - Greedy alignment
+
+    /// Restore can rebuild using the matcher directly, without opening audio
+    /// or consulting the model. Interchange transcripts may contain raw tokens.
+    func alignTranscript(_ words: [AudioWord], input: AlignmentInput) -> AlignmentMap {
+        alignWords(
+            audio: Self.normalizedTranscript(words),
+            book: BookIndex(segments: input.segments),
+            segments: input.segments
+        )
+    }
+
+    private static func normalizedTranscript(_ words: [AudioWord]) -> [AudioWord] {
+        words.sorted {
+            ($0.startSeconds, $0.endSeconds) < ($1.startSeconds, $1.endSeconds)
+        }.map {
+            AudioWord(text: normalizeWord($0.text), startSeconds: $0.startSeconds,
+                      endSeconds: $0.endSeconds, confidence: $0.confidence)
+        }
+    }
 
     private func alignWords(
         audio: [AudioWord],
@@ -833,6 +853,91 @@ struct BookIndex: Sendable {
 private struct WordIndexRange {
     let start: Int
     let end: Int
+}
+
+extension AlignmentMap {
+    func validateBackupAnchors(for input: AlignmentInput) throws {
+        var counts: [String: Int] = [:]
+        for segment in input.segments {
+            counts[segment.id] = tokenizeWords(segment.text).count
+        }
+        func validInterval(_ start: Double, _ end: Double) -> Bool {
+            start >= 0 && end >= start && end.isFinite
+        }
+        guard words.allSatisfy({
+            (0..<(counts[$0.segmentId] ?? 0)).contains($0.wordIndex)
+                && validInterval($0.startSeconds, $0.endSeconds)
+        }), sentences.allSatisfy({
+            counts[$0.segmentId] != nil && $0.sentenceIndex >= 0 && validInterval($0.startSeconds, $0.endSeconds)
+        }) else { throw SyncBackupError.invalidAlignment }
+
+        for segment in wordTimes {
+            guard let count = counts[segment.segmentId], segment.wordIndices.count == segment.starts.count,
+                  segment.wordIndices.allSatisfy((0..<count).contains),
+                  zip(segment.wordIndices, segment.wordIndices.dropFirst()).allSatisfy({ $0.0 < $0.1 }),
+                  segment.starts.allSatisfy(\.isFinite), (0...1).contains(segment.matchedFraction ?? 1) else {
+                throw SyncBackupError.invalidAlignment
+            }
+        }
+    }
+
+    func withWordTimes(_ times: [SegmentWordTimes]) -> AlignmentMap {
+        AlignmentMap(words: words, sentences: sentences, audioWordStarts: audioWordStarts,
+                     wordTimes: times, createdAt: createdAt, modelIdentifier: modelIdentifier)
+    }
+
+    /// A sparse restore already has real anchors. Project their gaps through
+    /// the recorded audio word starts when available, like the Dart reader.
+    /// Leave chapters without anchors out of the timing table.
+    func interpolateBackupWordTimes(for input: AlignmentInput) -> [SegmentWordTimes] {
+        let wordsBySegment = Dictionary(grouping: words, by: \.segmentId)
+        let sentencesBySegment = Dictionary(grouping: sentences, by: \.segmentId)
+        return input.segments.compactMap { segment in
+            let anchors = (wordsBySegment[segment.id] ?? []).sorted {
+                ($0.wordIndex, $0.startSeconds) < ($1.wordIndex, $1.startSeconds)
+            }
+            var indices: [Int] = []
+            var starts: [Double] = []
+            if let first = anchors.first {
+                indices.append(first.wordIndex)
+                starts.append(first.startSeconds)
+                var left = first
+                for right in anchors.dropFirst() where right.wordIndex > left.wordIndex && right.startSeconds > left.startSeconds {
+                    for index in (left.wordIndex + 1)..<right.wordIndex {
+                        let fraction = Double(index - left.wordIndex) / Double(right.wordIndex - left.wordIndex)
+                        let linear = left.startSeconds + fraction * (right.startSeconds - left.startSeconds)
+                        var time = linear
+                        if audioWordStarts.indices.contains(left.audioIndex),
+                           audioWordStarts.indices.contains(right.audioIndex), left.audioIndex < right.audioIndex {
+                            let index = left.audioIndex + Int((fraction * Double(right.audioIndex - left.audioIndex)).rounded())
+                            let projected = audioWordStarts[index]
+                            if projected >= starts[starts.count - 1], projected <= right.startSeconds {
+                                time = projected
+                            }
+                        }
+                        indices.append(index)
+                        starts.append(max(starts[starts.count - 1], time))
+                    }
+                    indices.append(right.wordIndex)
+                    starts.append(right.startSeconds)
+                    left = right
+                }
+            } else if let sentences = sentencesBySegment[segment.id] {
+                let ranges = sentenceWordRanges(in: segment.text)
+                for sentence in sentences.sorted(by: { $0.sentenceIndex < $1.sentenceIndex })
+                where ranges.indices.contains(sentence.sentenceIndex) {
+                    let index = ranges[sentence.sentenceIndex].start
+                    guard indices.last.map({ index > $0 }) ?? true else { continue }
+                    indices.append(index)
+                    starts.append(sentence.startSeconds)
+                }
+            }
+            guard !indices.isEmpty else { return nil }
+            // Sparse timing approximates narration between anchors. The reader
+            // uses its sentence highlight for such chapters.
+            return SegmentWordTimes(segmentId: segment.id, wordIndices: indices, starts: starts, matchedFraction: 0)
+        }
+    }
 }
 
 private func tokenizeWords(_ text: String) -> [String] {

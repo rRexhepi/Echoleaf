@@ -2,6 +2,9 @@ import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
 import InkAndEchoCore
+#if os(iOS) && !targetEnvironment(macCatalyst)
+import UIKit
+#endif
 
 struct ReaderView: View {
     let book: Book
@@ -31,6 +34,16 @@ struct ReaderView: View {
     /// progress + Cancel rendering.
     @State var attachProgress: Double?
     @State var attachTask: Task<Void, Never>?
+    @State private var attachRevision = UUID()
+    @State private var showSyncBackupImporter = false
+    @State private var syncBackupError: String?
+    @State var syncBackupWorkingMessage: String?
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    @State private var syncBackupShare: SyncBackupShare?
+    #else
+    @State private var showSyncBackupExporter = false
+    @State private var syncBackupDocument: SyncBackupDocument?
+    #endif
     /// One-shot alert when a SwiftData save fails. Annotation and progress
     /// writes used `try?` — a persistent failure (disk full beside multi-GB
     /// audiobooks) silently discarded highlights/notes/positions while the
@@ -38,6 +51,7 @@ struct ReaderView: View {
     @State var persistError: String?
 
     @State var alignmentMap: AlignmentMap?
+    @State var displayedAlignmentFileRevision = 0
     /// Alignment progress + completion banner are sourced from the
     /// app-level `AlignmentCoordinator`. Going `back` while alignment is
     /// running pops this view but the coordinator keeps the job alive.
@@ -186,7 +200,7 @@ struct ReaderView: View {
     @State var paginationCache = PaginationCache()
 
     var body: some View {
-        applyAlertsAndSheets(to: readerEventLayer)
+        applySyncBackupPanels(to: applyAlertsAndSheets(to: readerEventLayer))
     }
 
     /// Layout plus the event/watcher half of the reader's modifier chain.
@@ -251,6 +265,9 @@ struct ReaderView: View {
             // clobber our state.
             guard finished == book.id else { return }
             reloadAlignmentAfterCompletion()
+        }
+        .onChange(of: alignment.fileChangeRevision(for: book.id)) { _, _ in
+            Task { await loadAlignmentIfPresent() }
         }
         .onChange(of: typographyStep) { _, _ in
             // Capture the reading position under the OUTGOING typography:
@@ -382,6 +399,15 @@ struct ReaderView: View {
                     showAnnotationsSheet = true
                 } label: {
                     Label("Annotations", systemImage: "list.bullet.indent")
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                if book.audiobookFileURL != nil {
+                    Menu {
+                        audioSyncActions
+                    } label: {
+                        Label("Audio and sync", systemImage: "waveform")
+                    }
                 }
             }
         }
@@ -1928,6 +1954,7 @@ struct ReaderView: View {
                 .background(Theme.accent)
                 .foregroundStyle(Theme.onAccent)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
+                .disabled(!alignment.canBeginBookFileOperation(for: book.id))
             }
         }
         .padding(.horizontal, 16)
@@ -2222,10 +2249,15 @@ struct ReaderView: View {
         }
     }
 
-    func loadAlignmentIfPresent() async {
+    func loadAlignmentIfPresent(clearIfMissing: Bool = true) async {
+        let generation = alignmentApplyGeneration
+        let fileRevision = alignment.fileChangeRevision(for: book.id)
         let service = AlignmentService(modelContext: modelContext)
         let map = await service.loadAlignmentMap(for: book)
-        await applyAlignmentMap(map)
+        guard !Task.isCancelled, generation == alignmentApplyGeneration,
+              fileRevision == alignment.fileChangeRevision(for: book.id),
+              map != nil || clearIfMissing else { return }
+        await applyAlignmentMap(map, fileRevision: fileRevision)
     }
 
     /// Swap the reader's alignment map and rebuild the derived indexes off
@@ -2233,15 +2265,19 @@ struct ReaderView: View {
     /// entries used to run on @MainActor at every book open and repeatedly
     /// per align cycle. The generation guard drops a build that a newer
     /// apply (partial swap, attach reset) superseded while it ran.
-    func applyAlignmentMap(_ map: AlignmentMap?) async {
+    func applyAlignmentMap(_ map: AlignmentMap?, fileRevision: Int? = nil) async {
         alignmentApplyGeneration += 1
         let generation = alignmentApplyGeneration
-        alignmentMap = map
         let indexes = await AlignmentIndexes.build(from: map)
         guard generation == alignmentApplyGeneration else { return }
+        if let fileRevision, fileRevision != alignment.fileChangeRevision(for: book.id) { return }
+        alignmentMap = map
         anchorsBySegment = indexes.anchorsBySegment
         denseWords = indexes.denseWords
         roughSegments = indexes.roughSegments
+        if let fileRevision { displayedAlignmentFileRevision = fileRevision }
+        activeWordTracker.current = nil
+        refreshActiveWord()
     }
 
     // MARK: - Alignment
@@ -2258,12 +2294,7 @@ struct ReaderView: View {
     /// completion. The coordinator runs on a single shared Task, so this
     /// is the only spot we re-read the JSON.
     func reloadAlignmentAfterCompletion() {
-        Task { @MainActor in
-            let service = AlignmentService(modelContext: modelContext)
-            if let map = await service.loadAlignmentMap(for: book) {
-                await applyAlignmentMap(map)
-            }
-        }
+        Task { await loadAlignmentIfPresent(clearIfMissing: false) }
     }
 
     // MARK: - Helpers
@@ -2347,8 +2378,17 @@ struct ReaderView: View {
 
     func attachAudio(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
+        let bookID = book.id
+        guard alignment.beginBookFileOperation(for: bookID) else {
+            attachError = "Wait for this book’s current audio or sync operation to finish."
+            return
+        }
+        let revision = UUID()
+        attachRevision = revision
         attachTask = Task { @MainActor in
             defer {
+                alignment.endBookFileOperation(for: bookID)
+                attachRevision = UUID()
                 attachProgress = nil
                 attachTask = nil
             }
@@ -2356,7 +2396,9 @@ struct ReaderView: View {
                 if urls.count > 1 { attachProgress = 0 }
                 let service = ImportService(modelContext: modelContext)
                 try await service.attachAudiobook(urls, to: book) { fraction in
-                    Task { @MainActor in attachProgress = fraction }
+                    Task { @MainActor in
+                        if attachRevision == revision { attachProgress = fraction }
+                    }
                 }
                 // Drop the in-memory alignment too — `attachAudiobook`
                 // already deleted the on-disk JSON and nulled the
@@ -2365,6 +2407,7 @@ struct ReaderView: View {
                 // play-from-here. Without this the UI keeps "Re-align"
                 // available against stale anchors until the next book
                 // open.
+                alignment.alignmentFileChanged(for: bookID)
                 await applyAlignmentMap(nil)
                 // The audiobook file changed on disk; force the shared
                 // engine to drop and reload it (a plain present() would
@@ -2395,6 +2438,202 @@ struct ReaderView: View {
         alignPromptMessage = message
     }
 }
+
+// MARK: - Sync backup
+
+extension ReaderView {
+    @ViewBuilder
+    var audioSyncActions: some View {
+        let fileActionsDisabled = !alignment.canBeginBookFileOperation(for: book.id)
+        let backupDisabled = fileActionsDisabled || loadingSegments || loadError != nil
+        Button {
+            runAlignment()
+        } label: {
+            Label(alignmentMap != nil ? "Re-align audio" : "Align audio", systemImage: "waveform.path")
+        }
+        .disabled(fileActionsDisabled)
+        Button {
+            showAudioImporter = true
+        } label: {
+            Label("Replace audiobook…", systemImage: "arrow.triangle.2.circlepath")
+        }
+        .disabled(fileActionsDisabled)
+        Divider()
+        if book.alignmentMapURL != nil {
+            Button {
+                exportSyncBackup()
+            } label: {
+                Label("Export sync backup", systemImage: "square.and.arrow.up")
+            }
+            .disabled(backupDisabled)
+        }
+        Button {
+            showSyncBackupImporter = true
+        } label: {
+            Label("Import sync backup", systemImage: "square.and.arrow.down")
+        }
+        .disabled(backupDisabled)
+    }
+
+    @ViewBuilder
+    private func applySyncBackupPanels(to content: some View) -> some View {
+        let reader = content
+            .background {
+                Color.clear.fileImporter(isPresented: $showSyncBackupImporter, allowedContentTypes: [.json]) { @Sendable result in
+                    Task { @MainActor in handleSyncBackupPicked(result) }
+                }
+            }
+            .alert("Sync backup failed", isPresented: Binding(
+                get: { syncBackupError != nil },
+                set: { if !$0 { syncBackupError = nil } }
+            )) {
+                Button("OK", role: .cancel) { syncBackupError = nil }
+            } message: {
+                Text(syncBackupError ?? "")
+            }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        reader.sheet(item: $syncBackupShare) { item in
+            SyncBackupShareSheet(url: item.url) { error in
+                syncBackupShare = nil
+                syncBackupError = error
+            }
+        }
+        #else
+        reader.fileExporter(
+            isPresented: $showSyncBackupExporter,
+            document: syncBackupDocument,
+            contentTypes: [.json],
+            defaultFilename: SyncBackup.fileName(for: book.title)
+        ) { @Sendable result in
+            Task { @MainActor in
+                syncBackupDocument = nil
+                if case .failure(let error) = result { syncBackupError = error.localizedDescription }
+            }
+        } onCancellation: { @Sendable in
+            Task { @MainActor in syncBackupDocument = nil }
+        }
+        #endif
+    }
+
+    private func exportSyncBackup() {
+        let bookID = book.id
+        guard alignment.beginBookFileOperation(for: bookID) else {
+            syncBackupError = "Wait for this book’s current audio or sync operation to finish."
+            return
+        }
+        let input = AlignmentInput(segments: segments)
+        syncBackupWorkingMessage = "Preparing sync backup…"
+        Task { @MainActor in
+            defer {
+                alignment.endBookFileOperation(for: bookID)
+                syncBackupWorkingMessage = nil
+            }
+            do {
+                let service = AlignmentService(modelContext: modelContext)
+                let data = try await service.exportSyncBackup(for: book, input: input)
+                #if os(iOS) && !targetEnvironment(macCatalyst)
+                syncBackupShare = try await SyncBackupShare.prepare(data, fileName: SyncBackup.fileName(for: book.title))
+                #else
+                syncBackupDocument = SyncBackupDocument(data: data)
+                showSyncBackupExporter = true
+                #endif
+            } catch {
+                syncBackupError = error.localizedDescription
+            }
+        }
+    }
+
+    private func handleSyncBackupPicked(_ result: Result<URL, Error>) {
+        let source: URL
+        switch result {
+        case .success(let url):
+            source = url
+        case .failure(let error):
+            syncBackupError = error.localizedDescription
+            return
+        }
+        let bookID = book.id
+        guard alignment.beginBookFileOperation(for: bookID) else {
+            syncBackupError = "Wait for this book’s current audio or sync operation to finish."
+            return
+        }
+        let input = AlignmentInput(segments: segments)
+        syncBackupWorkingMessage = "Restoring sync backup…"
+        Task { @MainActor in
+            defer {
+                alignment.endBookFileOperation(for: bookID)
+                syncBackupWorkingMessage = nil
+            }
+            do {
+                let service = AlignmentService(modelContext: modelContext)
+                try await service.importSyncBackup(from: source, for: book, input: input)
+                alignment.alignmentFileChanged(for: bookID)
+                showSeekNotice("Sync backup restored.")
+            } catch {
+                syncBackupError = error.localizedDescription
+            }
+        }
+    }
+}
+
+#if os(iOS) && !targetEnvironment(macCatalyst)
+private struct SyncBackupShare: Identifiable, Sendable {
+    let url: URL
+    var id: URL { url }
+
+    nonisolated static func prepare(_ data: Data, fileName: String) async throws -> Self {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent(fileName)
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+        return Self(url: url)
+    }
+}
+
+private struct SyncBackupShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    let onCompletion: @MainActor @Sendable (String?) -> Void
+
+    func makeCoordinator() -> URL { url }
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        controller.completionWithItemsHandler = { @Sendable _, _, _, error in
+            let message = error?.localizedDescription
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+            Task { @MainActor in onCompletion(message) }
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ controller: UIActivityViewController, coordinator: URL) {
+        try? FileManager.default.removeItem(at: coordinator.deletingLastPathComponent())
+    }
+}
+#else
+private struct SyncBackupDocument: FileDocument {
+    static let readableContentTypes: [UTType] = [.json]
+    let data: Data
+
+    init(data: Data) { self.data = data }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let contents = configuration.file.regularFileContents else { throw AlignmentServiceError.invalidBackup }
+        data = contents
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+#endif
 
 // MARK: - Reader data types
 

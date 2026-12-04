@@ -333,6 +333,10 @@ struct LibraryView: View {
     }
 
     private func deleteBook(_ book: Book) {
+        guard !alignment.hasBookFileOperation(for: book.id) else {
+            importError = "Wait for this book’s audiobook or sync backup operation to finish before removing it."
+            return
+        }
         if selectedBook == book {
             selectedBook = nil
             lastOpenedBookID = ""

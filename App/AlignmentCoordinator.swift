@@ -42,6 +42,31 @@ final class AlignmentCoordinator {
     func isRunning(for bookID: UUID) -> Bool { currentBookID == bookID }
 
     private var task: Task<Void, Never>?
+    private var pendingAlignmentTasks: [UUID: Int] = [:]
+    private var bookFileOperations: Set<UUID> = []
+    private var fileChangeRevisions: [UUID: Int] = [:]
+
+    func hasBookFileOperation(for bookID: UUID) -> Bool { bookFileOperations.contains(bookID) }
+
+    func canBeginBookFileOperation(for bookID: UUID) -> Bool {
+        pendingAlignmentTasks[bookID] == nil && !hasBookFileOperation(for: bookID)
+    }
+
+    func beginBookFileOperation(for bookID: UUID) -> Bool {
+        guard canBeginBookFileOperation(for: bookID) else { return false }
+        bookFileOperations.insert(bookID)
+        return true
+    }
+
+    func endBookFileOperation(for bookID: UUID) {
+        bookFileOperations.remove(bookID)
+    }
+
+    func fileChangeRevision(for bookID: UUID) -> Int { fileChangeRevisions[bookID, default: 0] }
+
+    func alignmentFileChanged(for bookID: UUID) {
+        fileChangeRevisions[bookID, default: 0] += 1
+    }
 
     /// Monotonic job counter. Cancellation is cooperative — a cancelled
     /// task's epilogue can land seconds later, after a NEW job has started;
@@ -51,6 +76,11 @@ final class AlignmentCoordinator {
     private var generation = 0
 
     func start(book: Book, modelContext: ModelContext) {
+        let bookID = book.id
+        guard !hasBookFileOperation(for: bookID) else {
+            showToast("An audiobook or sync backup operation is in progress for this book.")
+            return
+        }
         guard !isRunning else {
             // One WhisperKit pipeline at a time. The old silent return read
             // as a dead Align button from another book's reader — say why.
@@ -58,7 +88,6 @@ final class AlignmentCoordinator {
             showToast("Still aligning \(running) — one book at a time. Cancel it from its reader to start this one.")
             return
         }
-        let bookID = book.id
         generation += 1
         let myGeneration = generation
         currentBookID = bookID
@@ -78,9 +107,15 @@ final class AlignmentCoordinator {
         // so two pipelines never run concurrently. Never await inside
         // `cancel()` — that would block the main actor.
         let predecessor = task
+        pendingAlignmentTasks[bookID, default: 0] += 1
         task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                let remaining = self.pendingAlignmentTasks[bookID, default: 1] - 1
+                self.pendingAlignmentTasks[bookID] = remaining > 0 ? remaining : nil
+            }
             await predecessor?.value
-            guard let self, self.generation == myGeneration else { return }
+            guard self.generation == myGeneration else { return }
             let service = AlignmentService(modelContext: modelContext)
             do {
                 let map = try await service.runAlignment(for: book, onPartial: { [weak self] map, coveredThrough in

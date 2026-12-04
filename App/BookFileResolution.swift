@@ -68,3 +68,16 @@ enum BookFileResolution {
         return FileManager.default.fileExists(atPath: rebased.path) ? rebased : nil
     }
 }
+
+/// Informational metadata kept beside the attached audio, including across
+/// sandbox rebases. Legacy and stitched books use the stored audio basename.
+enum AudiobookSourceName {
+    static func read(beside audio: URL) -> String {
+        let url = sidecar(in: audio.deletingLastPathComponent())
+        return (try? String(contentsOf: url, encoding: .utf8)) ?? audio.lastPathComponent
+    }
+
+    static func sidecar(in bookDirectory: URL) -> URL {
+        bookDirectory.appendingPathComponent("audio-original-name.txt")
+    }
+}

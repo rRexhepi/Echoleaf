@@ -91,17 +91,84 @@ struct AlignmentService {
             }
         }
 
-        let bookDir = ebookURL.deletingLastPathComponent()
-        let mapURL = bookDir.appendingPathComponent("alignment.json")
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(map)
-        try data.write(to: mapURL, options: .atomic)
-
-        book.alignmentMapURL = mapURL
-        try modelContext.save()
+        try await publish(map, for: book, beside: ebookURL)
         progress(.complete(wordsAligned: map.words.count, sentencesAligned: map.sentences.count))
         return map
+    }
+
+    func exportSyncBackup(for book: Book, input: AlignmentInput) async throws -> Data {
+        guard let audioURL = book.resolvedAudiobookURL else { throw AlignmentServiceError.missingFiles }
+        guard let mapURL = book.resolvedAlignmentMapURL else { throw AlignmentServiceError.missingAlignment }
+        #if targetEnvironment(macCatalyst) || os(macOS)
+        let platform: SyncBackup.Platform = .macos
+        #else
+        let platform: SyncBackup.Platform = .ios
+        #endif
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        return try await Self.encodeBackup(
+            app: .init(platform: platform, version: version), audioURL: audioURL,
+            duration: book.totalDurationSeconds, mapURL: mapURL, title: book.title, author: book.author,
+            input: input
+        )
+    }
+
+    nonisolated private static func encodeBackup(
+        app: SyncBackup.App, audioURL: URL, duration: Double, mapURL: URL,
+        title: String, author: String, input: AlignmentInput
+    ) async throws -> Data {
+        let map = try decodeAlignmentMap(at: mapURL)
+        let backup = try SyncBackup.make(
+            app: app, audioURL: audioURL, durationSeconds: duration,
+            originalFileName: AudiobookSourceName.read(beside: audioURL),
+            alignment: map, title: title, author: author, input: input
+        )
+        return try backup.encoded()
+    }
+
+    func importSyncBackup(from source: URL, for book: Book, input: AlignmentInput) async throws {
+        guard let ebookURL = book.resolvedEbookURL, let audioURL = book.resolvedAudiobookURL else {
+            throw AlignmentServiceError.missingFiles
+        }
+        let map = try await Self.restoreBackup(at: source, audioURL: audioURL, input: input)
+        try await publish(map, for: book, beside: ebookURL)
+    }
+
+    nonisolated private static func restoreBackup(at source: URL, audioURL: URL, input: AlignmentInput) async throws -> AlignmentMap {
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: source, options: .mappedIfSafe)
+        let backup: SyncBackup
+        do {
+            backup = try SyncBackup.decode(data)
+        } catch is DecodingError {
+            throw AlignmentServiceError.invalidBackup
+        }
+        return try backup.restore(forAudioAt: audioURL, input: input)
+    }
+
+    private func publish(_ map: AlignmentMap, for book: Book, beside ebookURL: URL) async throws {
+        let mapURL = ebookURL.deletingLastPathComponent().appendingPathComponent("alignment.json")
+        let data = try await Self.encodeAlignmentMap(map)
+        try Task.checkCancellation()
+        let previousURL = book.alignmentMapURL
+        let alreadyLinked = book.resolvedAlignmentMapURL == mapURL
+        try data.write(to: mapURL, options: .atomic)
+        if !alreadyLinked {
+            book.alignmentMapURL = mapURL
+            do {
+                try modelContext.save()
+            } catch {
+                book.alignmentMapURL = previousURL
+                try? FileManager.default.removeItem(at: mapURL)
+                throw error
+            }
+        }
+    }
+
+    nonisolated private static func encodeAlignmentMap(_ map: AlignmentMap) async throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(map)
     }
 
     /// Multi-MB JSON — resolve the URL on the main actor (SwiftData model
@@ -115,25 +182,34 @@ struct AlignmentService {
     /// Runs on the cooperative pool (nonisolated async), never the caller's
     /// actor.
     nonisolated static func loadAlignmentMap(at url: URL) async -> AlignmentMap? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let map = try? decoder.decode(AlignmentMap.self, from: data) else { return nil }
+        guard let map = try? decodeAlignmentMap(at: url) else { return nil }
         // Pre-dense caches (no per-word times) can't drive skip-free read-along.
         // Treat them as absent so the book prompts a re-align, which writes the
         // new format.
         if map.wordTimes.isEmpty && !map.words.isEmpty { return nil }
         return map
     }
+
+    nonisolated private static func decodeAlignmentMap(at url: URL) throws -> AlignmentMap {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(AlignmentMap.self, from: Data(contentsOf: url, options: .mappedIfSafe))
+    }
 }
 
 enum AlignmentServiceError: LocalizedError {
     case missingFiles
+    case missingAlignment
+    case invalidBackup
 
     var errorDescription: String? {
         switch self {
         case .missingFiles:
-            return "Both an ebook and an audiobook must be attached before aligning."
+            return "Both an ebook and an audiobook must be attached."
+        case .missingAlignment:
+            return "This book’s saved sync could not be found."
+        case .invalidBackup:
+            return "The selected file is not a valid sync backup."
         }
     }
 }
