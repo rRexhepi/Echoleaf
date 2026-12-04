@@ -134,13 +134,7 @@ class AlignmentService {
     final alignment = await Isolate.run(
       () async => await readJsonFile(file) as Map<String, dynamic>,
     );
-    final model = alignment['modelIdentifier'];
-    final transcript = await transcriptCache.read(
-      hash,
-      legacyModelIdentifier: model is String && isSafeTranscriptModelId(model)
-          ? model
-          : Aligner.defaultModelIdentifier,
-    );
+    final transcript = await transcriptCache.read(hash);
     final segments = book.segments;
     final bookHash = await Isolate.run(() => bookWordListSha256(segments));
     await SyncBackup(
@@ -158,7 +152,8 @@ class AlignmentService {
     ).write(destination);
   }
 
-  Future<({AlignmentMap map, String path})> importSyncBackup(
+  Future<({AlignmentMap map, String path, bool transcriptCacheFailed})>
+  importSyncBackup(
     StoredBook book,
     File source,
   ) async {
@@ -173,20 +168,19 @@ class AlignmentService {
 
     final segments = book.segments;
     final localAligner = aligner;
+    final transcript = backup.transcript;
     final (map, json) = await Isolate.run(() {
-      AlignmentMap saved;
-      try {
-        saved = AlignmentMap.fromJson(backup.alignment);
-      } on TypeError {
-        throw const FormatException('Invalid alignment in this sync backup.');
+      final matchesBook =
+          bookWordListSha256(segments) == backup.book.wordListSha256;
+      if (matchesBook) {
+        final saved = backup.validatedAlignment(segments);
+        if (saved != null) return (saved, backup.alignment);
       }
-      if (bookWordListSha256(segments) == backup.book.wordListSha256) {
-        return (saved, backup.alignment);
-      }
-      final transcript = backup.transcript;
       if (transcript == null || !transcript.isUsable) {
-        throw const FormatException(
-          'The book text differs and this sync backup has no usable transcript.',
+        throw FormatException(
+          matchesBook
+              ? 'This sync backup contains invalid alignment data for this book.'
+              : 'The book text differs and this sync backup has no usable transcript.',
         );
       }
       final rebuilt = localAligner.align(
@@ -202,12 +196,16 @@ class AlignmentService {
       return (rebuilt, rebuilt.toJson());
     });
 
-    final transcript = backup.transcript;
+    var transcriptCacheFailed = false;
     if (transcript != null && transcript.isUsable) {
-      await transcriptCache.write(hash, transcript);
+      try {
+        await transcriptCache.write(hash, transcript);
+      } on FileSystemException {
+        transcriptCacheFailed = true;
+      }
     }
     final path = await storage.writeAlignmentJson(book, json);
-    return (map: map, path: path);
+    return (map: map, path: path, transcriptCacheFailed: transcriptCacheFailed);
   }
 
   Future<File> _attachedAudio(StoredBook book) async {

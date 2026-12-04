@@ -43,10 +43,7 @@ class TranscriptCache {
     return File('${cache.path}/$audioHash.json');
   }
 
-  Future<AudioTranscript?> read(
-    String audioHash, {
-    String legacyModelIdentifier = Aligner.defaultModelIdentifier,
-  }) async {
+  Future<AudioTranscript?> read(String audioHash) async {
     final file = await _file(audioHash);
     if (!await file.exists()) return null;
     return Isolate.run(() async {
@@ -58,7 +55,7 @@ class TranscriptCache {
         final model =
             storedModel is String && isSafeTranscriptModelId(storedModel)
             ? storedModel
-            : legacyModelIdentifier;
+            : Aligner.defaultModelIdentifier;
         final transcript = AudioTranscript(
           modelIdentifier: model,
           words: (json['words'] as List)

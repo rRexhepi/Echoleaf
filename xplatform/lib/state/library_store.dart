@@ -443,7 +443,8 @@ class LibraryStore extends ChangeNotifier {
     ),
   );
 
-  Future<({StoredBook book, AlignmentMap map})> importSyncBackup(
+  Future<({StoredBook book, AlignmentMap map, bool transcriptCacheFailed})>
+  importSyncBackup(
     StoredBook book,
     File source,
   ) => _withAudioOperation(book, (current) async {
@@ -454,7 +455,11 @@ class LibraryStore extends ChangeNotifier {
             current,
             (latest) => latest.copyWith(alignmentPath: restored.path),
           );
-    return (book: updated, map: restored.map);
+    return (
+      book: updated,
+      map: restored.map,
+      transcriptCacheFailed: restored.transcriptCacheFailed,
+    );
   });
 
   /// Returns the existing job for [book] if one is in flight, otherwise

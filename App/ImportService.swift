@@ -62,7 +62,7 @@ struct ImportService {
 
     /// Attaches an audiobook file to an existing book. Copies the file into the
     /// book's storage directory and reads its duration for display.
-    private func attachAudiobook(_ url: URL, to book: Book, recordOriginalName: Bool = true) async throws {
+    private func attachAudiobook(_ url: URL, to book: Book) async throws {
         let bookDir = try bookDir(for: book)
 
         // See `importBook` — picker URLs are security-scoped on iOS and
@@ -83,7 +83,7 @@ struct ImportService {
 
         try await finalizeAttach(
             tempURL: tempURL, ext: url.pathExtension, bookDir: bookDir, book: book, chapters: nil,
-            originalName: recordOriginalName ? url.lastPathComponent : nil
+            originalName: url.lastPathComponent
         )
     }
 
@@ -130,7 +130,7 @@ struct ImportService {
     /// when it re-parses the epub at open.
     func installDemoBook(epub: URL, audio: URL, alignment: URL) async throws -> Book {
         let book = try await importBook(from: epub)
-        try await attachAudiobook(audio, to: book, recordOriginalName: false)
+        try await attachAudiobook(audio, to: book)
         let mapURL = try bookDir(for: book).appendingPathComponent("alignment.json")
         try FileManager.default.copyItem(at: alignment, to: mapURL)
         book.alignmentMapURL = mapURL

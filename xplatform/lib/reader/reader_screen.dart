@@ -521,7 +521,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
           _book = restored.book;
           _alignment = restored.map;
         });
-        _showAudioMessage('Sync backup imported.');
+        _showAudioMessage(
+          restored.transcriptCacheFailed
+              ? 'Sync restored. The transcript could not be cached.'
+              : 'Sync backup imported.',
+        );
       });
 
   Future<void> _runAlign() async {

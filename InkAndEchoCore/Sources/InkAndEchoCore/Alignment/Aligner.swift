@@ -940,7 +940,7 @@ extension AlignmentMap {
     }
 }
 
-private func tokenizeWords(_ text: String) -> [String] {
+func tokenizeWords(_ text: String) -> [String] {
     text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
 }
 

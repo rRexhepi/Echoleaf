@@ -125,15 +125,16 @@ struct AlignmentService {
         return try backup.encoded()
     }
 
-    func importSyncBackup(from source: URL, for book: Book, input: AlignmentInput) async throws {
+    func importSyncBackup(from source: URL, for book: Book, input: AlignmentInput) async throws -> SyncBackup.Restoration {
         guard let ebookURL = book.resolvedEbookURL, let audioURL = book.resolvedAudiobookURL else {
             throw AlignmentServiceError.missingFiles
         }
-        let map = try await Self.restoreBackup(at: source, audioURL: audioURL, input: input)
-        try await publish(map, for: book, beside: ebookURL)
+        let restored = try await Self.restoreBackup(at: source, audioURL: audioURL, input: input)
+        try await publish(restored.alignment, for: book, beside: ebookURL)
+        return restored
     }
 
-    nonisolated private static func restoreBackup(at source: URL, audioURL: URL, input: AlignmentInput) async throws -> AlignmentMap {
+    nonisolated private static func restoreBackup(at source: URL, audioURL: URL, input: AlignmentInput) async throws -> SyncBackup.Restoration {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: source, options: .mappedIfSafe)

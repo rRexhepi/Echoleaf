@@ -39,7 +39,7 @@ void main() {
 
   test('hashes exact tokens and length-frames Unicode segment IDs', () {
     final equivalent = [
-      const TextSegment(id: 'chapter-1', text: '\u0085Call me\nIshmael.'),
+      const TextSegment(id: 'chapter-1', text: '\ufeffCall me\nIshmael.'),
       const TextSegment(id: 'appendix-🌿', text: 'Café déjà vu.\u3000'),
     ];
     final hash = bookWordListSha256(fixtureSegments);
@@ -55,7 +55,7 @@ void main() {
     );
     expect(
       bookWordListSha256([
-        const TextSegment(id: 'chapter-1', text: 'Call\ufeffme Ishmael.'),
+        const TextSegment(id: 'chapter-1', text: 'Call\u0085me Ishmael.'),
         fixtureSegments.last,
       ]),
       isNot(hash),
@@ -333,33 +333,86 @@ void main() {
       },
     );
 
-    test('legacy v2 caches export with the original alignment model', () async {
-      final book = await addBook();
-      final data = fixtureJson()..remove('transcript');
-      (data['alignment'] as Map)['modelIdentifier'] = 'openai_whisper-small.en';
-      await store.importSyncBackup(book, await writeBackup(data));
-      final audioHash = await audioSha256(File(book.audioPath!));
-      await cacheDirectory.create();
-      final cacheFile = File('${cacheDirectory.path}/$audioHash.json');
-      await cacheFile.writeAsString(
-        jsonEncode({
-          'version': 2,
-          'words': [
-            {'t': 'Call', 's': 0.25, 'e': 0.5, 'c': 0.8},
-          ],
-        }),
-      );
-      final export = File('${temp.path}/export.json');
-      await store.exportSyncBackup(
-        book,
-        export,
-        appVersion: '1.2.3',
-        durationSeconds: 3.5,
-      );
-      final decoded = await SyncBackup.read(export);
-      expect(decoded.transcript!.modelIdentifier, 'openai_whisper-small.en');
-      expect(decoded.transcript!.words.single.confidence, 1);
-    });
+    test(
+      'legacy v2 caches export with the Flutter transcription model',
+      () async {
+        final book = await addBook();
+        final data = fixtureJson()..remove('transcript');
+        (data['alignment'] as Map)['modelIdentifier'] =
+            'openai_whisper-small.en';
+        await store.importSyncBackup(book, await writeBackup(data));
+        final audioHash = await audioSha256(File(book.audioPath!));
+        await cacheDirectory.create();
+        final cacheFile = File('${cacheDirectory.path}/$audioHash.json');
+        await cacheFile.writeAsString(
+          jsonEncode({
+            'version': 2,
+            'words': [
+              {'t': 'Call', 's': 0.25, 'e': 0.2, 'c': 0.8},
+            ],
+          }),
+        );
+        final export = File('${temp.path}/export.json');
+        await store.exportSyncBackup(
+          book,
+          export,
+          appVersion: '1.2.3',
+          durationSeconds: 3.5,
+        );
+        final decoded = await SyncBackup.read(export);
+        expect(
+          decoded.transcript!.modelIdentifier,
+          'sherpa-onnx-whisper-base.en-int8',
+        );
+        expect(decoded.transcript!.words.single.confidence, 1);
+        expect(decoded.transcript!.words.single.endSeconds, 0.25);
+      },
+    );
+
+    test(
+      'rebuilds invalid matching maps if a transcript is available',
+      () async {
+        final book = await addBook();
+        final data = fixtureJson();
+        (data['alignment']['wordTimes'] as List).first['wordIndices'] = [
+          999,
+          1,
+          2,
+        ];
+
+        final restored = await store.importSyncBackup(
+          book,
+          await writeBackup(data),
+        );
+        expect(restored.map.words.first.wordIndex, 2);
+        expect(
+          jsonDecode(
+            await File(restored.book.alignmentPath!).readAsString(),
+          )['wordTimes'],
+          isNull,
+        );
+
+        data.remove('transcript');
+        await expectLater(
+          store.importSyncBackup(book, await writeBackup(data)),
+          throwsFormatException,
+        );
+      },
+    );
+
+    test(
+      'restores the map and reports a failed transcript cache write',
+      () async {
+        final book = await addBook();
+        await File(cacheDirectory.path).writeAsString('blocks cache creation');
+
+        final restored = await store.importSyncBackup(book, fixture);
+
+        expect(restored.transcriptCacheFailed, isTrue);
+        final fresh = (await storage.find(book.id))!;
+        expect((await storage.loadAlignment(fresh))!.words, hasLength(2));
+      },
+    );
 
     test(
       'blocks other book file operations while a restore is in flight',

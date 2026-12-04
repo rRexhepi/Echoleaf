@@ -2566,9 +2566,11 @@ extension ReaderView {
             }
             do {
                 let service = AlignmentService(modelContext: modelContext)
-                try await service.importSyncBackup(from: source, for: book, input: input)
+                let restored = try await service.importSyncBackup(from: source, for: book, input: input)
                 alignment.alignmentFileChanged(for: bookID)
-                showSeekNotice("Sync backup restored.")
+                showSeekNotice(restored.transcriptCacheFailed
+                    ? "Sync restored. The transcript could not be cached."
+                    : "Sync backup restored.")
             } catch {
                 syncBackupError = error.localizedDescription
             }

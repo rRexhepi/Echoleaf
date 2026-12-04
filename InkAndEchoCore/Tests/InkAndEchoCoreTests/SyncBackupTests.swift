@@ -26,14 +26,14 @@ struct SyncBackupTests {
         #expect(encoded == original)
     }
 
-    @Test func wordHashIgnoresOnlySpecifiedWhitespace() throws {
+    @Test func wordHashUsesTheAlignersIndexedTokens() throws {
         let normal = SyncBackup.wordListSHA256(input.segments)
         let varied = [input.segments[0], TextSegment(id: "appendix-🌿", text: "\tCafé  déjà\u{0085}vu.\r\n")]
         #expect(normal == SyncBackup.wordListSHA256(varied))
         for (id, text) in [
             ("appendix-🌿", "café déjà vu."),
             ("appendix-🌿", "Cafe\u{0301} déjà vu."),
-            ("appendix-🌿", "Café\u{200B}déjà vu."),
+            ("appendix-🌿", "Café\u{FEFF}déjà vu."),
             ("appendix-🌿", "Café déjà vu"),
             ("different-id", "Café déjà vu."),
         ] {
@@ -56,7 +56,7 @@ struct SyncBackupTests {
         let backup = try SyncBackup.decode(fixture())
         try withAudio { audioURL, cache in
             #expect(try sha256(ofFileAt: audioURL) == backup.audio.sha256)
-            let map = try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
+            let map = try backup.restore(forAudioAt: audioURL, input: input, cache: cache).alignment
             #expect(map.words == backup.alignment.words)
             #expect(map.sentences == backup.alignment.sentences)
             #expect(map.wordTimes == backup.alignment.wordTimes)
@@ -74,7 +74,7 @@ struct SyncBackupTests {
             TextSegment(id: "chapter-new", text: input.segments[0].text), input.segments[1],
         ])
         try withAudio { audioURL, cache in
-            let map = try backup.restore(forAudioAt: audioURL, input: changed, cache: cache)
+            let map = try backup.restore(forAudioAt: audioURL, input: changed, cache: cache).alignment
             #expect(map.words.first?.segmentId == "chapter-new")
             #expect(map.words.first?.startSeconds == 0.75)
             #expect(map.wordTimes.first?.wordIndices == [0, 1, 2])
@@ -88,7 +88,7 @@ struct SyncBackupTests {
             let encoded = try jsonObject(backup.encoded())
             #expect(encoded["transcript"] == nil)
             try withAudio { audioURL, cache in
-                let map = try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
+                let map = try backup.restore(forAudioAt: audioURL, input: input, cache: cache).alignment
                 #expect(map.wordTimes == backup.alignment.wordTimes)
                 #expect(throws: SyncBackupError.bookMismatchWithoutTranscript) {
                     try backup.restore(forAudioAt: audioURL, input: AlignmentInput(segments: []), cache: cache)
@@ -105,7 +105,7 @@ struct SyncBackupTests {
             json["alignment"] = alignment
         }
         try withAudio { audioURL, cache in
-            let map = try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
+            let map = try backup.restore(forAudioAt: audioURL, input: input, cache: cache).alignment
             #expect(map.words == backup.alignment.words)
             #expect(map.sentences == backup.alignment.sentences)
             #expect(map.createdAt == backup.alignment.createdAt)
@@ -129,7 +129,7 @@ struct SyncBackupTests {
             json["alignment"] = alignment
         }
         try withAudio { audioURL, cache in
-            let map = try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
+            let map = try backup.restore(forAudioAt: audioURL, input: input, cache: cache).alignment
             #expect(map.words == backup.alignment.words)
             #expect(map.sentences == backup.alignment.sentences)
             #expect(map.wordTimes.first?.wordIndices == [0, 1, 2])
@@ -159,6 +159,62 @@ struct SyncBackupTests {
                     json["transcript"] = transcript
                 }
             }
+        }
+    }
+
+    @Test func androidRestoreKeepsWhisperKitCache() throws {
+        let androidModel = "sherpa-onnx-whisper-base.en-int8"
+        let backup = try modifiedFixture { json in
+            var transcript = try #require(json["transcript"] as? [String: Any])
+            transcript["modelIdentifier"] = androidModel
+            json["transcript"] = transcript
+            json["app"] = ["platform": "android", "version": "0.1.8"]
+        }
+        try withAudio { audioURL, cache in
+            let appleKey = try #require(cache.key(forAudioAt: audioURL, model: WhisperAligner.defaultModel))
+            let androidKey = try #require(cache.key(forAudioAt: audioURL, model: androidModel))
+            try cache.write([AudioWord(text: "original", startSeconds: 0, endSeconds: 1, confidence: 1)], key: appleKey)
+
+            let restored = try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
+
+            #expect(!restored.transcriptCacheFailed)
+            #expect(cache.load(key: appleKey)?.first?.text == "original")
+            #expect(cache.load(key: androidKey)?.first?.text == "Call")
+        }
+    }
+
+    @Test func rebuildsInvalidMatchingMapIfTranscriptIsAvailable() throws {
+        for includeTranscript in [true, false] {
+            let backup = try modifiedFixture { json in
+                var alignment = try #require(json["alignment"] as? [String: Any])
+                var words = try #require(alignment["words"] as? [[String: Any]])
+                words[0]["wordIndex"] = 999
+                alignment["words"] = words
+                json["alignment"] = alignment
+                if !includeTranscript { json.removeValue(forKey: "transcript") }
+            }
+            try withAudio { audioURL, cache in
+                if includeTranscript {
+                    let restored = try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
+                    #expect(restored.alignment.words.first?.wordIndex == 2)
+                } else {
+                    #expect(throws: SyncBackupError.invalidAlignment) {
+                        try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func reportsCacheWriteFailureAndKeepsRestoredMap() throws {
+        let backup = try SyncBackup.decode(fixture())
+        try withAudio { audioURL, cache in
+            try Data().write(to: cache.directory)
+
+            let restored = try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
+
+            #expect(restored.transcriptCacheFailed)
+            #expect(restored.alignment.wordTimes == backup.alignment.wordTimes)
         }
     }
 

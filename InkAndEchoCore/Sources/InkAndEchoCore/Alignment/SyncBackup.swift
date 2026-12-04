@@ -4,6 +4,11 @@ import Foundation
 /// The per-book interchange file. Alignment uses the same JSON encoding as
 /// alignment.json. Only the optional transcript has a backup-specific encoding.
 public struct SyncBackup: Codable, Sendable {
+    public struct Restoration: Sendable {
+        public let alignment: AlignmentMap
+        public let transcriptCacheFailed: Bool
+    }
+
     public enum Platform: String, Codable, Sendable {
         case ios, macos, android, linux, windows
     }
@@ -42,8 +47,8 @@ public struct SyncBackup: Codable, Sendable {
 
         init(_ word: AudioWord) {
             text = word.text
-            start = word.startSeconds
-            end = word.endSeconds
+            start = max(0, word.startSeconds)
+            end = max(start, word.endSeconds)
         }
 
         init(from decoder: any Decoder) throws {
@@ -137,65 +142,63 @@ public struct SyncBackup: Codable, Sendable {
         return "\(name.isEmpty ? "Book" : name).inkecho-sync.json"
     }
 
-    public func restore(forAudioAt url: URL, input: AlignmentInput) throws -> AlignmentMap {
+    public func restore(forAudioAt url: URL, input: AlignmentInput) throws -> Restoration {
         try restore(forAudioAt: url, input: input, cache: TranscriptCache())
     }
 
-    func restore(forAudioAt url: URL, input: AlignmentInput, cache: TranscriptCache) throws -> AlignmentMap {
+    func restore(forAudioAt url: URL, input: AlignmentInput, cache: TranscriptCache) throws -> Restoration {
         let digest = try sha256(ofFileAt: url)
         guard digest == audio.sha256 else { throw SyncBackupError.audioMismatch }
 
         let audioWords = transcript?.words.map(\.audioWord) ?? []
-        let matchesBook = Self.wordListSHA256(input.segments) == book.wordListSha256
-        let map: AlignmentMap
-        if matchesBook {
-            try alignment.validateBackupAnchors(for: input)
-            if alignment.wordTimes.isEmpty {
-                let dense = transcript.map {
-                    WhisperAligner(modelIdentifier: $0.modelIdentifier)
-                        .alignTranscript(audioWords, input: input).wordTimes
-                } ?? []
-                map = alignment.withWordTimes(dense.isEmpty ? alignment.interpolateBackupWordTimes(for: input) : dense)
-            } else {
-                map = alignment
-            }
-        } else {
-            guard let transcript, !audioWords.isEmpty else { throw SyncBackupError.bookMismatchWithoutTranscript }
-            map = WhisperAligner(modelIdentifier: transcript.modelIdentifier).alignTranscript(audioWords, input: input)
-            guard !map.words.isEmpty else { throw SyncBackupError.unusableTranscript }
-        }
-
+        let map = try restoredAlignment(for: input, audioWords: audioWords)
         try Task.checkCancellation()
+        var transcriptCacheFailed = false
         if let transcript, !audioWords.isEmpty {
             guard let key = TranscriptCache.key(audioSHA256: digest, model: transcript.modelIdentifier) else {
                 throw SyncBackupError.invalidTranscript
             }
-            try cache.write(audioWords, key: key)
+            do {
+                try cache.write(audioWords, key: key)
+            } catch {
+                transcriptCacheFailed = true
+            }
         }
+        return Restoration(alignment: map, transcriptCacheFailed: transcriptCacheFailed)
+    }
+
+    private func restoredAlignment(for input: AlignmentInput, audioWords: [AudioWord]) throws -> AlignmentMap {
+        var missingTranscriptError = SyncBackupError.bookMismatchWithoutTranscript
+        if Self.wordListSHA256(input.segments) == book.wordListSha256 {
+            do {
+                try alignment.validateBackupAnchors(for: input)
+                guard alignment.wordTimes.isEmpty else { return alignment }
+                let dense = transcript.map {
+                    WhisperAligner(modelIdentifier: $0.modelIdentifier)
+                        .alignTranscript(audioWords, input: input).wordTimes
+                } ?? []
+                return alignment.withWordTimes(dense.isEmpty ? alignment.interpolateBackupWordTimes(for: input) : dense)
+            } catch SyncBackupError.invalidAlignment {
+                missingTranscriptError = .invalidAlignment
+            }
+        }
+        guard let transcript, !audioWords.isEmpty else { throw missingTranscriptError }
+        let map = WhisperAligner(modelIdentifier: transcript.modelIdentifier).alignTranscript(audioWords, input: input)
+        guard !map.words.isEmpty else { throw SyncBackupError.unusableTranscript }
         return map
     }
 
     static func wordListSHA256(_ segments: [TextSegment]) -> String {
         var hasher = SHA256()
         for segment in segments {
-            let words = segment.text.unicodeScalars.split(whereSeparator: isWordSeparator)
-                .map(String.init).joined(separator: " ")
+            // Hash the indexed tokens so differing parser or tokenizer output triggers a rebuild.
+            let words = tokenizeWords(segment.text).joined(separator: " ")
             for string in [segment.id, words] {
                 hasher.update(data: Data("\(string.utf8.count):".utf8))
                 hasher.update(data: Data(string.utf8))
             }
         }
         return sha256Hex(hasher.finalize())
-    }
-
-    private static func isWordSeparator(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.value {
-        case 0x0009...0x000D, 0x0020, 0x0085, 0x00A0, 0x1680, 0x2000...0x200A,
-             0x2028, 0x2029, 0x202F, 0x205F, 0x3000:
-            return true
-        default:
-            return false
-        }
     }
 
     private static func isSHA256(_ string: String) -> Bool {

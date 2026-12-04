@@ -43,7 +43,7 @@ class AudioWord {
 /// never anchor. Anchors that drift wildly from the median audio-per-book
 /// ratio get filtered.
 class Aligner {
-  static const defaultModelIdentifier = 'openai_whisper-base.en';
+  static const defaultModelIdentifier = 'sherpa-onnx-whisper-base.en-int8';
   final String modelIdentifier;
   final int lookahead;
   static const int _searchHorizon = 800;
@@ -89,7 +89,7 @@ class Aligner {
   List<_BookWord> _buildBookWords(List<TextSegment> segments) {
     final out = <_BookWord>[];
     for (final seg in segments) {
-      final tokens = _tokenizeWords(seg.text);
+      final tokens = tokenizeWords(seg.text);
       for (var idx = 0; idx < tokens.length; idx++) {
         final norm = _normalizeWord(tokens[idx]);
         if (norm.isEmpty) continue;
@@ -293,8 +293,10 @@ class WordIndexRange {
   const WordIndexRange(this.start, this.end);
 }
 
-List<String> _tokenizeWords(String text) =>
-    text.split(RegExp(r'\s+')).where((s) => s.isNotEmpty).toList();
+final _wordSeparators = RegExp(r'\s+');
+
+List<String> tokenizeWords(String text) =>
+    text.split(_wordSeparators).where((s) => s.isNotEmpty).toList();
 
 final RegExp _punctOrSpace = RegExp(r'^[\s\p{P}]+|[\s\p{P}]+$', unicode: true);
 

@@ -125,10 +125,7 @@ class SyncBackup {
       if (transcript != null)
         'transcript': {
           'modelIdentifier': transcript.modelIdentifier,
-          'words': [
-            for (final word in transcript.words)
-              [word.text, word.startSeconds, word.endSeconds],
-          ],
+          'words': [for (final word in transcript.words) _encodeWord(word)],
         },
       'alignment': alignment,
       'book': {
@@ -137,6 +134,62 @@ class SyncBackup {
         'wordListSha256': book.wordListSha256,
       },
     };
+  }
+
+  static List<Object> _encodeWord(AudioWord word) {
+    final start = word.startSeconds < 0 ? 0.0 : word.startSeconds;
+    final end = word.endSeconds < start ? start : word.endSeconds;
+    return [word.text, start, end];
+  }
+
+  AlignmentMap? validatedAlignment(List<TextSegment> segments) {
+    try {
+      final map = AlignmentMap.fromJson(alignment);
+      final counts = {
+        for (final segment in segments)
+          segment.id: tokenizeWords(segment.text).length,
+      };
+      bool validInterval(double start, double end) =>
+          start >= 0 && end >= start && end.isFinite;
+
+      for (final word in map.words) {
+        if (word.wordIndex < 0 ||
+            word.wordIndex >= (counts[word.segmentId] ?? 0) ||
+            !validInterval(word.startSeconds, word.endSeconds)) {
+          return null;
+        }
+      }
+      for (final sentence in map.sentences) {
+        if (!counts.containsKey(sentence.segmentId) ||
+            sentence.sentenceIndex < 0 ||
+            !validInterval(sentence.startSeconds, sentence.endSeconds)) {
+          return null;
+        }
+      }
+      for (final entry in (alignment['wordTimes'] as List? ?? const [])) {
+        final times = entry as Map<String, dynamic>;
+        final count = counts[times['segmentId']];
+        final indices = times['wordIndices'] as List;
+        final starts = times['starts'] as List;
+        final matchedFraction = times['matchedFraction'] as num? ?? 1;
+        if (count == null ||
+            indices.length != starts.length ||
+            !starts.every((time) => time is num && time.isFinite) ||
+            !(matchedFraction >= 0 && matchedFraction <= 1)) {
+          return null;
+        }
+        var previous = -1;
+        for (final index in indices) {
+          if (index is! int || index <= previous || index >= count) return null;
+          previous = index;
+        }
+      }
+      return map;
+    } on TypeError {
+      return null;
+    } on FormatException {
+      return null;
+    }
   }
 
   static Future<SyncBackup> read(File file) => Isolate.run(() async {
@@ -151,11 +204,6 @@ class SyncBackup {
       Isolate.run(() => writeJsonFileAtomically(file, toJson()));
 }
 
-final _unicodeWhiteSpace = RegExp(
-  '[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a'
-  '\u2028\u2029\u202f\u205f\u3000]+',
-);
-
 String bookWordListSha256(Iterable<TextSegment> segments) {
   late Digest digest;
   final hash = sha256.startChunkedConversion(
@@ -169,12 +217,8 @@ String bookWordListSha256(Iterable<TextSegment> segments) {
 
   for (final segment in segments) {
     addFrame(segment.id);
-    addFrame(
-      segment.text
-          .split(_unicodeWhiteSpace)
-          .where((word) => word.isNotEmpty)
-          .join(' '),
-    );
+    // Hash the indexed tokens so differing parser or tokenizer output triggers a rebuild.
+    addFrame(tokenizeWords(segment.text).join(' '));
   }
   hash.close();
   return digest.toString();
