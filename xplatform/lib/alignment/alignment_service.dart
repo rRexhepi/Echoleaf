@@ -1,14 +1,14 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
-import 'package:crypto/crypto.dart';
-import 'package:path_provider/path_provider.dart';
-
+import '../persistence/json_file.dart';
 import '../persistence/library_storage.dart';
 import '../whisper/whisper_transcriber.dart';
 import 'aligner.dart';
 import 'alignment_types.dart';
+import 'sync_backup.dart';
+import 'transcript_cache.dart';
 
 class AlignStage {
   final String label;
@@ -22,6 +22,7 @@ class AlignStage {
 class AlignmentService {
   final LibraryStorage storage;
   final Aligner aligner;
+  final TranscriptCache transcriptCache;
   WhisperTranscriber? _transcriber;
   final WhisperTranscriber Function()? _transcriberFactory;
 
@@ -30,6 +31,7 @@ class AlignmentService {
     WhisperTranscriber? transcriber,
     Aligner? aligner,
     WhisperTranscriber Function()? transcriberFactory,
+    this.transcriptCache = const TranscriptCache(),
   })  : aligner = aligner ?? const Aligner(),
         _transcriber = transcriber,
         _transcriberFactory = transcriberFactory;
@@ -61,25 +63,23 @@ class AlignmentService {
       throw StateError('Audio file missing on disk: ${book.audioPath}');
     }
 
-    await for (final p in transcriber.downloadModel()) {
-      yield AlignStage(p.label, fraction: p.fraction);
-    }
-
     // Transcript cache, keyed by sha256(audio). Same audiobook attached to
     // a different book record, or re-aligned after replacing the EPUB, both
     // skip the multi-minute Whisper pass.
     yield const AlignStage('Hashing audio…', fraction: 0.02);
-    final audioHash = await _sha256OfFile(audioFile);
-    final cacheFile = await _transcriptCacheFile(audioHash);
+    final audioHash = await audioSha256(audioFile);
     List<AudioWord> audioWords = const [];
-    final cached = _readTranscriptCache(cacheFile);
+    final cached = await transcriptCache.read(audioHash);
     if (cached != null) {
-      audioWords = cached;
+      audioWords = cached.words;
       yield AlignStage(
-        'Loaded cached transcript (${cached.length} words).',
+        'Loaded cached transcript (${audioWords.length} words).',
         fraction: 0.95,
       );
     } else {
+      await for (final p in transcriber.downloadModel()) {
+        yield AlignStage(p.label, fraction: p.fraction);
+      }
       // Chunked transcribe is required, not optional: whisper loads the
       // chunk's WAV into a float buffer (4 B × 16 kHz × duration), so a
       // 25-hour audiobook would need ~5.7 GB if done in one pass. JIT
@@ -93,7 +93,13 @@ class AlignmentService {
       }
       // Write best-effort. A cache write failure shouldn't fail the align.
       try {
-        await _writeTranscriptCache(cacheFile, audioWords);
+        await transcriptCache.write(
+          audioHash,
+          AudioTranscript(
+            modelIdentifier: aligner.modelIdentifier,
+            words: audioWords,
+          ),
+        );
       } catch (_) {}
     }
 
@@ -101,6 +107,7 @@ class AlignmentService {
     final map = aligner.align(
       audio: audioWords,
       segments: book.segments,
+      transcriptModelIdentifier: cached?.modelIdentifier,
     );
 
     await storage.writeAlignment(book, map);
@@ -109,6 +116,108 @@ class AlignmentService {
       '${map.sentences.length} sentence anchors.',
       fraction: 1.0,
     );
+  }
+
+  Future<void> exportSyncBackup(
+    StoredBook book,
+    File destination, {
+    required String appVersion,
+    required double durationSeconds,
+  }) async {
+    final path = book.alignmentPath;
+    if (path == null || !await File(path).exists()) {
+      throw const FormatException('Sync this book before exporting a backup.');
+    }
+    final audio = await _attachedAudio(book);
+    final hash = await audioSha256(audio);
+    final file = File(path);
+    final alignment = await Isolate.run(
+      () async => await readJsonFile(file) as Map<String, dynamic>,
+    );
+    final model = alignment['modelIdentifier'];
+    final transcript = await transcriptCache.read(
+      hash,
+      legacyModelIdentifier: model is String && isSafeTranscriptModelId(model)
+          ? model
+          : Aligner.defaultModelIdentifier,
+    );
+    final segments = book.segments;
+    final bookHash = await Isolate.run(() => bookWordListSha256(segments));
+    await SyncBackup(
+      createdAt: DateTime.now().toUtc(),
+      app: (platform: Platform.operatingSystem, version: appVersion),
+      audio: (
+        sha256: hash,
+        durationSeconds: durationSeconds,
+        originalFileName:
+            book.audioOriginalFileName ?? audio.uri.pathSegments.last,
+      ),
+      transcript: transcript,
+      alignment: alignment,
+      book: (title: book.title, author: book.author, wordListSha256: bookHash),
+    ).write(destination);
+  }
+
+  Future<({AlignmentMap map, String path})> importSyncBackup(
+    StoredBook book,
+    File source,
+  ) async {
+    final backup = await SyncBackup.read(source);
+    final audio = await _attachedAudio(book);
+    final hash = await audioSha256(audio);
+    if (hash != backup.audio.sha256) {
+      throw const FormatException(
+        'This sync backup belongs to a different audiobook file.',
+      );
+    }
+
+    final segments = book.segments;
+    final localAligner = aligner;
+    final (map, json) = await Isolate.run(() {
+      AlignmentMap saved;
+      try {
+        saved = AlignmentMap.fromJson(backup.alignment);
+      } on TypeError {
+        throw const FormatException('Invalid alignment in this sync backup.');
+      }
+      if (bookWordListSha256(segments) == backup.book.wordListSha256) {
+        return (saved, backup.alignment);
+      }
+      final transcript = backup.transcript;
+      if (transcript == null || !transcript.isUsable) {
+        throw const FormatException(
+          'The book text differs and this sync backup has no usable transcript.',
+        );
+      }
+      final rebuilt = localAligner.align(
+        audio: transcript.words,
+        segments: segments,
+        transcriptModelIdentifier: transcript.modelIdentifier,
+      );
+      if (rebuilt.words.isEmpty) {
+        throw const FormatException(
+          'This sync backup’s transcript could not be aligned to the book text.',
+        );
+      }
+      return (rebuilt, rebuilt.toJson());
+    });
+
+    final transcript = backup.transcript;
+    if (transcript != null && transcript.isUsable) {
+      await transcriptCache.write(hash, transcript);
+    }
+    final path = await storage.writeAlignmentJson(book, json);
+    return (map: map, path: path);
+  }
+
+  Future<File> _attachedAudio(StoredBook book) async {
+    final path = book.audioPath;
+    if (path == null || !await File(path).exists()) {
+      throw const FormatException(
+        'Attach the audiobook file for this book first.',
+      );
+    }
+    return File(path);
   }
 
   /// Audio time the narrator says the given paragraph word.
@@ -129,7 +238,7 @@ class AlignmentService {
     required String segmentId,
     int wordIndex = 0,
   }) {
-    if (map.words.isEmpty || map.audioWordStarts.isEmpty) return null;
+    if (map.words.isEmpty) return null;
 
     // Build (segmentId -> [order index, cumulative word offset]) once. Word
     // counts use the same whitespace tokenization the aligner does so the
@@ -155,10 +264,10 @@ class AlignmentService {
       if (base == null) return null;
       return base + a.wordIndex;
     }
-    final ordered = map.words
-        .where((a) => segOrder.containsKey(a.segmentId) && a.audioIndex >= 0)
-        .toList()
-      ..sort((a, b) => globalOf(a)!.compareTo(globalOf(b)!));
+
+    final ordered =
+        map.words.where((a) => segOrder.containsKey(a.segmentId)).toList()
+          ..sort((a, b) => globalOf(a)!.compareTo(globalOf(b)!));
     if (ordered.isEmpty) return null;
 
     double timeForAudioIndex(int idx) {
@@ -168,6 +277,14 @@ class AlignmentService {
       }
       return map.audioWordStarts[idx];
     }
+
+    bool hasAudioIndex(WordAnchor anchor) =>
+        anchor.audioIndex >= 0 &&
+        anchor.audioIndex < map.audioWordStarts.length;
+
+    double anchorTime(WordAnchor anchor) => hasAudioIndex(anchor)
+        ? timeForAudioIndex(anchor.audioIndex)
+        : anchor.startSeconds;
 
     // Find the rightmost anchor with globalIdx <= target (prev), and the
     // leftmost with globalIdx >= target (next). Linear scan — even 10k
@@ -185,15 +302,19 @@ class AlignmentService {
 
     // Exact match on the prev anchor: skip the interpolation math.
     if (prev != null && globalOf(prev)! == targetGlobal) {
-      return timeForAudioIndex(prev.audioIndex);
+      return anchorTime(prev);
     }
 
     // Bracketed by two distinct anchors → interpolate in audio-index space.
     if (prev != null && next != null && prev != next) {
       final bookSpan = globalOf(next)! - globalOf(prev)!;
-      final audioSpan = next.audioIndex - prev.audioIndex;
       if (bookSpan > 0) {
         final fraction = (targetGlobal - globalOf(prev)!) / bookSpan;
+        if (!hasAudioIndex(prev) || !hasAudioIndex(next)) {
+          return prev.startSeconds +
+              fraction * (next.startSeconds - prev.startSeconds);
+        }
+        final audioSpan = next.audioIndex - prev.audioIndex;
         final audioIdx =
             (prev.audioIndex + fraction * audioSpan).round();
         return timeForAudioIndex(audioIdx);
@@ -210,63 +331,14 @@ class AlignmentService {
     if (neighborPos >= 0 && neighborPos < ordered.length) {
       final neighbor = ordered[neighborPos];
       final bookSpan = (globalOf(anchor)! - globalOf(neighbor)!).abs();
-      final audioSpan = (anchor.audioIndex - neighbor.audioIndex).abs();
-      if (bookSpan > 0) {
+      if (bookSpan > 0 && hasAudioIndex(anchor) && hasAudioIndex(neighbor)) {
+        final audioSpan = (anchor.audioIndex - neighbor.audioIndex).abs();
         final rate = audioSpan / bookSpan;
         final delta = targetGlobal - globalOf(anchor)!;
         final audioIdx = (anchor.audioIndex + delta * rate).round();
         return timeForAudioIndex(audioIdx);
       }
     }
-    return timeForAudioIndex(anchor.audioIndex);
+    return anchorTime(anchor);
   }
-}
-
-/// Streaming sha256 of a file. Reads in 1 MB chunks so a 100+ MB M4B
-/// doesn't sit in memory just to compute its hash.
-Future<String> _sha256OfFile(File f) async {
-  final digest = await sha256.bind(f.openRead()).first;
-  return digest.toString();
-}
-
-Future<File> _transcriptCacheFile(String sha256Hex) async {
-  final base = await getApplicationSupportDirectory();
-  final dir = Directory('${base.path}/transcript_cache');
-  if (!dir.existsSync()) dir.createSync(recursive: true);
-  return File('${dir.path}/$sha256Hex.json');
-}
-
-// Bump this whenever the transcription pipeline changes in a way that
-// makes previously-cached transcripts no longer correct — caches with a
-// different version are silently ignored, forcing a fresh transcription.
-//
-// History:
-//  - v1: initial release (600s chunks; Whisper truncating to 30s; word
-//        timestamps collapsed to chunk boundaries).
-//  - v2: 30s chunks, linear timestamp fallback.
-const int _kTranscriptCacheVersion = 2;
-
-List<AudioWord>? _readTranscriptCache(File f) {
-  if (!f.existsSync()) return null;
-  try {
-    final json = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
-    final v = json['version'];
-    if (v is! int || v != _kTranscriptCacheVersion) return null;
-    final list = (json['words'] as List)
-        .map((e) => AudioWord.fromJson(e as Map<String, dynamic>))
-        .toList(growable: false);
-    return list;
-  } catch (_) {
-    // Corrupted cache — pretend it doesn't exist; the next write replaces it.
-    return null;
-  }
-}
-
-Future<void> _writeTranscriptCache(File f, List<AudioWord> words) async {
-  final tmp = File('${f.path}.part');
-  await tmp.writeAsString(jsonEncode({
-    'version': _kTranscriptCacheVersion,
-    'words': words.map((w) => w.toJson()).toList(growable: false),
-  }));
-  await tmp.rename(f.path);
 }

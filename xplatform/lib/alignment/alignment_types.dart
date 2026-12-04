@@ -119,7 +119,7 @@ class AlignmentMap {
         'words': words.map((w) => w.toJson()).toList(growable: false),
         'sentences': sentences.map((s) => s.toJson()).toList(growable: false),
         'audioWordStarts': audioWordStarts,
-        'createdAt': _iso8601Z(createdAt),
+        'createdAt': iso8601UtcSeconds(createdAt),
         'modelIdentifier': modelIdentifier,
       };
 
@@ -129,7 +129,7 @@ class AlignmentMap {
 /// Swift's JSONEncoder.dateEncodingStrategy = .iso8601 emits e.g.
 /// "2026-05-07T17:42:57Z" — UTC, second precision, trailing Z. Match that
 /// so files written on either platform round-trip identically.
-String _iso8601Z(DateTime dt) {
+String iso8601UtcSeconds(DateTime dt) {
   final u = dt.toUtc();
   String two(int n) => n.toString().padLeft(2, '0');
   return '${u.year.toString().padLeft(4, '0')}-${two(u.month)}-${two(u.day)}'

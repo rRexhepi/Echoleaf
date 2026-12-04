@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'package:path_provider/path_provider.dart';
 
 import '../alignment/alignment_types.dart';
+import 'json_file.dart';
 
 /// Per-book on-disk record under the platform's application support dir:
 /// `Books/<id>/book.epub`, `book.json` (metadata + segments),
@@ -19,6 +20,7 @@ class StoredBook {
   final List<TextSegment> segments;
   final String? coverPath;
   final String? audioPath;
+  final String? audioOriginalFileName;
   final String? alignmentPath;
   final DateTime addedAt;
   final int currentSegmentIndex;
@@ -32,6 +34,7 @@ class StoredBook {
     required this.segments,
     this.coverPath,
     this.audioPath,
+    this.audioOriginalFileName,
     this.alignmentPath,
     required this.addedAt,
     this.currentSegmentIndex = 0,
@@ -53,6 +56,7 @@ class StoredBook {
         segments: segments,
         coverPath: coverPath,
         audioPath: audioPath ?? this.audioPath,
+        audioOriginalFileName: audioOriginalFileName,
         alignmentPath: alignmentPath ?? this.alignmentPath,
         addedAt: addedAt,
         currentSegmentIndex: currentSegmentIndex ?? this.currentSegmentIndex,
@@ -70,6 +74,8 @@ class StoredBook {
             .toList(growable: false),
         'coverPath': coverPath,
         'audioPath': audioPath,
+        if (audioOriginalFileName != null)
+          'audioOriginalFileName': audioOriginalFileName,
         'alignmentPath': alignmentPath,
         'addedAt': addedAt.toUtc().toIso8601String(),
         'currentSegmentIndex': currentSegmentIndex,
@@ -90,6 +96,7 @@ class StoredBook {
             .toList(growable: false),
         coverPath: j['coverPath'] as String?,
         audioPath: j['audioPath'] as String?,
+        audioOriginalFileName: j['audioOriginalFileName'] as String?,
         alignmentPath: j['alignmentPath'] as String?,
         addedAt: DateTime.parse(j['addedAt'] as String),
         currentSegmentIndex: (j['currentSegmentIndex'] as int?) ?? 0,
@@ -100,6 +107,8 @@ class StoredBook {
 
 class LibraryStorage {
   Directory? _root;
+
+  LibraryStorage({Directory? root}) : _root = root;
 
   Future<Directory> _ensureRoot() async {
     if (_root != null) return _root!;
@@ -138,8 +147,7 @@ class LibraryStorage {
 
   Future<void> save(StoredBook book) async {
     final dir = await bookDir(book.id);
-    await File('${dir.path}/book.json')
-        .writeAsString(jsonEncode(book.toJson()));
+    await writeJsonFileAtomically(File('${dir.path}/book.json'), book.toJson());
   }
 
   /// Load a single book by id. Returns null if the manifest is missing
@@ -173,13 +181,16 @@ class LibraryStorage {
     return Isolate.run(() => AlignmentMap.fromJsonString(json));
   }
 
-  Future<String> writeAlignment(
+  Future<String> writeAlignment(StoredBook book, AlignmentMap map) =>
+      writeAlignmentJson(book, map.toJson());
+
+  Future<String> writeAlignmentJson(
     StoredBook book,
-    AlignmentMap map,
+    Map<String, dynamic> json,
   ) async {
     final dir = await bookDir(book.id);
     final f = File('${dir.path}/alignment.json');
-    await f.writeAsString(map.toJsonString());
+    await Isolate.run(() => writeJsonFileAtomically(f, json));
     return f.path;
   }
 }

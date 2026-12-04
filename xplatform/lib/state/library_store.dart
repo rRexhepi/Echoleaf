@@ -62,17 +62,20 @@ class AlignmentJob extends ChangeNotifier {
 
 class LibraryStore extends ChangeNotifier {
   final LibraryStorage storage;
-  final AlignmentService alignment;
+  final AlignmentService? _alignment;
+  late final AlignmentService alignment =
+      _alignment ?? AlignmentService(storage: storage);
   final List<StoredBook> _books = [];
   final Map<String, AlignmentJob> _alignmentJobs = {};
+  final Map<String, Completer<void>> _audioOperations = {};
+  final Map<String, Future<void>> _bookWrites = {};
   bool _loaded = false;
   bool _importing = false;
   String? _lastError;
 
   LibraryStore({LibraryStorage? storage, AlignmentService? alignment})
-      : storage = storage ?? LibraryStorage(),
-        alignment = alignment ??
-            AlignmentService(storage: storage ?? LibraryStorage());
+    : storage = storage ?? alignment?.storage ?? LibraryStorage(),
+      _alignment = alignment;
 
   List<StoredBook> get books => List.unmodifiable(_books);
   bool get isImporting => _importing;
@@ -84,6 +87,36 @@ class LibraryStore extends ChangeNotifier {
   bool isAligning(String bookId) {
     final j = _alignmentJobs[bookId];
     return j != null && !j.isCompleted;
+  }
+
+  bool isAudioBusy(String bookId) =>
+      _audioOperations.containsKey(bookId) || isAligning(bookId);
+
+  Future<void>? pendingAudioOperation(String bookId) =>
+      _audioOperations[bookId]?.future;
+
+  StoredBook latestBook(StoredBook fallback) => _books.firstWhere(
+    (book) => book.id == fallback.id,
+    orElse: () => fallback,
+  );
+
+  Future<T> _withAudioOperation<T>(
+    StoredBook book,
+    Future<T> Function(StoredBook) operation,
+  ) async {
+    if (isAudioBusy(book.id)) {
+      throw const FormatException(
+        'An audio sync operation is already in progress.',
+      );
+    }
+    final settled = Completer<void>();
+    _audioOperations[book.id] = settled;
+    try {
+      return await operation(latestBook(book));
+    } finally {
+      _audioOperations.remove(book.id);
+      settled.complete();
+    }
   }
 
   Future<void> load() async {
@@ -228,18 +261,33 @@ class LibraryStore extends ChangeNotifier {
     }
   }
 
-  Future<StoredBook> attachAudio(StoredBook book, File audio) async {
-    final dir = await storage.bookDir(book.id);
-    final ext = audio.path.split('.').last;
-    final dest = File('${dir.path}/audiobook.$ext');
-
-    _clearStaleAudioArtifacts(dir);
-    await audio.copy(dest.path);
-
-    final updated = _withReplacedAudio(book, audioPath: dest.path);
-    await _replace(updated);
-    return updated;
-  }
+  Future<StoredBook> attachAudio(
+    StoredBook book,
+    File audio, {
+    String? originalFileName,
+  }) => _withAudioOperation(book, (current) async {
+    final dir = await storage.bookDir(current.id);
+    final sourceName = audio.uri.pathSegments.last;
+    final dot = sourceName.lastIndexOf('.');
+    final extension = dot > 0 ? sourceName.substring(dot) : '';
+    final dest = File('${dir.path}/audiobook$extension');
+    final incoming = File('${dir.path}/audiobook.incoming');
+    try {
+      await audio.copy(incoming.path);
+      await incoming.rename(dest.path);
+    } finally {
+      if (await incoming.exists()) await incoming.delete();
+    }
+    _clearStaleAudioArtifacts(dir, except: dest.uri.pathSegments.last);
+    return _updateBook(
+      current,
+      (latest) => _withReplacedAudio(
+        latest,
+        audioPath: dest.path,
+        originalFileName: originalFileName ?? sourceName,
+      ),
+    );
+  });
 
   /// Multi-part attach (desktop): parts are ordered, stitched with ffmpeg's
   /// concat demuxer (lossless stream copy) into `audiobook.incoming.<ext>`,
@@ -247,8 +295,18 @@ class LibraryStore extends ChangeNotifier {
   /// temp-then-retire dance as the Swift app, so a failed stitch leaves the
   /// current audiobook and its alignment untouched. Part offsets land beside
   /// the audio in `chapters.json` (parity with Swift's AudiobookChapters).
-  Future<StoredBook> attachAudioParts(StoredBook book, List<File> parts) async {
+  Future<StoredBook> attachAudioParts(StoredBook book, List<File> parts) {
     if (parts.length == 1) return attachAudio(book, parts.single);
+    return _withAudioOperation(
+      book,
+      (current) => _attachAudioParts(current, parts),
+    );
+  }
+
+  Future<StoredBook> _attachAudioParts(
+    StoredBook book,
+    List<File> parts,
+  ) async {
     final ordered = await orderedAudioParts(parts);
 
     String extOf(File f) => f.path.split('.').last.toLowerCase();
@@ -292,9 +350,10 @@ class LibraryStore extends ChangeNotifier {
     await File('${dir.path}/chapters.json')
         .writeAsString(jsonEncode({'chapters': chapters}));
 
-    final updated = _withReplacedAudio(book, audioPath: dest.path);
-    await _replace(updated);
-    return updated;
+    return _updateBook(
+      book,
+      (latest) => _withReplacedAudio(latest, audioPath: dest.path),
+    );
   }
 
   /// The parts in playback order: by track-number tag when every part
@@ -334,7 +393,8 @@ class LibraryStore extends ChangeNotifier {
       if (entity is! File) continue;
       final name = entity.uri.pathSegments.last;
       if (name == except) continue;
-      if (name.startsWith('audiobook.') ||
+      if (name == 'audiobook' ||
+          name.startsWith('audiobook.') ||
           name == 'alignment.json' ||
           name == 'chapters.json') {
         try {
@@ -346,35 +406,73 @@ class LibraryStore extends ChangeNotifier {
 
   /// `copyWith` can't set `alignmentPath` back to null (its `?? this.x`
   /// keeps the old value when you pass null), so we build directly.
-  StoredBook _withReplacedAudio(StoredBook book, {required String audioPath}) =>
-      StoredBook(
-        id: book.id,
-        title: book.title,
-        author: book.author,
-        segments: book.segments,
-        coverPath: book.coverPath,
-        audioPath: audioPath,
-        alignmentPath: null,
-        addedAt: book.addedAt,
-        currentSegmentIndex: book.currentSegmentIndex,
-        currentPageInChapter: book.currentPageInChapter,
-        currentAudioSeconds: book.currentAudioSeconds,
-      );
+  StoredBook _withReplacedAudio(
+    StoredBook book, {
+    required String audioPath,
+    String? originalFileName,
+  }) => StoredBook(
+    id: book.id,
+    title: book.title,
+    author: book.author,
+    segments: book.segments,
+    coverPath: book.coverPath,
+    audioPath: audioPath,
+    audioOriginalFileName: originalFileName,
+    alignmentPath: null,
+    addedAt: book.addedAt,
+    currentSegmentIndex: book.currentSegmentIndex,
+    currentPageInChapter: book.currentPageInChapter,
+    currentAudioSeconds: book.currentAudioSeconds,
+  );
 
   Future<AlignmentMap?> loadAlignment(StoredBook book) =>
       storage.loadAlignment(book);
+
+  Future<void> exportSyncBackup(
+    StoredBook book,
+    File destination, {
+    required String appVersion,
+    required double durationSeconds,
+  }) => _withAudioOperation(
+    book,
+    (current) => alignment.exportSyncBackup(
+      current,
+      destination,
+      appVersion: appVersion,
+      durationSeconds: durationSeconds,
+    ),
+  );
+
+  Future<({StoredBook book, AlignmentMap map})> importSyncBackup(
+    StoredBook book,
+    File source,
+  ) => _withAudioOperation(book, (current) async {
+    final restored = await alignment.importSyncBackup(current, source);
+    final updated = current.alignmentPath == restored.path
+        ? latestBook(current)
+        : await _updateBook(
+            current,
+            (latest) => latest.copyWith(alignmentPath: restored.path),
+          );
+    return (book: updated, map: restored.map);
+  });
 
   /// Returns the existing job for [book] if one is in flight, otherwise
   /// starts a new one. Detached from the caller — survives UI disposal.
   AlignmentJob startAlignment(StoredBook book) {
     final existing = _alignmentJobs[book.id];
     if (existing != null && !existing.isCompleted) return existing;
+    if (_audioOperations.containsKey(book.id)) {
+      throw const FormatException(
+        'An audio sync operation is already in progress.',
+      );
+    }
     final job = AlignmentJob(book.id);
     _alignmentJobs[book.id] = job;
     notifyListeners();
     // Detached: errors are routed through job._fail, not rethrown.
     // ignore: discarded_futures
-    _runAlignmentJob(book, job);
+    _runAlignmentJob(latestBook(book), job);
     return job;
   }
 
@@ -388,14 +486,11 @@ class LibraryStore extends ChangeNotifier {
         await _runAlignmentInline(book, job);
       }
       final dir = await storage.bookDir(book.id);
-      final fresh = _books.firstWhere(
-        (b) => b.id == book.id,
-        orElse: () => book,
+      await _updateBook(
+        book,
+        (latest) =>
+            latest.copyWith(alignmentPath: '${dir.path}/alignment.json'),
       );
-      final updated = fresh.copyWith(
-        alignmentPath: '${dir.path}/alignment.json',
-      );
-      await _replace(updated);
       job._complete();
     } catch (e, st) {
       debugPrint('alignment error for ${book.id}: $e\n$st');
@@ -404,7 +499,9 @@ class LibraryStore extends ChangeNotifier {
       // Drop on the next microtask so subscribers attached during the
       // final emit still see the close event.
       scheduleMicrotask(() {
-        _alignmentJobs.remove(book.id);
+        if (identical(_alignmentJobs[book.id], job)) {
+          _alignmentJobs.remove(book.id);
+        }
         notifyListeners();
       });
     }
@@ -512,19 +609,39 @@ class LibraryStore extends ChangeNotifier {
     int? pageInChapter,
     double? audioSeconds,
   }) async {
-    final updated = book.copyWith(
-      currentSegmentIndex: segmentIndex,
-      currentPageInChapter: pageInChapter,
-      currentAudioSeconds: audioSeconds,
+    await _updateBook(
+      book,
+      (latest) => latest.copyWith(
+        currentSegmentIndex: segmentIndex,
+        currentPageInChapter: pageInChapter,
+        currentAudioSeconds: audioSeconds,
+      ),
+      notify: false,
     );
-    await _replace(updated, notify: false);
   }
 
-  Future<void> _replace(StoredBook updated, {bool notify = true}) async {
-    final i = _books.indexWhere((b) => b.id == updated.id);
-    if (i >= 0) _books[i] = updated;
-    await storage.save(updated);
-    if (notify) notifyListeners();
+  Future<StoredBook> _updateBook(
+    StoredBook book,
+    StoredBook Function(StoredBook) update, {
+    bool notify = true,
+  }) async {
+    final previous = _bookWrites[book.id];
+    final write = () async {
+      await previous;
+      final updated = update(latestBook(book));
+      await storage.save(updated);
+      final index = _books.indexWhere((entry) => entry.id == book.id);
+      if (index >= 0) _books[index] = updated;
+      if (notify) notifyListeners();
+      return updated;
+    }();
+    final tail = write.then<void>((_) {}, onError: (Object _) {});
+    _bookWrites[book.id] = tail;
+    try {
+      return await write;
+    } finally {
+      if (identical(_bookWrites[book.id], tail)) _bookWrites.remove(book.id);
+    }
   }
 
   Future<String> bookDirPath(StoredBook book) async {
@@ -537,35 +654,40 @@ class LibraryStore extends ChangeNotifier {
     _lastError = null;
     notifyListeners();
     try {
-      final dir = await storage.bookDir(book.id);
-      final epubFile = File('${dir.path}/book.epub');
-      if (!epubFile.existsSync()) {
-        _lastError = 'Stored EPUB not found. The book may have been imported '
-            'from a different format.';
-        return null;
-      }
-      final imported = await const EPUBImporter().importBook(epubFile);
-      String? coverPath = book.coverPath;
-      if (imported.coverImageData != null) {
-        final c = File('${dir.path}/cover');
-        await c.writeAsBytes(imported.coverImageData!);
-        coverPath = c.path;
-      }
-      final updated = StoredBook(
-        id: book.id,
-        title: imported.title,
-        author: imported.author,
-        segments: imported.segments,
-        coverPath: coverPath,
-        audioPath: book.audioPath,
-        alignmentPath: book.alignmentPath,
-        addedAt: book.addedAt,
-        currentSegmentIndex: book.currentSegmentIndex,
-        currentPageInChapter: book.currentPageInChapter,
-        currentAudioSeconds: book.currentAudioSeconds,
-      );
-      await _replace(updated);
-      return updated;
+      return await _withAudioOperation(book, (current) async {
+        final dir = await storage.bookDir(current.id);
+        final epubFile = File('${dir.path}/book.epub');
+        if (!epubFile.existsSync()) {
+          _lastError =
+              'Stored EPUB not found. The book may have been imported '
+              'from a different format.';
+          return null;
+        }
+        final imported = await const EPUBImporter().importBook(epubFile);
+        String? coverPath = current.coverPath;
+        if (imported.coverImageData != null) {
+          final c = File('${dir.path}/cover');
+          await c.writeAsBytes(imported.coverImageData!);
+          coverPath = c.path;
+        }
+        return _updateBook(
+          current,
+          (latest) => StoredBook(
+            id: latest.id,
+            title: imported.title,
+            author: imported.author,
+            segments: imported.segments,
+            coverPath: coverPath,
+            audioPath: latest.audioPath,
+            audioOriginalFileName: latest.audioOriginalFileName,
+            alignmentPath: latest.alignmentPath,
+            addedAt: latest.addedAt,
+            currentSegmentIndex: latest.currentSegmentIndex,
+            currentPageInChapter: latest.currentPageInChapter,
+            currentAudioSeconds: latest.currentAudioSeconds,
+          ),
+        );
+      });
     } catch (e) {
       _lastError = 'Re-import failed: $e';
       return null;

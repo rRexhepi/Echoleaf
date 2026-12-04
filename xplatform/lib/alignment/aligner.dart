@@ -43,21 +43,24 @@ class AudioWord {
 /// never anchor. Anchors that drift wildly from the median audio-per-book
 /// ratio get filtered.
 class Aligner {
+  static const defaultModelIdentifier = 'openai_whisper-base.en';
   final String modelIdentifier;
   final int lookahead;
   static const int _searchHorizon = 800;
 
   const Aligner({
-    this.modelIdentifier = 'openai_whisper-base.en',
+    this.modelIdentifier = defaultModelIdentifier,
     this.lookahead = 10,
   });
 
   AlignmentMap align({
     required List<AudioWord> audio,
     required List<TextSegment> segments,
+    String? transcriptModelIdentifier,
   }) {
+    final model = transcriptModelIdentifier ?? modelIdentifier;
     final bookWords = _buildBookWords(segments);
-    if (bookWords.isEmpty || audio.isEmpty) return _empty();
+    if (bookWords.isEmpty || audio.isEmpty) return _empty(model);
 
     final normalizedAudio = _normalizeAudio(audio);
     final (bookFreq, audioFreq) =
@@ -65,7 +68,7 @@ class Aligner {
 
     final anchors =
         _findAnchorPairs(bookWords, normalizedAudio, bookFreq, audioFreq);
-    if (anchors.isEmpty) return _empty();
+    if (anchors.isEmpty) return _empty(model);
 
     final validated = _filterDriftedAnchors(anchors);
     final wordAnchors =
@@ -79,7 +82,7 @@ class Aligner {
       sentences: sentences,
       audioWordStarts: audioWordStarts,
       createdAt: DateTime.now().toUtc(),
-      modelIdentifier: modelIdentifier,
+      modelIdentifier: model,
     );
   }
 
@@ -145,7 +148,7 @@ class Aligner {
     return out;
   }
 
-  AlignmentMap _empty() => AlignmentMap(
+  AlignmentMap _empty(String modelIdentifier) => AlignmentMap(
         words: const [],
         sentences: const [],
         audioWordStarts: const [],

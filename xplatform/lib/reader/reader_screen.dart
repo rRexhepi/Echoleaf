@@ -6,9 +6,13 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../alignment/alignment_service.dart';
 import '../alignment/alignment_types.dart';
+import '../alignment/sync_backup.dart';
 import '../annotations/annotation_store.dart';
 import '../annotations/annotation_types.dart';
 import '../audio/audio_player.dart';
@@ -104,6 +108,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   late final AnnotationStore _annotations;
   AlignmentMap? _alignment;
   bool _aligning = false;
+  bool _audioOperationInProgress = false;
   // First-run alignment shows a fullscreen overlay (matches iOS
   // `alignmentFullscreen`). Dismissing it via "Continue in background"
   // leaves the inline `_AlignBanner` running.
@@ -133,7 +138,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   @override
   void initState() {
     super.initState();
-    _book = widget.book;
+    _book = widget.store.latestBook(widget.book);
     _annotations = AnnotationStore(storage: widget.store.storage, book: _book);
     _annotations.load();
     _segmentIndex = _book.currentSegmentIndex.clamp(
@@ -151,27 +156,69 @@ class _ReaderScreenState extends State<ReaderScreen> {
         CurlPageController(initialPage: _globalIndex(_segmentIndex, saved));
     widget.onOpened?.call(_book.id);
     _player.initSession();
-    if (_book.audioPath != null) {
-      _player
-          .loadFile(_book.audioPath!,
-              bookId: _book.id, title: _book.title, author: _book.author)
-          .then((_) {
-        if (_book.currentAudioSeconds != null) {
-          _player.seekSeconds(_book.currentAudioSeconds!);
-        }
-      });
-    }
-    if (_book.alignmentPath != null) {
-      widget.store.loadAlignment(_book).then((map) {
-        if (mounted) setState(() => _alignment = map);
-      });
-    }
+    _loadInitialAudioState();
     final existing = widget.store.alignmentJobFor(_book.id);
     if (existing != null && !existing.isCompleted) {
       _attachToAlignmentJob(existing, showFullscreen: false);
     }
     _progressTimer =
         Timer.periodic(const Duration(seconds: 2), (_) => _persistProgress());
+  }
+
+  Future<void> _loadInitialAudioState() async {
+    final pending = widget.store.pendingAudioOperation(_book.id);
+    if (pending != null) {
+      await pending;
+      if (!mounted) return;
+      final current = widget.store.latestBook(_book);
+      final textChanged = !identical(_book.segments, current.segments);
+      setState(() {
+        _book = current;
+        if (textChanged) {
+          _pagesBySegment.clear();
+          _rebuildFlatIndex();
+          _segmentIndex = _segmentIndex.clamp(0, _book.segments.length - 1);
+          _pageInChapter = _pageInChapter.clamp(
+            0,
+            _pagesForCurrentChapter().length - 1,
+          );
+        }
+      });
+      if (textChanged) {
+        final page = _globalIndex(_segmentIndex, _pageInChapter);
+        _pageController.jumpToPage(_spreadMode ? page & ~1 : page);
+      }
+    }
+    final opened = _book;
+    final audioPath = opened.audioPath;
+    if (audioPath != null) {
+      unawaited(
+        _player
+            .loadFile(
+              audioPath,
+              bookId: opened.id,
+              title: opened.title,
+              author: opened.author,
+            )
+            .then((_) {
+              final seconds = opened.currentAudioSeconds;
+              if (mounted && identical(_book, opened) && seconds != null) {
+                return _player.seekSeconds(seconds);
+              }
+            }),
+      );
+    }
+    if (opened.alignmentPath == null) return;
+    try {
+      final map = await widget.store.loadAlignment(opened);
+      if (mounted && identical(_book, opened) && _alignment == null) {
+        setState(() => _alignment = map);
+      }
+    } catch (error) {
+      if (mounted && identical(_book, opened) && _alignment == null) {
+        _showAudioMessage('Could not load sync: $error');
+      }
+    }
   }
 
   Future<void> _persistProgress() async {
@@ -298,78 +345,190 @@ class _ReaderScreenState extends State<ReaderScreen> {
     });
   }
 
-  Future<void> _attachAudio() async {
-    // Android: SAF greys out `.m4b` under `FileType.custom` (no registered
-    // MIME), so we go `FileType.audio` to get the `audio/*` view that
-    // surfaces every audiobook format. Single-file only until the
-    // MediaCodec re-mux lands (no ffmpeg on Android to stitch parts).
-    // Desktop (Linux/Windows): file_picker drives zenity/kdialog and its
-    // `audio/*` MIME filter also drops `.m4b` on most installs, so we go
-    // back to explicit extensions there. Multi-select covers mp3-folder
-    // audiobooks — parts get stitched into one file.
-    final result = Platform.isAndroid
-        ? await FilePicker.platform.pickFiles(type: FileType.audio)
-        : await FilePicker.platform.pickFiles(
-            type: FileType.custom,
-            allowedExtensions: const [
-              'm4b', 'm4a', 'mp3', 'wav', 'aac',
-              'flac', 'ogg', 'opus', 'mp4',
-            ],
-            allowMultiple: true,
-          );
-    if (result == null) return;
-    final files = [
-      for (final f in result.files)
-        if (f.path != null) File(f.path!),
-    ];
-    if (files.isEmpty) return;
+  bool get _audioActionsBusy =>
+      _audioOperationInProgress ||
+      _aligning ||
+      widget.store.isAudioBusy(_book.id);
 
-    final StoredBook updated;
-    if (files.length > 1) {
-      final ordered = await widget.store.orderedAudioParts(files);
-      if (!mounted) return;
-      final listing = [
-        for (var i = 0; i < ordered.length; i++)
-          '${i + 1}. ${ordered[i].uri.pathSegments.last}',
-      ].join('\n');
-      final confirmed = await showAppConfirmDialog(
-        context: context,
-        title: 'Stitch ${ordered.length} files into one audiobook?',
-        message: listing,
-        confirmLabel: 'Stitch in this order',
-      );
-      if (!confirmed || !mounted) return;
-      try {
-        updated = await widget.store.attachAudioParts(_book, ordered);
-      } catch (e) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Stitch failed: $e')),
-        );
-        return;
-      }
-    } else {
-      updated = await widget.store.attachAudio(_book, files.single);
+  void _showAudioMessage(String message) {
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
     }
-    if (!mounted) return;
-    setState(() {
-      _book = updated;
-      // Drop the in-memory alignment too — `attachAudio` already deleted
-      // the JSON and cleared the StoredBook's alignmentPath, but the
-      // reader holds its own cached `_alignment` that gates "Play from
-      // here" / "Re-align" labels. Without this, the reader keeps showing
-      // "Re-align" against stale word anchors.
-      _alignment = null;
-    });
-    await _player.loadFile(
-      updated.audioPath!,
-      bookId: _book.id,
-      title: _book.title,
-      author: _book.author,
-    );
   }
 
+  Future<void> _performAudioAction(
+    String failure,
+    Future<void> Function() action,
+  ) async {
+    if (_audioActionsBusy) {
+      _showAudioMessage('An audio sync operation is already in progress.');
+      return;
+    }
+    setState(() => _audioOperationInProgress = true);
+    try {
+      await action();
+    } on FormatException catch (error) {
+      _showAudioMessage('$failure. ${error.message}');
+    } catch (error) {
+      _showAudioMessage('$failure. $error');
+    } finally {
+      if (mounted) setState(() => _audioOperationInProgress = false);
+    }
+  }
+
+  Future<void> _attachAudio() =>
+      _performAudioAction('Could not attach audiobook', () async {
+        // Android: SAF greys out `.m4b` under `FileType.custom` (no registered
+        // MIME), so we go `FileType.audio` to get the `audio/*` view that
+        // surfaces every audiobook format. Single-file only until the
+        // MediaCodec re-mux lands (no ffmpeg on Android to stitch parts).
+        // Desktop (Linux/Windows): file_picker drives zenity/kdialog and its
+        // `audio/*` MIME filter also drops `.m4b` on most installs, so we go
+        // back to explicit extensions there. Multi-select covers mp3-folder
+        // audiobooks — parts get stitched into one file.
+        final result = Platform.isAndroid
+            ? await FilePicker.platform.pickFiles(type: FileType.audio)
+            : await FilePicker.platform.pickFiles(
+                type: FileType.custom,
+                allowedExtensions: const [
+                  'm4b',
+                  'm4a',
+                  'mp3',
+                  'wav',
+                  'aac',
+                  'flac',
+                  'ogg',
+                  'opus',
+                  'mp4',
+                ],
+                allowMultiple: true,
+              );
+        if (result == null || !mounted) return;
+        final picks = result.files.where((file) => file.path != null).toList();
+        final files = [for (final f in picks) File(f.path!)];
+        if (files.isEmpty) return;
+
+        final StoredBook updated;
+        if (files.length > 1) {
+          final ordered = await widget.store.orderedAudioParts(files);
+          if (!mounted) return;
+          final listing = [
+            for (var i = 0; i < ordered.length; i++)
+              '${i + 1}. ${ordered[i].uri.pathSegments.last}',
+          ].join('\n');
+          final confirmed = await showAppConfirmDialog(
+            context: context,
+            title: 'Stitch ${ordered.length} files into one audiobook?',
+            message: listing,
+            confirmLabel: 'Stitch in this order',
+          );
+          if (!confirmed || !mounted) return;
+          updated = await widget.store.attachAudioParts(_book, ordered);
+        } else {
+          updated = await widget.store.attachAudio(
+            _book,
+            files.single,
+            originalFileName: picks.single.name,
+          );
+        }
+        if (!mounted) return;
+        setState(() {
+          _book = updated;
+          // Drop the in-memory alignment too — `attachAudio` already deleted
+          // the JSON and cleared the StoredBook's alignmentPath, but the
+          // reader holds its own cached `_alignment` that gates "Play from
+          // here" / "Re-align" labels. Without this, the reader keeps showing
+          // "Re-align" against stale word anchors.
+          _alignment = null;
+        });
+        await _player.loadFile(
+          updated.audioPath!,
+          bookId: _book.id,
+          title: _book.title,
+          author: _book.author,
+        );
+      });
+
+  double get _audioDurationSeconds =>
+      (_player.duration?.inMicroseconds ?? 0) / Duration.microsecondsPerSecond;
+
+  Future<void> _exportSyncBackup() =>
+      _performAudioAction('Could not export sync backup', () async {
+        final fileName = syncBackupFileName(_book.title);
+        if (Platform.isAndroid || Platform.isIOS) {
+          final box = context.findRenderObject() as RenderBox;
+          final origin = box.localToGlobal(Offset.zero) & box.size;
+          final temp = await (await getTemporaryDirectory()).createTemp(
+            'sync-backup-',
+          );
+          try {
+            final file = File('${temp.path}/$fileName');
+            await widget.store.exportSyncBackup(
+              _book,
+              file,
+              appVersion: (await PackageInfo.fromPlatform()).version,
+              durationSeconds: _audioDurationSeconds,
+            );
+            if (!mounted) return;
+            await SharePlus.instance.share(
+              ShareParams(
+                files: [XFile(file.path, mimeType: 'application/json')],
+                title: 'Export sync backup',
+                sharePositionOrigin: origin,
+              ),
+            );
+          } finally {
+            await temp.delete(recursive: true);
+          }
+          return;
+        }
+
+        final path = await FilePicker.platform.saveFile(
+          dialogTitle: 'Export sync backup',
+          fileName: fileName,
+          type: FileType.custom,
+          allowedExtensions: ['json'],
+          lockParentWindow: true,
+        );
+        if (path == null || !mounted) return;
+        await widget.store.exportSyncBackup(
+          _book,
+          File(path),
+          appVersion: (await PackageInfo.fromPlatform()).version,
+          durationSeconds: _audioDurationSeconds,
+        );
+        _showAudioMessage('Sync backup exported.');
+      });
+
+  Future<void> _importSyncBackup() =>
+      _performAudioAction('Could not import sync backup', () async {
+        final result = await FilePicker.platform.pickFiles(
+          dialogTitle: 'Import sync backup',
+          type: Platform.isAndroid ? FileType.any : FileType.custom,
+          allowedExtensions: Platform.isAndroid ? null : ['json'],
+          lockParentWindow: true,
+        );
+        if (result == null || !mounted) return;
+        final path = result.files.single.path;
+        if (path == null) {
+          throw const FormatException('The selected file is unavailable.');
+        }
+        final restored = await widget.store.importSyncBackup(_book, File(path));
+        if (!mounted) return;
+        setState(() {
+          _book = restored.book;
+          _alignment = restored.map;
+        });
+        _showAudioMessage('Sync backup imported.');
+      });
+
   Future<void> _runAlign() async {
+    if (_audioActionsBusy) {
+      _showAudioMessage('An audio sync operation is already in progress.');
+      return;
+    }
     final job = widget.store.startAlignment(_book);
     // First-run shows the fullscreen overlay; re-aligns surface inline
     // since the user is already in the middle of reading.
@@ -403,12 +562,20 @@ class _ReaderScreenState extends State<ReaderScreen> {
         );
       },
       onDone: () async {
-        if (!mounted) return;
-        final fresh = widget.store.books.firstWhere(
-          (b) => b.id == _book.id,
-          orElse: () => _book,
-        );
-        final map = await widget.store.loadAlignment(fresh);
+        if (!mounted || job.failed) return;
+        final fresh = widget.store.latestBook(_book);
+        AlignmentMap? map;
+        try {
+          map = await widget.store.loadAlignment(fresh);
+        } catch (error) {
+          if (!mounted) return;
+          setState(() {
+            _aligning = false;
+            _showAlignFullscreen = false;
+          });
+          _showAudioMessage('Could not load sync. $error');
+          return;
+        }
         if (!mounted) return;
         setState(() {
           _book = fresh;
@@ -475,8 +642,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       builder: (sheet) {
         final colors = sheet.colors;
         return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+          child: ListView(
+            shrinkWrap: true,
             children: [
               ListTile(
                 leading: Icon(Icons.bookmarks_outlined, color: colors.inkSoft),
@@ -520,20 +687,51 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         : 'Re-align audio with text',
                     style: TextStyle(color: colors.accent),
                   ),
-                  onTap: () {
-                    Navigator.of(sheet).pop();
-                    _runAlign();
-                  },
+                  onTap: _audioActionsBusy
+                      ? null
+                      : () {
+                          Navigator.of(sheet).pop();
+                          _runAlign();
+                        },
+                ),
+              if (_book.audioPath != null && _alignment != null)
+                ListTile(
+                  leading: Icon(Icons.ios_share, color: colors.inkSoft),
+                  title: const Text('Export sync backup'),
+                  onTap: _audioActionsBusy
+                      ? null
+                      : () {
+                          Navigator.of(sheet).pop();
+                          _exportSyncBackup();
+                        },
+                ),
+              if (_book.audioPath != null)
+                ListTile(
+                  leading: Icon(
+                    Icons.file_open_outlined,
+                    color: colors.inkSoft,
+                  ),
+                  title: const Text('Import sync backup'),
+                  onTap: _audioActionsBusy
+                      ? null
+                      : () {
+                          Navigator.of(sheet).pop();
+                          _importSyncBackup();
+                        },
                 ),
               if (_book.audioPath != null)
                 ListTile(
                   leading: Icon(Icons.swap_horiz, color: colors.inkSoft),
-                  title: Text('Replace audiobook…',
-                      style: TextStyle(color: colors.ink)),
-                  onTap: () {
-                    Navigator.of(sheet).pop();
-                    _attachAudio();
-                  },
+                  title: Text(
+                    'Replace audiobook…',
+                    style: TextStyle(color: colors.ink),
+                  ),
+                  onTap: _audioActionsBusy
+                      ? null
+                      : () {
+                          Navigator.of(sheet).pop();
+                          _attachAudio();
+                        },
                 ),
             ],
           ),
