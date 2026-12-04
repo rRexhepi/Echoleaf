@@ -1,0 +1,90 @@
+{
+  "format": 1,
+  "createdAt": "2026-05-07T17:42:57Z",
+  "app": {
+    "platform": "android",
+    "version": "0.1.8"
+  },
+  "audio": {
+    "sha256": "924d76feaef3acfd453ceb9eaa5e56aae4b1ba1c22d6eca419895ec6430f9747",
+    "durationSeconds": 3.5,
+    "originalFileName": "Fixture.m4b"
+  },
+  "transcript": {
+    "modelIdentifier": "sherpa-onnx-whisper-base.en-int8",
+    "words": [
+      [
+        "Call",
+        0.25,
+        0.5
+      ],
+      [
+        "me",
+        0.5,
+        0.75
+      ],
+      [
+        "Ishmael.",
+        0.75,
+        1.25
+      ],
+      [
+        "Café",
+        1.75,
+        2.25
+      ],
+      [
+        "déjà",
+        2.25,
+        2.75
+      ],
+      [
+        "vu.",
+        2.75,
+        3.25
+      ]
+    ]
+  },
+  "alignment": {
+    "words": [
+      {
+        "segmentId": "chapter-1",
+        "wordIndex": 2,
+        "startSeconds": 0.75,
+        "endSeconds": 1.25,
+        "audioIndex": -1,
+        "confidence": 1.0
+      },
+      {
+        "segmentId": "appendix-🌿",
+        "wordIndex": 0,
+        "startSeconds": 1.75,
+        "endSeconds": 2.25,
+        "audioIndex": -1,
+        "confidence": 1.0
+      }
+    ],
+    "sentences": [
+      {
+        "segmentId": "chapter-1",
+        "sentenceIndex": 0,
+        "startSeconds": 0.75,
+        "endSeconds": 1.25
+      },
+      {
+        "segmentId": "appendix-🌿",
+        "sentenceIndex": 0,
+        "startSeconds": 1.75,
+        "endSeconds": 2.25
+      }
+    ],
+    "audioWordStarts": [],
+    "createdAt": "2026-05-07T17:42:57Z",
+    "modelIdentifier": "sherpa-onnx-whisper-base.en-int8"
+  },
+  "book": {
+    "title": "Fixture",
+    "author": "Test Author",
+    "wordListSha256": "bc1dce8dad34af1c2461dc3f70ac596d3fb701cb521c4184ed794f0dc7300d3c"
+  }
+}
