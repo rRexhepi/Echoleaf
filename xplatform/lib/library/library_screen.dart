@@ -136,7 +136,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
       confirmLabel: 'Remove',
       destructive: true,
     );
-    if (confirmed) await widget.store.delete(book);
+    if (!confirmed || !mounted) return;
+    try {
+      await widget.store.delete(book);
+    } on FormatException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message)),
+      );
+    }
   }
 
   void _openSettings() {

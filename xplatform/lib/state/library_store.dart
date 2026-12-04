@@ -624,23 +624,29 @@ class LibraryStore extends ChangeNotifier {
     StoredBook book,
     StoredBook Function(StoredBook) update, {
     bool notify = true,
-  }) async {
-    final previous = _bookWrites[book.id];
+  }) => _queueBookWrite(book.id, () async {
+    final index = _books.indexWhere((entry) => entry.id == book.id);
+    if (index < 0) return book;
+    final updated = update(_books[index]);
+    await storage.save(updated);
+    final currentIndex = _books.indexWhere((entry) => entry.id == book.id);
+    if (currentIndex >= 0) _books[currentIndex] = updated;
+    if (notify) notifyListeners();
+    return updated;
+  });
+
+  Future<T> _queueBookWrite<T>(String bookId, Future<T> Function() action) async {
+    final previous = _bookWrites[bookId];
     final write = () async {
       await previous;
-      final updated = update(latestBook(book));
-      await storage.save(updated);
-      final index = _books.indexWhere((entry) => entry.id == book.id);
-      if (index >= 0) _books[index] = updated;
-      if (notify) notifyListeners();
-      return updated;
+      return action();
     }();
     final tail = write.then<void>((_) {}, onError: (Object _) {});
-    _bookWrites[book.id] = tail;
+    _bookWrites[bookId] = tail;
     try {
       return await write;
     } finally {
-      if (identical(_bookWrites[book.id], tail)) _bookWrites.remove(book.id);
+      if (identical(_bookWrites[bookId], tail)) _bookWrites.remove(bookId);
     }
   }
 
@@ -697,11 +703,14 @@ class LibraryStore extends ChangeNotifier {
     }
   }
 
-  Future<void> delete(StoredBook book) async {
-    await storage.delete(book.id);
-    _books.removeWhere((b) => b.id == book.id);
-    notifyListeners();
-  }
+  Future<void> delete(StoredBook book) => _withAudioOperation(
+    book,
+    (current) => _queueBookWrite(current.id, () async {
+      await storage.delete(current.id);
+      _books.removeWhere((entry) => entry.id == current.id);
+      notifyListeners();
+    }),
+  );
 }
 
 String _fileStem(String path) {

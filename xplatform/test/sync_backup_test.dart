@@ -362,7 +362,7 @@ void main() {
     });
 
     test(
-      'blocks alignment and audio replacement while a restore is in flight',
+      'blocks other book file operations while a restore is in flight',
       () async {
         final book = await addBook();
         final importing = store.importSyncBackup(book, fixture);
@@ -371,12 +371,25 @@ void main() {
           store.attachAudio(book, File(book.audioPath!)),
           throwsFormatException,
         );
+        await expectLater(store.delete(book), throwsFormatException);
         expect(await store.reimportBook(book), isNull);
         expect(store.lastError, contains('already in progress'));
         await importing;
         expect(store.isAudioBusy(book.id), isFalse);
       },
     );
+
+    test('stale progress writes cannot recreate a removed book', () async {
+      final book = await addBook();
+      final dir = File(book.audioPath!).parent;
+
+      final removing = store.delete(book);
+      await store.updateProgress(book, pageInChapter: 1);
+      await removing;
+
+      expect(store.books, isEmpty);
+      expect(await dir.exists(), isFalse);
+    });
 
     test('records the source basename on single-file replacement', () async {
       final book = await addBook();
