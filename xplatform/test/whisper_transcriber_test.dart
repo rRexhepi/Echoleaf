@@ -1,0 +1,661 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ink_and_echo/alignment/aligner.dart';
+import 'package:ink_and_echo/alignment/alignment_service.dart';
+import 'package:ink_and_echo/alignment/alignment_types.dart';
+import 'package:ink_and_echo/alignment/transcript_cache.dart';
+import 'package:ink_and_echo/persistence/library_storage.dart';
+import 'package:ink_and_echo/whisper/transcription_model.dart';
+import 'package:ink_and_echo/whisper/whisper_config.dart';
+import 'package:ink_and_echo/whisper/whisper_isolate.dart';
+import 'package:ink_and_echo/whisper/whisper_transcriber.dart';
+
+class _SpawnRecord {
+  _SpawnRecord({
+    required this.encoderPath,
+    required this.decoderPath,
+    required this.tokensPath,
+    required this.pool,
+  });
+
+  final String encoderPath;
+  final String decoderPath;
+  final String tokensPath;
+  final _FakePool pool;
+}
+
+class _FakePool implements WhisperInferencePool {
+  _FakePool({
+    required this.tag,
+    Future<List<AudioWord>> Function()? onTranscribe,
+  }) : _onTranscribe = onTranscribe;
+
+  final String tag;
+  final Future<List<AudioWord>> Function()? _onTranscribe;
+
+  int transcribeCalls = 0;
+  bool disposed = false;
+
+  @override
+  int get size => 1;
+
+  @override
+  Future<List<AudioWord>> transcribe(
+    Float32List samples,
+    int sampleRate,
+  ) async {
+    if (disposed) {
+      throw StateError('Pool $tag disposed while transcribing');
+    }
+    transcribeCalls++;
+    if (_onTranscribe != null) {
+      return _onTranscribe();
+    }
+    return [
+      AudioWord(text: tag, startSeconds: 0.0, endSeconds: 0.5, confidence: 1),
+    ];
+  }
+
+  @override
+  void dispose() {
+    disposed = true;
+  }
+}
+
+class _RecordingTranscriber extends WhisperTranscriber {
+  _RecordingTranscriber({required this.wordsByModel})
+    : super(
+        poolSpawner:
+            ({
+              required encoderPath,
+              required decoderPath,
+              required tokensPath,
+              required useNNAPI,
+              required count,
+              required numThreadsPerWorker,
+            }) async => _FakePool(tag: 'unused'),
+      );
+
+  final Map<TranscriptionModel, List<AudioWord>> wordsByModel;
+  final List<TranscriptionModel> downloadedModels = [];
+  final List<TranscriptionModel> transcribedModels = [];
+
+  @override
+  Stream<TranscribeProgress> downloadModel({
+    TranscriptionModel model = TranscriptionModel.standard,
+  }) async* {
+    downloadedModels.add(model);
+    yield const TranscribeProgress('Model ready.', fraction: 1.0);
+  }
+
+  @override
+  Stream<TranscribeProgress> transcribeChunked(
+    File audio, {
+    TranscriptionModel model = TranscriptionModel.standard,
+    int chunkSeconds = 28,
+    int overlapSeconds = 2,
+  }) async* {
+    transcribedModels.add(model);
+    final words = wordsByModel[model] ?? const [];
+    yield TranscribeProgress(
+      'Transcribed ${words.length} words.',
+      fraction: 1.0,
+      words: words,
+    );
+  }
+}
+
+void main() {
+  group('WhisperTranscriber downloads', () {
+    late Directory temp;
+    late HttpServer server;
+    late Map<String, List<int>> responses;
+    late List<String> requestedPaths;
+
+    setUp(() async {
+      temp = await Directory.systemTemp.createTemp('inkecho-dl-test-');
+      responses = {
+        '/base/base.en-encoder.int8.onnx': List<int>.filled(64, 1),
+        '/base/base.en-decoder.int8.onnx': List<int>.filled(32, 2),
+        '/base/base.en-tokens.txt': utf8.encode('base tokens'),
+        '/tiny/tiny.en-encoder.int8.onnx': List<int>.filled(24, 3),
+        '/tiny/tiny.en-decoder.int8.onnx': List<int>.filled(16, 4),
+        '/tiny/tiny.en-tokens.txt': utf8.encode('tiny tokens'),
+      };
+      requestedPaths = [];
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        requestedPaths.add('${request.method} ${request.uri.path}');
+        final payload = responses[request.uri.path];
+        if (payload == null) {
+          request.response.statusCode = HttpStatus.notFound;
+          await request.response.close();
+          return;
+        }
+        request.response.statusCode = HttpStatus.ok;
+        request.response.headers.contentLength = payload.length;
+        if (request.method != 'HEAD') {
+          request.response.add(payload);
+        }
+        await request.response.close();
+      });
+    });
+
+    tearDown(() async {
+      await server.close(force: true);
+      await temp.delete(recursive: true);
+    });
+
+    WhisperTranscriber makeTranscriber() => WhisperTranscriber(
+      config: const WhisperConfig(
+        workerCount: 1,
+        threadsPerWorker: 2,
+        useNNAPI: false,
+      ),
+      applicationSupportDirectoryProvider: () async => temp,
+      poolSpawner:
+          ({
+            required encoderPath,
+            required decoderPath,
+            required tokensPath,
+            required useNNAPI,
+            required count,
+            required numThreadsPerWorker,
+          }) async => _FakePool(tag: encoderPath),
+      downloadRootForModel: (model) {
+        final slug = model == TranscriptionModel.standard ? 'base' : 'tiny';
+        return 'http://${server.address.address}:${server.port}/$slug';
+      },
+    );
+
+    test(
+      'downloads standard and fast into separate dirs with existing progress UI',
+      () async {
+        final transcriber = makeTranscriber();
+        expect(
+          await transcriber.isModelDownloaded(
+            model: TranscriptionModel.standard,
+          ),
+          isFalse,
+        );
+        expect(
+          await transcriber.isModelDownloaded(model: TranscriptionModel.fast),
+          isFalse,
+        );
+
+        final fastEvents = await transcriber
+            .downloadModel(model: TranscriptionModel.fast)
+            .toList();
+        expect(fastEvents.first.label, 'Downloading tiny.en model…');
+        expect(fastEvents.first.fraction, 0.0);
+        expect(fastEvents.last.label, 'Model ready.');
+        expect(fastEvents.last.fraction, 1.0);
+        expect(
+          await transcriber.isModelDownloaded(model: TranscriptionModel.fast),
+          isTrue,
+        );
+        expect(
+          await transcriber.isModelDownloaded(
+            model: TranscriptionModel.standard,
+          ),
+          isFalse,
+        );
+        expect(
+          File(
+            '${temp.path}/sherpa_onnx_whisper_tiny_en/tiny.en-tokens.txt',
+          ).readAsStringSync(),
+          'tiny tokens',
+        );
+
+        // Second call short-circuits without hitting the server again.
+        final countBefore = requestedPaths.length;
+        final cachedEvents = await transcriber
+            .downloadModel(model: TranscriptionModel.fast)
+            .toList();
+        expect(cachedEvents.single.label, 'Model ready.');
+        expect(requestedPaths.length, countBefore);
+
+        final stdEvents = await transcriber
+            .downloadModel(model: TranscriptionModel.standard)
+            .toList();
+        expect(stdEvents.first.label, 'Downloading base.en model…');
+        expect(stdEvents.last.label, 'Model ready.');
+        expect(
+          File(
+            '${temp.path}/sherpa_onnx_whisper_base_en/base.en-tokens.txt',
+          ).readAsStringSync(),
+          'base tokens',
+        );
+      },
+    );
+
+    test('fails cleanly and removes partial files on HTTP error', () async {
+      responses.remove('/tiny/tiny.en-decoder.int8.onnx');
+      final transcriber = makeTranscriber();
+
+      await expectLater(
+        transcriber.downloadModel(model: TranscriptionModel.fast).toList(),
+        throwsA(isA<HttpException>()),
+      );
+      expect(
+        await transcriber.isModelDownloaded(model: TranscriptionModel.fast),
+        isFalse,
+      );
+      expect(
+        File(
+          '${temp.path}/sherpa_onnx_whisper_tiny_en/tiny.en-decoder.int8.onnx.part',
+        ).existsSync(),
+        isFalse,
+      );
+    });
+  });
+
+  group('WhisperTranscriber worker pool lifecycle', () {
+    late Directory temp;
+    late List<_SpawnRecord> spawns;
+    late Float32List samples;
+
+    setUp(() async {
+      temp = await Directory.systemTemp.createTemp('inkecho-pool-test-');
+      spawns = [];
+      samples = Float32List.fromList([0.0, 0.1, -0.1]);
+    });
+
+    tearDown(() async {
+      await temp.delete(recursive: true);
+    });
+
+    test(
+      'reuses compatible pool and switches cleanly when model changes while idle',
+      () async {
+        final transcriber = WhisperTranscriber(
+          config: const WhisperConfig(
+            workerCount: 1,
+            threadsPerWorker: 2,
+            useNNAPI: false,
+          ),
+          applicationSupportDirectoryProvider: () async => temp,
+          poolSpawner:
+              ({
+                required encoderPath,
+                required decoderPath,
+                required tokensPath,
+                required useNNAPI,
+                required count,
+                required numThreadsPerWorker,
+              }) async {
+                final pool = _FakePool(tag: encoderPath);
+                spawns.add(
+                  _SpawnRecord(
+                    encoderPath: encoderPath,
+                    decoderPath: decoderPath,
+                    tokensPath: tokensPath,
+                    pool: pool,
+                  ),
+                );
+                return pool;
+              },
+        );
+
+        await transcriber.transcribeSamples(
+          samples,
+          16000,
+          model: TranscriptionModel.standard,
+        );
+        await transcriber.transcribeSamples(
+          samples,
+          16000,
+          model: TranscriptionModel.standard,
+        );
+        expect(spawns, hasLength(1));
+        expect(
+          spawns.single.encoderPath,
+          endsWith('/sherpa_onnx_whisper_base_en/base.en-encoder.int8.onnx'),
+        );
+        expect(spawns.single.pool.transcribeCalls, 2);
+        expect(spawns.single.pool.disposed, isFalse);
+
+        // Switching to fast disposes the idle standard pool and spawns tiny.en.
+        await transcriber.transcribeSamples(
+          samples,
+          16000,
+          model: TranscriptionModel.fast,
+        );
+        expect(spawns, hasLength(2));
+        expect(spawns[0].pool.disposed, isTrue);
+        expect(
+          spawns[1].encoderPath,
+          endsWith('/sherpa_onnx_whisper_tiny_en/tiny.en-encoder.int8.onnx'),
+        );
+        expect(spawns[1].pool.disposed, isFalse);
+
+        // Subsequent fast job reuses the fast pool.
+        await transcriber.transcribeSamples(
+          samples,
+          16000,
+          model: TranscriptionModel.fast,
+        );
+        expect(spawns, hasLength(2));
+        expect(spawns[1].pool.transcribeCalls, 2);
+
+        await transcriber.dispose();
+        expect(spawns[1].pool.disposed, isTrue);
+      },
+    );
+
+    test(
+      'resetPool and selecting another model do not disrupt an active transcription',
+      () async {
+        final firstStarted = Completer<void>();
+        final releaseFirst = Completer<void>();
+
+        final transcriber = WhisperTranscriber(
+          config: const WhisperConfig(
+            workerCount: 1,
+            threadsPerWorker: 2,
+            useNNAPI: false,
+          ),
+          applicationSupportDirectoryProvider: () async => temp,
+          poolSpawner:
+              ({
+                required encoderPath,
+                required decoderPath,
+                required tokensPath,
+                required useNNAPI,
+                required count,
+                required numThreadsPerWorker,
+              }) async {
+                final isFirst = spawns.isEmpty;
+                final pool = _FakePool(
+                  tag: isFirst ? 'standard-active' : 'next-pool',
+                  onTranscribe: isFirst
+                      ? () async {
+                          if (!firstStarted.isCompleted) {
+                            firstStarted.complete();
+                          }
+                          await releaseFirst.future;
+                          return const [
+                            AudioWord(
+                              text: 'finished-cleanly',
+                              startSeconds: 0,
+                              endSeconds: 1,
+                              confidence: 1,
+                            ),
+                          ];
+                        }
+                      : null,
+                );
+                spawns.add(
+                  _SpawnRecord(
+                    encoderPath: encoderPath,
+                    decoderPath: decoderPath,
+                    tokensPath: tokensPath,
+                    pool: pool,
+                  ),
+                );
+                return pool;
+              },
+        );
+
+        final activeJob = transcriber.transcribeSamples(
+          samples,
+          16000,
+          model: TranscriptionModel.standard,
+        );
+        await firstStarted.future;
+
+        // Resetting the pool while active must not kill the in-flight pool.
+        await transcriber.resetPool();
+        expect(spawns[0].pool.disposed, isFalse);
+
+        // Starting a fast transcription concurrently must also leave the
+        // active standard pool undisturbed.
+        final fastResult = await transcriber.transcribeSamples(
+          samples,
+          16000,
+          model: TranscriptionModel.fast,
+        );
+        expect(fastResult.single.text, 'next-pool');
+        expect(spawns, hasLength(2));
+        expect(spawns[0].pool.disposed, isFalse);
+        expect(spawns[1].pool.disposed, isFalse);
+
+        // Finishing the active standard job disposes its retired pool cleanly.
+        releaseFirst.complete();
+        final standardResult = await activeJob;
+        expect(standardResult.single.text, 'finished-cleanly');
+        expect(spawns[0].pool.disposed, isTrue);
+        // The newer fast pool stays warm for reuse.
+        expect(spawns[1].pool.disposed, isFalse);
+
+        await transcriber.dispose();
+        expect(spawns[1].pool.disposed, isTrue);
+      },
+    );
+
+    test(
+      'dispose during in-flight spawn disposes the pool once ready',
+      () async {
+        final spawnGate = Completer<_FakePool>();
+        final pool = _FakePool(tag: 'slow-spawn');
+
+        final transcriber = WhisperTranscriber(
+          config: const WhisperConfig(
+            workerCount: 1,
+            threadsPerWorker: 2,
+            useNNAPI: false,
+          ),
+          applicationSupportDirectoryProvider: () async => temp,
+          poolSpawner:
+              ({
+                required encoderPath,
+                required decoderPath,
+                required tokensPath,
+                required useNNAPI,
+                required count,
+                required numThreadsPerWorker,
+              }) => spawnGate.future,
+        );
+
+        final jobFuture = transcriber.transcribeSamples(
+          samples,
+          16000,
+          model: TranscriptionModel.standard,
+        );
+        await Future<void>.delayed(Duration.zero);
+        await transcriber.dispose();
+
+        spawnGate.complete(pool);
+        await expectLater(jobFuture, throwsA(isA<StateError>()));
+        expect(pool.disposed, isTrue);
+      },
+    );
+  });
+
+  group('AlignmentService model-aware caching', () {
+    late Directory temp;
+    late LibraryStorage storage;
+    late Directory cacheDir;
+    late TranscriptCache cache;
+
+    setUp(() async {
+      temp = await Directory.systemTemp.createTemp('inkecho-align-model-test-');
+      storage = LibraryStorage(root: Directory('${temp.path}/Books'));
+      cacheDir = Directory('${temp.path}/transcript_cache');
+      cache = TranscriptCache(directory: cacheDir);
+    });
+
+    tearDown(() async {
+      await temp.delete(recursive: true);
+    });
+
+    Future<StoredBook> createBook() async {
+      final dir = await storage.bookDir('book');
+      final audio = await File(
+        '${dir.path}/audiobook.m4b',
+      ).writeAsString('sample audiobook bytes');
+      final book = StoredBook(
+        id: 'book',
+        title: 'Sample',
+        author: 'Author',
+        segments: const [
+          TextSegment(id: 'ch-1', text: 'Call me Ishmael sailing westward.'),
+        ],
+        audioPath: audio.path,
+        addedAt: DateTime.utc(2026),
+      );
+      await storage.save(book);
+      return book;
+    }
+
+    test(
+      'alignBook keys caches per model and stamps AlignmentMap.modelIdentifier',
+      () async {
+        final book = await createBook();
+        final fake = _RecordingTranscriber(
+          wordsByModel: {
+            TranscriptionModel.fast: const [
+              AudioWord(
+                text: 'Ishmael',
+                startSeconds: 1.0,
+                endSeconds: 1.5,
+                confidence: 1,
+              ),
+              AudioWord(
+                text: 'westward',
+                startSeconds: 2.0,
+                endSeconds: 2.5,
+                confidence: 1,
+              ),
+            ],
+            TranscriptionModel.standard: const [
+              AudioWord(
+                text: 'Ishmael',
+                startSeconds: 1.1,
+                endSeconds: 1.6,
+                confidence: 1,
+              ),
+              AudioWord(
+                text: 'sailing',
+                startSeconds: 1.7,
+                endSeconds: 2.0,
+                confidence: 1,
+              ),
+              AudioWord(
+                text: 'westward',
+                startSeconds: 2.1,
+                endSeconds: 2.6,
+                confidence: 1,
+              ),
+            ],
+          },
+        );
+        final service = AlignmentService(
+          storage: storage,
+          transcriptCache: cache,
+          transcriber: fake,
+        );
+
+        final bookDir = await storage.bookDir(book.id);
+        final alignedBook = book.copyWith(
+          alignmentPath: '${bookDir.path}/alignment.json',
+        );
+
+        // First fast run transcribes with fast and writes tiny.en provenance.
+        await service.alignBook(book, model: TranscriptionModel.fast).toList();
+        expect(fake.downloadedModels, [TranscriptionModel.fast]);
+        expect(fake.transcribedModels, [TranscriptionModel.fast]);
+        final fastMap = await storage.loadAlignment(alignedBook);
+        expect(
+          fastMap!.modelIdentifier,
+          TranscriptionModel.fast.modelIdentifier,
+        );
+        expect(fastMap.words, hasLength(2));
+
+        // Second fast run hits cache without transcribing again.
+        final secondFastStages = await service
+            .alignBook(book, model: TranscriptionModel.fast)
+            .toList();
+        expect(
+          secondFastStages.any(
+            (s) => s.label.startsWith('Loaded cached transcript'),
+          ),
+          isTrue,
+        );
+        expect(fake.transcribedModels, [TranscriptionModel.fast]);
+
+        // Re-aligning with standard must NOT reuse tiny.en cache.
+        await service
+            .alignBook(book, model: TranscriptionModel.standard)
+            .toList();
+        expect(fake.transcribedModels, [
+          TranscriptionModel.fast,
+          TranscriptionModel.standard,
+        ]);
+        final stdMap = await storage.loadAlignment(alignedBook);
+        expect(
+          stdMap!.modelIdentifier,
+          TranscriptionModel.standard.modelIdentifier,
+        );
+        expect(stdMap.words, hasLength(3));
+      },
+    );
+
+    test(
+      'alignBook reuses legacy unkeyed cache for standard but not for fast',
+      () async {
+        final book = await createBook();
+        final audioHash = await audioSha256(File(book.audioPath!));
+        await cacheDir.create(recursive: true);
+        await File('${cacheDir.path}/$audioHash.json').writeAsString(
+          jsonEncode({
+            'version': 2,
+            'words': [
+              const AudioWord(
+                text: 'Ishmael',
+                startSeconds: 0.5,
+                endSeconds: 1.0,
+                confidence: 1,
+              ).toJson(),
+            ],
+          }),
+        );
+
+        final fake = _RecordingTranscriber(
+          wordsByModel: {
+            TranscriptionModel.fast: const [
+              AudioWord(
+                text: 'westward',
+                startSeconds: 2.0,
+                endSeconds: 2.5,
+                confidence: 1,
+              ),
+            ],
+          },
+        );
+        final service = AlignmentService(
+          storage: storage,
+          transcriptCache: cache,
+          transcriber: fake,
+        );
+
+        final stdStages = await service
+            .alignBook(book, model: TranscriptionModel.standard)
+            .toList();
+        expect(
+          stdStages.any((s) => s.label.startsWith('Loaded cached transcript')),
+          isTrue,
+        );
+        expect(fake.transcribedModels, isEmpty);
+
+        // Fast mode must ignore the legacy unkeyed cache and transcribe with tiny.en.
+        await service.alignBook(book, model: TranscriptionModel.fast).toList();
+        expect(fake.transcribedModels, [TranscriptionModel.fast]);
+      },
+    );
+  });
+}

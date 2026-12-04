@@ -116,10 +116,7 @@ class WhisperWorker {
 
   /// Send a chunk of PCM samples to the worker. One request at a time —
   /// callers should consult [isBusy] and route to a different worker if so.
-  Future<List<AudioWord>> transcribe(
-    Float32List samples,
-    int sampleRate,
-  ) {
+  Future<List<AudioWord>> transcribe(Float32List samples, int sampleRate) {
     if (_disposed) {
       throw StateError('WhisperWorker is disposed');
     }
@@ -139,12 +136,14 @@ class WhisperWorker {
       samples.lengthInBytes,
     );
     final ttd = TransferableTypedData.fromList([bytes]);
-    _sendPort!.send(_Request(
-      id: _nextId++,
-      samples: ttd,
-      sampleCount: samples.length,
-      sampleRate: sampleRate,
-    ));
+    _sendPort!.send(
+      _Request(
+        id: _nextId++,
+        samples: ttd,
+        sampleCount: samples.length,
+        sampleRate: sampleRate,
+      ),
+    );
     return c.future;
   }
 
@@ -162,17 +161,26 @@ class WhisperWorker {
   }
 }
 
+/// Minimal pool contract used by [WhisperTranscriber] so tests can inject
+/// lightweight fakes without spawning native sherpa-onnx worker isolates.
+abstract interface class WhisperInferencePool {
+  int get size;
+  Future<List<AudioWord>> transcribe(Float32List samples, int sampleRate);
+  void dispose();
+}
+
 /// Manages a pool of [WhisperWorker]s. Callers dispatch transcribe
 /// requests through [transcribe]; the pool blocks them until a worker is
 /// free, providing natural backpressure so we never have more than
 /// [_workers.length] sample buffers in flight.
-class WhisperWorkerPool {
+class WhisperWorkerPool implements WhisperInferencePool {
   WhisperWorkerPool._(this._workers);
 
   final List<WhisperWorker> _workers;
   final List<Completer<void>> _waiters = [];
   bool _disposed = false;
 
+  @override
   int get size => _workers.length;
 
   /// Spawn [count] workers in parallel.
@@ -201,6 +209,7 @@ class WhisperWorkerPool {
   /// when one of the workers finishes processing it. If all workers are
   /// busy, the call awaits until one frees up — that's the pool's
   /// backpressure mechanism, capping memory at `size * chunkBytes`.
+  @override
   Future<List<AudioWord>> transcribe(
     Float32List samples,
     int sampleRate,
@@ -209,9 +218,11 @@ class WhisperWorkerPool {
       throw StateError('WhisperWorkerPool is disposed');
     }
     final worker = await _acquire();
-    final result = await worker.transcribe(samples, sampleRate);
-    _release();
-    return result;
+    try {
+      return await worker.transcribe(samples, sampleRate);
+    } finally {
+      _release();
+    }
   }
 
   Future<WhisperWorker> _acquire() async {
@@ -233,6 +244,7 @@ class WhisperWorkerPool {
     _waiters.removeAt(0).complete();
   }
 
+  @override
   void dispose() {
     if (_disposed) return;
     _disposed = true;
@@ -292,10 +304,7 @@ void _entry(_WorkerInit init) {
 
       final stream = recognizer.createStream();
       try {
-        stream.acceptWaveform(
-          samples: samples,
-          sampleRate: message.sampleRate,
-        );
+        stream.acceptWaveform(samples: samples, sampleRate: message.sampleRate);
         recognizer.decode(stream);
         final result = recognizer.getResult(stream);
         final words = _tokensToWords(
@@ -329,8 +338,8 @@ List<AudioWord> _tokensToWords({
 }) {
   if (tokens.isEmpty) return const [];
 
-  final hasRealTimestamps = timestamps.length >= tokens.length &&
-      timestamps.any((t) => t > 0);
+  final hasRealTimestamps =
+      timestamps.length >= tokens.length && timestamps.any((t) => t > 0);
 
   final words = <AudioWord>[];
   final pending = StringBuffer();
@@ -344,12 +353,14 @@ List<AudioWord> _tokensToWords({
       pendingStart = null;
       return;
     }
-    words.add(AudioWord(
-      text: text,
-      startSeconds: pendingStart!,
-      endSeconds: end,
-      confidence: 1.0,
-    ));
+    words.add(
+      AudioWord(
+        text: text,
+        startSeconds: pendingStart!,
+        endSeconds: end,
+        confidence: 1.0,
+      ),
+    );
     pendingStart = null;
   }
 
@@ -364,8 +375,7 @@ List<AudioWord> _tokensToWords({
   }
   flush(clipDurationSeconds);
 
-  final emitted =
-      words.where((w) => w.text.isNotEmpty).toList(growable: false);
+  final emitted = words.where((w) => w.text.isNotEmpty).toList(growable: false);
   if (hasRealTimestamps || emitted.isEmpty) return emitted;
 
   final dt = clipDurationSeconds / emitted.length;
@@ -379,4 +389,3 @@ List<AudioWord> _tokensToWords({
       ),
   ];
 }
-

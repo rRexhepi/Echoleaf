@@ -2,12 +2,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ink_and_echo/alignment/aligner.dart';
 import 'package:ink_and_echo/alignment/alignment_service.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/alignment/sync_backup.dart';
 import 'package:ink_and_echo/alignment/transcript_cache.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/state/library_store.dart';
+import 'package:ink_and_echo/whisper/transcription_model.dart';
 
 final fixture = File(
   '../InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/sync-backup.inkecho-sync.json',
@@ -207,7 +209,9 @@ void main() {
         final audioHash = await audioSha256(File(book.audioPath!));
         expect(audioHash, SyncBackup.fromJson(data).audio.sha256);
         final cached = jsonDecode(
-          await File('${cacheDirectory.path}/$audioHash.json').readAsString(),
+          await File(
+            '${cacheDirectory.path}/$audioHash-openai_whisper-small.en.json',
+          ).readAsString(),
         );
         expect(cached['version'], 2);
         expect(cached['modelIdentifier'], 'openai_whisper-small.en');
@@ -311,24 +315,104 @@ void main() {
     });
 
     test(
-      'realigns changed text without Whisper, then reuses the restored cache',
+      'realigns changed text without Whisper and keeps restored caches keyed by model',
       () async {
         final book = await addBook(segments: changedSegments);
-        final restore = await store.importSyncBackup(book, fixture);
+        final audioHash = await audioSha256(File(book.audioPath!));
+        await cache.write(
+          audioHash,
+          const AudioTranscript(
+            modelIdentifier: 'sherpa-onnx-whisper-base.en-int8',
+            words: [
+              AudioWord(
+                text: 'Original',
+                startSeconds: 0,
+                endSeconds: 1,
+                confidence: 1,
+              ),
+            ],
+          ),
+        );
+
+        final iosRestore = await store.importSyncBackup(book, fixture);
         expect(
-          restore.map.words.map((word) => word.segmentId),
+          iosRestore.map.words.map((word) => word.segmentId),
           contains('new-chapter-1'),
         );
         expect(
-          restore.map.words.map((word) => word.segmentId),
+          iosRestore.map.words.map((word) => word.segmentId),
           isNot(contains('chapter-1')),
         );
-        final stages = await alignment.alignBook(restore.book).toList();
+        expect(iosRestore.map.modelIdentifier, 'openai_whisper-base.en');
+        // Restoring an iOS backup keeps the existing Flutter standard cache intact.
+        final flutterCached = await cache.read(
+          audioHash,
+          modelIdentifier: TranscriptionModel.standard.modelIdentifier,
+        );
+        expect(flutterCached?.words.single.text, 'Original');
+
+        // Re-exporting the iOS-restored book picks its matching iOS transcript.
+        final iosExport = File('${temp.path}/ios-export.json');
+        await store.exportSyncBackup(
+          iosRestore.book,
+          iosExport,
+          appVersion: '1.2.3',
+          durationSeconds: 3.5,
+        );
+        final iosDecoded = await SyncBackup.read(iosExport);
+        expect(
+          iosDecoded.alignment['modelIdentifier'],
+          'openai_whisper-base.en',
+        );
+        expect(
+          iosDecoded.transcript!.modelIdentifier,
+          'openai_whisper-base.en',
+        );
+
+        // Restoring a Flutter fast backup stores under tiny.en and is reused by fast align.
+        final fastData = fixtureJson();
+        (fastData['transcript'] as Map<String, dynamic>)['modelIdentifier'] =
+            TranscriptionModel.fast.modelIdentifier;
+        (fastData['alignment'] as Map<String, dynamic>)['modelIdentifier'] =
+            TranscriptionModel.fast.modelIdentifier;
+        final fastRestore = await store.importSyncBackup(
+          iosRestore.book,
+          await writeBackup(fastData),
+        );
+        expect(
+          fastRestore.map.modelIdentifier,
+          TranscriptionModel.fast.modelIdentifier,
+        );
+        final stages = await alignment
+            .alignBook(fastRestore.book, model: TranscriptionModel.fast)
+            .toList();
         expect(
           stages
               .map((stage) => stage.label)
               .any((label) => label.startsWith('Loaded cached transcript')),
           isTrue,
+        );
+        final reloaded = await storage.loadAlignment(fastRestore.book);
+        expect(
+          reloaded!.modelIdentifier,
+          TranscriptionModel.fast.modelIdentifier,
+        );
+
+        final fastExport = File('${temp.path}/fast-export.json');
+        await store.exportSyncBackup(
+          fastRestore.book,
+          fastExport,
+          appVersion: '1.2.3',
+          durationSeconds: 3.5,
+        );
+        final fastDecoded = await SyncBackup.read(fastExport);
+        expect(
+          fastDecoded.alignment['modelIdentifier'],
+          TranscriptionModel.fast.modelIdentifier,
+        );
+        expect(
+          fastDecoded.transcript!.modelIdentifier,
+          TranscriptionModel.fast.modelIdentifier,
         );
       },
     );

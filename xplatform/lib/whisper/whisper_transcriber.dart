@@ -9,12 +9,24 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as so;
 
 import '../alignment/aligner.dart';
 import 'ffmpeg_runner.dart';
+import 'transcription_model.dart';
 import 'whisper_config.dart';
 import 'whisper_isolate.dart';
+
+typedef WhisperPoolSpawner =
+    Future<WhisperInferencePool> Function({
+      required String encoderPath,
+      required String decoderPath,
+      required String tokensPath,
+      required bool useNNAPI,
+      required int count,
+      required int numThreadsPerWorker,
+    });
 
 class TranscribeProgress {
   final String label;
   final double? fraction;
+
   /// Non-null only on the final emit of a streaming transcribe — carries
   /// the full word list back to the caller.
   final List<AudioWord>? words;
@@ -30,33 +42,29 @@ class TranscribeProgress {
 ///
 /// Model files (encoder.int8.onnx, decoder.int8.onnx, tokens.txt) are
 /// downloaded on first run from k2-fsa's HuggingFace mirror — ~270 MB
-/// for base.en int8 quantized, matching the model the iOS aligner uses.
+/// for base.en int8 quantized (Standard) or ~80 MB for tiny.en int8 (Fast).
 class WhisperTranscriber {
   static bool _bindingsInitialized = false;
 
-  String get _huggingFaceRoot =>
-      'https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en/resolve/main';
+  /// Currently cached worker pool (keyed by model + config) and any
+  /// retired pools still finishing an in-flight transcription.
+  _ManagedPool? _currentPool;
+  final Set<_ManagedPool> _retiredPools = {};
 
-  /// Names of the three files we expect to land under the model dir. The
-  /// recognizer init fails loudly if any of them is missing or zero-byte.
-  /// `base.en` matches the iOS WhisperAligner default — the model the
-  /// standalone macOS app shipped with. ~270 MB int8 quantized vs ~80 MB
-  /// for tiny.en, but meaningfully better word recognition translates to
-  /// more usable anchors per audiobook.
-  static const _encoderName = 'base.en-encoder.int8.onnx';
-  static const _decoderName = 'base.en-decoder.int8.onnx';
-  static const _tokensName = 'base.en-tokens.txt';
-
-  /// Pool of worker isolates that own the actual `OfflineRecognizer`s and
-  /// run `decode` off the UI thread. Replaces the in-process recognizer
-  /// the transcriber used to construct directly. The pool is built on
-  /// first use (after the model files have finished downloading) and
-  /// disposed in [dispose].
-  WhisperWorkerPool? _pool;
-  Future<WhisperWorkerPool>? _poolSpawning;
-
-  WhisperTranscriber({WhisperConfig? config}) : _configOverride = config {
-    if (!_bindingsInitialized) {
+  WhisperTranscriber({
+    WhisperConfig? config,
+    @visibleForTesting
+    Future<Directory> Function()? applicationSupportDirectoryProvider,
+    @visibleForTesting WhisperPoolSpawner? poolSpawner,
+    @visibleForTesting
+    String Function(TranscriptionModel model)? downloadRootForModel,
+  }) : _configOverride = config,
+       _appSupportDirProvider =
+           applicationSupportDirectoryProvider ??
+           getApplicationSupportDirectory,
+       _poolSpawner = poolSpawner,
+       _downloadRootForModel = downloadRootForModel {
+    if (_poolSpawner == null && !_bindingsInitialized) {
       so.initBindings();
       _bindingsInitialized = true;
     }
@@ -64,18 +72,31 @@ class WhisperTranscriber {
 
   /// When null, the pool reads [WhisperConfig.forHost] on each spawn.
   final WhisperConfig? _configOverride;
+  final Future<Directory> Function() _appSupportDirProvider;
+  final WhisperPoolSpawner? _poolSpawner;
+  final String Function(TranscriptionModel model)? _downloadRootForModel;
+
   WhisperConfig get _config => _configOverride ?? WhisperConfig.forHost();
 
-  Future<Directory> _modelDir() async {
-    final base = await getApplicationSupportDirectory();
-    final dir = Directory('${base.path}/sherpa_onnx_whisper_base_en');
-    if (!dir.existsSync()) await dir.create(recursive: true);
+  String _downloadRoot(TranscriptionModel model) =>
+      _downloadRootForModel?.call(model) ?? model.huggingFaceRoot;
+
+  Future<Directory> _modelDir(
+    TranscriptionModel model, {
+    bool create = true,
+  }) async {
+    final base = await _appSupportDirProvider();
+    final dir = Directory('${base.path}/${model.directoryName}');
+    if (create && !dir.existsSync()) await dir.create(recursive: true);
     return dir;
   }
 
-  Future<bool> isModelDownloaded() async {
-    final dir = await _modelDir();
-    for (final name in const [_encoderName, _decoderName, _tokensName]) {
+  Future<bool> isModelDownloaded({
+    TranscriptionModel model = TranscriptionModel.standard,
+  }) async {
+    final dir = await _modelDir(model, create: false);
+    if (!dir.existsSync()) return false;
+    for (final name in model.fileNames) {
       final f = File('${dir.path}/$name');
       if (!f.existsSync() || f.lengthSync() == 0) return false;
     }
@@ -87,25 +108,28 @@ class WhisperTranscriber {
   /// We download three files in sequence (encoder, decoder, tokens). The
   /// fraction we emit is the global byte progress across all three so the
   /// UI bar advances monotonically instead of resetting per file.
-  Stream<TranscribeProgress> downloadModel() async* {
-    if (await isModelDownloaded()) {
+  Stream<TranscribeProgress> downloadModel({
+    TranscriptionModel model = TranscriptionModel.standard,
+  }) async* {
+    if (await isModelDownloaded(model: model)) {
       yield const TranscribeProgress('Model ready.', fraction: 1.0);
       return;
     }
-    yield const TranscribeProgress(
-      'Downloading base.en model…',
+    yield TranscribeProgress(
+      'Downloading ${model.modelName} model…',
       fraction: 0.0,
     );
 
-    final dir = await _modelDir();
-    final files = const [_encoderName, _decoderName, _tokensName];
+    final dir = await _modelDir(model);
+    final files = model.fileNames;
+    final huggingFaceRoot = _downloadRoot(model);
 
     // Windows: Dart's HttpClient uses BoringSSL with bundled roots and
     // rejects certs that Schannel (and curl.exe) would accept — most
     // visibly when an AV is inspecting TLS. Shell out to curl.exe so
     // verification uses the Windows certificate store instead.
-    if (Platform.isWindows) {
-      yield* _downloadModelViaCurl(dir, files);
+    if (Platform.isWindows && _downloadRootForModel == null) {
+      yield* _downloadModelViaCurl(dir, files, huggingFaceRoot);
       return;
     }
 
@@ -117,12 +141,12 @@ class WhisperTranscriber {
       var totalBytes = 0;
       final sizes = <String, int>{};
       for (final name in files) {
-        final req = await client.headUrl(Uri.parse('$_huggingFaceRoot/$name'));
+        final req = await client.headUrl(Uri.parse('$huggingFaceRoot/$name'));
         final resp = await req.close();
-        final len = resp.contentLength;
+        final len = resp.statusCode == HttpStatus.ok ? resp.contentLength : -1;
         if (len > 0) sizes[name] = len;
         totalBytes += len > 0 ? len : 0;
-        await resp.drain();
+        await resp.drain<void>();
       }
 
       var written = 0;
@@ -131,21 +155,35 @@ class WhisperTranscriber {
         final tmp = File('${dest.path}.part');
         if (tmp.existsSync()) await tmp.delete();
 
-        final req = await client.getUrl(Uri.parse('$_huggingFaceRoot/$name'));
+        final uri = Uri.parse('$huggingFaceRoot/$name');
+        final req = await client.getUrl(uri);
         final resp = await req.close();
-        final sink = tmp.openWrite();
-        await for (final chunk in resp) {
-          sink.add(chunk);
-          written += chunk.length;
-          if (totalBytes > 0) {
-            yield TranscribeProgress(
-              'Downloading model… '
-              '${(written / 1024 / 1024).toStringAsFixed(0)} MB',
-              fraction: written / totalBytes,
-            );
-          }
+        if (resp.statusCode != HttpStatus.ok) {
+          await resp.drain<void>();
+          throw HttpException(
+            'Failed to download $name (HTTP ${resp.statusCode})',
+            uri: uri,
+          );
         }
-        await sink.close();
+        final sink = tmp.openWrite();
+        try {
+          await for (final chunk in resp) {
+            sink.add(chunk);
+            written += chunk.length;
+            if (totalBytes > 0) {
+              yield TranscribeProgress(
+                'Downloading model… '
+                '${(written / 1024 / 1024).toStringAsFixed(0)} MB',
+                fraction: (written / totalBytes).clamp(0.0, 1.0),
+              );
+            }
+          }
+          await sink.close();
+        } catch (_) {
+          await sink.close();
+          if (tmp.existsSync()) await tmp.delete();
+          rethrow;
+        }
         await tmp.rename(dest.path);
       }
 
@@ -158,14 +196,17 @@ class WhisperTranscriber {
   Stream<TranscribeProgress> _downloadModelViaCurl(
     Directory dir,
     List<String> files,
+    String huggingFaceRoot,
   ) async* {
     final sizes = <String, int>{};
     var totalBytes = 0;
     for (final name in files) {
-      final r = await Process.run(
-        'curl.exe',
-        ['-sIL', '--max-time', '30', '$_huggingFaceRoot/$name'],
-      );
+      final r = await Process.run('curl.exe', [
+        '-sIL',
+        '--max-time',
+        '30',
+        '$huggingFaceRoot/$name',
+      ]);
       final len = _parseContentLength(r.stdout.toString());
       if (len > 0) {
         sizes[name] = len;
@@ -180,10 +221,13 @@ class WhisperTranscriber {
       if (tmp.existsSync()) await tmp.delete();
 
       final base = written;
-      final process = await Process.start(
-        'curl.exe',
-        ['-fL', '-s', '-o', tmp.path, '$_huggingFaceRoot/$name'],
-      );
+      final process = await Process.start('curl.exe', [
+        '-fL',
+        '-s',
+        '-o',
+        tmp.path,
+        '$huggingFaceRoot/$name',
+      ]);
       final stderrBuf = StringBuffer();
       process.stderr.transform(utf8.decoder).listen(stderrBuf.write);
       final exitFuture = process.exitCode;
@@ -205,11 +249,13 @@ class WhisperTranscriber {
 
       final code = await exitFuture;
       if (code != 0) {
+        if (tmp.existsSync()) await tmp.delete();
         throw Exception(
           'curl failed for $name (exit $code): ${stderrBuf.toString().trim()}',
         );
       }
-      written = base + (sizes[name] ?? (tmp.existsSync() ? tmp.lengthSync() : 0));
+      written =
+          base + (sizes[name] ?? (tmp.existsSync() ? tmp.lengthSync() : 0));
       await tmp.rename(dest.path);
     }
 
@@ -218,54 +264,145 @@ class WhisperTranscriber {
 
   static int _parseContentLength(String headers) {
     final re = RegExp(r'^content-length:\s*(\d+)', caseSensitive: false);
+    var length = 0;
     for (final line in const LineSplitter().convert(headers)) {
       final m = re.firstMatch(line);
-      if (m != null) return int.parse(m.group(1)!);
+      if (m != null) length = int.parse(m.group(1)!);
     }
-    return 0;
+    return length;
   }
 
-  /// Lazily spin up the worker isolate pool. Each worker holds its own
-  /// `OfflineRecognizer`; the pool dispatches chunks across them in
-  /// parallel so the UI thread never sees a `decode()` call and total
-  /// transcription wall-clock scales with core count.
-  ///
-  /// CPU on every platform. NNAPI on Android trades alignment quality
-  /// for speed -- the per-platform output diverged enough to matter.
-  Future<WhisperWorkerPool> _ensurePool() {
-    final existing = _pool;
-    if (existing != null) return Future.value(existing);
-    final spawning = _poolSpawning;
-    if (spawning != null) return spawning;
+  Future<WhisperInferencePool> _spawnPool(
+    TranscriptionModel model,
+    WhisperConfig config,
+  ) async {
+    final dir = await _modelDir(model);
+    final spawner = _poolSpawner ?? WhisperWorkerPool.spawn;
+    return spawner(
+      encoderPath: '${dir.path}/${model.encoderFileName}',
+      decoderPath: '${dir.path}/${model.decoderFileName}',
+      tokensPath: '${dir.path}/${model.tokensFileName}',
+      useNNAPI: config.useNNAPI,
+      count: config.workerCount,
+      numThreadsPerWorker: config.threadsPerWorker,
+    );
+  }
 
-    final future = () async {
-      final dir = await _modelDir();
-      final pool = await WhisperWorkerPool.spawn(
-        encoderPath: '${dir.path}/$_encoderName',
-        decoderPath: '${dir.path}/$_decoderName',
-        tokensPath: '${dir.path}/$_tokensName',
-        useNNAPI: _config.useNNAPI,
-        count: _config.workerCount,
-        numThreadsPerWorker: _config.threadsPerWorker,
-      );
-      _pool = pool;
-      _poolSpawning = null;
-      return pool;
-    }();
-    _poolSpawning = future;
-    return future;
+  /// Acquire a lease on a worker pool matching [model] and the current
+  /// [_config]. Compatible pools are reused across jobs; mismatched pools
+  /// are retired without disrupting any in-flight transcription and
+  /// disposed as soon as their active leases reach zero.
+  Future<(_ManagedPool, WhisperInferencePool)> _acquirePool(
+    TranscriptionModel model,
+  ) async {
+    final config = _config;
+    final key = _PoolKey(
+      model: model,
+      workerCount: config.workerCount,
+      threadsPerWorker: config.threadsPerWorker,
+      useNNAPI: config.useNNAPI,
+    );
+
+    final existing = _currentPool;
+    if (existing != null && existing.key == key && !existing.retired) {
+      existing.activeLeases++;
+      try {
+        final pool = await existing.poolFuture;
+        if (existing.disposed) {
+          throw StateError('WhisperTranscriber is disposed');
+        }
+        return (existing, pool);
+      } catch (_) {
+        _releasePool(existing);
+        rethrow;
+      }
+    }
+
+    if (existing != null) {
+      _currentPool = null;
+      _retirePool(existing);
+    }
+
+    late final _ManagedPool managed;
+    final poolFuture = _spawnPool(model, config).then(
+      (pool) {
+        managed.pool = pool;
+        if (managed.retired && managed.activeLeases == 0) {
+          _disposeManagedPool(managed);
+        }
+        return pool;
+      },
+      onError: (Object error, StackTrace st) {
+        if (identical(_currentPool, managed)) {
+          _currentPool = null;
+        }
+        _retiredPools.remove(managed);
+        Error.throwWithStackTrace(error, st);
+      },
+    );
+
+    managed = _ManagedPool(key: key, poolFuture: poolFuture);
+    managed.activeLeases = 1;
+    _currentPool = managed;
+
+    try {
+      final pool = await managed.poolFuture;
+      if (managed.disposed) {
+        throw StateError('WhisperTranscriber is disposed');
+      }
+      return (managed, pool);
+    } catch (_) {
+      _releasePool(managed);
+      rethrow;
+    }
+  }
+
+  void _releasePool(_ManagedPool managed) {
+    if (managed.activeLeases > 0) {
+      managed.activeLeases--;
+    }
+    if (managed.retired && managed.activeLeases == 0) {
+      _disposeManagedPool(managed);
+    }
+  }
+
+  void _retirePool(_ManagedPool managed) {
+    managed.retired = true;
+    if (managed.activeLeases == 0) {
+      _disposeManagedPool(managed);
+    } else {
+      _retiredPools.add(managed);
+    }
+  }
+
+  void _disposeManagedPool(_ManagedPool managed) {
+    if (managed.disposed) return;
+    _retiredPools.remove(managed);
+    final pool = managed.pool;
+    if (pool == null) return;
+    managed.disposed = true;
+    try {
+      pool.dispose();
+    } catch (e) {
+      debugPrint('WhisperWorkerPool dispose: $e');
+    }
   }
 
   /// Run transcription on a whole file. Used only when the audio is short
   /// enough to fit in one whisper pass — long audiobooks always go
   /// through [transcribeChunked].
-  Future<List<AudioWord>> transcribe(File audio) async {
+  Future<List<AudioWord>> transcribe(
+    File audio, {
+    TranscriptionModel model = TranscriptionModel.standard,
+  }) async {
     final wavPath = await _toWav(audio);
     try {
-      return _transcribeWav(wavPath);
+      return await _transcribeWav(wavPath, model: model);
     } finally {
       if (wavPath != audio.path) {
-        try { await File(wavPath).delete(); } catch (_) {}
+        try {
+          await File(wavPath).delete();
+        } catch (_) {}
       }
     }
   }
@@ -290,6 +427,7 @@ class WhisperTranscriber {
   /// pipe), but uses the same overlap + dedup.
   Stream<TranscribeProgress> transcribeChunked(
     File audio, {
+    TranscriptionModel model = TranscriptionModel.standard,
     int chunkSeconds = 28,
     int overlapSeconds = 2,
   }) async* {
@@ -298,13 +436,14 @@ class WhisperTranscriber {
     final totalSeconds = await _probeDurationSeconds(audio);
     if (totalSeconds <= 0 || totalSeconds <= chunkSeconds.toDouble()) {
       yield const TranscribeProgress('Transcribing audiobook…', fraction: null);
-      final words = await transcribe(audio);
+      final words = await transcribe(audio, model: model);
       yield TranscribeProgress('Transcribed.', fraction: 1.0, words: words);
       return;
     }
 
     yield* _transcribeStreaming(
       audio,
+      model: model,
       totalSeconds: totalSeconds,
       chunkSeconds: chunkSeconds,
       overlapSeconds: overlapSeconds,
@@ -316,6 +455,7 @@ class WhisperTranscriber {
   /// Android uses an EventChannel backed by MediaExtractor + MediaCodec.
   Stream<TranscribeProgress> _transcribeStreaming(
     File audio, {
+    required TranscriptionModel model,
     required double totalSeconds,
     required int chunkSeconds,
     required int overlapSeconds,
@@ -325,66 +465,78 @@ class WhisperTranscriber {
     final chunkBytes = chunkSeconds * sampleRate * bytesPerSample;
     final overlapBytes = overlapSeconds * sampleRate * bytesPerSample;
 
-    final runner = FfmpegRunner.instance;
-    final Stream<List<int>> pcmStream;
+    final (managedPool, pool) = await _acquirePool(model);
     Process? proc;
     StreamSubscription<String>? stderrSub;
     final stderrBuf = StringBuffer();
 
-    if (runner.useNativeAndroid) {
-      pcmStream = runner.startNativeStream(inputPath: audio.path);
-    } else {
-      proc = await runner.startFfmpeg([
-        '-nostdin',
-        '-loglevel', 'error',
-        '-i', audio.path,
-        '-ar', '$sampleRate',
-        '-ac', '1',
-        '-f', 's16le',
-        '-',
-      ]);
-      stderrSub = proc.stderr.transform(utf8.decoder).listen(stderrBuf.write);
-      pcmStream = proc.stdout;
-    }
-
-    final acc = BytesBuilder(copy: false);
-    var chunkIndex = 0;
-    Uint8List carryOver = Uint8List(0);
-    final allWords = <AudioWord>[];
-    final pool = await _ensurePool();
-    final maxInFlight = pool.size;
-    final pending = <_PendingChunk>[];
-
-    void dispatchChunk(Uint8List newBytes, {required bool isLast}) {
-      final Uint8List samplesBytes = carryOver.isEmpty
-          ? newBytes
-          : (Uint8List(carryOver.length + newBytes.length)
-            ..setRange(0, carryOver.length, carryOver)
-            ..setRange(
-                carryOver.length, carryOver.length + newBytes.length, newBytes));
-      final chunkStartTime = chunkIndex == 0
-          ? 0.0
-          : (chunkIndex * chunkSeconds - overlapSeconds).toDouble();
-      final overlapEndsAt = (chunkIndex * chunkSeconds).toDouble();
-      final ci = chunkIndex;
-
-      final samples = _s16leToFloat32(samplesBytes);
-      pending.add(_PendingChunk(
-        index: ci,
-        chunkStartTime: chunkStartTime,
-        overlapEndGlobalTime: overlapEndsAt,
-        isFirstChunk: ci == 0,
-        future: pool.transcribe(samples, sampleRate),
-      ));
-
-      carryOver = (!isLast && samplesBytes.length >= overlapBytes)
-          ? Uint8List.fromList(
-              samplesBytes.sublist(samplesBytes.length - overlapBytes))
-          : Uint8List(0);
-      chunkIndex++;
-    }
-
     try {
+      final runner = FfmpegRunner.instance;
+      final Stream<List<int>> pcmStream;
+
+      if (runner.useNativeAndroid) {
+        pcmStream = runner.startNativeStream(inputPath: audio.path);
+      } else {
+        proc = await runner.startFfmpeg([
+          '-nostdin',
+          '-loglevel',
+          'error',
+          '-i',
+          audio.path,
+          '-ar',
+          '$sampleRate',
+          '-ac',
+          '1',
+          '-f',
+          's16le',
+          '-',
+        ]);
+        stderrSub = proc.stderr.transform(utf8.decoder).listen(stderrBuf.write);
+        pcmStream = proc.stdout;
+      }
+
+      final acc = BytesBuilder(copy: false);
+      var chunkIndex = 0;
+      Uint8List carryOver = Uint8List(0);
+      final allWords = <AudioWord>[];
+      final maxInFlight = pool.size;
+      final pending = <_PendingChunk>[];
+
+      void dispatchChunk(Uint8List newBytes, {required bool isLast}) {
+        final Uint8List samplesBytes = carryOver.isEmpty
+            ? newBytes
+            : (Uint8List(carryOver.length + newBytes.length)
+                ..setRange(0, carryOver.length, carryOver)
+                ..setRange(
+                  carryOver.length,
+                  carryOver.length + newBytes.length,
+                  newBytes,
+                ));
+        final chunkStartTime = chunkIndex == 0
+            ? 0.0
+            : (chunkIndex * chunkSeconds - overlapSeconds).toDouble();
+        final overlapEndsAt = (chunkIndex * chunkSeconds).toDouble();
+        final ci = chunkIndex;
+
+        final samples = _s16leToFloat32(samplesBytes);
+        pending.add(
+          _PendingChunk(
+            index: ci,
+            chunkStartTime: chunkStartTime,
+            overlapEndGlobalTime: overlapEndsAt,
+            isFirstChunk: ci == 0,
+            future: pool.transcribe(samples, sampleRate),
+          ),
+        );
+
+        carryOver = (!isLast && samplesBytes.length >= overlapBytes)
+            ? Uint8List.fromList(
+                samplesBytes.sublist(samplesBytes.length - overlapBytes),
+              )
+            : Uint8List(0);
+        chunkIndex++;
+      }
+
       await for (final part in pcmStream) {
         acc.add(part);
         while (acc.length >= chunkBytes) {
@@ -399,7 +551,8 @@ class WhisperTranscriber {
             final c = await _drainOldestPending(pending, allWords);
             yield _progressFor(
               c,
-              label: 'Transcribing… '
+              label:
+                  'Transcribing… '
                   '${(c.chunkStartTime / 60).toStringAsFixed(0)}'
                   ' / ${(totalSeconds / 60).toStringAsFixed(0)} min',
               totalSeconds: totalSeconds,
@@ -440,6 +593,7 @@ class WhisperTranscriber {
         words: allWords,
       );
     } finally {
+      _releasePool(managedPool);
       await stderrSub?.cancel();
       try {
         proc?.kill(ProcessSignal.sigterm);
@@ -468,34 +622,42 @@ class WhisperTranscriber {
     required String label,
     required double totalSeconds,
     required int chunkSeconds,
-  }) =>
-      TranscribeProgress(
-        label,
-        fraction: totalSeconds > 0
-            ? (c.chunkStartTime + chunkSeconds) / totalSeconds
-            : null,
-      );
+  }) => TranscribeProgress(
+    label,
+    fraction: totalSeconds > 0
+        ? (c.chunkStartTime + chunkSeconds) / totalSeconds
+        : null,
+  );
 
   /// Hand a Float32 sample buffer off to the worker pool. Inference runs
   /// on a background isolate; the UI thread keeps responding to OS
   /// heartbeats while we await.
-  Future<List<AudioWord>> _transcribeSamples(
+  @visibleForTesting
+  Future<List<AudioWord>> transcribeSamples(
     Float32List samples,
-    int sampleRate,
-  ) async {
-    final pool = await _ensurePool();
-    return pool.transcribe(samples, sampleRate);
+    int sampleRate, {
+    TranscriptionModel model = TranscriptionModel.standard,
+  }) async {
+    final (managedPool, pool) = await _acquirePool(model);
+    try {
+      return await pool.transcribe(samples, sampleRate);
+    } finally {
+      _releasePool(managedPool);
+    }
   }
 
   /// Run sherpa_onnx on a prepared 16 kHz mono PCM WAV. Whisper emits BPE
   /// tokens (sub-word pieces); they're regrouped into words by
-  /// [_tokensToWords] downstream.
-  Future<List<AudioWord>> _transcribeWav(String wavPath) async {
+  /// `_tokensToWords` downstream.
+  Future<List<AudioWord>> _transcribeWav(
+    String wavPath, {
+    required TranscriptionModel model,
+  }) async {
     final wave = so.readWave(wavPath);
     if (wave.samples.isEmpty) {
       throw StateError('Cannot read WAV: $wavPath');
     }
-    return _transcribeSamples(wave.samples, wave.sampleRate);
+    return transcribeSamples(wave.samples, wave.sampleRate, model: model);
   }
 
   /// Decode raw s16le PCM (the format ffmpeg streams when invoked with
@@ -542,17 +704,21 @@ class WhisperTranscriber {
         }
         if (dup) continue;
       }
-      target.add(AudioWord(
-        text: w.text,
-        startSeconds: gstart,
-        endSeconds: gend,
-        confidence: w.confidence,
-      ));
+      target.add(
+        AudioWord(
+          text: w.text,
+          startSeconds: gstart,
+          endSeconds: gend,
+          confidence: w.confidence,
+        ),
+      );
     }
   }
 
-  static final RegExp _dedupPunctSpace =
-      RegExp(r'^[\s\p{P}]+|[\s\p{P}]+$', unicode: true);
+  static final RegExp _dedupPunctSpace = RegExp(
+    r'^[\s\p{P}]+|[\s\p{P}]+$',
+    unicode: true,
+  );
 
   static String _normalizeForDedup(String s) =>
       s.replaceAll(_dedupPunctSpace, '').toLowerCase();
@@ -582,18 +748,64 @@ class WhisperTranscriber {
   }
 
   Future<void> dispose() async {
-    try {
-      _pool?.dispose();
-    } catch (e) {
-      debugPrint('WhisperWorkerPool dispose: $e');
+    final toDispose = <_ManagedPool>{?_currentPool, ..._retiredPools};
+    _currentPool = null;
+    _retiredPools.clear();
+    for (final managed in toDispose) {
+      managed.retired = true;
+      managed.activeLeases = 0;
+      _disposeManagedPool(managed);
     }
-    _pool = null;
-    _poolSpawning = null;
   }
 
-  /// Disposes the worker pool. Next transcribe respawns it from the
-  /// current [WhisperConfig.forHost].
-  Future<void> resetPool() => dispose();
+  /// Retires the cached worker pool so the next transcription respawns it
+  /// from the current [WhisperConfig.forHost] and requested model. Any
+  /// transcription already in flight keeps running undisturbed and disposes
+  /// its retired pool once finished.
+  Future<void> resetPool() async {
+    final existing = _currentPool;
+    _currentPool = null;
+    if (existing != null) {
+      _retirePool(existing);
+    }
+  }
+}
+
+class _PoolKey {
+  const _PoolKey({
+    required this.model,
+    required this.workerCount,
+    required this.threadsPerWorker,
+    required this.useNNAPI,
+  });
+
+  final TranscriptionModel model;
+  final int workerCount;
+  final int threadsPerWorker;
+  final bool useNNAPI;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _PoolKey &&
+      other.model == model &&
+      other.workerCount == workerCount &&
+      other.threadsPerWorker == threadsPerWorker &&
+      other.useNNAPI == useNNAPI;
+
+  @override
+  int get hashCode =>
+      Object.hash(model, workerCount, threadsPerWorker, useNNAPI);
+}
+
+class _ManagedPool {
+  _ManagedPool({required this.key, required this.poolFuture});
+
+  final _PoolKey key;
+  final Future<WhisperInferencePool> poolFuture;
+  WhisperInferencePool? pool;
+  int activeLeases = 0;
+  bool retired = false;
+  bool disposed = false;
 }
 
 /// A chunk that's been handed off to the worker pool but whose words
