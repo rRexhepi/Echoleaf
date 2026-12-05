@@ -124,7 +124,7 @@ public struct SyncBackup: Codable, Sendable {
             createdAt: .now,
             app: app,
             audio: Audio(
-                sha256: digest,
+                sha256: ConvertedAudiobookSource.originalDigest(beside: audioURL, matching: digest) ?? digest,
                 durationSeconds: durationSeconds.isFinite ? max(0, durationSeconds) : 0,
                 originalFileName: originalFileName,
                 partsSha256: partsSha256.flatMap { AudiobookChapters.areValidPartHashes($0) ? $0 : nil }
@@ -172,7 +172,14 @@ public struct SyncBackup: Codable, Sendable {
     func restore(forAudioAt url: URL, input: AlignmentInput, cache: TranscriptCache) throws -> Restoration {
         let digest = try sha256(ofFileAt: url)
         if digest != audio.sha256 {
-            try verifyMultipartAudio(at: url)
+            if audio.partsSha256 == nil,
+               ConvertedAudiobookSource.originalDigest(beside: url, matching: digest) == audio.sha256 {
+                // Older backups can lack a measured duration. Both file
+                // digests still have to match the conversion's sidecar.
+                if audio.durationSeconds > 0 { try verifyAudioDuration(at: url) }
+            } else {
+                try verifyMultipartAudio(at: url)
+            }
         }
 
         let audioWords = transcript?.words.map(\.audioWord) ?? []
@@ -202,7 +209,14 @@ public struct SyncBackup: Codable, Sendable {
         guard chapters.partsSha256 != nil else {
             throw SyncBackupError.legacyMultipartAudio
         }
-        guard chapters.validatedPartsSha256 == backupParts, let file = try? AVAudioFile(forReading: url) else {
+        guard chapters.validatedPartsSha256 == backupParts else {
+            throw SyncBackupError.audioMismatch
+        }
+        try verifyAudioDuration(at: url)
+    }
+
+    private func verifyAudioDuration(at url: URL) throws {
+        guard audio.durationSeconds > 0, let file = try? AVAudioFile(forReading: url) else {
             throw SyncBackupError.audioMismatch
         }
         let duration = Double(file.length) / file.processingFormat.sampleRate

@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+
+import '../formats/audio_format_probe.dart';
 import 'android_native_decoder.dart';
 
 /// Result of a single audio-decode invocation. `code` follows ffmpeg
@@ -98,18 +101,199 @@ class FfmpegRunner {
         .join('\n');
     await listFile.writeAsString('$lines\n');
     try {
-      return await _runHostBinary(_ffmpegBin, [
+      final args = <String>[
         '-y',
         '-f', 'concat',
         '-safe', '0',
         '-i', listFile.path,
         '-c', 'copy',
-        outputPath,
-      ]);
+      ];
+      if (outputPath.toLowerCase().endsWith('.m4p')) {
+        args.addAll(['-f', 'mp4']);
+      }
+      args.add(outputPath);
+      return await _runHostBinary(_ffmpegBin, args);
     } finally {
       try {
         await listDir.delete(recursive: true);
       } catch (_) {}
+    }
+  }
+
+  static const _probeTimeout = Duration(seconds: 15);
+
+  static final _unsupportedCodecPattern = RegExp(
+    r'(decoding requested,\s*but no decoder found for\b|'
+    r'no decoder found for\b|'
+    r'decoder\s+\([^)]*\)\s+not found|'
+    r'decoder\s+\S+\s+not found|'
+    r'unknown decoder|'
+    r'unsupported codec|'
+    r'codec not currently supported|'
+    r'no decoder could be found)',
+    caseSensitive: false,
+  );
+
+  /// Returns true when ffmpeg/ffprobe output clearly reports a missing or
+  /// unsupported audio decoder (as opposed to corrupt container/stream data).
+  @visibleForTesting
+  static bool looksLikeUnsupportedCodec(String output) =>
+      _unsupportedCodecPattern.hasMatch(output);
+
+  /// Probes [inputPath] using `ffprobe` (format/streams/packet side-data) and
+  /// a short `ffmpeg` decode pass to distinguish playable audio from DRM,
+  /// unsupported codecs, and unreadable/damaged files on desktop.
+  Future<AudioProbeResult> probeAudio(
+    String inputPath, {
+    @visibleForTesting String? ffmpegBin,
+    @visibleForTesting String? ffprobeBin,
+  }) async {
+    if (useNativeAndroid && ffmpegBin == null && ffprobeBin == null) {
+      return AndroidNativeDecoder.probe(inputPath);
+    }
+
+    final ffprobeExe = ffprobeBin ?? _ffprobeBin;
+    final ffmpegExe = ffmpegBin ?? _ffmpegBin;
+
+    final ({int exitCode, String stdout, String stderr}) probeProc;
+    try {
+      probeProc = await _runBoundedProcess(
+        ffprobeExe,
+        [
+          '-v', 'error',
+          '-show_format',
+          '-show_streams',
+          '-show_packets',
+          '-read_intervals', '%+#3',
+          '-print_format', 'json',
+          inputPath,
+        ],
+        timeout: _probeTimeout,
+      );
+    } on ProcessException {
+      return const AudioProbeResult.playable(detail: 'ffmpeg_unavailable');
+    } on TimeoutException {
+      return const AudioProbeResult.unreadable(detail: 'ffprobe timed out');
+    }
+
+    final probeStdout = probeProc.stdout.trim();
+    final probeStderr = probeProc.stderr.trim();
+    if (probeProc.exitCode != 0) {
+      final detail = probeStderr.isNotEmpty ? probeStderr : probeStdout;
+      if (looksLikeUnsupportedCodec(detail)) {
+        return AudioProbeResult.unsupportedCodec(detail: detail);
+      }
+      return AudioProbeResult.unreadable(detail: detail);
+    }
+
+    final Map<String, dynamic> decoded;
+    try {
+      final raw = jsonDecode(probeStdout);
+      if (raw is! Map<String, dynamic>) {
+        return const AudioProbeResult.unreadable(
+          detail: 'Unexpected ffprobe JSON',
+        );
+      }
+      decoded = raw;
+    } catch (e) {
+      return AudioProbeResult.unreadable(detail: 'Invalid ffprobe JSON: $e');
+    }
+
+    final streams = (decoded['streams'] as List<dynamic>?) ?? const [];
+    final audioStreams = [
+      for (final s in streams)
+        if (s is Map<String, dynamic> && s['codec_type'] == 'audio') s,
+    ];
+    if (audioStreams.isEmpty) {
+      return const AudioProbeResult.unreadable(detail: 'No audio stream found');
+    }
+
+    for (final stream in audioStreams) {
+      final tag = (stream['codec_tag_string'] as String?)?.toLowerCase();
+      if (tag == 'drms' || tag == 'drmi' || tag == 'enca' || tag == 'aavd') {
+        return AudioProbeResult.drmProtected(detail: 'Encrypted stream ($tag)');
+      }
+    }
+
+    final packets = (decoded['packets'] as List<dynamic>?) ?? const [];
+    for (final pkt in packets) {
+      if (pkt is! Map<String, dynamic>) continue;
+      final sideData = (pkt['side_data_list'] as List<dynamic>?) ?? const [];
+      for (final entry in sideData) {
+        if (entry is! Map<String, dynamic>) continue;
+        final kind = (entry['side_data_type'] as String?)?.toLowerCase() ?? '';
+        if (kind.contains('encryption')) {
+          return AudioProbeResult.drmProtected(detail: kind);
+        }
+      }
+    }
+
+    final format = decoded['format'] as Map<String, dynamic>?;
+    final rawDuration =
+        format?['duration'] ?? audioStreams.first['duration'];
+    final parsedDuration = rawDuration is num
+        ? rawDuration.toDouble()
+        : double.tryParse(rawDuration?.toString() ?? '');
+    final duration = (parsedDuration != null &&
+            parsedDuration.isFinite &&
+            parsedDuration > 0)
+        ? parsedDuration
+        : null;
+
+    // Decode a short slice to confirm frames actually decode cleanly.
+    final ({int exitCode, String stdout, String stderr}) decodeProc;
+    try {
+      decodeProc = await _runBoundedProcess(
+        ffmpegExe,
+        [
+          '-v', 'error',
+          '-i', inputPath,
+          '-map', '0:a:0',
+          '-t', '0.5',
+          '-f', 'null',
+          '-',
+        ],
+        timeout: _probeTimeout,
+      );
+    } on ProcessException {
+      return AudioProbeResult.playable(
+        durationSeconds: duration,
+        detail: 'ffmpeg_unavailable',
+      );
+    } on TimeoutException {
+      return const AudioProbeResult.unreadable(detail: 'ffmpeg probe timed out');
+    }
+    if (decodeProc.exitCode != 0) {
+      final detail = decodeProc.stderr.trim().isNotEmpty
+          ? decodeProc.stderr.trim()
+          : decodeProc.stdout.trim();
+      if (looksLikeUnsupportedCodec(detail)) {
+        return AudioProbeResult.unsupportedCodec(detail: detail);
+      }
+      return AudioProbeResult.unreadable(detail: detail);
+    }
+    return AudioProbeResult.playable(durationSeconds: duration);
+  }
+
+  Future<({int exitCode, String stdout, String stderr})> _runBoundedProcess(
+    String exe,
+    List<String> args, {
+    required Duration timeout,
+  }) async {
+    final proc = await Process.start(exe, args, runInShell: false);
+    const decoder = Utf8Decoder(allowMalformed: true);
+    final stdoutFuture = proc.stdout.transform(decoder).join();
+    final stderrFuture = proc.stderr.transform(decoder).join();
+    try {
+      final code = await proc.exitCode.timeout(timeout);
+      final out = await stdoutFuture;
+      final err = await stderrFuture;
+      return (exitCode: code, stdout: out, stderr: err);
+    } on TimeoutException {
+      proc.kill(ProcessSignal.sigkill);
+      unawaited(stdoutFuture.catchError((_) => ''));
+      unawaited(stderrFuture.catchError((_) => ''));
+      rethrow;
     }
   }
 

@@ -71,6 +71,16 @@ desktop; optional Calibre for PDF and KF8 conversion).
 - Annotations are anchored by paragraph index inside a spine itemref,
   so they survive re-import and re-pagination.
 
+## Supported formats
+
+| Platform | Ebooks | Audio (DRM-free) |
+|---|---|---|
+| iPhone, iPad, Mac (Apple) | `.epub`, `.mobi`/`.prc`/`.azw` (legacy MOBI), `.pdf` | `.m4b`, `.m4a`, `.m4p` (DRM-free only), `.mp3`, `.wav`, `.aac`, `.flac`, `.ogg`, `.oga`, `.opus`, `.mp4` (with an audio track), `.aiff`/`.aif`/`.aifc`, `.caf` |
+| Android | `.epub`, `.mobi`/`.prc`/`.azw` (legacy MOBI), `.pdf` (all built in) | `.m4b`, `.m4a`, `.m4p` (DRM-free only), `.mp3`, `.wav`, `.aac`, `.flac`, `.ogg`, `.opus`, `.mp4` (with an audio track; single file) |
+| Windows, Linux | `.epub`, `.mobi`/`.prc`/`.azw` (legacy MOBI) built in; `.pdf`, `.azw3` (KF8), `.rtf`, `.docx`, `.lit`, `.fb2`, `.odt`, `.txt`, `.html`, `.htm` via Calibre | `.m4b`, `.m4a`, `.m4p` (DRM-free only), `.mp3`, `.wav`, `.aac`, `.flac`, `.ogg`, `.opus`, `.mp4` (with an audio track; single file or multi-part stitch) |
+
+Copy-protected (DRM) ebooks and audiobooks — including FairPlay `.m4p`, encrypted `.m4b`, and Audible `.aax`/`.aa` — cannot be played or imported. Scrivener projects (`.scriv`/`.scrivx`) are not supported; export as EPUB first (works on every platform without Calibre).
+
 ## Documents
 
 - `DESIGN.md` UI conventions and reader-surface decisions.

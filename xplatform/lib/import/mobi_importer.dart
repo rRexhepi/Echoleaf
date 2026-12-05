@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../alignment/alignment_types.dart';
+import '../formats/supported_formats.dart';
 import 'ebook_importer.dart';
 
 // References:
@@ -20,26 +21,27 @@ class MOBIImporter implements EBookImporter {
   ImportedBook _decode(Uint8List bytes) {
     final db = _PalmDB.parse(bytes);
     if (db.type != 'BOOK' || db.creator != 'MOBI') {
-      throw ImporterError(
-          'Not a MOBI file (PDB type="${db.type}", creator="${db.creator}").');
+      throw const ImporterError(SupportedFormats.unreadableEbookMessage);
     }
     if (db.recordCount == 0) {
-      throw const ImporterError('MOBI file has no records.');
+      throw const ImporterError(SupportedFormats.unreadableEbookMessage);
     }
 
     final rec0 = db.recordBytes(0);
     final pdoc = _PalmDOCHeader.parse(rec0);
     if (pdoc.encryption != 0) {
-      throw const ImporterError('DRM-protected MOBI; cannot import.');
+      throw const ImporterError(SupportedFormats.drmEbookMessage);
     }
     final mobi = _MOBIHeader.parse(rec0);
     if (pdoc.compression == _Compression.huffCdic) {
       throw const ImporterError(
-          'HUFF/CDIC compression unsupported. Convert to EPUB with Calibre.');
+        'HUFF/CDIC compression is not supported directly. Convert to EPUB with Calibre first.',
+      );
     }
     if (mobi.isKF8) {
       throw const ImporterError(
-          '.azw3 / KF8 unsupported. Convert to EPUB with Calibre.');
+        'Kindle KF8 / .azw3 files are not supported directly. Convert to EPUB with Calibre first.',
+      );
     }
 
     final html = _readBookText(db, pdoc, mobi);
@@ -101,12 +103,12 @@ class _PalmDB {
 
   static _PalmDB parse(Uint8List bytes) {
     if (bytes.length < _Pdb.headerSize) {
-      throw const ImporterError('File too short to be a PalmDB.');
+      throw const ImporterError(SupportedFormats.unreadableEbookMessage);
     }
     final bd = ByteData.sublistView(bytes);
     final count = bd.getUint16(_Pdb.recordCount, Endian.big);
     if (_Pdb.headerSize + count * _Pdb.recordEntrySize > bytes.length) {
-      throw const ImporterError('PalmDB record table truncated.');
+      throw const ImporterError(SupportedFormats.unreadableEbookMessage);
     }
     final offsets = [
       for (var i = 0; i < count; i++)

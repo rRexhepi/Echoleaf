@@ -123,6 +123,58 @@ struct SyncBackupTests {
         }
     }
 
+    @Test func convertedAudioUsesOriginalBackupIdentityAndLocalTranscriptIdentity() throws {
+        let original = try SyncBackup.decode(fixture(named: "sync-backup-android.inkecho-sync"))
+        try withAudio(duration: original.audio.durationSeconds) { audioURL, cache in
+            let localDigest = try sha256(ofFileAt: audioURL)
+            let sidecar = ConvertedAudiobookSource.sidecar(in: audioURL.deletingLastPathComponent())
+            let source = ConvertedAudiobookSource(sourceSHA256: original.audio.sha256, convertedSHA256: localDigest)
+            try source.write(to: sidecar)
+
+            let restored = try original.restore(forAudioAt: audioURL, input: input, cache: cache)
+            let exported = try SyncBackup.make(
+                app: original.app, audioURL: audioURL, durationSeconds: original.audio.durationSeconds,
+                originalFileName: "book.opus", alignment: restored.alignment, title: "Book", author: "Author",
+                input: input, cache: cache
+            )
+            #expect(exported.audio.sha256 == original.audio.sha256)
+            #expect(exported.audio.partsSha256 == nil)
+            #expect(exported.transcript?.words.map(\.text) == original.transcript?.words.map(\.text))
+            let model = try #require(original.transcript?.modelIdentifier)
+            let cacheKey = try #require(TranscriptCache.key(audioSHA256: localDigest, model: model))
+            #expect(cache.load(key: cacheKey) != nil)
+
+            try ConvertedAudiobookSource(sourceSHA256: original.audio.sha256, convertedSHA256: original.audio.sha256)
+                .write(to: sidecar)
+            #expect(throws: SyncBackupError.audioMismatch) {
+                try original.restore(forAudioAt: audioURL, input: input, cache: cache)
+            }
+        }
+    }
+
+    @Test func convertedAudioAcceptsUnknownDurationButRejectsIncorrectMeasuredDuration() throws {
+        let backup = try SyncBackup.decode(fixture(named: "sync-backup-android.inkecho-sync"))
+        let legacy = try modifiedFixture(named: "sync-backup-android.inkecho-sync") { json in
+            var audio = try #require(json["audio"] as? [String: Any])
+            audio["durationSeconds"] = 0
+            json["audio"] = audio
+        }
+        try withAudio(duration: backup.audio.durationSeconds + 1.25) { audioURL, cache in
+            let sidecar = ConvertedAudiobookSource.sidecar(in: audioURL.deletingLastPathComponent())
+            try ConvertedAudiobookSource(sourceSHA256: backup.audio.sha256, convertedSHA256: sha256(ofFileAt: audioURL))
+                .write(to: sidecar)
+            #expect(throws: SyncBackupError.audioMismatch) {
+                try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
+            }
+            let restored = try legacy.restore(forAudioAt: audioURL, input: input, cache: cache)
+            #expect(restored.alignment.words == backup.alignment.words)
+            try FileManager.default.removeItem(at: sidecar)
+            #expect(throws: SyncBackupError.audioMismatch) {
+                try legacy.restore(forAudioAt: audioURL, input: input, cache: cache)
+            }
+        }
+    }
+
     @Test func rejectsReorderedPartsOrDurationsAtLeastOneSecondApart() throws {
         let backup = try SyncBackup.decode(fixture())
         let parts = try #require(backup.audio.partsSha256)
@@ -400,8 +452,10 @@ struct SyncBackupTests {
         try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    private func modifiedFixture(_ edit: (inout [String: Any]) throws -> Void) throws -> SyncBackup {
-        var json = try jsonObject(fixture())
+    private func modifiedFixture(
+        named name: String = "sync-backup.inkecho-sync", _ edit: (inout [String: Any]) throws -> Void
+    ) throws -> SyncBackup {
+        var json = try jsonObject(fixture(named: name))
         try edit(&json)
         return try SyncBackup.decode(JSONSerialization.data(withJSONObject: json))
     }

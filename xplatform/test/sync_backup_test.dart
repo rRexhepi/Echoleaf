@@ -8,6 +8,7 @@ import 'package:ink_and_echo/alignment/alignment_service.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/alignment/sync_backup.dart';
 import 'package:ink_and_echo/alignment/transcript_cache.dart';
+import 'package:ink_and_echo/formats/audio_format_probe.dart';
 import 'package:ink_and_echo/import/ebook_importer.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/state/library_store.dart';
@@ -268,7 +269,10 @@ void main() {
         transcriberFactory: () =>
             throw StateError('Whisper must not be opened'),
       );
-      store = LibraryStore(alignment: alignment);
+      store = LibraryStore(
+        alignment: alignment,
+        audioProbe: (_, {fileName}) async => const AudioProbeResult.playable(),
+      );
     });
 
     tearDown(() async {
@@ -1128,7 +1132,7 @@ void main() {
         expect(await alignmentFile.exists(), isTrue);
         await incomingChaptersBlocker.delete();
 
-        // Publish failure after swap still saves matching new audioPath + cleared alignment.
+        // Chapters publish failure before save rolls back audio and alignment.
         await chaptersFile.delete();
         final chaptersBlocker = Directory('${bookDir.path}/chapters.json');
         await chaptersBlocker.create();
@@ -1152,8 +1156,14 @@ void main() {
           throwsA(isA<FileSystemException>()),
         );
         final savedAfterPublishFail = (await storage.find(book.id))!;
-        expect(savedAfterPublishFail.audioPath, '${bookDir.path}/audiobook.wav');
-        expect(savedAfterPublishFail.alignmentPath, isNull);
+        expect(savedAfterPublishFail.audioPath, '${bookDir.path}/audiobook.m4b');
+        expect(
+          savedAfterPublishFail.alignmentPath,
+          '${bookDir.path}/alignment.json',
+        );
+        expect(await File('${bookDir.path}/audiobook.m4b').exists(), isTrue);
+        expect(await File('${bookDir.path}/audiobook.wav').exists(), isFalse);
+        expect(await File('${bookDir.path}/alignment.json').exists(), isTrue);
         expect(
           await File('${bookDir.path}/chapters.incoming.json').exists(),
           isFalse,
@@ -1201,7 +1211,11 @@ void main() {
         final failingStorage = _FailingSaveStorage(
           root: Directory('${temp.path}/Books'),
         );
-        final failingStore = LibraryStore(storage: failingStorage);
+        final failingStore = LibraryStore(
+          storage: failingStorage,
+          audioProbe: (_, {fileName}) async =>
+              const AudioProbeResult.playable(),
+        );
         addTearDown(failingStore.dispose);
         await failingStore.load();
         final current = (await failingStorage.find(book.id))!;

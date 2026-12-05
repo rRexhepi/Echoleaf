@@ -20,6 +20,8 @@ Future<void> writeJsonFileAtomically(File file, Object value) async {
     }
     await temporary.rename(file.path);
   } finally {
-    await staging.delete(recursive: true);
+    try {
+      await staging.delete(recursive: true);
+    } catch (_) {}
   }
 }

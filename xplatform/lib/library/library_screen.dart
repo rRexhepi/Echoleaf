@@ -4,9 +4,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../annotations/annotation_types.dart';
+import '../formats/supported_formats.dart';
 import '../main.dart' show AppThemeChoice, activeReadAlongMode;
 import '../persistence/library_storage.dart';
-import '../platform/form_factor.dart';
 import '../reader/page_turn_mode.dart';
 import '../reader/read_along_tracker.dart';
 import '../reader/reader_screen.dart';
@@ -75,8 +75,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final FilePickerResult? result;
     try {
       result = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: const ['epub', 'mobi', 'pdf'],
+        type: SupportedFormats.ebookPickerFileType(),
+        allowedExtensions: SupportedFormats.ebookPickerExtensions(),
         withData: false,
       );
     } catch (e) {
@@ -92,7 +92,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
     if (result == null || result.files.single.path == null) return;
     final picked = File(result.files.single.path!);
-    final book = await widget.store.importBook(picked);
+    final book = await widget.store.importBook(
+      picked,
+      originalFileName: result.files.single.name,
+    );
     if (!mounted) return;
     if (book == null && widget.store.lastError != null) {
       ScaffoldMessenger.of(
@@ -195,7 +198,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  String get _importLabel => isMobile ? 'Import EPUB' : 'Import book';
+  String get _importLabel => 'Import book';
 
   @override
   Widget build(BuildContext context) {
