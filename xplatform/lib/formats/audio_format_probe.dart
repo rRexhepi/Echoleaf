@@ -5,7 +5,13 @@ import '../whisper/android_native_decoder.dart';
 import '../whisper/ffmpeg_runner.dart';
 import 'supported_formats.dart';
 
-enum AudioProbeStatus { playable, drmProtected, unsupportedFormat, unreadable }
+enum AudioProbeStatus {
+  playable,
+  drmProtected,
+  unsupportedFormat,
+  unsupportedCodec,
+  unreadable,
+}
 
 class AudioProbeResult {
   final AudioProbeStatus status;
@@ -27,6 +33,9 @@ class AudioProbeResult {
   const AudioProbeResult.unsupportedFormat({String? detail})
     : this._(AudioProbeStatus.unsupportedFormat, detail: detail);
 
+  const AudioProbeResult.unsupportedCodec({String? detail})
+    : this._(AudioProbeStatus.unsupportedCodec, detail: detail);
+
   const AudioProbeResult.unreadable({String? detail})
     : this._(AudioProbeStatus.unreadable, detail: detail);
 
@@ -39,14 +48,20 @@ typedef AudioProbeCallback =
 /// Probes [file] before attaching it to a book.
 ///
 /// Prefers platform probes (`MediaExtractor`/`MediaCodec` on Android;
-/// `ffprobe`/`ffmpeg` on desktop) and corroborates with bounded ISO-BMFF /
-/// Audible container protection inspection so DRM-protected `.m4p`, `.m4b`,
-/// `.m4a`, `.mp4`, `.aax`, and `.aa` files are reported accurately as DRM
-/// rather than guessed from extensions or collapsed into "damaged".
-Future<AudioProbeResult> probeAudioFile(File file, {String? fileName}) async {
+/// `ffprobe`/`ffmpeg` on desktop) and always corroborates with bounded
+/// ISO-BMFF / Audible container protection inspection so DRM-protected `.m4p`,
+/// `.m4b`, `.m4a`, `.mp4`, `.aax`, and `.aa` files are reported accurately as
+/// DRM regardless of which host tools are installed. Extensionless picked names
+/// (for example from Android cloud/document providers) fall through to the
+/// platform probe rather than being rejected before probing.
+Future<AudioProbeResult> probeAudioFile(
+  File file, {
+  String? fileName,
+  Future<AudioProbeResult> Function(String path)? platformProbeOverride,
+}) async {
   final ext = SupportedFormats.extensionOf(fileName ?? file.path);
 
-  if (!SupportedFormats.isSupportedAudioExtension(ext)) {
+  if (ext.isNotEmpty && !SupportedFormats.isSupportedAudioExtension(ext)) {
     if (await hasContainerDrmEvidence(file)) {
       return const AudioProbeResult.drmProtected(
         detail: 'Protected container metadata',
@@ -56,7 +71,9 @@ Future<AudioProbeResult> probeAudioFile(File file, {String? fileName}) async {
   }
 
   final AudioProbeResult platformResult;
-  if (FfmpegRunner.instance.useNativeAndroid) {
+  if (platformProbeOverride != null) {
+    platformResult = await platformProbeOverride(file.path);
+  } else if (FfmpegRunner.instance.useNativeAndroid) {
     platformResult = await AndroidNativeDecoder.probe(file.path);
   } else {
     platformResult = await FfmpegRunner.instance.probeAudio(file.path);
@@ -66,26 +83,13 @@ Future<AudioProbeResult> probeAudioFile(File file, {String? fileName}) async {
     return platformResult;
   }
 
-  if (platformResult.status == AudioProbeStatus.unreadable) {
-    if (await hasContainerDrmEvidence(file)) {
-      return const AudioProbeResult.drmProtected(
-        detail: 'Protected container metadata',
-      );
-    }
-    return platformResult;
-  }
-
-  if (platformResult.status == AudioProbeStatus.playable) {
-    // When desktop ffprobe/ffmpeg are unavailable (graceful fallback), still
-    // run bounded container DRM inspection so protected MP4/M4P/M4B files are
-    // never silently accepted.
-    if (platformResult.detail == 'ffmpeg_unavailable' &&
-        await hasContainerDrmEvidence(file)) {
-      return const AudioProbeResult.drmProtected(
-        detail: 'Protected container metadata',
-      );
-    }
-    return platformResult;
+  // Always run the bounded ISO-BMFF / Audible protection scan so DRM is still
+  // caught even if ffmpeg is absent on desktop or MediaExtractor misses
+  // protection metadata on Android.
+  if (await hasContainerDrmEvidence(file)) {
+    return const AudioProbeResult.drmProtected(
+      detail: 'Protected container metadata',
+    );
   }
 
   return platformResult;

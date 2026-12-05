@@ -167,6 +167,7 @@ class LibraryStore extends ChangeNotifier {
   final Duration _androidServicePollInterval;
   final AudioProbeCallback _audioProbe;
   final bool? _isAndroidOverride;
+  final String? _ebookConvertBinOverride;
   Future<void>? _androidForegroundQueue;
   bool _loaded = false;
   bool _importing = false;
@@ -182,13 +183,15 @@ class LibraryStore extends ChangeNotifier {
     Duration androidServicePollInterval = const Duration(seconds: 2),
     @visibleForTesting AudioProbeCallback? audioProbe,
     @visibleForTesting bool? isAndroidOverride,
+    @visibleForTesting String? ebookConvertBinOverride,
   }) : storage = storage ?? alignment?.storage ?? LibraryStorage(),
        _alignment = alignment,
        _transcriptionModel = transcriptionModel,
        _foregroundTaskClient = foregroundTaskClient,
        _androidServicePollInterval = androidServicePollInterval,
        _audioProbe = audioProbe ?? probeAudioFile,
-       _isAndroidOverride = isAndroidOverride;
+       _isAndroidOverride = isAndroidOverride,
+       _ebookConvertBinOverride = ebookConvertBinOverride;
 
   bool get _isAndroid => _isAndroidOverride ?? Platform.isAndroid;
 
@@ -257,6 +260,7 @@ class LibraryStore extends ChangeNotifier {
   }
 
   String get _ebookConvertBin =>
+      _ebookConvertBinOverride ??
       Platform.environment['INK_AND_ECHO_EBOOK_CONVERT'] ??
       (Platform.isWindows ? 'ebook-convert.exe' : 'ebook-convert');
 
@@ -303,13 +307,20 @@ class LibraryStore extends ChangeNotifier {
         tmpEpub.path,
       ]);
       if (proc.exitCode != 0 || !tmpEpub.existsSync()) {
-        final stderrLower = '${proc.stderr}'.toLowerCase();
+        final rawStderr = '${proc.stderr}'.trim();
+        if (rawStderr.isNotEmpty) {
+          debugPrint('Calibre ebook-convert failed (exit ${proc.exitCode}): $rawStderr');
+        }
+        final stderrLower = rawStderr.toLowerCase();
         if (stderrLower.contains('drm') ||
             stderrLower.contains('encrypted') ||
             stderrLower.contains('password')) {
           _lastError = SupportedFormats.drmEbookMessage;
         } else {
-          _lastError = SupportedFormats.unreadableEbookMessage;
+          final tail = _calibreErrorTail(rawStderr);
+          _lastError = tail != null
+              ? '$label conversion failed: $tail'
+              : '$label conversion failed (exit ${proc.exitCode}).';
         }
         return null;
       }
@@ -320,8 +331,11 @@ class LibraryStore extends ChangeNotifier {
           '$label conversion failed: ${e.message}. '
           '$_calibreInstallHint.';
       return null;
-    } catch (_) {
-      _lastError = SupportedFormats.unreadableEbookMessage;
+    } on FileSystemException catch (e) {
+      _lastError = 'Could not read or save $label file (${e.message}).';
+      return null;
+    } catch (e) {
+      _lastError = '$label conversion failed: $e';
       return null;
     } finally {
       try {
@@ -330,6 +344,17 @@ class LibraryStore extends ChangeNotifier {
       _importing = false;
       notifyListeners();
     }
+  }
+
+  static String? _calibreErrorTail(String stderr) {
+    final lines = stderr
+        .split(RegExp(r'\r?\n'))
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList();
+    if (lines.isEmpty) return null;
+    final tail = lines.last;
+    return tail.length > 180 ? '${tail.substring(0, 177)}…' : tail;
   }
 
   Future<StoredBook?> importBook(File file, {String? originalFileName}) async {
@@ -372,7 +397,14 @@ class LibraryStore extends ChangeNotifier {
     _lastError = null;
     notifyListeners();
     try {
-      final imported = await importer.importBook(source);
+      final ImportedBook imported;
+      try {
+        imported = await importer.importBook(source);
+      } on FileSystemException catch (e) {
+        _lastError = 'Could not open this ebook file (${e.message}).';
+        return null;
+      }
+
       final id = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
       final dir = await storage.bookDir(id);
       final dest = File('${dir.path}/$storedFilename');
@@ -399,11 +431,11 @@ class LibraryStore extends ChangeNotifier {
     } on ImporterError catch (e) {
       _lastError = e.message;
       return null;
-    } on FileSystemException {
-      _lastError = SupportedFormats.unreadableEbookMessage;
+    } on FileSystemException catch (e) {
+      _lastError = 'Could not save this book to your library (${e.message}).';
       return null;
-    } catch (_) {
-      _lastError = SupportedFormats.unreadableEbookMessage;
+    } catch (e) {
+      _lastError = 'Could not import this ebook: $e';
       return null;
     } finally {
       _importing = false;
@@ -428,6 +460,11 @@ class LibraryStore extends ChangeNotifier {
             probe.detail ??
             SupportedFormats.extensionOf(fileName ?? audio.path);
         throw AudioAttachException.unsupportedFormat(ext, source: audio.path);
+      case AudioProbeStatus.unsupportedCodec:
+        throw AudioAttachException.unsupportedCodec(
+          isAndroid: _isAndroid,
+          source: audio.path,
+        );
       case AudioProbeStatus.unreadable:
         throw AudioAttachException.unreadable(source: audio.path);
     }

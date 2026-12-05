@@ -60,9 +60,7 @@ class EPUBImporter implements EBookImporter {
       throw const ImporterError(SupportedFormats.unreadableEbookMessage);
     }
 
-    if (_hasNonFontDrm(archive)) {
-      throw const ImporterError(SupportedFormats.drmEbookMessage);
-    }
+    _checkEncryptionXml(archive);
 
     final containerXml = _extractText(archive, 'META-INF/container.xml');
     final opfPath = _parseContainer(containerXml);
@@ -234,28 +232,29 @@ const _fontObfuscationAlgorithms = {
   'http://ns.adobe.com/pdf/enc#rc',
 };
 
-/// Returns true when `META-INF/encryption.xml` declares encryption other than
-/// standard EPUB font obfuscation (IDPF / Adobe font mangling).
-bool _hasNonFontDrm(Archive archive) {
+/// Throws [ImporterError] with [SupportedFormats.drmEbookMessage] when
+/// `META-INF/encryption.xml` declares encryption other than standard EPUB font
+/// obfuscation (IDPF / Adobe font mangling), or
+/// [SupportedFormats.unreadableEbookMessage] if `encryption.xml` is malformed.
+void _checkEncryptionXml(Archive archive) {
   final raw = _extractTextOrNull(archive, 'META-INF/encryption.xml');
-  if (raw == null || raw.trim().isEmpty) return false;
+  if (raw == null || raw.trim().isEmpty) return;
+  final XmlDocument doc;
   try {
-    final doc = XmlDocument.parse(raw);
-    for (final encryptedData in doc.descendants.whereType<XmlElement>()) {
-      if (_localName(encryptedData.name.qualified) != 'EncryptedData') continue;
-      final method = encryptedData.descendants
-          .whereType<XmlElement>()
-          .where((e) => _localName(e.name.qualified) == 'EncryptionMethod')
-          .firstOrNull;
-      final algorithm = method?.getAttribute('Algorithm')?.trim().toLowerCase();
-      if (algorithm == null || !_fontObfuscationAlgorithms.contains(algorithm)) {
-        return true;
-      }
-    }
-    return false;
+    doc = XmlDocument.parse(raw);
   } catch (_) {
-    // Malformed encryption.xml in an EPUB indicates a protected or broken file.
-    return true;
+    throw const ImporterError(SupportedFormats.unreadableEbookMessage);
+  }
+  for (final encryptedData in doc.descendants.whereType<XmlElement>()) {
+    if (_localName(encryptedData.name.qualified) != 'EncryptedData') continue;
+    final method = encryptedData.descendants
+        .whereType<XmlElement>()
+        .where((e) => _localName(e.name.qualified) == 'EncryptionMethod')
+        .firstOrNull;
+    final algorithm = method?.getAttribute('Algorithm')?.trim().toLowerCase();
+    if (algorithm == null || !_fontObfuscationAlgorithms.contains(algorithm)) {
+      throw const ImporterError(SupportedFormats.drmEbookMessage);
+    }
   }
 }
 

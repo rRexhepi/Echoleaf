@@ -58,7 +58,11 @@ Windows ships libmpv inside the build output, no host install needed.
 |--------|---------|---------|-------|
 | `.m4b`, `.m4a`, `.m4p` (DRM-free only), `.mp3`, `.wav`, `.aac`, `.flac`, `.ogg`, `.opus`, `.mp4` (with an audio track) | yes (ExoPlayer + MediaExtractor/MediaCodec, single file) | yes (`libmpv` + `ffmpeg`, single file or multi-part stitch) | yes (`libmpv` + `ffmpeg`, single file or multi-part stitch) |
 
-Copy-protected (DRM) files — including FairPlay `.m4p`, encrypted `.m4b`, and Audible `.aax`/`.aa` — are rejected with a DRM message without altering any currently attached audio or alignment.
+Copy-protected (DRM) audio cannot be played. Protected `.m4p` and `.m4b` files
+(and any protected container such as `.aax`/`.aa` selected via Android's open
+picker) are rejected with a DRM message without altering any currently attached
+audio or alignment. On Windows and Linux, the file picker hides unsupported
+extensions such as `.aax` and `.aa`.
 
 PDF and additional desktop formats use Calibre's `ebook-convert`. Install it to enable Calibre conversion on Windows / Linux:
 

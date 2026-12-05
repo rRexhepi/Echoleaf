@@ -68,46 +68,21 @@ abstract final class SupportedFormats {
     'mp4',
   ];
 
-  static const Set<String> _builtInEbookSet = {
-    'epub',
-    'mobi',
-    'prc',
-    'azw',
-  };
+  static final Set<String> _builtInEbookSet = Set<String>.unmodifiable(
+    builtInEbookExtensions,
+  );
 
-  static const Set<String> _androidEbookSet = {
-    'epub',
-    'mobi',
-    'prc',
-    'azw',
-    'pdf',
-  };
+  static final Set<String> _androidEbookSet = Set<String>.unmodifiable(
+    androidEbookExtensions,
+  );
 
-  static const Set<String> _desktopCalibreEbookSet = {
-    'pdf',
-    'azw3',
-    'rtf',
-    'docx',
-    'lit',
-    'fb2',
-    'odt',
-    'txt',
-    'html',
-    'htm',
-  };
+  static final Set<String> _desktopCalibreEbookSet = Set<String>.unmodifiable(
+    desktopCalibreEbookExtensions,
+  );
 
-  static const Set<String> _audioExtensionSet = {
-    'm4b',
-    'm4a',
-    'm4p',
-    'mp3',
-    'wav',
-    'aac',
-    'flac',
-    'ogg',
-    'opus',
-    'mp4',
-  };
+  static final Set<String> _audioExtensionSet = Set<String>.unmodifiable(
+    audioExtensions,
+  );
 
   static const Set<String> scrivenerExtensions = {'scriv', 'scrivx'};
   static const Set<String> kf8Extensions = {'azw3'};
@@ -223,9 +198,21 @@ abstract final class SupportedFormats {
     }
     return ".$lower files aren't supported for audio. Supported audio formats: $supported.";
   }
+
+  static String unsupportedAudioCodecMessage({bool? isAndroid}) {
+    final android = isAndroid ?? Platform.isAndroid;
+    return android
+        ? "This file's audio codec isn't supported on Android."
+        : "This file's audio codec isn't supported on this device.";
+  }
 }
 
-enum AudioAttachErrorKind { drmProtected, unsupportedFormat, unreadable }
+enum AudioAttachErrorKind {
+  drmProtected,
+  unsupportedFormat,
+  unsupportedCodec,
+  unreadable,
+}
 
 /// Typed, user-facing audio attach rejection. Implements [FormatException] so
 /// callers catching `FormatException` continue to handle it uniformly.
@@ -260,6 +247,15 @@ class AudioAttachException implements FormatException {
         SupportedFormats.unsupportedAudioMessage(ext),
         source: source,
       );
+
+  factory AudioAttachException.unsupportedCodec({
+    bool? isAndroid,
+    Object? source,
+  }) => AudioAttachException(
+    AudioAttachErrorKind.unsupportedCodec,
+    SupportedFormats.unsupportedAudioCodecMessage(isAndroid: isAndroid),
+    source: source,
+  );
 
   @override
   String toString() => message;

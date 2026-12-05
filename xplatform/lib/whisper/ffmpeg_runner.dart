@@ -119,6 +119,8 @@ class FfmpegRunner {
     }
   }
 
+  static const _probeTimeout = Duration(seconds: 15);
+
   /// Probes [inputPath] using `ffprobe` (format/streams/packet side-data) and
   /// a short `ffmpeg` decode pass to distinguish playable audio from DRM and
   /// unreadable/damaged files on desktop.
@@ -127,23 +129,29 @@ class FfmpegRunner {
       return AndroidNativeDecoder.probe(inputPath);
     }
 
-    final ProcessResult probeProc;
+    final ({int exitCode, String stdout, String stderr}) probeProc;
     try {
-      probeProc = await Process.run(_ffprobeBin, [
-        '-v', 'error',
-        '-show_format',
-        '-show_streams',
-        '-show_packets',
-        '-read_intervals', '%+#3',
-        '-print_format', 'json',
-        inputPath,
-      ], runInShell: false);
+      probeProc = await _runBoundedProcess(
+        _ffprobeBin,
+        [
+          '-v', 'error',
+          '-show_format',
+          '-show_streams',
+          '-show_packets',
+          '-read_intervals', '%+#3',
+          '-print_format', 'json',
+          inputPath,
+        ],
+        timeout: _probeTimeout,
+      );
     } on ProcessException {
       return const AudioProbeResult.playable(detail: 'ffmpeg_unavailable');
+    } on TimeoutException {
+      return const AudioProbeResult.unreadable(detail: 'ffprobe timed out');
     }
 
-    final probeStdout = probeProc.stdout.toString().trim();
-    final probeStderr = probeProc.stderr.toString().trim();
+    final probeStdout = probeProc.stdout.trim();
+    final probeStderr = probeProc.stderr.trim();
     if (probeProc.exitCode != 0) {
       return AudioProbeResult.unreadable(
         detail: probeStderr.isNotEmpty ? probeStderr : probeStdout,
@@ -205,21 +213,56 @@ class FfmpegRunner {
         : null;
 
     // Decode a short slice to confirm frames actually decode cleanly.
-    final decodeRes = await _runHostBinary(_ffmpegBin, [
-      '-v', 'error',
-      '-i', inputPath,
-      '-map', '0:a:0',
-      '-t', '0.5',
-      '-f', 'null',
-      '-',
-    ]);
-    if (decodeRes.code == 127) {
-      return AudioProbeResult.playable(durationSeconds: duration);
+    final ({int exitCode, String stdout, String stderr}) decodeProc;
+    try {
+      decodeProc = await _runBoundedProcess(
+        _ffmpegBin,
+        [
+          '-v', 'error',
+          '-i', inputPath,
+          '-map', '0:a:0',
+          '-t', '0.5',
+          '-f', 'null',
+          '-',
+        ],
+        timeout: _probeTimeout,
+      );
+    } on ProcessException {
+      return AudioProbeResult.playable(
+        durationSeconds: duration,
+        detail: 'ffmpeg_unavailable',
+      );
+    } on TimeoutException {
+      return const AudioProbeResult.unreadable(detail: 'ffmpeg probe timed out');
     }
-    if (!decodeRes.ok) {
-      return AudioProbeResult.unreadable(detail: decodeRes.output);
+    if (decodeProc.exitCode != 0) {
+      final detail = decodeProc.stderr.trim().isNotEmpty
+          ? decodeProc.stderr.trim()
+          : decodeProc.stdout.trim();
+      return AudioProbeResult.unreadable(detail: detail);
     }
     return AudioProbeResult.playable(durationSeconds: duration);
+  }
+
+  Future<({int exitCode, String stdout, String stderr})> _runBoundedProcess(
+    String exe,
+    List<String> args, {
+    required Duration timeout,
+  }) async {
+    final proc = await Process.start(exe, args, runInShell: false);
+    final stdoutFuture = proc.stdout.transform(utf8.decoder).join();
+    final stderrFuture = proc.stderr.transform(utf8.decoder).join();
+    try {
+      final code = await proc.exitCode.timeout(timeout);
+      final out = await stdoutFuture;
+      final err = await stderrFuture;
+      return (exitCode: code, stdout: out, stderr: err);
+    } on TimeoutException {
+      proc.kill(ProcessSignal.sigkill);
+      unawaited(stdoutFuture.catchError((_) => ''));
+      unawaited(stderrFuture.catchError((_) => ''));
+      rethrow;
+    }
   }
 
   /// Value of a container-level metadata [tag] (e.g. 'track', 'title'), or

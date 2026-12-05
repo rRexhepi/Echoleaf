@@ -205,6 +205,33 @@ void main() {
       // Real Audible .aax container evidence IS classified as DRM.
       final realAaxProbe = await probeAudioFile(audibleAax);
       expect(realAaxProbe.status, AudioProbeStatus.drmProtected);
+
+      // Even if a platform probe returns playable (e.g. ffmpeg absent or
+      // MediaExtractor missed protection metadata), bounded ISO-BMFF DRM
+      // evidence still classifies protected files as DRM.
+      final forcedPlayableCenc = await probeAudioFile(
+        cencM4b,
+        platformProbeOverride: (_) async => const AudioProbeResult.playable(),
+      );
+      expect(forcedPlayableCenc.status, AudioProbeStatus.drmProtected);
+
+      final forcedPlayableFairplay = await probeAudioFile(
+        fairplayM4p,
+        platformProbeOverride: (_) async => const AudioProbeResult.playable(),
+      );
+      expect(forcedPlayableFairplay.status, AudioProbeStatus.drmProtected);
+
+      // Extensionless picked names (common on Android cloud/document providers)
+      // fall through to the platform probe rather than failing the extension gate.
+      final extensionless = File('${temp.path}/Book')
+        ..writeAsBytesSync(_silentWavBytes(sampleCount: 800, fillByte: 1));
+      final extensionlessProbe = await probeAudioFile(
+        extensionless,
+        fileName: 'Book',
+        platformProbeOverride: (_) async =>
+            const AudioProbeResult.playable(durationSeconds: 3.0),
+      );
+      expect(extensionlessProbe.status, AudioProbeStatus.playable);
     });
   });
 
@@ -235,13 +262,69 @@ void main() {
       res = await AndroidNativeDecoder.probe('/tmp/protected.m4b');
       expect(res.status, AudioProbeStatus.drmProtected);
 
-      nextResponse = {'status': 'unsupported', 'detail': 'No decoder'};
-      res = await AndroidNativeDecoder.probe('/tmp/weird.ogg');
-      expect(res.status, AudioProbeStatus.unsupportedFormat);
+      nextResponse = {'status': 'unsupported', 'detail': 'No decoder for audio/eac3'};
+      res = await AndroidNativeDecoder.probe('/tmp/weird.mp4');
+      expect(res.status, AudioProbeStatus.unsupportedCodec);
 
       nextResponse = {'status': 'unreadable', 'detail': 'Corrupt container'};
       res = await AndroidNativeDecoder.probe('/tmp/damaged.m4b');
       expect(res.status, AudioProbeStatus.unreadable);
+    });
+
+    test('drives Android unsupported codec probe through attachAudio with clear codec message', () async {
+      final temp = await Directory.systemTemp.createTemp('echoleaf-codec-test-');
+      addTearDown(() => temp.delete(recursive: true));
+      final storage = LibraryStorage(root: Directory('${temp.path}/Books'));
+      final dir = await storage.bookDir('b1');
+      final existingAudio = await File('${dir.path}/audiobook.m4b')
+          .writeAsBytes(_silentWavBytes(sampleCount: 1600, fillByte: 1));
+      final existingAlign = await File('${dir.path}/alignment.json')
+          .writeAsString('{"version":1}');
+      final book = StoredBook(
+        id: 'b1',
+        title: 'Codec Test',
+        author: 'Author',
+        segments: const [TextSegment(id: 'c1', text: 'Hello.')],
+        audioPath: existingAudio.path,
+        alignmentPath: existingAlign.path,
+        addedAt: DateTime.utc(2026),
+        currentAudioSeconds: 12.0,
+      );
+      await storage.save(book);
+
+      final androidStore = LibraryStore(
+        storage: storage,
+        isAndroidOverride: true,
+        audioProbe: (_, {fileName}) async =>
+            const AudioProbeResult.unsupportedCodec(
+              detail: 'No decoder for audio/eac3',
+            ),
+      );
+      addTearDown(androidStore.dispose);
+      await androidStore.load();
+
+      final eac3Mp4 = await File('${temp.path}/book.mp4')
+          .writeAsBytes(_silentWavBytes(sampleCount: 800, fillByte: 2));
+      await expectLater(
+        androidStore.attachAudio(book, eac3Mp4),
+        throwsA(
+          isA<AudioAttachException>()
+              .having(
+                (e) => e.kind,
+                'kind',
+                AudioAttachErrorKind.unsupportedCodec,
+              )
+              .having(
+                (e) => e.message,
+                'message',
+                "This file's audio codec isn't supported on Android.",
+              ),
+        ),
+      );
+      final persisted = (await storage.find('b1'))!;
+      expect(persisted.audioPath, existingAudio.path);
+      expect(persisted.alignmentPath, existingAlign.path);
+      expect(persisted.currentAudioSeconds, 12.0);
     });
 
     test('handles Android Ogg/Opus decode and duration channel calls', () async {
@@ -399,6 +482,87 @@ void main() {
         ..writeAsStringSync('short');
       expect(await store.importBook(damagedMobi), isNull);
       expect(store.lastError, SupportedFormats.unreadableEbookMessage);
+
+      // Malformed META-INF/encryption.xml is damage, not DRM.
+      final malformedEncEpub = File('${temp.path}/broken-enc.epub')
+        ..writeAsBytesSync(_syntheticEpub(encryptionXml: '<encryption><unclosed'));
+      expect(await store.importBook(malformedEncEpub), isNull);
+      expect(store.lastError, SupportedFormats.unreadableEbookMessage);
+    });
+
+    test('distinguishes open/save I/O and Calibre errors from damaged ebooks', () async {
+      // Missing source file reports an open error, not damaged ebook.
+      final store = LibraryStore(storage: storage, isAndroidOverride: false);
+      addTearDown(store.dispose);
+      expect(
+        await store.importBook(File('${temp.path}/missing.epub')),
+        isNull,
+      );
+      expect(store.lastError, contains('Could not open this ebook file'));
+      expect(store.lastError, isNot(SupportedFormats.unreadableEbookMessage));
+
+      // Storage save failure (e.g. disk full) reports a save error, not damaged.
+      final failingStorage = _FailingSaveLibraryStorage(
+        root: Directory('${temp.path}/BooksFailing'),
+      );
+      final failingStore = LibraryStore(
+        storage: failingStorage,
+        isAndroidOverride: false,
+      );
+      addTearDown(failingStore.dispose);
+      final validEpub = File('${temp.path}/valid.epub')
+        ..writeAsBytesSync(_syntheticEpub());
+      expect(await failingStore.importBook(validEpub), isNull);
+      expect(
+        failingStore.lastError,
+        contains('Could not save this book to your library'),
+      );
+      expect(
+        failingStore.lastError,
+        isNot(SupportedFormats.unreadableEbookMessage),
+      );
+
+      // Fake Calibre script on POSIX verifies DRM vs diagnostic stderr detail.
+      if (!Platform.isWindows) {
+        final fakeCalibre = File('${temp.path}/fake-ebook-convert.sh')
+          ..writeAsStringSync('''#!/bin/sh
+if [ "\$1" = "--version" ]; then
+  echo "ebook-convert 7.0"
+  exit 0
+fi
+case "\$1" in
+  *drm*)
+    echo "calibre.ebooks.DRMError: Book is DRM locked" >&2
+    exit 1
+    ;;
+  *)
+    echo "Traceback line 1" >&2
+    echo "ValueError: unsupported layout engine" >&2
+    exit 1
+    ;;
+esac
+''');
+        await Process.run('chmod', ['+x', fakeCalibre.path]);
+        final calibreStore = LibraryStore(
+          storage: storage,
+          isAndroidOverride: false,
+          ebookConvertBinOverride: fakeCalibre.path,
+        );
+        addTearDown(calibreStore.dispose);
+
+        final drmAzw3 = File('${temp.path}/drm-book.azw3')
+          ..writeAsStringSync('data');
+        expect(await calibreStore.importBook(drmAzw3), isNull);
+        expect(calibreStore.lastError, SupportedFormats.drmEbookMessage);
+
+        final brokenAzw3 = File('${temp.path}/broken-book.azw3')
+          ..writeAsStringSync('data');
+        expect(await calibreStore.importBook(brokenAzw3), isNull);
+        expect(
+          calibreStore.lastError,
+          contains('ValueError: unsupported layout engine'),
+        );
+      }
     });
   });
 
@@ -642,50 +806,83 @@ void main() {
 
       final withOpus = await store.attachAudio(withOgg, File(opusPath));
       expect(withOpus.audioPath, endsWith('audiobook.opus'));
+
+      // Mixed-format valid parts keep existing matching-format error and
+      // preserve current audio.
+      final wavPart = File('${temp.path}/part.wav')
+        ..writeAsBytesSync(_silentWavBytes(sampleCount: 1600, fillByte: 1));
+      await expectLater(
+        store.attachAudioParts(withOpus, [wavPart, File(oggPath)]),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('All parts must share one format'),
+          ),
+        ),
+      );
+      expect((await storage.find(withOpus.id))!.audioPath, withOpus.audioPath);
     });
 
-    test('verifies shared /tmp/echoleaf-formats.FbOK9C fixtures when present', () async {
-      final sharedDir = Directory('/tmp/echoleaf-formats.FbOK9C');
-      if (!sharedDir.existsSync() || !hasFfmpeg) return;
+    test('rejected post-stitch multipart probe deletes staged incoming files and preserves current book', () async {
+      if (!hasFfmpeg) return;
+      final seeded = await seedAlignedBook();
+      final bookDir = seeded.audioFile.parent;
 
-      final ogg = File('${sharedDir.path}/sample.ogg');
-      final opus = File('${sharedDir.path}/sample.opus');
-      final clearM4p = File('${sharedDir.path}/clear.m4p');
-      final protectedM4b = File('${sharedDir.path}/protected.m4b');
-      final damagedM4b = File('${sharedDir.path}/damaged.m4b');
-      final scrivx = File('${sharedDir.path}/example.scrivx');
+      final part1 = File('${temp.path}/p1.wav')
+        ..writeAsBytesSync(_silentWavBytes(sampleCount: 1600, fillByte: 3));
+      final part2 = File('${temp.path}/p2.wav')
+        ..writeAsBytesSync(_silentWavBytes(sampleCount: 1600, fillByte: 4));
 
-      if (ogg.existsSync()) {
-        expect((await probeAudioFile(ogg)).status, AudioProbeStatus.playable);
-      }
-      if (opus.existsSync()) {
-        expect((await probeAudioFile(opus)).status, AudioProbeStatus.playable);
-      }
-      if (clearM4p.existsSync()) {
-        expect((await probeAudioFile(clearM4p)).status, AudioProbeStatus.playable);
-      }
-      if (protectedM4b.existsSync()) {
-        expect(await hasContainerDrmEvidence(protectedM4b), isTrue);
-        expect(
-          (await probeAudioFile(protectedM4b)).status,
-          AudioProbeStatus.drmProtected,
-        );
-      }
-      if (damagedM4b.existsSync()) {
-        expect(await hasContainerDrmEvidence(damagedM4b), isFalse);
-        expect(
-          (await probeAudioFile(damagedM4b)).status,
-          AudioProbeStatus.unreadable,
-        );
-      }
-      if (scrivx.existsSync()) {
-        expect(
-          (await probeAudioFile(scrivx)).status,
-          AudioProbeStatus.unsupportedFormat,
-        );
-      }
+      var probeCalls = 0;
+      final postStitchFailStore = LibraryStore(
+        storage: storage,
+        isAndroidOverride: false,
+        audioProbe: (file, {fileName}) async {
+          probeCalls++;
+          // Allow the two input parts, then fail the post-stitch incoming probe.
+          if (file.path.contains('audiobook.incoming')) {
+            return const AudioProbeResult.unreadable(
+              detail: 'Simulated post-stitch probe failure',
+            );
+          }
+          return const AudioProbeResult.playable();
+        },
+      );
+      addTearDown(postStitchFailStore.dispose);
+      await postStitchFailStore.load();
+
+      await expectLater(
+        postStitchFailStore.attachAudioParts(seeded.book, [part1, part2]),
+        throwsA(
+          isA<AudioAttachException>().having(
+            (e) => e.kind,
+            'kind',
+            AudioAttachErrorKind.unreadable,
+          ),
+        ),
+      );
+      expect(probeCalls, 3);
+      expect(
+        await File('${bookDir.path}/audiobook.incoming.wav').exists(),
+        isFalse,
+      );
+      expect(
+        await File('${bookDir.path}/chapters.incoming.json').exists(),
+        isFalse,
+      );
+      await expectSeededStatePreserved(seeded);
     });
   });
+}
+
+class _FailingSaveLibraryStorage extends LibraryStorage {
+  _FailingSaveLibraryStorage({super.root});
+
+  @override
+  Future<void> save(StoredBook book) async {
+    throw const FileSystemException('No space left on device');
+  }
 }
 
 Uint8List _box(String type, Uint8List payload) {

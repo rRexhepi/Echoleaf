@@ -85,7 +85,7 @@ class AndroidNativeDecoder {
               : null,
         ),
         'drm' => AudioProbeResult.drmProtected(detail: detail),
-        'unsupported' => AudioProbeResult.unsupportedFormat(detail: detail),
+        'unsupported' => AudioProbeResult.unsupportedCodec(detail: detail),
         _ => AudioProbeResult.unreadable(detail: detail),
       };
     } catch (e) {
