@@ -79,10 +79,18 @@ flutter build linux
 
 ## Packaging
 
-Windows: `scripts\package-windows.ps1` builds the release and produces
-`dist\echoleaf-<version>-windows-x64.exe` via Inno Setup (`winget install
-JRSoftware.InnoSetup`). Version is read from `pubspec.yaml`; override with
-`-Version 1.2.0`.
+- **Windows**: `scripts\package-windows.ps1` builds the release and produces
+  `dist\echoleaf-<version>-windows-x64.exe` via Inno Setup (`winget install
+  JRSoftware.InnoSetup`). Version is read from `pubspec.yaml`; override with
+  `-Version 1.2.0`.
+- **Linux**: `scripts/package-linux.sh` builds the release bundle and outputs
+  `build/linux/x64/release/deb/echoleaf_<version>_amd64.deb` (lite) and
+  `build/linux/x64/release/deb/echoleaf-full_<version>_amd64.deb` (includes
+  `calibre` as a dependency).
+- **Android**: `flutter build apk --release --split-per-abi` produces per-ABI
+  release APKs packaged for distribution as
+  `echoleaf-<version>-android-<abi>.apk` (for example `arm64-v8a`,
+  `armeabi-v7a`, `x86_64`).
 
 ## Layout
 

@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 220" width="920" height="220" role="img" aria-label="Ink and Echo">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 220" width="920" height="220" role="img" aria-label="Echoleaf">
   <defs>
     <clipPath id="wmd-clip">
       <rect x="20" y="30" width="160" height="160" rx="36" ry="36"></rect>
@@ -58,8 +58,6 @@
 
   
   <g font-family="Charter, &#39;Iowan Old Style&#39;, Cambria, Georgia, &#39;Times New Roman&#39;, serif" font-size="92" letter-spacing="-1.1" fill="#1F1B16">
-    <text x="216" y="138" font-weight="500">Ink</text>
-    <text x="356" y="138" font-weight="400" font-style="italic" fill="#8B5A2B">and</text>
-    <text x="510" y="138" font-weight="500">Echo</text>
+    <text x="216" y="138" font-weight="500">Echoleaf</text>
   </g>
 </svg>
