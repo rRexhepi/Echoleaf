@@ -1,16 +1,20 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import '../alignment/alignment_service.dart';
 import '../alignment/alignment_types.dart';
+import '../alignment/sync_backup.dart';
+import '../alignment/transcript_cache.dart';
 import '../alignment/transcription_task_handler.dart';
 import '../import/ebook_importer.dart';
 import '../import/mobi_importer.dart';
 import '../import/pdf_importer.dart';
+import '../persistence/json_file.dart';
 import '../persistence/library_storage.dart';
 import '../whisper/ffmpeg_runner.dart';
 
@@ -333,8 +337,9 @@ class LibraryStore extends ChangeNotifier {
       cursor += await FfmpegRunner.instance.probeDurationSeconds(part.path);
     }
 
+    final partPaths = [for (final f in ordered) f.path];
     final result = await FfmpegRunner.instance.concatAudio(
-      inputPaths: [for (final f in ordered) f.path],
+      inputPaths: partPaths,
       outputPath: incoming.path,
     );
     if (!result.ok) {
@@ -344,11 +349,15 @@ class LibraryStore extends ChangeNotifier {
       throw FormatException('Stitch failed: ${result.output}');
     }
 
+    final partsSha256 = await _hashAudioPartsInIsolate(partPaths);
+
     _clearStaleAudioArtifacts(dir, except: incoming.uri.pathSegments.last);
     final dest = File('${dir.path}/audiobook.$ext');
     incoming.renameSync(dest.path);
-    await File('${dir.path}/chapters.json')
-        .writeAsString(jsonEncode({'chapters': chapters}));
+    await writeJsonFileAtomically(File('${dir.path}/chapters.json'), {
+      'chapters': chapters,
+      'partsSha256': partsSha256,
+    });
 
     return _updateBook(
       book,
@@ -446,9 +455,14 @@ class LibraryStore extends ChangeNotifier {
   Future<({StoredBook book, AlignmentMap map, bool transcriptCacheFailed})>
   importSyncBackup(
     StoredBook book,
-    File source,
-  ) => _withAudioOperation(book, (current) async {
-    final restored = await alignment.importSyncBackup(current, source);
+    File source, {
+    double? attachedDurationSeconds,
+  }) => _withAudioOperation(book, (current) async {
+    final restored = await alignment.importSyncBackup(
+      current,
+      source,
+      attachedDurationSeconds: attachedDurationSeconds,
+    );
     final updated = current.alignmentPath == restored.path
         ? latestBook(current)
         : await _updateBook(
@@ -675,11 +689,29 @@ class LibraryStore extends ChangeNotifier {
           return null;
         }
         final imported = await const EPUBImporter().importBook(epubFile);
+        final textChanged = await _segmentsHashChanged(
+          current.segments,
+          imported.segments,
+        );
         String? coverPath = current.coverPath;
         if (imported.coverImageData != null) {
           final c = File('${dir.path}/cover');
           await c.writeAsBytes(imported.coverImageData!);
           coverPath = c.path;
+        }
+        if (textChanged) {
+          final alignmentFile = File('${dir.path}/alignment.json');
+          if (await alignmentFile.exists()) {
+            await alignmentFile.delete();
+          }
+          final storedAlignmentPath = current.alignmentPath;
+          if (storedAlignmentPath != null &&
+              storedAlignmentPath != alignmentFile.path) {
+            final storedFile = File(storedAlignmentPath);
+            if (await storedFile.exists()) {
+              await storedFile.delete();
+            }
+          }
         }
         return _updateBook(
           current,
@@ -691,7 +723,7 @@ class LibraryStore extends ChangeNotifier {
             coverPath: coverPath,
             audioPath: latest.audioPath,
             audioOriginalFileName: latest.audioOriginalFileName,
-            alignmentPath: latest.alignmentPath,
+            alignmentPath: textChanged ? null : latest.alignmentPath,
             addedAt: latest.addedAt,
             currentSegmentIndex: latest.currentSegmentIndex,
             currentPageInChapter: latest.currentPageInChapter,
@@ -717,6 +749,18 @@ class LibraryStore extends ChangeNotifier {
     }),
   );
 }
+
+Future<List<String>> _hashAudioPartsInIsolate(List<String> partPaths) =>
+    Isolate.run(() async {
+      return [for (final path in partPaths) await audioSha256(File(path))];
+    });
+
+Future<bool> _segmentsHashChanged(
+  List<TextSegment> oldSegments,
+  List<TextSegment> newSegments,
+) => Isolate.run(
+  () => bookWordListSha256(oldSegments) != bookWordListSha256(newSegments),
+);
 
 String _fileStem(String path) {
   final name = Uri.file(path).pathSegments.last;
