@@ -190,6 +190,10 @@ struct SettingsView: View {
                     }
                     .tint(Theme.accent)
                 }
+                Link(destination: URL(string: "https://rrexhepi.github.io/echoleaf-app/privacy.html")!) {
+                    Label("Privacy Policy", systemImage: "hand.raised")
+                }
+                .tint(Theme.accent)
                 Link(destination: URL(string: "https://github.com/rRexhepi/echoleaf-app/issues")!) {
                     Label("Report a problem", systemImage: "ladybug")
                 }
