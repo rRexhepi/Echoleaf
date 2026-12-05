@@ -254,21 +254,40 @@ void main() {
           ),
         );
 
-        await tester.scrollUntilVisible(find.text('Low CPU'), 200);
+        final scrollable = find
+            .descendant(
+              of: find.byType(SettingsScreen),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+
+        await tester.scrollUntilVisible(
+          find.text('Fast (less accurate)'),
+          200,
+          scrollable: scrollable,
+        );
 
         expect(find.text('Transcription model'), findsOneWidget);
         expect(find.text('Standard (more accurate)'), findsOneWidget);
         expect(find.text('Fast (less accurate)'), findsOneWidget);
-        expect(find.text('CPU usage'), findsOneWidget);
-        expect(find.text('Max'), findsOneWidget);
-        expect(find.text('Balanced'), findsOneWidget);
-        expect(find.text('Low CPU'), findsOneWidget);
         expect(find.textContaining(';'), findsNothing);
 
         await tester.tap(find.text('Fast (less accurate)'));
         await tester.pump();
         expect(model, TranscriptionModel.fast);
         expect(perf, TranscriptionPerformance.balanced);
+
+        await tester.scrollUntilVisible(
+          find.text('Low CPU'),
+          200,
+          scrollable: scrollable,
+        );
+
+        expect(find.text('CPU usage'), findsOneWidget);
+        expect(find.text('Max'), findsOneWidget);
+        expect(find.text('Balanced'), findsOneWidget);
+        expect(find.text('Low CPU'), findsOneWidget);
+        expect(find.textContaining(';'), findsNothing);
 
         await tester.tap(find.text('Low CPU'));
         await tester.pump();
@@ -350,7 +369,18 @@ void main() {
         await tester.tap(find.byTooltip('Settings'));
         await tester.pumpAndSettle();
 
-        await tester.scrollUntilVisible(find.text('Low CPU'), 200);
+        final scrollable = find
+            .descendant(
+              of: find.byType(SettingsScreen),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+
+        await tester.scrollUntilVisible(
+          find.text('Fast (less accurate)'),
+          200,
+          scrollable: scrollable,
+        );
         await tester.tap(find.text('Fast (less accurate)'));
         await tester.pump();
 
@@ -359,6 +389,11 @@ void main() {
         );
         expect(modelGroup.groupValue, TranscriptionModel.fast);
 
+        await tester.scrollUntilVisible(
+          find.text('Low CPU'),
+          200,
+          scrollable: scrollable,
+        );
         await tester.tap(find.text('Low CPU'));
         await tester.pump();
 
