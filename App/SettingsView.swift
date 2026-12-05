@@ -175,7 +175,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Echoleaf Support") {
+            Section("Support") {
                 Button {
                     showSourceGuide = true
                 } label: {

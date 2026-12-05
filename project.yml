@@ -54,6 +54,7 @@ targets:
       path: App/InfoiOS.plist
       properties:
         CFBundleDisplayName: "Echoleaf"
+        CFBundleName: "Echoleaf"
         CFBundleShortVersionString: "0.2.2"
         CFBundleVersion: "14"
         LSRequiresIPhoneOS: true
