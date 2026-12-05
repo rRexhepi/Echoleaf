@@ -534,16 +534,22 @@ void main() {
         expect(find.text('Page 1'), findsOneWidget);
         expect(changes, [0]);
 
-        // Cancel a fast forward spread flick before endOfFrame via jumpToPage.
+        // Cancel a pending same-frame spread commit before endOfFrame via
+        // jumpToPage: drag past the 35% leaf threshold without pumping so
+        // `_finishCurlDragCommit` is awaiting `endOfFrame` for page 2.
         final gesture = await tester.startGesture(
-          Offset(rect.right - 120, rect.center.dy),
+          Offset(rect.right - 40, rect.center.dy),
         );
-        await gesture.moveBy(const Offset(-30, 0));
+        await gesture.moveBy(const Offset(-25, 0));
+        await gesture.moveBy(const Offset(-175, 0));
         await gesture.up();
+        expect(controller.effectivePage, 2);
+        expect(controller.isUserInteracting, isTrue);
         controller.jumpToPage(4);
         await tester.pumpAndSettle();
 
         expect(controller.page, 4);
+        expect(controller.isUserInteracting, isFalse);
         expect(changes, [0]);
       },
     );
