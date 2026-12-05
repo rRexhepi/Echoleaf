@@ -1,4 +1,5 @@
 import SwiftUI
+import StoreKit
 import InkAndEchoCore
 
 enum ThemeChoice: String, CaseIterable, Identifiable {
@@ -83,12 +84,14 @@ enum AppSettings {
 }
 
 struct SettingsView: View {
+    @Environment(TipJar.self) private var tipJar
     @AppStorage(AppSettings.themeKey) private var themeRaw: String = ThemeChoice.system.rawValue
     @AppStorage(AppSettings.animationsEnabledKey) private var animationsEnabled: Bool = true
     @AppStorage(AppSettings.defaultHighlightColorKey) private var defaultHighlightColorRaw: String = AnnotationColor.amber.rawValue
     @AppStorage(AppSettings.readAlongModeKey) private var readAlongModeRaw: String = AppSettings.initialReadAlongModeRaw()
     @AppStorage(AppSettings.backgroundAudioKey) private var backgroundAudioEnabled: Bool = false
     @State private var showSourceGuide = false
+    @State private var showTipJar = false
     /// Model prefetch row state. `modelDownloaded` snapshots the on-disk
     /// check once per Settings open (the row flips it on success).
     @State private var modelDownloaded = WhisperAligner.isModelDownloaded()
@@ -179,6 +182,14 @@ struct SettingsView: View {
                     Label("Where to find books & audiobooks", systemImage: "books.vertical")
                 }
                 .tint(Theme.accent)
+                if !tipJar.products.isEmpty {
+                    Button {
+                        showTipJar = true
+                    } label: {
+                        Label("Leave a tip", systemImage: "heart")
+                    }
+                    .tint(Theme.accent)
+                }
                 Link(destination: URL(string: "https://github.com/rRexhepi/ink-and-echo-app/issues")!) {
                     Label("Report a problem", systemImage: "ladybug")
                 }
@@ -193,6 +204,10 @@ struct SettingsView: View {
         .sheet(isPresented: $showSourceGuide) {
             SourceGuideView()
         }
+        .sheet(isPresented: $showTipJar) {
+            TipJarSheet(tipJar: tipJar)
+        }
+        .onAppear { tipJar.loadProductsIfNeeded() }
         #if os(macOS)
         .frame(width: 460, height: 220)
         #endif
@@ -267,6 +282,58 @@ struct SettingsView: View {
     // `applyTheme` pushes `overrideUserInterfaceStyle` to every window with
     // a cross-dissolve, live, the moment the picker changes. Programmatic
     // termination is also an App Review flag.
+}
+
+private struct TipJarSheet: View {
+    let tipJar: TipJar
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.purchase) private var purchase
+    @State private var feedback: TipJar.PurchaseFeedback?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    ForEach(tipJar.products) { product in
+                        Button {
+                            Task {
+                                guard !tipJar.isPurchasing else { return }
+                                feedback = nil
+                                feedback = await tipJar.purchase(product, using: purchase)
+                            }
+                        } label: {
+                            LabeledContent(product.displayName, value: product.displayPrice)
+                        }
+                        .disabled(tipJar.isPurchasing)
+                    }
+                } header: {
+                    Text("Thanks for helping keep Ink and Echo free.")
+                        .textCase(nil)
+                } footer: {
+                    switch feedback {
+                    case .thankYou:
+                        Text("Thank you for your tip!")
+                    case .pending:
+                        Text("Your tip is pending and will complete once approved.")
+                    case .failed:
+                        Text("We couldn't complete your tip. Please try again.")
+                    case nil:
+                        EmptyView()
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Leave a tip")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .tint(Theme.accent)
+        .presentationDetents([.medium, .large])
+    }
 }
 
 /// Shared Aa control: the reader-chrome popover and the Settings row render

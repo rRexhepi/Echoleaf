@@ -152,6 +152,7 @@ schemes:
         InkAndEchoiOS: all
     run:
       config: Debug
+      storeKitConfiguration: InkAndEcho.storekit
     test:
       config: Debug
     archive:

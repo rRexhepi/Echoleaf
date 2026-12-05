@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		023AC3D6D8CA34DBD001DF7F /* InkAndEchoCore in Frameworks */ = {isa = PBXBuildFile; productRef = 1AF2409C020C4105069A06E6 /* InkAndEchoCore */; };
+		084C8D3CC91B06A4B8CC0E06 /* TipJar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6436C546AA6B5F71AD4DA8FE /* TipJar.swift */; };
 		13B13199ABFD53ED945DD0E3 /* AudioBarTouchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6375515AC3F41DBA03C0DA29 /* AudioBarTouchView.swift */; };
 		2B0EF7294502444D7C850769 /* BookFileResolution.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12A7C200EA73136ABF2B9E9F /* BookFileResolution.swift */; };
 		34708E1439850FC8108F6A1B /* demo-book.epub in Resources */ = {isa = PBXBuildFile; fileRef = 6CACC4D4B8B0AE62BF01D7A9 /* demo-book.epub */; };
@@ -50,6 +51,7 @@
 		418FCE68125418C6205A2B9B /* InfoiOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = InfoiOS.plist; sourceTree = "<group>"; };
 		5D6D732825890C6C364C9CCC /* AnnotationsListSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnnotationsListSheet.swift; sourceTree = "<group>"; };
 		6375515AC3F41DBA03C0DA29 /* AudioBarTouchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioBarTouchView.swift; sourceTree = "<group>"; };
+		6436C546AA6B5F71AD4DA8FE /* TipJar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TipJar.swift; sourceTree = "<group>"; };
 		6795E880D72A9C9046D31CF3 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		6A9DFB6DC24420D6E9F7D75B /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		6CACC4D4B8B0AE62BF01D7A9 /* demo-book.epub */ = {isa = PBXFileReference; path = "demo-book.epub"; sourceTree = "<group>"; };
@@ -137,6 +139,7 @@
 				F34FE67BFB0A6FB7ED30611D /* SettingsView.swift */,
 				016A11D605E9562005C66C88 /* SourceGuideView.swift */,
 				6795E880D72A9C9046D31CF3 /* Theme.swift */,
+				6436C546AA6B5F71AD4DA8FE /* TipJar.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -262,6 +265,7 @@
 				D041ECEF9633D7127E1F5650 /* SettingsView.swift in Sources */,
 				EF8C6F5F258452E57B32EE3C /* SourceGuideView.swift in Sources */,
 				A6E2A5C12483EA2C0C69D98F /* Theme.swift in Sources */,
+				084C8D3CC91B06A4B8CC0E06 /* TipJar.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

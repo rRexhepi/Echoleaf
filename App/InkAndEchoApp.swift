@@ -14,6 +14,7 @@ struct InkAndEchoApp: App {
     /// playback survives leaving a reader. Injected via environment; every
     /// `ReaderView` and the library mini-player read this one instance.
     @State private var audio = AudioCoordinator()
+    @State private var tipJar = TipJar()
     /// Drives the one-time "library was reset" notice. Set in `onAppear`
     /// from the static below, which `makeContainer()` fills only on the
     /// launch where recovery actually happened.
@@ -35,6 +36,7 @@ struct InkAndEchoApp: App {
                 LibraryView()
                     .environment(alignment as AlignmentCoordinator?)
                     .environment(audio)
+                    .environment(tipJar)
             }
             .onAppear {
                 applyTheme(theme)
