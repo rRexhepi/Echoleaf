@@ -143,5 +143,18 @@ void main() {
       expect(ranges.length, 2);
       expect(ranges[1].end, 5);
     });
+
+    test('preserves exact word ranges across quotes, whitespace gaps, and long texts', () {
+      final buffer = StringBuffer('  “Hello!”   he said.   ');
+      for (var i = 0; i < 500; i++) {
+        buffer.write('Sentence $i has four words. ');
+      }
+      final ranges = sentenceWordRanges(buffer.toString());
+      expect(ranges.length, 502);
+      expect((ranges[0].start, ranges[0].end), (0, 1));
+      expect((ranges[1].start, ranges[1].end), (1, 3));
+      expect((ranges[2].start, ranges[2].end), (3, 8));
+      expect((ranges.last.start, ranges.last.end), (3 + 499 * 5, 3 + 500 * 5));
+    });
   });
 }
