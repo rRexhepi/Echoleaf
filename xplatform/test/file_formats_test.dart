@@ -488,6 +488,17 @@ void main() {
         ..writeAsBytesSync(_syntheticEpub(encryptionXml: '<encryption><unclosed'));
       expect(await store.importBook(malformedEncEpub), isNull);
       expect(store.lastError, SupportedFormats.unreadableEbookMessage);
+
+      // Corrupt MOBI whose PalmDB record offset points past EOF triggers an
+      // unexpected RangeError in the parser; LibraryStore maps it to
+      // unreadableEbookMessage rather than leaking a raw RangeError.
+      final truncatedMobiBytes = _syntheticMobi(encryption: 0);
+      ByteData.sublistView(truncatedMobiBytes).setUint32(78, 999999, Endian.big);
+      final truncatedMobi = File('${temp.path}/truncated-offset.mobi')
+        ..writeAsBytesSync(truncatedMobiBytes);
+      expect(await store.importBook(truncatedMobi), isNull);
+      expect(store.lastError, SupportedFormats.unreadableEbookMessage);
+      expect(store.lastError, isNot(contains('RangeError')));
     });
 
     test('distinguishes open/save I/O and Calibre errors from damaged ebooks', () async {
@@ -530,7 +541,7 @@ if [ "\$1" = "--version" ]; then
   echo "ebook-convert 7.0"
   exit 0
 fi
-case "\$1" in
+case "\$(basename "\$1")" in
   *drm*)
     echo "calibre.ebooks.DRMError: Book is DRM locked" >&2
     exit 1

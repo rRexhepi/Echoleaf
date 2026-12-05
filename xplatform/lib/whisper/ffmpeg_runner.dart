@@ -250,8 +250,9 @@ class FfmpegRunner {
     required Duration timeout,
   }) async {
     final proc = await Process.start(exe, args, runInShell: false);
-    final stdoutFuture = proc.stdout.transform(utf8.decoder).join();
-    final stderrFuture = proc.stderr.transform(utf8.decoder).join();
+    const decoder = Utf8Decoder(allowMalformed: true);
+    final stdoutFuture = proc.stdout.transform(decoder).join();
+    final stderrFuture = proc.stderr.transform(decoder).join();
     try {
       final code = await proc.exitCode.timeout(timeout);
       final out = await stdoutFuture;

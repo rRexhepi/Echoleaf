@@ -21,10 +21,7 @@ abstract final class SupportedFormats {
   /// Ebook extensions supported on Android (all built in; PDF uses PDFBox via
   /// `read_pdf_text`).
   static const List<String> androidEbookExtensions = [
-    'epub',
-    'mobi',
-    'prc',
-    'azw',
+    ...builtInEbookExtensions,
     'pdf',
   ];
 

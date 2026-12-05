@@ -334,8 +334,9 @@ class LibraryStore extends ChangeNotifier {
     } on FileSystemException catch (e) {
       _lastError = 'Could not read or save $label file (${e.message}).';
       return null;
-    } catch (e) {
-      _lastError = '$label conversion failed: $e';
+    } catch (e, st) {
+      debugPrint('Calibre import error (${source.path}): $e\n$st');
+      _lastError = SupportedFormats.unreadableEbookMessage;
       return null;
     } finally {
       try {
@@ -400,8 +401,15 @@ class LibraryStore extends ChangeNotifier {
       final ImportedBook imported;
       try {
         imported = await importer.importBook(source);
+      } on ImporterError catch (e) {
+        _lastError = e.message;
+        return null;
       } on FileSystemException catch (e) {
         _lastError = 'Could not open this ebook file (${e.message}).';
+        return null;
+      } catch (e, st) {
+        debugPrint('ebook parse error (${source.path}): $e\n$st');
+        _lastError = SupportedFormats.unreadableEbookMessage;
         return null;
       }
 
@@ -428,14 +436,12 @@ class LibraryStore extends ChangeNotifier {
       await storage.save(book);
       _books.insert(0, book);
       return book;
-    } on ImporterError catch (e) {
-      _lastError = e.message;
-      return null;
     } on FileSystemException catch (e) {
       _lastError = 'Could not save this book to your library (${e.message}).';
       return null;
-    } catch (e) {
-      _lastError = 'Could not import this ebook: $e';
+    } catch (e, st) {
+      debugPrint('ebook save error (${source.path}): $e\n$st');
+      _lastError = 'Could not save this book to your library.';
       return null;
     } finally {
       _importing = false;
