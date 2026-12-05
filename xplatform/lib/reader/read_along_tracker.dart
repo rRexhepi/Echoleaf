@@ -60,26 +60,29 @@ class ReadAlongHighlight {
 /// using an [AlignmentMap] and the book's [TextSegment]s.
 ///
 /// Queries are pure and stateless so arbitrary seeks and playback-rate changes
-/// resolve cleanly in O(log N) time.
+/// resolve in O(log N) time.
 class ReadAlongTracker {
   static const double _kTimeEps = 1e-6;
   static const double _kAudioStartToleranceSeconds = 0.5;
-  static const int _kCutMinWords = 50;
-  static const double _kCutMinSecondsPerWord = 0.05;
+  static const int _kCutMinUnmatchedWords = 50;
+  static const double _kCutPaceFactor = 3.0;
+  static const double _kFallbackCutMinSecondsPerWord = 0.1;
+  static const int _kMaxHeadWords = 50;
+  static const double _kHeadMaxGapSeconds = 3.0;
 
-  final bool _hasSegments;
   final Map<String, _SegmentMeta> _segmentsById;
   final List<_SegmentMeta> _nonEmptySegments;
   final List<double> _audioWordStarts;
   final Int32List _badAudioStepPrefix;
   final List<_ResolvedWordAnchor> _wordAnchors;
   final List<_SentenceSpan> _sentences;
+  double? _medianSecondsPerWord;
+  int _headStartAudioIndex = -1;
 
   ReadAlongTracker(
     AlignmentMap alignment, {
-    List<TextSegment> segments = const [],
-  }) : _hasSegments = segments.isNotEmpty,
-       _segmentsById = {},
+    required List<TextSegment> segments,
+  }) : _segmentsById = {},
        _nonEmptySegments = [],
        _audioWordStarts = alignment.audioWordStarts,
        _badAudioStepPrefix = _buildBadAudioPrefix(alignment.audioWordStarts),
@@ -87,7 +90,7 @@ class ReadAlongTracker {
        _sentences = [] {
     _indexSegments(segments);
     _indexWordAnchors(alignment.words);
-    _indexSentenceSpans(alignment);
+    _indexSentenceSpans(alignment.sentences);
   }
 
   /// Resolves the active highlight at [positionSeconds] (in source audio
@@ -115,7 +118,6 @@ class ReadAlongTracker {
 
     final wordHit = _wordHighlightAt(t);
     if (mode == ReadAlongMode.word) return wordHit;
-
     return _sentenceHighlightAt(t, wordHit);
   }
 
@@ -148,12 +150,8 @@ class ReadAlongTracker {
       if (!w.startSeconds.isFinite || w.startSeconds < 0) continue;
       if (!w.endSeconds.isFinite) continue;
 
-      int? globalWordIndex;
-      if (_hasSegments) {
-        final seg = _segmentsById[w.segmentId];
-        if (seg == null || w.wordIndex >= seg.wordCount) continue;
-        globalWordIndex = seg.globalOffset + w.wordIndex;
-      }
+      final seg = _segmentsById[w.segmentId];
+      if (seg == null || w.wordIndex >= seg.wordCount) continue;
 
       final end = w.endSeconds >= w.startSeconds
           ? w.endSeconds
@@ -165,7 +163,7 @@ class ReadAlongTracker {
         _ResolvedWordAnchor(
           segmentId: w.segmentId,
           wordIndex: w.wordIndex,
-          globalWordIndex: globalWordIndex,
+          globalWordIndex: seg.globalOffset + w.wordIndex,
           startSeconds: w.startSeconds,
           endSeconds: end,
           audioIndex: audioIndex,
@@ -176,36 +174,72 @@ class ReadAlongTracker {
     _wordAnchors.sort((a, b) {
       final byStart = a.startSeconds.compareTo(b.startSeconds);
       if (byStart != 0) return byStart;
-      final ga = a.globalWordIndex;
-      final gb = b.globalWordIndex;
-      if (ga != null && gb != null) {
-        final byGlobal = ga.compareTo(gb);
-        if (byGlobal != 0) return byGlobal;
-      }
-      final byWord = a.wordIndex.compareTo(b.wordIndex);
-      if (byWord != 0) return byWord;
+      final byGlobal = a.globalWordIndex.compareTo(b.globalWordIndex);
+      if (byGlobal != 0) return byGlobal;
       return a.audioIndex.compareTo(b.audioIndex);
     });
+
+    final paces = <double>[];
+    for (var i = 1; i < _wordAnchors.length; i++) {
+      final a = _wordAnchors[i - 1];
+      final b = _wordAnchors[i];
+      final bookGap = b.globalWordIndex - a.globalWordIndex;
+      final timeGap = b.startSeconds - a.startSeconds;
+      if (bookGap > 0 && timeGap > 0) {
+        paces.add(timeGap / bookGap);
+      }
+    }
+    if (paces.length >= 3) {
+      paces.sort();
+      _medianSecondsPerWord = paces[paces.length ~/ 2];
+    }
+
+    if (_wordAnchors.isNotEmpty) {
+      _headStartAudioIndex = _computeHeadStartAudioIndex(_wordAnchors.first);
+    }
   }
 
-  void _indexSentenceSpans(AlignmentMap alignment) {
-    if (alignment.sentences.isEmpty) return;
+  /// Computes the earliest audio-word index before [first] that belongs to
+  /// continuous narration of the opening words of [first.segmentId], stopping
+  /// at pre-roll silences (> [_kHeadMaxGapSeconds]) or [_kMaxHeadWords].
+  int _computeHeadStartAudioIndex(_ResolvedWordAnchor first) {
+    if (first.wordIndex <= 0 || first.audioIndex <= 0) return -1;
+    if (!_audioStartsMatchAnchor(first)) return -1;
+
+    final maxSteps = math.min(
+      _kMaxHeadWords,
+      math.min(first.wordIndex, first.audioIndex),
+    );
+    var k = first.audioIndex;
+    for (var step = 0; step < maxSteps; step++) {
+      final prev = _audioWordStarts[k - 1];
+      final curr = _audioWordStarts[k];
+      if (!prev.isFinite ||
+          prev < 0 ||
+          prev > curr ||
+          curr - prev > _kHeadMaxGapSeconds) {
+        break;
+      }
+      k--;
+    }
+    return k < first.audioIndex ? k : -1;
+  }
+
+  void _indexSentenceSpans(List<SentenceAnchor> rawSentences) {
+    if (rawSentences.isEmpty) return;
 
     final rawBySegment = <String, List<_RawSentenceAnchor>>{};
-    for (final s in alignment.sentences) {
+    for (final s in rawSentences) {
       if (s.segmentId.isEmpty || s.sentenceIndex < 0) continue;
       if (!s.startSeconds.isFinite || s.startSeconds < 0) continue;
       if (!s.endSeconds.isFinite) continue;
-      if (_hasSegments) {
-        final seg = _segmentsById[s.segmentId];
-        if (seg == null || seg.wordCount == 0) continue;
-      }
+      final seg = _segmentsById[s.segmentId];
+      if (seg == null || seg.sentenceRanges.isEmpty) continue;
       final end = s.endSeconds >= s.startSeconds
           ? s.endSeconds
           : s.startSeconds;
       (rawBySegment[s.segmentId] ??= []).add(
         _RawSentenceAnchor(
-          segmentId: s.segmentId,
           sentenceIndex: s.sentenceIndex,
           startSeconds: s.startSeconds,
           endSeconds: end,
@@ -221,89 +255,67 @@ class ReadAlongTracker {
 
     for (final entry in rawBySegment.entries) {
       final segId = entry.key;
-      final rawSentences = entry.value;
+      final segSentences = entry.value;
       final segWords = wordsBySegment[segId] ?? const <_ResolvedWordAnchor>[];
-      final ranges = _segmentsById[segId]?.sentenceRanges;
+      final ranges = _segmentsById[segId]!.sentenceRanges;
+      final mergedByDartSentence = <int, (double start, double end)>{};
 
-      if (ranges != null && ranges.isNotEmpty) {
-        final usesDirectIndex = _usesDirectSentenceIndex(
-          rawSentences,
-          segWords,
-          ranges,
-          alignment.modelIdentifier,
-        );
-        final mergedByDartSentence = <int, (double start, double end)>{};
-
-        if (usesDirectIndex) {
-          for (final s in rawSentences) {
-            if (s.sentenceIndex >= ranges.length) continue;
-            _mergeTimeInterval(
-              mergedByDartSentence,
-              s.sentenceIndex,
-              s.startSeconds,
-              s.endSeconds,
-            );
-          }
-        } else {
-          // Apple-imported (ICU) or mismatched sentence index space: never
-          // index into Dart sentenceWordRanges by sentenceIndex. Map only via
-          // timed word anchors inside each imported sentence interval.
-          for (final s in rawSentences) {
-            final inInterval = _wordsInInterval(
-              segWords,
-              s.startSeconds,
-              s.endSeconds,
-            );
-            if (inInterval.isEmpty) continue;
-            final dartSentence = _bestDartSentenceForWords(inInterval, ranges);
-            if (dartSentence == null) continue;
-            _mergeTimeInterval(
-              mergedByDartSentence,
-              dartSentence,
-              s.startSeconds,
-              s.endSeconds,
-            );
-          }
-        }
-
-        for (final merged in mergedByDartSentence.entries) {
-          final r = ranges[merged.key];
-          if (r.end <= r.start) continue;
-          _sentences.add(
-            _SentenceSpan(
-              segmentId: segId,
-              startWordIndex: r.start,
-              endWordIndex: r.end - 1,
-              startSeconds: merged.value.$1,
-              endSeconds: merged.value.$2,
-            ),
+      if (_isNativeDartSentenceIndex(segSentences, segWords, ranges)) {
+        for (final s in segSentences) {
+          _mergeTimeInterval(
+            mergedByDartSentence,
+            s.sentenceIndex,
+            s.startSeconds,
+            s.endSeconds,
           );
         }
-      } else if (!_hasSegments) {
-        for (final s in rawSentences) {
+      } else {
+        // Imported ICU (or mismatched) sentence anchors: map only when timed
+        // word anchors inside the sentence interval identify one unambiguous
+        // local Dart sentence. Unmatched anchors and intervals that straddle
+        // multiple Dart sentences are skipped so query time falls back to the
+        // interpolated word's Dart sentence.
+        for (final s in segSentences) {
           final inInterval = _wordsInInterval(
             segWords,
             s.startSeconds,
             s.endSeconds,
           );
           if (inInterval.isEmpty) continue;
-          var minWord = inInterval.first.wordIndex;
-          var maxWord = minWord;
-          for (var i = 1; i < inInterval.length; i++) {
-            final wi = inInterval[i].wordIndex;
-            if (wi < minWord) minWord = wi;
-            if (wi > maxWord) maxWord = wi;
+          int? singleDartSentence;
+          var ambiguous = false;
+          for (final w in inInterval) {
+            final idx = _sentenceIndexForWord(ranges, w.wordIndex);
+            if (idx == null) continue;
+            if (singleDartSentence == null) {
+              singleDartSentence = idx;
+            } else if (singleDartSentence != idx) {
+              ambiguous = true;
+              break;
+            }
           }
-          _sentences.add(
-            _SentenceSpan(
-              segmentId: segId,
-              startWordIndex: minWord,
-              endWordIndex: maxWord,
-              startSeconds: s.startSeconds,
-              endSeconds: s.endSeconds,
-            ),
+          if (singleDartSentence == null || ambiguous) continue;
+          _mergeTimeInterval(
+            mergedByDartSentence,
+            singleDartSentence,
+            s.startSeconds,
+            s.endSeconds,
           );
         }
+      }
+
+      for (final merged in mergedByDartSentence.entries) {
+        final r = ranges[merged.key];
+        if (r.end <= r.start) continue;
+        _sentences.add(
+          _SentenceSpan(
+            segmentId: segId,
+            startWordIndex: r.start,
+            endWordIndex: r.end - 1,
+            startSeconds: merged.value.$1,
+            endSeconds: merged.value.$2,
+          ),
+        );
       }
     }
 
@@ -316,36 +328,29 @@ class ReadAlongTracker {
     });
   }
 
-  static bool _usesDirectSentenceIndex(
-    List<_RawSentenceAnchor> rawSentences,
+  /// True when every sentence anchor's `sentenceIndex` is in bounds for Dart's
+  /// `sentenceWordRanges` and agrees with all timed word anchors in its
+  /// interval (also true for sentence-only maps with no word anchors).
+  static bool _isNativeDartSentenceIndex(
+    List<_RawSentenceAnchor> segSentences,
     List<_ResolvedWordAnchor> segWords,
     List<WordIndexRange> ranges,
-    String modelIdentifier,
   ) {
-    // Apple WhisperKit alignments use ICU sentence boundaries, which diverge
-    // from Dart's sentenceWordRanges.
-    if (modelIdentifier.startsWith('openai_whisper')) return false;
-
-    for (final s in rawSentences) {
+    for (final s in segSentences) {
       if (s.sentenceIndex >= ranges.length) return false;
+      if (segWords.isEmpty) continue;
+      final inInterval = _wordsInInterval(
+        segWords,
+        s.startSeconds,
+        s.endSeconds,
+      );
+      if (inInterval.isEmpty) continue;
+      final target = ranges[s.sentenceIndex];
+      final allInTarget = inInterval.every(
+        (w) => w.wordIndex >= target.start && w.wordIndex < target.end,
+      );
+      if (!allInTarget) return false;
     }
-
-    if (segWords.isNotEmpty) {
-      for (final s in rawSentences) {
-        final inInterval = _wordsInInterval(
-          segWords,
-          s.startSeconds,
-          s.endSeconds,
-        );
-        if (inInterval.isEmpty) continue;
-        final target = ranges[s.sentenceIndex];
-        final anyInTarget = inInterval.any(
-          (w) => w.wordIndex >= target.start && w.wordIndex < target.end,
-        );
-        if (!anyInTarget) return false;
-      }
-    }
-
     return true;
   }
 
@@ -372,7 +377,6 @@ class ReadAlongTracker {
     final minStart = startSeconds - _kTimeEps;
     final maxEnd = endSeconds + _kTimeEps;
 
-    // Binary search for first word with startSeconds >= minStart.
     var lo = 0;
     var hi = segWords.length;
     while (lo < hi) {
@@ -397,31 +401,6 @@ class ReadAlongTracker {
     return exact.isNotEmpty ? exact : byStart;
   }
 
-  static int? _bestDartSentenceForWords(
-    List<_ResolvedWordAnchor> words,
-    List<WordIndexRange> ranges,
-  ) {
-    final counts = <int, int>{};
-    for (final w in words) {
-      final idx = _sentenceIndexForWord(ranges, w.wordIndex);
-      if (idx != null) {
-        counts[idx] = (counts[idx] ?? 0) + 1;
-      }
-    }
-    if (counts.isEmpty) return null;
-    int? bestIdx;
-    var bestCount = -1;
-    for (final entry in counts.entries) {
-      if (entry.value > bestCount ||
-          (entry.value == bestCount &&
-              (bestIdx == null || entry.key < bestIdx))) {
-        bestIdx = entry.key;
-        bestCount = entry.value;
-      }
-    }
-    return bestIdx;
-  }
-
   static int? _sentenceIndexForWord(List<WordIndexRange> ranges, int wordIdx) {
     var lo = 0;
     var hi = ranges.length - 1;
@@ -441,79 +420,109 @@ class ReadAlongTracker {
 
   ReadAlongHighlight? _wordHighlightAt(double t) {
     if (_wordAnchors.isEmpty) return null;
-    if (t < _wordAnchors.first.startSeconds) return null;
+
+    final first = _wordAnchors.first;
+    if (t < first.startSeconds) {
+      return _headWordHighlight(first, t);
+    }
 
     final idx = _lastWordAnchorAtOrBefore(t);
     final prev = _wordAnchors[idx];
-
     if (idx == _wordAnchors.length - 1) {
       return _tailWordHighlight(prev, t);
     }
 
     final next = _wordAnchors[idx + 1];
     final timeSpan = next.startSeconds - prev.startSeconds;
-    if (timeSpan <= 0) {
+    final bookSpan = next.globalWordIndex - prev.globalWordIndex;
+    if (timeSpan <= 0 || bookSpan <= 0) {
       return _singleWord(prev.segmentId, prev.wordIndex);
     }
 
-    final fraction = _intervalFraction(prev, next, t, timeSpan);
+    if (_isLikelyCut(prev, next, bookSpan, timeSpan)) {
+      return _cutWordHighlight(prev, next, bookSpan, t);
+    }
 
+    final fraction = _intervalFraction(prev, next, t, timeSpan);
+    final offset = (fraction * bookSpan).floor().clamp(0, bookSpan - 1);
     if (prev.segmentId == next.segmentId) {
-      final bookSpan = next.wordIndex - prev.wordIndex;
-      if (bookSpan <= 0) {
-        return _singleWord(prev.segmentId, prev.wordIndex);
-      }
-      if (_isLikelyCut(bookSpan, timeSpan)) {
-        return _singleWord(prev.segmentId, prev.wordIndex);
-      }
-      final offset = (fraction * bookSpan).floor().clamp(0, bookSpan - 1);
       return _singleWord(prev.segmentId, prev.wordIndex + offset);
     }
 
-    if (_hasSegments &&
-        prev.globalWordIndex != null &&
-        next.globalWordIndex != null) {
-      final bookSpan = next.globalWordIndex! - prev.globalWordIndex!;
-      if (bookSpan <= 0 || _isLikelyCut(bookSpan, timeSpan)) {
-        return _singleWord(prev.segmentId, prev.wordIndex);
-      }
-      final offset = (fraction * bookSpan).floor().clamp(0, bookSpan - 1);
-      final resolved = _fromGlobalWord(prev.globalWordIndex! + offset);
-      if (resolved != null) {
-        return _singleWord(resolved.segmentId, resolved.wordIndex);
-      }
+    final resolved = _fromGlobalWord(prev.globalWordIndex + offset);
+    if (resolved != null) {
+      return _singleWord(resolved.segmentId, resolved.wordIndex);
     }
-
-    // Without segment word counts we cannot infer where prev's chapter ends.
     return _singleWord(prev.segmentId, prev.wordIndex);
   }
 
+  ReadAlongHighlight? _headWordHighlight(_ResolvedWordAnchor first, double t) {
+    if (_headStartAudioIndex < 0 ||
+        t < _audioWordStarts[_headStartAudioIndex]) {
+      return null;
+    }
+    final k = _lastAudioStartAtOrBefore(
+      t,
+      _headStartAudioIndex,
+      first.audioIndex - 1,
+    );
+    final wordIndex = (first.wordIndex - (first.audioIndex - k)).clamp(
+      0,
+      first.wordIndex - 1,
+    );
+    return _singleWord(first.segmentId, wordIndex);
+  }
+
   ReadAlongHighlight _tailWordHighlight(_ResolvedWordAnchor last, double t) {
-    if (_hasSegments && t > last.startSeconds && last.audioIndex >= 0) {
-      final seg = _segmentsById[last.segmentId];
-      if (seg != null) {
-        final remaining = (seg.wordCount - 1) - last.wordIndex;
-        if (remaining > 0) {
-          final maxAudioIdx = math.min(
-            _audioWordStarts.length - 1,
-            last.audioIndex + remaining,
-          );
-          if (maxAudioIdx > last.audioIndex &&
-              _isValidAudioSlice(last.audioIndex, maxAudioIdx) &&
-              (_audioWordStarts[last.audioIndex] - last.startSeconds).abs() <=
-                  _kAudioStartToleranceSeconds) {
-            final k = _lastAudioStartAtOrBefore(
-              t,
-              last.audioIndex,
-              maxAudioIdx,
-            );
-            final delta = (k - last.audioIndex).clamp(0, remaining);
-            return _singleWord(last.segmentId, last.wordIndex + delta);
-          }
+    if (t > last.startSeconds && _audioStartsMatchAnchor(last)) {
+      final seg = _segmentsById[last.segmentId]!;
+      final remaining = (seg.wordCount - 1) - last.wordIndex;
+      if (remaining > 0) {
+        final maxAudioIdx = math.min(
+          _audioWordStarts.length - 1,
+          last.audioIndex + remaining,
+        );
+        if (maxAudioIdx > last.audioIndex &&
+            _isValidAudioSlice(last.audioIndex, maxAudioIdx)) {
+          final k = _lastAudioStartAtOrBefore(t, last.audioIndex, maxAudioIdx);
+          final delta = (k - last.audioIndex).clamp(0, remaining);
+          return _singleWord(last.segmentId, last.wordIndex + delta);
         }
       }
     }
     return _singleWord(last.segmentId, last.wordIndex);
+  }
+
+  /// Advances 1:1 through reliable `audioWordStarts` during an abridged cut
+  /// (bounded to the current segment and strictly before [next]), then jumps
+  /// across the omitted text once playback reaches [next.startSeconds].
+  ReadAlongHighlight _cutWordHighlight(
+    _ResolvedWordAnchor prev,
+    _ResolvedWordAnchor next,
+    int bookSpan,
+    double t,
+  ) {
+    if (_hasReliableAudioSlice(prev, next) &&
+        t >= _audioWordStarts[prev.audioIndex] &&
+        t < _audioWordStarts[next.audioIndex]) {
+      final audioSpan = next.audioIndex - prev.audioIndex;
+      final segRemaining =
+          (_segmentsById[prev.segmentId]!.wordCount - 1) - prev.wordIndex;
+      var maxDelta = math.min(bookSpan - 1, audioSpan - 1);
+      if (prev.segmentId != next.segmentId) {
+        maxDelta = math.min(maxDelta, segRemaining);
+      }
+      if (maxDelta > 0) {
+        final k = _lastAudioStartAtOrBefore(
+          t,
+          prev.audioIndex,
+          next.audioIndex - 1,
+        );
+        final delta = (k - prev.audioIndex).clamp(0, maxDelta);
+        return _singleWord(prev.segmentId, prev.wordIndex + delta);
+      }
+    }
+    return _singleWord(prev.segmentId, prev.wordIndex);
   }
 
   ReadAlongHighlight? _sentenceHighlightAt(
@@ -524,15 +533,24 @@ class ReadAlongTracker {
     if (sIdx >= 0) {
       final span = _sentences[sIdx];
       if (t <= span.endSeconds) {
-        final wi = (wordHit != null && wordHit.segmentId == span.segmentId)
-            ? wordHit.wordIndex.clamp(span.startWordIndex, span.endWordIndex)
-            : span.startWordIndex;
-        return ReadAlongHighlight(
-          segmentId: span.segmentId,
-          wordIndex: wi,
-          startWordIndex: span.startWordIndex,
-          endWordIndex: span.endWordIndex,
-        );
+        if (wordHit == null) {
+          return ReadAlongHighlight(
+            segmentId: span.segmentId,
+            wordIndex: span.startWordIndex,
+            startWordIndex: span.startWordIndex,
+            endWordIndex: span.endWordIndex,
+          );
+        }
+        if (wordHit.segmentId == span.segmentId) {
+          // Keep page-follow on the live tracked word; never clamp back to
+          // span bounds.
+          return ReadAlongHighlight(
+            segmentId: span.segmentId,
+            wordIndex: wordHit.wordIndex,
+            startWordIndex: span.startWordIndex,
+            endWordIndex: span.endWordIndex,
+          );
+        }
       }
     }
 
@@ -569,6 +587,30 @@ class ReadAlongTracker {
     return null;
   }
 
+  bool _isLikelyCut(
+    _ResolvedWordAnchor prev,
+    _ResolvedWordAnchor next,
+    int bookSpan,
+    double timeSpan,
+  ) {
+    if (bookSpan - 1 <= _kCutMinUnmatchedWords) return false;
+
+    final pace = timeSpan / bookSpan;
+    final median = _medianSecondsPerWord;
+    if (median != null && median > 0) {
+      return pace < median / _kCutPaceFactor ||
+          pace > median * _kCutPaceFactor;
+    }
+
+    if (_hasReliableAudioSlice(prev, next)) {
+      final audioSpan = next.audioIndex - prev.audioIndex;
+      return audioSpan < bookSpan / _kCutPaceFactor ||
+          audioSpan > bookSpan * _kCutPaceFactor;
+    }
+
+    return pace < _kFallbackCutMinSecondsPerWord;
+  }
+
   double _intervalFraction(
     _ResolvedWordAnchor prev,
     _ResolvedWordAnchor next,
@@ -577,26 +619,37 @@ class ReadAlongTracker {
   ) {
     final ap = prev.audioIndex;
     final af = next.audioIndex;
-    if (ap >= 0 &&
-        af > ap &&
-        _isValidAudioSlice(ap, af) &&
-        (_audioWordStarts[ap] - prev.startSeconds).abs() <=
-            _kAudioStartToleranceSeconds &&
-        (_audioWordStarts[af] - next.startSeconds).abs() <=
-            _kAudioStartToleranceSeconds &&
+    if (_hasReliableAudioSlice(prev, next) &&
         t >= _audioWordStarts[ap] &&
         t < _audioWordStarts[af]) {
       final k = _lastAudioStartAtOrBefore(t, ap, af - 1);
       final dt = _audioWordStarts[k + 1] - _audioWordStarts[k];
-      final sub = dt > 0 ? ((t - _audioWordStarts[k]) / dt).clamp(0.0, 1.0) : 0.0;
+      final sub = dt > 0
+          ? ((t - _audioWordStarts[k]) / dt).clamp(0.0, 1.0)
+          : 0.0;
       return (((k - ap) + sub) / (af - ap)).clamp(0.0, 1.0);
     }
     return ((t - prev.startSeconds) / timeSpan).clamp(0.0, 1.0);
   }
 
-  static bool _isLikelyCut(int bookSpan, double timeSpan) =>
-      bookSpan > _kCutMinWords &&
-      (timeSpan / bookSpan) < _kCutMinSecondsPerWord;
+  bool _audioStartsMatchAnchor(_ResolvedWordAnchor anchor) {
+    final idx = anchor.audioIndex;
+    if (idx < 0 || idx >= _audioWordStarts.length) return false;
+    final start = _audioWordStarts[idx];
+    return start.isFinite &&
+        start >= 0 &&
+        (start - anchor.startSeconds).abs() <= _kAudioStartToleranceSeconds;
+  }
+
+  bool _hasReliableAudioSlice(
+    _ResolvedWordAnchor prev,
+    _ResolvedWordAnchor next,
+  ) =>
+      prev.audioIndex >= 0 &&
+      next.audioIndex > prev.audioIndex &&
+      _isValidAudioSlice(prev.audioIndex, next.audioIndex) &&
+      _audioStartsMatchAnchor(prev) &&
+      _audioStartsMatchAnchor(next);
 
   bool _isValidAudioSlice(int startIdx, int endIdx) {
     if (startIdx < 0 ||
@@ -722,7 +775,7 @@ class _SegmentMeta {
 class _ResolvedWordAnchor {
   final String segmentId;
   final int wordIndex;
-  final int? globalWordIndex;
+  final int globalWordIndex;
   final double startSeconds;
   final double endSeconds;
   final int audioIndex;
@@ -738,13 +791,11 @@ class _ResolvedWordAnchor {
 }
 
 class _RawSentenceAnchor {
-  final String segmentId;
   final int sentenceIndex;
   final double startSeconds;
   final double endSeconds;
 
   const _RawSentenceAnchor({
-    required this.segmentId,
     required this.sentenceIndex,
     required this.startSeconds,
     required this.endSeconds,

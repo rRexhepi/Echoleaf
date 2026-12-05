@@ -31,7 +31,7 @@ class LibraryScreen extends StatefulWidget {
   final bool swipeToFlipEnabled;
   final ValueChanged<bool> onSwipeToFlipChanged;
   final ReadAlongMode readAlongMode;
-  final ValueChanged<ReadAlongMode>? onReadAlongModeChanged;
+  final ValueChanged<ReadAlongMode> onReadAlongModeChanged;
   final TranscriptionPerformance transcriptionPerformance;
   final ValueChanged<TranscriptionPerformance>
   onTranscriptionPerformanceChanged;
@@ -50,8 +50,8 @@ class LibraryScreen extends StatefulWidget {
     required this.onDefaultHighlightColorChanged,
     required this.swipeToFlipEnabled,
     required this.onSwipeToFlipChanged,
-    this.readAlongMode = ReadAlongMode.sentence,
-    this.onReadAlongModeChanged,
+    required this.readAlongMode,
+    required this.onReadAlongModeChanged,
     required this.transcriptionPerformance,
     required this.onTranscriptionPerformanceChanged,
     required this.transcriptionModel,

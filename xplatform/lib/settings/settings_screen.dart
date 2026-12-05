@@ -35,7 +35,7 @@ class SettingsScreen extends StatelessWidget {
   final bool swipeToFlipEnabled;
   final ValueChanged<bool> onSwipeToFlipChanged;
   final ReadAlongMode readAlongMode;
-  final ValueChanged<ReadAlongMode>? onReadAlongModeChanged;
+  final ValueChanged<ReadAlongMode> onReadAlongModeChanged;
   final TranscriptionPerformance transcriptionPerformance;
   final ValueChanged<TranscriptionPerformance>
       onTranscriptionPerformanceChanged;
@@ -53,8 +53,8 @@ class SettingsScreen extends StatelessWidget {
     required this.onDefaultHighlightColorChanged,
     required this.swipeToFlipEnabled,
     required this.onSwipeToFlipChanged,
-    this.readAlongMode = ReadAlongMode.sentence,
-    this.onReadAlongModeChanged,
+    required this.readAlongMode,
+    required this.onReadAlongModeChanged,
     required this.transcriptionPerformance,
     required this.onTranscriptionPerformanceChanged,
     this.transcriptionModel = TranscriptionModel.standard,
@@ -246,7 +246,7 @@ class SettingsScreen extends StatelessWidget {
           RadioGroup<ReadAlongMode>(
             groupValue: readAlongMode,
             onChanged: (v) {
-              if (v != null) onReadAlongModeChanged?.call(v);
+              if (v != null) onReadAlongModeChanged(v);
             },
             child: Column(
               children: [
@@ -257,7 +257,7 @@ class SettingsScreen extends StatelessWidget {
                       activeColor: colors.accent,
                     ),
                     title: Text(_readAlongLabel(mode)),
-                    onTap: () => onReadAlongModeChanged?.call(mode),
+                    onTap: () => onReadAlongModeChanged(mode),
                   ),
               ],
             ),
