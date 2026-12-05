@@ -18,14 +18,13 @@ final bool _impellerSnapshotRotated = Platform.isAndroid;
 // a drag even before crossing [CurlPageView.commitThreshold].
 const double _kFlingVelocity = 300.0;
 
-// Cap synchronous snapshot rasterization on high-DPR Android screens so curl
-// start doesn't drop frames rasterizing 3x–4x full-screen bitmaps while
-// keeping crisp text at 2.0x.
+// Cap synchronous snapshot rasterization on high-DPR Android screens at 2.0x
+// to bound single-page curl capture cost.
 const double _kAndroidSnapshotMaxPixelRatio = 2.0;
 
 /// Computes the snapshot rasterization pixel ratio for [devicePixelRatio].
-/// High-DPR Android devices are capped at 2.0x to keep single-page curl
-/// capture cost low without visibly blurring body text; desktop uses full DPR.
+/// High-DPR Android devices are capped at 2.0x to bound single-page curl
+/// capture cost; desktop uses full DPR.
 @visibleForTesting
 double snapshotPixelRatioFor(
   double devicePixelRatio, {
@@ -153,8 +152,9 @@ class CurlPageView extends StatefulWidget {
   /// Tap outside the edge-flip zones; the host wires this to chrome toggle.
   final VoidCallback? onMiddleTap;
 
-  /// Fired when the user starts a manual page turn (horizontal drag or edge
-  /// tap). Middle taps do not trigger this callback.
+  /// Fired when the user starts a manual page turn (horizontal drag, edge
+  /// tap, or valid `fromUser: true` turn such as keyboard navigation). Middle
+  /// taps do not trigger this callback.
   final VoidCallback? onUserTurnInteraction;
 
   /// Fraction of viewport width on each side that flips a page on tap.
@@ -403,7 +403,11 @@ class _CurlPageViewState extends State<CurlPageView>
     if (mounted) setState(() {});
   }
 
-  Future<void> _animateTo(int target, {bool fromUser = false}) async {
+  Future<void> _animateTo(
+    int target, {
+    bool fromUser = false,
+    bool notifyUserInteraction = true,
+  }) async {
     if (target < 0 || target >= widget.pageCount) return;
     // Protect active drags, drag settles, and user-initiated turns from late
     // programmatic follow calls (e.g. read-along).
@@ -411,7 +415,66 @@ class _CurlPageViewState extends State<CurlPageView>
 
     final landed = _alignPage(target);
     if (_commitPending && _targetPage == landed) {
-      if (fromUser) _userTurnAnimating = true;
+      if (fromUser && !_userTurnAnimating) {
+        _userTurnAnimating = true;
+        if (notifyUserInteraction) {
+          widget.onUserTurnInteraction?.call();
+        }
+      }
+      return;
+    }
+
+    // Returning to the in-flight turn's origin reverses or springs back
+    // directly without committing or recording the intermediate page.
+    if (_activeDirection != null &&
+        _targetPage != null &&
+        landed == _currentPage) {
+      if (!_commitPending && !_isDragging) {
+        if (fromUser && !_userTurnAnimating) {
+          _userTurnAnimating = true;
+          if (notifyUserInteraction) {
+            widget.onUserTurnInteraction?.call();
+          }
+        }
+        return;
+      }
+      if (fromUser && notifyUserInteraction) {
+        widget.onUserTurnInteraction?.call();
+      }
+      final token = ++_transitionToken;
+      _anim.stop();
+      _isDragging = false;
+      _dragLocked = false;
+      _commitPending = false;
+      _isProgrammatic = true;
+      _userTurnAnimating = fromUser;
+
+      if (widget.pageTurnMode == PageTurnMode.slide) {
+        final completed = await _tweenSlideTo(0.0, widget.springBackDuration);
+        if (!completed || !mounted || token != _transitionToken) return;
+        setState(() {
+          _resetTransientState(bumpToken: false);
+        });
+        return;
+      }
+
+      if (widget.pageTurnMode == PageTurnMode.curl &&
+          _flippingSnapshot != null) {
+        final completed = await _tweenPointerTo(
+          Offset(_originX, _originY),
+          widget.springBackDuration,
+        );
+        if (!completed || !mounted || token != _transitionToken) return;
+        setState(() {
+          _pointerX = _originX;
+          _pointerY = _originY;
+          _resetTransientState(bumpToken: false);
+        });
+        return;
+      }
+
+      _resetTransientState(bumpToken: false);
+      if (mounted) setState(() {});
       return;
     }
 
@@ -427,6 +490,10 @@ class _CurlPageViewState extends State<CurlPageView>
         if (mounted) setState(() {});
       }
       return;
+    }
+
+    if (fromUser && notifyUserInteraction) {
+      widget.onUserTurnInteraction?.call();
     }
 
     _resetTransientState();
@@ -671,14 +738,12 @@ class _CurlPageViewState extends State<CurlPageView>
     if (x < edge) {
       final target = base - _step;
       if (_hasPage(target)) {
-        widget.onUserTurnInteraction?.call();
         _animateTo(target, fromUser: true);
         return;
       }
     } else if (x > _viewportWidth - edge) {
       final target = base + _step;
       if (_hasPage(target)) {
-        widget.onUserTurnInteraction?.call();
         _animateTo(target, fromUser: true);
         return;
       }
@@ -785,7 +850,13 @@ class _CurlPageViewState extends State<CurlPageView>
             final flickDir =
                 velocity < 0 ? CurlDirection.forward : CurlDirection.backward;
             if (_canTurn(flickDir)) {
-              unawaited(_animateTo(_adjacentTarget(flickDir), fromUser: true));
+              unawaited(
+                _animateTo(
+                  _adjacentTarget(flickDir),
+                  fromUser: true,
+                  notifyUserInteraction: false,
+                ),
+              );
               return;
             }
           }
