@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the Flutter Linux release bundle and package it as two .deb files:
-#   ink-and-echo_<version>_amd64.deb       (lite)
-#   ink-and-echo-full_<version>_amd64.deb  (Calibre as hard dependency)
+#   echoleaf_<version>_amd64.deb       (lite)
+#   echoleaf-full_<version>_amd64.deb  (Calibre as hard dependency)
 #
 # Usage (from repo root or anywhere):
 #   xplatform/scripts/package-linux.sh                  # build + package both
@@ -22,7 +22,8 @@ OUT_DIR="$XPLATFORM_DIR/build/linux/x64/release/deb"
 
 BINARY=ink_and_echo
 APP_ID=com.rexhep.inkandecho
-PKG=ink-and-echo
+PKG=echoleaf
+OLD_PKG=ink-and-echo
 ARCH=amd64
 MAINTAINER='Rexhep Rexhepi <rexhep.rexhepi.5@gmail.com>'
 HOMEPAGE='https://rrexhepi.github.io/ink-and-echo-app/'
@@ -58,6 +59,14 @@ stage_one() {
   local desc_tail="$3"
 
   local pkgname="$PKG$variant"
+  local old_pkgname="$OLD_PKG$variant"
+  local sibling_pkgname
+  if [ -n "$variant" ]; then
+    sibling_pkgname="$PKG"
+  else
+    sibling_pkgname="${PKG}-full"
+  fi
+  local replaces_pkgs="$OLD_PKG, ${OLD_PKG}-full, $sibling_pkgname"
   local debname="${pkgname}_${VERSION}_${ARCH}.deb"
   local stage; stage="$(mktemp -d)"
   trap 'rm -rf "$stage"' RETURN
@@ -86,10 +95,13 @@ Section: misc
 Priority: optional
 Architecture: $ARCH
 Depends: libgtk-3-0, libmpv2 | libmpv1, ffmpeg, zenity | kdialog$extra_dep
+Provides: $old_pkgname
+Replaces: $replaces_pkgs
+Breaks: $replaces_pkgs
 Maintainer: $MAINTAINER
 Homepage: $HOMEPAGE
 Description: Audiobook and ebook sync reader$( [ -n "$variant" ] && echo ' (full)' || echo ' (lite)' )
- Ink and Echo pairs an audiobook with its ebook and plays them in sync.
+ Echoleaf pairs an audiobook with its ebook and plays them in sync.
  Word-level or sentence-level highlighting follows the narration, with
  playback speed control, free-form annotation, and a page-curl reader.
  .
@@ -105,13 +117,13 @@ EOF
 
 stage_one "" "" " This is the lite build: EPUB and MOBI imports work out of the box
  using bundled pure-Dart parsers. PDF import is not available without
- Calibre — install the ink-and-echo-full variant or \`sudo apt install
+ Calibre — install the echoleaf-full variant or \`sudo apt install
  calibre\` separately if you need it."
 
 stage_one "-full" ", calibre" " This is the full build: depends on Calibre for PDF, AZW3, RTF, DOCX,
  LIT, FB2 and other format conversion. Calibre itself pulls in Python,
  Qt, and a webengine — expect ~500 MB of additional disk on a fresh
- install. Use ink-and-echo (the lite variant) instead if you only need
+ install. Use echoleaf (the lite variant) instead if you only need
  EPUB and MOBI."
 
 echo

@@ -8,7 +8,7 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 /**
- * Registers Ink and Echo's native MediaExtractor/MediaCodec channels on a
+ * Registers Echoleaf's native MediaExtractor/MediaCodec channels on a
  * FlutterEngine (both MainActivity's cached engine and flutter_foreground_task's
  * background service engine) and tears them down when that engine is destroyed.
  */

@@ -22,7 +22,7 @@ class SettingsScreen extends StatelessWidget {
   static final Uri reportProblemUri =
       Uri.parse('https://github.com/rRexhepi/ink-and-echo-app/issues');
   static final Uri emailDeveloperUri = Uri.parse(
-    'mailto:rexhep.rexhepi.5@gmail.com?subject=Ink%20and%20Echo%20feedback',
+    'mailto:rexhep.rexhepi.5@gmail.com?subject=Echoleaf%20feedback',
   );
 
   final AppThemeChoice currentTheme;
@@ -285,7 +285,7 @@ class SettingsScreen extends StatelessWidget {
           const SizedBox(height: 8),
           const AppSectionHeader('About'),
           const AppListTile(
-            title: Text('Ink and Echo'),
+            title: Text('Echoleaf'),
             subtitle: Text(
               'Audiobook + ebook sync reader. Cross-platform port from the Apple build.',
             ),

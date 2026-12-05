@@ -1,4 +1,4 @@
-; Inno Setup script for the Ink and Echo Windows desktop build.
+; Inno Setup script for the Echoleaf Windows desktop build.
 ; Paths are relative to this file (xplatform\installer\).
 ; Drive the version from the command line:
 ;   ISCC /DAppVersion=1.0.0 ink_and_echo.iss
@@ -7,7 +7,10 @@
   #define AppVersion "1.0.0"
 #endif
 
-#define MyAppName "Ink and Echo"
+#define MyAppName "Echoleaf"
+; Legacy display name preserved for the default install directory and cleanup of
+; pre-rename shortcuts so upgrades over Ink and Echo stay in place cleanly.
+#define MyAppLegacyName "Ink and Echo"
 #define MyAppPublisher "Rexhep Rexhepi"
 #define MyAppURL "https://github.com/rRexhepi/InkAndEcho"
 #define MyAppExeName "ink_and_echo.exe"
@@ -21,13 +24,13 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
-DefaultDirName={autopf}\{#MyAppName}
+DefaultDirName={autopf}\{#MyAppLegacyName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\dist
-OutputBaseFilename=ink_and_echo-{#AppVersion}-windows-x64
+OutputBaseFilename=echoleaf-{#AppVersion}-windows-x64
 SetupIconFile=..\windows\runner\resources\app_icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2
@@ -48,6 +51,10 @@ Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignore
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[InstallDelete]
+Type: files; Name: "{autoprograms}\{#MyAppLegacyName}.lnk"
+Type: files; Name: "{autodesktop}\{#MyAppLegacyName}.lnk"
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

@@ -36,7 +36,7 @@ class SyncBackup {
     final format = json['format'];
     if (format is! int) {
       throw const FormatException(
-        'This file is not an Ink and Echo sync backup.',
+        'This file is not an Echoleaf sync backup.',
       );
     }
     if (format != 1) {
@@ -215,16 +215,16 @@ class SyncBackup {
       decoded = await readJsonFile(file);
     } on FormatException {
       throw const FormatException(
-        'This file is not an Ink and Echo sync backup.',
+        'This file is not an Echoleaf sync backup.',
       );
     } on StateError {
       throw const FormatException(
-        'This file is not an Ink and Echo sync backup.',
+        'This file is not an Echoleaf sync backup.',
       );
     }
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException(
-        'This file is not an Ink and Echo sync backup.',
+        'This file is not an Echoleaf sync backup.',
       );
     }
     return SyncBackup.fromJson(decoded);

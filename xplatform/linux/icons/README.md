@@ -1,6 +1,6 @@
 # Linux icons
 
-Hicolor-theme PNGs plus a scalable SVG and a `.desktop` entry. Drop them in during packaging so the Linux launcher picks up the Ink and Echo mark.
+Hicolor-theme PNGs plus a scalable SVG and a `.desktop` entry. Drop them in during packaging so the Linux launcher picks up the Echoleaf mark.
 
 ```
 install -Dm644 com.rexhep.inkandecho.svg \

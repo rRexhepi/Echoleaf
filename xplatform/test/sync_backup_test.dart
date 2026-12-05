@@ -173,7 +173,7 @@ void main() {
           isA<FormatException>().having(
             (e) => e.message,
             'message',
-            'This file is not an Ink and Echo sync backup.',
+            'This file is not an Echoleaf sync backup.',
           ),
         ),
       );
@@ -219,7 +219,7 @@ void main() {
           isA<FormatException>().having(
             (e) => e.message,
             'message',
-            'This file is not an Ink and Echo sync backup.',
+            'This file is not an Echoleaf sync backup.',
           ),
         ),
       );
