@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'annotations/annotation_types.dart';
 import 'library/library_screen.dart';
 import 'onboarding/onboarding_screen.dart';
+import 'reader/read_along_tracker.dart';
 import 'reader/reader_screen.dart';
 import 'state/library_store.dart';
 import 'theme.dart';
@@ -21,8 +22,22 @@ const _kOnboardedPref = 'inkandecho.hasCompletedOnboarding';
 const _kAnimationsPref = 'inkandecho.animationsEnabled';
 const _kHighlightColorPref = 'inkandecho.defaultHighlightColor';
 const _kSwipeToFlipPref = 'inkandecho.swipeToFlipEnabled';
+const kReadAlongModePref = 'inkandecho.readAlongMode';
 const kTranscriptionPerfPref = 'inkandecho.transcriptionPerformance';
 const kTranscriptionModelPref = 'inkandecho.transcriptionModel';
+
+/// Process-wide notifier mirroring the persisted read-along mode so an open
+/// Settings route reflects changes immediately.
+final ValueNotifier<ReadAlongMode> activeReadAlongMode =
+    ValueNotifier<ReadAlongMode>(ReadAlongMode.sentence);
+
+ReadAlongMode loadReadAlongMode(SharedPreferences? prefs) =>
+    ReadAlongMode.parse(prefs?.getString(kReadAlongModePref));
+
+Future<void> saveReadAlongMode(
+  SharedPreferences prefs,
+  ReadAlongMode mode,
+) => prefs.setString(kReadAlongModePref, mode.name);
 
 TranscriptionPerformance loadTranscriptionPerformance(
   SharedPreferences? prefs,
@@ -83,6 +98,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
   bool _animationsEnabled = true;
   HighlightColor _defaultHighlightColor = HighlightColor.amber;
   bool _swipeToFlipEnabled = true;
+  ReadAlongMode _readAlongMode = ReadAlongMode.sentence;
   TranscriptionPerformance _transcriptionPerformance =
       WhisperConfig.defaultForHost;
   TranscriptionModel _transcriptionModel = TranscriptionModel.standard;
@@ -115,6 +131,8 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     final isDesktop =
         Platform.isWindows || Platform.isLinux || Platform.isMacOS;
     _swipeToFlipEnabled = prefs?.getBool(_kSwipeToFlipPref) ?? !isDesktop;
+    _readAlongMode = loadReadAlongMode(prefs);
+    activeReadAlongMode.value = _readAlongMode;
     _transcriptionPerformance = loadTranscriptionPerformance(prefs);
     activeTranscriptionPerformance.value = _transcriptionPerformance;
     _transcriptionModel = loadTranscriptionModel(prefs);
@@ -148,6 +166,13 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     setState(() => _swipeToFlipEnabled = enabled);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kSwipeToFlipPref, enabled);
+  }
+
+  Future<void> setReadAlongMode(ReadAlongMode mode) async {
+    setState(() => _readAlongMode = mode);
+    activeReadAlongMode.value = mode;
+    final prefs = await SharedPreferences.getInstance();
+    await saveReadAlongMode(prefs, mode);
   }
 
   Future<void> setTranscriptionPerformance(
@@ -229,6 +254,8 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
               onDefaultHighlightColorChanged: setDefaultHighlightColor,
               swipeToFlipEnabled: _swipeToFlipEnabled,
               onSwipeToFlipChanged: setSwipeToFlipEnabled,
+              readAlongMode: _readAlongMode,
+              onReadAlongModeChanged: setReadAlongMode,
               transcriptionPerformance: _transcriptionPerformance,
               onTranscriptionPerformanceChanged: setTranscriptionPerformance,
               transcriptionModel: _transcriptionModel,
@@ -250,6 +277,8 @@ class _Boot extends StatefulWidget {
   final ValueChanged<HighlightColor> onDefaultHighlightColorChanged;
   final bool swipeToFlipEnabled;
   final ValueChanged<bool> onSwipeToFlipChanged;
+  final ReadAlongMode readAlongMode;
+  final ValueChanged<ReadAlongMode> onReadAlongModeChanged;
   final TranscriptionPerformance transcriptionPerformance;
   final ValueChanged<TranscriptionPerformance>
   onTranscriptionPerformanceChanged;
@@ -268,6 +297,8 @@ class _Boot extends StatefulWidget {
     required this.onDefaultHighlightColorChanged,
     required this.swipeToFlipEnabled,
     required this.onSwipeToFlipChanged,
+    required this.readAlongMode,
+    required this.onReadAlongModeChanged,
     required this.transcriptionPerformance,
     required this.onTranscriptionPerformanceChanged,
     required this.transcriptionModel,
@@ -307,6 +338,7 @@ class _BootState extends State<_Boot> {
                     animationsEnabled: widget.animationsEnabled,
                     defaultHighlightColor: widget.defaultHighlightColor,
                     swipeToFlipEnabled: widget.swipeToFlipEnabled,
+                    readAlongMode: widget.readAlongMode,
                     onOpened: widget.onOpenBook,
                   ),
                 ),
@@ -324,6 +356,8 @@ class _BootState extends State<_Boot> {
           onDefaultHighlightColorChanged: widget.onDefaultHighlightColorChanged,
           swipeToFlipEnabled: widget.swipeToFlipEnabled,
           onSwipeToFlipChanged: widget.onSwipeToFlipChanged,
+          readAlongMode: widget.readAlongMode,
+          onReadAlongModeChanged: widget.onReadAlongModeChanged,
           transcriptionPerformance: widget.transcriptionPerformance,
           onTranscriptionPerformanceChanged:
               widget.onTranscriptionPerformanceChanged,

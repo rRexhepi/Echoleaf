@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../annotations/annotation_types.dart';
 import '../main.dart' show AppThemeChoice;
+import '../reader/read_along_tracker.dart';
 import '../theme.dart';
 import '../whisper/transcription_model.dart';
 import '../whisper/whisper_config.dart';
@@ -33,6 +34,8 @@ class SettingsScreen extends StatelessWidget {
   final ValueChanged<HighlightColor> onDefaultHighlightColorChanged;
   final bool swipeToFlipEnabled;
   final ValueChanged<bool> onSwipeToFlipChanged;
+  final ReadAlongMode readAlongMode;
+  final ValueChanged<ReadAlongMode>? onReadAlongModeChanged;
   final TranscriptionPerformance transcriptionPerformance;
   final ValueChanged<TranscriptionPerformance>
       onTranscriptionPerformanceChanged;
@@ -50,6 +53,8 @@ class SettingsScreen extends StatelessWidget {
     required this.onDefaultHighlightColorChanged,
     required this.swipeToFlipEnabled,
     required this.onSwipeToFlipChanged,
+    this.readAlongMode = ReadAlongMode.sentence,
+    this.onReadAlongModeChanged,
     required this.transcriptionPerformance,
     required this.onTranscriptionPerformanceChanged,
     this.transcriptionModel = TranscriptionModel.standard,
@@ -65,6 +70,17 @@ class SettingsScreen extends StatelessWidget {
         return 'Light';
       case AppThemeChoice.dark:
         return 'Dark';
+    }
+  }
+
+  static String _readAlongLabel(ReadAlongMode m) {
+    switch (m) {
+      case ReadAlongMode.off:
+        return 'Off';
+      case ReadAlongMode.word:
+        return 'Word (approximate)';
+      case ReadAlongMode.sentence:
+        return 'Sentence';
     }
   }
 
@@ -215,6 +231,35 @@ class SettingsScreen extends StatelessWidget {
               selected: defaultHighlightColor,
               onChanged: onDefaultHighlightColorChanged,
               colors: colors,
+            ),
+          ),
+          const SizedBox(height: 8),
+          const AppSectionHeader('Read-along'),
+          AppListTile(
+            title: const Text('Follow the narration'),
+            subtitle: Text(
+              'Word tints each spoken word. Sentence underlines the sentence '
+              'being read. Needs an aligned audiobook.',
+              style: TextStyle(color: colors.inkMuted),
+            ),
+          ),
+          RadioGroup<ReadAlongMode>(
+            groupValue: readAlongMode,
+            onChanged: (v) {
+              if (v != null) onReadAlongModeChanged?.call(v);
+            },
+            child: Column(
+              children: [
+                for (final mode in ReadAlongMode.values)
+                  AppListTile(
+                    leading: Radio<ReadAlongMode>(
+                      value: mode,
+                      activeColor: colors.accent,
+                    ),
+                    title: Text(_readAlongLabel(mode)),
+                    onTap: () => onReadAlongModeChanged?.call(mode),
+                  ),
+              ],
             ),
           ),
           const SizedBox(height: 8),
