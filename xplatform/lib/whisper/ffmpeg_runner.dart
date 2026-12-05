@@ -123,7 +123,9 @@ class FfmpegRunner {
   static const _probeTimeout = Duration(seconds: 15);
 
   static final _unsupportedCodecPattern = RegExp(
-    r'(decoder\s+\([^)]*\)\s+not found|'
+    r'(decoding requested,\s*but no decoder found for\b|'
+    r'no decoder found for\b|'
+    r'decoder\s+\([^)]*\)\s+not found|'
     r'decoder\s+\S+\s+not found|'
     r'unknown decoder|'
     r'unsupported codec|'

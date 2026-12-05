@@ -324,7 +324,11 @@ class LibraryStore extends ChangeNotifier {
         if (rawStderr.isNotEmpty) {
           debugPrint('Calibre ebook-convert failed (exit ${proc.exitCode}): $rawStderr');
         }
-        if (_looksLikeCalibreDrmError(rawStderr)) {
+        if (_looksLikeCalibreDrmError(
+          rawStderr,
+          sourcePath: source.path,
+          originalFileName: originalFileName,
+        )) {
           _lastError = SupportedFormats.drmEbookMessage;
         } else {
           final tail = _calibreErrorTail(rawStderr);
@@ -372,8 +376,25 @@ class LibraryStore extends ChangeNotifier {
     caseSensitive: false,
   );
 
-  static bool _looksLikeCalibreDrmError(String stderr) =>
-      _calibreDrmPattern.hasMatch(stderr);
+  static bool _looksLikeCalibreDrmError(
+    String stderr, {
+    String? sourcePath,
+    String? originalFileName,
+  }) {
+    var sanitized = stderr;
+    final needles = <String>{
+      if (sourcePath != null && sourcePath.isNotEmpty) sourcePath,
+      if (sourcePath != null && sourcePath.isNotEmpty)
+        sourcePath.replaceAll('\\', '/').split('/').last,
+      if (originalFileName != null && originalFileName.isNotEmpty)
+        originalFileName,
+    }.where((s) => s.isNotEmpty).toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    for (final needle in needles) {
+      sanitized = sanitized.replaceAll(needle, '');
+    }
+    return _calibreDrmPattern.hasMatch(sanitized);
+  }
 
   static String? _calibreErrorTail(String stderr) {
     final lines = stderr
@@ -612,8 +633,8 @@ class LibraryStore extends ChangeNotifier {
           );
         }
         throw const FormatException(
-          "Couldn't join these audio files — all parts must use the same "
-          'audio encoding.',
+          "Couldn't join these audio files. Multi-part stitching requires "
+          'all parts to use the same audio encoding.',
         );
       }
       await _validateAudioFile(incoming, fileName: 'audiobook.$ext');

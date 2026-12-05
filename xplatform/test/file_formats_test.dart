@@ -567,8 +567,8 @@ esac
         expect(await calibreStore.importBook(drmAzw3), isNull);
         expect(calibreStore.lastError, SupportedFormats.drmEbookMessage);
 
-        final drmFreeDir = await Directory('${temp.path}/DRM-free').create();
-        final brokenAzw3 = File('${drmFreeDir.path}/broken-book.azw3')
+        final drmFreeDir = await Directory('${temp.path}/DRM-protected').create();
+        final brokenAzw3 = File('${drmFreeDir.path}/book-is-encrypted.azw3')
           ..writeAsStringSync('data');
         expect(await calibreStore.importBook(brokenAzw3), isNull);
         expect(
@@ -882,6 +882,12 @@ esac
         isTrue,
       );
       expect(
+        FfmpegRunner.looksLikeUnsupportedCodec(
+          'Decoding requested, but no decoder found for: ac4',
+        ),
+        isTrue,
+      );
+      expect(
         FfmpegRunner.looksLikeUnsupportedCodec('moov atom not found'),
         isFalse,
       );
@@ -892,19 +898,35 @@ esac
 echo '{"streams":[{"codec_type":"audio","codec_tag_string":"ac-4"}],"format":{"duration":"10.0"},"packets":[]}'
 exit 0
 ''');
-        final fakeFfmpeg = File('${temp.path}/fake-ffmpeg.sh')
+        final fakeFfmpegLegacy = File('${temp.path}/fake-ffmpeg-legacy.sh')
           ..writeAsStringSync('''#!/bin/sh
 echo "Decoder (codec ac4) not found for input stream #0:0" >&2
 exit 1
 ''');
-        await Process.run('chmod', ['+x', fakeProbe.path, fakeFfmpeg.path]);
+        final fakeFfmpegModern = File('${temp.path}/fake-ffmpeg-modern.sh')
+          ..writeAsStringSync('''#!/bin/sh
+echo "Decoding requested, but no decoder found for: ac4" >&2
+exit 1
+''');
+        await Process.run('chmod', [
+          '+x',
+          fakeProbe.path,
+          fakeFfmpegLegacy.path,
+          fakeFfmpegModern.path,
+        ]);
         final dummyM4b = File('${temp.path}/ac4.m4b')..writeAsStringSync('x');
-        final probeRes = await FfmpegRunner.instance.probeAudio(
+        final legacyRes = await FfmpegRunner.instance.probeAudio(
           dummyM4b.path,
           ffprobeBin: fakeProbe.path,
-          ffmpegBin: fakeFfmpeg.path,
+          ffmpegBin: fakeFfmpegLegacy.path,
         );
-        expect(probeRes.status, AudioProbeStatus.unsupportedCodec);
+        expect(legacyRes.status, AudioProbeStatus.unsupportedCodec);
+        final modernRes = await FfmpegRunner.instance.probeAudio(
+          dummyM4b.path,
+          ffprobeBin: fakeProbe.path,
+          ffmpegBin: fakeFfmpegModern.path,
+        );
+        expect(modernRes.status, AudioProbeStatus.unsupportedCodec);
       }
 
       final seeded = await seedAlignedBook();
@@ -960,7 +982,8 @@ exit 1
               .having(
                 (e) => e.message,
                 'message',
-                contains("Couldn't join these audio files"),
+                "Couldn't join these audio files. Multi-part stitching "
+                    'requires all parts to use the same audio encoding.',
               )
               .having(
                 (e) => e.message,
