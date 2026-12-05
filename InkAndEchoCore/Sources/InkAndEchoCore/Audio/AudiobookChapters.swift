@@ -2,8 +2,8 @@ import Foundation
 
 /// Part boundaries recorded when a multi-file audiobook is stitched into one
 /// file at attach time. Sits beside the audio as `chapters.json` — future
-/// scrubber ticks / chapter labels read it. The engine, aligner, and Book
-/// schema stay single-URL and never look at this.
+/// scrubber ticks / chapter labels read it. Sync backups use the source
+/// digests to identify attachments produced by different stitchers.
 public struct AudiobookChapters: Codable, Sendable, Equatable {
     public struct Chapter: Codable, Sendable, Equatable {
         /// Source-part title (metadata title tag, else filename stem).
@@ -24,6 +24,10 @@ public struct AudiobookChapters: Codable, Sendable, Equatable {
     public init(chapters: [Chapter], partsSha256: [String]? = nil) {
         self.chapters = chapters
         self.partsSha256 = partsSha256
+    }
+
+    public static func sidecar(in bookDirectory: URL) -> URL {
+        bookDirectory.appendingPathComponent("chapters.json")
     }
 
     public func write(to url: URL) throws {

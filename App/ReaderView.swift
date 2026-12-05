@@ -75,6 +75,7 @@ struct ReaderView: View {
     /// align-on-attach prompt (duration estimate + one-time model-download
     /// mention), computed when the attach lands so both are current.
     @State var alignPromptMessage: String?
+    @State private var showRealignConfirmation = false
 
     @State var noteAnchor: ParagraphAnchor?
     @State var noteEditingExisting: Annotation?
@@ -341,11 +342,19 @@ struct ReaderView: View {
         )) {
             Button("Start syncing") {
                 alignPromptMessage = nil
-                runAlignment()
+                alignment.start(book: book, modelContext: modelContext)
             }
             Button("Later", role: .cancel) { alignPromptMessage = nil }
         } message: {
             Text(alignPromptMessage ?? "")
+        }
+        .alert("Re-align audio?", isPresented: $showRealignConfirmation) {
+            Button("Re-align") {
+                alignment.start(book: book, modelContext: modelContext, retranscribe: true)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This transcribes the audiobook on this device for more accurate word timing.")
         }
         .alert("Alignment failed", isPresented: Binding(
             get: { alignmentError != nil },
@@ -2287,6 +2296,10 @@ struct ReaderView: View {
     /// (banner, error alert, alignmentMap reload) is driven by the
     /// `.onChange(of: alignment.lastFinishedBookID)` modifier in `body`.
     func runAlignment() {
+        if alignmentMap != nil {
+            showRealignConfirmation = true
+            return
+        }
         alignment.start(book: book, modelContext: modelContext)
     }
 
@@ -2713,13 +2726,6 @@ struct AlignmentIndexes: Sendable {
         indexes.denseWords = dense
         return indexes
     }
-}
-
-/// Whitespace tokenizer every word-indexing consumer shares — pagination,
-/// seek offsets, read-along lookups, and `ParagraphRow`'s active-word bounds
-/// all count words with this exact split so their indices line up.
-func tokenizeWords(_ text: String) -> [String] {
-    text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
 }
 
 /// Sentence boundaries of `text` in word-index space (`end` exclusive),

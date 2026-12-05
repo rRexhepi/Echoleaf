@@ -75,7 +75,7 @@ final class AlignmentCoordinator {
     /// third, genuinely concurrent WhisperKit run).
     private var generation = 0
 
-    func start(book: Book, modelContext: ModelContext) {
+    func start(book: Book, modelContext: ModelContext, retranscribe: Bool = false) {
         let bookID = book.id
         guard !hasBookFileOperation(for: bookID) else {
             showToast("An audiobook or sync backup operation is in progress for this book.")
@@ -118,7 +118,7 @@ final class AlignmentCoordinator {
             guard self.generation == myGeneration else { return }
             let service = AlignmentService(modelContext: modelContext)
             do {
-                let map = try await service.runAlignment(for: book, onPartial: { [weak self] map, coveredThrough in
+                let map = try await service.runAlignment(for: book, retranscribe: retranscribe, onPartial: { [weak self] map, coveredThrough in
                     guard let self, self.generation == myGeneration else { return }
                     // Emissions hop to the main actor as unstructured Tasks,
                     // which aren't strictly FIFO — never let a late-arriving

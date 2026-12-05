@@ -75,9 +75,21 @@ public struct WhisperAligner: AudioTextAligner {
     public func align(
         audioURL: URL,
         input: AlignmentInput,
+        retranscribe: Bool = false,
         onPartial: (@Sendable (AlignmentMap, Double) -> Void)? = nil,
         progress: @Sendable @escaping (AlignmentStage) -> Void
     ) async throws -> AlignmentMap {
+        let cache = TranscriptCache()
+        let digest = try? sha256(ofFileAt: audioURL)
+        try Task.checkCancellation()
+        if let digest, let cached = cachedTranscript(forAudioSHA256: digest, cache: cache, retranscribe: retranscribe) {
+            progress(.aligning)
+            let map = WhisperAligner(modelIdentifier: cached.model).alignTranscript(cached.words, input: input)
+            progress(.complete(wordsAligned: map.words.count, sentencesAligned: map.sentences.count))
+            return map
+        }
+        let cacheKey = digest.flatMap { TranscriptCache.key(audioSHA256: $0, model: modelIdentifier) }
+
         let totalAudioSeconds: Double = {
             guard let file = try? AVAudioFile(forReading: audioURL),
                   file.processingFormat.sampleRate > 0 else { return 0 }
@@ -88,18 +100,6 @@ public struct WhisperAligner: AudioTextAligner {
         // chunk loop's partial emits and the low-match check would otherwise
         // re-tokenize the whole book per chunk.
         let book = BookIndex(segments: input.segments)
-
-        // Transcript cache, checked BEFORE the WhisperKit init: a hit skips
-        // the model load (and its one-time ~150 MB download) entirely, so a
-        // re-align costs seconds.
-        let cache = TranscriptCache()
-        let cacheKey = cache.key(forAudioAt: audioURL, model: modelIdentifier)
-        if let cacheKey, let cached = cache.load(key: cacheKey) {
-            progress(.aligning)
-            let map = alignWords(audio: Self.normalizedTranscript(cached), book: book, segments: input.segments)
-            progress(.complete(wordsAligned: map.words.count, sentencesAligned: map.sentences.count))
-            return map
-        }
 
         let modelFolder = try await Self.ensureModelOnDisk(variant: modelIdentifier, progress: progress)
 
@@ -281,6 +281,15 @@ public struct WhisperAligner: AudioTextAligner {
         let map = alignWords(audio: audioWords, book: book, segments: input.segments)
         progress(.complete(wordsAligned: map.words.count, sentencesAligned: map.sentences.count))
         return map
+    }
+
+    /// Consult the cache before loading WhisperKit. Explicit re-alignment
+    /// runs a fresh transcription for more accurate word timing.
+    func cachedTranscript(
+        forAudioSHA256 digest: String, cache: TranscriptCache, retranscribe: Bool
+    ) -> (model: String, words: [AudioWord])? {
+        guard !retranscribe else { return nil }
+        return cache.load(forAudioSHA256: digest, preferredModel: modelIdentifier)
     }
 
     /// Anchors-per-minute below which the transcript almost certainly isn't
@@ -940,8 +949,16 @@ extension AlignmentMap {
     }
 }
 
-func tokenizeWords(_ text: String) -> [String] {
-    text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+// Foundation's whitespacesAndNewlines, mirrored in xplatform/lib/alignment/aligner.dart.
+let wordSeparators = CharacterSet(charactersIn:
+    "\u{0009}\u{000A}\u{000B}\u{000C}\u{000D}\u{0020}\u{0085}\u{00A0}\u{1680}"
+    + "\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}\u{200B}"
+    + "\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}"
+)
+
+/// Splits text into the indexed words shared by the aligner and reader.
+public func tokenizeWords(_ text: String) -> [String] {
+    text.components(separatedBy: wordSeparators).filter { !$0.isEmpty }
 }
 
 private func normalizeWord(_ word: String) -> String {

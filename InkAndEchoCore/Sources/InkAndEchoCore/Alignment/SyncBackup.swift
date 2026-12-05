@@ -1,3 +1,4 @@
+import AVFoundation
 import CryptoKit
 import Foundation
 
@@ -97,8 +98,27 @@ public struct SyncBackup: Codable, Sendable {
         author: String,
         input: AlignmentInput
     ) throws -> SyncBackup {
+        try make(
+            app: app, audioURL: audioURL, durationSeconds: durationSeconds, originalFileName: originalFileName,
+            partsSha256: partsSha256, alignment: alignment, title: title, author: author, input: input,
+            cache: TranscriptCache()
+        )
+    }
+
+    static func make(
+        app: App,
+        audioURL: URL,
+        durationSeconds: Double,
+        originalFileName: String,
+        partsSha256: [String]? = nil,
+        alignment: AlignmentMap,
+        title: String,
+        author: String,
+        input: AlignmentInput,
+        cache: TranscriptCache
+    ) throws -> SyncBackup {
         let digest = try sha256(ofFileAt: audioURL)
-        let cached = TranscriptCache().load(forAudioSHA256: digest, preferredModel: alignment.modelIdentifier)
+        let cached = cache.load(forAudioSHA256: digest, preferredModel: alignment.modelIdentifier)
         return SyncBackup(
             format: 1,
             createdAt: .now,
@@ -151,7 +171,9 @@ public struct SyncBackup: Codable, Sendable {
 
     func restore(forAudioAt url: URL, input: AlignmentInput, cache: TranscriptCache) throws -> Restoration {
         let digest = try sha256(ofFileAt: url)
-        guard digest == audio.sha256 else { throw SyncBackupError.audioMismatch }
+        if digest != audio.sha256 {
+            try verifyMultipartAudio(at: url)
+        }
 
         let audioWords = transcript?.words.map(\.audioWord) ?? []
         let map = try restoredAlignment(for: input, audioWords: audioWords)
@@ -168,6 +190,24 @@ public struct SyncBackup: Codable, Sendable {
             }
         }
         return Restoration(alignment: map, transcriptCacheFailed: transcriptCacheFailed)
+    }
+
+    private func verifyMultipartAudio(at url: URL) throws {
+        let chaptersURL = AudiobookChapters.sidecar(in: url.deletingLastPathComponent())
+        guard let chapters = try? AudiobookChapters.load(from: chaptersURL), chapters.chapters.count > 1 else {
+            throw SyncBackupError.audioMismatch
+        }
+        guard let parts = chapters.partsSha256 else {
+            throw SyncBackupError.legacyMultipartAudio
+        }
+        guard parts.count == chapters.chapters.count, parts == audio.partsSha256,
+              audio.durationSeconds > 0, let file = try? AVAudioFile(forReading: url) else {
+            throw SyncBackupError.audioMismatch
+        }
+        let duration = Double(file.length) / file.processingFormat.sampleRate
+        guard duration.isFinite, duration > 0, abs(duration - audio.durationSeconds) < 1 else {
+            throw SyncBackupError.audioMismatch
+        }
     }
 
     private func restoredAlignment(for input: AlignmentInput, audioWords: [AudioWord]) throws -> AlignmentMap {
@@ -239,6 +279,7 @@ public enum SyncBackupError: LocalizedError, Equatable {
     case invalidTranscript
     case invalidAlignment
     case audioMismatch
+    case legacyMultipartAudio
     case bookMismatchWithoutTranscript
     case unusableTranscript
 
@@ -254,6 +295,8 @@ public enum SyncBackupError: LocalizedError, Equatable {
             return "The sync backup contains invalid alignment data for this book."
         case .audioMismatch:
             return "This sync backup was made for a different audiobook file. Attach the original audiobook and try again."
+        case .legacyMultipartAudio:
+            return "This audiobook was joined from several files before backups could recognise it. Attach the parts again, then import the backup."
         case .bookMismatchWithoutTranscript:
             return "This ebook differs from the backup, and the backup has no transcript to rebuild its sync."
         case .unusableTranscript:

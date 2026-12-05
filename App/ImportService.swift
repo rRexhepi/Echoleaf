@@ -91,8 +91,8 @@ struct ImportService {
     /// fallback), stitched into one AAC m4a, and handed to the exact same
     /// temp-then-retire dance as the single-file path — crash safety and
     /// stale-alignment purge are reused verbatim. Part offsets land in
-    /// `chapters.json` beside the audio. Cancel via the surrounding Task;
-    /// nothing on disk changes on cancellation or failure.
+    /// `chapters.json` beside the audio. The surrounding Task can cancel
+    /// the merge before the attachment is installed.
     func attachAudiobook(_ urls: [URL], to book: Book, progress: @escaping @Sendable (Double) -> Void) async throws {
         guard urls.count > 1 else {
             guard let url = urls.first else { return }
@@ -187,6 +187,7 @@ struct ImportService {
             throw ImportServiceError.unplayableAudio("Couldn't create a composition track.")
         }
         var chapters: [AudiobookChapters.Chapter] = []
+        var partsSha256: [String] = []
         var cursor = CMTime.zero
         for (index, url) in urls.enumerated() {
             try Task.checkCancellation()
@@ -201,6 +202,7 @@ struct ImportService {
                 throw ImportServiceError.unplayableAudio("\(url.lastPathComponent): \(error.localizedDescription)")
             }
             chapters.append(.init(title: await partTitle(for: asset, fallback: url), startSeconds: cursor.seconds))
+            partsSha256.append(try sha256(ofFileAt: url))
             cursor = cursor + duration
             progress(0.05 * Double(index + 1) / Double(urls.count))
         }
@@ -233,7 +235,7 @@ struct ImportService {
             try Task.checkCancellation()
             throw ImportServiceError.unplayableAudio(session.error?.localizedDescription ?? "Audio export failed.")
         }
-        return AudiobookChapters(chapters: chapters)
+        return AudiobookChapters(chapters: chapters, partsSha256: partsSha256)
     }
 
     private nonisolated static func partTitle(for asset: AVAsset, fallback url: URL) async -> String {
@@ -254,8 +256,8 @@ struct ImportService {
         init(_ session: AVAssetExportSession) { self.session = session }
     }
 
-    /// Shared tail of every attach: probe the new file, move it into place,
-    /// retire the old artifacts, then persist.
+    /// Shared tail of every attach: probe the new file, retire the old
+    /// alignment and sidecars, then move the audio into place and persist.
     private func finalizeAttach(
         tempURL: URL, ext: String, bookDir: URL, book: Book, chapters: AudiobookChapters?, originalName: String?
     ) async throws {
@@ -263,19 +265,35 @@ struct ImportService {
         // (DRM-protected m4b, corrupt download) must fail the attach while
         // the user's working audiobook and its alignment are still on disk —
         // otherwise it surfaces later as a dead play button.
+        let measuredDuration: Double
         do {
-            _ = try AVAudioFile(forReading: tempURL)
+            let file = try AVAudioFile(forReading: tempURL)
+            if chapters != nil {
+                // Match restore's sample-based playback duration for stitched audio.
+                measuredDuration = Double(file.length) / file.processingFormat.sampleRate
+            } else {
+                measuredDuration = (try? await AVURLAsset(url: tempURL).load(.duration).seconds) ?? 0
+            }
         } catch {
             throw ImportServiceError.unplayableAudio(error.localizedDescription)
         }
-        let duration = (try? await AVURLAsset(url: tempURL).load(.duration)) ?? .zero
         try Task.checkCancellation()
 
         let files = FileManager.default
+        let chaptersURL = AudiobookChapters.sidecar(in: bookDir)
+        let incomingChapters = bookDir.appendingPathComponent("chapters.incoming.json")
+        defer { try? files.removeItem(at: incomingChapters) }
+        try chapters?.write(to: incomingChapters)
+
         let sourceNameURL = AudiobookSourceName.sidecar(in: bookDir)
-        if files.fileExists(atPath: sourceNameURL.path) {
-            try files.removeItem(at: sourceNameURL)
+        let mapURL = bookDir.appendingPathComponent("alignment.json")
+        // A kill after replacing the audio must never pair it with the
+        // old alignment or old source-part hashes.
+        for obsolete in [sourceNameURL, chaptersURL, mapURL] where files.fileExists(atPath: obsolete.path) {
+            try files.removeItem(at: obsolete)
         }
+        book.alignmentMapURL = nil
+
         let stored = bookDir.appendingPathComponent("audiobook.\(ext)")
         if files.fileExists(atPath: stored.path) {
             _ = try files.replaceItemAt(stored, withItemAt: tempURL, options: .usingNewMetadataOnly)
@@ -283,30 +301,24 @@ struct ImportService {
             try files.moveItem(at: tempURL, to: stored)
         }
 
-        // New audio is safe — now retire the old audio, its alignment
-        // (computed against the old audio's timestamps), and any part
-        // offsets from a previous multi-file attach. The new pick may have
-        // a different extension, so a same-name remove isn't enough.
-        if let contents = try? FileManager.default.contentsOfDirectory(at: bookDir, includingPropertiesForKeys: nil) {
-            for entry in contents
-            where entry.lastPathComponent.hasPrefix("audiobook.") && entry != tempURL && entry != stored {
-                try? FileManager.default.removeItem(at: entry)
-            }
-        }
-        try? FileManager.default.removeItem(at: bookDir.appendingPathComponent("alignment.json"))
-        try? FileManager.default.removeItem(at: bookDir.appendingPathComponent("chapters.json"))
-        book.alignmentMapURL = nil
-
-        // Sidecar for future scrubber ticks — losing it doesn't fail the attach.
-        try? chapters?.write(to: bookDir.appendingPathComponent("chapters.json"))
         if let originalName {
             try? originalName.write(to: sourceNameURL, atomically: true, encoding: .utf8)
         }
 
         book.audiobookFileURL = stored
-        let seconds = CMTimeGetSeconds(duration)
-        book.totalDurationSeconds = seconds.isFinite ? max(0, seconds) : 0
+        book.totalDurationSeconds = measuredDuration.isFinite ? max(0, measuredDuration) : 0
         try modelContext.save()
+        if chapters != nil {
+            try files.moveItem(at: incomingChapters, to: chaptersURL)
+        }
+
+        // Retire audio with a different extension after saving its replacement.
+        if let contents = try? files.contentsOfDirectory(at: bookDir, includingPropertiesForKeys: nil) {
+            for entry in contents
+            where entry.lastPathComponent.hasPrefix("audiobook.") && entry != tempURL && entry != stored {
+                try? files.removeItem(at: entry)
+            }
+        }
     }
 
     private func bookDir(for book: Book) throws -> URL {
