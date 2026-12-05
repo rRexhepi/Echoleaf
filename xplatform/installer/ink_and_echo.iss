@@ -8,8 +8,9 @@
 #endif
 
 #define MyAppName "Echoleaf"
-; Legacy display name preserved for the default install directory and cleanup of
-; pre-rename shortcuts so upgrades over Ink and Echo stay in place cleanly.
+; Legacy name kept so DefaultDirName preserves the on-disk default path and
+; [InstallDelete] cleans up pre-rename shortcuts (AppId already reuses any
+; existing install dir on upgrade).
 #define MyAppLegacyName "Ink and Echo"
 #define MyAppPublisher "Rexhep Rexhepi"
 #define MyAppURL "https://github.com/rRexhepi/InkAndEcho"
