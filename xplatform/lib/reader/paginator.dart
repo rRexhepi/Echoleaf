@@ -313,10 +313,12 @@ int _budgetWordCount(String s) =>
 
 /// Matches Dart `RegExp(r'\s')` single-code-unit whitespace so incremental
 /// budget counting matches `_budgetWordCount` identically in O(maxWords).
+/// Note: `U+0085` (NEL) is NOT matched by Dart's `\s` (unlike
+/// `_kWordSeparatorCodeUnits` / `tokenizeWords`), so it is intentionally
+/// omitted here to preserve legacy `\s+` page-break budgets.
 bool _isDartWhitespace(int cu) =>
     cu == 0x0020 ||
     (cu >= 0x0009 && cu <= 0x000D) ||
-    cu == 0x0085 ||
     cu == 0x00A0 ||
     cu == 0x1680 ||
     (cu >= 0x2000 && cu <= 0x200A) ||
