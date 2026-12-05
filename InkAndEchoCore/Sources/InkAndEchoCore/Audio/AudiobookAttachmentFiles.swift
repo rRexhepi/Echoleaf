@@ -1,0 +1,73 @@
+import Darwin
+import Foundation
+
+/// Installs a prepared audiobook and its sidecars beside the ebook. The caller
+/// persists its book updates inside the same synchronous rollback boundary.
+public enum AudiobookAttachmentFiles {
+    public static func install(
+        audio: URL, at destination: URL, sidecars: [(source: URL?, destination: URL)],
+        persist: () throws -> Void
+    ) throws {
+        try Task.checkCancellation()
+        let files = FileManager.default
+        let backup = destination.deletingLastPathComponent()
+            .appendingPathComponent("attach-backup-\(UUID().uuidString)", isDirectory: true)
+        try files.createDirectory(at: backup, withIntermediateDirectories: false)
+        var discardBackup = true
+        defer { if discardBackup { try? files.removeItem(at: backup) } }
+
+        let oldAudio = backup.appendingPathComponent(destination.lastPathComponent)
+        let replacingAudio = files.fileExists(atPath: destination.path)
+        if replacingAudio { try files.linkItem(at: destination, to: oldAudio) }
+
+        var retired: [(original: URL, backup: URL)] = []
+        var installed: [URL] = []
+        var installedAudio = false
+        do {
+            // Retire old alignment and source metadata before replacing the
+            // audio so a process exit cannot pair them with the new file.
+            for (_, original) in sidecars where files.fileExists(atPath: original.path) {
+                let saved = backup.appendingPathComponent(original.lastPathComponent)
+                try files.moveItem(at: original, to: saved)
+                retired.append((original, saved))
+            }
+            try renameItem(from: audio, to: destination)
+            installedAudio = true
+            for (source, target) in sidecars {
+                guard let source else { continue }
+                try files.moveItem(at: source, to: target)
+                installed.append(target)
+            }
+            try persist()
+        } catch {
+            do {
+                if installedAudio {
+                    if replacingAudio {
+                        try renameItem(from: oldAudio, to: destination)
+                    } else {
+                        try files.removeItem(at: destination)
+                    }
+                }
+                for target in installed.reversed() { try files.removeItem(at: target) }
+                for (original, saved) in retired.reversed() { try files.moveItem(at: saved, to: original) }
+            } catch {
+                // Keep available originals on disk if the filesystem also
+                // refuses the rollback.
+                discardBackup = false
+                throw error
+            }
+            throw error
+        }
+    }
+
+    private static func renameItem(from source: URL, to destination: URL) throws {
+        let result = source.withUnsafeFileSystemRepresentation { sourcePath in
+            destination.withUnsafeFileSystemRepresentation { destinationPath in
+                Darwin.rename(sourcePath, destinationPath)
+            }
+        }
+        if result != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+}

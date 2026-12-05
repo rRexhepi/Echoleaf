@@ -100,13 +100,22 @@ targets:
               # .m4b — the app's headline audiobook format; without its UTI
               # the share sheet never offers Echoleaf for it.
               - com.apple.protected-mpeg-4-audio-b
+              - com.apple.iTunes.audiobook
+              - com.apple.protected-mpeg-4-audio
               - com.apple.m4a-audio
               - public.mp3
+              - com.microsoft.waveform-audio
+              - public.aac-audio
+              - org.xiph.flac
+              - public.mpeg-4
+              - public.aiff-audio
+              - public.aifc-audio
+              - com.apple.coreaudio-format
+              - org.xiph.ogg-audio
           - CFBundleTypeName: MOBI Book
             LSHandlerRank: Default
             LSItemContentTypes:
               - com.rexhep.inkandecho.mobi
-        # MOBI / PRC / AZW share one UTI; system doesn't have a built-in.
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: com.rexhep.inkandecho.mobi
             UTTypeDescription: Mobipocket eBook
@@ -119,6 +128,33 @@ targets:
                 - azw
               public.mime-type:
                 - application/x-mobipocket-ebook
+          - UTTypeIdentifier: org.xiph.ogg-audio
+            UTTypeDescription: Ogg Audio
+            UTTypeConformsTo:
+              - public.audio
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - ogg
+                - oga
+                - opus
+              public.mime-type:
+                - audio/ogg
+                - audio/opus
+          # Picker diagnostics for Scrivener projects and project indexes.
+          - UTTypeIdentifier: com.literatureandlatte.scrivener3.scriv
+            UTTypeDescription: Scrivener Project
+            UTTypeConformsTo:
+              - com.apple.package
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - scriv
+          - UTTypeIdentifier: com.rexhep.inkandecho.scrivx
+            UTTypeDescription: Scrivener Project Index
+            UTTypeConformsTo:
+              - public.xml
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - scrivx
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.rexhep.InkAndEcho

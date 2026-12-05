@@ -30,7 +30,7 @@ struct ReaderView: View {
     @State var attachError: String?
     /// Multi-file pick: resolved playback order awaiting the user's confirm.
     @State var pendingAudioParts: [URL]?
-    /// Non-nil while a multi-part merge runs; drives the attach bar's
+    /// Non-nil while conversion or stitching runs; drives the attach bar's
     /// progress + Cancel rendering.
     @State var attachProgress: Double?
     @State var attachTask: Task<Void, Never>?
@@ -1934,12 +1934,13 @@ struct ReaderView: View {
                 Image(systemName: "waveform")
                     .foregroundStyle(Theme.inkMuted)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Stitching audio files…")
+                    Text("Preparing audiobook…")
                         .font(.callout)
                         .foregroundStyle(Theme.inkMuted)
                     ProgressView(value: attachProgress)
                         .tint(Theme.accent)
                 }
+                Spacer()
                 Button("Cancel") {
                     attachTask?.cancel()
                 }
@@ -2352,31 +2353,21 @@ struct ReaderView: View {
     }
 
     var audioContentTypes: [UTType] {
-        // `.audio` is the public umbrella but Apple registers `.m4b` under
-        // `com.apple.iTunes.audiobook` (a sibling of public.audio, NOT a
-        // child), so audiobook files are greyed out / hidden in the Files
-        // picker when only `.audio` is allowed. We additionally accept the
-        // audiobook UTI, the protected-mpeg-4-audio UTI, and any UTI the
-        // system happens to map `.m4b` / `.m4a` to so the user can see
-        // their library file regardless of its specific registration.
-        var types: [UTType] = [.audio, .mp3, .mpeg4Audio, .wav, .aiff]
-        if let audiobook = UTType("com.apple.iTunes.audiobook") {
-            types.append(audiobook)
-        }
-        if let protected = UTType("com.apple.protected-mpeg-4-audio") {
-            types.append(protected)
-        }
-        for ext in ["m4b", "m4a", "aac"] {
-            if let t = UTType(filenameExtension: ext) {
-                types.append(t)
-            }
-        }
-        return types
+        // Some providers use a legacy M4B identifier. Include the audio
+        // umbrella so selecting other audio yields an explicit format error.
+        [.audio] + [UTType("com.apple.iTunes.audiobook")].compactMap { $0 }
+            + AudiobookFormat.supportedExtensions.compactMap { UTType(filenameExtension: $0) }
     }
 
     func handleAudioPicked(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls) where urls.count > 1:
+            do {
+                try urls.forEach(AudiobookFormat.validateExtension)
+            } catch {
+                attachError = error.localizedDescription
+                return
+            }
             // Resolve the stitch order up front (track tags, natural-sort
             // fallback) so the confirm alert shows exactly what will play.
             Task { @MainActor in
@@ -2406,11 +2397,11 @@ struct ReaderView: View {
                 attachTask = nil
             }
             do {
-                if urls.count > 1 { attachProgress = 0 }
+                if urls.count > 1 || urls.contains(where: AudiobookFormat.requiresConversion) { attachProgress = 0 }
                 let service = ImportService(modelContext: modelContext)
                 try await service.attachAudiobook(urls, to: book) { fraction in
                     Task { @MainActor in
-                        if attachRevision == revision { attachProgress = fraction }
+                        if attachRevision == revision { attachProgress = max(attachProgress ?? 0, fraction) }
                     }
                 }
                 // Drop the in-memory alignment too — `attachAudiobook`
@@ -2429,7 +2420,7 @@ struct ReaderView: View {
                 await audio.switchTo(book: book)
                 promptAlignAfterAttach()
             } catch is CancellationError {
-                // User cancelled the merge — nothing changed on disk.
+                // Preparation stopped before the new attachment was installed.
             } catch {
                 attachError = error.localizedDescription
             }

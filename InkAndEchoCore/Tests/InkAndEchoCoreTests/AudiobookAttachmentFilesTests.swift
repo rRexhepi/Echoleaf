@@ -1,0 +1,64 @@
+import Foundation
+import Testing
+@testable import InkAndEchoCore
+
+@Suite("Audiobook attachment rollback")
+struct AudiobookAttachmentFilesTests {
+    private enum SaveFailure: Error { case simulated }
+
+    @Test(arguments: [true, false])
+    func failedSaveRestoresAudioAndSidecars(sameExtension: Bool) throws {
+        let book = try makeBookDirectory()
+        defer { try? FileManager.default.removeItem(at: book) }
+        let attached = book.appendingPathComponent("audiobook.m4a")
+        let destination = sameExtension ? attached : book.appendingPathComponent("audiobook.wav")
+        let alignment = book.appendingPathComponent("alignment.json")
+        let metadata = book.appendingPathComponent("chapters.json")
+        let incoming = book.appendingPathComponent("incoming-audio")
+        let incomingMetadata = book.appendingPathComponent("incoming-chapters")
+        let originalFiles = [(attached, "attached"), (alignment, "alignment"), (metadata, "chapters")]
+        for (url, text) in originalFiles + [(incoming, "new audio"), (incomingMetadata, "new chapters")] {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+
+        #expect(throws: SaveFailure.simulated) {
+            try AudiobookAttachmentFiles.install(audio: incoming, at: destination, sidecars: [
+                (nil, alignment), (incomingMetadata, metadata),
+            ]) {
+                #expect(try String(contentsOf: destination, encoding: .utf8) == "new audio")
+                #expect(!FileManager.default.fileExists(atPath: alignment.path))
+                throw SaveFailure.simulated
+            }
+        }
+        for (url, text) in originalFiles {
+            #expect(try String(contentsOf: url, encoding: .utf8) == text)
+        }
+        if !sameExtension { #expect(!FileManager.default.fileExists(atPath: destination.path)) }
+    }
+
+    @Test func cancelledBeforeCommitKeepsExistingAudioAndAlignment() async throws {
+        let book = try makeBookDirectory()
+        defer { try? FileManager.default.removeItem(at: book) }
+        let audio = book.appendingPathComponent("audiobook.m4a")
+        let alignment = book.appendingPathComponent("alignment.json")
+        let incoming = book.appendingPathComponent("incoming-audio")
+        for url in [audio, alignment, incoming] { try Data(url.lastPathComponent.utf8).write(to: url) }
+
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try AudiobookAttachmentFiles.install(audio: incoming, at: audio, sidecars: [(nil, alignment)]) {
+                Issue.record("A cancelled replacement reached the persistence step")
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        for url in [audio, alignment, incoming] {
+            #expect(try String(contentsOf: url, encoding: .utf8) == url.lastPathComponent)
+        }
+    }
+
+    private func makeBookDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        return directory
+    }
+}

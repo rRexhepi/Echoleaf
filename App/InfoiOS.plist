@@ -36,8 +36,18 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.apple.protected-mpeg-4-audio-b</string>
+				<string>com.apple.iTunes.audiobook</string>
+				<string>com.apple.protected-mpeg-4-audio</string>
 				<string>com.apple.m4a-audio</string>
 				<string>public.mp3</string>
+				<string>com.microsoft.waveform-audio</string>
+				<string>public.aac-audio</string>
+				<string>org.xiph.flac</string>
+				<string>public.mpeg-4</string>
+				<string>public.aiff-audio</string>
+				<string>public.aifc-audio</string>
+				<string>com.apple.coreaudio-format</string>
+				<string>org.xiph.ogg-audio</string>
 			</array>
 		</dict>
 		<dict>
@@ -126,6 +136,64 @@
 				<key>public.mime-type</key>
 				<array>
 					<string>application/x-mobipocket-ebook</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.audio</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Ogg Audio</string>
+			<key>UTTypeIdentifier</key>
+			<string>org.xiph.ogg-audio</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>ogg</string>
+					<string>oga</string>
+					<string>opus</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>audio/ogg</string>
+					<string>audio/opus</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.apple.package</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Scrivener Project</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.literatureandlatte.scrivener3.scriv</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>scriv</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.xml</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Scrivener Project Index</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.rexhep.inkandecho.scrivx</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>scrivx</string>
 				</array>
 			</dict>
 		</dict>

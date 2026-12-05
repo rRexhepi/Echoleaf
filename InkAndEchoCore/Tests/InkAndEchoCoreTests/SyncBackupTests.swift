@@ -123,6 +123,35 @@ struct SyncBackupTests {
         }
     }
 
+    @Test func convertedAudioUsesOriginalBackupIdentityAndLocalTranscriptIdentity() throws {
+        let original = try SyncBackup.decode(fixture(named: "sync-backup-android.inkecho-sync"))
+        try withAudio(duration: original.audio.durationSeconds) { audioURL, cache in
+            let localDigest = try sha256(ofFileAt: audioURL)
+            let sidecar = ConvertedAudiobookSource.sidecar(in: audioURL.deletingLastPathComponent())
+            let source = ConvertedAudiobookSource(sourceSHA256: original.audio.sha256, convertedSHA256: localDigest)
+            try source.write(to: sidecar)
+
+            let restored = try original.restore(forAudioAt: audioURL, input: input, cache: cache)
+            let exported = try SyncBackup.make(
+                app: original.app, audioURL: audioURL, durationSeconds: original.audio.durationSeconds,
+                originalFileName: "book.opus", alignment: restored.alignment, title: "Book", author: "Author",
+                input: input, cache: cache
+            )
+            #expect(exported.audio.sha256 == original.audio.sha256)
+            #expect(exported.audio.partsSha256 == nil)
+            #expect(exported.transcript?.words.map(\.text) == original.transcript?.words.map(\.text))
+            let model = try #require(original.transcript?.modelIdentifier)
+            let cacheKey = try #require(TranscriptCache.key(audioSHA256: localDigest, model: model))
+            #expect(cache.load(key: cacheKey) != nil)
+
+            try ConvertedAudiobookSource(sourceSHA256: original.audio.sha256, convertedSHA256: original.audio.sha256)
+                .write(to: sidecar)
+            #expect(throws: SyncBackupError.audioMismatch) {
+                try original.restore(forAudioAt: audioURL, input: input, cache: cache)
+            }
+        }
+    }
+
     @Test func rejectsReorderedPartsOrDurationsAtLeastOneSecondApart() throws {
         let backup = try SyncBackup.decode(fixture())
         let parts = try #require(backup.audio.partsSha256)
