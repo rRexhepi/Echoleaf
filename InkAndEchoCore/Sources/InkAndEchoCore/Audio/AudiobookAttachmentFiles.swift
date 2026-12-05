@@ -4,6 +4,30 @@ import Foundation
 /// Installs a prepared audiobook and its sidecars beside the ebook. The caller
 /// persists its book updates inside the same synchronous rollback boundary.
 public enum AudiobookAttachmentFiles {
+    private static let preparationPrefix = "attach-preparing-"
+
+    public static func preparationDirectory(in bookDirectory: URL) -> URL {
+        bookDirectory.appendingPathComponent(preparationPrefix + UUID().uuidString, isDirectory: true)
+    }
+
+    /// Only preparation directories can be discarded here. A rollback
+    /// directory may contain the last copy of the previous attachment.
+    public static func discardAbandonedPreparations(in bookDirectory: URL, keeping active: Set<URL>) {
+        let files = FileManager.default
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let entries = try? files.contentsOfDirectory(at: bookDirectory, includingPropertiesForKeys: Array(keys)) else { return }
+        let activePaths = Set(active.map(\.standardizedFileURL.path))
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard name.hasPrefix(preparationPrefix),
+                  UUID(uuidString: String(name.dropFirst(preparationPrefix.count))) != nil,
+                  !activePaths.contains(entry.standardizedFileURL.path),
+                  let values = try? entry.resourceValues(forKeys: keys),
+                  values.isDirectory == true, values.isSymbolicLink == false else { continue }
+            try? files.removeItem(at: entry)
+        }
+    }
+
     public static func install(
         audio: URL, at destination: URL, sidecars: [(source: URL?, destination: URL)],
         persist: () throws -> Void

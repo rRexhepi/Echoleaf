@@ -43,7 +43,6 @@
 				<string>com.microsoft.waveform-audio</string>
 				<string>public.aac-audio</string>
 				<string>org.xiph.flac</string>
-				<string>public.mpeg-4</string>
 				<string>public.aiff-audio</string>
 				<string>public.aifc-audio</string>
 				<string>com.apple.coreaudio-format</string>

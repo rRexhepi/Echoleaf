@@ -6,6 +6,7 @@ import InkAndEchoCore
 @MainActor
 struct ImportService {
     let modelContext: ModelContext
+    private static var activeAttachmentPreparations: Set<URL> = []
 
     /// Imports a book from a source URL. Supported formats route through
     /// `EBookImporterRegistry`: EPUB and MOBI/PRC/AZW (pure Swift parsers),
@@ -64,13 +65,30 @@ struct ImportService {
     /// private directory. Reading, conversion and cancellation all happen
     /// before the existing audiobook is replaced.
     func attachAudiobook(_ urls: [URL], to book: Book, progress: @escaping @Sendable (Double) -> Void) async throws {
+        do {
+            try await prepareAndAttachAudiobook(urls, to: book, progress: progress)
+        } catch {
+            try Task.checkCancellation()
+            if AudiobookFileError.isOutOfStorage(error) { throw AudiobookFileError.storageFull }
+            throw error
+        }
+    }
+
+    private func prepareAndAttachAudiobook(
+        _ urls: [URL], to book: Book, progress: @escaping @Sendable (Double) -> Void
+    ) async throws {
         guard let first = urls.first else { return }
         try urls.forEach(AudiobookFormat.validateExtension)
         try Task.checkCancellation()
         let bookDir = try bookDir(for: book)
-        let staging = bookDir.appendingPathComponent("attach-\(UUID().uuidString)", isDirectory: true)
+        AudiobookAttachmentFiles.discardAbandonedPreparations(in: bookDir, keeping: Self.activeAttachmentPreparations)
+        let staging = AudiobookAttachmentFiles.preparationDirectory(in: bookDir)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: staging) }
+        Self.activeAttachmentPreparations.insert(staging)
+        defer {
+            try? FileManager.default.removeItem(at: staging)
+            Self.activeAttachmentPreparations.remove(staging)
+        }
         let scoped = urls.map { ($0, $0.startAccessingSecurityScopedResource()) }
         defer {
             for (url, needsScope) in scoped where needsScope {
@@ -227,6 +245,9 @@ struct ImportService {
 
         guard session.status == .completed else {
             try Task.checkCancellation()
+            if let error = session.error, AudiobookFileError.isOutOfStorage(error) {
+                throw AudiobookFileError.storageFull
+            }
             throw ImportServiceError.audioExportFailed
         }
         return AudiobookChapters(chapters: chapters, partsSha256: partsSha256)
@@ -235,11 +256,10 @@ struct ImportService {
     private nonisolated static func copyAudio(_ source: URL, to destination: URL) async throws {
         do {
             try await copyOffMain(from: source, to: destination)
-        } catch let error as CocoaError where error.code == .fileWriteOutOfSpace {
-            throw error
         } catch {
             try Task.checkCancellation()
-            throw AudiobookFileError.readFailure(error, source: source)
+            if AudiobookFileError.isOutOfStorage(error) { throw AudiobookFileError.storageFull }
+            throw AudiobookFileError.sourceUnavailable(source.lastPathComponent)
         }
     }
 

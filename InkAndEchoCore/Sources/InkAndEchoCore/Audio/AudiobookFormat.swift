@@ -68,7 +68,9 @@ public enum AudiobookFileError: LocalizedError, Equatable {
     case unsupportedOggCodec(String)
     case unsupportedOggStream(String)
     case copyProtected(String)
+    case sourceUnavailable(String)
     case unreadable(String)
+    case storageFull
 
     public var errorDescription: String? {
         switch self {
@@ -82,24 +84,57 @@ public enum AudiobookFileError: LocalizedError, Equatable {
             return "“\(name)” uses an unsupported sample rate or channel layout."
         case .copyProtected(let name):
             return "“\(name)” is copy-protected (DRM), so it can't be played."
+        case .sourceUnavailable(let name):
+            return "“\(name)” couldn't be opened. Make sure the file is downloaded and available."
         case .unreadable(let name):
             return "“\(name)” can't be read as audio."
+        case .storageFull:
+            return "There isn't enough storage to attach this audiobook."
         }
     }
 
     public static func readFailure(_ error: Error, source: URL) -> AudiobookFileError {
         if let error = error as? AudiobookFileError { return error }
+        if isOutOfStorage(error) { return .storageFull }
         if isProtectionError(error) { return .copyProtected(source.lastPathComponent) }
+        if containsError(error, matching: { error in
+            switch error.domain {
+            case NSCocoaErrorDomain:
+                return [CocoaError.fileReadNoPermission, .fileReadNoSuchFile, .fileNoSuchFile, .fileReadUnknown]
+                    .contains { $0.rawValue == error.code }
+            case NSPOSIXErrorDomain:
+                return [POSIXErrorCode.EACCES, .EPERM, .ENOENT].contains { Int($0.rawValue) == error.code }
+            default:
+                return false
+            }
+        }) { return .sourceUnavailable(source.lastPathComponent) }
         return .unreadable(source.lastPathComponent)
     }
 
+    public static func isOutOfStorage(_ error: Error) -> Bool {
+        containsError(error) { error in
+            switch error.domain {
+            case NSCocoaErrorDomain: return error.code == CocoaError.fileWriteOutOfSpace.rawValue
+            case NSPOSIXErrorDomain: return error.code == Int(POSIXErrorCode.ENOSPC.rawValue)
+            case AVFoundationErrorDomain: return error.code == AVError.diskFull.rawValue
+            case NSOSStatusErrorDomain, "com.apple.coreaudio.avfaudio":
+                return error.code == -34 || error.code == Int(POSIXErrorCode.ENOSPC.rawValue)
+            default: return false
+            }
+        }
+    }
+
     static func isProtectionError(_ error: Error) -> Bool {
+        containsError(error) { error in
+            error.domain == AVFoundationErrorDomain
+                && [AVError.contentIsProtected.rawValue, AVError.contentIsNotAuthorized.rawValue].contains(error.code)
+        }
+    }
+
+    private static func containsError(_ error: Error, matching predicate: (NSError) -> Bool) -> Bool {
         var current: NSError? = error as NSError
         while let error = current {
-            if error.domain == AVFoundationErrorDomain,
-               [AVError.contentIsProtected.rawValue, AVError.contentIsNotAuthorized.rawValue].contains(error.code) {
-                return true
-            }
+            if predicate(error) { return true }
             current = error.userInfo[NSUnderlyingErrorKey] as? NSError
         }
         return false

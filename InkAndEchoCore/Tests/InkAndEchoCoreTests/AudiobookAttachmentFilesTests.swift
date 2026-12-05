@@ -56,6 +56,25 @@ struct AudiobookAttachmentFilesTests {
         }
     }
 
+    @Test func cleanupKeepsActivePreparationsAndRollbackFiles() throws {
+        let book = try makeBookDirectory()
+        defer { try? FileManager.default.removeItem(at: book) }
+        let stale = AudiobookAttachmentFiles.preparationDirectory(in: book)
+        let active = AudiobookAttachmentFiles.preparationDirectory(in: book)
+        let legacyBackup = book.appendingPathComponent("attach-\(UUID().uuidString)", isDirectory: true)
+        let backup = book.appendingPathComponent("attach-backup-\(UUID().uuidString)", isDirectory: true)
+        let files = FileManager.default
+        for directory in [stale, active, legacyBackup, backup] {
+            try files.createDirectory(at: directory, withIntermediateDirectories: false)
+            try Data("audio".utf8).write(to: directory.appendingPathComponent("audio.m4a"))
+        }
+        AudiobookAttachmentFiles.discardAbandonedPreparations(in: book, keeping: [active])
+        #expect(!files.fileExists(atPath: stale.path))
+        for directory in [active, legacyBackup, backup] {
+            #expect(files.fileExists(atPath: directory.appendingPathComponent("audio.m4a").path))
+        }
+    }
+
     private func makeBookDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

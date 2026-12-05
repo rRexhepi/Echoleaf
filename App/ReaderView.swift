@@ -1940,7 +1940,6 @@ struct ReaderView: View {
                     ProgressView(value: attachProgress)
                         .tint(Theme.accent)
                 }
-                Spacer()
                 Button("Cancel") {
                     attachTask?.cancel()
                 }

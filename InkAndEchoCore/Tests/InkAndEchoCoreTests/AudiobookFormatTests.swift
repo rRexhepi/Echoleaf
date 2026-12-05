@@ -49,6 +49,17 @@ struct AudiobookFormatTests {
         }
     }
 
+    @Test func distinguishesUnavailableFilesAndStorageErrors() {
+        let source = URL(fileURLWithPath: "/missing.m4b")
+        let missing = NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileReadNoSuchFile.rawValue)
+        #expect(AudiobookFileError.readFailure(missing, source: source) == .sourceUnavailable("missing.m4b"))
+        let disk = NSError(domain: AVFoundationErrorDomain, code: AVError.exportFailed.rawValue, userInfo: [
+            NSUnderlyingErrorKey: POSIXError(.ENOSPC),
+        ])
+        #expect(AudiobookFileError.isOutOfStorage(disk))
+        #expect(AudiobookFileError.readFailure(disk, source: source) == .storageFull)
+    }
+
     @Test(arguments: ["scriv", "SCRIVX", "docx", ""])
     func unsupportedEbooksNameTheSupportedFormats(ext: String) {
         let message = EBookImporterRegistry.unsupportedFormatMessage(for: ext)
@@ -80,11 +91,23 @@ struct AudiobookFormatTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let source = try fixture("tone", "opus")
         let output = directory.appendingPathComponent("incoming.m4a")
-        await #expect(throws: CancellationError.self) {
+        let (progress, events) = AsyncStream<Void>.makeStream()
+        let resumeDecoding = DispatchSemaphore(value: 0)
+        let conversion = Task {
+            defer { events.finish() }
             try await OggAudiobookConverter.convert(source, to: output, lossless: false) { fraction in
-                if fraction < 1 { withUnsafeCurrentTask { $0?.cancel() } }
+                if fraction < 1 {
+                    events.yield()
+                    resumeDecoding.wait()
+                }
             }
         }
+        for await _ in progress {
+            conversion.cancel()
+            resumeDecoding.signal()
+            break
+        }
+        await #expect(throws: CancellationError.self) { try await conversion.value }
     }
 
     private func fixture(_ name: String, _ ext: String) throws -> URL {

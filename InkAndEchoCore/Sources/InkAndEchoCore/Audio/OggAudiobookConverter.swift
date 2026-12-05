@@ -6,6 +6,7 @@ import vorbis
 
 public enum OggAudiobookConverter {
     private static let chunkFrames = 8192
+    private static let aacSampleRates: Set<Double> = [8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000]
 
     /// Decode in bounded PCM chunks. Multipart inputs use an ALAC intermediate
     /// so the existing stitch export encodes to AAC only once.
@@ -48,25 +49,31 @@ public enum OggAudiobookConverter {
         _ source: URL, to destination: URL, lossless: Bool, progress: (Double) -> Void
     ) throws {
         let name = source.lastPathComponent
-        var stream = OggVorbis_File()
-        guard source.withUnsafeFileSystemRepresentation({ ov_fopen($0, &stream) }) == 0 else {
+        // libvorbisfile stores pointers into OggVorbis_File during decoding.
+        let stream = UnsafeMutablePointer<OggVorbis_File>.allocate(capacity: 1)
+        stream.initialize(to: OggVorbis_File())
+        defer {
+            stream.deinitialize(count: 1)
+            stream.deallocate()
+        }
+        guard source.withUnsafeFileSystemRepresentation({ ov_fopen($0, stream) }) == 0 else {
             throw AudiobookFileError.unreadable(name)
         }
-        defer { ov_clear(&stream) }
-        guard let info = ov_info(&stream, 0)?.pointee else { throw AudiobookFileError.unreadable(name) }
-        for link in 0..<ov_streams(&stream) {
-            guard let section = ov_info(&stream, Int32(link))?.pointee,
+        defer { ov_clear(stream) }
+        guard let info = ov_info(stream, 0)?.pointee else { throw AudiobookFileError.unreadable(name) }
+        for link in 0..<ov_streams(stream) {
+            guard let section = ov_info(stream, Int32(link))?.pointee,
                   section.channels == info.channels, section.rate == info.rate else {
                 throw AudiobookFileError.unsupportedOggStream(name)
             }
         }
         try writeStream(
             source, to: destination, lossless: lossless, sampleRate: Double(info.rate),
-            channels: info.channels, totalFrames: ov_pcm_total(&stream, -1), progress: progress
+            channels: info.channels, totalFrames: ov_pcm_total(stream, -1), progress: progress
         ) { buffer in
             var samples: UnsafeMutablePointer<UnsafeMutablePointer<Float>?>?
             var link: Int32 = 0
-            let frames = ov_read_float(&stream, &samples, Int32(chunkFrames), &link)
+            let frames = ov_read_float(stream, &samples, Int32(chunkFrames), &link)
             guard frames > 0, let samples else { return frames }
             for channel in 0..<Int(info.channels) {
                 guard let input = samples[channel] else { throw AudiobookFileError.unreadable(name) }
@@ -118,7 +125,8 @@ public enum OggAudiobookConverter {
     ) throws {
         let name = source.lastPathComponent
         // Mono and stereo have an unambiguous mapping to Apple's encoder.
-        guard (1...2).contains(channels), (8_000...96_000).contains(sampleRate),
+        let supportsRate = lossless ? (8_000...96_000).contains(sampleRate) : aacSampleRates.contains(sampleRate)
+        guard (1...2).contains(channels), supportsRate,
               let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: UInt32(channels)),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(chunkFrames)) else {
             throw AudiobookFileError.unsupportedOggStream(name)
@@ -129,13 +137,15 @@ public enum OggAudiobookConverter {
             AVSampleRateKey: sampleRate,
             AVNumberOfChannelsKey: channels,
         ]
-        if lossless { settings[AVEncoderBitDepthHintKey] = 24 }
+        if lossless { settings[AVEncoderBitDepthHintKey] = 16 }
         let output = try AVAudioFile(forWriting: destination, settings: settings)
         var decoded: Int64 = 0
         var reported = 0.0
         while true {
             try Task.checkCancellation()
             let frames = try read(buffer)
+            // Skipping a damaged page would shift later samples against the
+            // original file's sync-backup timeline.
             guard frames >= 0 else { throw AudiobookFileError.unreadable(name) }
             if frames == 0 { break }
             buffer.frameLength = AVAudioFrameCount(frames)

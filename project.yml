@@ -107,7 +107,6 @@ targets:
               - com.microsoft.waveform-audio
               - public.aac-audio
               - org.xiph.flac
-              - public.mpeg-4
               - public.aiff-audio
               - public.aifc-audio
               - com.apple.coreaudio-format
