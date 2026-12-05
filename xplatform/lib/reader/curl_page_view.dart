@@ -9,11 +9,6 @@ import 'package:flutter_shaders/flutter_shaders.dart';
 
 import 'page_turn_mode.dart';
 
-// Impeller (Android) returns `RenderRepaintBoundary.toImageSync` with
-// bottom-left V, so a top-left sample reads upside-down. Skia desktop is
-// already top-left, so the flip stays off there.
-final bool _impellerSnapshotRotated = Platform.isAndroid;
-
 // Velocity threshold (logical px/s) that lets a quick flick commit or cancel
 // a drag even before crossing [CurlPageView.commitThreshold].
 const double _kFlingVelocity = 300.0;
@@ -880,21 +875,9 @@ class _CurlPageViewState extends State<CurlPageView>
         _dragLocked = true;
         _commitPending = commit;
         if (commit) {
-          if (_flippingSnapshot == null) {
-            _captureFlippingSnapshot();
-          }
-          final destX = _commitDestForDir(dir);
-          _tweenPointerTo(Offset(destX, _originY), widget.commitDuration)
-              .then((completed) {
-            if (!completed || !mounted || token != _transitionToken) return;
-            setState(() {
-              widget.controller._page = target;
-              _pointerX = _originX;
-              _pointerY = _originY;
-              _resetTransientState(bumpToken: false);
-            });
-            widget.onPageChanged?.call(target);
-          });
+          unawaited(
+            _finishCurlDragCommit(dir: dir, target: target, token: token),
+          );
         } else {
           _tweenPointerTo(
             Offset(_originX, _originY),
@@ -913,6 +896,40 @@ class _CurlPageViewState extends State<CurlPageView>
   }
 
   // --- Animation plumbing -------------------------------------------------
+
+  Future<void> _finishCurlDragCommit({
+    required CurlDirection dir,
+    required int target,
+    required int token,
+  }) async {
+    // In spread mode `_flippingKey` and `_backKey` only land on the active
+    // leaf after a rebuild with `_activeDirection` set. Wait for endOfFrame
+    // when no snapshot is ready yet so fast flicks don't capture the wrong
+    // leaf or miss `_backSnapshot`, while avoiding a duplicate capture if the
+    // queued post-frame callback already ran.
+    if (_flippingSnapshot == null) {
+      if (mounted) setState(() {});
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || token != _transitionToken) return;
+      if (_flippingSnapshot == null) {
+        _captureFlippingSnapshot();
+        if (mounted) setState(() {});
+      }
+    }
+    final destX = _commitDestForDir(dir);
+    final completed = await _tweenPointerTo(
+      Offset(destX, _originY),
+      widget.commitDuration,
+    );
+    if (!completed || !mounted || token != _transitionToken) return;
+    setState(() {
+      widget.controller._page = target;
+      _pointerX = _originX;
+      _pointerY = _originY;
+      _resetTransientState(bumpToken: false);
+    });
+    widget.onPageChanged?.call(target);
+  }
 
   Future<bool> _tweenPointerTo(Offset dest, Duration duration) async {
     _slideAnimFrom = null;
@@ -1468,7 +1485,6 @@ class _CurlPainter extends CustomPainter {
       u.setFloat(backColor.b);
       u.setFloat(backColor.a);
       u.setFloat(hasBack ? 1.0 : 0.0);
-      u.setFloat(_impellerSnapshotRotated ? 1.0 : 0.0);
     });
     shader.setImageSampler(0, snapshot);
     // Sampler 1 must always be bound; the hasBack uniform decides

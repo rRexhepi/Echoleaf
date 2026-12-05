@@ -503,6 +503,50 @@ void main() {
       expect(find.text('Page 5'), findsOneWidget);
       expect(changes, [4]);
     });
+
+    testWidgets(
+      'spread mode Curl fast backward flick waits for frame capture and respects jumpToPage cancel',
+      (tester) async {
+        final controller = CurlPageController(initialPage: 2);
+        addTearDown(controller.dispose);
+        final changes = <int>[];
+
+        await tester.pumpWidget(_buildPager(
+          controller: controller,
+          mode: PageTurnMode.curl,
+          spread: true,
+          size: const Size(800, 600),
+          onPageChanged: changes.add,
+        ));
+
+        final rect = tester.getRect(find.byType(CurlPageView));
+        // Fast backward flick: direction lock and release can land before the
+        // spread flipping/back-leaf slots rebuild.
+        await tester.flingFrom(
+          Offset(rect.left + 120, rect.center.dy),
+          const Offset(88, 0),
+          1600,
+        );
+        await tester.pumpAndSettle();
+
+        expect(controller.page, 0);
+        expect(find.text('Page 0'), findsOneWidget);
+        expect(find.text('Page 1'), findsOneWidget);
+        expect(changes, [0]);
+
+        // Cancel a fast forward spread flick before endOfFrame via jumpToPage.
+        final gesture = await tester.startGesture(
+          Offset(rect.right - 120, rect.center.dy),
+        );
+        await gesture.moveBy(const Offset(-30, 0));
+        await gesture.up();
+        controller.jumpToPage(4);
+        await tester.pumpAndSettle();
+
+        expect(controller.page, 4);
+        expect(changes, [0]);
+      },
+    );
   });
 
   group('Shared input rules', () {
