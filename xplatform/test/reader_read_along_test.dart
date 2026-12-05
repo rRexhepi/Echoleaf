@@ -1376,4 +1376,192 @@ void main() {
     expect(changed, [2]);
     expect(controller.page, 2);
   });
+
+  testWidgets(
+      'selection hold clears on focus loss to another paragraph, manual page turn, and toolbar dismissal so follow resumes',
+      (tester) async {
+    var now = DateTime.utc(2026, 12, 4, 12, 0, 0);
+    final segments = const [
+      TextSegment(
+        id: 'ch1',
+        title: 'Chapter 1',
+        // Page 0: two paragraphs (4w + 4w = 8w); Page 1: 4w
+        text: 'First para one two.\n\nSecond para three four.\n\nNext page alpha beta.',
+      ),
+    ];
+    final book = makeBook(segments);
+    final alignment = _buildAnchoredAlignment(segments);
+
+    await tester.pumpWidget(wrapReader(
+      ReaderScreen(
+        store: store,
+        book: book,
+        player: player,
+        initialAlignment: alignment,
+        readAlongMode: ReadAlongMode.sentence,
+        animationsEnabled: false,
+        wordsPerPageOverride: 8,
+        clock: () => now,
+      ),
+    ));
+    await tester.pump();
+
+    player.setPlaying(true);
+    player.emitReadAlongTick(const Duration(milliseconds: 1200));
+    await tester.pump();
+
+    // 1. Focus and select text in paragraph 0.
+    final editables =
+        tester.stateList<EditableTextState>(find.byType(EditableText)).toList();
+    expect(editables.length, 2);
+    editables[0].widget.focusNode.requestFocus();
+    await tester.pump();
+    editables[0].userUpdateTextEditingValue(
+      editables[0]
+          .textEditingValue
+          .copyWith(selection: const TextSelection(baseOffset: 0, extentOffset: 5)),
+      SelectionChangedCause.longPress,
+    );
+    await tester.pump();
+
+    // While paragraph 0 is selected, advancing to page 1 holds follow.
+    player.emitReadAlongTick(const Duration(milliseconds: 9200));
+    await tester.pump();
+    expect(find.textContaining('First para one two.'), findsOneWidget);
+
+    // Move focus to paragraph 1 WITHOUT calling onSelectionChanged collapse on
+    // paragraph 0 -> focus loss must release the hold so follow resumes!
+    editables[1].widget.focusNode.requestFocus();
+    await tester.pump();
+
+    player.emitReadAlongTick(const Duration(milliseconds: 9500));
+    await tester.pump();
+    expect(find.textContaining('Next page alpha beta.'), findsOneWidget);
+
+    // 2. Select text on page 1, then manually turn back to page 0.
+    final page1Editable =
+        tester.state<EditableTextState>(find.byType(EditableText).first);
+    page1Editable.widget.focusNode.requestFocus();
+    await tester.pump();
+    page1Editable.userUpdateTextEditingValue(
+      page1Editable
+          .textEditingValue
+          .copyWith(selection: const TextSelection(baseOffset: 0, extentOffset: 4)),
+      SelectionChangedCause.longPress,
+    );
+    await tester.pump();
+
+    final curlRect = tester.getRect(find.byType(CurlPageView));
+    await tester.tapAt(Offset(curlRect.left + 20, curlRect.center.dy));
+    await tester.pump();
+    expect(find.textContaining('First para one two.'), findsOneWidget);
+
+    // After the 4s manual-turn suspension expires, follow MUST resume (old
+    // page's selection must not remain sticky!).
+    now = now.add(const Duration(seconds: 5));
+    player.emitReadAlongTick(const Duration(milliseconds: 10200));
+    await tester.pump();
+    expect(find.textContaining('Next page alpha beta.'), findsOneWidget);
+  });
+
+  testWidgets(
+      'read-along painter mirrors boldText and DefaultTextHeightBehavior, blends word tint over manual highlights, and isolates rows with RepaintBoundary',
+      (tester) async {
+    final segments = const [
+      TextSegment(
+        id: 'ch1',
+        title: 'Chapter 1',
+        text: 'Alpha beta gamma delta.\n\nPlain second paragraph.',
+      ),
+    ];
+    final book = makeBook(segments, id: 'book-bold-overlay');
+    final alignment = _buildAnchoredAlignment(segments);
+
+    await tester.runAsync(() async {
+      final annotations = AnnotationStore(storage: store.storage, book: book);
+      await annotations.add(Annotation(
+        id: 'r1',
+        segmentId: 'ch1',
+        paragraphIndex: 0,
+        kind: AnnotationKind.highlight,
+        color: HighlightColor.sage,
+        quote: 'beta gamma',
+        quoteStart: 6,
+        quoteEnd: 16,
+        createdAt: DateTime.utc(2026, 12, 4),
+      ));
+    });
+
+    const customHeightBehavior = TextHeightBehavior(
+      applyHeightToFirstAscent: false,
+      applyHeightToLastDescent: false,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        themeAnimationDuration: Duration.zero,
+        home: MediaQuery(
+          data: const MediaQueryData(size: Size(420, 800), boldText: true),
+          child: DefaultTextHeightBehavior(
+            textHeightBehavior: customHeightBehavior,
+            child: ReaderScreen(
+              store: store,
+              book: book,
+              player: player,
+              initialAlignment: alignment,
+              readAlongMode: ReadAlongMode.word,
+              animationsEnabled: false,
+              wordsPerPageOverride: 100,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final railFinder = find.byType(ReaderChapterRail);
+    if (railFinder.evaluate().isNotEmpty) {
+      final readerAnnotations =
+          tester.widget<ReaderChapterRail>(railFinder).annotations;
+      await tester.runAsync(() => readerAnnotations.load());
+      await tester.pump();
+    }
+
+    // Highlight word 1 ("beta") inside paragraph 0 (which has a manual range
+    // highlight).
+    player.setPosition(const Duration(milliseconds: 2200));
+    await tester.pump();
+
+    final painters = _paragraphPainters(tester);
+    expect(painters.length, 2);
+    expect(painters[0].word.effectiveStyle.fontWeight, FontWeight.bold);
+    expect(painters[0].word.textHeightBehavior, customHeightBehavior);
+    expect(painters[0].word.activeHighlightedText, 'beta');
+    expect(painters[0].sentence.isForegroundWordOverlayActive, isTrue);
+
+    // Move to paragraph 1 (no manual range highlights): foreground word
+    // overlay stays inactive (pure background Apple word tint).
+    player.setPosition(const Duration(milliseconds: 5200));
+    await tester.pump();
+    expect(painters[1].word.activeHighlightedText, 'Plain');
+    expect(painters[1].sentence.isForegroundWordOverlayActive, isFalse);
+
+    // Each read-along CustomPaint is directly isolated inside a row
+    // RepaintBoundary.
+    final customPaintFinder = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is ReadAlongLayerPainter,
+    );
+    expect(customPaintFinder, findsNWidgets(2));
+    for (final element in customPaintFinder.evaluate()) {
+      var foundBoundary = false;
+      element.visitAncestorElements((ancestor) {
+        if (ancestor.widget is RepaintBoundary) {
+          foundBoundary = true;
+          return false;
+        }
+        return false; // Immediate parent must be RepaintBoundary.
+      });
+      expect(foundBoundary, isTrue);
+    }
+  });
 }

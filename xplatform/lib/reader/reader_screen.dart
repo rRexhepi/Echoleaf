@@ -136,11 +136,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
   int _followTurnGen = 0;
   double? _pendingSeekTargetSeconds;
   DateTime? _pendingSeekDeadline;
-  int _activeSelectionCount = 0;
+  final Set<Object> _activeSelectionTokens = {};
   bool _paragraphMenuOpen = false;
 
   bool get _isFollowHeldByUi =>
-      _activeSelectionCount > 0 || _paragraphMenuOpen;
+      _activeSelectionTokens.isNotEmpty || _paragraphMenuOpen;
   bool _aligning = false;
   bool _audioOperationInProgress = false;
   // First-run alignment shows a fullscreen overlay (matches iOS
@@ -474,12 +474,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _pendingFollowTurn = null;
     _pendingSeekTargetSeconds = null;
     _pendingSeekDeadline = null;
+    _activeSelectionTokens.clear();
     _suspendFollow();
   }
 
-  void _onSelectionActiveChanged(bool active) {
-    _activeSelectionCount =
-        math.max(0, _activeSelectionCount + (active ? 1 : -1));
+  void _onSelectionActiveChanged(Object token, bool active) {
+    if (active) {
+      _activeSelectionTokens.add(token);
+    } else {
+      _activeSelectionTokens.remove(token);
+    }
   }
 
   int _displayedPageAnchor() {

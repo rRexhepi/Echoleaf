@@ -246,11 +246,11 @@ class Paginator {
     for (var pIdx = 0; pIdx < paragraphs.length; pIdx++) {
       final entry = paragraphs[pIdx];
       var remaining = entry.text;
+      var remainingBudgetWords = _budgetWordCount(remaining);
+      var remainingTokens = tokenizeWords(remaining).length;
       var segmentWordOffset = entry.startWordIndex;
       var chunkWordOffset = 0;
       while (true) {
-        final remainingBudgetWords = _budgetWordCount(remaining);
-        final remainingTokens = tokenizeWords(remaining).length;
         if (currentBudgetWords + remainingBudgetWords <= wordsPerPage) {
           current.add(PagedParagraph(
             text: remaining,
@@ -286,7 +286,7 @@ class Paginator {
           flush(endsContinuation: false);
           continue;
         }
-        final (head, tail, gapDroppedTokens) = split;
+        final (head, tail, headBudgetWords, gapDroppedTokens) = split;
         final headTokens = tokenizeWords(head).length;
         current.add(PagedParagraph(
           text: head,
@@ -297,6 +297,8 @@ class Paginator {
         ));
         segmentWordOffset += headTokens + gapDroppedTokens;
         chunkWordOffset += headTokens + gapDroppedTokens;
+        remainingBudgetWords -= headBudgetWords;
+        remainingTokens -= headTokens + gapDroppedTokens;
         flush(endsContinuation: true);
         remaining = tail;
       }
@@ -309,21 +311,51 @@ class Paginator {
 int _budgetWordCount(String s) =>
     s.split(_kWhitespaceRunRe).where((w) => w.isNotEmpty).length;
 
+/// Matches Dart `RegExp(r'\s')` single-code-unit whitespace so incremental
+/// budget counting matches `_budgetWordCount` identically in O(maxWords).
+bool _isDartWhitespace(int cu) =>
+    cu == 0x0020 ||
+    (cu >= 0x0009 && cu <= 0x000D) ||
+    cu == 0x0085 ||
+    cu == 0x00A0 ||
+    cu == 0x1680 ||
+    (cu >= 0x2000 && cu <= 0x200A) ||
+    cu == 0x2028 ||
+    cu == 0x2029 ||
+    cu == 0x202F ||
+    cu == 0x205F ||
+    cu == 0x3000 ||
+    cu == 0xFEFF;
+
 /// Split `p` so that `head` ends at a sentence boundary and contains at
-/// most `maxWords` budget words. Returns `(head, tail, gapDroppedTokens)` or
-/// null if no usable boundary is reachable (e.g. paragraph is one giant
-/// sentence longer than the budget).
-(String head, String tail, int gapDroppedTokens)? _splitOnSentence(
+/// most `maxWords` budget words. Scans incrementally from the left and stops
+/// once `maxWords` is exceeded (O(maxWords) instead of O(p.length)).
+(String head, String tail, int headBudgetWords, int gapDroppedTokens)?
+    _splitOnSentence(
   String p, {
   required int maxWords,
 }) {
   if (maxWords <= 0) return null;
-  final boundaries = <int>[];
-  for (var i = 0; i < p.length; i++) {
-    final ch = p[i];
-    if (ch == '.' || ch == '!' || ch == '?') {
+  int? bestEnd;
+  var bestBudgetWords = 0;
+  var budgetWords = 0;
+  var inWord = false;
+  final n = p.length;
+
+  for (var i = 0; i < n; i++) {
+    final cu = p.codeUnitAt(i);
+    if (_isDartWhitespace(cu)) {
+      inWord = false;
+      continue;
+    }
+    if (!inWord) {
+      inWord = true;
+      budgetWords++;
+      if (budgetWords > maxWords) break;
+    }
+    if (cu == 0x2E /* . */ || cu == 0x21 /* ! */ || cu == 0x3F /* ? */) {
       var j = i + 1;
-      while (j < p.length &&
+      while (j < n &&
           (p[j] == '"' ||
               p[j] == "'" ||
               p[j] == '”' ||
@@ -331,22 +363,11 @@ int _budgetWordCount(String s) =>
               p[j] == ')')) {
         j++;
       }
-      if (j >= p.length || _isWs(p[j])) {
-        boundaries.add(j);
+      if (j >= n || _isWs(p[j])) {
+        bestEnd = j;
+        bestBudgetWords = budgetWords;
+        i = j - 1;
       }
-    }
-  }
-  if (boundaries.isEmpty) return null;
-
-  int? bestEnd;
-  for (final end in boundaries) {
-    final head = p.substring(0, end);
-    final w = _budgetWordCount(head);
-    if (w == 0) continue;
-    if (w <= maxWords) {
-      bestEnd = end;
-    } else {
-      break;
     }
   }
   if (bestEnd == null) return null;
@@ -356,7 +377,7 @@ int _budgetWordCount(String s) =>
   final tail = rawTail.trim();
   if (head.isEmpty || tail.isEmpty) return null;
   final gapDropped = _leadingDroppedTokens(rawTail);
-  return (head, tail, gapDropped);
+  return (head, tail, bestBudgetWords, gapDropped);
 }
 
 bool _isWs(String ch) =>
