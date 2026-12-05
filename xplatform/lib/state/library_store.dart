@@ -265,6 +265,8 @@ class LibraryStore extends ChangeNotifier {
     }
   }
 
+  static const _retirePrefix = '.retire-';
+
   Future<StoredBook> attachAudio(
     StoredBook book,
     File audio, {
@@ -287,12 +289,17 @@ class LibraryStore extends ChangeNotifier {
         retired = null;
         rethrow;
       }
+      await _discardRetiredSidecars(retired);
+      retired = null;
     } finally {
-      if (await incoming.exists()) await incoming.delete();
+      if (await incoming.exists()) {
+        try {
+          await incoming.delete();
+        } catch (_) {}
+      }
       await _discardRetiredSidecars(retired);
     }
-    _clearStaleAudioFiles(dir, except: dest.uri.pathSegments.last);
-    return _updateBook(
+    final updated = await _updateBook(
       current,
       (latest) => _withReplacedAudio(
         latest,
@@ -300,6 +307,9 @@ class LibraryStore extends ChangeNotifier {
         originalFileName: originalFileName ?? sourceName,
       ),
     );
+    _clearStaleAudioFiles(dir, except: dest.uri.pathSegments.last);
+    _clearStaleRetiredDirs(dir, active: retired);
+    return updated;
   });
 
   /// Multi-part attach (desktop): parts are ordered, stitched with ffmpeg's
@@ -331,7 +341,9 @@ class LibraryStore extends ChangeNotifier {
 
     final dir = await storage.bookDir(book.id);
     final incoming = File('${dir.path}/audiobook.incoming.$ext');
+    final incomingChapters = File('${dir.path}/chapters.incoming.json');
     if (incoming.existsSync()) incoming.deleteSync();
+    if (incomingChapters.existsSync()) incomingChapters.deleteSync();
     final dest = File('${dir.path}/audiobook.$ext');
     Directory? retired;
 
@@ -359,6 +371,10 @@ class LibraryStore extends ChangeNotifier {
       }
 
       final partsSha256 = await _hashAudioPartsInIsolate(partPaths);
+      await writeJsonFileAtomically(incomingChapters, {
+        'chapters': chapters,
+        'partsSha256': partsSha256,
+      });
 
       retired = await _retireAudioSidecars(dir);
       try {
@@ -368,24 +384,27 @@ class LibraryStore extends ChangeNotifier {
         retired = null;
         rethrow;
       }
-      await writeJsonFileAtomically(File('${dir.path}/chapters.json'), {
-        'chapters': chapters,
-        'partsSha256': partsSha256,
-      });
+      await _discardRetiredSidecars(retired);
+      retired = null;
+
+      final updated = await _updateBook(
+        book,
+        (latest) => _withReplacedAudio(latest, audioPath: dest.path),
+      );
+      _clearStaleAudioFiles(dir, except: dest.uri.pathSegments.last);
+      _clearStaleRetiredDirs(dir, active: retired);
+      await incomingChapters.rename('${dir.path}/chapters.json');
+      return updated;
     } finally {
-      if (await incoming.exists()) {
-        try {
-          await incoming.delete();
-        } catch (_) {}
+      for (final temp in [incoming, incomingChapters]) {
+        if (await temp.exists()) {
+          try {
+            await temp.delete();
+          } catch (_) {}
+        }
       }
       await _discardRetiredSidecars(retired);
     }
-    _clearStaleAudioFiles(dir, except: dest.uri.pathSegments.last);
-
-    return _updateBook(
-      book,
-      (latest) => _withReplacedAudio(latest, audioPath: dest.path),
-    );
   }
 
   /// The parts in playback order: by track-number tag when every part
@@ -425,7 +444,7 @@ class LibraryStore extends ChangeNotifier {
         if (await File('${dir.path}/$name').exists()) name,
     ];
     if (existing.isEmpty) return null;
-    final backup = await dir.createTemp('.retire-');
+    final backup = await dir.createTemp(_retirePrefix);
     try {
       for (final name in existing) {
         await File('${dir.path}/$name').rename('${backup.path}/$name');
@@ -439,14 +458,19 @@ class LibraryStore extends ChangeNotifier {
 
   Future<void> _restoreRetiredSidecars(Directory dir, Directory? backup) async {
     if (backup == null || !await backup.exists()) return;
-    for (final entity in backup.listSync()) {
+    var allRestored = true;
+    for (final entity in backup.listSync(followLinks: false)) {
       if (entity is! File) continue;
       final name = entity.uri.pathSegments.last;
       try {
         await entity.rename('${dir.path}/$name');
-      } catch (_) {}
+      } catch (_) {
+        allRestored = false;
+      }
     }
-    await _discardRetiredSidecars(backup);
+    if (allRestored) {
+      await _discardRetiredSidecars(backup);
+    }
   }
 
   Future<void> _discardRetiredSidecars(Directory? backup) async {
@@ -456,10 +480,30 @@ class LibraryStore extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Removes stale `.retire-*` real directories left by interrupted or
+  /// partially rolled-back attachments, skipping symlinks and [active].
+  void _clearStaleRetiredDirs(Directory dir, {Directory? active}) {
+    final activePath = active?.path;
+    for (final entity in dir.listSync(followLinks: false)) {
+      if (entity is! Directory) continue;
+      if (activePath != null && entity.path == activePath) continue;
+      if (FileSystemEntity.typeSync(entity.path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        continue;
+      }
+      final segments = entity.uri.pathSegments.where((s) => s.isNotEmpty);
+      if (segments.isEmpty) continue;
+      if (!segments.last.startsWith(_retirePrefix)) continue;
+      try {
+        entity.deleteSync(recursive: true);
+      } catch (_) {}
+    }
+  }
+
   /// Drops every prior `audiobook.*` file other than [except] when the new
   /// attachment uses a different extension.
   void _clearStaleAudioFiles(Directory dir, {required String except}) {
-    for (final entity in dir.listSync()) {
+    for (final entity in dir.listSync(followLinks: false)) {
       if (entity is! File) continue;
       final name = entity.uri.pathSegments.last;
       if (name == except) continue;
