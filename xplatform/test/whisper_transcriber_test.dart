@@ -477,6 +477,76 @@ void main() {
         expect(lingeringStaging, isEmpty);
       },
     );
+
+    test(
+      'parseFinalContentLength reads only the final 200 header block across redirects and errors',
+      () {
+        const redirectTo200 =
+            'HTTP/1.1 302 Found\r\n'
+            'Location: https://cdn.example/model.onnx\r\n'
+            'Content-Length: 140\r\n'
+            '\r\n'
+            'HTTP/2 200\r\n'
+            'content-length: 104857600\r\n'
+            '\r\n';
+        expect(
+          WhisperTranscriber.parseFinalContentLength(redirectTo200),
+          104857600,
+        );
+
+        const redirectTo200WithoutLength =
+            'HTTP/1.1 302 Found\r\n'
+            'Content-Length: 140\r\n'
+            '\r\n'
+            'HTTP/2 200\r\n'
+            'content-type: application/octet-stream\r\n'
+            '\r\n';
+        expect(
+          WhisperTranscriber.parseFinalContentLength(
+            redirectTo200WithoutLength,
+          ),
+          0,
+        );
+
+        const redirectTo403 =
+            'HTTP/1.1 302 Found\r\n'
+            'Content-Length: 140\r\n'
+            '\r\n'
+            'HTTP/1.1 403 Forbidden\r\n'
+            'Content-Length: 512\r\n'
+            '\r\n';
+        expect(WhisperTranscriber.parseFinalContentLength(redirectTo403), 0);
+
+        const redirectTo404 =
+            'HTTP/1.1 404 Not Found\r\n'
+            'Content-Length: 256\r\n'
+            '\r\n';
+        expect(WhisperTranscriber.parseFinalContentLength(redirectTo404), 0);
+
+        const proxyThenRedirectTo200 =
+            'HTTP/1.1 200 Connection established\r\n'
+            '\r\n'
+            'HTTP/2 302\r\n'
+            'Content-Length: 99\r\n'
+            '\r\n'
+            'HTTP/2 200\r\n'
+            'Content-Length: 4096\r\n'
+            '\r\n';
+        expect(
+          WhisperTranscriber.parseFinalContentLength(proxyThenRedirectTo200),
+          4096,
+        );
+
+        const gzipped200 =
+            'HTTP/2 200\r\n'
+            'Content-Encoding: gzip\r\n'
+            'Content-Length: 1234\r\n'
+            '\r\n';
+        expect(WhisperTranscriber.parseFinalContentLength(gzipped200), 0);
+
+        expect(WhisperTranscriber.parseFinalContentLength(''), 0);
+      },
+    );
   });
 
   group('WhisperWorker graceful shutdown', () {

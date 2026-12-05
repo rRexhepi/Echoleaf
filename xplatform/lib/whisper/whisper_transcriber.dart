@@ -293,7 +293,9 @@ class WhisperTranscriber {
         '30',
         '$huggingFaceRoot/$name',
       ]);
-      final len = _parseContentLength(r.stdout.toString());
+      final len = r.exitCode == 0
+          ? parseFinalContentLength(r.stdout.toString())
+          : 0;
       if (len > 0) {
         sizes[name] = len;
         totalBytes += len;
@@ -354,14 +356,51 @@ class WhisperTranscriber {
     yield const TranscribeProgress('Model ready.', fraction: 1.0);
   }
 
-  static int _parseContentLength(String headers) {
-    final re = RegExp(r'^content-length:\s*(\d+)', caseSensitive: false);
-    var length = 0;
-    for (final line in const LineSplitter().convert(headers)) {
-      final m = re.firstMatch(line);
-      if (m != null) length = int.parse(m.group(1)!);
+  /// Parses `Content-Length` strictly from the final HTTP response header
+  /// block in `curl -sIL` output, returning `0` (unknown) when the final
+  /// status is not 200, has no Content-Length, or carries a non-identity
+  /// Content-Encoding.
+  @visibleForTesting
+  static int parseFinalContentLength(String headers) {
+    final statusRe = RegExp(r'^HTTP/\S+\s+(\d{3})\b', caseSensitive: false);
+    final lengthRe = RegExp(
+      r'^content-length:\s*(\d+)\s*$',
+      caseSensitive: false,
+    );
+    final encodingRe = RegExp(
+      r'^content-encoding:\s*(\S+)',
+      caseSensitive: false,
+    );
+
+    int? finalStatus;
+    var blockLength = 0;
+    var blockCompressed = false;
+
+    for (final rawLine in const LineSplitter().convert(headers)) {
+      final line = rawLine.trim();
+      final statusMatch = statusRe.firstMatch(line);
+      if (statusMatch != null) {
+        finalStatus = int.parse(statusMatch.group(1)!);
+        blockLength = 0;
+        blockCompressed = false;
+        continue;
+      }
+      if (finalStatus == null) continue;
+
+      final lengthMatch = lengthRe.firstMatch(line);
+      if (lengthMatch != null) {
+        blockLength = int.parse(lengthMatch.group(1)!);
+        continue;
+      }
+      final encodingMatch = encodingRe.firstMatch(line);
+      if (encodingMatch != null &&
+          encodingMatch.group(1)!.toLowerCase() != 'identity') {
+        blockCompressed = true;
+      }
     }
-    return length;
+
+    if (finalStatus != HttpStatus.ok || blockCompressed) return 0;
+    return blockLength;
   }
 
   Future<WhisperInferencePool> _spawnPool(
