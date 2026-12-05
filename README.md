@@ -1,8 +1,8 @@
-# Ink and Echo
+# Echoleaf
 
-An audiobook + ebook sync reader. Plays an audiobook and its matching
-ebook side-by-side, follows the narration with word- or sentence-level
-highlighting, and lets you annotate freely.
+Echoleaf (formerly Ink and Echo) is an audiobook + ebook sync reader. It plays
+an audiobook and its matching ebook side-by-side, follows the narration with
+word- or sentence-level highlighting, and lets you annotate freely.
 
 Install instructions for end users live at
 https://rrexhepi.github.io/ink-and-echo-app/

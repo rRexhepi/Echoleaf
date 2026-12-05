@@ -1,6 +1,6 @@
-# Ink and Echo — cross-platform Flutter port
+# Echoleaf — cross-platform Flutter port
 
-Flutter target shell for Ink and Echo. iOS is the reference surface (Swift app
+Flutter target shell for Echoleaf. iOS is the reference surface (Swift app
 lives in the parent directory); this tree carries Android, Windows, and Linux.
 
 ## Targets
@@ -80,7 +80,7 @@ flutter build linux
 ## Packaging
 
 Windows: `scripts\package-windows.ps1` builds the release and produces
-`dist\ink_and_echo-<version>-windows-x64.exe` via Inno Setup (`winget install
+`dist\echoleaf-<version>-windows-x64.exe` via Inno Setup (`winget install
 JRSoftware.InnoSetup`). Version is read from `pubspec.yaml`; override with
 `-Version 1.2.0`.
 
