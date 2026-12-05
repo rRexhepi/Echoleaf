@@ -313,6 +313,40 @@ void main() {
         140,
       );
 
+      // When audioWordStarts[next.audioIndex] is up to 0.5s earlier than
+      // next.startSeconds, hold the last bounded audio word (59) instead of
+      // jumping back to prev (30) before next activates at 24.3s.
+      final shiftedNext = ReadAlongTracker(
+        _map(
+          words: [
+            _w('ch1', 0, 0.0, audioIndex: 0),
+            _w('ch1', 10, 4.0, audioIndex: 10),
+            _w('ch1', 20, 8.0, audioIndex: 20),
+            _w('ch1', 30, 12.0, audioIndex: 30),
+            _w('ch1', 140, 24.3, audioIndex: 60), // audioWordStarts[60] == 24.0
+            _w('ch1', 150, 28.0, audioIndex: 70),
+          ],
+          audioWordStarts: audioStarts,
+        ),
+        segments: [seg],
+      );
+      expect(
+        shiftedNext.highlightAt(
+          positionSeconds: 24.15,
+          playbackRate: 1.0,
+          mode: ReadAlongMode.word,
+        )?.wordIndex,
+        59,
+      );
+      expect(
+        shiftedNext.highlightAt(
+          positionSeconds: 24.3,
+          playbackRate: 1.0,
+          mode: ReadAlongMode.word,
+        )?.wordIndex,
+        140,
+      );
+
       // Without audioWordStarts, falls back to holding prev until next.
       final noStarts = ReadAlongTracker(
         _map(

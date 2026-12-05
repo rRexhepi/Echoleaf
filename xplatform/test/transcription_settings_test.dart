@@ -275,6 +275,8 @@ void main() {
         expect(find.text('Fast (less accurate)'), findsOneWidget);
         expect(find.textContaining(';'), findsNothing);
 
+        await tester.ensureVisible(find.text('Fast (less accurate)'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Fast (less accurate)'));
         await tester.pump();
         expect(model, TranscriptionModel.fast);
@@ -292,6 +294,8 @@ void main() {
         expect(find.text('Low CPU'), findsOneWidget);
         expect(find.textContaining(';'), findsNothing);
 
+        await tester.ensureVisible(find.text('Low CPU'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Low CPU'));
         await tester.pump();
         expect(perf, TranscriptionPerformance.light);
@@ -388,6 +392,8 @@ void main() {
           200,
           scrollable: scrollable,
         );
+        await tester.ensureVisible(find.text('Fast (less accurate)'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Fast (less accurate)'));
         await tester.pump();
 
@@ -401,6 +407,8 @@ void main() {
           200,
           scrollable: scrollable,
         );
+        await tester.ensureVisible(find.text('Low CPU'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Low CPU'));
         await tester.pump();
 

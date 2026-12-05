@@ -96,10 +96,14 @@ void main() {
       ReadAlongMode.sentence,
     );
 
+    await tester.ensureVisible(find.text('Word (approximate)'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Word (approximate)'));
     await tester.pump();
     expect(selected, ReadAlongMode.word);
 
+    await tester.ensureVisible(find.text('Off'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Off'));
     await tester.pump();
     expect(selected, ReadAlongMode.off);
@@ -158,6 +162,8 @@ void main() {
       200,
       scrollable: scrollable,
     );
+    await tester.ensureVisible(find.text('Word (approximate)'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Word (approximate)'));
     await tester.pumpAndSettle();
 

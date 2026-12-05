@@ -503,8 +503,7 @@ class ReadAlongTracker {
     double t,
   ) {
     if (_hasReliableAudioSlice(prev, next) &&
-        t >= _audioWordStarts[prev.audioIndex] &&
-        t < _audioWordStarts[next.audioIndex]) {
+        t >= _audioWordStarts[prev.audioIndex]) {
       final audioSpan = next.audioIndex - prev.audioIndex;
       final segRemaining =
           (_segmentsById[prev.segmentId]!.wordCount - 1) - prev.wordIndex;
