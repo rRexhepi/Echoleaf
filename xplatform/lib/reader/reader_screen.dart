@@ -996,7 +996,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _flipBy(int direction) {
     if (!_pageController.hasClients || _flatIndex.isEmpty) return;
     final step = (_spreadMode ? 2 : 1) * direction;
-    final target = _pageController.page + step;
+    final target = _pageController.effectivePage + step;
     if (target < 0 || target >= _flatIndex.length) return;
     _pageController.animateToPage(target, fromUser: true);
   }

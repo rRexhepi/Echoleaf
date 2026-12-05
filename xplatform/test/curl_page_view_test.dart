@@ -302,7 +302,7 @@ void main() {
       expect(changes, [4]);
     });
 
-    testWidgets('re-entrant animateToPage supersedes earlier turn cleanly',
+    testWidgets('re-entrant animateToPage commits in-flight turn and progresses cleanly',
         (tester) async {
       final controller = CurlPageController(initialPage: 0);
       addTearDown(controller.dispose);
@@ -317,11 +317,16 @@ void main() {
       final first = controller.animateToPage(1);
       await tester.pump(const Duration(milliseconds: 60));
       final second = controller.animateToPage(3);
+      await tester.pump(const Duration(milliseconds: 40));
+      // Must progress from committed page 1 -> 3, never snap back to page 0.
+      expect(find.text('Page 0'), findsNothing);
+      expect(find.text('Page 1'), findsOneWidget);
+      expect(find.text('Page 3'), findsOneWidget);
       await tester.pumpAndSettle();
       await Future.wait([first, second]);
 
       expect(controller.page, 3);
-      expect(changes, [3]);
+      expect(changes, [1, 3]);
     });
 
     testWidgets('spread mode slides two-page spreads cleanly', (tester) async {
@@ -700,4 +705,250 @@ void main() {
       );
     }
   });
+
+  group('Review regressions', () {
+    test('snapshotPixelRatioFor caps high-DPR Android at 2.0x and keeps desktop full',
+        () {
+      expect(snapshotPixelRatioFor(3.5, isAndroid: true), 2.0);
+      expect(snapshotPixelRatioFor(2.625, isAndroid: true), 2.0);
+      expect(snapshotPixelRatioFor(1.5, isAndroid: true), 1.5);
+      expect(snapshotPixelRatioFor(0.75, isAndroid: true), 1.0);
+      expect(snapshotPixelRatioFor(3.0, isAndroid: false), 3.0);
+    });
+
+    testWidgets(
+      'rapid edge taps and keyboard turns progress forward without snapping back',
+      (tester) async {
+        for (final mode in [PageTurnMode.slide, PageTurnMode.curl]) {
+          final controller = CurlPageController(initialPage: 0);
+          addTearDown(controller.dispose);
+          final changes = <int>[];
+
+          await tester.pumpWidget(_buildPager(
+            controller: controller,
+            mode: mode,
+            onPageChanged: changes.add,
+          ));
+
+          final rect = tester.getRect(find.byType(CurlPageView));
+
+          // Rapid double edge tap: 0 -> 1 -> 2 without snapping back to 0.
+          await tester.tapAt(Offset(rect.right - 20, rect.center.dy));
+          await tester.pump(const Duration(milliseconds: 60));
+          await tester.tapAt(Offset(rect.right - 20, rect.center.dy));
+          await tester.pump(const Duration(milliseconds: 40));
+          expect(controller.page, 1);
+          expect(controller.effectivePage, 2);
+          await tester.pumpAndSettle();
+          expect(controller.page, 2);
+          expect(changes, [1, 2]);
+
+          // Rapid keyboard-style consecutive turns using effectivePage: 2 -> 3 -> 4.
+          final k1 = controller.animateToPage(
+            controller.effectivePage + 1,
+            fromUser: true,
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+          final k2 = controller.animateToPage(
+            controller.effectivePage + 1,
+            fromUser: true,
+          );
+          await tester.pumpAndSettle();
+          await Future.wait([k1, k2]);
+          expect(controller.page, 4);
+          expect(changes, [1, 2, 3, 4]);
+        }
+      },
+    );
+
+    testWidgets(
+      'late programmatic follow is ignored during committed drag settle and drag during programmatic turn commits first',
+      (tester) async {
+        final controller = CurlPageController(initialPage: 1);
+        addTearDown(controller.dispose);
+        final changes = <int>[];
+
+        await tester.pumpWidget(_buildPager(
+          controller: controller,
+          mode: PageTurnMode.slide,
+          onPageChanged: changes.add,
+        ));
+
+        final rect = tester.getRect(find.byType(CurlPageView));
+
+        // Commit a forward drag (1 -> 2), then fire a late programmatic follow
+        // mid-settle; it must not cancel or revert the user's committed turn.
+        final drag = await tester.startGesture(Offset(rect.right - 30, rect.center.dy));
+        await drag.moveBy(const Offset(-200, 0));
+        await tester.pump();
+        await drag.up();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(controller.isUserInteracting, isTrue);
+
+        await controller.animateToPage(0); // fromUser: false
+        await tester.pumpAndSettle();
+        expect(controller.page, 2);
+        expect(changes, [2]);
+
+        // Start a programmatic turn (2 -> 3), then grab to drag mid-flight:
+        // page 3 should commit first so the drag begins from page 3, not 2.
+        final follow = controller.animateToPage(3);
+        await tester.pump(const Duration(milliseconds: 50));
+        final grab = await tester.startGesture(Offset(rect.right - 30, rect.center.dy));
+        await grab.moveBy(const Offset(-200, 0));
+        await tester.pump();
+        expect(controller.page, 3);
+        await grab.up();
+        await tester.pumpAndSettle();
+        await follow;
+
+        expect(controller.page, 4);
+        expect(changes, [2, 3, 4]);
+      },
+    );
+
+    testWidgets(
+      'Slide moves Transform without rebuilding page subtrees every frame and preserves incoming page State on landing',
+      (tester) async {
+        final controller = CurlPageController(initialPage: 0);
+        addTearDown(controller.dispose);
+        var buildCount = 0;
+        final stateTokens = <int, Object>{};
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 400,
+                height: 700,
+                child: CurlPageView(
+                  controller: controller,
+                  pageCount: 4,
+                  pageTurnMode: PageTurnMode.slide,
+                  pageBuilder: (_, idx) {
+                    buildCount++;
+                    return _StatefulProbePage(
+                      index: idx,
+                      onInit: (token) => stateTokens[idx] = token,
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final rect = tester.getRect(find.byType(CurlPageView));
+        final drag = await tester.startGesture(Offset(rect.right - 20, rect.center.dy));
+        // Cross into forward slide so incoming page 1 mounts once.
+        await drag.moveBy(const Offset(-30, 0));
+        await tester.pump();
+        final incomingTokenMidDrag = stateTokens[1];
+        expect(incomingTokenMidDrag, isNotNull);
+
+        // Multiple drag moves must NOT rebuild pageBuilder at all.
+        final buildsAfterLock = buildCount;
+        for (var i = 0; i < 8; i++) {
+          await drag.moveBy(const Offset(-20, 0));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(buildCount, buildsAfterLock);
+
+        // Release to commit and step through animation frames; pageBuilder must
+        // not run on per-frame ticks (only once on final commit setState).
+        await drag.up();
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.pump(const Duration(milliseconds: 80));
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(buildCount, buildsAfterLock);
+
+        await tester.pumpAndSettle();
+        expect(controller.page, 1);
+        // Incoming page 1 kept its exact State instance through landing.
+        expect(identical(stateTokens[1], incomingTokenMidDrag), isTrue);
+      },
+    );
+
+    testWidgets(
+      'Slide spread uses single-leaf commit threshold and avoids key churn on backward drag reversal',
+      (tester) async {
+        final controller = CurlPageController(initialPage: 2);
+        addTearDown(controller.dispose);
+        final changes = <int>[];
+        final stateTokens = <int, Object>{};
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 800,
+                height: 600,
+                child: CurlPageView(
+                  controller: controller,
+                  pageCount: 6,
+                  spread: true,
+                  pageTurnMode: PageTurnMode.slide,
+                  onPageChanged: changes.add,
+                  pageBuilder: (_, idx) => _StatefulProbePage(
+                    index: idx,
+                    onInit: (token) => stateTokens[idx] = token,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final leftTokenBefore = stateTokens[2];
+        final rightTokenBefore = stateTokens[3];
+        expect(leftTokenBefore, isNotNull);
+        expect(rightTokenBefore, isNotNull);
+
+        final rect = tester.getRect(find.byType(CurlPageView));
+        // Drag backward then reverse forward: current spread leaves keep State.
+        final reversal = await tester.startGesture(rect.center);
+        await reversal.moveBy(const Offset(50, 0));
+        await tester.pump();
+        await reversal.moveBy(const Offset(-100, 0));
+        await tester.pump();
+        expect(identical(stateTokens[2], leftTokenBefore), isTrue);
+        expect(identical(stateTokens[3], rightTokenBefore), isTrue);
+        await reversal.cancel();
+        await tester.pump();
+
+        // 160px is 40% of a 400px leaf (> 35% threshold), though only 20% of
+        // the 800px spread viewport. Must commit just like Curl and None.
+        final commitDrag = await tester.startGesture(Offset(rect.right - 40, rect.center.dy));
+        await commitDrag.moveBy(const Offset(-160, 0));
+        await tester.pump();
+        await commitDrag.up();
+        await tester.pumpAndSettle();
+
+        expect(controller.page, 4);
+        expect(changes, [4]);
+      },
+    );
+  });
+}
+
+class _StatefulProbePage extends StatefulWidget {
+  const _StatefulProbePage({required this.index, required this.onInit});
+  final int index;
+  final ValueChanged<Object> onInit;
+
+  @override
+  State<_StatefulProbePage> createState() => _StatefulProbePageState();
+}
+
+class _StatefulProbePageState extends State<_StatefulProbePage> {
+  final Object _token = Object();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.onInit(_token);
+  }
+
+  @override
+  Widget build(BuildContext context) => Center(child: Text('Page ${widget.index}'));
 }
