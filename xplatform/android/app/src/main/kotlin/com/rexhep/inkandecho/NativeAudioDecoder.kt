@@ -23,6 +23,11 @@ import java.util.concurrent.Executors
 // opus / mp4), downmixes to mono, and resamples to 16 kHz (or whatever the
 // caller asks for) before writing a minimal s16le WAV. Mirrors the high-level
 // shape of FfmpegRunner so the Dart side stays platform-agnostic.
+//
+// Why we own this: ffmpeg-kit's published x86_64 .aar crashes at JNI_OnLoad
+// on every modern Android emulator, blocking the app from even starting.
+// MediaExtractor / MediaCodec are platform APIs available since API 16 —
+// no third-party native dep, no 16 KB page-size compliance work to chase.
 object NativeAudioDecoder {
     const val CHANNEL = "inkandecho/native_decoder"
     const val STREAM_CHANNEL = "inkandecho/native_decoder_stream"
@@ -170,12 +175,28 @@ object NativeAudioDecoder {
             } catch (e: IllegalArgumentException) {
                 return mapOf("status" to "unsupported", "detail" to "No decoder for $mime")
             } catch (e: Exception) {
-                return mapOf("status" to "unsupported", "detail" to (e.message ?: "No decoder for $mime"))
+                val msg = e.message ?: ""
+                if (msg.contains("not found", ignoreCase = true) ||
+                    msg.contains("unsupported", ignoreCase = true)
+                ) {
+                    return mapOf("status" to "unsupported", "detail" to "No decoder for $mime")
+                }
+                return mapOf("status" to "unreadable", "detail" to (msg.ifEmpty { e.javaClass.simpleName }))
             }
 
             var started = false
             try {
-                codec.configure(inputFormat, null, null, 0)
+                try {
+                    codec.configure(inputFormat, null, null, 0)
+                } catch (e: IllegalArgumentException) {
+                    return mapOf("status" to "unsupported", "detail" to "Unsupported format for $mime")
+                } catch (e: MediaCodec.CodecException) {
+                    val info = "${e.message ?: ""} ${e.diagnosticInfo}"
+                    if (info.contains("unsupported", ignoreCase = true)) {
+                        return mapOf("status" to "unsupported", "detail" to "Unsupported format for $mime")
+                    }
+                    return mapOf("status" to "unreadable", "detail" to (e.message ?: e.javaClass.simpleName))
+                }
                 codec.start()
                 started = true
 
@@ -449,6 +470,9 @@ object NativeAudioDecoder {
             dec.start()
             started = true
 
+            // Seek before the first packet pump. SEEK_TO_PREVIOUS_SYNC ensures
+            // we land at a decodable keyframe; the input PTS filter below skips
+            // anything before the requested start.
             if (startSeconds > 0) {
                 extractor.seekTo(
                     (startSeconds * 1_000_000).toLong(),
@@ -460,8 +484,14 @@ object NativeAudioDecoder {
 
             val stream = BufferedOutputStream(FileOutputStream(outputFileTruncated(outputPath)))
             out = stream
+            // Reserve 44 bytes for the WAV header; we'll rewrite it once we know
+            // the final PCM byte count.
             stream.write(ByteArray(44))
 
+            // Resampling state — accumulate fractional source samples per emitted
+            // target sample. Linear nearest-neighbor is fine here; whisper is
+            // robust to mild aliasing and skipping the polyphase filter keeps
+            // the per-chunk latency low on long audiobooks.
             var sourceSampleRate = if (inputFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                 maxOf(1, inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE))
             } else {
@@ -506,6 +536,8 @@ object NativeAudioDecoder {
                 val outIdx = dec.dequeueOutputBuffer(bufferInfo, TIMEOUT_US)
                 when {
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        // Some codecs change sample rate / channel layout after
+                        // the first packet (e.g. parametric AAC). Re-sync.
                         val newFormat = dec.outputFormat
                         if (newFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             sourceSampleRate = maxOf(1, newFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE))

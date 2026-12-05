@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
 
 import '../formats/audio_format_probe.dart';
 import 'android_native_decoder.dart';
@@ -121,18 +122,41 @@ class FfmpegRunner {
 
   static const _probeTimeout = Duration(seconds: 15);
 
+  static final _unsupportedCodecPattern = RegExp(
+    r'(decoder\s+\([^)]*\)\s+not found|'
+    r'decoder\s+\S+\s+not found|'
+    r'unknown decoder|'
+    r'unsupported codec|'
+    r'codec not currently supported|'
+    r'no decoder could be found)',
+    caseSensitive: false,
+  );
+
+  /// Returns true when ffmpeg/ffprobe output clearly reports a missing or
+  /// unsupported audio decoder (as opposed to corrupt container/stream data).
+  @visibleForTesting
+  static bool looksLikeUnsupportedCodec(String output) =>
+      _unsupportedCodecPattern.hasMatch(output);
+
   /// Probes [inputPath] using `ffprobe` (format/streams/packet side-data) and
-  /// a short `ffmpeg` decode pass to distinguish playable audio from DRM and
-  /// unreadable/damaged files on desktop.
-  Future<AudioProbeResult> probeAudio(String inputPath) async {
-    if (useNativeAndroid) {
+  /// a short `ffmpeg` decode pass to distinguish playable audio from DRM,
+  /// unsupported codecs, and unreadable/damaged files on desktop.
+  Future<AudioProbeResult> probeAudio(
+    String inputPath, {
+    @visibleForTesting String? ffmpegBin,
+    @visibleForTesting String? ffprobeBin,
+  }) async {
+    if (useNativeAndroid && ffmpegBin == null && ffprobeBin == null) {
       return AndroidNativeDecoder.probe(inputPath);
     }
+
+    final ffprobeExe = ffprobeBin ?? _ffprobeBin;
+    final ffmpegExe = ffmpegBin ?? _ffmpegBin;
 
     final ({int exitCode, String stdout, String stderr}) probeProc;
     try {
       probeProc = await _runBoundedProcess(
-        _ffprobeBin,
+        ffprobeExe,
         [
           '-v', 'error',
           '-show_format',
@@ -153,9 +177,11 @@ class FfmpegRunner {
     final probeStdout = probeProc.stdout.trim();
     final probeStderr = probeProc.stderr.trim();
     if (probeProc.exitCode != 0) {
-      return AudioProbeResult.unreadable(
-        detail: probeStderr.isNotEmpty ? probeStderr : probeStdout,
-      );
+      final detail = probeStderr.isNotEmpty ? probeStderr : probeStdout;
+      if (looksLikeUnsupportedCodec(detail)) {
+        return AudioProbeResult.unsupportedCodec(detail: detail);
+      }
+      return AudioProbeResult.unreadable(detail: detail);
     }
 
     final Map<String, dynamic> decoded;
@@ -216,7 +242,7 @@ class FfmpegRunner {
     final ({int exitCode, String stdout, String stderr}) decodeProc;
     try {
       decodeProc = await _runBoundedProcess(
-        _ffmpegBin,
+        ffmpegExe,
         [
           '-v', 'error',
           '-i', inputPath,
@@ -239,6 +265,9 @@ class FfmpegRunner {
       final detail = decodeProc.stderr.trim().isNotEmpty
           ? decodeProc.stderr.trim()
           : decodeProc.stdout.trim();
+      if (looksLikeUnsupportedCodec(detail)) {
+        return AudioProbeResult.unsupportedCodec(detail: detail);
+      }
       return AudioProbeResult.unreadable(detail: detail);
     }
     return AudioProbeResult.playable(durationSeconds: duration);

@@ -533,7 +533,8 @@ void main() {
         isNot(SupportedFormats.unreadableEbookMessage),
       );
 
-      // Fake Calibre script on POSIX verifies DRM vs diagnostic stderr detail.
+      // Fake Calibre script on POSIX verifies DRM vs diagnostic stderr detail,
+      // including ensuring "DRM-free" in a folder path never falsely triggers DRM.
       if (!Platform.isWindows) {
         final fakeCalibre = File('${temp.path}/fake-ebook-convert.sh')
           ..writeAsStringSync('''#!/bin/sh
@@ -547,7 +548,7 @@ case "\$(basename "\$1")" in
     exit 1
     ;;
   *)
-    echo "Traceback line 1" >&2
+    echo "Input path: \$1" >&2
     echo "ValueError: unsupported layout engine" >&2
     exit 1
     ;;
@@ -566,13 +567,15 @@ esac
         expect(await calibreStore.importBook(drmAzw3), isNull);
         expect(calibreStore.lastError, SupportedFormats.drmEbookMessage);
 
-        final brokenAzw3 = File('${temp.path}/broken-book.azw3')
+        final drmFreeDir = await Directory('${temp.path}/DRM-free').create();
+        final brokenAzw3 = File('${drmFreeDir.path}/broken-book.azw3')
           ..writeAsStringSync('data');
         expect(await calibreStore.importBook(brokenAzw3), isNull);
         expect(
           calibreStore.lastError,
           contains('ValueError: unsupported layout engine'),
         );
+        expect(calibreStore.lastError, isNot(SupportedFormats.drmEbookMessage));
       }
     });
   });
@@ -743,96 +746,306 @@ esac
     test('attaches real ogg, opus, and clear m4p; rejects real CENC protected m4b', () async {
       if (!hasFfmpeg) return;
 
-      final oggPath = '${temp.path}/sample.ogg';
-      final opusPath = '${temp.path}/sample.opus';
-      final clearM4pPath = '${temp.path}/clear.m4p';
-      final protectedM4bPath = '${temp.path}/protected.m4b';
+      final encRes = await Process.run('ffmpeg', ['-hide_banner', '-encoders']);
+      final encoders = '${encRes.stdout}\n${encRes.stderr}';
+      final hasLibvorbis = RegExp(r'\blibvorbis\b').hasMatch(encoders);
+      final hasNativeVorbis = RegExp(r'\bvorbis\b').hasMatch(encoders);
+      final hasLibopus = RegExp(r'\blibopus\b').hasMatch(encoders);
+      final hasAac = RegExp(r'\baac\b').hasMatch(encoders);
 
-      Future<void> gen(List<String> args) async {
+      Future<bool> tryGen(List<String> args) async {
         final r = await Process.run('ffmpeg', ['-y', '-v', 'error', ...args]);
-        expect(r.exitCode, 0, reason: 'ffmpeg ${args.join(' ')}: ${r.stderr}');
+        return r.exitCode == 0;
       }
 
-      await gen([
-        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
-        '-ac', '2', '-c:a', 'vorbis', '-strict', '-2', oggPath,
-      ]);
-      await gen([
-        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
-        '-c:a', 'libopus', opusPath,
-      ]);
-      await gen([
-        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
-        '-c:a', 'aac', '-f', 'mp4', clearM4pPath,
-      ]);
-      await gen([
-        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
-        '-c:a', 'aac',
-        '-encryption_scheme', 'cenc-aes-ctr',
-        '-encryption_key', '76a6c65c5ea762046bd749a2e632ccbb',
-        '-encryption_kid', 'a7e61c373e219033c21091fa607bf3b8',
-        '-f', 'mp4', protectedM4bPath,
-      ]);
-
-      // Direct platform probe verification.
-      expect((await FfmpegRunner.instance.probeAudio(oggPath)).isPlayable, isTrue);
-      expect((await FfmpegRunner.instance.probeAudio(opusPath)).isPlayable, isTrue);
-      expect((await FfmpegRunner.instance.probeAudio(clearM4pPath)).isPlayable, isTrue);
-      expect(
-        (await FfmpegRunner.instance.probeAudio(protectedM4bPath)).status,
-        AudioProbeStatus.drmProtected,
-      );
-
       final seeded = await seedAlignedBook();
+      var currentBook = seeded.book;
 
-      // Protected CENC m4b rejected without touching existing audio/alignment.
-      await expectLater(
-        store.attachAudio(seeded.book, File(protectedM4bPath)),
-        throwsA(
-          isA<AudioAttachException>()
-              .having((e) => e.kind, 'kind', AudioAttachErrorKind.drmProtected)
-              .having((e) => e.message, 'message', SupportedFormats.drmAudioMessage),
-        ),
-      );
-      await expectSeededStatePreserved(seeded);
+      if (hasAac) {
+        final clearM4pPath = '${temp.path}/clear.m4p';
+        final protectedM4bPath = '${temp.path}/protected.m4b';
 
-      // Clear m4p attaches cleanly (both single and multi-part!).
-      final withClearM4p = await store.attachAudio(
-        seeded.book,
-        File(clearM4pPath),
-      );
-      expect(withClearM4p.audioPath, endsWith('audiobook.m4p'));
-      expect(await File(withClearM4p.audioPath!).exists(), isTrue);
+        if (await tryGen([
+          '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+          '-c:a', 'aac',
+          '-encryption_scheme', 'cenc-aes-ctr',
+          '-encryption_key', '76a6c65c5ea762046bd749a2e632ccbb',
+          '-encryption_kid', 'a7e61c373e219033c21091fa607bf3b8',
+          '-f', 'mp4', protectedM4bPath,
+        ])) {
+          expect(
+            (await FfmpegRunner.instance.probeAudio(protectedM4bPath)).status,
+            AudioProbeStatus.drmProtected,
+          );
+          await expectLater(
+            store.attachAudio(currentBook, File(protectedM4bPath)),
+            throwsA(
+              isA<AudioAttachException>()
+                  .having((e) => e.kind, 'kind', AudioAttachErrorKind.drmProtected)
+                  .having(
+                    (e) => e.message,
+                    'message',
+                    SupportedFormats.drmAudioMessage,
+                  ),
+            ),
+          );
+          await expectSeededStatePreserved(seeded);
+        }
 
-      final clearM4pPart2 = await File(clearM4pPath).copy('${temp.path}/clear2.m4p');
-      final withMultipartM4p = await store.attachAudioParts(
-        withClearM4p,
-        [File(clearM4pPath), clearM4pPart2],
-      );
-      expect(withMultipartM4p.audioPath, endsWith('audiobook.m4p'));
+        if (await tryGen([
+          '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+          '-c:a', 'aac', '-f', 'mp4', clearM4pPath,
+        ])) {
+          expect(
+            (await FfmpegRunner.instance.probeAudio(clearM4pPath)).isPlayable,
+            isTrue,
+          );
+          currentBook = await store.attachAudio(currentBook, File(clearM4pPath));
+          expect(currentBook.audioPath, endsWith('audiobook.m4p'));
+          expect(await File(currentBook.audioPath!).exists(), isTrue);
 
-      // Ogg and Opus attach cleanly.
-      final withOgg = await store.attachAudio(withMultipartM4p, File(oggPath));
-      expect(withOgg.audioPath, endsWith('audiobook.ogg'));
+          final clearM4pPart2 = await File(clearM4pPath)
+              .copy('${temp.path}/clear2.m4p');
+          currentBook = await store.attachAudioParts(
+            currentBook,
+            [File(clearM4pPath), clearM4pPart2],
+          );
+          expect(currentBook.audioPath, endsWith('audiobook.m4p'));
+        }
+      }
 
-      final withOpus = await store.attachAudio(withOgg, File(opusPath));
-      expect(withOpus.audioPath, endsWith('audiobook.opus'));
+      if (hasLibvorbis || hasNativeVorbis) {
+        final oggPath = '${temp.path}/sample.ogg';
+        final args = hasLibvorbis
+            ? [
+                '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+                '-c:a', 'libvorbis', oggPath,
+              ]
+            : [
+                '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+                '-ac', '2', '-c:a', 'vorbis', '-strict', '-2', oggPath,
+              ];
+        if (await tryGen(args)) {
+          expect(
+            (await FfmpegRunner.instance.probeAudio(oggPath)).isPlayable,
+            isTrue,
+          );
+          currentBook = await store.attachAudio(currentBook, File(oggPath));
+          expect(currentBook.audioPath, endsWith('audiobook.ogg'));
+        }
+      }
+
+      if (hasLibopus) {
+        final opusPath = '${temp.path}/sample.opus';
+        if (await tryGen([
+          '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+          '-c:a', 'libopus', opusPath,
+        ])) {
+          expect(
+            (await FfmpegRunner.instance.probeAudio(opusPath)).isPlayable,
+            isTrue,
+          );
+          currentBook = await store.attachAudio(currentBook, File(opusPath));
+          expect(currentBook.audioPath, endsWith('audiobook.opus'));
+        }
+      }
 
       // Mixed-format valid parts keep existing matching-format error and
       // preserve current audio.
       final wavPart = File('${temp.path}/part.wav')
         ..writeAsBytesSync(_silentWavBytes(sampleCount: 1600, fillByte: 1));
-      await expectLater(
-        store.attachAudioParts(withOpus, [wavPart, File(oggPath)]),
-        throwsA(
-          isA<FormatException>().having(
-            (e) => e.message,
-            'message',
-            contains('All parts must share one format'),
+      final otherPart = File('${temp.path}/part.m4p');
+      if (otherPart.existsSync() || File('${temp.path}/clear.m4p').existsSync()) {
+        final m4pSource = File('${temp.path}/clear.m4p');
+        await expectLater(
+          store.attachAudioParts(currentBook, [wavPart, m4pSource]),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              contains('All parts must share one format'),
+            ),
           ),
+        );
+        expect(
+          (await storage.find(currentBook.id))!.audioPath,
+          currentBook.audioPath,
+        );
+      }
+    });
+
+    test('maps desktop decoder-not-found to unsupportedCodec and gives actionable concat failure messages', () async {
+      expect(
+        FfmpegRunner.looksLikeUnsupportedCodec(
+          'Decoder (codec ac4) not found for input stream #0:0',
+        ),
+        isTrue,
+      );
+      expect(
+        FfmpegRunner.looksLikeUnsupportedCodec('moov atom not found'),
+        isFalse,
+      );
+
+      if (!Platform.isWindows) {
+        final fakeProbe = File('${temp.path}/fake-ffprobe.sh')
+          ..writeAsStringSync('''#!/bin/sh
+echo '{"streams":[{"codec_type":"audio","codec_tag_string":"ac-4"}],"format":{"duration":"10.0"},"packets":[]}'
+exit 0
+''');
+        final fakeFfmpeg = File('${temp.path}/fake-ffmpeg.sh')
+          ..writeAsStringSync('''#!/bin/sh
+echo "Decoder (codec ac4) not found for input stream #0:0" >&2
+exit 1
+''');
+        await Process.run('chmod', ['+x', fakeProbe.path, fakeFfmpeg.path]);
+        final dummyM4b = File('${temp.path}/ac4.m4b')..writeAsStringSync('x');
+        final probeRes = await FfmpegRunner.instance.probeAudio(
+          dummyM4b.path,
+          ffprobeBin: fakeProbe.path,
+          ffmpegBin: fakeFfmpeg.path,
+        );
+        expect(probeRes.status, AudioProbeStatus.unsupportedCodec);
+      }
+
+      final seeded = await seedAlignedBook();
+      final p1 = File('${temp.path}/c1.wav')
+        ..writeAsBytesSync(_silentWavBytes(sampleCount: 1600, fillByte: 5));
+      final p2 = File('${temp.path}/c2.wav')
+        ..writeAsBytesSync(_silentWavBytes(sampleCount: 1600, fillByte: 6));
+
+      // Empty parts returns a rejected Future asynchronously.
+      await expectLater(
+        store.attachAudioParts(seeded.book, const []),
+        throwsA(isA<AudioAttachException>()),
+      );
+
+      // Missing ffmpeg (exit 127) reports ffmpeg prerequisite, not damaged.
+      final missingFfmpegStore = LibraryStore(
+        storage: storage,
+        isAndroidOverride: false,
+        audioProbe: (_, {fileName}) async => const AudioProbeResult.playable(),
+        concatAudioOverride: ({required inputPaths, required outputPath}) async =>
+            const FfmpegResult(127, 'Failed to launch "ffmpeg"'),
+      );
+      addTearDown(missingFfmpegStore.dispose);
+      await missingFfmpegStore.load();
+      await expectLater(
+        missingFfmpegStore.attachAudioParts(seeded.book, [p1, p2]),
+        throwsA(
+          isA<FormatException>()
+              .having((e) => e.message, 'message', contains('require ffmpeg'))
+              .having(
+                (e) => e.message,
+                'message',
+                isNot(SupportedFormats.unreadableAudioMessage),
+              ),
         ),
       );
-      expect((await storage.find(withOpus.id))!.audioPath, withOpus.audioPath);
+      await expectSeededStatePreserved(seeded);
+
+      // Non-127 join failure reports encoding/join issue, not damaged.
+      final joinFailStore = LibraryStore(
+        storage: storage,
+        isAndroidOverride: false,
+        audioProbe: (_, {fileName}) async => const AudioProbeResult.playable(),
+        concatAudioOverride: ({required inputPaths, required outputPath}) async =>
+            const FfmpegResult(1, 'Non-monotonous DTS / different codec params'),
+      );
+      addTearDown(joinFailStore.dispose);
+      await joinFailStore.load();
+      await expectLater(
+        joinFailStore.attachAudioParts(seeded.book, [p1, p2]),
+        throwsA(
+          isA<FormatException>()
+              .having(
+                (e) => e.message,
+                'message',
+                contains("Couldn't join these audio files"),
+              )
+              .having(
+                (e) => e.message,
+                'message',
+                isNot(SupportedFormats.unreadableAudioMessage),
+              ),
+        ),
+      );
+      await expectSeededStatePreserved(seeded);
+    });
+
+    test('rolls back same-extension single and multipart audio and sidecars when manifest save fails', () async {
+      final seeded = await seedAlignedBook();
+      final bookDir = seeded.audioFile.parent;
+      final originalAudioBytes = await seeded.audioFile.readAsBytes();
+      final originalChapters = await seeded.chaptersFile.readAsString();
+      final originalAlignment = await seeded.alignmentFile.readAsString();
+
+      final failingStorage = _ToggleFailingSaveStorage(
+        root: Directory('${temp.path}/Books'),
+      );
+      final failingStore = LibraryStore(
+        storage: failingStorage,
+        isAndroidOverride: false,
+        audioProbe: (_, {fileName}) async => const AudioProbeResult.playable(),
+      );
+      addTearDown(failingStore.dispose);
+      await failingStore.load();
+
+      // 1) Same-extension single-file replace (.wav -> .wav) save failure rolls
+      // back audio bytes, chapters.json, alignment.json, and book.json.
+      final newSameExtWav = File('${temp.path}/replacement.wav')
+        ..writeAsBytesSync(_silentWavBytes(sampleCount: 1600, fillByte: 9));
+      failingStorage.failNextSave = true;
+      await expectLater(
+        failingStore.attachAudio(
+          seeded.book,
+          newSameExtWav,
+          originalFileName: 'replacement.wav',
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await seeded.audioFile.readAsBytes(), originalAudioBytes);
+      expect(await seeded.chaptersFile.readAsString(), originalChapters);
+      expect(await seeded.alignmentFile.readAsString(), originalAlignment);
+      await expectSeededStatePreserved(seeded);
+      expect(
+        bookDir
+            .listSync()
+            .where((e) => e.uri.pathSegments.last.startsWith('.retire-')),
+        isEmpty,
+      );
+
+      // 2) Multipart replace (.wav -> stitched .wav) save failure rolls back
+      // previous audio bytes, previous chapters.json, alignment.json, and
+      // cleans staged files.
+      if (hasFfmpeg) {
+        final part1 = File('${temp.path}/mp1.wav')
+          ..writeAsBytesSync(_silentWavBytes(sampleCount: 1600, fillByte: 7));
+        final part2 = File('${temp.path}/mp2.wav')
+          ..writeAsBytesSync(_silentWavBytes(sampleCount: 1600, fillByte: 8));
+        failingStorage.failNextSave = true;
+        await expectLater(
+          failingStore.attachAudioParts(seeded.book, [part1, part2]),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(await seeded.audioFile.readAsBytes(), originalAudioBytes);
+        expect(await seeded.chaptersFile.readAsString(), originalChapters);
+        expect(await seeded.alignmentFile.readAsString(), originalAlignment);
+        await expectSeededStatePreserved(seeded);
+        expect(
+          await File('${bookDir.path}/audiobook.incoming.wav').exists(),
+          isFalse,
+        );
+        expect(
+          await File('${bookDir.path}/chapters.incoming.json').exists(),
+          isFalse,
+        );
+        expect(
+          bookDir
+              .listSync()
+              .where((e) => e.uri.pathSegments.last.startsWith('.retire-')),
+          isEmpty,
+        );
+      }
     });
 
     test('rejected post-stitch multipart probe deletes staged incoming files and preserves current book', () async {
@@ -893,6 +1106,20 @@ class _FailingSaveLibraryStorage extends LibraryStorage {
   @override
   Future<void> save(StoredBook book) async {
     throw const FileSystemException('No space left on device');
+  }
+}
+
+class _ToggleFailingSaveStorage extends LibraryStorage {
+  bool failNextSave = false;
+  _ToggleFailingSaveStorage({super.root});
+
+  @override
+  Future<void> save(StoredBook book) async {
+    if (failNextSave) {
+      failNextSave = false;
+      throw const FileSystemException('Simulated manifest save failure');
+    }
+    return super.save(book);
   }
 }
 

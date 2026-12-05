@@ -168,6 +168,10 @@ class LibraryStore extends ChangeNotifier {
   final AudioProbeCallback _audioProbe;
   final bool? _isAndroidOverride;
   final String? _ebookConvertBinOverride;
+  final Future<FfmpegResult> Function({
+    required List<String> inputPaths,
+    required String outputPath,
+  })? _concatAudioOverride;
   Future<void>? _androidForegroundQueue;
   bool _loaded = false;
   bool _importing = false;
@@ -184,6 +188,11 @@ class LibraryStore extends ChangeNotifier {
     @visibleForTesting AudioProbeCallback? audioProbe,
     @visibleForTesting bool? isAndroidOverride,
     @visibleForTesting String? ebookConvertBinOverride,
+    @visibleForTesting
+    Future<FfmpegResult> Function({
+      required List<String> inputPaths,
+      required String outputPath,
+    })? concatAudioOverride,
   }) : storage = storage ?? alignment?.storage ?? LibraryStorage(),
        _alignment = alignment,
        _transcriptionModel = transcriptionModel,
@@ -191,7 +200,8 @@ class LibraryStore extends ChangeNotifier {
        _androidServicePollInterval = androidServicePollInterval,
        _audioProbe = audioProbe ?? probeAudioFile,
        _isAndroidOverride = isAndroidOverride,
-       _ebookConvertBinOverride = ebookConvertBinOverride;
+       _ebookConvertBinOverride = ebookConvertBinOverride,
+       _concatAudioOverride = concatAudioOverride;
 
   bool get _isAndroid => _isAndroidOverride ?? Platform.isAndroid;
 
@@ -311,10 +321,7 @@ class LibraryStore extends ChangeNotifier {
         if (rawStderr.isNotEmpty) {
           debugPrint('Calibre ebook-convert failed (exit ${proc.exitCode}): $rawStderr');
         }
-        final stderrLower = rawStderr.toLowerCase();
-        if (stderrLower.contains('drm') ||
-            stderrLower.contains('encrypted') ||
-            stderrLower.contains('password')) {
+        if (_looksLikeCalibreDrmError(rawStderr)) {
           _lastError = SupportedFormats.drmEbookMessage;
         } else {
           final tail = _calibreErrorTail(rawStderr);
@@ -346,6 +353,24 @@ class LibraryStore extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  static final _calibreDrmPattern = RegExp(
+    r'(drmerror|'
+    r'locked by drm|'
+    r'drm[\s-]*locked|'
+    r'drm[\s-]*protected|'
+    r'protected by drm|'
+    r'has drm|'
+    r'cannot convert[^\n]*drm|'
+    r'copy[\s-]*protected|'
+    r'is encrypted|'
+    r'password[\s-]*protected|'
+    r'requires a password)',
+    caseSensitive: false,
+  );
+
+  static bool _looksLikeCalibreDrmError(String stderr) =>
+      _calibreDrmPattern.hasMatch(stderr);
 
   static String? _calibreErrorTail(String stderr) {
     final lines = stderr
@@ -489,48 +514,35 @@ class LibraryStore extends ChangeNotifier {
     final extension = ext.isNotEmpty ? '.$ext' : '';
     final dest = File('${dir.path}/audiobook$extension');
     final incoming = File('${dir.path}/audiobook.incoming');
-    Directory? retired;
     try {
       await audio.copy(incoming.path);
-      retired = await _retireAudioSidecars(dir);
-      try {
-        await incoming.rename(dest.path);
-      } catch (_) {
-        await _restoreRetiredSidecars(dir, retired);
-        retired = null;
-        rethrow;
-      }
-      await _discardRetiredSidecars(retired);
-      retired = null;
+      return await _commitStagedAudio(
+        current: current,
+        dir: dir,
+        incomingAudio: incoming,
+        destAudio: dest,
+        originalFileName: effectiveName,
+      );
     } finally {
       if (await incoming.exists()) {
         try {
           await incoming.delete();
         } catch (_) {}
       }
-      await _discardRetiredSidecars(retired);
     }
-    final updated = await _updateBook(
-      current,
-      (latest) => _withReplacedAudio(
-        latest,
-        audioPath: dest.path,
-        originalFileName: effectiveName,
-      ),
-    );
-    _clearStaleAudioFiles(dir, except: dest.uri.pathSegments.last);
-    _clearStaleRetiredDirs(dir, active: retired);
-    return updated;
   });
 
   /// Multi-part attach (desktop): parts are validated, ordered, stitched with
   /// ffmpeg's concat demuxer (lossless stream copy) into
-  /// `audiobook.incoming.<ext>`, and only a successful stitch retires the old
-  /// audio — same temp-then-retire dance as the Swift app, so a failed stitch
-  /// leaves the current audiobook, settings, and alignment untouched. Part
-  /// offsets land beside the audio in `chapters.json` (parity with Swift's
-  /// AudiobookChapters).
-  Future<StoredBook> attachAudioParts(StoredBook book, List<File> parts) {
+  /// `audiobook.incoming.<ext>`, and only a successful stitch + manifest save
+  /// discards the backed-up previous audio and sidecars — so any stitch,
+  /// probe, publish, or persistence failure leaves the current audiobook,
+  /// settings, chapters, and alignment untouched. Part offsets land beside the
+  /// audio in `chapters.json` (parity with Swift's AudiobookChapters).
+  Future<StoredBook> attachAudioParts(
+    StoredBook book,
+    List<File> parts,
+  ) async {
     if (parts.isEmpty) {
       throw const AudioAttachException.unreadable();
     }
@@ -565,7 +577,6 @@ class LibraryStore extends ChangeNotifier {
     if (incoming.existsSync()) incoming.deleteSync();
     if (incomingChapters.existsSync()) incomingChapters.deleteSync();
     final dest = File('${dir.path}/audiobook.$ext');
-    Directory? retired;
 
     try {
       final chapters = <Map<String, Object>>[];
@@ -582,12 +593,25 @@ class LibraryStore extends ChangeNotifier {
       }
 
       final partPaths = [for (final f in ordered) f.path];
-      final result = await FfmpegRunner.instance.concatAudio(
+      final concat = _concatAudioOverride ?? FfmpegRunner.instance.concatAudio;
+      final result = await concat(
         inputPaths: partPaths,
         outputPath: incoming.path,
       );
       if (!result.ok) {
-        throw AudioAttachException.unreadable(source: incoming.path);
+        debugPrint(
+          'Multi-part audio stitch failed (code ${result.code}): ${result.output}',
+        );
+        if (result.code == 127) {
+          throw const FormatException(
+            'Multi-part audiobooks require ffmpeg. Install ffmpeg and ensure '
+            'it is on PATH, or set INK_AND_ECHO_FFMPEG.',
+          );
+        }
+        throw const FormatException(
+          "Couldn't join these audio files — all parts must use the same "
+          'audio encoding.',
+        );
       }
       await _validateAudioFile(incoming, fileName: 'audiobook.$ext');
 
@@ -597,25 +621,13 @@ class LibraryStore extends ChangeNotifier {
         'partsSha256': partsSha256,
       });
 
-      retired = await _retireAudioSidecars(dir);
-      try {
-        await incoming.rename(dest.path);
-      } catch (_) {
-        await _restoreRetiredSidecars(dir, retired);
-        retired = null;
-        rethrow;
-      }
-      await _discardRetiredSidecars(retired);
-      retired = null;
-
-      final updated = await _updateBook(
-        book,
-        (latest) => _withReplacedAudio(latest, audioPath: dest.path),
+      return await _commitStagedAudio(
+        current: book,
+        dir: dir,
+        incomingAudio: incoming,
+        destAudio: dest,
+        incomingChapters: incomingChapters,
       );
-      _clearStaleAudioFiles(dir, except: dest.uri.pathSegments.last);
-      _clearStaleRetiredDirs(dir, active: retired);
-      await incomingChapters.rename('${dir.path}/chapters.json');
-      return updated;
     } finally {
       for (final temp in [incoming, incomingChapters]) {
         if (await temp.exists()) {
@@ -624,7 +636,65 @@ class LibraryStore extends ChangeNotifier {
           } catch (_) {}
         }
       }
+    }
+  }
+
+  /// Atomically swaps staged audio (and optional multipart `chapters.json`)
+  /// into [dir], saves `book.json`, and keeps the previous same-extension audio
+  /// and sidecars in a same-directory `.retire-*` backup until manifest
+  /// persistence succeeds. Rolls back all installed files and restores the
+  /// backup if staging or persistence fails.
+  Future<StoredBook> _commitStagedAudio({
+    required StoredBook current,
+    required Directory dir,
+    required File incomingAudio,
+    required File destAudio,
+    File? incomingChapters,
+    String? originalFileName,
+  }) async {
+    Directory? retired;
+    var installedAudio = false;
+    var installedChapters = false;
+    final chaptersDest = File('${dir.path}/chapters.json');
+    try {
+      retired = await _retireForAudioCommit(dir, destAudio: destAudio);
+      await incomingAudio.rename(destAudio.path);
+      installedAudio = true;
+      if (incomingChapters != null) {
+        await incomingChapters.rename(chaptersDest.path);
+        installedChapters = true;
+      }
+      final updated = await _updateBook(
+        current,
+        (latest) => _withReplacedAudio(
+          latest,
+          audioPath: destAudio.path,
+          originalFileName: originalFileName,
+        ),
+      );
       await _discardRetiredSidecars(retired);
+      retired = null;
+      _clearStaleAudioFiles(dir, except: destAudio.uri.pathSegments.last);
+      _clearStaleRetiredDirs(dir, active: retired);
+      return updated;
+    } catch (_) {
+      if (installedChapters &&
+          FileSystemEntity.typeSync(chaptersDest.path, followLinks: false) ==
+              FileSystemEntityType.file) {
+        try {
+          await chaptersDest.delete();
+        } catch (_) {}
+      }
+      if (installedAudio &&
+          FileSystemEntity.typeSync(destAudio.path, followLinks: false) ==
+              FileSystemEntityType.file) {
+        try {
+          await destAudio.delete();
+        } catch (_) {}
+      }
+      await _restoreRetiredSidecars(dir, retired);
+      retired = null;
+      rethrow;
     }
   }
 
@@ -657,16 +727,21 @@ class LibraryStore extends ChangeNotifier {
     return sorted;
   }
 
-  /// Moves `chapters.json` and `alignment.json` out of [dir] into a temporary
-  /// staging directory before swapping a newly attached audiobook into place,
-  /// so a crash or failed cleanup can never pair new audio with old part
-  /// hashes or stale alignment timings. Throws without modifying the audio if
-  /// either sidecar cannot be moved.
-  Future<Directory?> _retireAudioSidecars(Directory dir) async {
-    const names = ['chapters.json', 'alignment.json'];
-    final existing = [
-      for (final name in names)
-        if (await File('${dir.path}/$name').exists()) name,
+  /// Moves `chapters.json`, `alignment.json`, and any existing same-extension
+  /// file at [destAudio] out of [dir] into a temporary same-directory backup
+  /// before swapping new audio/chapters in and saving `book.json`. Throws
+  /// without modifying the book if any file cannot be moved.
+  Future<Directory?> _retireForAudioCommit(
+    Directory dir, {
+    required File destAudio,
+  }) async {
+    final destName = destAudio.uri.pathSegments.last;
+    final candidates = <String>['chapters.json', 'alignment.json', destName];
+    final existing = <String>[
+      for (final name in candidates)
+        if (FileSystemEntity.typeSync('${dir.path}/$name', followLinks: false) ==
+            FileSystemEntityType.file)
+          name,
     ];
     if (existing.isEmpty) return null;
     final backup = await dir.createTemp(_retirePrefix);
