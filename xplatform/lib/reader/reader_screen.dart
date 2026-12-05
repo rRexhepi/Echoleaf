@@ -998,7 +998,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final step = (_spreadMode ? 2 : 1) * direction;
     final target = _pageController.page + step;
     if (target < 0 || target >= _flatIndex.length) return;
-    _pageController.animateToPage(target);
+    _pageController.animateToPage(target, fromUser: true);
   }
 
   KeyEventResult _handleReaderKey(FocusNode _, KeyEvent event) {

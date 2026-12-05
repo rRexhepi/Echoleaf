@@ -62,6 +62,7 @@ class CurlPageController extends ChangeNotifier {
 
   int get page => _page;
   bool get hasClients => _attached != null;
+  bool get isUserInteracting => _attached?._isUserInteracting ?? false;
 
   /// Snap to [page] immediately without playing a page-turn transition.
   void jumpToPage(int page) {
@@ -72,14 +73,18 @@ class CurlPageController extends ChangeNotifier {
 
   /// Transition to [page] using the active [PageTurnMode] (curl, slide, or
   /// instant snap for [PageTurnMode.none]).
-  Future<void> animateToPage(int page) async {
+  ///
+  /// Pass [fromUser] = `true` for manual user-triggered turns (edge taps,
+  /// keyboard navigation, fast flicks) so [isUserInteracting] stays true while
+  /// the transition is in flight.
+  Future<void> animateToPage(int page, {bool fromUser = false}) async {
     final state = _attached;
     if (state == null) {
       _page = page;
       notifyListeners();
       return;
     }
-    await state._animateTo(page);
+    await state._animateTo(page, fromUser: fromUser);
   }
 }
 
@@ -99,6 +104,7 @@ class CurlPageView extends StatefulWidget {
     required this.pageBuilder,
     this.onPageChanged,
     this.onMiddleTap,
+    this.onUserTurnInteraction,
     this.spread = false,
     this.spreadGutter,
     this.commitThreshold = 0.35,
@@ -126,6 +132,10 @@ class CurlPageView extends StatefulWidget {
 
   /// Tap outside the edge-flip zones; the host wires this to chrome toggle.
   final VoidCallback? onMiddleTap;
+
+  /// Fired when the user starts a manual page turn (horizontal drag or edge
+  /// tap). Middle taps do not trigger this callback.
+  final VoidCallback? onUserTurnInteraction;
 
   /// Fraction of viewport width on each side that flips a page on tap.
   final double edgeTapFraction;
@@ -197,7 +207,11 @@ class _CurlPageViewState extends State<CurlPageView>
   Offset? _animTo;
   bool _isDragging = false;
   bool _isProgrammatic = false;
+  bool _userTurnAnimating = false;
   bool _dragLocked = false;
+
+  bool get _isUserInteracting =>
+      _isDragging || _userTurnAnimating || _dragLocked;
 
   // Front of the flipping leaf, captured once on curl start so the
   // shader doesn't re-rasterise the page tree every frame.
@@ -335,6 +349,7 @@ class _CurlPageViewState extends State<CurlPageView>
     _targetPage = null;
     _isDragging = false;
     _isProgrammatic = false;
+    _userTurnAnimating = false;
     _dragLocked = false;
     _animFrom = null;
     _animTo = null;
@@ -353,12 +368,15 @@ class _CurlPageViewState extends State<CurlPageView>
     if (mounted) setState(() {});
   }
 
-  Future<void> _animateTo(int target) async {
+  Future<void> _animateTo(int target, {bool fromUser = false}) async {
     if (target < 0 || target >= widget.pageCount) return;
     final landed = _alignPage(target);
     final current = _currentPage;
     if (landed == current && _targetPage == null) return;
-    if (_isProgrammatic && _targetPage == landed) return;
+    if (_isProgrammatic && _targetPage == landed) {
+      if (fromUser) _userTurnAnimating = true;
+      return;
+    }
 
     _resetTransientState();
 
@@ -379,6 +397,7 @@ class _CurlPageViewState extends State<CurlPageView>
         landed > current ? CurlDirection.forward : CurlDirection.backward;
     final token = _transitionToken;
     _isProgrammatic = true;
+    _userTurnAnimating = fromUser;
     _activeDirection = dir;
     _targetPage = landed;
 
@@ -499,6 +518,7 @@ class _CurlPageViewState extends State<CurlPageView>
     if (_dragLocked) return;
     _resetTransientState();
     _isDragging = true;
+    widget.onUserTurnInteraction?.call();
     _pointerX = d.localPosition.dx;
     _pointerY = d.localPosition.dy;
     _originX = _pointerX;
@@ -600,13 +620,15 @@ class _CurlPageViewState extends State<CurlPageView>
     if (x < edge) {
       final target = base - _step;
       if (_hasPage(target)) {
-        _animateTo(target);
+        widget.onUserTurnInteraction?.call();
+        _animateTo(target, fromUser: true);
         return;
       }
     } else if (x > _viewportWidth - edge) {
       final target = base + _step;
       if (_hasPage(target)) {
-        _animateTo(target);
+        widget.onUserTurnInteraction?.call();
+        _animateTo(target, fromUser: true);
         return;
       }
     }
@@ -703,7 +725,7 @@ class _CurlPageViewState extends State<CurlPageView>
             final flickDir =
                 velocity < 0 ? CurlDirection.forward : CurlDirection.backward;
             if (_canTurn(flickDir)) {
-              unawaited(_animateTo(_adjacentTarget(flickDir)));
+              unawaited(_animateTo(_adjacentTarget(flickDir), fromUser: true));
               return;
             }
           }

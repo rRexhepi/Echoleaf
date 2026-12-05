@@ -12,6 +12,7 @@ Widget _buildPager({
   bool swipeEnabled = true,
   ValueChanged<int>? onPageChanged,
   VoidCallback? onMiddleTap,
+  VoidCallback? onUserTurnInteraction,
   Size size = const Size(400, 700),
 }) {
   return MaterialApp(
@@ -28,6 +29,7 @@ Widget _buildPager({
             swipeEnabled: swipeEnabled,
             onPageChanged: onPageChanged,
             onMiddleTap: onMiddleTap,
+            onUserTurnInteraction: onUserTurnInteraction,
             pageBuilder: (_, idx) => Container(
               color: Colors.white,
               alignment: Alignment.center,
@@ -570,5 +572,132 @@ void main() {
       expect(controller.page, 2);
       expect(changes, [2]);
     });
+  });
+
+  group('User turn interaction hooks (read-along compatibility)', () {
+    for (final mode in PageTurnMode.values) {
+      testWidgets(
+        '${mode.name}: edge tap and drag fire onUserTurnInteraction while middle tap and programmatic follow do not',
+        (tester) async {
+          final controller = CurlPageController(initialPage: 1);
+          addTearDown(controller.dispose);
+          var userTurns = 0;
+          var middleTaps = 0;
+
+          await tester.pumpWidget(_buildPager(
+            controller: controller,
+            mode: mode,
+            onMiddleTap: () => middleTaps++,
+            onUserTurnInteraction: () => userTurns++,
+          ));
+
+          final rect = tester.getRect(find.byType(CurlPageView));
+          expect(controller.isUserInteracting, isFalse);
+
+          // Middle tap does not trigger onUserTurnInteraction.
+          await tester.tapAt(rect.center);
+          await tester.pump();
+          expect(middleTaps, 1);
+          expect(userTurns, 0);
+          expect(controller.isUserInteracting, isFalse);
+
+          // Programmatic read-along follow (fromUser: false) leaves
+          // isUserInteracting false and does not fire onUserTurnInteraction.
+          final follow = controller.animateToPage(2);
+          await tester.pump(const Duration(milliseconds: 50));
+          expect(controller.isUserInteracting, isFalse);
+          expect(userTurns, 0);
+          await tester.pumpAndSettle();
+          await follow;
+          expect(controller.page, 2);
+          expect(controller.isUserInteracting, isFalse);
+
+          // User edge tap fires onUserTurnInteraction and sets
+          // isUserInteracting while animated transitions are in flight.
+          await tester.tapAt(Offset(rect.right - 20, rect.center.dy));
+          await tester.pump(const Duration(milliseconds: 50));
+          expect(userTurns, 1);
+          expect(
+            controller.isUserInteracting,
+            mode == PageTurnMode.none ? isFalse : isTrue,
+          );
+          await tester.pumpAndSettle();
+          expect(controller.page, 3);
+          expect(controller.isUserInteracting, isFalse);
+
+          // Programmatic user turn (keyboard fromUser: true) marks
+          // isUserInteracting during animated transitions without firing
+          // onUserTurnInteraction (caller owns keyboard suspend).
+          final keyTurn = controller.animateToPage(2, fromUser: true);
+          await tester.pump(const Duration(milliseconds: 50));
+          expect(userTurns, 1);
+          expect(
+            controller.isUserInteracting,
+            mode == PageTurnMode.none ? isFalse : isTrue,
+          );
+          await tester.pumpAndSettle();
+          await keyTurn;
+          expect(controller.page, 2);
+          expect(controller.isUserInteracting, isFalse);
+
+          // Drag fires onUserTurnInteraction, holds isUserInteracting while
+          // active, and clears immediately on pointer cancel.
+          final drag = await tester.startGesture(
+            Offset(rect.right - 30, rect.center.dy),
+          );
+          await drag.moveBy(const Offset(-40, 0));
+          await tester.pump();
+          expect(userTurns, 2);
+          expect(controller.isUserInteracting, isTrue);
+          await drag.cancel();
+          await tester.pump();
+          expect(controller.isUserInteracting, isFalse);
+          expect(controller.page, 2);
+
+          // Fast interior flick fires onUserTurnInteraction, keeps
+          // isUserInteracting true while settling (for animated modes), and
+          // clears when settled.
+          await tester.flingFrom(
+            Offset(rect.center.dx + 40, rect.center.dy),
+            const Offset(-88, 0),
+            1600,
+          );
+          await tester.pump(const Duration(milliseconds: 40));
+          expect(userTurns, 3);
+          expect(
+            controller.isUserInteracting,
+            mode == PageTurnMode.none ? isFalse : isTrue,
+          );
+          await tester.pumpAndSettle();
+          expect(controller.page, 3);
+          expect(controller.isUserInteracting, isFalse);
+        },
+      );
+
+      testWidgets(
+        '${mode.name}: jumpToPage clears isUserInteracting on interrupted user turn',
+        (tester) async {
+          final controller = CurlPageController(initialPage: 1);
+          addTearDown(controller.dispose);
+
+          await tester.pumpWidget(_buildPager(
+            controller: controller,
+            mode: mode,
+          ));
+
+          final turn = controller.animateToPage(3, fromUser: true);
+          await tester.pump(const Duration(milliseconds: 40));
+          if (mode != PageTurnMode.none) {
+            expect(controller.isUserInteracting, isTrue);
+          }
+          controller.jumpToPage(5);
+          await tester.pumpAndSettle();
+          await turn;
+
+          expect(controller.page, 5);
+          expect(controller.isUserInteracting, isFalse);
+        },
+      );
+    }
   });
 }
