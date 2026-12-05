@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -169,6 +170,33 @@ class _RecordingTranscriber extends WhisperTranscriber {
   }
 }
 
+Future<String> _downloadFastInIsolate(String tempPath, String tinyRoot) =>
+    Isolate.run(() async {
+      final remote = WhisperTranscriber(
+        config: const WhisperConfig(
+          workerCount: 1,
+          threadsPerWorker: 2,
+          useNNAPI: false,
+        ),
+        applicationSupportDirectoryProvider: () async => Directory(tempPath),
+        poolSpawner:
+            ({
+              required encoderPath,
+              required decoderPath,
+              required tokensPath,
+              required useNNAPI,
+              required count,
+              required numThreadsPerWorker,
+            }) async => _FakePool(tag: encoderPath),
+        downloadRootForModel: (_) => tinyRoot,
+        useWindowsCurlForDownloads: false,
+      );
+      final events = await remote
+          .downloadModel(model: TranscriptionModel.fast)
+          .toList();
+      return events.last.label;
+    });
+
 void main() {
   group('WhisperTranscriber downloads', () {
     late Directory temp;
@@ -307,15 +335,82 @@ void main() {
         isFalse,
       );
       final tinyDir = Directory('${temp.path}/sherpa_onnx_whisper_tiny_en');
-      final tempFiles = tinyDir.existsSync()
+      final stagingEntries = tinyDir.existsSync()
           ? tinyDir
                 .listSync()
-                .whereType<File>()
-                .where((f) => f.path.contains('.part'))
+                .where(
+                  (e) =>
+                      e.uri.pathSegments.any((s) => s.startsWith('.download-')),
+                )
                 .toList()
-          : const <File>[];
-      expect(tempFiles, isEmpty);
+          : const <FileSystemEntity>[];
+      expect(stagingEntries, isEmpty);
     });
+
+    test(
+      'rejects truncated downloads when byte count disagrees with expected length',
+      () async {
+        final truncServer = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(() => truncServer.close(force: true));
+        truncServer.listen((request) async {
+          if (request.method == 'HEAD') {
+            request.response.statusCode = HttpStatus.ok;
+            request.response.headers.contentLength = 64;
+            await request.response.close();
+            return;
+          }
+          // Chunked transfer with fewer bytes than HEAD declared.
+          request.response.statusCode = HttpStatus.ok;
+          request.response.add(List<int>.filled(10, 7));
+          await request.response.close();
+        });
+
+        final transcriber = WhisperTranscriber(
+          config: const WhisperConfig(
+            workerCount: 1,
+            threadsPerWorker: 2,
+            useNNAPI: false,
+          ),
+          applicationSupportDirectoryProvider: () async => temp,
+          poolSpawner:
+              ({
+                required encoderPath,
+                required decoderPath,
+                required tokensPath,
+                required useNNAPI,
+                required count,
+                required numThreadsPerWorker,
+              }) async => _FakePool(tag: encoderPath),
+          downloadRootForModel: (_) =>
+              'http://${truncServer.address.address}:${truncServer.port}',
+          useWindowsCurlForDownloads: false,
+        );
+
+        await expectLater(
+          transcriber.downloadModel(model: TranscriptionModel.fast).toList(),
+          throwsA(
+            isA<HttpException>().having(
+              (e) => e.message,
+              'message',
+              contains('Incomplete download'),
+            ),
+          ),
+        );
+        expect(
+          await transcriber.isModelDownloaded(model: TranscriptionModel.fast),
+          isFalse,
+        );
+        final tinyDir = Directory('${temp.path}/sherpa_onnx_whisper_tiny_en');
+        final lingering = tinyDir
+            .listSync()
+            .where((e) => e.path.contains('.download-'))
+            .toList();
+        expect(lingering, isEmpty);
+      },
+    );
 
     test(
       'shares a single in-flight download across concurrent callers on one transcriber',
@@ -343,31 +438,43 @@ void main() {
     );
 
     test(
-      'stages concurrent downloads from separate transcribers via unique temp paths',
+      'stages concurrent downloads across separate Dart isolates without collision',
       () async {
-        final first = makeTranscriber();
-        final second = makeTranscriber();
+        final tempPath = temp.path;
+        final tinyRoot = 'http://${server.address.address}:${server.port}/tiny';
+        final hostTranscriber = makeTranscriber();
 
-        final results = await Future.wait([
-          first.downloadModel(model: TranscriptionModel.fast).toList(),
-          second.downloadModel(model: TranscriptionModel.fast).toList(),
-        ]);
+        final isolateFuture = _downloadFastInIsolate(tempPath, tinyRoot);
 
-        for (final events in results) {
-          expect(events.last.label, 'Model ready.');
-          expect(events.last.fraction, 1.0);
-        }
+        final hostFuture = hostTranscriber
+            .downloadModel(model: TranscriptionModel.fast)
+            .toList();
+
+        final hostEvents = await hostFuture;
+        final isolateLastLabel = await isolateFuture;
+
+        expect(hostEvents.last.label, 'Model ready.');
+        expect(hostEvents.last.fraction, 1.0);
+        expect(isolateLastLabel, 'Model ready.');
+
         final tinyDir = Directory('${temp.path}/sherpa_onnx_whisper_tiny_en');
+        expect(
+          File('${tinyDir.path}/tiny.en-encoder.int8.onnx').lengthSync(),
+          24,
+        );
+        expect(
+          File('${tinyDir.path}/tiny.en-decoder.int8.onnx').lengthSync(),
+          16,
+        );
         expect(
           File('${tinyDir.path}/tiny.en-tokens.txt').readAsStringSync(),
           'tiny tokens',
         );
-        final lingeringPartFiles = tinyDir
+        final lingeringStaging = tinyDir
             .listSync()
-            .whereType<File>()
-            .where((f) => f.path.contains('.part'))
+            .where((e) => e.path.contains('.download-'))
             .toList();
-        expect(lingeringPartFiles, isEmpty);
+        expect(lingeringStaging, isEmpty);
       },
     );
   });

@@ -45,7 +45,6 @@ class TranscribeProgress {
 /// for base.en int8 quantized (Standard) or ~104 MB for tiny.en int8 (Fast).
 class WhisperTranscriber {
   static bool _bindingsInitialized = false;
-  static int _nextTempFileId = 0;
 
   static void _ensureBindingsInitialized() {
     if (_bindingsInitialized) return;
@@ -118,9 +117,6 @@ class WhisperTranscriber {
     return true;
   }
 
-  File _uniqueTempFile(File dest) =>
-      File('${dest.path}.part.$pid.${_nextTempFileId++}');
-
   /// Stream the model download with progress fractions in [0, 1].
   ///
   /// We download three files in sequence (encoder, decoder, tokens). The
@@ -128,8 +124,9 @@ class WhisperTranscriber {
   /// UI bar advances monotonically instead of resetting per file.
   ///
   /// Concurrent callers for the same [model] share one in-flight download
-  /// and receive its progress events; each download also stages into a
-  /// unique temporary file before atomically renaming into place.
+  /// and receive its progress events; each download also stages into an
+  /// OS-unique temporary directory inside the model directory before
+  /// atomically renaming verified files into place.
   Stream<TranscribeProgress> downloadModel({
     TranscriptionModel model = TranscriptionModel.standard,
   }) async* {
@@ -179,77 +176,105 @@ class WhisperTranscriber {
     final dir = await _modelDir(model);
     final files = model.fileNames;
     final huggingFaceRoot = _downloadRoot(model);
+    final stagingDir = await dir.createTemp('.download-');
 
-    // Windows: Dart's HttpClient uses BoringSSL with bundled roots and
-    // rejects certs that Schannel (and curl.exe) would accept — most
-    // visibly when an AV is inspecting TLS. Shell out to curl.exe so
-    // verification uses the Windows certificate store instead.
-    if (_useWindowsCurlForDownloads ?? Platform.isWindows) {
-      yield* _downloadModelViaCurl(dir, files, huggingFaceRoot);
-      return;
-    }
-
-    // First pass: HEAD each URL to get total bytes so the fraction below
-    // is meaningful. If a HEAD fails we still proceed; the bar just runs
-    // indeterminate until that file finishes.
-    final client = HttpClient();
     try {
-      var totalBytes = 0;
-      final sizes = <String, int>{};
-      for (final name in files) {
-        final req = await client.headUrl(Uri.parse('$huggingFaceRoot/$name'));
-        final resp = await req.close();
-        final len = resp.statusCode == HttpStatus.ok ? resp.contentLength : -1;
-        if (len > 0) sizes[name] = len;
-        totalBytes += len > 0 ? len : 0;
-        await resp.drain<void>();
+      // Windows: Dart's HttpClient uses BoringSSL with bundled roots and
+      // rejects certs that Schannel (and curl.exe) would accept — most
+      // visibly when an AV is inspecting TLS. Shell out to curl.exe so
+      // verification uses the Windows certificate store instead.
+      if (_useWindowsCurlForDownloads ?? Platform.isWindows) {
+        yield* _downloadModelViaCurl(dir, stagingDir, files, huggingFaceRoot);
+        return;
       }
 
-      var written = 0;
-      for (final name in files) {
-        final dest = File('${dir.path}/$name');
-        final tmp = _uniqueTempFile(dest);
-
-        final uri = Uri.parse('$huggingFaceRoot/$name');
-        final req = await client.getUrl(uri);
-        final resp = await req.close();
-        if (resp.statusCode != HttpStatus.ok) {
+      // First pass: HEAD each URL to get total bytes so the fraction below
+      // is meaningful. If a HEAD fails we still proceed; the bar just runs
+      // indeterminate until that file finishes.
+      final client = HttpClient();
+      try {
+        var totalBytes = 0;
+        final sizes = <String, int>{};
+        for (final name in files) {
+          final req = await client.headUrl(Uri.parse('$huggingFaceRoot/$name'));
+          final resp = await req.close();
+          final len =
+              resp.statusCode == HttpStatus.ok &&
+                  resp.headers.value(HttpHeaders.contentEncodingHeader) == null
+              ? resp.contentLength
+              : -1;
+          if (len > 0) sizes[name] = len;
+          totalBytes += len > 0 ? len : 0;
           await resp.drain<void>();
-          throw HttpException(
-            'Failed to download $name (HTTP ${resp.statusCode})',
-            uri: uri,
-          );
         }
-        final sink = tmp.openWrite();
-        try {
-          await for (final chunk in resp) {
-            sink.add(chunk);
-            written += chunk.length;
-            if (totalBytes > 0) {
-              yield TranscribeProgress(
-                'Downloading model… '
-                '${(written / 1024 / 1024).toStringAsFixed(0)} MB',
-                fraction: (written / totalBytes).clamp(0.0, 1.0),
-              );
-            }
-          }
-          await sink.close();
-          await tmp.rename(dest.path);
-        } catch (_) {
-          await sink.close();
-          if (tmp.existsSync()) await tmp.delete();
-          rethrow;
-        }
-      }
 
-      yield const TranscribeProgress('Model ready.', fraction: 1.0);
+        var written = 0;
+        for (final name in files) {
+          final dest = File('${dir.path}/$name');
+          final tmp = File('${stagingDir.path}/$name');
+
+          final uri = Uri.parse('$huggingFaceRoot/$name');
+          final req = await client.getUrl(uri);
+          final resp = await req.close();
+          if (resp.statusCode != HttpStatus.ok) {
+            await resp.drain<void>();
+            throw HttpException(
+              'Failed to download $name (HTTP ${resp.statusCode})',
+              uri: uri,
+            );
+          }
+          final int? expectedLen =
+              resp.compressionState ==
+                  HttpClientResponseCompressionState.notCompressed
+              ? (resp.contentLength > 0 ? resp.contentLength : sizes[name])
+              : null;
+          var fileWritten = 0;
+          final sink = tmp.openWrite();
+          try {
+            await for (final chunk in resp) {
+              sink.add(chunk);
+              fileWritten += chunk.length;
+              written += chunk.length;
+              if (totalBytes > 0) {
+                yield TranscribeProgress(
+                  'Downloading model… '
+                  '${(written / 1024 / 1024).toStringAsFixed(0)} MB',
+                  fraction: (written / totalBytes).clamp(0.0, 1.0),
+                );
+              }
+            }
+            await sink.close();
+          } catch (_) {
+            await sink.close();
+            rethrow;
+          }
+          if (fileWritten == 0 ||
+              (expectedLen != null && fileWritten != expectedLen)) {
+            throw HttpException(
+              'Incomplete download for $name '
+              '(got $fileWritten bytes, expected ${expectedLen ?? 'non-empty'})',
+              uri: uri,
+            );
+          }
+          await tmp.rename(dest.path);
+        }
+
+        yield const TranscribeProgress('Model ready.', fraction: 1.0);
+      } finally {
+        client.close(force: false);
+      }
     } finally {
-      client.close(force: false);
+      try {
+        if (stagingDir.existsSync()) {
+          await stagingDir.delete(recursive: true);
+        }
+      } catch (_) {}
     }
   }
 
   Stream<TranscribeProgress> _downloadModelViaCurl(
     Directory dir,
+    Directory stagingDir,
     List<String> files,
     String huggingFaceRoot,
   ) async* {
@@ -272,49 +297,52 @@ class WhisperTranscriber {
     var written = 0;
     for (final name in files) {
       final dest = File('${dir.path}/$name');
-      final tmp = _uniqueTempFile(dest);
+      final tmp = File('${stagingDir.path}/$name');
 
       final base = written;
-      try {
-        final process = await Process.start('curl.exe', [
-          '-fL',
-          '-s',
-          '-o',
-          tmp.path,
-          '$huggingFaceRoot/$name',
-        ]);
-        final stderrBuf = StringBuffer();
-        process.stderr.transform(utf8.decoder).listen(stderrBuf.write);
-        final exitFuture = process.exitCode;
-        var done = false;
-        // ignore: unawaited_futures
-        exitFuture.whenComplete(() => done = true);
+      final process = await Process.start('curl.exe', [
+        '-fL',
+        '-s',
+        '-o',
+        tmp.path,
+        '$huggingFaceRoot/$name',
+      ]);
+      final stderrBuf = StringBuffer();
+      process.stderr.transform(utf8.decoder).listen(stderrBuf.write);
+      final exitFuture = process.exitCode;
+      var done = false;
+      // ignore: unawaited_futures
+      exitFuture.whenComplete(() => done = true);
 
-        while (!done) {
-          await Future<void>.delayed(const Duration(milliseconds: 250));
-          if (tmp.existsSync() && totalBytes > 0) {
-            final cur = base + tmp.lengthSync();
-            yield TranscribeProgress(
-              'Downloading model… '
-              '${(cur / 1024 / 1024).toStringAsFixed(0)} MB',
-              fraction: (cur / totalBytes).clamp(0.0, 1.0),
-            );
-          }
-        }
-
-        final code = await exitFuture;
-        if (code != 0) {
-          throw Exception(
-            'curl failed for $name (exit $code): ${stderrBuf.toString().trim()}',
+      while (!done) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (tmp.existsSync() && totalBytes > 0) {
+          final cur = base + tmp.lengthSync();
+          yield TranscribeProgress(
+            'Downloading model… '
+            '${(cur / 1024 / 1024).toStringAsFixed(0)} MB',
+            fraction: (cur / totalBytes).clamp(0.0, 1.0),
           );
         }
-        written =
-            base + (sizes[name] ?? (tmp.existsSync() ? tmp.lengthSync() : 0));
-        await tmp.rename(dest.path);
-      } catch (_) {
-        if (tmp.existsSync()) await tmp.delete();
-        rethrow;
       }
+
+      final code = await exitFuture;
+      if (code != 0) {
+        throw Exception(
+          'curl failed for $name (exit $code): ${stderrBuf.toString().trim()}',
+        );
+      }
+      final actualSize = tmp.existsSync() ? tmp.lengthSync() : 0;
+      final expectedSize = sizes[name];
+      if (actualSize == 0 ||
+          (expectedSize != null && actualSize != expectedSize)) {
+        throw Exception(
+          'Incomplete download for $name '
+          '(got $actualSize bytes, expected ${expectedSize ?? 'non-empty'})',
+        );
+      }
+      written = base + actualSize;
+      await tmp.rename(dest.path);
     }
 
     yield const TranscribeProgress('Model ready.', fraction: 1.0);
