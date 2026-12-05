@@ -76,6 +76,47 @@ void main() {
     expect(actual, expected);
   });
 
+  test('seekTimeForParagraph uses shared tokenizeWords for segment offsets', () {
+    const segments = [
+      TextSegment(id: 'seg-1', text: 'Call\u0085me\u200bIsh\ufeffmael.'),
+      TextSegment(id: 'seg-2', text: 'Alpha beta gamma'),
+    ];
+    final map = AlignmentMap(
+      words: const [
+        WordAnchor(
+          segmentId: 'seg-1',
+          wordIndex: 0,
+          startSeconds: 0.0,
+          endSeconds: 1.0,
+          audioIndex: -1,
+          confidence: 1,
+        ),
+        WordAnchor(
+          segmentId: 'seg-2',
+          wordIndex: 1,
+          startSeconds: 4.0,
+          endSeconds: 5.0,
+          audioIndex: -1,
+          confidence: 1,
+        ),
+      ],
+      sentences: const [],
+      createdAt: DateTime.utc(2026),
+      modelIdentifier: Aligner.defaultModelIdentifier,
+    );
+    // seg-1 has 3 shared tokens (not 2 as with \s+), so seg-2 word 0 is at
+    // global index 3 of [0..4] -> 3.0 s instead of 2.667 s.
+    expect(
+      AlignmentService.seekTimeForParagraph(
+        map,
+        segments: segments,
+        segmentId: 'seg-2',
+        wordIndex: 0,
+      ),
+      closeTo(3.0, 1e-9),
+    );
+  });
+
   test('hashes exact tokens and length-frames Unicode segment IDs', () {
     final equivalent = [
       const TextSegment(
