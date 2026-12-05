@@ -1101,9 +1101,133 @@ void main() {
             jsonDecode(await chaptersFile.readAsString())
                 as Map<String, dynamic>;
         expect(replacedChapters['partsSha256'], replacementHashes);
+
+        // Staging chapters.incoming.json failure leaves existing audio/sidecars intact.
+        final incomingChaptersBlocker = Directory(
+          '${bookDir.path}/chapters.incoming.json',
+        );
+        await incomingChaptersBlocker.create();
+        await alignmentFile.writeAsString('{}');
+        await expectLater(
+          store.attachAudioParts(replaced, [part1, part2]),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(
+          jsonDecode(await chaptersFile.readAsString())['partsSha256'],
+          replacementHashes,
+        );
+        expect(await alignmentFile.exists(), isTrue);
+        await incomingChaptersBlocker.delete();
+
+        // Publish failure after swap still saves matching new audioPath + cleared alignment.
+        await chaptersFile.delete();
+        final chaptersBlocker = Directory('${bookDir.path}/chapters.json');
+        await chaptersBlocker.create();
+        final freshM4b = await File(
+          '${temp.path}/before-publish-fail.m4b',
+        ).writeAsString('before publish fail');
+        final withM4b = await store.attachAudio(replaced, freshM4b);
+        await store.importSyncBackup(
+          withM4b,
+          await writeBackup({
+            ...fixtureJson(),
+            'audio': {
+              'sha256': await audioSha256(File(withM4b.audioPath!)),
+              'durationSeconds': 3.5,
+              'originalFileName': 'before-publish-fail.m4b',
+            },
+          }),
+        );
+        await expectLater(
+          store.attachAudioParts(withM4b, [part1, part2]),
+          throwsA(isA<FileSystemException>()),
+        );
+        final savedAfterPublishFail = (await storage.find(book.id))!;
+        expect(savedAfterPublishFail.audioPath, '${bookDir.path}/audiobook.wav');
+        expect(savedAfterPublishFail.alignmentPath, isNull);
+        expect(
+          await File('${bookDir.path}/chapters.incoming.json').exists(),
+          isFalse,
+        );
+        await chaptersBlocker.delete();
+      },
+    );
+
+    test(
+      'validated attach cleans stale real .retire-* dirs without touching symlinks or other dirs, and preserves old audio on failed record save',
+      () async {
+        final book = await addBook(audio: 'initial audio');
+        final bookDir = File(book.audioPath!).parent;
+        final staleRetire = await Directory(
+          '${bookDir.path}/.retire-stale',
+        ).create();
+        await File('${staleRetire.path}/chapters.json').writeAsString('{}');
+        final unrelatedDir = await Directory(
+          '${bookDir.path}/.other-dir',
+        ).create();
+        final externalTarget = await Directory(
+          '${temp.path}/external-target',
+        ).create();
+        final targetSentinel = await File(
+          '${externalTarget.path}/keep.txt',
+        ).writeAsString('keep');
+        final retireLink = await Link(
+          '${bookDir.path}/.retire-link',
+        ).create(externalTarget.path);
+
+        final replacement = await File(
+          '${temp.path}/next.mp3',
+        ).writeAsString('next audio');
+        await store.attachAudio(book, replacement);
+
+        expect(await staleRetire.exists(), isFalse);
+        expect(await unrelatedDir.exists(), isTrue);
+        expect(
+          FileSystemEntity.typeSync(retireLink.path, followLinks: false),
+          FileSystemEntityType.link,
+        );
+        expect(await targetSentinel.exists(), isTrue);
+
+        // Failed record save leaves previous different-extension audio on disk.
+        final failingStorage = _FailingSaveStorage(
+          root: Directory('${temp.path}/Books'),
+        );
+        final failingStore = LibraryStore(storage: failingStorage);
+        addTearDown(failingStore.dispose);
+        await failingStore.load();
+        final current = (await failingStorage.find(book.id))!;
+        expect(current.audioPath, '${bookDir.path}/audiobook.mp3');
+        failingStorage.failNextSave = true;
+
+        final differentExt = await File(
+          '${temp.path}/another.m4b',
+        ).writeAsString('another audio');
+        await expectLater(
+          failingStore.attachAudio(current, differentExt),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(await File('${bookDir.path}/audiobook.mp3').exists(), isTrue);
+        expect(
+          (await failingStorage.find(book.id))!.audioPath,
+          '${bookDir.path}/audiobook.mp3',
+        );
       },
     );
   });
+}
+
+class _FailingSaveStorage extends LibraryStorage {
+  bool failNextSave = false;
+  _FailingSaveStorage({super.root});
+
+  @override
+  Future<void> save(StoredBook book) async {
+    if (failNextSave) {
+      failNextSave = false;
+      throw const FileSystemException('Simulated save failure');
+    }
+    return super.save(book);
+  }
 }
 
 Uint8List _silentWavBytes({required int sampleCount, required int fillByte}) {
