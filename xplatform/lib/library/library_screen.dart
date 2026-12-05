@@ -4,10 +4,11 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../annotations/annotation_types.dart';
-import '../main.dart' show AppThemeChoice;
+import '../main.dart' show AppThemeChoice, activeReadAlongMode;
 import '../persistence/library_storage.dart';
 import '../platform/form_factor.dart';
 import '../reader/page_turn_mode.dart';
+import '../reader/read_along_tracker.dart';
 import '../reader/reader_screen.dart';
 import '../settings/settings_screen.dart';
 import '../state/library_store.dart';
@@ -30,6 +31,8 @@ class LibraryScreen extends StatefulWidget {
   final ValueChanged<HighlightColor> onDefaultHighlightColorChanged;
   final bool swipeToFlipEnabled;
   final ValueChanged<bool> onSwipeToFlipChanged;
+  final ReadAlongMode readAlongMode;
+  final ValueChanged<ReadAlongMode> onReadAlongModeChanged;
   final TranscriptionPerformance transcriptionPerformance;
   final ValueChanged<TranscriptionPerformance>
   onTranscriptionPerformanceChanged;
@@ -48,6 +51,8 @@ class LibraryScreen extends StatefulWidget {
     required this.onDefaultHighlightColorChanged,
     required this.swipeToFlipEnabled,
     required this.onSwipeToFlipChanged,
+    required this.readAlongMode,
+    required this.onReadAlongModeChanged,
     required this.transcriptionPerformance,
     required this.onTranscriptionPerformanceChanged,
     required this.transcriptionModel,
@@ -108,6 +113,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           pageTurnMode: widget.pageTurnMode,
           defaultHighlightColor: widget.defaultHighlightColor,
           swipeToFlipEnabled: widget.swipeToFlipEnabled,
+          readAlongMode: widget.readAlongMode,
           onOpened: widget.onOpenBook,
         ),
       ),
@@ -164,6 +170,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             widget.store,
             activeTranscriptionPerformance,
             activePageTurnMode,
+            activeReadAlongMode,
           ]),
           builder: (_, _) => SettingsScreen(
             currentTheme: widget.currentTheme,
@@ -175,6 +182,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 widget.onDefaultHighlightColorChanged,
             swipeToFlipEnabled: widget.swipeToFlipEnabled,
             onSwipeToFlipChanged: widget.onSwipeToFlipChanged,
+            readAlongMode: activeReadAlongMode.value,
+            onReadAlongModeChanged: widget.onReadAlongModeChanged,
             transcriptionPerformance: activeTranscriptionPerformance.value,
             onTranscriptionPerformanceChanged:
                 widget.onTranscriptionPerformanceChanged,

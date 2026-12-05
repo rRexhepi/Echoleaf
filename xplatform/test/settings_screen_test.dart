@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
 import 'package:ink_and_echo/main.dart' show AppThemeChoice;
 import 'package:ink_and_echo/reader/page_turn_mode.dart';
+import 'package:ink_and_echo/reader/read_along_tracker.dart';
 import 'package:ink_and_echo/settings/settings_screen.dart';
 import 'package:ink_and_echo/theme.dart';
 import 'package:ink_and_echo/whisper/whisper_config.dart';
@@ -23,6 +24,8 @@ Widget _buildTestSettings({
       onDefaultHighlightColorChanged: (_) {},
       swipeToFlipEnabled: true,
       onSwipeToFlipChanged: (_) {},
+      readAlongMode: ReadAlongMode.sentence,
+      onReadAlongModeChanged: (_) {},
       transcriptionPerformance: TranscriptionPerformance.balanced,
       onTranscriptionPerformanceChanged: (_) {},
       urlLauncher: urlLauncher ?? (_, {LaunchMode mode = LaunchMode.platformDefault}) async => true,

@@ -13,6 +13,7 @@ import 'package:ink_and_echo/library/library_screen.dart';
 import 'package:ink_and_echo/main.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/page_turn_mode.dart';
+import 'package:ink_and_echo/reader/read_along_tracker.dart';
 import 'package:ink_and_echo/settings/settings_screen.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
@@ -245,6 +246,8 @@ void main() {
                 onDefaultHighlightColorChanged: (_) {},
                 swipeToFlipEnabled: false,
                 onSwipeToFlipChanged: (_) {},
+                readAlongMode: ReadAlongMode.sentence,
+                onReadAlongModeChanged: (_) {},
                 transcriptionPerformance: perf,
                 onTranscriptionPerformanceChanged: (v) =>
                     setState(() => perf = v),
@@ -273,6 +276,8 @@ void main() {
         expect(find.text('Fast (less accurate)'), findsOneWidget);
         expect(find.textContaining(';'), findsNothing);
 
+        await tester.ensureVisible(find.text('Fast (less accurate)'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Fast (less accurate)'));
         await tester.pump();
         expect(model, TranscriptionModel.fast);
@@ -290,6 +295,8 @@ void main() {
         expect(find.text('Low CPU'), findsOneWidget);
         expect(find.textContaining(';'), findsNothing);
 
+        await tester.ensureVisible(find.text('Low CPU'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Low CPU'));
         await tester.pump();
         expect(perf, TranscriptionPerformance.light);
@@ -312,6 +319,8 @@ void main() {
               onDefaultHighlightColorChanged: (_) {},
               swipeToFlipEnabled: false,
               onSwipeToFlipChanged: (_) {},
+              readAlongMode: ReadAlongMode.sentence,
+              onReadAlongModeChanged: (_) {},
               transcriptionPerformance: TranscriptionPerformance.balanced,
               onTranscriptionPerformanceChanged: (_) {},
             ),
@@ -353,6 +362,8 @@ void main() {
               onDefaultHighlightColorChanged: (_) {},
               swipeToFlipEnabled: false,
               onSwipeToFlipChanged: (_) {},
+              readAlongMode: ReadAlongMode.sentence,
+              onReadAlongModeChanged: (_) {},
               // Deliberately static props to verify the pushed Settings route
               // reads live store/notifier values even when LibraryScreen does
               // not rebuild.
@@ -382,6 +393,8 @@ void main() {
           200,
           scrollable: scrollable,
         );
+        await tester.ensureVisible(find.text('Fast (less accurate)'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Fast (less accurate)'));
         await tester.pump();
 
@@ -395,6 +408,8 @@ void main() {
           200,
           scrollable: scrollable,
         );
+        await tester.ensureVisible(find.text('Low CPU'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Low CPU'));
         await tester.pump();
 

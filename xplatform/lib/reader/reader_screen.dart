@@ -4,11 +4,11 @@ import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
+import 'package:flutter/foundation.dart' show ValueListenable, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
-import '../alignment/aligner.dart';
 import '../alignment/alignment_service.dart';
 import '../alignment/alignment_types.dart';
 import '../alignment/sync_backup.dart';
@@ -26,6 +26,7 @@ import 'audio_sheet.dart';
 import 'curl_page_view.dart';
 import 'page_turn_mode.dart';
 import 'paginator.dart';
+import 'read_along_tracker.dart';
 
 part 'reader_widgets.dart';
 part 'reader_header.dart';
@@ -77,7 +78,17 @@ class ReaderScreen extends StatefulWidget {
   final PageTurnMode pageTurnMode;
   final HighlightColor defaultHighlightColor;
   final bool swipeToFlipEnabled;
+  final ReadAlongMode readAlongMode;
   final ValueChanged<String?>? onOpened;
+  @visibleForTesting
+  final InkAndEchoAudioPlayer? player;
+  @visibleForTesting
+  final AlignmentMap? initialAlignment;
+  @visibleForTesting
+  final DateTime Function()? clock;
+  @visibleForTesting
+  final int? wordsPerPageOverride;
+
   const ReaderScreen({
     super.key,
     required this.store,
@@ -85,7 +96,12 @@ class ReaderScreen extends StatefulWidget {
     this.pageTurnMode = PageTurnMode.curl,
     this.defaultHighlightColor = HighlightColor.amber,
     this.swipeToFlipEnabled = true,
+    this.readAlongMode = ReadAlongMode.sentence,
     this.onOpened,
+    this.player,
+    this.initialAlignment,
+    this.clock,
+    this.wordsPerPageOverride,
   });
 
   @override
@@ -93,6 +109,8 @@ class ReaderScreen extends StatefulWidget {
 }
 
 class _ReaderScreenState extends State<ReaderScreen> {
+  static const _kManualFollowSuspend = Duration(seconds: 4);
+
   late StoredBook _book;
   late int _segmentIndex;
   late CurlPageController _pageController;
@@ -105,10 +123,25 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // Inverse map: cumulative page offset per segment so chapter jumps map
   // back to a global page index in O(1).
   final List<int> _segPageOffsets = [];
+  final Map<String, int> _segmentIndexById = {};
 
-  final _player = InkAndEchoAudioPlayer();
+  late final InkAndEchoAudioPlayer _player;
+  late final bool _ownsPlayer;
   late final AnnotationStore _annotations;
   AlignmentMap? _alignment;
+  ReadAlongTracker? _tracker;
+  final _readAlongController = _ReadAlongHighlightController();
+  StreamSubscription<Duration>? _readAlongPosSub;
+  DateTime? _followSuspendedUntil;
+  ({int page, int gen})? _pendingFollowTurn;
+  int _followTurnGen = 0;
+  double? _pendingSeekTargetSeconds;
+  DateTime? _pendingSeekDeadline;
+  int _activeSelectionCount = 0;
+  bool _paragraphMenuOpen = false;
+
+  bool get _isFollowHeldByUi =>
+      _activeSelectionCount > 0 || _paragraphMenuOpen;
   bool _aligning = false;
   bool _audioOperationInProgress = false;
   // First-run alignment shows a fullscreen overlay (matches iOS
@@ -140,6 +173,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
   @override
   void initState() {
     super.initState();
+    _ownsPlayer = widget.player == null;
+    _player = widget.player ?? InkAndEchoAudioPlayer();
+    _player.addListener(_onPlayerChanged);
     _book = widget.store.latestBook(widget.book);
     _annotations = AnnotationStore(storage: widget.store.storage, book: _book);
     _annotations.load();
@@ -156,6 +192,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _pageInChapter = saved;
     _pageController =
         CurlPageController(initialPage: _globalIndex(_segmentIndex, saved));
+    if (widget.initialAlignment != null) {
+      _alignment = widget.initialAlignment;
+      _rebuildTracker(allowFollow: false);
+      if (_player.isPlaying) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _syncReadAlong(allowFollow: true);
+        });
+      }
+    }
     widget.onOpened?.call(_book.id);
     _player.initSession();
     _loadInitialAudioState();
@@ -165,6 +210,20 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     _progressTimer =
         Timer.periodic(const Duration(seconds: 2), (_) => _persistProgress());
+  }
+
+  @override
+  void didUpdateWidget(covariant ReaderScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.readAlongMode != oldWidget.readAlongMode) {
+      _syncReadAlongStream();
+      _syncReadAlong(allowFollow: false);
+      if (_player.isPlaying && widget.readAlongMode != ReadAlongMode.off) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _syncReadAlong(allowFollow: true);
+        });
+      }
+    }
   }
 
   Future<void> _loadInitialAudioState() async {
@@ -189,6 +248,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
       if (textChanged) {
         final page = _globalIndex(_segmentIndex, _pageInChapter);
         _pageController.jumpToPage(_spreadMode ? page & ~1 : page);
+        if (_alignment != null) {
+          _rebuildTracker(allowFollow: true);
+        }
       }
     }
     final opened = _book;
@@ -215,6 +277,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       final map = await widget.store.loadAlignment(opened);
       if (mounted && identical(_book, opened) && _alignment == null) {
         setState(() => _alignment = map);
+        _rebuildTracker(allowFollow: true);
       }
     } catch (error) {
       if (mounted && identical(_book, opened) && _alignment == null) {
@@ -235,11 +298,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   @override
   void dispose() {
+    _readAlongPosSub?.cancel();
+    _player.removeListener(_onPlayerChanged);
+    _readAlongController.markDisposed();
     _progressTimer?.cancel();
     _persistProgress();
     _alignSub?.cancel();
     _pageController.dispose();
-    _player.dispose();
+    if (_ownsPlayer) _player.dispose();
     _annotations.dispose();
     super.dispose();
   }
@@ -270,18 +336,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return 'Chapter $n · $raw';
   }
 
+  int get _wordsPerPage => widget.wordsPerPageOverride ?? _kWordsPerPage;
+
+  DateTime _now() => (widget.clock ?? DateTime.now)();
+
   List<ReaderPage> _pagesForSegment(TextSegment seg) {
     final cached = _pagesBySegment[seg.id];
     if (cached != null) return cached;
-    final paragraphs = seg.text
-        .split(RegExp(r'\n\s*\n'))
-        .map((p) => p.replaceAll(RegExp(r'\s*\n\s*'), ' ').trim())
-        .where((p) => p.isNotEmpty)
-        .toList(growable: false);
-    final pages = Paginator(wordsPerPage: _kWordsPerPage).paginate(paragraphs);
-    final out = pages.isEmpty
-        ? const [ReaderPage(paragraphs: ['(empty section)'])]
-        : pages;
+    final paragraphs = splitSegmentParagraphsWithOffsets(seg.text);
+    final pages =
+        Paginator(wordsPerPage: _wordsPerPage).paginateWithOffsets(paragraphs);
+    final out = pages.isEmpty ? const [ReaderPage.emptySection()] : pages;
     _pagesBySegment[seg.id] = out;
     return out;
   }
@@ -293,9 +358,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _rebuildFlatIndex() {
     _flatIndex.clear();
     _segPageOffsets.clear();
+    _segmentIndexById.clear();
     var offset = 0;
     for (var i = 0; i < _book.segments.length; i++) {
       _segPageOffsets.add(offset);
+      _segmentIndexById[_book.segments[i].id] = i;
       final pages = _pagesForSegment(_book.segments[i]);
       for (var p = 0; p < pages.length; p++) {
         _flatIndex.add((seg: i, page: p));
@@ -306,7 +373,227 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   int _globalIndex(int seg, int page) => _segPageOffsets[seg] + page;
 
+  void _rebuildTracker({required bool allowFollow}) {
+    final map = _alignment;
+    _tracker =
+        map == null ? null : ReadAlongTracker(map, segments: _book.segments);
+    _syncReadAlongStream();
+    _syncReadAlong(allowFollow: allowFollow);
+  }
+
+  bool get _shouldStreamReadAlong =>
+      _player.isPlaying &&
+      _tracker != null &&
+      widget.readAlongMode != ReadAlongMode.off;
+
+  void _syncReadAlongStream() {
+    if (_shouldStreamReadAlong) {
+      _readAlongPosSub ??= _player.createReadAlongPositionStream().listen(
+        (pos) {
+          if (!mounted) return;
+          _syncReadAlong(position: pos, allowFollow: true);
+        },
+      );
+    } else {
+      _readAlongPosSub?.cancel();
+      _readAlongPosSub = null;
+    }
+  }
+
+  void _onPlayerChanged() {
+    if (!mounted) return;
+    final wasStreaming = _readAlongPosSub != null;
+    _syncReadAlongStream();
+    final isStreaming = _readAlongPosSub != null;
+    if (!isStreaming) {
+      // Paused, stopped, unaligned, or read-along off: update highlight on
+      // seeks/loads without driving page follow.
+      _syncReadAlong(position: _player.position, allowFollow: false);
+    } else if (!wasStreaming) {
+      // Transitioned into active playback: sync immediately before the first
+      // high-cadence stream tick arrives. Subsequent playing ticks come
+      // exclusively from `_readAlongPosSub` so only one position producer
+      // drives highlight and follow.
+      _syncReadAlong(position: _player.position, allowFollow: true);
+    }
+  }
+
+  void _syncReadAlong({Duration? position, required bool allowFollow}) {
+    final tracker = _tracker;
+    final mode = widget.readAlongMode;
+    if (tracker == null || mode == ReadAlongMode.off) {
+      _readAlongController.update(null, ReadAlongMode.off);
+      return;
+    }
+    final pos = position ?? _player.position;
+    // `just_audio`'s `position` is already actual media source time
+    // (extrapolated by `elapsed * speed` since the last native snapshot) and
+    // neither `just_audio` nor `just_audio_media_kit` exposes an uncompensated
+    // output-latency getter (ExoPlayer's AudioTrackPositionTracker and libmpv's
+    // `time-pos` already track presented audio time). Pass media seconds
+    // directly without multiplying by speed, with 0 output latency.
+    final positionSeconds =
+        pos.inMicroseconds / Duration.microsecondsPerSecond;
+
+    final pendingSeek = _pendingSeekTargetSeconds;
+    if (pendingSeek != null) {
+      final arrived = (positionSeconds - pendingSeek).abs() <= 1.5;
+      final timedOut = _pendingSeekDeadline != null &&
+          !_now().isBefore(_pendingSeekDeadline!);
+      if (arrived) {
+        _pendingSeekTargetSeconds = null;
+        _pendingSeekDeadline = null;
+        _followSuspendedUntil = null;
+      } else if (timedOut) {
+        _pendingSeekTargetSeconds = null;
+        _pendingSeekDeadline = null;
+      } else {
+        // Ignore stale pre-seek ticks until the player reports near `t` so
+        // follow cannot jump back to the pre-seek page.
+        return;
+      }
+    }
+
+    final highlight = tracker.highlightAt(
+      positionSeconds: positionSeconds,
+      playbackRate: _player.rate,
+      mode: mode,
+      outputLatencySeconds: 0,
+    );
+    _readAlongController.update(highlight, mode);
+    if (allowFollow && highlight != null) {
+      _maybeFollowHighlight(highlight);
+    }
+  }
+
+  void _suspendFollow() {
+    _followSuspendedUntil = _now().add(_kManualFollowSuspend);
+  }
+
+  void _onUserTurnInteraction() {
+    _followTurnGen++;
+    _pendingFollowTurn = null;
+    _pendingSeekTargetSeconds = null;
+    _pendingSeekDeadline = null;
+    _suspendFollow();
+  }
+
+  void _onSelectionActiveChanged(bool active) {
+    _activeSelectionCount =
+        math.max(0, _activeSelectionCount + (active ? 1 : -1));
+  }
+
+  int _displayedPageAnchor() {
+    final raw = _pageController.hasClients
+        ? _pageController.page
+        : _globalIndex(_segmentIndex, _pageInChapter);
+    final clamped =
+        _flatIndex.isEmpty ? 0 : raw.clamp(0, _flatIndex.length - 1);
+    return _spreadMode ? (clamped & ~1) : clamped;
+  }
+
+  bool _isGlobalPageVisible(int globalPage, {required int anchor}) =>
+      _spreadMode
+          ? (globalPage == anchor || globalPage == anchor + 1)
+          : (globalPage == anchor);
+
+  int? _pageInSegmentForWord(TextSegment seg, int wordIndex) {
+    final pages = _pagesForSegment(seg);
+    if (pages.isEmpty) return null;
+    var lo = 0;
+    var hi = pages.length - 1;
+    var best = 0;
+    var hasWords = false;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      final start = pages[mid].firstWordIndex;
+      if (start == null) return null;
+      hasWords = true;
+      if (start <= wordIndex) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return hasWords ? best : null;
+  }
+
+  int? _globalPageForWord(String segmentId, int wordIndex) {
+    final segIdx = _segmentIndexById[segmentId];
+    if (segIdx == null) return null;
+    final pageInSeg = _pageInSegmentForWord(_book.segments[segIdx], wordIndex);
+    if (pageInSeg == null) return null;
+    return _globalIndex(segIdx, pageInSeg);
+  }
+
+  void _maybeFollowHighlight(ReadAlongHighlight highlight) {
+    if (!_player.isPlaying || widget.readAlongMode == ReadAlongMode.off) {
+      return;
+    }
+    if (_flatIndex.isEmpty) return;
+    if (_pageController.isUserInteracting || _isFollowHeldByUi) return;
+
+    final targetGlobal =
+        _globalPageForWord(highlight.segmentId, highlight.wordIndex);
+    if (targetGlobal == null) return;
+
+    final currentAnchor = _displayedPageAnchor();
+    if (_isGlobalPageVisible(targetGlobal, anchor: currentAnchor)) {
+      // Highlight is back on the displayed page/spread: resume following.
+      _followSuspendedUntil = null;
+      return;
+    }
+
+    final suspendedUntil = _followSuspendedUntil;
+    if (suspendedUntil != null) {
+      if (_now().isBefore(suspendedUntil)) return;
+      _followSuspendedUntil = null;
+    }
+
+    final targetAnchor = _spreadMode ? (targetGlobal & ~1) : targetGlobal;
+    if (targetAnchor == currentAnchor) return;
+    if (_pendingFollowTurn?.page == targetAnchor) return;
+
+    if (_pageController.hasClients) {
+      final gen = ++_followTurnGen;
+      _pendingFollowTurn = (page: targetAnchor, gen: gen);
+      unawaited(
+        _pageController.animateToPage(targetAnchor).whenComplete(() {
+          if (_pendingFollowTurn?.gen == gen) {
+            _pendingFollowTurn = null;
+          }
+        }),
+      );
+    } else {
+      _jumpToGlobalPage(targetAnchor, fromFollow: true);
+    }
+  }
+
+  void _jumpToGlobalPage(int targetAnchor, {required bool fromFollow}) {
+    if (targetAnchor < 0 || targetAnchor >= _flatIndex.length) return;
+    final m = _flatIndex[targetAnchor];
+    _followTurnGen++;
+    _pendingFollowTurn = null;
+    if (!fromFollow) {
+      _suspendFollow();
+    }
+    setState(() {
+      _segmentIndex = m.seg;
+      _pageInChapter = m.page;
+    });
+    if (_pageController.hasClients) {
+      _pageController.jumpToPage(targetAnchor);
+    }
+    // Follow jumps (including live scrubber drags while playing) rely on the
+    // 2 s progress timer and dispose() to avoid hammering disk per tick.
+    if (!fromFollow) {
+      _persistProgress();
+    }
+  }
+
   void _goToSegment(int i, {bool toLastPage = false}) {
+    _onUserTurnInteraction();
     final pages = _pagesForSegment(_book.segments[i]);
     final targetPage = toLastPage ? pages.length - 1 : 0;
     setState(() {
@@ -321,16 +608,23 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   void _onPageChanged(int idx) {
     if (idx < 0 || idx >= _flatIndex.length) return;
+    final wasFollowDriven = _pendingFollowTurn?.page == idx;
+    if (wasFollowDriven) {
+      _pendingFollowTurn = null;
+    } else {
+      _suspendFollow();
+    }
     final m = _flatIndex[idx];
     setState(() {
       if (m.seg != _segmentIndex) _segmentIndex = m.seg;
       _pageInChapter = m.page;
     });
-    // Persist immediately on every turn — the 2-second timer alone misses
+    // Persist immediately on manual turns — the 2-second timer alone misses
     // saves when the user flips a page and backs out of the reader inside
-    // that window. dispose's `_persistProgress` is async and races against
-    // the widget tear-down, so the safest place to commit is here.
-    _persistProgress();
+    // that window. Follow turns rely on the 2-second timer + dispose.
+    if (!wasFollowDriven) {
+      _persistProgress();
+    }
   }
 
   /// Swap `_pageController` to match the new spread mode. Old controller
@@ -338,6 +632,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
   /// a valid client during the build that triggered the swap.
   void _swapControllerForMode(bool spread) {
     final old = _pageController;
+    _followTurnGen++;
+    _pendingFollowTurn = null;
     final globalIdx = _globalIndex(_segmentIndex, _pageInChapter);
     _pageController = CurlPageController(
       initialPage: spread ? globalIdx & ~1 : globalIdx,
@@ -451,6 +747,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           // "Re-align" against stale word anchors.
           _alignment = null;
         });
+        _rebuildTracker(allowFollow: false);
         await _player.loadFile(
           updated.audioPath!,
           bookId: _book.id,
@@ -510,6 +807,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           _book = restored.book;
           _alignment = restored.map;
         });
+        _rebuildTracker(allowFollow: true);
         _showAudioMessage(
           restored.transcriptCacheFailed
               ? 'Sync restored. The transcript could not be cached.'
@@ -579,6 +877,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           _aligning = false;
           _showAlignFullscreen = false;
         });
+        _rebuildTracker(allowFollow: true);
         // Visible completion feedback. Without this the fullscreen
         // dismisses and the reader looks identical to before so the user
         // can't tell anything happened. Distinguish 0-anchor outcomes
@@ -605,21 +904,23 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
-  Future<void> _seekToParagraph(
-      TextSegment segment, int paragraphIndex, String paragraphText) {
-    if (_alignment == null) return Future.value();
-    final approxOffset = segment.text.indexOf(paragraphText);
-    final wordsBefore = approxOffset < 0
-        ? 0
-        : tokenizeWords(segment.text.substring(0, approxOffset)).length;
+  Future<void> _seekToParagraph(TextSegment segment, int startWordIndex) async {
+    if (_alignment == null) return;
     final t = AlignmentService.seekTimeForParagraph(
       _alignment!,
       segments: _book.segments,
       segmentId: segment.id,
-      wordIndex: wordsBefore,
+      wordIndex: startWordIndex,
     );
-    if (t == null) return Future.value();
-    return _player.seekSeconds(t).then((_) => _player.play());
+    if (t == null) return;
+    // Hold follow against stale pre-seek ticks until playback reports near `t`
+    // (or a short timeout elapses), then clear manual suspension so follow
+    // resumes cleanly from the tapped paragraph.
+    _pendingSeekTargetSeconds = t;
+    _pendingSeekDeadline = _now().add(const Duration(seconds: 2));
+    await _player.seekSeconds(t);
+    if (!mounted) return;
+    await _player.play();
   }
 
   void _showChapters() => showReaderChapterSheet(
@@ -801,18 +1102,28 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // Map (chapter pageIdx, paragraph idx within page) -> absolute
   // paragraph index in the segment, accounting for continuation flags
   // so annotations survive re-pagination at different page sizes.
+  // Preserve legacy paragraph-index keys (including continuation pages) so
+  // existing saved annotations stay addressable in the `...` menu. Read-along
+  // word offsets use `PagedParagraph.startWordIndex` directly and do not
+  // depend on this index.
   int _absoluteParagraphIndex(
       TextSegment segment, int pageIdxInChapter, int pIndexInPage) {
     final pages = _pagesForSegment(segment);
     var idx = 0;
     for (var i = 0; i < pageIdxInChapter; i++) {
-      idx += pages[i].paragraphs.length;
+      idx += pages[i].items.length;
       if (pages[i].endsContinuation) idx -= 1;
     }
     idx += pIndexInPage;
     if (pages[pageIdxInChapter].startsContinuation) idx -= 1;
     return idx;
   }
+
+  int _paragraphStartWordIndex(
+      TextSegment segment, int pageIdxInChapter, int pIndexInPage) =>
+      _pagesForSegment(segment)[pageIdxInChapter]
+          .items[pIndexInPage]
+          .startWordIndex;
 
   Future<void> _onParagraphLongPress(int segIdx, int pageIdxInChapter,
       int pIndexInPage, String text, Offset globalPos) async {
@@ -821,12 +1132,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final absoluteIdx =
         _absoluteParagraphIndex(segment, pageIdxInChapter, pIndexInPage);
 
-    final action = await _showSelectionMenu(
-      context: context,
-      anchor: globalPos,
-      hasAlignment: _alignment != null,
-      existing: _annotations.forParagraph(segId, absoluteIdx),
-    );
+    _ParaAction? action;
+    _paragraphMenuOpen = true;
+    try {
+      action = await _showSelectionMenu(
+        context: context,
+        anchor: globalPos,
+        hasAlignment: _alignment != null,
+        existing: _annotations.forParagraph(segId, absoluteIdx),
+      );
+    } finally {
+      _paragraphMenuOpen = false;
+    }
     if (action == null || !mounted) return;
 
     final colors = context.colors;
@@ -853,7 +1170,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
         ));
       case _ParaActionType.note:
         if (!mounted) return;
-        final note = await _promptForNote(initial: null);
+        String? note;
+        _paragraphMenuOpen = true;
+        try {
+          note = await _promptForNote(initial: null);
+        } finally {
+          _paragraphMenuOpen = false;
+        }
         if (note != null && note.isNotEmpty) {
           await _annotations.add(Annotation(
             id: id,
@@ -867,7 +1190,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
           ));
         }
       case _ParaActionType.play:
-        await _seekToParagraph(segment, absoluteIdx, text);
+        await _seekToParagraph(
+          segment,
+          _paragraphStartWordIndex(segment, pageIdxInChapter, pIndexInPage),
+        );
       case _ParaActionType.playNeedsAlign:
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -928,7 +1254,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
         ));
       case _ParaActionType.note:
         if (!mounted) return;
-        final note = await _promptForNote(initial: null);
+        String? note;
+        _paragraphMenuOpen = true;
+        try {
+          note = await _promptForNote(initial: null);
+        } finally {
+          _paragraphMenuOpen = false;
+        }
         if (note != null && note.isNotEmpty) {
           await _annotations.add(Annotation(
             id: id,
@@ -998,7 +1330,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final step = (_spreadMode ? 2 : 1) * direction;
     final target = _pageController.effectivePage + step;
     if (target < 0 || target >= _flatIndex.length) return;
-    _pageController.animateToPage(target, fromUser: true);
+    unawaited(_pageController.animateToPage(target, fromUser: true));
   }
 
   KeyEventResult _handleReaderKey(FocusNode _, KeyEvent event) {
@@ -1176,6 +1508,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       pageInsets: const EdgeInsets.fromLTRB(12, 12, 12, 8),
       onPageChanged: _onPageChanged,
       onMiddleTap: () => setState(() => _chromeShown = !_chromeShown),
+      onUserTurnInteraction: _onUserTurnInteraction,
       pageBuilder: (leafCtx, idx) {
         if (idx < 0 || idx >= _flatIndex.length) {
           return Container(color: colors.canvas);
@@ -1226,6 +1559,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
         chapterLabel: _displayChapterLabel(m.seg),
         annotations: _annotations,
         segmentId: seg.id,
+        readAlongController: _readAlongController,
+        onSelectionActiveChanged: _onSelectionActiveChanged,
         onParagraphLongPress: (pIdx, text, globalPos) =>
             _onParagraphLongPress(m.seg, m.page, pIdx, text, globalPos),
         onSelectionAction: (pIdx, text, start, end, type) =>
