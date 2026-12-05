@@ -54,7 +54,7 @@ struct LibraryView: View {
             }
             .fileImporter(
                 isPresented: $showingImporter,
-                allowedContentTypes: importContentTypes
+                allowedContentTypes: ebookContentTypes
             ) { result in
                 handleImportPicker(result)
             }
@@ -253,18 +253,18 @@ struct LibraryView: View {
         .background(Theme.canvas)
     }
 
+    private var ebookContentTypes: [UTType] {
+        let extensions = EBookImporterRegistry.supportedExtensions + EBookImporterRegistry.scrivenerExtensions
+        let fileTypes = extensions.compactMap { UTType(filenameExtension: $0) }
+        // Extension lookup defaults to public.data and can miss a Scrivener package.
+        let projectType = UTType("com.literatureandlatte.scrivener3.scriv")
+        // Let the importer explain unknown regular files.
+        return [.data] + fileTypes + [projectType].compactMap { $0 }
+    }
+
     private var gridColumns: [GridItem] {
         let count = horizontalSizeClass == .regular ? 4 : 2
         return Array(repeating: GridItem(.flexible(), spacing: 24, alignment: .top), count: count)
-    }
-
-    /// AZW3 / KF8 deliberately omitted — the in-tree MOBI parser throws on KF8.
-    private var importContentTypes: [UTType] {
-        var types: [UTType] = [.epub, .pdf]
-        if let mobi = UTType(filenameExtension: "mobi") { types.append(mobi) }
-        if let prc = UTType(filenameExtension: "prc") { types.append(prc) }
-        if let azw = UTType(filenameExtension: "azw") { types.append(azw) }
-        return types
     }
 
     private func handleImportPicker(_ result: Result<URL, Error>) {
@@ -321,14 +321,15 @@ struct LibraryView: View {
     }
 
     private func handleOpenURL(_ url: URL) {
-        let ext = url.pathExtension.lowercased()
-        let audioExtensions: Set<String> = ["m4b", "m4a", "mp3"]
-        if audioExtensions.contains(ext) {
-            // Audiobooks attach to a book, they aren't books — there's no
-            // sensible standalone import. Tell the user where the flow lives.
-            importError = "Audiobooks attach from inside a book: open the book, then tap “Attach audiobook”."
-        } else {
+        guard AudiobookFormat.isAudioFile(url) else {
             importBook(at: url)
+            return
+        }
+        do {
+            try AudiobookFormat.validateExtension(url)
+            importError = "To attach this audiobook, open its ebook and tap “Attach…”."
+        } catch {
+            importError = error.localizedDescription
         }
     }
 

@@ -15,6 +15,7 @@ import '../alignment/sync_backup.dart';
 import '../annotations/annotation_store.dart';
 import '../annotations/annotation_types.dart';
 import '../audio/audio_player.dart';
+import '../formats/supported_formats.dart';
 import '../persistence/library_storage.dart';
 import '../platform/form_factor.dart';
 import '../state/library_store.dart';
@@ -678,6 +679,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     setState(() => _audioOperationInProgress = true);
     try {
       await action();
+    } on AudioAttachException catch (error) {
+      _showAudioMessage(error.message);
     } on FormatException catch (error) {
       _showAudioMessage('$failure. ${error.message}');
     } catch (error) {
@@ -689,31 +692,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _attachAudio() =>
       _performAudioAction('Could not attach audiobook', () async {
-        // Android: SAF greys out `.m4b` under `FileType.custom` (no registered
-        // MIME), so we go `FileType.audio` to get the `audio/*` view that
-        // surfaces every audiobook format. Single-file only until the
-        // MediaCodec re-mux lands (no ffmpeg on Android to stitch parts).
-        // Desktop (Linux/Windows): file_picker drives zenity/kdialog and its
-        // `audio/*` MIME filter also drops `.m4b` on most installs, so we go
-        // back to explicit extensions there. Multi-select covers mp3-folder
-        // audiobooks — parts get stitched into one file.
-        final result = Platform.isAndroid
-            ? await FilePicker.platform.pickFiles(type: FileType.audio)
-            : await FilePicker.platform.pickFiles(
-                type: FileType.custom,
-                allowedExtensions: const [
-                  'm4b',
-                  'm4a',
-                  'mp3',
-                  'wav',
-                  'aac',
-                  'flac',
-                  'ogg',
-                  'opus',
-                  'mp4',
-                ],
-                allowMultiple: true,
-              );
+        // Android uses FileType.any because SAF greys out extensions without a
+        // registered MIME type (.m4b, .m4p, .opus on some providers). Single-
+        // file on Android; desktop supports multi-select stitching using the
+        // canonical SupportedFormats.audioExtensions list.
+        final result = await FilePicker.platform.pickFiles(
+          type: SupportedFormats.audioPickerFileType(),
+          allowedExtensions: SupportedFormats.audioPickerExtensions(),
+          allowMultiple: !Platform.isAndroid,
+        );
         if (result == null || !mounted) return;
         final picks = result.files.where((file) => file.path != null).toList();
         final files = [for (final f in picks) File(f.path!)];

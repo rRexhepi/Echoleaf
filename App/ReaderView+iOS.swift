@@ -311,7 +311,9 @@ extension ReaderView {
 
     @ViewBuilder
     var iosAudioFooter: some View {
-        if showSwitchToAudioBar {
+        if attachProgress != nil {
+            attachAudiobookBar
+        } else if showSwitchToAudioBar {
             switchToAudiobookBar
         } else if book.audiobookFileURL != nil {
             AudioBarTouchView(
@@ -517,7 +519,9 @@ extension ReaderView {
 
     @ViewBuilder
     var phoneAudioBarOrAttach: some View {
-        if showSwitchToAudioBar {
+        if attachProgress != nil {
+            attachAudiobookBar
+        } else if showSwitchToAudioBar {
             switchToAudiobookBar
         } else if book.audiobookFileURL != nil {
             AudioBarTouchView(

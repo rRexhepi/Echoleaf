@@ -11,6 +11,8 @@ import '../alignment/alignment_types.dart';
 import '../alignment/sync_backup.dart';
 import '../alignment/transcript_cache.dart';
 import '../alignment/transcription_task_handler.dart';
+import '../formats/audio_format_probe.dart';
+import '../formats/supported_formats.dart';
 import '../import/ebook_importer.dart';
 import '../import/mobi_importer.dart';
 import '../import/pdf_importer.dart';
@@ -163,6 +165,14 @@ class LibraryStore extends ChangeNotifier {
   final Map<String, Future<void>> _bookWrites = {};
   final AndroidForegroundTaskClient? _foregroundTaskClient;
   final Duration _androidServicePollInterval;
+  final AudioProbeCallback _audioProbe;
+  final bool? _isAndroidOverride;
+  final String? _ebookConvertBinOverride;
+  final Future<FfmpegResult> Function({
+    required List<String> inputPaths,
+    required String outputPath,
+  })? _concatAudioOverride;
+  final void Function(Directory dir)? _onPostCommitCleanup;
   Future<void>? _androidForegroundQueue;
   bool _loaded = false;
   bool _importing = false;
@@ -176,11 +186,27 @@ class LibraryStore extends ChangeNotifier {
     @visibleForTesting AndroidForegroundTaskClient? foregroundTaskClient,
     @visibleForTesting
     Duration androidServicePollInterval = const Duration(seconds: 2),
+    @visibleForTesting AudioProbeCallback? audioProbe,
+    @visibleForTesting bool? isAndroidOverride,
+    @visibleForTesting String? ebookConvertBinOverride,
+    @visibleForTesting
+    Future<FfmpegResult> Function({
+      required List<String> inputPaths,
+      required String outputPath,
+    })? concatAudioOverride,
+    @visibleForTesting void Function(Directory dir)? onPostCommitCleanup,
   }) : storage = storage ?? alignment?.storage ?? LibraryStorage(),
        _alignment = alignment,
        _transcriptionModel = transcriptionModel,
        _foregroundTaskClient = foregroundTaskClient,
-       _androidServicePollInterval = androidServicePollInterval;
+       _androidServicePollInterval = androidServicePollInterval,
+       _audioProbe = audioProbe ?? probeAudioFile,
+       _isAndroidOverride = isAndroidOverride,
+       _ebookConvertBinOverride = ebookConvertBinOverride,
+       _concatAudioOverride = concatAudioOverride,
+       _onPostCommitCleanup = onPostCommitCleanup;
+
+  bool get _isAndroid => _isAndroidOverride ?? Platform.isAndroid;
 
   List<StoredBook> get books => List.unmodifiable(_books);
   bool get isImporting => _importing;
@@ -247,6 +273,7 @@ class LibraryStore extends ChangeNotifier {
   }
 
   String get _ebookConvertBin =>
+      _ebookConvertBinOverride ??
       Platform.environment['INK_AND_ECHO_EBOOK_CONVERT'] ??
       (Platform.isWindows ? 'ebook-convert.exe' : 'ebook-convert');
 
@@ -268,12 +295,16 @@ class LibraryStore extends ChangeNotifier {
     return 'Download from https://calibre-ebook.com/download';
   }
 
-  Future<StoredBook?> importViaCalibre(File source) async {
+  Future<StoredBook?> importViaCalibre(
+    File source, {
+    String? originalFileName,
+  }) async {
     _importing = true;
     _lastError = null;
     notifyListeners();
     Directory? tmpDir;
-    final label = source.path.split('.').last.toUpperCase();
+    final ext = SupportedFormats.extensionOf(originalFileName ?? source.path);
+    final label = ext.isEmpty ? 'Ebook' : '.${ext.toUpperCase()}';
     try {
       if (!await _isCalibreAvailable()) {
         _lastError =
@@ -289,10 +320,22 @@ class LibraryStore extends ChangeNotifier {
         tmpEpub.path,
       ]);
       if (proc.exitCode != 0 || !tmpEpub.existsSync()) {
-        _lastError =
-            '$label conversion failed (exit ${proc.exitCode}). '
-                    '${proc.stderr}'
-                .trim();
+        final rawStderr = '${proc.stderr}'.trim();
+        if (rawStderr.isNotEmpty) {
+          debugPrint('Calibre ebook-convert failed (exit ${proc.exitCode}): $rawStderr');
+        }
+        if (_looksLikeCalibreDrmError(
+          rawStderr,
+          sourcePath: source.path,
+          originalFileName: originalFileName,
+        )) {
+          _lastError = SupportedFormats.drmEbookMessage;
+        } else {
+          final tail = _calibreErrorTail(rawStderr);
+          _lastError = tail != null
+              ? '$label conversion failed: $tail'
+              : '$label conversion failed (exit ${proc.exitCode}).';
+        }
         return null;
       }
       _importing = false;
@@ -302,8 +345,12 @@ class LibraryStore extends ChangeNotifier {
           '$label conversion failed: ${e.message}. '
           '$_calibreInstallHint.';
       return null;
-    } catch (e) {
-      _lastError = '$label conversion failed: $e';
+    } on FileSystemException catch (e) {
+      _lastError = 'Could not read or save $label file (${e.message}).';
+      return null;
+    } catch (e, st) {
+      debugPrint('Calibre import error (${source.path}): $e\n$st');
+      _lastError = SupportedFormats.unreadableEbookMessage;
       return null;
     } finally {
       try {
@@ -314,16 +361,71 @@ class LibraryStore extends ChangeNotifier {
     }
   }
 
-  Future<StoredBook?> importBook(File file) {
-    final lower = file.path.toLowerCase();
-    if (lower.endsWith('.epub')) return importEPUB(file);
-    if (lower.endsWith('.mobi') ||
-        lower.endsWith('.prc') ||
-        lower.endsWith('.azw')) {
+  static final _calibreDrmPattern = RegExp(
+    r'(drmerror|'
+    r'locked by drm|'
+    r'drm[\s-]*locked|'
+    r'drm[\s-]*protected|'
+    r'protected by drm|'
+    r'has drm|'
+    r'cannot convert[^\n]*drm|'
+    r'copy[\s-]*protected|'
+    r'is encrypted|'
+    r'password[\s-]*protected|'
+    r'requires a password)',
+    caseSensitive: false,
+  );
+
+  static bool _looksLikeCalibreDrmError(
+    String stderr, {
+    String? sourcePath,
+    String? originalFileName,
+  }) {
+    var sanitized = stderr;
+    final needles = <String>{
+      if (sourcePath != null && sourcePath.isNotEmpty) sourcePath,
+      if (sourcePath != null && sourcePath.isNotEmpty)
+        sourcePath.replaceAll('\\', '/').split('/').last,
+      if (originalFileName != null && originalFileName.isNotEmpty)
+        originalFileName,
+    }.where((s) => s.isNotEmpty).toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    for (final needle in needles) {
+      sanitized = sanitized.replaceAll(needle, '');
+    }
+    return _calibreDrmPattern.hasMatch(sanitized);
+  }
+
+  static String? _calibreErrorTail(String stderr) {
+    final lines = stderr
+        .split(RegExp(r'\r?\n'))
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList();
+    if (lines.isEmpty) return null;
+    final tail = lines.last;
+    return tail.length > 180 ? '${tail.substring(0, 177)}…' : tail;
+  }
+
+  Future<StoredBook?> importBook(File file, {String? originalFileName}) async {
+    final ext = SupportedFormats.extensionOf(originalFileName ?? file.path);
+    if (!SupportedFormats.isSupportedEbookExtension(
+      ext,
+      isAndroid: _isAndroid,
+    )) {
+      _lastError = SupportedFormats.unsupportedEbookMessage(
+        ext,
+        isAndroid: _isAndroid,
+      );
+      notifyListeners();
+      return null;
+    }
+    if (ext == 'epub') return importEPUB(file);
+    if (ext == 'mobi' || ext == 'prc' || ext == 'azw') {
       return importMOBI(file);
     }
-    if (lower.endsWith('.pdf') && Platform.isAndroid) return importPDF(file);
-    return importViaCalibre(file);
+    if (ext == 'pdf' && _isAndroid) return importPDF(file);
+    return importViaCalibre(file, originalFileName: originalFileName);
   }
 
   Future<StoredBook?> importEPUB(File file) =>
@@ -345,7 +447,21 @@ class LibraryStore extends ChangeNotifier {
     _lastError = null;
     notifyListeners();
     try {
-      final imported = await importer.importBook(source);
+      final ImportedBook imported;
+      try {
+        imported = await importer.importBook(source);
+      } on ImporterError catch (e) {
+        _lastError = e.message;
+        return null;
+      } on FileSystemException catch (e) {
+        _lastError = 'Could not open this ebook file (${e.message}).';
+        return null;
+      } catch (e, st) {
+        debugPrint('ebook parse error (${source.path}): $e\n$st');
+        _lastError = SupportedFormats.unreadableEbookMessage;
+        return null;
+      }
+
       final id = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
       final dir = await storage.bookDir(id);
       final dest = File('${dir.path}/$storedFilename');
@@ -369,8 +485,12 @@ class LibraryStore extends ChangeNotifier {
       await storage.save(book);
       _books.insert(0, book);
       return book;
-    } catch (e) {
-      _lastError = e.toString();
+    } on FileSystemException catch (e) {
+      _lastError = 'Could not save this book to your library (${e.message}).';
+      return null;
+    } catch (e, st) {
+      debugPrint('ebook save error (${source.path}): $e\n$st');
+      _lastError = 'Could not save this book to your library.';
       return null;
     } finally {
       _importing = false;
@@ -380,6 +500,31 @@ class LibraryStore extends ChangeNotifier {
 
   static const _retirePrefix = '.retire-';
 
+  Future<void> _validateAudioFile(File audio, {String? fileName}) async {
+    if (!await audio.exists()) {
+      throw FileSystemException('Cannot open file', audio.path);
+    }
+    final probe = await _audioProbe(audio, fileName: fileName);
+    switch (probe.status) {
+      case AudioProbeStatus.playable:
+        return;
+      case AudioProbeStatus.drmProtected:
+        throw AudioAttachException.drmProtected(source: audio.path);
+      case AudioProbeStatus.unsupportedFormat:
+        final ext =
+            probe.detail ??
+            SupportedFormats.extensionOf(fileName ?? audio.path);
+        throw AudioAttachException.unsupportedFormat(ext, source: audio.path);
+      case AudioProbeStatus.unsupportedCodec:
+        throw AudioAttachException.unsupportedCodec(
+          isAndroid: _isAndroid,
+          source: audio.path,
+        );
+      case AudioProbeStatus.unreadable:
+        throw AudioAttachException.unreadable(source: audio.path);
+    }
+  }
+
   Future<StoredBook> attachAudio(
     StoredBook book,
     File audio, {
@@ -387,51 +532,44 @@ class LibraryStore extends ChangeNotifier {
   }) => _withAudioOperation(book, (current) async {
     final dir = await storage.bookDir(current.id);
     final sourceName = audio.uri.pathSegments.last;
-    final dot = sourceName.lastIndexOf('.');
-    final extension = dot > 0 ? sourceName.substring(dot) : '';
+    final effectiveName = originalFileName ?? sourceName;
+    await _validateAudioFile(audio, fileName: effectiveName);
+    final ext = SupportedFormats.extensionOf(effectiveName);
+    final extension = ext.isNotEmpty ? '.$ext' : '';
     final dest = File('${dir.path}/audiobook$extension');
     final incoming = File('${dir.path}/audiobook.incoming');
-    Directory? retired;
     try {
       await audio.copy(incoming.path);
-      retired = await _retireAudioSidecars(dir);
-      try {
-        await incoming.rename(dest.path);
-      } catch (_) {
-        await _restoreRetiredSidecars(dir, retired);
-        retired = null;
-        rethrow;
-      }
-      await _discardRetiredSidecars(retired);
-      retired = null;
+      return await _commitStagedAudio(
+        current: current,
+        dir: dir,
+        incomingAudio: incoming,
+        destAudio: dest,
+        originalFileName: effectiveName,
+      );
     } finally {
       if (await incoming.exists()) {
         try {
           await incoming.delete();
         } catch (_) {}
       }
-      await _discardRetiredSidecars(retired);
     }
-    final updated = await _updateBook(
-      current,
-      (latest) => _withReplacedAudio(
-        latest,
-        audioPath: dest.path,
-        originalFileName: originalFileName ?? sourceName,
-      ),
-    );
-    _clearStaleAudioFiles(dir, except: dest.uri.pathSegments.last);
-    _clearStaleRetiredDirs(dir, active: retired);
-    return updated;
   });
 
-  /// Multi-part attach (desktop): parts are ordered, stitched with ffmpeg's
-  /// concat demuxer (lossless stream copy) into `audiobook.incoming.<ext>`,
-  /// and only a successful stitch retires the old audio — same
-  /// temp-then-retire dance as the Swift app, so a failed stitch leaves the
-  /// current audiobook and its alignment untouched. Part offsets land beside
-  /// the audio in `chapters.json` (parity with Swift's AudiobookChapters).
-  Future<StoredBook> attachAudioParts(StoredBook book, List<File> parts) {
+  /// Multi-part attach (desktop): parts are validated, ordered, stitched with
+  /// ffmpeg's concat demuxer (lossless stream copy) into
+  /// `audiobook.incoming.<ext>`, and only a successful stitch + manifest save
+  /// discards the backed-up previous audio and sidecars — so any stitch,
+  /// probe, publish, or persistence failure leaves the current audiobook,
+  /// settings, chapters, and alignment untouched. Part offsets land beside the
+  /// audio in `chapters.json` (parity with Swift's AudiobookChapters).
+  Future<StoredBook> attachAudioParts(
+    StoredBook book,
+    List<File> parts,
+  ) async {
+    if (parts.isEmpty) {
+      throw const AudioAttachException.unreadable();
+    }
     if (parts.length == 1) return attachAudio(book, parts.single);
     return _withAudioOperation(
       book,
@@ -443,11 +581,15 @@ class LibraryStore extends ChangeNotifier {
     StoredBook book,
     List<File> parts,
   ) async {
+    for (final part in parts) {
+      await _validateAudioFile(part);
+    }
+
     final ordered = await orderedAudioParts(parts);
 
-    String extOf(File f) => f.path.split('.').last.toLowerCase();
+    String extOf(File f) => SupportedFormats.extensionOf(f.path);
     final ext = extOf(ordered.first);
-    if (!ordered.every((f) => extOf(f) == ext)) {
+    if (ext.isEmpty || !ordered.every((f) => extOf(f) == ext)) {
       throw const FormatException(
         'All parts must share one format — the stitch is a lossless stream copy.',
       );
@@ -459,7 +601,6 @@ class LibraryStore extends ChangeNotifier {
     if (incoming.existsSync()) incoming.deleteSync();
     if (incomingChapters.existsSync()) incomingChapters.deleteSync();
     final dest = File('${dir.path}/audiobook.$ext');
-    Directory? retired;
 
     try {
       final chapters = <Map<String, Object>>[];
@@ -476,13 +617,27 @@ class LibraryStore extends ChangeNotifier {
       }
 
       final partPaths = [for (final f in ordered) f.path];
-      final result = await FfmpegRunner.instance.concatAudio(
+      final concat = _concatAudioOverride ?? FfmpegRunner.instance.concatAudio;
+      final result = await concat(
         inputPaths: partPaths,
         outputPath: incoming.path,
       );
       if (!result.ok) {
-        throw FormatException('Stitch failed: ${result.output}');
+        debugPrint(
+          'Multi-part audio stitch failed (code ${result.code}): ${result.output}',
+        );
+        if (result.code == 127) {
+          throw const FormatException(
+            'Multi-part audiobooks require ffmpeg. Install ffmpeg and ensure '
+            'it is on PATH, or set INK_AND_ECHO_FFMPEG.',
+          );
+        }
+        throw const FormatException(
+          "Couldn't join these audio files. Multi-part stitching requires "
+          'all parts to use the same audio encoding.',
+        );
       }
+      await _validateAudioFile(incoming, fileName: 'audiobook.$ext');
 
       final partsSha256 = await _hashAudioPartsInIsolate(partPaths);
       await writeJsonFileAtomically(incomingChapters, {
@@ -490,25 +645,13 @@ class LibraryStore extends ChangeNotifier {
         'partsSha256': partsSha256,
       });
 
-      retired = await _retireAudioSidecars(dir);
-      try {
-        await incoming.rename(dest.path);
-      } catch (_) {
-        await _restoreRetiredSidecars(dir, retired);
-        retired = null;
-        rethrow;
-      }
-      await _discardRetiredSidecars(retired);
-      retired = null;
-
-      final updated = await _updateBook(
-        book,
-        (latest) => _withReplacedAudio(latest, audioPath: dest.path),
+      return await _commitStagedAudio(
+        current: book,
+        dir: dir,
+        incomingAudio: incoming,
+        destAudio: dest,
+        incomingChapters: incomingChapters,
       );
-      _clearStaleAudioFiles(dir, except: dest.uri.pathSegments.last);
-      _clearStaleRetiredDirs(dir, active: retired);
-      await incomingChapters.rename('${dir.path}/chapters.json');
-      return updated;
     } finally {
       for (final temp in [incoming, incomingChapters]) {
         if (await temp.exists()) {
@@ -517,8 +660,76 @@ class LibraryStore extends ChangeNotifier {
           } catch (_) {}
         }
       }
-      await _discardRetiredSidecars(retired);
     }
+  }
+
+  /// Atomically swaps staged audio (and optional multipart `chapters.json`)
+  /// into [dir], saves `book.json`, and keeps the previous same-extension audio
+  /// and sidecars in a same-directory `.retire-*` backup until manifest
+  /// persistence succeeds. Rolls back all installed files and restores the
+  /// backup if staging or persistence fails.
+  Future<StoredBook> _commitStagedAudio({
+    required StoredBook current,
+    required Directory dir,
+    required File incomingAudio,
+    required File destAudio,
+    File? incomingChapters,
+    String? originalFileName,
+  }) async {
+    Directory? retired;
+    var installedAudio = false;
+    var installedChapters = false;
+    final chaptersDest = File('${dir.path}/chapters.json');
+    final StoredBook updated;
+    try {
+      retired = await _retireForAudioCommit(dir, destAudio: destAudio);
+      await incomingAudio.rename(destAudio.path);
+      installedAudio = true;
+      if (incomingChapters != null) {
+        await incomingChapters.rename(chaptersDest.path);
+        installedChapters = true;
+      }
+      updated = await _updateBook(
+        current,
+        (latest) => _withReplacedAudio(
+          latest,
+          audioPath: destAudio.path,
+          originalFileName: originalFileName,
+        ),
+      );
+    } catch (_) {
+      if (installedChapters &&
+          FileSystemEntity.typeSync(chaptersDest.path, followLinks: false) ==
+              FileSystemEntityType.file) {
+        try {
+          await chaptersDest.delete();
+        } catch (_) {}
+      }
+      if (installedAudio &&
+          FileSystemEntity.typeSync(destAudio.path, followLinks: false) ==
+              FileSystemEntityType.file) {
+        try {
+          await destAudio.delete();
+        } catch (_) {}
+      }
+      await _restoreRetiredSidecars(dir, retired);
+      retired = null;
+      rethrow;
+    }
+
+    // Commit boundary crossed: book.json now points at the new audio/chapters.
+    // Post-commit cleanup is best-effort and must never trigger rollback or
+    // fail the already-committed attach.
+    try {
+      await _discardRetiredSidecars(retired);
+      retired = null;
+      _onPostCommitCleanup?.call(dir);
+      _clearStaleAudioFiles(dir, except: destAudio.uri.pathSegments.last);
+      _clearStaleRetiredDirs(dir, active: retired);
+    } catch (e) {
+      debugPrint('post-commit audio cleanup failed for ${dir.path}: $e');
+    }
+    return updated;
   }
 
   /// The parts in playback order: by track-number tag when every part
@@ -550,16 +761,21 @@ class LibraryStore extends ChangeNotifier {
     return sorted;
   }
 
-  /// Moves `chapters.json` and `alignment.json` out of [dir] into a temporary
-  /// staging directory before swapping a newly attached audiobook into place,
-  /// so a crash or failed cleanup can never pair new audio with old part
-  /// hashes or stale alignment timings. Throws without modifying the audio if
-  /// either sidecar cannot be moved.
-  Future<Directory?> _retireAudioSidecars(Directory dir) async {
-    const names = ['chapters.json', 'alignment.json'];
-    final existing = [
-      for (final name in names)
-        if (await File('${dir.path}/$name').exists()) name,
+  /// Moves `chapters.json`, `alignment.json`, and any existing same-extension
+  /// file at [destAudio] out of [dir] into a temporary same-directory backup
+  /// before swapping new audio/chapters in and saving `book.json`. Throws
+  /// without modifying the book if any file cannot be moved.
+  Future<Directory?> _retireForAudioCommit(
+    Directory dir, {
+    required File destAudio,
+  }) async {
+    final destName = destAudio.uri.pathSegments.last;
+    final candidates = <String>['chapters.json', 'alignment.json', destName];
+    final existing = <String>[
+      for (final name in candidates)
+        if (FileSystemEntity.typeSync('${dir.path}/$name', followLinks: false) ==
+            FileSystemEntityType.file)
+          name,
     ];
     if (existing.isEmpty) return null;
     final backup = await dir.createTemp(_retirePrefix);
@@ -602,7 +818,13 @@ class LibraryStore extends ChangeNotifier {
   /// partially rolled-back attachments, skipping symlinks and [active].
   void _clearStaleRetiredDirs(Directory dir, {Directory? active}) {
     final activePath = active?.path;
-    for (final entity in dir.listSync(followLinks: false)) {
+    final List<FileSystemEntity> entries;
+    try {
+      entries = dir.listSync(followLinks: false);
+    } catch (_) {
+      return;
+    }
+    for (final entity in entries) {
       if (entity is! Directory) continue;
       if (activePath != null && entity.path == activePath) continue;
       if (FileSystemEntity.typeSync(entity.path, followLinks: false) !=
@@ -621,7 +843,13 @@ class LibraryStore extends ChangeNotifier {
   /// Drops every prior `audiobook.*` file other than [except] when the new
   /// attachment uses a different extension.
   void _clearStaleAudioFiles(Directory dir, {required String except}) {
-    for (final entity in dir.listSync(followLinks: false)) {
+    final List<FileSystemEntity> entries;
+    try {
+      entries = dir.listSync(followLinks: false);
+    } catch (_) {
+      return;
+    }
+    for (final entity in entries) {
       if (entity is! File) continue;
       final name = entity.uri.pathSegments.last;
       if (name == except) continue;

@@ -40,18 +40,31 @@ sudo apt install libmpv-dev mpv
 
 Windows ships libmpv inside the build output, no host install needed.
 
-Import formats:
+## Supported formats
+
+### Ebooks
 
 | Format | Android | Windows | Linux |
 |--------|---------|---------|-------|
-| EPUB   | yes (pure Dart) | yes (pure Dart) | yes (pure Dart) |
-| MOBI / .prc / .azw | yes (pure Dart) | yes (pure Dart) | yes (pure Dart) |
-| AZW3 / KF8 | no — convert with Calibre | no — convert with Calibre | no — convert with Calibre |
-| PDF (reflowable) | yes (PDFBox via `read_pdf_text`) | yes (Calibre) | yes (Calibre) |
-| PDF (scanned / fixed-layout) | poor | poor | poor |
+| `.epub` | built in (pure Dart) | built in (pure Dart) | built in (pure Dart) |
+| `.mobi`, `.prc`, `.azw` (legacy MOBI 6 / PalmDOC) | built in (pure Dart) | built in (pure Dart) | built in (pure Dart) |
+| `.pdf` (reflowable text) | built in (PDFBox via `read_pdf_text`) | Calibre (`ebook-convert`) | Calibre (`ebook-convert`) |
+| `.azw3` (KF8), `.rtf`, `.docx`, `.lit`, `.fb2`, `.odt`, `.txt`, `.html`, `.htm` | no — convert to EPUB first | Calibre (`ebook-convert`) | Calibre (`ebook-convert`) |
+| `.scriv`, `.scrivx` (Scrivener), comic/image archives | no — export as EPUB first | no — export as EPUB first | no — export as EPUB first |
 
-PDF on desktop uses Calibre's `ebook-convert`. Install it to enable PDF
-import on Windows / Linux:
+### Audio (DRM-free)
+
+| Format | Android | Windows | Linux |
+|--------|---------|---------|-------|
+| `.m4b`, `.m4a`, `.m4p` (DRM-free only), `.mp3`, `.wav`, `.aac`, `.flac`, `.ogg`, `.opus`, `.mp4` (with an audio track) | yes (ExoPlayer + MediaExtractor/MediaCodec, single file) | yes (`libmpv` + `ffmpeg`, single file or multi-part stitch) | yes (`libmpv` + `ffmpeg`, single file or multi-part stitch) |
+
+Copy-protected (DRM) audio cannot be played. Protected `.m4p` and `.m4b` files
+(and any protected container such as `.aax`/`.aa` selected via Android's open
+picker) are rejected with a DRM message without altering any currently attached
+audio or alignment. On Windows and Linux, the file picker hides unsupported
+extensions such as `.aax` and `.aa`.
+
+PDF and additional desktop formats use Calibre's `ebook-convert`. Install it to enable Calibre conversion on Windows / Linux:
 
 - **Windows**: `winget install calibre` (or download from calibre-ebook.com)
 - **Linux**: `sudo apt install calibre` (Debian/Ubuntu) / `sudo dnf install
@@ -63,10 +76,10 @@ If `ebook-convert` isn't on `PATH`, point at it explicitly:
 export INK_AND_ECHO_EBOOK_CONVERT=/opt/calibre/ebook-convert
 ```
 
-MOBI is parsed by the bundled pure-Dart importer
-(`lib/import/mobi_importer.dart`); no Calibre needed. KF8 / .azw3 files
-(Amazon's newer Kindle format) are not yet supported by that parser —
-convert them with Calibre first.
+Legacy MOBI 6 / PalmDOC (`.mobi`, `.prc`, `.azw`) is parsed by the bundled
+pure-Dart importer (`lib/import/mobi_importer.dart`) with no Calibre needed.
+Kindle KF8 (`.azw3`) converts via Calibre on Windows and Linux; on Android,
+convert `.azw3` to EPUB first.
 
 ## Build / run
 

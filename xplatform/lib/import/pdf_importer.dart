@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:read_pdf_text/read_pdf_text.dart';
 
 import '../alignment/alignment_types.dart';
+import '../formats/supported_formats.dart';
 import 'ebook_importer.dart';
 
 // Android-only: read_pdf_text wraps PDFBox. Desktop callers go through
@@ -17,10 +18,17 @@ class PDFImporter implements EBookImporter {
     try {
       pages = await ReadPdfText.getPDFtextPaginated(file.path);
     } catch (e) {
-      throw ImporterError('Failed to open PDF: $e');
+      final lower = e.toString().toLowerCase();
+      if (lower.contains('password') ||
+          lower.contains('encrypt') ||
+          lower.contains('decrypt') ||
+          lower.contains('locked')) {
+        throw const ImporterError(SupportedFormats.drmEbookMessage);
+      }
+      throw const ImporterError(SupportedFormats.unreadableEbookMessage);
     }
     if (pages.isEmpty) {
-      throw const ImporterError('PDF has no readable pages.');
+      throw const ImporterError(SupportedFormats.unreadableEbookMessage);
     }
     final text = pages.join('\n\n');
     if (text.trim().isEmpty) {
