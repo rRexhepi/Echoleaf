@@ -13,13 +13,15 @@ import '../import/mobi_importer.dart';
 import '../import/pdf_importer.dart';
 import '../persistence/library_storage.dart';
 import '../whisper/ffmpeg_runner.dart';
+import '../whisper/transcription_model.dart';
 
 /// In-flight alignment for a single book. [stream] is a broadcast, so
 /// late subscribers should read [lastStage] for the current snapshot
 /// and listen for events from there.
 class AlignmentJob extends ChangeNotifier {
-  AlignmentJob(this.bookId);
+  AlignmentJob(this.bookId, {this.model = TranscriptionModel.standard});
   final String bookId;
+  final TranscriptionModel model;
   final _controller = StreamController<AlignStage>.broadcast();
   AlignStage _lastStage = const AlignStage('Preparing…');
   bool _completed = false;
@@ -69,18 +71,45 @@ class LibraryStore extends ChangeNotifier {
   final Map<String, AlignmentJob> _alignmentJobs = {};
   final Map<String, Completer<void>> _audioOperations = {};
   final Map<String, Future<void>> _bookWrites = {};
+  final Future<void> Function(
+    StoredBook book,
+    AlignmentJob job,
+    TranscriptionTaskRequest request,
+  )?
+  _androidForegroundRunner;
+  Future<void>? _androidForegroundQueue;
   bool _loaded = false;
   bool _importing = false;
   String? _lastError;
+  TranscriptionModel _transcriptionModel;
 
-  LibraryStore({LibraryStorage? storage, AlignmentService? alignment})
-    : storage = storage ?? alignment?.storage ?? LibraryStorage(),
-      _alignment = alignment;
+  LibraryStore({
+    LibraryStorage? storage,
+    AlignmentService? alignment,
+    TranscriptionModel transcriptionModel = TranscriptionModel.standard,
+    @visibleForTesting
+    Future<void> Function(
+      StoredBook book,
+      AlignmentJob job,
+      TranscriptionTaskRequest request,
+    )?
+    androidForegroundRunner,
+  }) : storage = storage ?? alignment?.storage ?? LibraryStorage(),
+       _alignment = alignment,
+       _transcriptionModel = transcriptionModel,
+       _androidForegroundRunner = androidForegroundRunner;
 
   List<StoredBook> get books => List.unmodifiable(_books);
   bool get isImporting => _importing;
   bool get isLoaded => _loaded;
   String? get lastError => _lastError;
+  TranscriptionModel get transcriptionModel => _transcriptionModel;
+
+  void setTranscriptionModel(TranscriptionModel model) {
+    if (_transcriptionModel == model) return;
+    _transcriptionModel = model;
+    notifyListeners();
+  }
 
   AlignmentJob? alignmentJobFor(String bookId) => _alignmentJobs[bookId];
 
@@ -149,7 +178,9 @@ class LibraryStore extends ChangeNotifier {
 
   static String get _calibreInstallHint {
     if (Platform.isLinux) return 'Install with: sudo apt install calibre';
-    if (Platform.isWindows) return 'Download from https://calibre-ebook.com/download_windows';
+    if (Platform.isWindows) {
+      return 'Download from https://calibre-ebook.com/download_windows';
+    }
     if (Platform.isMacOS) return 'Install with: brew install calibre';
     return 'Download from https://calibre-ebook.com/download';
   }
@@ -170,12 +201,15 @@ class LibraryStore extends ChangeNotifier {
       }
       tmpDir = await Directory.systemTemp.createTemp('palimp_calibre_');
       final tmpEpub = File('${tmpDir.path}/converted.epub');
-      final proc = await Process.run(
-          _ebookConvertBin, [source.path, tmpEpub.path]);
+      final proc = await Process.run(_ebookConvertBin, [
+        source.path,
+        tmpEpub.path,
+      ]);
       if (proc.exitCode != 0 || !tmpEpub.existsSync()) {
         _lastError =
             '$label conversion failed (exit ${proc.exitCode}). '
-            '${proc.stderr}'.trim();
+                    '${proc.stderr}'
+                .trim();
         return null;
       }
       _importing = false;
@@ -313,7 +347,8 @@ class LibraryStore extends ChangeNotifier {
     final ext = extOf(ordered.first);
     if (!ordered.every((f) => extOf(f) == ext)) {
       throw const FormatException(
-          'All parts must share one format — the stitch is a lossless stream copy.');
+        'All parts must share one format — the stitch is a lossless stream copy.',
+      );
     }
 
     final dir = await storage.bookDir(book.id);
@@ -324,8 +359,10 @@ class LibraryStore extends ChangeNotifier {
     var cursor = 0.0;
     for (final part in ordered) {
       final stem = _fileStem(part.path);
-      final title =
-          await FfmpegRunner.instance.probeFormatTag(part.path, 'title');
+      final title = await FfmpegRunner.instance.probeFormatTag(
+        part.path,
+        'title',
+      );
       chapters.add({
         'title': (title == null || title.isEmpty) ? stem : title,
         'startSeconds': cursor,
@@ -347,8 +384,9 @@ class LibraryStore extends ChangeNotifier {
     _clearStaleAudioArtifacts(dir, except: incoming.uri.pathSegments.last);
     final dest = File('${dir.path}/audiobook.$ext');
     incoming.renameSync(dest.path);
-    await File('${dir.path}/chapters.json')
-        .writeAsString(jsonEncode({'chapters': chapters}));
+    await File(
+      '${dir.path}/chapters.json',
+    ).writeAsString(jsonEncode({'chapters': chapters}));
 
     return _updateBook(
       book,
@@ -363,8 +401,10 @@ class LibraryStore extends ChangeNotifier {
     if (parts.length <= 1) return parts;
     final tracks = <String, int>{};
     for (final part in parts) {
-      final raw =
-          await FfmpegRunner.instance.probeFormatTag(part.path, 'track');
+      final raw = await FfmpegRunner.instance.probeFormatTag(
+        part.path,
+        'track',
+      );
       if (raw == null) continue;
       // Track tags are routinely "3/12".
       final match = RegExp(r'^\d+').firstMatch(raw.trim());
@@ -375,8 +415,10 @@ class LibraryStore extends ChangeNotifier {
         tracks.values.toSet().length == parts.length) {
       sorted.sort((a, b) => tracks[a.path]!.compareTo(tracks[b.path]!));
     } else {
-      sorted.sort((a, b) => _naturalCompare(
-          a.uri.pathSegments.last, b.uri.pathSegments.last));
+      sorted.sort(
+        (a, b) =>
+            _naturalCompare(a.uri.pathSegments.last, b.uri.pathSegments.last),
+      );
     }
     return sorted;
   }
@@ -444,27 +486,29 @@ class LibraryStore extends ChangeNotifier {
   );
 
   Future<({StoredBook book, AlignmentMap map, bool transcriptCacheFailed})>
-  importSyncBackup(
-    StoredBook book,
-    File source,
-  ) => _withAudioOperation(book, (current) async {
-    final restored = await alignment.importSyncBackup(current, source);
-    final updated = current.alignmentPath == restored.path
-        ? latestBook(current)
-        : await _updateBook(
-            current,
-            (latest) => latest.copyWith(alignmentPath: restored.path),
-          );
-    return (
-      book: updated,
-      map: restored.map,
-      transcriptCacheFailed: restored.transcriptCacheFailed,
-    );
-  });
+  importSyncBackup(StoredBook book, File source) =>
+      _withAudioOperation(book, (current) async {
+        final restored = await alignment.importSyncBackup(current, source);
+        final updated = current.alignmentPath == restored.path
+            ? latestBook(current)
+            : await _updateBook(
+                current,
+                (latest) => latest.copyWith(alignmentPath: restored.path),
+              );
+        return (
+          book: updated,
+          map: restored.map,
+          transcriptCacheFailed: restored.transcriptCacheFailed,
+        );
+      });
 
   /// Returns the existing job for [book] if one is in flight, otherwise
   /// starts a new one. Detached from the caller — survives UI disposal.
-  AlignmentJob startAlignment(StoredBook book) {
+  ///
+  /// [model] overrides [transcriptionModel] for this job only without
+  /// changing the global setting. The chosen model is snapshotted
+  /// synchronously before any async work begins.
+  AlignmentJob startAlignment(StoredBook book, {TranscriptionModel? model}) {
     final existing = _alignmentJobs[book.id];
     if (existing != null && !existing.isCompleted) return existing;
     if (_audioOperations.containsKey(book.id)) {
@@ -472,7 +516,8 @@ class LibraryStore extends ChangeNotifier {
         'An audio sync operation is already in progress.',
       );
     }
-    final job = AlignmentJob(book.id);
+    final chosenModel = model ?? _transcriptionModel;
+    final job = AlignmentJob(book.id, model: chosenModel);
     _alignmentJobs[book.id] = job;
     notifyListeners();
     // Detached: errors are routed through job._fail, not rethrown.
@@ -485,7 +530,7 @@ class LibraryStore extends ChangeNotifier {
     try {
       // Android: foreground service so the OS won't kill the isolate
       // when the app is backgrounded. Other platforms run inline.
-      if (Platform.isAndroid) {
+      if (Platform.isAndroid || _androidForegroundRunner != null) {
         await _runAlignmentViaForegroundService(book, job);
       } else {
         await _runAlignmentInline(book, job);
@@ -513,8 +558,30 @@ class LibraryStore extends ChangeNotifier {
   }
 
   Future<void> _runAlignmentInline(StoredBook book, AlignmentJob job) async {
-    await for (final stage in alignment.alignBook(book)) {
+    await for (final stage in alignment.alignBook(book, model: job.model)) {
       job._emit(stage);
+    }
+  }
+
+  /// Serializes Android foreground service ownership so only one alignment job
+  /// writes [kTranscriptionRequestTaskKey], runs service 5552, and stops it at
+  /// a time. Desktop runs inline and never enters this queue.
+  Future<void> _withAndroidForegroundServiceSlot(
+    Future<void> Function() action,
+  ) async {
+    final previous = _androidForegroundQueue;
+    final slot = Completer<void>();
+    _androidForegroundQueue = slot.future;
+    try {
+      if (previous != null) {
+        await previous;
+      }
+      await action();
+    } finally {
+      if (identical(_androidForegroundQueue, slot.future)) {
+        _androidForegroundQueue = null;
+      }
+      slot.complete();
     }
   }
 
@@ -522,65 +589,97 @@ class LibraryStore extends ChangeNotifier {
     StoredBook book,
     AlignmentJob job,
   ) async {
-    final completer = Completer<void>();
-    void callback(Object data) {
-      if (data is! String) return;
-      final msg = jsonDecode(data) as Map<String, dynamic>;
-      if (msg['bookId'] != book.id) return;
-      switch (msg['event']) {
-        case 'stage':
-          final fraction = msg['fraction'];
-          job._emit(AlignStage(
-            msg['label'] as String,
-            fraction: fraction is num ? fraction.toDouble() : null,
-          ));
-        case 'done':
-          if (!completer.isCompleted) completer.complete();
-        case 'error':
-          if (!completer.isCompleted) {
-            completer.completeError(StateError(msg['message'] as String));
-          }
-      }
-    }
-
-    FlutterForegroundTask.addTaskDataCallback(callback);
-    try {
-      await _ensureForegroundServiceInitialized();
-      final permission =
-          await FlutterForegroundTask.checkNotificationPermission();
-      if (permission != NotificationPermission.granted) {
-        final granted =
-            await FlutterForegroundTask.requestNotificationPermission();
-        if (granted != NotificationPermission.granted) {
-          // Without notification grant the OS rejects the service silently;
-          // fall back to inline so the user still gets their transcript.
-          await _runAlignmentInline(book, job);
-          return;
-        }
-      }
-      // MethodChannel args don't reach TaskHandler.onStart; round-trip
-      // the book id via the plugin's prefs store instead.
-      await FlutterForegroundTask.saveData(key: 'bookId', value: book.id);
-      final result = await FlutterForegroundTask.startService(
-        serviceId: 5552,
-        notificationTitle: 'Aligning audiobook',
-        notificationText: 'Preparing ${book.title}',
-        callback: startTranscriptionTaskHandler,
+    var fallbackInline = false;
+    await _withAndroidForegroundServiceSlot(() async {
+      final request = TranscriptionTaskRequest(
+        bookId: book.id,
+        model: job.model,
       );
-      if (result is ServiceRequestFailure) {
-        debugPrint('foreground service start failed: ${result.error}');
-        await _runAlignmentInline(book, job);
+      final customRunner = _androidForegroundRunner;
+      if (customRunner != null) {
+        try {
+          await customRunner(book, job, request);
+        } catch (e, st) {
+          debugPrint(
+            'foreground service path threw, falling back inline: $e\n$st',
+          );
+          fallbackInline = true;
+        }
         return;
       }
-      await completer.future;
-    } catch (e, st) {
-      debugPrint('foreground service path threw, falling back inline: $e\n$st');
-      await _runAlignmentInline(book, job);
-    } finally {
-      FlutterForegroundTask.removeTaskDataCallback(callback);
-      if (await FlutterForegroundTask.isRunningService) {
-        await FlutterForegroundTask.stopService();
+
+      final completer = Completer<void>();
+      void callback(Object data) {
+        if (data is! String) return;
+        final msg = jsonDecode(data) as Map<String, dynamic>;
+        if (msg['bookId'] != book.id) return;
+        switch (msg['event']) {
+          case 'stage':
+            final fraction = msg['fraction'];
+            job._emit(
+              AlignStage(
+                msg['label'] as String,
+                fraction: fraction is num ? fraction.toDouble() : null,
+              ),
+            );
+          case 'done':
+            if (!completer.isCompleted) completer.complete();
+          case 'error':
+            if (!completer.isCompleted) {
+              completer.completeError(StateError(msg['message'] as String));
+            }
+        }
       }
+
+      var serviceActive = false;
+      FlutterForegroundTask.addTaskDataCallback(callback);
+      try {
+        await _ensureForegroundServiceInitialized();
+        final permission =
+            await FlutterForegroundTask.checkNotificationPermission();
+        if (permission != NotificationPermission.granted) {
+          final granted =
+              await FlutterForegroundTask.requestNotificationPermission();
+          if (granted != NotificationPermission.granted) {
+            // Without notification grant the OS rejects the service silently;
+            // fall back inline using the snapshotted job.model.
+            fallbackInline = true;
+            return;
+          }
+        }
+        // MethodChannel args don't reach TaskHandler.onStart; round-trip
+        // bookId + model as one atomic request under a single key.
+        await FlutterForegroundTask.saveData(
+          key: kTranscriptionRequestTaskKey,
+          value: request.encode(),
+        );
+        serviceActive = true;
+        final result = await FlutterForegroundTask.startService(
+          serviceId: 5552,
+          notificationTitle: 'Aligning audiobook',
+          notificationText: 'Preparing ${book.title}',
+          callback: startTranscriptionTaskHandler,
+        );
+        if (result is ServiceRequestFailure) {
+          debugPrint('foreground service start failed: ${result.error}');
+          fallbackInline = true;
+          return;
+        }
+        await completer.future;
+      } catch (e, st) {
+        debugPrint(
+          'foreground service path threw, falling back inline: $e\n$st',
+        );
+        fallbackInline = true;
+      } finally {
+        FlutterForegroundTask.removeTaskDataCallback(callback);
+        if (serviceActive && await FlutterForegroundTask.isRunningService) {
+          await FlutterForegroundTask.stopService();
+        }
+      }
+    });
+    if (fallbackInline) {
+      await _runAlignmentInline(book, job);
     }
   }
 
@@ -640,7 +739,10 @@ class LibraryStore extends ChangeNotifier {
     return updated;
   });
 
-  Future<T> _queueBookWrite<T>(String bookId, Future<T> Function() action) async {
+  Future<T> _queueBookWrite<T>(
+    String bookId,
+    Future<T> Function() action,
+  ) async {
     final previous = _bookWrites[bookId];
     final write = () async {
       await previous;

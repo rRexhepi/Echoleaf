@@ -6,10 +6,55 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import '../persistence/library_storage.dart';
+import '../whisper/transcription_model.dart';
 import 'alignment_service.dart';
 
-/// Foreground-service isolate entry point. The book id is read from
-/// [FlutterForegroundTask]'s key/value store rather than handler args
+/// Single key carrying the atomic JSON-encoded [TranscriptionTaskRequest] into
+/// the Android foreground service isolate via [FlutterForegroundTask]'s store.
+const kTranscriptionRequestTaskKey = 'transcriptionRequest';
+
+/// Atomic book + model handoff for a single Android foreground alignment job.
+class TranscriptionTaskRequest {
+  const TranscriptionTaskRequest({required this.bookId, required this.model});
+
+  final String bookId;
+  final TranscriptionModel model;
+
+  String encode() => jsonEncode({'bookId': bookId, 'model': model.name});
+
+  /// Decodes an atomic request from [kTranscriptionRequestTaskKey], falling
+  /// back to a legacy [legacyBookId] (with [TranscriptionModel.standard]) if
+  /// an older key is present.
+  static TranscriptionTaskRequest? decode(String? raw, {String? legacyBookId}) {
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          final bookId = decoded['bookId'];
+          final modelRaw = decoded['model'];
+          if (bookId is String && bookId.isNotEmpty) {
+            return TranscriptionTaskRequest(
+              bookId: bookId,
+              model: TranscriptionModel.parse(
+                modelRaw is String ? modelRaw : null,
+              ),
+            );
+          }
+        }
+      } catch (_) {}
+    }
+    if (legacyBookId != null && legacyBookId.isNotEmpty) {
+      return TranscriptionTaskRequest(
+        bookId: legacyBookId,
+        model: TranscriptionModel.standard,
+      );
+    }
+    return null;
+  }
+}
+
+/// Foreground-service isolate entry point. The atomic request payload is read
+/// from [FlutterForegroundTask]'s key/value store rather than handler args
 /// because plain MethodChannel arguments aren't bridged into onStart.
 @pragma('vm:entry-point')
 void startTranscriptionTaskHandler() {
@@ -25,11 +70,21 @@ class _TranscriptionTaskHandler extends TaskHandler {
 
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
-    final bookId = await FlutterForegroundTask.getData<String>(key: 'bookId');
-    if (bookId == null) {
-      await _failAndStop('Missing bookId for alignment service.');
+    final requestRaw = await FlutterForegroundTask.getData<String>(
+      key: kTranscriptionRequestTaskKey,
+    );
+    final legacyBookId = requestRaw == null
+        ? await FlutterForegroundTask.getData<String>(key: 'bookId')
+        : null;
+    final request = TranscriptionTaskRequest.decode(
+      requestRaw,
+      legacyBookId: legacyBookId,
+    );
+    if (request == null) {
+      await _failAndStop('Missing alignment request for alignment service.');
       return;
     }
+    final bookId = request.bookId;
     _bookId = bookId;
 
     final storage = LibraryStorage();
@@ -44,49 +99,48 @@ class _TranscriptionTaskHandler extends TaskHandler {
     }
 
     final service = AlignmentService(storage: storage);
-    _sub = service.alignBook(book).listen(
-      (stage) {
-        final pct = stage.fraction == null
-            ? null
-            : (stage.fraction!.clamp(0.0, 1.0) * 100).round();
-        FlutterForegroundTask.updateService(
-          notificationTitle: 'Aligning audiobook',
-          notificationText: pct == null
-              ? '${stage.label} · ${book.title}'
-              : '$pct% · ${stage.label}',
+    _sub = service
+        .alignBook(book, model: request.model)
+        .listen(
+          (stage) {
+            final pct = stage.fraction == null
+                ? null
+                : (stage.fraction!.clamp(0.0, 1.0) * 100).round();
+            FlutterForegroundTask.updateService(
+              notificationTitle: 'Aligning audiobook',
+              notificationText: pct == null
+                  ? '${stage.label} · ${book.title}'
+                  : '$pct% · ${stage.label}',
+            );
+            FlutterForegroundTask.sendDataToMain(
+              jsonEncode({
+                'event': 'stage',
+                'bookId': bookId,
+                'label': stage.label,
+                'fraction': stage.fraction,
+              }),
+            );
+          },
+          onError: (Object e, StackTrace st) async {
+            debugPrint('alignment service error: $e\n$st');
+            FlutterForegroundTask.sendDataToMain(
+              jsonEncode({'event': 'error', 'bookId': bookId, 'message': '$e'}),
+            );
+            await FlutterForegroundTask.stopService();
+          },
+          onDone: () async {
+            FlutterForegroundTask.sendDataToMain(
+              jsonEncode({'event': 'done', 'bookId': bookId}),
+            );
+            await FlutterForegroundTask.stopService();
+          },
         );
-        FlutterForegroundTask.sendDataToMain(jsonEncode({
-          'event': 'stage',
-          'bookId': bookId,
-          'label': stage.label,
-          'fraction': stage.fraction,
-        }));
-      },
-      onError: (Object e, StackTrace st) async {
-        debugPrint('alignment service error: $e\n$st');
-        FlutterForegroundTask.sendDataToMain(jsonEncode({
-          'event': 'error',
-          'bookId': bookId,
-          'message': '$e',
-        }));
-        await FlutterForegroundTask.stopService();
-      },
-      onDone: () async {
-        FlutterForegroundTask.sendDataToMain(jsonEncode({
-          'event': 'done',
-          'bookId': bookId,
-        }));
-        await FlutterForegroundTask.stopService();
-      },
-    );
   }
 
   Future<void> _failAndStop(String message) async {
-    FlutterForegroundTask.sendDataToMain(jsonEncode({
-      'event': 'error',
-      'bookId': _bookId,
-      'message': message,
-    }));
+    FlutterForegroundTask.sendDataToMain(
+      jsonEncode({'event': 'error', 'bookId': _bookId, 'message': message}),
+    );
     await FlutterForegroundTask.stopService();
   }
 
