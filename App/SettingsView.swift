@@ -287,7 +287,6 @@ struct SettingsView: View {
 private struct TipJarSheet: View {
     let tipJar: TipJar
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.purchase) private var purchase
     @State private var feedback: TipJar.PurchaseFeedback?
 
     var body: some View {
@@ -295,14 +294,12 @@ private struct TipJarSheet: View {
             Form {
                 Section {
                     ForEach(tipJar.products) { product in
-                        Button {
+                        TipGroup(product: product) { quantity in
                             Task {
                                 guard !tipJar.isPurchasing else { return }
                                 feedback = nil
-                                feedback = await tipJar.purchase(product, using: purchase)
+                                feedback = await tipJar.purchase(product, quantity: quantity)
                             }
-                        } label: {
-                            LabeledContent(product.displayName, value: product.displayPrice)
                         }
                         .disabled(tipJar.isPurchasing)
                     }
@@ -316,7 +313,7 @@ private struct TipJarSheet: View {
                     case .pending:
                         Text("Your tip is pending and will complete once approved.")
                     case .failed:
-                        Text("We couldn't complete your tip. Please try again.")
+                        Text("We couldn’t confirm your tip.")
                     case nil:
                         EmptyView()
                     }
@@ -333,6 +330,29 @@ private struct TipJarSheet: View {
         }
         .tint(Theme.accent)
         .presentationDetents([.medium, .large])
+    }
+}
+
+private struct TipGroup: View {
+    let product: Product
+    let buy: (Int) -> Void
+    @State private var quantity = TipJar.quantities.lowerBound
+
+    var body: some View {
+        DisclosureGroup {
+            Stepper("Quantity \(quantity)", value: $quantity, in: TipJar.quantities)
+            Button("Tip \(formattedTotal(for: quantity))") { buy(quantity) }
+        } label: {
+            LabeledContent {
+                Text("\(product.displayPrice) to \(formattedTotal(for: TipJar.quantities.upperBound))")
+            } label: {
+                Text(product.displayName)
+            }
+        }
+    }
+
+    private func formattedTotal(for quantity: Int) -> String {
+        (product.price * Decimal(quantity)).formatted(product.priceFormatStyle)
     }
 }
 

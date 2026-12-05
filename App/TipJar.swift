@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import StoreKit
-import SwiftUI
 
 @MainActor
 @Observable
@@ -12,10 +11,12 @@ final class TipJar {
         case failed
     }
 
+    static let quantities = 1...10
+
     private static let productIDs: Set<String> = [
-        "com.rexhep.InkAndEcho.tip.small",
-        "com.rexhep.InkAndEcho.tip.medium",
-        "com.rexhep.InkAndEcho.tip.large"
+        "com.rexhep.InkAndEcho.tip.1",
+        "com.rexhep.InkAndEcho.tip.5",
+        "com.rexhep.InkAndEcho.tip.10"
     ]
 
     private(set) var products: [Product] = []
@@ -75,13 +76,13 @@ final class TipJar {
         }
     }
 
-    func purchase(_ product: Product, using purchase: PurchaseAction) async -> PurchaseFeedback? {
-        guard !isPurchasing else { return nil }
+    func purchase(_ product: Product, quantity: Int) async -> PurchaseFeedback? {
+        guard !isPurchasing, Self.quantities.contains(quantity) else { return nil }
         isPurchasing = true
         defer { isPurchasing = false }
 
         do {
-            switch try await purchase(product) {
+            switch try await product.purchase(options: [.quantity(quantity)]) {
             case .success(let result):
                 let finished = await finishVerifiedTip(result, matching: product.id)
                 return finished ? .thankYou : .failed

@@ -3,48 +3,48 @@
   "nonRenewingSubscriptions": [],
   "products": [
     {
-      "displayPrice": "1.99",
+      "displayPrice": "1.00",
       "familyShareable": false,
       "internalID": "2B27B087",
       "localizations": [
         {
           "description": "A small tip to support Ink and Echo.",
-          "displayName": "Small Tip",
+          "displayName": "Small Thanks",
           "locale": "en_US"
         }
       ],
-      "productID": "com.rexhep.InkAndEcho.tip.small",
-      "referenceName": "Small Tip",
+      "productID": "com.rexhep.InkAndEcho.tip.1",
+      "referenceName": "Small Thanks",
       "type": "Consumable"
     },
     {
-      "displayPrice": "4.99",
+      "displayPrice": "5.00",
       "familyShareable": false,
       "internalID": "68CAE472",
       "localizations": [
         {
-          "description": "A medium tip to support Ink and Echo.",
-          "displayName": "Medium Tip",
+          "description": "A big tip to support Ink and Echo.",
+          "displayName": "Big Thanks",
           "locale": "en_US"
         }
       ],
-      "productID": "com.rexhep.InkAndEcho.tip.medium",
-      "referenceName": "Medium Tip",
+      "productID": "com.rexhep.InkAndEcho.tip.5",
+      "referenceName": "Big Thanks",
       "type": "Consumable"
     },
     {
-      "displayPrice": "9.99",
+      "displayPrice": "10.00",
       "familyShareable": false,
       "internalID": "6A042997",
       "localizations": [
         {
-          "description": "A large tip to support Ink and Echo.",
-          "displayName": "Large Tip",
+          "description": "A huge tip to support Ink and Echo.",
+          "displayName": "Huge Thanks",
           "locale": "en_US"
         }
       ],
-      "productID": "com.rexhep.InkAndEcho.tip.large",
-      "referenceName": "Large Tip",
+      "productID": "com.rexhep.InkAndEcho.tip.10",
+      "referenceName": "Huge Thanks",
       "type": "Consumable"
     }
   ],
