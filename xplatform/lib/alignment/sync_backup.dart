@@ -239,12 +239,14 @@ class SyncBackup {
 }
 
 class AudioChaptersMetadata {
-  final bool isMultipart;
+  final int chapterCount;
   final List<String>? partsSha256;
 
-  const AudioChaptersMetadata({required this.isMultipart, this.partsSha256});
+  const AudioChaptersMetadata({required this.chapterCount, this.partsSha256});
 
-  static const singleFile = AudioChaptersMetadata(isMultipart: false);
+  static const singleFile = AudioChaptersMetadata(chapterCount: 0);
+
+  bool get isLegacyMultipart => partsSha256 == null && chapterCount >= 2;
 
   static Future<AudioChaptersMetadata> readNextTo(File audioFile) async {
     final file = File('${audioFile.parent.path}/chapters.json');
@@ -252,18 +254,26 @@ class AudioChaptersMetadata {
     try {
       final decoded = await readJsonFile(file);
       if (decoded is! Map<String, dynamic>) return singleFile;
-      final rawParts = decoded['partsSha256'];
-      if (rawParts is List &&
-          rawParts.length >= 2 &&
-          rawParts.every((part) => part is String && isSha256(part))) {
-        return AudioChaptersMetadata(
-          isMultipart: true,
-          partsSha256: List<String>.unmodifiable(rawParts.cast<String>()),
-        );
-      }
       final rawChapters = decoded['chapters'];
-      if (rawChapters is List && rawChapters.length >= 2) {
-        return const AudioChaptersMetadata(isMultipart: true);
+      final chapterCount =
+          rawChapters is List &&
+              rawChapters.every((entry) => entry is Map<String, dynamic>)
+          ? rawChapters.length
+          : 0;
+      final rawParts = decoded['partsSha256'];
+      if (rawParts != null) {
+        if (rawParts is List &&
+            rawParts.length >= 2 &&
+            rawParts.every((part) => part is String && isSha256(part))) {
+          return AudioChaptersMetadata(
+            chapterCount: chapterCount,
+            partsSha256: List<String>.unmodifiable(rawParts.cast<String>()),
+          );
+        }
+        return singleFile;
+      }
+      if (chapterCount >= 2) {
+        return AudioChaptersMetadata(chapterCount: chapterCount);
       }
       return singleFile;
     } catch (_) {

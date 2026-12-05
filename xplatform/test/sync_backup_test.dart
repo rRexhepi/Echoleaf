@@ -74,6 +74,8 @@ void main() {
     final actual = tokenizeWords(text);
     expect(actual.length, expected.length);
     expect(actual, expected);
+    final ranges = sentenceWordRanges('$text Next.');
+    expect(ranges.map((r) => (r.start, r.end)).toList(), [(0, 3), (3, 4)]);
   });
 
   test('seekTimeForParagraph uses shared tokenizeWords for segment offsets', () {
@@ -724,11 +726,12 @@ void main() {
     );
 
     test(
-      'reports the legacy multipart error when chapters.json lacks partsSha256',
+      'reports the legacy multipart hint only when reattaching can help, and ordinary mismatch otherwise',
       () async {
         final book = await addBook(audio: 'legacy merged audio bytes');
         final bookDir = File(book.audioPath!).parent;
-        await File('${bookDir.path}/chapters.json').writeAsString(
+        final chaptersFile = File('${bookDir.path}/chapters.json');
+        await chaptersFile.writeAsString(
           jsonEncode({
             'chapters': [
               {'title': 'Part 1', 'startSeconds': 0.0},
@@ -737,6 +740,7 @@ void main() {
           }),
         );
 
+        // Matching legacy join: backup has 2 usable part hashes and known duration.
         await expectLater(
           store.importSyncBackup(book, fixture, attachedDurationSeconds: 3.5),
           throwsA(
@@ -749,7 +753,147 @@ void main() {
             ),
           ),
         );
+
+        // Single-file backup (no partsSha256) -> ordinary mismatch.
+        final noParts = fixtureJson();
+        (noParts['audio'] as Map<String, dynamic>).remove('partsSha256');
+        await expectLater(
+          store.importSyncBackup(
+            book,
+            await writeBackup(noParts),
+            attachedDurationSeconds: 3.5,
+          ),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              'This sync backup belongs to a different audiobook file.',
+            ),
+          ),
+        );
+
+        // Backup part count differs from local chapter count -> ordinary mismatch.
+        final threeParts = fixtureJson();
+        final audioMap = threeParts['audio'] as Map<String, dynamic>;
+        audioMap['partsSha256'] = [
+          ...(audioMap['partsSha256'] as List<dynamic>),
+          '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        ];
+        await expectLater(
+          store.importSyncBackup(
+            book,
+            await writeBackup(threeParts),
+            attachedDurationSeconds: 3.5,
+          ),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              'This sync backup belongs to a different audiobook file.',
+            ),
+          ),
+        );
+
+        // Unknown backup duration (0) -> ordinary mismatch.
+        final zeroDuration = fixtureJson();
+        (zeroDuration['audio'] as Map<String, dynamic>)['durationSeconds'] = 0;
+        await expectLater(
+          store.importSyncBackup(
+            book,
+            await writeBackup(zeroDuration),
+            attachedDurationSeconds: 3.5,
+          ),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              'This sync backup belongs to a different audiobook file.',
+            ),
+          ),
+        );
+
+        // Corrupt chapters.json gives no evidence of a legacy join -> ordinary mismatch.
+        await chaptersFile.writeAsString('{not valid json');
+        await expectLater(
+          store.importSyncBackup(book, fixture, attachedDurationSeconds: 3.5),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              'This sync backup belongs to a different audiobook file.',
+            ),
+          ),
+        );
+
         expect(await cacheDirectory.exists(), isFalse);
+      },
+    );
+
+    test(
+      'single-file replacement clears previous multipart chapters.json and rolls back sidecars on swap failure',
+      () async {
+        final book = await addBook(audio: 'old merged audio');
+        final bookDir = File(book.audioPath!).parent;
+        final parts =
+            (fixtureJson()['audio'] as Map<String, dynamic>)['partsSha256']
+                as List<dynamic>;
+        final chaptersFile = File('${bookDir.path}/chapters.json');
+        final chaptersContent = jsonEncode({
+          'chapters': [
+            {'title': 'Part 1', 'startSeconds': 0.0},
+            {'title': 'Part 2', 'startSeconds': 1.75},
+          ],
+          'partsSha256': parts,
+        });
+        await chaptersFile.writeAsString(chaptersContent);
+        await store.importSyncBackup(
+          book,
+          fixture,
+          attachedDurationSeconds: 3.5,
+        );
+        final alignmentFile = File('${bookDir.path}/alignment.json');
+        expect(await alignmentFile.exists(), isTrue);
+
+        // Failed staging (missing source) leaves sidecars untouched.
+        await expectLater(
+          store.attachAudio(book, File('${temp.path}/missing.m4b')),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(await chaptersFile.readAsString(), chaptersContent);
+        expect(await alignmentFile.exists(), isTrue);
+
+        // Failed swap (blocked destination path) restores retired sidecars.
+        final blockingDir = Directory('${bookDir.path}/audiobook.blocked');
+        await blockingDir.create();
+        final blockedSource = await File(
+          '${temp.path}/new.blocked',
+        ).writeAsString('blocked audio');
+        await expectLater(
+          store.attachAudio(book, blockedSource),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(await chaptersFile.readAsString(), chaptersContent);
+        expect(await alignmentFile.exists(), isTrue);
+        await blockingDir.delete();
+
+        // Successful single-file replacement clears chapters.json and alignment.json.
+        final replacement = await File(
+          '${temp.path}/single.m4b',
+        ).writeAsString('single replacement audio');
+        final updated = await store.attachAudio(book, replacement);
+        expect(updated.alignmentPath, isNull);
+        expect(await chaptersFile.exists(), isFalse);
+        expect(await alignmentFile.exists(), isFalse);
+        await expectLater(
+          store.importSyncBackup(updated, fixture, attachedDurationSeconds: 3.5),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              'This sync backup belongs to a different audiobook file.',
+            ),
+          ),
+        );
       },
     );
 
@@ -825,6 +969,27 @@ void main() {
                 as Map<String, dynamic>;
         expect(chaptersJson['chapters'], hasLength(2));
         expect(chaptersJson['partsSha256'], expectedHashes);
+
+        // Replacing multipart audio retires old alignment and writes fresh hashes.
+        final alignmentFile = File('${bookDir.path}/alignment.json');
+        await alignmentFile.writeAsString('{}');
+        final part3 = await File(
+          '${temp.path}/Part 1.wav',
+        ).writeAsBytes(_silentWavBytes(sampleCount: 1600, fillByte: 3));
+        final part4 = await File(
+          '${temp.path}/Part 2.wav',
+        ).writeAsBytes(_silentWavBytes(sampleCount: 1600, fillByte: 4));
+        final replacementHashes = [
+          await audioSha256(part3),
+          await audioSha256(part4),
+        ];
+        final replaced = await store.attachAudioParts(updated, [part4, part3]);
+        expect(replaced.alignmentPath, isNull);
+        expect(await alignmentFile.exists(), isFalse);
+        final replacedChapters =
+            jsonDecode(await chaptersFile.readAsString())
+                as Map<String, dynamic>;
+        expect(replacedChapters['partsSha256'], replacementHashes);
       },
     );
   });

@@ -232,15 +232,21 @@ class AlignmentService {
     final hash = await audioSha256(audioFile);
     if (hash != backup.audio.sha256) {
       final chapters = await AudioChaptersMetadata.readNextTo(audioFile);
-      if (chapters.isMultipart && chapters.partsSha256 == null) {
+      final localParts = chapters.partsSha256;
+      final backupParts = backup.partsSha256;
+      final backupHasKnownDuration =
+          backup.audio.durationSeconds.isFinite &&
+          backup.audio.durationSeconds > 0;
+      if (chapters.isLegacyMultipart &&
+          backupParts != null &&
+          backupParts.length == chapters.chapterCount &&
+          backupHasKnownDuration) {
         throw const FormatException(
           'This audiobook was joined from several files before backups '
           'could recognise it. Attach the parts again, then import the '
           'backup.',
         );
       }
-      final localParts = chapters.partsSha256;
-      final backupParts = backup.partsSha256;
       final sameParts =
           localParts != null &&
           backupParts != null &&
@@ -257,8 +263,7 @@ class AlignmentService {
           'Audiobook duration is not available yet. Try again in a moment.',
         );
       }
-      if (!backup.audio.durationSeconds.isFinite ||
-          backup.audio.durationSeconds <= 0 ||
+      if (!backupHasKnownDuration ||
           (attachedDurationSeconds - backup.audio.durationSeconds).abs() >=
               1.0) {
         throw const FormatException(
