@@ -372,7 +372,7 @@ void main() {
   });
 
   group('Sentence anchors: native Dart and imported Apple/ICU maps', () {
-    test('uses Dart sentence anchors (even with Apple modelId), covers unanchored sentences, and never clamps wordIndex', () {
+    test('uses Dart sentence anchors (even with Apple modelId), covers unanchored sentences, and keeps follow aligned with underline', () {
       const text =
           'The chronometer chimed softly. '
           'He ran. '
@@ -405,9 +405,11 @@ void main() {
       )!;
       expect((s1.startWordIndex, s1.endWordIndex), (ranges[1].start, ranges[1].end - 1));
 
-      // Never clamp page-follow wordIndex back to the selected sentence when
-      // word interpolation moves ahead inside a sentence span's tail.
-      final unclamped = ReadAlongTracker(
+      // Same-segment timed-span disagreement: sentence 0 (0..3) is still open
+      // until 12.8s, while interpolated word moves to word 4 (sentence 1, 4..5)
+      // at 12.6s. Follow stays on word 4 and the underline switches to word 4's
+      // display sentence so follow never turns to a page without an underline.
+      final disputed = ReadAlongTracker(
         _map(
           words: [
             _w('ch1', 0, 10.0, end: 10.4),
@@ -425,13 +427,29 @@ void main() {
         ),
         segments: const [seg],
       );
-      final atTail = unclamped.highlightAt(
+      final insideSpan = disputed.highlightAt(
+        positionSeconds: 12.2,
+        playbackRate: 1.0,
+        mode: ReadAlongMode.sentence,
+      )!;
+      expect(insideSpan, const ReadAlongHighlight(
+        segmentId: 'ch1',
+        wordIndex: 3,
+        startWordIndex: 0,
+        endWordIndex: 3,
+      ));
+
+      final pastSpanWord = disputed.highlightAt(
         positionSeconds: 12.6,
         playbackRate: 1.0,
         mode: ReadAlongMode.sentence,
       )!;
-      expect((atTail.startWordIndex, atTail.endWordIndex), (0, 3));
-      expect(atTail.wordIndex, 4);
+      expect(pastSpanWord, const ReadAlongHighlight(
+        segmentId: 'ch1',
+        wordIndex: 4,
+        startWordIndex: 4,
+        endWordIndex: 5,
+      ));
     });
 
     test('supports sentence-only maps without word anchors', () {
@@ -641,7 +659,7 @@ void main() {
         expect(h.segmentId, 'story_0');
         expect(h.startWordIndex, greaterThanOrEqualTo(0));
         expect(h.endWordIndex, lessThan(wordCount));
-        expect(h.wordIndex, inInclusiveRange(0, wordCount - 1));
+        expect(h.wordIndex, inInclusiveRange(h.startWordIndex, h.endWordIndex), reason: 't=$t');
         expect(h.wordIndex, greaterThanOrEqualTo(prevWord), reason: 't=$t');
         expect(h.startWordIndex, greaterThanOrEqualTo(prevSentenceStart), reason: 't=$t');
         prevWord = h.wordIndex;
