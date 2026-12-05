@@ -1038,6 +1038,88 @@ void main() {
     );
 
     test(
+      'normal streamed transcription emits final words, closes cleanly, and releases its pool lease',
+      () async {
+        final chunkBytes = 1 * 16000 * 2; // 1 second of 16 kHz s16le mono
+        final pcm = Uint8List(chunkBytes * 2 + 1600); // 2 full chunks + tail
+        var chunkNum = 0;
+
+        final transcriber = WhisperTranscriber(
+          config: const WhisperConfig(
+            workerCount: 1,
+            threadsPerWorker: 2,
+            useNNAPI: false,
+          ),
+          applicationSupportDirectoryProvider: () async => temp,
+          poolSpawner:
+              ({
+                required encoderPath,
+                required decoderPath,
+                required tokensPath,
+                required useNNAPI,
+                required count,
+                required numThreadsPerWorker,
+              }) async {
+                final pool = _FakePool(
+                  tag: encoderPath,
+                  onTranscribe: () async {
+                    final idx = chunkNum++;
+                    return [
+                      AudioWord(
+                        text: 'word$idx',
+                        startSeconds: 0.1,
+                        endSeconds: 0.4,
+                        confidence: 1,
+                      ),
+                    ];
+                  },
+                );
+                spawns.add(
+                  _SpawnRecord(
+                    encoderPath: encoderPath,
+                    decoderPath: decoderPath,
+                    tokensPath: tokensPath,
+                    pool: pool,
+                  ),
+                );
+                return pool;
+              },
+        );
+
+        final stages = <TranscribeProgress>[];
+        await Future<void>(() async {
+          await for (final stage in transcriber.transcribePcmStreamForTesting(
+            Stream<List<int>>.fromIterable([pcm]),
+            model: TranscriptionModel.standard,
+            totalSeconds: 2.05,
+            chunkSeconds: 1,
+            overlapSeconds: 0,
+          )) {
+            stages.add(stage);
+          }
+        }).timeout(const Duration(seconds: 5));
+
+        expect(stages, isNotEmpty);
+        expect(stages.last.fraction, 1.0);
+        expect(stages.last.words, isNotNull);
+        expect(stages.last.words!.map((w) => w.text).toList(), [
+          'word0',
+          'word1',
+          'word2',
+        ]);
+
+        // Lease was released cleanly so switching to fast disposes standard
+        // immediately instead of blocking on a leaked lease.
+        await transcriber
+            .transcribeSamples(samples, 16000, model: TranscriptionModel.fast)
+            .timeout(const Duration(seconds: 5));
+        expect(spawns, hasLength(2));
+        expect(spawns[0].pool.disposed, isTrue);
+        await transcriber.dispose();
+      },
+    );
+
+    test(
       'queued different-model streaming job emits waiting stage and cancels promptly before acquiring pool or opening PCM',
       () async {
         final firstStarted = Completer<void>();

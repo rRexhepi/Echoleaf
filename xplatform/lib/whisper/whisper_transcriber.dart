@@ -835,9 +835,10 @@ class WhisperTranscriber {
             );
           },
         );
-        if (acquired == null || cancelCompleter.isCompleted) return;
+        if (acquired == null) return;
         final (acquiredManaged, pool) = acquired;
         managedPool = acquiredManaged;
+        if (cancelCompleter.isCompleted) return;
 
         final pcmStream = await openPcmStream();
         if (cancelCompleter.isCompleted) return;
@@ -961,24 +962,33 @@ class WhisperTranscriber {
           controller.addError(error, stackTrace);
         }
       } finally {
-        await pcmIter?.cancel();
-        if (onCleanup != null) {
-          await onCleanup();
-        }
-        if (pending.isNotEmpty) {
-          await Future.wait(
-            pending.map((c) => c.future.then<void>((_) {}, onError: (_) {})),
-          );
-          pending.clear();
-        }
-        if (managedPool != null) {
-          _releasePool(managedPool);
-        }
-        if (!controller.isClosed) {
-          await controller.close();
-        }
-        if (!finished.isCompleted) {
-          finished.complete();
+        try {
+          if (pcmIter != null) {
+            try {
+              await pcmIter.cancel();
+            } catch (_) {}
+          }
+          if (onCleanup != null) {
+            try {
+              await onCleanup();
+            } catch (_) {}
+          }
+          if (pending.isNotEmpty) {
+            await Future.wait(
+              pending.map((c) => c.future.then<void>((_) {}, onError: (_) {})),
+            );
+            pending.clear();
+          }
+        } finally {
+          if (managedPool != null) {
+            _releasePool(managedPool);
+          }
+          if (!finished.isCompleted) {
+            finished.complete();
+          }
+          if (!controller.isClosed) {
+            unawaited(controller.close());
+          }
         }
       }
     }
