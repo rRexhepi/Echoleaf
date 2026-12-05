@@ -280,25 +280,58 @@ struct ImportService {
         try Task.checkCancellation()
 
         let files = FileManager.default
+        let stagingDirectory = bookDir.appendingPathComponent("attach-\(UUID().uuidString)", isDirectory: true)
+        try files.createDirectory(at: stagingDirectory, withIntermediateDirectories: false)
+        var discardStagingDirectory = true
+        defer { if discardStagingDirectory { try? files.removeItem(at: stagingDirectory) } }
+
         let chaptersURL = AudiobookChapters.sidecar(in: bookDir)
-        let incomingChapters = bookDir.appendingPathComponent("chapters.incoming.json")
-        defer { try? files.removeItem(at: incomingChapters) }
+        let incomingChapters = stagingDirectory.appendingPathComponent("chapters.incoming.json")
         try chapters?.write(to: incomingChapters)
 
         let sourceNameURL = AudiobookSourceName.sidecar(in: bookDir)
         let mapURL = bookDir.appendingPathComponent("alignment.json")
+        let stored = bookDir.appendingPathComponent("audiobook.\(ext)")
+        let originalAudioURL = book.resolvedAudiobookURL
+        let originalFileNumber = originalAudioURL.flatMap { Self.fileNumber(at: $0) }
+        let previousMapURL = book.alignmentMapURL
+        var stagedFiles: [(original: URL, staged: URL)] = []
+        var attemptedAudioMove = false
         // A kill after replacing the audio must never pair it with the
         // old alignment or old source-part hashes.
-        for obsolete in [sourceNameURL, chaptersURL, mapURL] where files.fileExists(atPath: obsolete.path) {
-            try files.removeItem(at: obsolete)
-        }
-        book.alignmentMapURL = nil
+        do {
+            for original in [sourceNameURL, chaptersURL, mapURL] where files.fileExists(atPath: original.path) {
+                let staged = stagingDirectory.appendingPathComponent(original.lastPathComponent)
+                try files.moveItem(at: original, to: staged)
+                stagedFiles.append((original, staged))
+            }
+            book.alignmentMapURL = nil
 
-        let stored = bookDir.appendingPathComponent("audiobook.\(ext)")
-        if files.fileExists(atPath: stored.path) {
-            _ = try files.replaceItemAt(stored, withItemAt: tempURL, options: .usingNewMetadataOnly)
-        } else {
-            try files.moveItem(at: tempURL, to: stored)
+            attemptedAudioMove = true
+            if files.fileExists(atPath: stored.path) {
+                _ = try files.replaceItemAt(stored, withItemAt: tempURL, options: .usingNewMetadataOnly)
+            } else {
+                try files.moveItem(at: tempURL, to: stored)
+            }
+        } catch {
+            // Replacement can reuse the same path. Check the file identity
+            // before putting metadata for the original audio back there.
+            let originalIsStillAttached = if let originalAudioURL, let originalFileNumber {
+                Self.fileNumber(at: originalAudioURL) == originalFileNumber
+            } else {
+                false
+            }
+            if !attemptedAudioMove || originalIsStillAttached {
+                for (original, staged) in stagedFiles.reversed() {
+                    do {
+                        try files.moveItem(at: staged, to: original)
+                    } catch {
+                        discardStagingDirectory = false
+                    }
+                }
+                book.alignmentMapURL = previousMapURL
+            }
+            throw error
         }
 
         if let originalName {
@@ -309,7 +342,8 @@ struct ImportService {
         book.totalDurationSeconds = measuredDuration.isFinite ? max(0, measuredDuration) : 0
         try modelContext.save()
         if chapters != nil {
-            try files.moveItem(at: incomingChapters, to: chaptersURL)
+            // The audio is already attached. Restore can still verify its merged hash.
+            try? files.moveItem(at: incomingChapters, to: chaptersURL)
         }
 
         // Retire audio with a different extension after saving its replacement.
@@ -319,6 +353,10 @@ struct ImportService {
                 try? files.removeItem(at: entry)
             }
         }
+    }
+
+    private static func fileNumber(at url: URL) -> NSNumber? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.systemFileNumber] as? NSNumber
     }
 
     private func bookDir(for book: Book) throws -> URL {

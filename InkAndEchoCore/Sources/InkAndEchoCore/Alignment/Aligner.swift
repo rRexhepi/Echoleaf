@@ -25,6 +25,7 @@ public protocol AudioTextAligner: Sendable {
 /// without external alignment models.
 public struct WhisperAligner: AudioTextAligner {
     public let modelIdentifier: String
+    private let cache: TranscriptCache
 
     /// `base.en`: ~16× realtime on Apple silicon via Core ML + ANE; meaningfully
     /// better word recognition than tiny.en.
@@ -32,7 +33,12 @@ public struct WhisperAligner: AudioTextAligner {
 
     /// Override `modelIdentifier` for heavier models.
     public init(modelIdentifier: String = WhisperAligner.defaultModel) {
+        self.init(modelIdentifier: modelIdentifier, cache: TranscriptCache())
+    }
+
+    init(modelIdentifier: String = WhisperAligner.defaultModel, cache: TranscriptCache) {
         self.modelIdentifier = modelIdentifier
+        self.cache = cache
     }
 
     /// Transcription speed on Apple silicon (ANE), for "about N min"
@@ -75,16 +81,17 @@ public struct WhisperAligner: AudioTextAligner {
     public func align(
         audioURL: URL,
         input: AlignmentInput,
-        retranscribe: Bool = false,
+        allowOtherTranscriptModels: Bool = true,
         onPartial: (@Sendable (AlignmentMap, Double) -> Void)? = nil,
         progress: @Sendable @escaping (AlignmentStage) -> Void
     ) async throws -> AlignmentMap {
-        let cache = TranscriptCache()
         let digest = try? sha256(ofFileAt: audioURL)
         try Task.checkCancellation()
-        if let digest, let cached = cachedTranscript(forAudioSHA256: digest, cache: cache, retranscribe: retranscribe) {
+        if let digest, let cached = cache.load(
+            forAudioSHA256: digest, preferredModel: modelIdentifier, allowOtherModels: allowOtherTranscriptModels
+        ) {
             progress(.aligning)
-            let map = WhisperAligner(modelIdentifier: cached.model).alignTranscript(cached.words, input: input)
+            let map = WhisperAligner(modelIdentifier: cached.model, cache: cache).alignTranscript(cached.words, input: input)
             progress(.complete(wordsAligned: map.words.count, sentencesAligned: map.sentences.count))
             return map
         }
@@ -281,15 +288,6 @@ public struct WhisperAligner: AudioTextAligner {
         let map = alignWords(audio: audioWords, book: book, segments: input.segments)
         progress(.complete(wordsAligned: map.words.count, sentencesAligned: map.sentences.count))
         return map
-    }
-
-    /// Consult the cache before loading WhisperKit. Explicit re-alignment
-    /// runs a fresh transcription for more accurate word timing.
-    func cachedTranscript(
-        forAudioSHA256 digest: String, cache: TranscriptCache, retranscribe: Bool
-    ) -> (model: String, words: [AudioWord])? {
-        guard !retranscribe else { return nil }
-        return cache.load(forAudioSHA256: digest, preferredModel: modelIdentifier)
     }
 
     /// Anchors-per-minute below which the transcript almost certainly isn't

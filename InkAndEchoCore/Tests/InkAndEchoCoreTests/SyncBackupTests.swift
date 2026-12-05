@@ -91,6 +91,9 @@ struct SyncBackupTests {
         #expect(backup.alignment.wordTimes.isEmpty)
 
         try withAudio { audioURL, cache in
+            let nativeKey = try #require(cache.key(forAudioAt: audioURL, model: WhisperAligner.defaultModel))
+            try cache.write([AudioWord(text: "Ishmael", startSeconds: 2, endSeconds: 2.5, confidence: 0.9)], key: nativeKey)
+
             let restored = try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
             #expect(!restored.transcriptCacheFailed)
             #expect(restored.alignment.words == backup.alignment.words)
@@ -101,6 +104,7 @@ struct SyncBackupTests {
             #expect(zip(timing.starts, timing.starts.dropFirst()).allSatisfy { $0 < $1 })
             let key = try #require(cache.key(forAudioAt: audioURL, model: androidModel))
             #expect(cache.load(key: key)?.first?.text == "Call")
+            #expect(cache.load(key: nativeKey)?.map(\.startSeconds) == [2])
         }
     }
 
@@ -143,6 +147,35 @@ struct SyncBackupTests {
         try withAudio(duration: 3.5) { audioURL, cache in
             try writeChapters(beside: audioURL, parts: nil)
             #expect(throws: SyncBackupError.legacyMultipartAudio) {
+                try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
+            }
+            #expect(!FileManager.default.fileExists(atPath: cache.directory.path))
+        }
+    }
+
+    @Test func legacyMultipartAttachmentUsesOrdinaryMismatchWhenBackupCannotMatchParts() throws {
+        let backup = try SyncBackup.decode(fixture(named: "sync-backup-android.inkecho-sync"))
+        let unknownDurationBackup = try modifiedFixture { json in
+            var audio = try #require(json["audio"] as? [String: Any])
+            audio["durationSeconds"] = 0
+            json["audio"] = audio
+        }
+        try withAudio(duration: 3.5) { audioURL, cache in
+            try writeChapters(beside: audioURL, parts: nil)
+            for unusable in [backup, unknownDurationBackup] {
+                #expect(throws: SyncBackupError.audioMismatch) {
+                    try unusable.restore(forAudioAt: audioURL, input: input, cache: cache)
+                }
+            }
+            #expect(!FileManager.default.fileExists(atPath: cache.directory.path))
+        }
+    }
+
+    @Test func rejectsPartCountThatDiffersFromAttachedChapters() throws {
+        let backup = try SyncBackup.decode(fixture())
+        try withAudio(duration: 3.5) { audioURL, cache in
+            try writeChapters(beside: audioURL, parts: backup.audio.partsSha256, chapterCount: 3)
+            #expect(throws: SyncBackupError.audioMismatch) {
                 try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
             }
             #expect(!FileManager.default.fileExists(atPath: cache.directory.path))
@@ -243,36 +276,31 @@ struct SyncBackupTests {
         }
     }
 
-    @Test func normalAlignmentUsesRestoredAndroidTranscriptWhenWhisperKitCacheIsMissing() throws {
+    @Test func alignmentUsesCachedTranscriptAccordingToPolicy() async throws {
         let backup = try SyncBackup.decode(fixture(named: "sync-backup-android.inkecho-sync"))
-        try withAudio { audioURL, cache in
-            _ = try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
-            let digest = try sha256(ofFileAt: audioURL)
-            let aligner = WhisperAligner()
-            let fallback = try #require(aligner.cachedTranscript(forAudioSHA256: digest, cache: cache, retranscribe: false))
-            #expect(fallback.model == androidModel)
-            #expect(fallback.words.first?.text == "Call")
+        let (audioURL, cache) = try makeAudio()
+        defer { try? FileManager.default.removeItem(at: audioURL.deletingLastPathComponent()) }
+        let digest = try sha256(ofFileAt: audioURL)
+        let nativeModel = WhisperAligner.defaultModel
+        let aligner = WhisperAligner(cache: cache)
+        #expect(cache.load(forAudioSHA256: digest, preferredModel: nativeModel) == nil)
+        #expect(cache.load(forAudioSHA256: digest, preferredModel: nativeModel, allowOtherModels: false) == nil)
 
-            let appleKey = try #require(cache.key(forAudioAt: audioURL, model: WhisperAligner.defaultModel))
-            try cache.write([AudioWord(text: "original", startSeconds: 0, endSeconds: 1, confidence: 1)], key: appleKey)
-            let preferred = try #require(aligner.cachedTranscript(forAudioSHA256: digest, cache: cache, retranscribe: false))
-            #expect(preferred.model == WhisperAligner.defaultModel)
-            #expect(preferred.words.first?.text == "original")
-        }
-    }
+        _ = try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
+        #expect(cache.load(forAudioSHA256: digest, preferredModel: nativeModel, allowOtherModels: false) == nil)
+        let fallback = try await aligner.align(audioURL: audioURL, input: input)
+        #expect(fallback.modelIdentifier == androidModel)
+        #expect(fallback.words.first?.startSeconds == 0.75)
 
-    @Test func explicitRealignmentSkipsRestoredAndNativeTranscripts() throws {
-        let backup = try SyncBackup.decode(fixture(named: "sync-backup-android.inkecho-sync"))
-        try withAudio { audioURL, cache in
-            _ = try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
-            let digest = try sha256(ofFileAt: audioURL)
-            let aligner = WhisperAligner()
-            #expect(aligner.cachedTranscript(forAudioSHA256: digest, cache: cache, retranscribe: true) == nil)
+        let nativeKey = try #require(TranscriptCache.key(audioSHA256: digest, model: nativeModel))
+        try cache.write([AudioWord(text: "Ishmael", startSeconds: 2, endSeconds: 2.5, confidence: 0.9)], key: nativeKey)
+        let preferred = try await aligner.align(audioURL: audioURL, input: input)
+        #expect(preferred.modelIdentifier == nativeModel)
+        #expect(preferred.words.first?.startSeconds == 2)
 
-            let appleKey = try #require(cache.key(forAudioAt: audioURL, model: WhisperAligner.defaultModel))
-            try cache.write([AudioWord(text: "original", startSeconds: 0, endSeconds: 1, confidence: 1)], key: appleKey)
-            #expect(aligner.cachedTranscript(forAudioSHA256: digest, cache: cache, retranscribe: true) == nil)
-        }
+        let nativeOnly = try await aligner.align(audioURL: audioURL, input: input, allowOtherTranscriptModels: false) { _ in }
+        #expect(nativeOnly.modelIdentifier == nativeModel)
+        #expect(nativeOnly.words.first?.startSeconds == 2)
     }
 
     @Test func makeIncludesCachedTranscriptAndItsModelIdentifier() throws {
@@ -295,6 +323,27 @@ struct SyncBackupTests {
             #expect(transcript.words.map(\.text) == ["Ishmael"])
             #expect(transcript.words.map(\.start) == [0.75])
             #expect(transcript.words.map(\.end) == [1.25])
+        }
+    }
+
+    @Test func invalidPartHashesAreOmittedOnExportAndRejectedOnDecode() throws {
+        let shared = try SyncBackup.decode(fixture())
+        let invalidHashes = ["invalid", "invalid"]
+        try withAudio { audioURL, cache in
+            let backup = try SyncBackup.make(
+                app: shared.app, audioURL: audioURL, durationSeconds: shared.audio.durationSeconds,
+                originalFileName: shared.audio.originalFileName, partsSha256: invalidHashes,
+                alignment: shared.alignment, title: shared.book.title, author: shared.book.author,
+                input: input, cache: cache
+            )
+            #expect(try SyncBackup.decode(backup.encoded()).audio.partsSha256 == nil)
+        }
+        #expect(throws: SyncBackupError.invalidMetadata) {
+            try modifiedFixture { json in
+                var audio = try #require(json["audio"] as? [String: Any])
+                audio["partsSha256"] = invalidHashes
+                json["audio"] = audio
+            }
         }
     }
 
@@ -360,9 +409,14 @@ struct SyncBackupTests {
     private func withAudio(
         contents: String = "fixture audio", duration: Double? = nil, _ test: (URL, TranscriptCache) throws -> Void
     ) throws {
+        let (url, cache) = try makeAudio(contents: contents, duration: duration)
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try test(url, cache)
+    }
+
+    private func makeAudio(contents: String = "fixture audio", duration: Double? = nil) throws -> (URL, TranscriptCache) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
         let audioURL = directory.appendingPathComponent(duration == nil ? "audiobook.m4b" : "audiobook.wav")
         if let duration {
             let sampleRate = 8000.0
@@ -376,14 +430,13 @@ struct SyncBackupTests {
         } else {
             try Data(contents.utf8).write(to: audioURL)
         }
-        try test(audioURL, TranscriptCache(directory: directory.appendingPathComponent("cache", isDirectory: true)))
+        return (audioURL, TranscriptCache(directory: directory.appendingPathComponent("cache", isDirectory: true)))
     }
 
-    private func writeChapters(beside audioURL: URL, parts: [String]?) throws {
-        let chapters = AudiobookChapters(chapters: [
-            .init(title: "Part 1", startSeconds: 0),
-            .init(title: "Part 2", startSeconds: 1.5),
-        ], partsSha256: parts)
+    private func writeChapters(beside audioURL: URL, parts: [String]?, chapterCount: Int = 2) throws {
+        let chapters = AudiobookChapters(chapters: (0..<chapterCount).map { index in
+            .init(title: "Part \(index + 1)", startSeconds: Double(index) * 1.5)
+        }, partsSha256: parts)
         try chapters.write(to: AudiobookChapters.sidecar(in: audioURL.deletingLastPathComponent()))
     }
 }

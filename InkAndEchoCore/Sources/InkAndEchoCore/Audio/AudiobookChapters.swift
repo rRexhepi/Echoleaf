@@ -21,6 +21,16 @@ public struct AudiobookChapters: Codable, Sendable, Equatable {
     /// SHA-256 digests of the original files in playback order.
     public let partsSha256: [String]?
 
+    /// Source digests cover every chapter of a stitched audiobook.
+    public var validatedPartsSha256: [String]? {
+        guard let partsSha256, partsSha256.count == chapters.count, Self.areValidPartHashes(partsSha256) else { return nil }
+        return partsSha256
+    }
+
+    static func areValidPartHashes(_ parts: [String]) -> Bool {
+        parts.count >= 2 && parts.allSatisfy(isSHA256Hex)
+    }
+
     public init(chapters: [Chapter], partsSha256: [String]? = nil) {
         self.chapters = chapters
         self.partsSha256 = partsSha256

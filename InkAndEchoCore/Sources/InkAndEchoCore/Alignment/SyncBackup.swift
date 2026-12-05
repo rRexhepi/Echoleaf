@@ -127,7 +127,7 @@ public struct SyncBackup: Codable, Sendable {
                 sha256: digest,
                 durationSeconds: durationSeconds.isFinite ? max(0, durationSeconds) : 0,
                 originalFileName: originalFileName,
-                partsSha256: partsSha256
+                partsSha256: partsSha256.flatMap { AudiobookChapters.areValidPartHashes($0) ? $0 : nil }
             ),
             transcript: cached.map { Transcript(modelIdentifier: $0.model, words: $0.words.map(Word.init)) },
             alignment: alignment,
@@ -194,14 +194,15 @@ public struct SyncBackup: Codable, Sendable {
 
     private func verifyMultipartAudio(at url: URL) throws {
         let chaptersURL = AudiobookChapters.sidecar(in: url.deletingLastPathComponent())
-        guard let chapters = try? AudiobookChapters.load(from: chaptersURL), chapters.chapters.count > 1 else {
+        guard let backupParts = audio.partsSha256, audio.durationSeconds > 0,
+              let chapters = try? AudiobookChapters.load(from: chaptersURL),
+              chapters.chapters.count == backupParts.count else {
             throw SyncBackupError.audioMismatch
         }
-        guard let parts = chapters.partsSha256 else {
+        guard chapters.partsSha256 != nil else {
             throw SyncBackupError.legacyMultipartAudio
         }
-        guard parts.count == chapters.chapters.count, parts == audio.partsSha256,
-              audio.durationSeconds > 0, let file = try? AVAudioFile(forReading: url) else {
+        guard chapters.validatedPartsSha256 == backupParts, let file = try? AVAudioFile(forReading: url) else {
             throw SyncBackupError.audioMismatch
         }
         let duration = Double(file.length) / file.processingFormat.sampleRate
@@ -243,10 +244,6 @@ public struct SyncBackup: Codable, Sendable {
         }
         return sha256Hex(hasher.finalize())
     }
-
-    private static func isSHA256(_ string: String) -> Bool {
-        string.utf8.count == 64 && string.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
-    }
 }
 
 extension SyncBackup {
@@ -258,11 +255,11 @@ extension SyncBackup {
         app = try values.decode(App.self, forKey: .app)
         audio = try values.decode(Audio.self, forKey: .audio)
         book = try values.decode(Book.self, forKey: .book)
-        guard Self.isSHA256(audio.sha256), Self.isSHA256(book.wordListSha256),
+        guard isSHA256Hex(audio.sha256), isSHA256Hex(book.wordListSha256),
               audio.durationSeconds.isFinite, audio.durationSeconds >= 0 else {
             throw SyncBackupError.invalidMetadata
         }
-        if let parts = audio.partsSha256, parts.count < 2 || !parts.allSatisfy(Self.isSHA256) {
+        if let parts = audio.partsSha256, !AudiobookChapters.areValidPartHashes(parts) {
             throw SyncBackupError.invalidMetadata
         }
         transcript = try values.decodeIfPresent(Transcript.self, forKey: .transcript)

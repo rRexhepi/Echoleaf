@@ -75,7 +75,7 @@ final class AlignmentCoordinator {
     /// third, genuinely concurrent WhisperKit run).
     private var generation = 0
 
-    func start(book: Book, modelContext: ModelContext, retranscribe: Bool = false) {
+    func start(book: Book, modelContext: ModelContext, allowOtherTranscriptModels: Bool = true) {
         let bookID = book.id
         guard !hasBookFileOperation(for: bookID) else {
             showToast("An audiobook or sync backup operation is in progress for this book.")
@@ -118,7 +118,9 @@ final class AlignmentCoordinator {
             guard self.generation == myGeneration else { return }
             let service = AlignmentService(modelContext: modelContext)
             do {
-                let map = try await service.runAlignment(for: book, retranscribe: retranscribe, onPartial: { [weak self] map, coveredThrough in
+                let map = try await service.runAlignment(
+                    for: book, allowOtherTranscriptModels: allowOtherTranscriptModels
+                ) { [weak self] map, coveredThrough in
                     guard let self, self.generation == myGeneration else { return }
                     // Emissions hop to the main actor as unstructured Tasks,
                     // which aren't strictly FIFO — never let a late-arriving
@@ -127,7 +129,7 @@ final class AlignmentCoordinator {
                     self.partialMap = map
                     self.partialCoveredThrough = coveredThrough
                     self.partialRevision += 1
-                }) { [weak self] s in
+                } progress: { [weak self] s in
                     guard let self, self.generation == myGeneration else { return }
                     // Diagnostics ride the same pipe as phases but must
                     // persist — the next .transcribing would overwrite them.

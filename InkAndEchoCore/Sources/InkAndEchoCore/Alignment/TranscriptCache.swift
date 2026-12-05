@@ -53,11 +53,14 @@ struct TranscriptCache: Sendable {
         return payload.words
     }
 
-    func load(forAudioSHA256 digest: String, preferredModel: String) -> (model: String, words: [AudioWord])? {
+    func load(
+        forAudioSHA256 digest: String, preferredModel: String, allowOtherModels: Bool = true
+    ) -> (model: String, words: [AudioWord])? {
         if let key = Self.key(audioSHA256: digest, model: preferredModel),
            let words = load(key: key), !words.isEmpty {
             return (preferredModel, words)
         }
+        guard allowOtherModels else { return nil }
         let prefix = "\(digest)-"
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         for name in names.sorted() where name.hasPrefix(prefix) && name.hasSuffix(".json") {
@@ -103,4 +106,8 @@ public func sha256(ofFileAt url: URL) throws -> String {
 
 func sha256Hex(_ digest: SHA256.Digest) -> String {
     digest.map { String(format: "%02x", $0) }.joined()
+}
+
+func isSHA256Hex(_ string: String) -> Bool {
+    string.utf8.count == 64 && string.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
 }

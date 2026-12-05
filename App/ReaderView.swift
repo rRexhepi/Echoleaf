@@ -350,11 +350,11 @@ struct ReaderView: View {
         }
         .alert("Re-align audio?", isPresented: $showRealignConfirmation) {
             Button("Re-align") {
-                alignment.start(book: book, modelContext: modelContext, retranscribe: true)
+                alignment.start(book: book, modelContext: modelContext, allowOtherTranscriptModels: false)
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This transcribes the audiobook on this device for more accurate word timing.")
+            Text("Re-align uses WhisperKit for more accurate word timing. It reuses a saved WhisperKit transcript when available, or transcribes the audiobook on this device.")
         }
         .alert("Alignment failed", isPresented: Binding(
             get: { alignmentError != nil },

@@ -26,7 +26,7 @@ struct AlignmentService {
     @discardableResult
     func runAlignment(
         for book: Book,
-        retranscribe: Bool = false,
+        allowOtherTranscriptModels: Bool = true,
         onPartial: @MainActor @escaping (AlignmentMap, Double) -> Void = { _, _ in },
         progress: @MainActor @escaping (AlignmentStage) -> Void = { _ in }
     ) async throws -> AlignmentMap {
@@ -80,7 +80,7 @@ struct AlignmentService {
         let map = try await aligner.align(
             audioURL: audioURL,
             input: input,
-            retranscribe: retranscribe,
+            allowOtherTranscriptModels: allowOtherTranscriptModels,
             onPartial: { partial, coveredThrough in
                 Task { @MainActor in
                     onPartial(partial, coveredThrough)
@@ -124,7 +124,7 @@ struct AlignmentService {
         let backup = try SyncBackup.make(
             app: app, audioURL: audioURL, durationSeconds: duration,
             originalFileName: AudiobookSourceName.read(beside: audioURL),
-            partsSha256: chapters?.partsSha256,
+            partsSha256: chapters?.validatedPartsSha256,
             alignment: map, title: title, author: author, input: input
         )
         return try backup.encoded()
