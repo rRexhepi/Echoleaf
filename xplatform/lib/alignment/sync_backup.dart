@@ -34,7 +34,12 @@ class SyncBackup {
 
   factory SyncBackup.fromJson(Map<String, dynamic> json) {
     final format = json['format'];
-    if (format is! int || format != 1) {
+    if (format is! int) {
+      throw const FormatException(
+        'This file is not an Ink and Echo sync backup.',
+      );
+    }
+    if (format != 1) {
       throw const FormatException('Unsupported sync backup format.');
     }
     try {
@@ -82,7 +87,7 @@ class SyncBackup {
         ),
         partsSha256: rawParts == null
             ? null
-            : List<String>.unmodifiable(rawParts),
+            : List<String>.unmodifiable(rawParts.cast<String>()),
         transcript: transcript == null ? null : _decodeTranscript(transcript),
         alignment: json['alignment'] as Map<String, dynamic>,
         book: (
@@ -204,16 +209,67 @@ class SyncBackup {
     }
   }
 
-  static Future<SyncBackup> read(File file) => Isolate.run(() async {
-    final json = await readJsonFile(file);
-    if (json is! Map<String, dynamic>) {
-      throw const FormatException('Invalid sync backup data.');
+  static Future<SyncBackup> readFromFile(File file) async {
+    final Object? decoded;
+    try {
+      decoded = await readJsonFile(file);
+    } on FormatException {
+      throw const FormatException(
+        'This file is not an Ink and Echo sync backup.',
+      );
+    } on StateError {
+      throw const FormatException(
+        'This file is not an Ink and Echo sync backup.',
+      );
     }
-    return SyncBackup.fromJson(json);
-  });
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException(
+        'This file is not an Ink and Echo sync backup.',
+      );
+    }
+    return SyncBackup.fromJson(decoded);
+  }
 
-  Future<void> write(File file) =>
-      Isolate.run(() => writeJsonFileAtomically(file, toJson()));
+  static Future<SyncBackup> read(File file) =>
+      Isolate.run(() => readFromFile(file));
+
+  Future<void> writeToFile(File file) => writeJsonFileAtomically(file, toJson());
+
+  Future<void> write(File file) => Isolate.run(() => writeToFile(file));
+}
+
+class AudioChaptersMetadata {
+  final bool isMultipart;
+  final List<String>? partsSha256;
+
+  const AudioChaptersMetadata({required this.isMultipart, this.partsSha256});
+
+  static const singleFile = AudioChaptersMetadata(isMultipart: false);
+
+  static Future<AudioChaptersMetadata> readNextTo(File audioFile) async {
+    final file = File('${audioFile.parent.path}/chapters.json');
+    if (!await file.exists()) return singleFile;
+    try {
+      final decoded = await readJsonFile(file);
+      if (decoded is! Map<String, dynamic>) return singleFile;
+      final rawParts = decoded['partsSha256'];
+      if (rawParts is List &&
+          rawParts.length >= 2 &&
+          rawParts.every((part) => part is String && isSha256(part))) {
+        return AudioChaptersMetadata(
+          isMultipart: true,
+          partsSha256: List<String>.unmodifiable(rawParts.cast<String>()),
+        );
+      }
+      final rawChapters = decoded['chapters'];
+      if (rawChapters is List && rawChapters.length >= 2) {
+        return const AudioChaptersMetadata(isMultipart: true);
+      }
+      return singleFile;
+    } catch (_) {
+      return singleFile;
+    }
+  }
 }
 
 String bookWordListSha256(Iterable<TextSegment> segments) {
@@ -248,23 +304,25 @@ class _DigestSink implements Sink<Digest> {
 }
 
 final _invalidFileName = RegExp(r'[<>:"/\\|?*\x00-\x1f\x7f]');
-final _trailingDotsAndSpaces = RegExp(r'[. ]+$');
+final _edgeDotsAndSpace = RegExp(r'^[.\s]+|[.\s]+$');
 final _windowsDeviceName = RegExp(
   r'^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)',
   caseSensitive: false,
 );
 
 String syncBackupFileName(String title) {
-  final sanitized = title.trim().replaceAll(_invalidFileName, '_');
+  final sanitized = title
+      .replaceAll(_edgeDotsAndSpace, '')
+      .replaceAll(_invalidFileName, '_');
   final truncated = StringBuffer();
   var byteCount = 0;
   for (final rune in sanitized.runes) {
     final character = String.fromCharCode(rune);
     byteCount += utf8.encode(character).length;
-    if (byteCount > 230) break;
+    if (byteCount > 180) break;
     truncated.write(character);
   }
-  var stem = truncated.toString().replaceFirst(_trailingDotsAndSpaces, '');
+  var stem = truncated.toString().replaceAll(_edgeDotsAndSpace, '');
   if (stem.isEmpty) stem = 'Book';
   if (_windowsDeviceName.hasMatch(stem)) stem = '_$stem';
   return '$stem.inkecho-sync.json';

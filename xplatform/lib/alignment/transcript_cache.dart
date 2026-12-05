@@ -33,52 +33,67 @@ class TranscriptCache {
 
   const TranscriptCache({this.directory});
 
-  Future<File> _file(String audioHash) async {
+  Future<Directory> resolveDirectory() async =>
+      directory ??
+      Directory(
+        '${(await getApplicationSupportDirectory()).path}/transcript_cache',
+      );
+
+  static File fileForHash(Directory cacheDirectory, String audioHash) {
     if (!isSha256(audioHash)) throw ArgumentError('Invalid audio SHA-256');
-    final cache =
-        directory ??
-        Directory(
-          '${(await getApplicationSupportDirectory()).path}/transcript_cache',
-        );
-    return File('${cache.path}/$audioHash.json');
+    return File('${cacheDirectory.path}/$audioHash.json');
   }
+
+  Future<File> _file(String audioHash) async =>
+      fileForHash(await resolveDirectory(), audioHash);
+
+  static Future<AudioTranscript?> readFile(File file) async {
+    if (!await file.exists()) return null;
+    try {
+      final json = await readJsonFile(file) as Map<String, dynamic>;
+      final version = json['version'];
+      if (version is! int || version != _version) return null;
+      final storedModel = json['modelIdentifier'];
+      final model =
+          storedModel is String && isSafeTranscriptModelId(storedModel)
+          ? storedModel
+          : Aligner.defaultModelIdentifier;
+      final transcript = AudioTranscript(
+        modelIdentifier: model,
+        words: (json['words'] as List)
+            .map((word) => AudioWord.fromJson(word as Map<String, dynamic>))
+            .toList(growable: false),
+      );
+      return transcript.isUsable ? transcript : null;
+    } catch (_) {
+      // A corrupt or unreadable cache can be replaced by the next align.
+      return null;
+    }
+  }
+
+  static Future<void> writeFile(File file, AudioTranscript transcript) async {
+    await file.parent.create(recursive: true);
+    await writeJsonFileAtomically(file, {
+      'version': _version,
+      'modelIdentifier': transcript.modelIdentifier,
+      'words': transcript.words.map((word) => word.toJson()).toList(),
+    });
+  }
+
+  static Future<AudioTranscript?> _readInIsolate(File file) =>
+      Isolate.run(() => readFile(file));
+
+  static Future<void> _writeInIsolate(File file, AudioTranscript transcript) =>
+      Isolate.run(() => writeFile(file, transcript));
 
   Future<AudioTranscript?> read(String audioHash) async {
     final file = await _file(audioHash);
     if (!await file.exists()) return null;
-    return Isolate.run(() async {
-      try {
-        final json = await readJsonFile(file) as Map<String, dynamic>;
-        final version = json['version'];
-        if (version is! int || version != _version) return null;
-        final storedModel = json['modelIdentifier'];
-        final model =
-            storedModel is String && isSafeTranscriptModelId(storedModel)
-            ? storedModel
-            : Aligner.defaultModelIdentifier;
-        final transcript = AudioTranscript(
-          modelIdentifier: model,
-          words: (json['words'] as List)
-              .map((word) => AudioWord.fromJson(word as Map<String, dynamic>))
-              .toList(growable: false),
-        );
-        return transcript.isUsable ? transcript : null;
-      } catch (_) {
-        // A corrupt or unreadable cache can be replaced by the next align.
-        return null;
-      }
-    });
+    return _readInIsolate(file);
   }
 
   Future<void> write(String audioHash, AudioTranscript transcript) async {
     final file = await _file(audioHash);
-    await file.parent.create(recursive: true);
-    await Isolate.run(
-      () => writeJsonFileAtomically(file, {
-        'version': _version,
-        'modelIdentifier': transcript.modelIdentifier,
-        'words': transcript.words.map((word) => word.toJson()).toList(),
-      }),
-    );
+    await _writeInIsolate(file, transcript);
   }
 }
