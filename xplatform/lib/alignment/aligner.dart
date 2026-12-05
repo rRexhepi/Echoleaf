@@ -293,7 +293,13 @@ class WordIndexRange {
   const WordIndexRange(this.start, this.end);
 }
 
-final _wordSeparators = RegExp(r'\s+');
+// Shared word separators matching Foundation's CharacterSet.whitespacesAndNewlines
+// (26 scalars). Keep identical to InkAndEchoCore/Sources/InkAndEchoCore/Alignment/Aligner.swift.
+// Includes U+0085 (NEL) and U+200B (ZWSP); excludes U+FEFF (BOM).
+final _wordSeparators = RegExp(
+  r'[\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680'
+  r'\u2000-\u200b\u2028\u2029\u202f\u205f\u3000]+',
+);
 
 List<String> tokenizeWords(String text) =>
     text.split(_wordSeparators).where((s) => s.isNotEmpty).toList();
@@ -380,5 +386,4 @@ List<WordIndexRange> sentenceWordRanges(String text) {
   return ranges;
 }
 
-bool _isWhitespace(String ch) =>
-    ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == ' ';
+bool _isWhitespace(String ch) => _wordSeparators.hasMatch(ch);
