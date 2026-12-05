@@ -33,6 +33,8 @@ jobs:
           # package:flutter/material.dart, which fails analyze until migrated.
           flutter-version: 3.41.9
           cache: true
+      # Desktop multi-part attach shells out to ffmpeg, and its tests do too.
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
