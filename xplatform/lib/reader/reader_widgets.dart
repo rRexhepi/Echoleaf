@@ -1,12 +1,174 @@
 // part-of header
 part of 'reader_screen.dart';
 
+// Read-along highlight palette matching Apple `App/Theme.swift`:
+// - Word tint: `Theme.highlightWordSoft` — light (250, 221, 138), dark (120, 100, 62)
+// - Sentence underline: `Theme.highlightSentence` (#C7973F) in light and dark
+const _kReadAlongWordTintLight = Color.fromARGB(255, 250, 221, 138);
+const _kReadAlongWordTintDark = Color.fromARGB(255, 120, 100, 62);
+const _kReadAlongSentenceUnderline = Color.fromARGB(255, 199, 151, 63);
+
+typedef _ReadAlongRowKey = ({
+  String segmentId,
+  int startWordIndex,
+  int wordCount,
+});
+
+class _RowReadAlongState {
+  final int localStartWord;
+  final int localEndWord;
+  final ReadAlongMode mode;
+
+  const _RowReadAlongState({
+    required this.localStartWord,
+    required this.localEndWord,
+    required this.mode,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      other is _RowReadAlongState &&
+      other.localStartWord == localStartWord &&
+      other.localEndWord == localEndWord &&
+      other.mode == mode;
+
+  @override
+  int get hashCode => Object.hash(localStartWord, localEndWord, mode);
+}
+
+class _RowNotifierEntry {
+  final ValueNotifier<_RowReadAlongState?> notifier;
+  int refCount = 1;
+  _RowNotifierEntry(this.notifier);
+}
+
+/// Dispatches read-along highlight updates only to currently mounted paragraph
+/// rows whose highlight state actually changed. Unaffected paragraphs, page
+/// surfaces, and reader chrome never rebuild on audio ticks.
+class _ReadAlongHighlightController {
+  final Map<_ReadAlongRowKey, _RowNotifierEntry> _entries = {};
+  final Set<_ReadAlongRowKey> _highlightedKeys = {};
+
+  String? _segmentId;
+  int? _startWordIndex;
+  int? _endWordIndex;
+  ReadAlongMode _mode = ReadAlongMode.off;
+  bool _disposed = false;
+
+  ValueListenable<_RowReadAlongState?> acquire(_ReadAlongRowKey key) {
+    final existing = _entries[key];
+    if (existing != null) {
+      existing.refCount++;
+      return existing.notifier;
+    }
+    final initial = _stateForRow(key);
+    final entry = _RowNotifierEntry(ValueNotifier<_RowReadAlongState?>(initial));
+    _entries[key] = entry;
+    if (initial != null) {
+      _highlightedKeys.add(key);
+    }
+    return entry.notifier;
+  }
+
+  void release(_ReadAlongRowKey key) {
+    final existing = _entries[key];
+    if (existing == null) return;
+    existing.refCount--;
+    if (existing.refCount <= 0) {
+      _entries.remove(key);
+      _highlightedKeys.remove(key);
+      existing.notifier.dispose();
+    }
+  }
+
+  void update(ReadAlongHighlight? highlight, ReadAlongMode mode) {
+    if (_disposed) return;
+    final nextSeg =
+        (mode == ReadAlongMode.off || highlight == null) ? null : highlight.segmentId;
+    final nextStart = nextSeg == null ? null : highlight!.startWordIndex;
+    final nextEnd = nextSeg == null ? null : highlight!.endWordIndex;
+    final nextMode = nextSeg == null ? ReadAlongMode.off : mode;
+
+    if (nextSeg == _segmentId &&
+        nextStart == _startWordIndex &&
+        nextEnd == _endWordIndex &&
+        nextMode == _mode) {
+      return;
+    }
+
+    _segmentId = nextSeg;
+    _startWordIndex = nextStart;
+    _endWordIndex = nextEnd;
+    _mode = nextMode;
+
+    final affected = <_ReadAlongRowKey>{..._highlightedKeys};
+    if (nextSeg != null && nextStart != null && nextEnd != null) {
+      for (final key in _entries.keys) {
+        if (key.segmentId != nextSeg || key.wordCount <= 0) continue;
+        final rowEnd = key.startWordIndex + key.wordCount - 1;
+        if (rowEnd >= nextStart && key.startWordIndex <= nextEnd) {
+          affected.add(key);
+        }
+      }
+    }
+
+    for (final key in affected) {
+      final entry = _entries[key];
+      if (entry == null) {
+        _highlightedKeys.remove(key);
+        continue;
+      }
+      final nextState = _stateForRow(key);
+      if (nextState == null) {
+        _highlightedKeys.remove(key);
+      } else {
+        _highlightedKeys.add(key);
+      }
+      entry.notifier.value = nextState;
+    }
+  }
+
+  _RowReadAlongState? _stateForRow(_ReadAlongRowKey key) {
+    final seg = _segmentId;
+    final hlStart = _startWordIndex;
+    final hlEnd = _endWordIndex;
+    if (seg == null ||
+        hlStart == null ||
+        hlEnd == null ||
+        _mode == ReadAlongMode.off ||
+        key.segmentId != seg ||
+        key.wordCount <= 0) {
+      return null;
+    }
+    final rowEnd = key.startWordIndex + key.wordCount - 1;
+    final overlapStart = math.max(hlStart, key.startWordIndex);
+    final overlapEnd = math.min(hlEnd, rowEnd);
+    if (overlapStart > overlapEnd) return null;
+    return _RowReadAlongState(
+      localStartWord: overlapStart - key.startWordIndex,
+      localEndWord: overlapEnd - key.startWordIndex,
+      mode: _mode,
+    );
+  }
+
+  /// Stops further updates during parent teardown; individual row notifiers
+  /// dispose as each mounted row's `dispose` calls [release].
+  void markDisposed() {
+    _disposed = true;
+    _segmentId = null;
+    _startWordIndex = null;
+    _endWordIndex = null;
+    _mode = ReadAlongMode.off;
+  }
+}
+
 class _PageView extends StatelessWidget {
   final ReaderPage page;
   final int pageIdx;
   final String chapterLabel;
   final AnnotationStore annotations;
   final String segmentId;
+  final _ReadAlongHighlightController? readAlongController;
   final void Function(int pIndexInPage, String text, Offset globalPos)
       onParagraphLongPress;
   final void Function(int pIndexInPage, String text, int start, int end,
@@ -18,6 +180,7 @@ class _PageView extends StatelessWidget {
     required this.chapterLabel,
     required this.annotations,
     required this.segmentId,
+    this.readAlongController,
     required this.onParagraphLongPress,
     this.onSelectionAction,
   });
@@ -62,6 +225,14 @@ class _PageView extends StatelessWidget {
                     for (var i = 0; i < page.paragraphs.length; i++)
                       _ParagraphRow(
                         text: page.paragraphs[i],
+                        segmentId: segmentId,
+                        startWordIndex: i < page.items.length
+                            ? page.items[i].startWordIndex
+                            : 0,
+                        wordCount: i < page.items.length
+                            ? page.items[i].wordCount
+                            : 0,
+                        readAlongController: readAlongController,
                         isContinuationStart:
                             i == 0 && page.startsContinuation,
                         isContinuationEnd:
@@ -138,6 +309,10 @@ class _PageView extends StatelessWidget {
 
 class _ParagraphRow extends StatelessWidget {
   final String text;
+  final String segmentId;
+  final int startWordIndex;
+  final int wordCount;
+  final _ReadAlongHighlightController? readAlongController;
   final bool isContinuationStart;
   final bool isContinuationEnd;
   final List<Annotation> marks;
@@ -148,6 +323,10 @@ class _ParagraphRow extends StatelessWidget {
 
   const _ParagraphRow({
     required this.text,
+    required this.segmentId,
+    required this.startWordIndex,
+    required this.wordCount,
+    this.readAlongController,
     required this.isContinuationStart,
     required this.isContinuationEnd,
     required this.marks,
@@ -170,15 +349,22 @@ class _ParagraphRow extends StatelessWidget {
         .where((a) => a.kind == AnnotationKind.note && a.note?.isNotEmpty == true)
         .firstOrNull;
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final baseStyle = TextStyle(
       color: colors.ink,
       fontSize: _kBodyFontSize,
       height: _kBodyLineHeight,
     );
 
-    Widget paragraphText = SelectableText.rich(
-      TextSpan(children: _composeSpans(text, rangeHighlights, baseStyle)),
-      style: baseStyle,
+    Widget paragraphText = _ReadAlongParagraphText(
+      text: text,
+      segmentId: segmentId,
+      startWordIndex: startWordIndex,
+      wordCount: wordCount,
+      readAlongController: readAlongController,
+      rangeHighlights: rangeHighlights,
+      baseStyle: baseStyle,
+      isDark: isDark,
       contextMenuBuilder: (ctx, state) =>
           _buildSelectionMenu(ctx, state, text),
     );
@@ -300,15 +486,157 @@ class _ParagraphRow extends StatelessWidget {
   }
 }
 
-// Splits text into TextSpans, painting a background colour wherever a
-// range highlight applies. Overlaps go to whoever sorted first; out-of-
-// bounds offsets are clamped.
+class _ReadAlongParagraphText extends StatefulWidget {
+  final String text;
+  final String segmentId;
+  final int startWordIndex;
+  final int wordCount;
+  final _ReadAlongHighlightController? readAlongController;
+  final List<Annotation> rangeHighlights;
+  final TextStyle baseStyle;
+  final bool isDark;
+  final EditableTextContextMenuBuilder contextMenuBuilder;
+
+  const _ReadAlongParagraphText({
+    required this.text,
+    required this.segmentId,
+    required this.startWordIndex,
+    required this.wordCount,
+    required this.readAlongController,
+    required this.rangeHighlights,
+    required this.baseStyle,
+    required this.isDark,
+    required this.contextMenuBuilder,
+  });
+
+  @override
+  State<_ReadAlongParagraphText> createState() =>
+      _ReadAlongParagraphTextState();
+}
+
+class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
+  _ReadAlongRowKey? _subscribedKey;
+  ValueListenable<_RowReadAlongState?>? _notifier;
+
+  _ReadAlongRowKey? get _desiredKey =>
+      widget.readAlongController != null && widget.wordCount > 0
+          ? (
+              segmentId: widget.segmentId,
+              startWordIndex: widget.startWordIndex,
+              wordCount: widget.wordCount,
+            )
+          : null;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncSubscription(null);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ReadAlongParagraphText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.readAlongController != widget.readAlongController ||
+        _subscribedKey != _desiredKey) {
+      _syncSubscription(oldWidget.readAlongController);
+    }
+  }
+
+  void _syncSubscription(_ReadAlongHighlightController? oldController) {
+    final oldKey = _subscribedKey;
+    if (oldKey != null && oldController != null) {
+      oldController.release(oldKey);
+    }
+    _subscribedKey = null;
+    _notifier = null;
+    final nextKey = _desiredKey;
+    final controller = widget.readAlongController;
+    if (nextKey != null && controller != null) {
+      _subscribedKey = nextKey;
+      _notifier = controller.acquire(nextKey);
+    }
+  }
+
+  @override
+  void dispose() {
+    final key = _subscribedKey;
+    if (key != null && widget.readAlongController != null) {
+      widget.readAlongController!.release(key);
+    }
+    super.dispose();
+  }
+
+  Widget _buildSelectable(_RowReadAlongState? rowState) {
+    ({int start, int end, ReadAlongMode mode})? raSpan;
+    if (rowState != null && rowState.mode != ReadAlongMode.off) {
+      final charSpan = charSpanForWordRange(
+        widget.text,
+        rowState.localStartWord,
+        rowState.localEndWord,
+      );
+      if (charSpan != null) {
+        raSpan = (
+          start: charSpan.start,
+          end: charSpan.end,
+          mode: rowState.mode,
+        );
+      }
+    }
+    return SelectableText.rich(
+      TextSpan(
+        children: _composeSpans(
+          widget.text,
+          widget.rangeHighlights,
+          widget.baseStyle,
+          readAlongSpan: raSpan,
+          isDark: widget.isDark,
+        ),
+      ),
+      style: widget.baseStyle,
+      contextMenuBuilder: widget.contextMenuBuilder,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final notifier = _notifier;
+    if (notifier == null) return _buildSelectable(null);
+    return ValueListenableBuilder<_RowReadAlongState?>(
+      valueListenable: notifier,
+      builder: (_, rowState, _) => _buildSelectable(rowState),
+    );
+  }
+}
+
+// Splits text into TextSpans, composing manual range highlights with an
+// optional read-along highlight span.
+// - Word mode: Apple `highlightWordSoft` tint takes precedence over manual
+//   highlight background on overlapping chars.
+// - Sentence mode: Apple amber underline (`#C7973F`) layers cleanly over any
+//   manual range highlight background.
+// Overlaps among manual highlights go to whoever sorted first; out-of-bounds
+// offsets are clamped. Plain text output is always byte-identical to [text]
+// so active text selection offsets stay aligned.
 List<TextSpan> _composeSpans(
   String text,
   List<Annotation> rangeHighlights,
-  TextStyle baseStyle,
-) {
-  if (rangeHighlights.isEmpty) {
+  TextStyle baseStyle, {
+  ({int start, int end, ReadAlongMode mode})? readAlongSpan,
+  bool isDark = false,
+}) {
+  final ra = readAlongSpan == null
+      ? null
+      : (
+          start: math.max(0, math.min(readAlongSpan.start, text.length)),
+          end: math.max(0, math.min(readAlongSpan.end, text.length)),
+          mode: readAlongSpan.mode,
+        );
+  final activeRa =
+      (ra != null && ra.start < ra.end && ra.mode != ReadAlongMode.off)
+          ? ra
+          : null;
+
+  if (rangeHighlights.isEmpty && activeRa == null) {
     return [TextSpan(text: text, style: baseStyle)];
   }
   final ranges = rangeHighlights
@@ -321,22 +649,62 @@ List<TextSpan> _composeSpans(
       .toList()
     ..sort((a, b) => a.start.compareTo(b.start));
 
-  final spans = <TextSpan>[];
-  var cursor = 0;
+  final cuts = <int>{0, text.length};
   for (final r in ranges) {
-    if (r.end <= cursor) continue;
-    final start = math.max(r.start, cursor);
-    if (start > cursor) {
-      spans.add(TextSpan(text: text.substring(cursor, start), style: baseStyle));
-    }
-    spans.add(TextSpan(
-      text: text.substring(start, r.end),
-      style: baseStyle.copyWith(backgroundColor: r.color),
-    ));
-    cursor = r.end;
+    cuts.add(r.start);
+    cuts.add(r.end);
   }
-  if (cursor < text.length) {
-    spans.add(TextSpan(text: text.substring(cursor), style: baseStyle));
+  if (activeRa != null) {
+    cuts.add(activeRa.start);
+    cuts.add(activeRa.end);
+  }
+  final sortedCuts = cuts.toList()..sort();
+
+  final wordTint =
+      isDark ? _kReadAlongWordTintDark : _kReadAlongWordTintLight;
+  final spans = <TextSpan>[];
+  for (var i = 0; i < sortedCuts.length - 1; i++) {
+    final start = sortedCuts[i];
+    final end = sortedCuts[i + 1];
+    if (start >= end) continue;
+
+    Color? bg;
+    for (final r in ranges) {
+      if (r.start <= start && r.end >= end) {
+        bg = r.color;
+        break;
+      }
+    }
+
+    TextDecoration? decoration;
+    Color? decorationColor;
+    TextDecorationStyle? decorationStyle;
+    double? decorationThickness;
+
+    if (activeRa != null && start >= activeRa.start && end <= activeRa.end) {
+      switch (activeRa.mode) {
+        case ReadAlongMode.word:
+          bg = wordTint;
+        case ReadAlongMode.sentence:
+          decoration = TextDecoration.underline;
+          decorationColor = _kReadAlongSentenceUnderline;
+          decorationStyle = TextDecorationStyle.solid;
+          decorationThickness = 1.5;
+        case ReadAlongMode.off:
+          break;
+      }
+    }
+
+    final style = (bg == null && decoration == null)
+        ? baseStyle
+        : baseStyle.copyWith(
+            backgroundColor: bg,
+            decoration: decoration,
+            decorationColor: decorationColor,
+            decorationStyle: decorationStyle,
+            decorationThickness: decorationThickness,
+          );
+    spans.add(TextSpan(text: text.substring(start, end), style: style));
   }
   return spans;
 }

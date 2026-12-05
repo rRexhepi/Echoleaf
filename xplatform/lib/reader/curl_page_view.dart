@@ -52,6 +52,7 @@ class CurlPageController extends ChangeNotifier {
 
   int get page => _page;
   bool get hasClients => _attached != null;
+  bool get isUserInteracting => _attached?._isUserInteracting ?? false;
 
   /// Snap to [page] without playing the curl animation.
   void jumpToPage(int page) {
@@ -61,14 +62,14 @@ class CurlPageController extends ChangeNotifier {
   }
 
   /// Play the curl animation, then settle on [page].
-  Future<void> animateToPage(int page) async {
+  Future<void> animateToPage(int page, {bool fromUser = false}) async {
     final state = _attached;
     if (state == null) {
       _page = page;
       notifyListeners();
       return;
     }
-    await state._animateTo(page);
+    await state._animateTo(page, fromUser: fromUser);
   }
 }
 
@@ -86,6 +87,7 @@ class CurlPageView extends StatefulWidget {
     required this.pageBuilder,
     this.onPageChanged,
     this.onMiddleTap,
+    this.onUserTurnInteraction,
     this.spread = false,
     this.spreadGutter,
     this.commitThreshold = 0.35,
@@ -112,6 +114,10 @@ class CurlPageView extends StatefulWidget {
 
   /// Tap outside the edge-flip zones; the host wires this to chrome toggle.
   final VoidCallback? onMiddleTap;
+
+  /// Fired when the user starts a manual page turn (horizontal drag or edge
+  /// tap). Middle taps do not trigger this callback.
+  final VoidCallback? onUserTurnInteraction;
 
   /// Fraction of viewport width on each side that flips a page on tap.
   final double edgeTapFraction;
@@ -179,6 +185,12 @@ class _CurlPageViewState extends State<CurlPageView>
   double? _animFrom;
   double? _animTo;
   bool _dragLocked = false;
+  bool _userDragging = false;
+  bool _userTurnAnimating = false;
+  int _animGeneration = 0;
+
+  bool get _isUserInteracting =>
+      _userDragging || _userTurnAnimating || _dragLocked;
 
   // Front of the flipping leaf, captured once on gesture start so the
   // shader doesn't re-rasterise the page tree every frame.
@@ -316,32 +328,39 @@ class _CurlPageViewState extends State<CurlPageView>
   // --- Controller plumbing ------------------------------------------------
 
   void _snapTo(int page) {
+    _animGeneration++;
     _anim.stop();
     _activeDirection = null;
     _animFrom = null;
     _animTo = null;
+    _dragLocked = false;
+    _userDragging = false;
+    _userTurnAnimating = false;
     _pointerX = _originX;
     _pointerY = _originY;
     _disposeSnapshot();
     if (mounted) setState(() {});
   }
 
-  Future<void> _animateTo(int target) async {
-    if (target == widget.controller._page) return;
+  Future<void> _animateTo(int target, {bool fromUser = false}) async {
     if (target < 0 || target >= widget.pageCount) return;
+    final landed = widget.spread ? target & ~1 : target;
+    if (landed == widget.controller._page) return;
+    final gen = ++_animGeneration;
     if (!widget.animationsEnabled) {
-      final landed = widget.spread ? target & ~1 : target;
       setState(() {
         widget.controller._page = landed;
         _activeDirection = null;
+        _userTurnAnimating = false;
         _disposeSnapshot();
       });
       widget.onPageChanged?.call(landed);
       return;
     }
-    final dir = target > widget.controller._page
+    final dir = landed > widget.controller._page
         ? CurlDirection.forward
         : CurlDirection.backward;
+    _userTurnAnimating = fromUser;
     setState(() {
       _activeDirection = dir;
       _originX = _originForDir(dir);
@@ -350,13 +369,15 @@ class _CurlPageViewState extends State<CurlPageView>
       _pointerY = _originY;
     });
     await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || gen != _animGeneration) return;
     _captureFlippingSnapshot();
     final dest = _commitDestForDir(dir);
     await _tweenPointerTo(dest, widget.commitDuration);
-    if (!mounted) return;
+    if (!mounted || gen != _animGeneration) return;
     setState(() {
-      widget.controller._page = widget.spread ? target & ~1 : target;
+      widget.controller._page = landed;
       _activeDirection = null;
+      _userTurnAnimating = false;
       _pointerX = _originX;
       _pointerY = _originY;
       _disposeSnapshot();
@@ -429,15 +450,27 @@ class _CurlPageViewState extends State<CurlPageView>
 
   void _onDragStart(DragStartDetails d) {
     if (_dragLocked) return;
+    _animGeneration++;
     _anim.stop();
     _animFrom = null;
     _animTo = null;
+    _userDragging = true;
+    _userTurnAnimating = false;
+    widget.onUserTurnInteraction?.call();
     _pointerX = d.localPosition.dx;
     _pointerY = d.localPosition.dy;
     _originX = _pointerX;
     _originY = _pointerY;
     _activeDirection = null;
     setState(() {});
+  }
+
+  void _onDragCancel() {
+    if (!_userDragging) return;
+    _userDragging = false;
+    _activeDirection = null;
+    _disposeSnapshot();
+    if (mounted) setState(() {});
   }
 
   void _onDragUpdate(DragUpdateDetails d) {
@@ -474,14 +507,16 @@ class _CurlPageViewState extends State<CurlPageView>
     if (x < edge) {
       final target = widget.controller._page - step;
       if (_hasPage(target)) {
-        _animateTo(target);
+        widget.onUserTurnInteraction?.call();
+        _animateTo(target, fromUser: true);
         return;
       }
     } else if (x > _viewportWidth - edge) {
       final target = widget.controller._page + step;
       final flippingTarget = widget.spread ? target + 1 : target;
       if (_hasPage(flippingTarget) || _hasPage(target)) {
-        _animateTo(target);
+        widget.onUserTurnInteraction?.call();
+        _animateTo(target, fromUser: true);
         return;
       }
     }
@@ -489,6 +524,7 @@ class _CurlPageViewState extends State<CurlPageView>
   }
 
   void _onDragEnd(DragEndDetails d) {
+    _userDragging = false;
     final dir = _activeDirection;
     if (dir == null) {
       setState(() {});
@@ -519,9 +555,11 @@ class _CurlPageViewState extends State<CurlPageView>
         return;
       }
       final dest = _commitDestForDir(dir);
+      final gen = ++_animGeneration;
       _dragLocked = true;
       _tweenPointerTo(dest, widget.commitDuration).then((_) {
-        if (!mounted) return;
+        if (!mounted || gen != _animGeneration) return;
+        _dragLocked = false;
         setState(() {
           widget.controller._page =
               widget.spread ? newLeftPage & ~1 : newLeftPage;
@@ -531,7 +569,6 @@ class _CurlPageViewState extends State<CurlPageView>
           _disposeSnapshot();
         });
         widget.onPageChanged?.call(widget.controller._page);
-        _dragLocked = false;
       });
     } else {
       if (!widget.animationsEnabled) {
@@ -543,14 +580,15 @@ class _CurlPageViewState extends State<CurlPageView>
         });
         return;
       }
+      final gen = ++_animGeneration;
       _dragLocked = true;
       _tweenPointerTo(_originX, widget.springBackDuration).then((_) {
-        if (!mounted) return;
+        if (!mounted || gen != _animGeneration) return;
+        _dragLocked = false;
         setState(() {
           _activeDirection = null;
           _disposeSnapshot();
         });
-        _dragLocked = false;
       });
     }
   }
@@ -597,6 +635,7 @@ class _CurlPageViewState extends State<CurlPageView>
           onHorizontalDragStart: widget.swipeEnabled ? _onDragStart : null,
           onHorizontalDragUpdate: widget.swipeEnabled ? _onDragUpdate : null,
           onHorizontalDragEnd: widget.swipeEnabled ? _onDragEnd : null,
+          onHorizontalDragCancel: widget.swipeEnabled ? _onDragCancel : null,
           onTapUp: _onTapUp,
           child: Stack(
             fit: StackFit.expand,

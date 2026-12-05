@@ -68,6 +68,19 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
   Duration? get sleepRemaining => _sleepRemaining;
   bool get hasSleepTimer => _sleepTimer != null;
 
+  /// High-cadence position stream for read-along highlighting (~25 Hz / 40 ms),
+  /// independent of the audio bar's 5 Hz `ChangeNotifier` updates so long
+  /// audiobooks at 1.5x–2x do not skip short words without rebuilding the
+  /// audio bar. Subscribe only while read-along is active during playback.
+  Stream<Duration> createReadAlongPositionStream({
+    Duration period = const Duration(milliseconds: 40),
+  }) =>
+      _player.createPositionStream(
+        steps: 1000000,
+        minPeriod: period,
+        maxPeriod: period,
+      );
+
   Future<void> initSession() async {
     if (!_isMobile) return; // audio_session is mobile-only
     final session = await AudioSession.instance;
