@@ -124,58 +124,164 @@ class AlignmentService {
     required String appVersion,
     required double durationSeconds,
   }) async {
-    final path = book.alignmentPath;
-    if (path == null || !await File(path).exists()) {
+    if (!durationSeconds.isFinite || durationSeconds <= 0) {
+      throw const FormatException(
+        'Audiobook duration is not available yet. Try again in a moment.',
+      );
+    }
+    final alignmentPath = book.alignmentPath;
+    if (alignmentPath == null || !await File(alignmentPath).exists()) {
       throw const FormatException('Sync this book before exporting a backup.');
     }
     final audio = await _attachedAudio(book);
-    final hash = await audioSha256(audio);
-    final file = File(path);
-    final alignment = await Isolate.run(
-      () async => await readJsonFile(file) as Map<String, dynamic>,
+    final cacheDir = await transcriptCache.resolveDirectory();
+    await _exportSyncBackupInIsolate(
+      audioPath: audio.path,
+      alignmentPath: alignmentPath,
+      destinationPath: destination.path,
+      cacheDirPath: cacheDir.path,
+      platform: Platform.operatingSystem,
+      appVersion: appVersion,
+      durationSeconds: durationSeconds,
+      originalFileName:
+          book.audioOriginalFileName ?? audio.uri.pathSegments.last,
+      title: book.title,
+      author: book.author,
+      segments: book.segments,
     );
-    final transcript = await transcriptCache.read(hash);
-    final segments = book.segments;
-    final bookHash = await Isolate.run(() => bookWordListSha256(segments));
+  }
+
+  static Future<void> _exportSyncBackupInIsolate({
+    required String audioPath,
+    required String alignmentPath,
+    required String destinationPath,
+    required String cacheDirPath,
+    required String platform,
+    required String appVersion,
+    required double durationSeconds,
+    required String originalFileName,
+    required String title,
+    required String author,
+    required List<TextSegment> segments,
+  }) => Isolate.run(() async {
+    final audioFile = File(audioPath);
+    final hash = await audioSha256(audioFile);
+    final chapters = await AudioChaptersMetadata.readNextTo(audioFile);
+    final Object? rawAlignment;
+    try {
+      rawAlignment = await readJsonFile(File(alignmentPath));
+    } on FormatException {
+      throw const FormatException('Stored alignment data is invalid.');
+    } on StateError {
+      throw const FormatException('Stored alignment data is invalid.');
+    }
+    if (rawAlignment is! Map<String, dynamic>) {
+      throw const FormatException('Stored alignment data is invalid.');
+    }
+    final transcript = await TranscriptCache.readFile(
+      TranscriptCache.fileForHash(Directory(cacheDirPath), hash),
+    );
+    final bookHash = bookWordListSha256(segments);
     await SyncBackup(
       createdAt: DateTime.now().toUtc(),
-      app: (platform: Platform.operatingSystem, version: appVersion),
+      app: (platform: platform, version: appVersion),
       audio: (
         sha256: hash,
         durationSeconds: durationSeconds,
-        originalFileName:
-            book.audioOriginalFileName ?? audio.uri.pathSegments.last,
+        originalFileName: originalFileName,
       ),
+      partsSha256: chapters.partsSha256,
       transcript: transcript,
-      alignment: alignment,
-      book: (title: book.title, author: book.author, wordListSha256: bookHash),
-    ).write(destination);
-  }
+      alignment: rawAlignment,
+      book: (title: title, author: author, wordListSha256: bookHash),
+    ).writeToFile(File(destinationPath));
+  });
 
   Future<({AlignmentMap map, String path, bool transcriptCacheFailed})>
   importSyncBackup(
     StoredBook book,
-    File source,
-  ) async {
-    final backup = await SyncBackup.read(source);
+    File source, {
+    double? attachedDurationSeconds,
+  }) async {
     final audio = await _attachedAudio(book);
-    final hash = await audioSha256(audio);
+    final cacheDir = await transcriptCache.resolveDirectory();
+    final bookDir = await storage.bookDir(book.id);
+    return _importSyncBackupInIsolate(
+      sourcePath: source.path,
+      audioPath: audio.path,
+      cacheDirPath: cacheDir.path,
+      alignmentPath: '${bookDir.path}/alignment.json',
+      segments: book.segments,
+      localAligner: aligner,
+      attachedDurationSeconds: attachedDurationSeconds,
+    );
+  }
+
+  static Future<({AlignmentMap map, String path, bool transcriptCacheFailed})>
+  _importSyncBackupInIsolate({
+    required String sourcePath,
+    required String audioPath,
+    required String cacheDirPath,
+    required String alignmentPath,
+    required List<TextSegment> segments,
+    required Aligner localAligner,
+    required double? attachedDurationSeconds,
+  }) => Isolate.run(() async {
+    final backup = await SyncBackup.readFromFile(File(sourcePath));
+    final audioFile = File(audioPath);
+    final hash = await audioSha256(audioFile);
     if (hash != backup.audio.sha256) {
-      throw const FormatException(
-        'This sync backup belongs to a different audiobook file.',
-      );
+      final chapters = await AudioChaptersMetadata.readNextTo(audioFile);
+      final localParts = chapters.partsSha256;
+      final backupParts = backup.partsSha256;
+      final backupHasKnownDuration =
+          backup.audio.durationSeconds.isFinite &&
+          backup.audio.durationSeconds > 0;
+      if (chapters.isLegacyMultipart &&
+          backupParts != null &&
+          backupParts.length == chapters.chapterCount &&
+          backupHasKnownDuration) {
+        throw const FormatException(
+          'This audiobook was joined from several files before backups '
+          'could recognise it. Attach the parts again, then import the '
+          'backup.',
+        );
+      }
+      final sameParts =
+          localParts != null &&
+          backupParts != null &&
+          _sameOrderedHashes(localParts, backupParts);
+      if (!sameParts) {
+        throw const FormatException(
+          'This sync backup belongs to a different audiobook file.',
+        );
+      }
+      if (attachedDurationSeconds == null ||
+          !attachedDurationSeconds.isFinite ||
+          attachedDurationSeconds <= 0) {
+        throw const FormatException(
+          'Audiobook duration is not available yet. Try again in a moment.',
+        );
+      }
+      if (!backupHasKnownDuration ||
+          (attachedDurationSeconds - backup.audio.durationSeconds).abs() >=
+              1.0) {
+        throw const FormatException(
+          'This sync backup belongs to a different audiobook file.',
+        );
+      }
     }
 
-    final segments = book.segments;
-    final localAligner = aligner;
     final transcript = backup.transcript;
-    final (map, json) = await Isolate.run(() {
-      final matchesBook =
-          bookWordListSha256(segments) == backup.book.wordListSha256;
-      if (matchesBook) {
-        final saved = backup.validatedAlignment(segments);
-        if (saved != null) return (saved, backup.alignment);
-      }
+    final matchesBook =
+        bookWordListSha256(segments) == backup.book.wordListSha256;
+    final AlignmentMap map;
+    final Map<String, dynamic> json;
+    final saved = matchesBook ? backup.validatedAlignment(segments) : null;
+    if (saved != null) {
+      map = saved;
+      json = backup.alignment;
+    } else {
       if (transcript == null || !transcript.isUsable) {
         throw FormatException(
           matchesBook
@@ -193,19 +299,35 @@ class AlignmentService {
           'This sync backup’s transcript could not be aligned to the book text.',
         );
       }
-      return (rebuilt, rebuilt.toJson());
-    });
+      map = rebuilt;
+      json = rebuilt.toJson();
+    }
 
     var transcriptCacheFailed = false;
     if (transcript != null && transcript.isUsable) {
       try {
-        await transcriptCache.write(hash, transcript);
+        await TranscriptCache.writeFile(
+          TranscriptCache.fileForHash(Directory(cacheDirPath), hash),
+          transcript,
+        );
       } on FileSystemException {
         transcriptCacheFailed = true;
       }
     }
-    final path = await storage.writeAlignmentJson(book, json);
-    return (map: map, path: path, transcriptCacheFailed: transcriptCacheFailed);
+    await writeJsonFileAtomically(File(alignmentPath), json);
+    return (
+      map: map,
+      path: alignmentPath,
+      transcriptCacheFailed: transcriptCacheFailed,
+    );
+  });
+
+  static bool _sameOrderedHashes(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   Future<File> _attachedAudio(StoredBook book) async {
@@ -248,8 +370,7 @@ class AlignmentService {
       final seg = segments[i];
       segOrder[seg.id] = i;
       segCumStart[seg.id] = cumulative;
-      cumulative +=
-          seg.text.split(RegExp(r'\s+')).where((s) => s.isNotEmpty).length;
+      cumulative += tokenizeWords(seg.text).length;
     }
     if (!segOrder.containsKey(segmentId)) return null;
     final targetGlobal = (segCumStart[segmentId] ?? 0) + wordIndex;

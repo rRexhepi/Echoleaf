@@ -7,9 +7,8 @@ import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 
+import '../alignment/aligner.dart';
 import '../alignment/alignment_service.dart';
 import '../alignment/alignment_types.dart';
 import '../alignment/sync_backup.dart';
@@ -21,6 +20,7 @@ import '../platform/form_factor.dart';
 import '../state/library_store.dart';
 import '../theme.dart';
 import '../widgets/app_dialog.dart';
+import '../widgets/app_file_io.dart';
 import 'audio_sheet.dart';
 import 'curl_page_view.dart';
 import 'paginator.dart';
@@ -451,71 +451,52 @@ class _ReaderScreenState extends State<ReaderScreen> {
         );
       });
 
-  double get _audioDurationSeconds =>
-      (_player.duration?.inMicroseconds ?? 0) / Duration.microsecondsPerSecond;
+  double? get _readyAudioDurationSeconds {
+    final duration = _player.readyDurationFor(_book.audioPath);
+    if (duration == null) return null;
+    return duration.inMicroseconds / Duration.microsecondsPerSecond;
+  }
 
   Future<void> _exportSyncBackup() =>
       _performAudioAction('Could not export sync backup', () async {
-        final fileName = syncBackupFileName(_book.title);
-        if (Platform.isAndroid || Platform.isIOS) {
-          final box = context.findRenderObject() as RenderBox;
-          final origin = box.localToGlobal(Offset.zero) & box.size;
-          final temp = await (await getTemporaryDirectory()).createTemp(
-            'sync-backup-',
+        final durationSeconds = _readyAudioDurationSeconds;
+        if (durationSeconds == null) {
+          throw const FormatException(
+            'Audiobook duration is not available yet. Try again in a moment.',
           );
-          try {
-            final file = File('${temp.path}/$fileName');
-            await widget.store.exportSyncBackup(
-              _book,
-              file,
-              appVersion: (await PackageInfo.fromPlatform()).version,
-              durationSeconds: _audioDurationSeconds,
-            );
-            if (!mounted) return;
-            await SharePlus.instance.share(
-              ShareParams(
-                files: [XFile(file.path, mimeType: 'application/json')],
-                title: 'Export sync backup',
-                sharePositionOrigin: origin,
-              ),
-            );
-          } finally {
-            await temp.delete(recursive: true);
-          }
-          return;
         }
-
-        final path = await FilePicker.platform.saveFile(
+        final appVersion = (await PackageInfo.fromPlatform()).version;
+        if (!mounted) return;
+        final outcome = await shareOrSaveAppFile(
+          context: context,
           dialogTitle: 'Export sync backup',
-          fileName: fileName,
-          type: FileType.custom,
-          allowedExtensions: ['json'],
-          lockParentWindow: true,
+          fileName: syncBackupFileName(_book.title),
+          mimeType: 'application/json',
+          allowedExtensions: const ['json'],
+          writeFile: (destination) => widget.store.exportSyncBackup(
+            _book,
+            destination,
+            appVersion: appVersion,
+            durationSeconds: durationSeconds,
+          ),
         );
-        if (path == null || !mounted) return;
-        await widget.store.exportSyncBackup(
-          _book,
-          File(path),
-          appVersion: (await PackageInfo.fromPlatform()).version,
-          durationSeconds: _audioDurationSeconds,
-        );
-        _showAudioMessage('Sync backup exported.');
+        if (outcome == AppFileExportOutcome.saved && mounted) {
+          _showAudioMessage('Sync backup exported.');
+        }
       });
 
   Future<void> _importSyncBackup() =>
       _performAudioAction('Could not import sync backup', () async {
-        final result = await FilePicker.platform.pickFiles(
+        final file = await pickAppFile(
           dialogTitle: 'Import sync backup',
-          type: Platform.isAndroid ? FileType.any : FileType.custom,
-          allowedExtensions: Platform.isAndroid ? null : ['json'],
-          lockParentWindow: true,
+          allowedExtensions: const ['json'],
         );
-        if (result == null || !mounted) return;
-        final path = result.files.single.path;
-        if (path == null) {
-          throw const FormatException('The selected file is unavailable.');
-        }
-        final restored = await widget.store.importSyncBackup(_book, File(path));
+        if (file == null || !mounted) return;
+        final restored = await widget.store.importSyncBackup(
+          _book,
+          file,
+          attachedDurationSeconds: _readyAudioDurationSeconds,
+        );
         if (!mounted) return;
         setState(() {
           _book = restored.book;
@@ -616,11 +597,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final approxOffset = segment.text.indexOf(paragraphText);
     final wordsBefore = approxOffset < 0
         ? 0
-        : segment.text
-            .substring(0, approxOffset)
-            .split(RegExp(r'\s+'))
-            .where((s) => s.isNotEmpty)
-            .length;
+        : tokenizeWords(segment.text.substring(0, approxOffset)).length;
     final t = AlignmentService.seekTimeForParagraph(
       _alignment!,
       segments: _book.segments,

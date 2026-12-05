@@ -46,6 +46,8 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
   );
   String? _currentPath;
   bool _ready = false;
+  bool _disposed = false;
+  int _loadGeneration = 0;
   double _rate = 1.0;
   Timer? _sleepTimer;
   Duration? _sleepRemaining;
@@ -82,9 +84,10 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
     String? title,
     String? author,
   }) async {
+    final generation = ++_loadGeneration;
     _ready = false;
     _currentPath = path;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
     try {
       try {
         final source = _isMobile
@@ -102,10 +105,12 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
         // background plugin not initialised — degrade to plain file source
         await _player.setFilePath(path);
       }
+      if (_disposed || generation != _loadGeneration) return;
       // Re-apply the persisted playback rate — a fresh player starts at 1x.
       try {
         final stored =
             (await SharedPreferences.getInstance()).getDouble(_kRatePref);
+        if (_disposed || generation != _loadGeneration) return;
         if (stored != null && stored > 0) {
           _rate = stored;
           await _player.setSpeed(stored);
@@ -113,11 +118,22 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
       } catch (_) {
         // prefs unavailable (tests) — session keeps the default rate
       }
+      if (_disposed || generation != _loadGeneration) return;
       _ready = true;
     } catch (_) {
-      _ready = false;
+      if (generation == _loadGeneration) _ready = false;
     }
-    notifyListeners();
+    if (!_disposed && generation == _loadGeneration) notifyListeners();
+  }
+
+  /// Returns the positive duration of the loaded track when the player is
+  /// ready for [path], or `null` while loading, unloaded, or mismatched.
+  Duration? readyDurationFor(String? path) {
+    if (_disposed || !_ready || path == null || _currentPath != path) {
+      return null;
+    }
+    final current = duration;
+    return (current != null && current > Duration.zero) ? current : null;
   }
 
   Future<void> play() => _player.play();
@@ -189,6 +205,7 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
 
   @override
   Future<void> dispose() async {
+    _disposed = true;
     _sleepTimer?.cancel();
     await _positionSub?.cancel();
     await _stateSub?.cancel();

@@ -1,16 +1,27 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ink_and_echo/alignment/aligner.dart';
 import 'package:ink_and_echo/alignment/alignment_service.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/alignment/sync_backup.dart';
 import 'package:ink_and_echo/alignment/transcript_cache.dart';
+import 'package:ink_and_echo/import/ebook_importer.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 
 final fixture = File(
   '../InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/sync-backup.inkecho-sync.json',
+);
+
+final androidFixture = File(
+  '../InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/sync-backup-android.inkecho-sync.json',
+);
+
+final tokenizerFixture = File(
+  '../InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/sync-backup-tokenizer.json',
 );
 
 const fixtureSegments = [
@@ -31,15 +42,89 @@ void main() {
     final backup = await SyncBackup.read(fixture);
     expect(backup.toJson(), fixtureJson());
     expect(backup.app, (platform: 'ios', version: '0.2.2'));
+    expect(backup.partsSha256, hasLength(2));
     expect(backup.transcript!.words.first.confidence, 1);
     expect(backup.transcript!.words.last.text, 'vu.');
     expect(backup.alignment['wordTimes'], hasLength(2));
     expect(bookWordListSha256(fixtureSegments), backup.book.wordListSha256);
   });
 
+  test('decodes and re-encodes the Dart-generated Android fixture', () async {
+    final raw =
+        jsonDecode(androidFixture.readAsStringSync()) as Map<String, dynamic>;
+    final backup = await SyncBackup.read(androidFixture);
+    expect(backup.toJson(), raw);
+    expect(backup.app.platform, 'android');
+    expect(backup.partsSha256, isNull);
+    expect(backup.alignment.containsKey('wordTimes'), isFalse);
+    final words = backup.alignment['words'] as List<dynamic>;
+    expect(words, hasLength(2));
+    expect(
+      words.every((w) => (w as Map<String, dynamic>)['audioIndex'] == -1),
+      isTrue,
+    );
+    expect(bookWordListSha256(fixtureSegments), backup.book.wordListSha256);
+  });
+
+  test('matches the shared cross-platform tokenizer fixture exactly', () {
+    final data =
+        jsonDecode(tokenizerFixture.readAsStringSync()) as Map<String, dynamic>;
+    final text = data['text'] as String;
+    final expected = (data['words'] as List<dynamic>).cast<String>();
+    final actual = tokenizeWords(text);
+    expect(actual.length, expected.length);
+    expect(actual, expected);
+    final ranges = sentenceWordRanges('$text Next.');
+    expect(ranges.map((r) => (r.start, r.end)).toList(), [(0, 3), (3, 4)]);
+  });
+
+  test('seekTimeForParagraph uses shared tokenizeWords for segment offsets', () {
+    const segments = [
+      TextSegment(id: 'seg-1', text: 'Call\u0085me\u200bIsh\ufeffmael.'),
+      TextSegment(id: 'seg-2', text: 'Alpha beta gamma'),
+    ];
+    final map = AlignmentMap(
+      words: const [
+        WordAnchor(
+          segmentId: 'seg-1',
+          wordIndex: 0,
+          startSeconds: 0.0,
+          endSeconds: 1.0,
+          audioIndex: -1,
+          confidence: 1,
+        ),
+        WordAnchor(
+          segmentId: 'seg-2',
+          wordIndex: 1,
+          startSeconds: 4.0,
+          endSeconds: 5.0,
+          audioIndex: -1,
+          confidence: 1,
+        ),
+      ],
+      sentences: const [],
+      createdAt: DateTime.utc(2026),
+      modelIdentifier: Aligner.defaultModelIdentifier,
+    );
+    // seg-1 has 3 shared tokens (not 2 as with \s+), so seg-2 word 0 is at
+    // global index 3 of [0..4] -> 3.0 s instead of 2.667 s.
+    expect(
+      AlignmentService.seekTimeForParagraph(
+        map,
+        segments: segments,
+        segmentId: 'seg-2',
+        wordIndex: 0,
+      ),
+      closeTo(3.0, 1e-9),
+    );
+  });
+
   test('hashes exact tokens and length-frames Unicode segment IDs', () {
     final equivalent = [
-      const TextSegment(id: 'chapter-1', text: '\ufeffCall me\nIshmael.'),
+      const TextSegment(
+        id: 'chapter-1',
+        text: '\u0085Call\u200bme\nIshmael.',
+      ),
       const TextSegment(id: 'appendix-🌿', text: 'Café déjà vu.\u3000'),
     ];
     final hash = bookWordListSha256(fixtureSegments);
@@ -55,7 +140,7 @@ void main() {
     );
     expect(
       bookWordListSha256([
-        const TextSegment(id: 'chapter-1', text: 'Call\u0085me Ishmael.'),
+        const TextSegment(id: 'chapter-1', text: 'Call\ufeffme Ishmael.'),
         fixtureSegments.last,
       ]),
       isNot(hash),
@@ -75,12 +160,32 @@ void main() {
   });
 
   test(
-    'rejects unsupported versions, unsafe model IDs and invalid timings',
+    'rejects unsupported versions, invalid partsSha256, unsafe model IDs and invalid timings',
     () {
       expect(
         () => SyncBackup.fromJson({...fixtureJson(), 'format': 2}),
         throwsFormatException,
       );
+      expect(
+        () => SyncBackup.fromJson({'hello': 'world'}),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            'This file is not an Ink and Echo sync backup.',
+          ),
+        ),
+      );
+      for (final badParts in [
+        <Object>[],
+        ['1d731f7cc5e0f60e06ee6cf1c7ece3e71610f69591fb35230a6c80be598818f7'],
+        ['not-a-hash', 'also-not-a-hash'],
+        [123, 456],
+      ]) {
+        final bad = fixtureJson();
+        (bad['audio'] as Map<String, dynamic>)['partsSha256'] = badParts;
+        expect(() => SyncBackup.fromJson(bad), throwsFormatException);
+      }
       final json = fixtureJson();
       final transcript = json['transcript'] as Map<String, dynamic>;
       transcript['modelIdentifier'] = '../outside-cache';
@@ -93,6 +198,33 @@ void main() {
     },
   );
 
+  test('reports a friendly error when reading non-backup files', () async {
+    final dir = await Directory.systemTemp.createTemp('inkecho-bad-backup-');
+    addTearDown(() => dir.delete(recursive: true));
+    final cases = <String, List<int>>{
+      'binary.bin': [0xff, 0xfe, 0x00, 0x80],
+      'text.txt': utf8.encode('not valid json {'),
+      'empty.json': const [],
+      'array.json': utf8.encode('[1, 2, 3]'),
+      'other.json': utf8.encode('{"hello": "world"}'),
+    };
+    for (final entry in cases.entries) {
+      final file = await File(
+        '${dir.path}/${entry.key}',
+      ).writeAsBytes(entry.value);
+      await expectLater(
+        SyncBackup.read(file),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            'This file is not an Ink and Echo sync backup.',
+          ),
+        ),
+      );
+    }
+  });
+
   test('suggests a filename portable across the export platforms', () {
     expect(
       syncBackupFileName('  Café / déjà: vu?  '),
@@ -100,7 +232,20 @@ void main() {
     );
     expect(syncBackupFileName('NUL'), '_NUL.inkecho-sync.json');
     expect(syncBackupFileName('...'), 'Book.inkecho-sync.json');
-    expect(utf8.encode(syncBackupFileName('🌿' * 100)).length, lessThan(256));
+    expect(syncBackupFileName('.hidden'), 'hidden.inkecho-sync.json');
+    expect(syncBackupFileName('.. .secret. '), 'secret.inkecho-sync.json');
+    expect(syncBackupFileName('..NUL..'), '_NUL.inkecho-sync.json');
+
+    final longAscii = syncBackupFileName('a' * 220);
+    final suffix = '.inkecho-sync.json';
+    expect(longAscii.endsWith(suffix), isTrue);
+    expect(utf8.encode(longAscii).length, 180 + suffix.length);
+
+    final longEmoji = syncBackupFileName('🌿' * 100);
+    expect(utf8.encode(longEmoji).length, 180 + suffix.length);
+
+    final trailingDotAfterCap = syncBackupFileName('${'a' * 179}.b');
+    expect(trailingDotAfterCap, '${'a' * 179}$suffix');
   });
 
   group('sync backup persistence', () {
@@ -471,5 +616,409 @@ void main() {
       expect(await File(updated.audioPath!).exists(), isFalse);
       expect(await File(replaced.audioPath!).readAsString(), 'other audio');
     });
+
+    test('restores the Dart-generated Android fixture cleanly', () async {
+      final book = await addBook();
+      final restored = await store.importSyncBackup(book, androidFixture);
+      expect(restored.transcriptCacheFailed, isFalse);
+      expect(restored.map.words, hasLength(2));
+      expect(restored.map.words.every((w) => w.audioIndex == -1), isTrue);
+      expect(
+        AlignmentService.seekTimeForParagraph(
+          restored.map,
+          segments: book.segments,
+          segmentId: 'chapter-1',
+          wordIndex: 2,
+        ),
+        0.75,
+      );
+    });
+
+    test('refuses export when audio duration is unknown or non-positive', () async {
+      final book = await addBook();
+      await store.importSyncBackup(book, fixture);
+      final export = File('${temp.path}/zero-duration.json');
+      for (final invalid in [0.0, -1.0, double.nan, double.infinity]) {
+        await expectLater(
+          store.exportSyncBackup(
+            book,
+            export,
+            appVersion: '1.2.3',
+            durationSeconds: invalid,
+          ),
+          throwsFormatException,
+        );
+      }
+      expect(await export.exists(), isFalse);
+    });
+
+    test(
+      'restores multipart backups by ordered part hashes with strict < 1s duration check and exports partsSha256',
+      () async {
+        final book = await addBook(audio: 're-encoded merged audio bytes');
+        final bookDir = File(book.audioPath!).parent;
+        final parts = (fixtureJson()['audio'] as Map<String, dynamic>)['partsSha256']
+            as List<dynamic>;
+        await File('${bookDir.path}/chapters.json').writeAsString(
+          jsonEncode({
+            'chapters': [
+              {'title': 'Part 1', 'startSeconds': 0.0},
+              {'title': 'Part 2', 'startSeconds': 1.75},
+            ],
+            'partsSha256': parts,
+          }),
+        );
+
+        // Unknown attached duration is rejected on merged-hash mismatch.
+        await expectLater(
+          store.importSyncBackup(book, fixture),
+          throwsFormatException,
+        );
+        // Exact 1.0s difference is rejected (strict < 1 s).
+        await expectLater(
+          store.importSyncBackup(book, fixture, attachedDurationSeconds: 4.5),
+          throwsFormatException,
+        );
+        await expectLater(
+          store.importSyncBackup(book, fixture, attachedDurationSeconds: 2.5),
+          throwsFormatException,
+        );
+        expect(await cacheDirectory.exists(), isFalse);
+
+        // Reordered part hashes are rejected even with identical duration.
+        final reordered = fixtureJson();
+        (reordered['audio'] as Map<String, dynamic>)['partsSha256'] =
+            parts.reversed.toList();
+        await expectLater(
+          store.importSyncBackup(
+            book,
+            await writeBackup(reordered),
+            attachedDurationSeconds: 3.5,
+          ),
+          throwsFormatException,
+        );
+
+        // Matching ordered parts + < 1s duration delta succeeds and caches under local merged hash.
+        final restored = await store.importSyncBackup(
+          book,
+          fixture,
+          attachedDurationSeconds: 4.49,
+        );
+        expect(restored.transcriptCacheFailed, isFalse);
+        expect(restored.map.words, hasLength(2));
+        final localMergedHash = await audioSha256(File(book.audioPath!));
+        expect(
+          await File('${cacheDirectory.path}/$localMergedHash.json').exists(),
+          isTrue,
+        );
+
+        // Export carries partsSha256 from chapters.json.
+        final exported = File('${temp.path}/multipart-export.json');
+        await store.exportSyncBackup(
+          restored.book,
+          exported,
+          appVersion: '1.2.3',
+          durationSeconds: 4.49,
+        );
+        final decoded = await SyncBackup.read(exported);
+        expect(decoded.partsSha256, parts.cast<String>());
+      },
+    );
+
+    test(
+      'reports the legacy multipart hint only when reattaching can help, and ordinary mismatch otherwise',
+      () async {
+        final book = await addBook(audio: 'legacy merged audio bytes');
+        final bookDir = File(book.audioPath!).parent;
+        final chaptersFile = File('${bookDir.path}/chapters.json');
+        await chaptersFile.writeAsString(
+          jsonEncode({
+            'chapters': [
+              {'title': 'Part 1', 'startSeconds': 0.0},
+              {'title': 'Part 2', 'startSeconds': 1.75},
+            ],
+          }),
+        );
+
+        // Matching legacy join: backup has 2 usable part hashes and known duration.
+        await expectLater(
+          store.importSyncBackup(book, fixture, attachedDurationSeconds: 3.5),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              'This audiobook was joined from several files before backups '
+                  'could recognise it. Attach the parts again, then import '
+                  'the backup.',
+            ),
+          ),
+        );
+
+        // Single-file backup (no partsSha256) -> ordinary mismatch.
+        final noParts = fixtureJson();
+        (noParts['audio'] as Map<String, dynamic>).remove('partsSha256');
+        await expectLater(
+          store.importSyncBackup(
+            book,
+            await writeBackup(noParts),
+            attachedDurationSeconds: 3.5,
+          ),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              'This sync backup belongs to a different audiobook file.',
+            ),
+          ),
+        );
+
+        // Backup part count differs from local chapter count -> ordinary mismatch.
+        final threeParts = fixtureJson();
+        final audioMap = threeParts['audio'] as Map<String, dynamic>;
+        audioMap['partsSha256'] = [
+          ...(audioMap['partsSha256'] as List<dynamic>),
+          '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        ];
+        await expectLater(
+          store.importSyncBackup(
+            book,
+            await writeBackup(threeParts),
+            attachedDurationSeconds: 3.5,
+          ),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              'This sync backup belongs to a different audiobook file.',
+            ),
+          ),
+        );
+
+        // Unknown backup duration (0) -> ordinary mismatch.
+        final zeroDuration = fixtureJson();
+        (zeroDuration['audio'] as Map<String, dynamic>)['durationSeconds'] = 0;
+        await expectLater(
+          store.importSyncBackup(
+            book,
+            await writeBackup(zeroDuration),
+            attachedDurationSeconds: 3.5,
+          ),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              'This sync backup belongs to a different audiobook file.',
+            ),
+          ),
+        );
+
+        // Corrupt chapters.json gives no evidence of a legacy join -> ordinary mismatch.
+        await chaptersFile.writeAsString('{not valid json');
+        await expectLater(
+          store.importSyncBackup(book, fixture, attachedDurationSeconds: 3.5),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              'This sync backup belongs to a different audiobook file.',
+            ),
+          ),
+        );
+
+        expect(await cacheDirectory.exists(), isFalse);
+      },
+    );
+
+    test(
+      'single-file replacement clears previous multipart chapters.json and rolls back sidecars on swap failure',
+      () async {
+        final book = await addBook(audio: 'old merged audio');
+        final bookDir = File(book.audioPath!).parent;
+        final parts =
+            (fixtureJson()['audio'] as Map<String, dynamic>)['partsSha256']
+                as List<dynamic>;
+        final chaptersFile = File('${bookDir.path}/chapters.json');
+        final chaptersContent = jsonEncode({
+          'chapters': [
+            {'title': 'Part 1', 'startSeconds': 0.0},
+            {'title': 'Part 2', 'startSeconds': 1.75},
+          ],
+          'partsSha256': parts,
+        });
+        await chaptersFile.writeAsString(chaptersContent);
+        await store.importSyncBackup(
+          book,
+          fixture,
+          attachedDurationSeconds: 3.5,
+        );
+        final alignmentFile = File('${bookDir.path}/alignment.json');
+        expect(await alignmentFile.exists(), isTrue);
+
+        // Failed staging (missing source) leaves sidecars untouched.
+        await expectLater(
+          store.attachAudio(book, File('${temp.path}/missing.m4b')),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(await chaptersFile.readAsString(), chaptersContent);
+        expect(await alignmentFile.exists(), isTrue);
+
+        // Failed swap (blocked destination path) restores retired sidecars.
+        final blockingDir = Directory('${bookDir.path}/audiobook.blocked');
+        await blockingDir.create();
+        final blockedSource = await File(
+          '${temp.path}/new.blocked',
+        ).writeAsString('blocked audio');
+        await expectLater(
+          store.attachAudio(book, blockedSource),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(await chaptersFile.readAsString(), chaptersContent);
+        expect(await alignmentFile.exists(), isTrue);
+        await blockingDir.delete();
+
+        // Successful single-file replacement clears chapters.json and alignment.json.
+        final replacement = await File(
+          '${temp.path}/single.m4b',
+        ).writeAsString('single replacement audio');
+        final updated = await store.attachAudio(book, replacement);
+        expect(updated.alignmentPath, isNull);
+        expect(await chaptersFile.exists(), isFalse);
+        expect(await alignmentFile.exists(), isFalse);
+        await expectLater(
+          store.importSyncBackup(updated, fixture, attachedDurationSeconds: 3.5),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              'This sync backup belongs to a different audiobook file.',
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'reimportBook deletes alignment.json and clears alignmentPath when text hash changes, and keeps it when unchanged',
+      () async {
+        final sampleEpub = File('test/fixtures/sample.epub');
+        final importedSample = await const EPUBImporter().importBook(sampleEpub);
+
+        // 1) Text changes: book starts with fixtureSegments, but book.epub is sample.epub.
+        final book = await addBook();
+        final restored = await store.importSyncBackup(book, fixture);
+        final bookDir = File(restored.book.audioPath!).parent;
+        await sampleEpub.copy('${bookDir.path}/book.epub');
+        expect(await File('${bookDir.path}/alignment.json').exists(), isTrue);
+
+        final reimported = await store.reimportBook(restored.book);
+        expect(reimported, isNotNull);
+        expect(reimported!.alignmentPath, isNull);
+        expect(await File('${bookDir.path}/alignment.json').exists(), isFalse);
+        expect((await storage.find(book.id))!.alignmentPath, isNull);
+
+        // 2) Text unchanged: segments match sample.epub, alignment is preserved.
+        final fakeAlignmentPath = '${bookDir.path}/alignment.json';
+        await File(fakeAlignmentPath).writeAsString('{}');
+        final sameTextBook = StoredBook(
+          id: book.id,
+          title: importedSample.title,
+          author: importedSample.author,
+          segments: importedSample.segments,
+          audioPath: book.audioPath,
+          alignmentPath: fakeAlignmentPath,
+          addedAt: book.addedAt,
+        );
+        await storage.save(sameTextBook);
+        await store.load();
+
+        final reimportedSame = await store.reimportBook(sameTextBook);
+        expect(reimportedSame, isNotNull);
+        expect(reimportedSame!.alignmentPath, fakeAlignmentPath);
+        expect(await File(fakeAlignmentPath).exists(), isTrue);
+        expect((await storage.find(book.id))!.alignmentPath, fakeAlignmentPath);
+      },
+    );
+
+    test(
+      'attachAudioParts records ordered partsSha256 in compatible chapters.json',
+      () async {
+        final hasFfmpeg =
+            (await Process.run('ffmpeg', ['-version'])).exitCode == 0 &&
+            (await Process.run('ffprobe', ['-version'])).exitCode == 0;
+        if (!hasFfmpeg) return;
+
+        final book = await addBook();
+        final part1 = await File(
+          '${temp.path}/Part 1.wav',
+        ).writeAsBytes(_silentWavBytes(sampleCount: 1600, fillByte: 1));
+        final part2 = await File(
+          '${temp.path}/Part 2.wav',
+        ).writeAsBytes(_silentWavBytes(sampleCount: 1600, fillByte: 2));
+
+        final expectedHashes = [
+          await audioSha256(part1),
+          await audioSha256(part2),
+        ];
+
+        final updated = await store.attachAudioParts(book, [part2, part1]);
+        final bookDir = File(updated.audioPath!).parent;
+        final chaptersFile = File('${bookDir.path}/chapters.json');
+        expect(await chaptersFile.exists(), isTrue);
+        final chaptersJson =
+            jsonDecode(await chaptersFile.readAsString())
+                as Map<String, dynamic>;
+        expect(chaptersJson['chapters'], hasLength(2));
+        expect(chaptersJson['partsSha256'], expectedHashes);
+
+        // Replacing multipart audio retires old alignment and writes fresh hashes.
+        final alignmentFile = File('${bookDir.path}/alignment.json');
+        await alignmentFile.writeAsString('{}');
+        final part3 = await File(
+          '${temp.path}/Part 1.wav',
+        ).writeAsBytes(_silentWavBytes(sampleCount: 1600, fillByte: 3));
+        final part4 = await File(
+          '${temp.path}/Part 2.wav',
+        ).writeAsBytes(_silentWavBytes(sampleCount: 1600, fillByte: 4));
+        final replacementHashes = [
+          await audioSha256(part3),
+          await audioSha256(part4),
+        ];
+        final replaced = await store.attachAudioParts(updated, [part4, part3]);
+        expect(replaced.alignmentPath, isNull);
+        expect(await alignmentFile.exists(), isFalse);
+        final replacedChapters =
+            jsonDecode(await chaptersFile.readAsString())
+                as Map<String, dynamic>;
+        expect(replacedChapters['partsSha256'], replacementHashes);
+      },
+    );
   });
+}
+
+Uint8List _silentWavBytes({required int sampleCount, required int fillByte}) {
+  final dataLength = sampleCount * 2;
+  final bytes = ByteData(44 + dataLength);
+  void writeAscii(int offset, String text) {
+    for (var i = 0; i < text.length; i++) {
+      bytes.setUint8(offset + i, text.codeUnitAt(i));
+    }
+  }
+
+  writeAscii(0, 'RIFF');
+  bytes.setUint32(4, 36 + dataLength, Endian.little);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  bytes.setUint32(16, 16, Endian.little);
+  bytes.setUint16(20, 1, Endian.little); // PCM
+  bytes.setUint16(22, 1, Endian.little); // mono
+  bytes.setUint32(24, 16000, Endian.little);
+  bytes.setUint32(28, 32000, Endian.little);
+  bytes.setUint16(32, 2, Endian.little);
+  bytes.setUint16(34, 16, Endian.little);
+  writeAscii(36, 'data');
+  bytes.setUint32(40, dataLength, Endian.little);
+  for (var i = 0; i < dataLength; i++) {
+    bytes.setUint8(44 + i, fillByte);
+  }
+  return bytes.buffer.asUint8List();
 }
