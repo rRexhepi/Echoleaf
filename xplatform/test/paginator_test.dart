@@ -253,4 +253,391 @@ void main() {
       expect(totalWordsChecked, greaterThan(50000));
     });
   });
+
+  group('paginateByMeasuredHeight', () {
+    // Deterministic fake measurer: wraps words greedily by character count
+    // against `width` (10 px per character, 10 px per space) with fixed
+    // `lineUnit` height per wrapped line.
+    double fakeMeasure(String text, double width, {double lineUnit = 20.0}) {
+      if (text.isEmpty || width <= 0) return lineUnit;
+      final words = tokenizeWords(text);
+      if (words.isEmpty) return lineUnit;
+      final maxChars = (width / 10.0).floor().clamp(1, 1000000);
+      var lines = 1;
+      var lineChars = 0;
+      for (final w in words) {
+        final wLen = w.length;
+        if (lineChars == 0) {
+          lines += ((wLen - 1) ~/ maxChars);
+          lineChars = ((wLen - 1) % maxChars) + 1;
+        } else if (lineChars + 1 + wLen <= maxChars) {
+          lineChars += 1 + wLen;
+        } else {
+          lines += 1 + ((wLen - 1) ~/ maxChars);
+          lineChars = ((wLen - 1) % maxChars) + 1;
+        }
+      }
+      return lines * lineUnit;
+    }
+
+    test('fills pages up to availableHeight and respects paragraph spacing and kicker height', () {
+      // Width 200 -> 20 chars/line. Each paragraph is 1 line (20 px).
+      // Spacing = 10 px.
+      // Page 0 has firstPageAvailableHeight = 50 -> fits 2 rows (20 + 10 + 20 = 50).
+      // Page 1+ has availableHeight = 80 -> fits 3 rows (20 + 10 + 20 + 10 + 20 = 80).
+      final paragraphs = [for (var i = 0; i < 8; i++) 'Short line $i.'];
+      final pages = paginateByMeasuredHeight(
+        paragraphs: paragraphs,
+        geometry: const MeasuredPageGeometry(
+          firstRowWidth: 200,
+          bodyRowWidth: 200,
+          availableHeight: 80,
+          firstPageAvailableHeight: 50,
+          paragraphSpacing: 10,
+        ),
+        lineUnit: 20,
+        measure: fakeMeasure,
+      );
+
+      expect(pages.length, 3);
+      expect(pages[0].paragraphs.length, 2);
+      expect(pages[1].paragraphs.length, 3);
+      expect(pages[2].paragraphs.length, 3);
+      expect(pages[0].startsContinuation, isFalse);
+      expect(pages[0].endsContinuation, isFalse);
+      expect(pages[1].startsContinuation, isFalse);
+    });
+
+    test('splits straddling paragraphs at word boundary with exact offsets and continuation flags', () {
+      // 100 px width -> 10 chars/line. Each 4-char word ("w000") + space fits
+      // 2 words per line (9 chars). 3 lines = 60 px = 6 words per page.
+      final words = [for (var i = 0; i < 15; i++) 'w${i.toString().padLeft(3, '0')}'];
+      final longPara = words.join(' ');
+      final pages = paginateByMeasuredHeight(
+        paragraphs: [longPara],
+        geometry: const MeasuredPageGeometry(
+          firstRowWidth: 100,
+          bodyRowWidth: 100,
+          availableHeight: 60,
+          paragraphSpacing: 10,
+        ),
+        lineUnit: 20,
+        measure: fakeMeasure,
+      );
+
+      expect(pages.length, 3);
+      expect(pages[0].startsContinuation, isFalse);
+      expect(pages[0].endsContinuation, isTrue);
+      expect(pages[0].items.single.wordCount, 6);
+      expect(pages[0].items.single.startWordIndex, 0);
+      expect(pages[0].items.single.chunkWordOffset, 0);
+
+      expect(pages[1].startsContinuation, isTrue);
+      expect(pages[1].endsContinuation, isTrue);
+      expect(pages[1].items.single.wordCount, 6);
+      expect(pages[1].items.single.startWordIndex, 6);
+      expect(pages[1].items.single.chunkWordOffset, 6);
+
+      expect(pages[2].startsContinuation, isTrue);
+      expect(pages[2].endsContinuation, isFalse);
+      expect(pages[2].items.single.wordCount, 3);
+      expect(pages[2].items.single.startWordIndex, 12);
+      expect(pages[2].items.single.chunkWordOffset, 12);
+
+      final reconstructed = [
+        for (final p in pages)
+          for (final item in p.items) ...tokenizeWords(item.text),
+      ];
+      expect(reconstructed, words);
+    });
+
+    test('enforces 1.5-line orphan guard on non-empty pages', () {
+      // availableHeight = 70, lineUnit = 20, minHeadHeight = 30 (1.5 lines).
+      // First paragraph takes 2 lines (40 px). Spacing = 10 px -> 20 px left
+      // (only 1 line < 30 px minHeadHeight).
+      // A multi-line second paragraph must be pushed whole to page 1 rather
+      // than stranding a 1-line orphan at the bottom of page 0.
+      final p0 = 'aaaa bbbb cccc dddd'; // 2 lines (40 px) at width 100
+      final p1 = 'eeee ffff gggg hhhh iiii jjjj'; // 3 lines (60 px)
+      final pages = paginateByMeasuredHeight(
+        paragraphs: [p0, p1],
+        geometry: const MeasuredPageGeometry(
+          firstRowWidth: 100,
+          bodyRowWidth: 100,
+          availableHeight: 70,
+          paragraphSpacing: 10,
+        ),
+        lineUnit: 20,
+        measure: fakeMeasure,
+      );
+
+      expect(pages.length, 2);
+      expect(pages[0].paragraphs, [p0]);
+      expect(pages[0].endsContinuation, isFalse);
+      expect(pages[1].paragraphs, [p1]);
+      expect(pages[1].startsContinuation, isFalse);
+
+      // Conversely, a 1-line whole paragraph DOES fit in that remaining 20 px!
+      final shortP1 = 'eeee ffff'; // 1 line (20 px)
+      final pagesShort = paginateByMeasuredHeight(
+        paragraphs: [p0, shortP1],
+        geometry: const MeasuredPageGeometry(
+          firstRowWidth: 100,
+          bodyRowWidth: 100,
+          availableHeight: 70,
+          paragraphSpacing: 10,
+        ),
+        lineUnit: 20,
+        measure: fakeMeasure,
+      );
+      expect(pagesShort.length, 1);
+      expect(pagesShort.single.paragraphs, [p0, shortP1]);
+    });
+
+    test('always makes progress even when a single token exceeds page height or availableHeight <= 0', () {
+      final giantToken = 'A' * 120; // 12 lines = 240 px at width 100
+      final pages = paginateByMeasuredHeight(
+        paragraphs: ['$giantToken tail'],
+        geometry: const MeasuredPageGeometry(
+          firstRowWidth: 100,
+          bodyRowWidth: 100,
+          availableHeight: 40,
+          paragraphSpacing: 10,
+        ),
+        lineUnit: 20,
+        measure: fakeMeasure,
+      );
+
+      expect(pages.length, 2);
+      expect(pages[0].items.single.text, giantToken);
+      expect(pages[0].items.single.wordCount, 1);
+      expect(pages[0].endsContinuation, isTrue);
+      expect(pages[1].items.single.text, 'tail');
+      expect(pages[1].items.single.startWordIndex, 1);
+      expect(pages[1].startsContinuation, isTrue);
+      expect(pages[1].endsContinuation, isFalse);
+
+      // Degenerate zero height still terminates with 1 word per page.
+      final zeroPages = paginateByMeasuredHeight(
+        paragraphs: const ['one two three'],
+        geometry: const MeasuredPageGeometry(
+          firstRowWidth: 100,
+          bodyRowWidth: 100,
+          availableHeight: 0,
+          paragraphSpacing: 10,
+        ),
+        lineUnit: 20,
+        measure: fakeMeasure,
+      );
+      expect(zeroPages.length, 3);
+      expect(zeroPages.map((p) => p.items.single.text).toList(), ['one', 'two', 'three']);
+    });
+
+    test('uses bounded prefix probes without measuring entire remaining tail of a huge paragraph', () {
+      // 2,000-word paragraph on a page that fits ~20 words (10 lines * 2 words).
+      final huge = List.generate(2000, (i) => 'w${i.toString().padLeft(4, '0')}').join(' ');
+      var maxWordsMeasured = 0;
+      var measureCalls = 0;
+
+      final pages = paginateByMeasuredHeight(
+        paragraphs: [huge],
+        geometry: const MeasuredPageGeometry(
+          firstRowWidth: 110,
+          bodyRowWidth: 110,
+          availableHeight: 200,
+          paragraphSpacing: 10,
+        ),
+        lineUnit: 20,
+        measure: (text, width) {
+          measureCalls++;
+          final count = tokenizeWords(text).length;
+          if (count > maxWordsMeasured) maxWordsMeasured = count;
+          return fakeMeasure(text, width);
+        },
+      );
+
+      expect(pages.length, greaterThan(50));
+      // Bounded probe must stay tiny compared to the 2,000-word paragraph tail.
+      expect(maxWordsMeasured, lessThan(200));
+      expect(measureCalls, lessThan(pages.length * 10));
+
+      // Verify exact word conservation.
+      var expectedWord = 0;
+      for (final p in pages) {
+        final item = p.items.single;
+        expect(item.startWordIndex, expectedWord);
+        expect(item.chunkWordOffset, expectedWord);
+        expectedWord += item.wordCount;
+      }
+      expect(expectedWord, 2000);
+    });
+
+    test('extraHeight reserves space for inline notes without overflowing', () {
+      final pages = paginateByMeasuredHeight(
+        paragraphs: const ['Line one', 'Line two', 'Line three'],
+        geometry: const MeasuredPageGeometry(
+          firstRowWidth: 200,
+          bodyRowWidth: 200,
+          availableHeight: 80,
+          paragraphSpacing: 10,
+        ),
+        lineUnit: 20,
+        measure: fakeMeasure,
+        // Paragraph 0 carries a 50 px note -> row 0 takes 70 px total, leaving
+        // no room for paragraph 1 (10 + 20 = 30 px > 10 px left).
+        extraHeight: (text, pIdx, width) => pIdx == 0 ? 50.0 : 0.0,
+      );
+
+      expect(pages.length, 2);
+      expect(pages[0].paragraphs, ['Line one']);
+      expect(pages[1].paragraphs, ['Line two', 'Line three']);
+    });
+
+    test('matches tokenizeWords 1:1 on BOM, ZWSP, NEL, non-breaking spaces and sample.epub', () async {
+      const tricky =
+          '\uFEFF\n\n  First\u00A0sentence.\nSoft\u0085wrapped\u200Bword.  \r\n\r\n'
+          '\uFEFFAttached bom.\n\n\u200B\n\n'
+          'Alpha beta gamma delta epsilon zeta eta theta iota kappa.';
+      final rawTokens = tokenizeWords(tricky);
+      final slices = splitSegmentParagraphsWithOffsets(tricky);
+      final pages = paginateByMeasuredHeightWithOffsets(
+        paragraphs: slices,
+        geometry: const MeasuredPageGeometry(
+          firstRowWidth: 140,
+          bodyRowWidth: 140,
+          availableHeight: 60,
+          paragraphSpacing: 10,
+        ),
+        lineUnit: 20,
+        measure: fakeMeasure,
+      );
+
+      for (final page in pages) {
+        for (final item in page.items) {
+          final chunkTokens = tokenizeWords(item.text);
+          expect(item.wordCount, chunkTokens.length);
+          for (var w = 0; w < chunkTokens.length; w++) {
+            final raw = rawTokens[item.startWordIndex + w];
+            expect(
+              raw == chunkTokens[w] || raw == '\uFEFF${chunkTokens[w]}',
+              isTrue,
+            );
+          }
+        }
+      }
+
+      final epub = File('test/fixtures/sample.epub');
+      if (!epub.existsSync()) return;
+      final book = await const EPUBImporter().importBook(epub);
+      var checked = 0;
+      for (final seg in book.segments) {
+        final segTokens = tokenizeWords(seg.text);
+        final segParagraphs = splitSegmentParagraphsWithOffsets(seg.text);
+        final segPages = paginateByMeasuredHeightWithOffsets(
+          paragraphs: segParagraphs,
+          geometry: const MeasuredPageGeometry(
+            firstRowWidth: 320,
+            bodyRowWidth: 320,
+            availableHeight: 500,
+            firstPageAvailableHeight: 460,
+            paragraphSpacing: 14,
+          ),
+          lineUnit: 25,
+          measure: (t, w) => fakeMeasure(t, w, lineUnit: 25),
+        );
+        for (final page in segPages) {
+          for (final item in page.items) {
+            final tokens = tokenizeWords(item.text);
+            expect(item.wordCount, tokens.length);
+            for (var w = 0; w < tokens.length; w++) {
+              final raw = segTokens[item.startWordIndex + w];
+              expect(
+                raw == tokens[w] || raw == '\uFEFF${tokens[w]}',
+                isTrue,
+                reason: 'seg ${seg.id} word ${item.startWordIndex + w}',
+              );
+            }
+          }
+        }
+        checked += segTokens.length;
+      }
+      expect(checked, greaterThan(50000));
+    });
+
+    test('legacyPageToFirstWordIndex and pageIndexForWord migrate old page numbers accurately', () {
+      final paragraphs = [
+        for (var i = 0; i < 40; i++)
+          'Paragraph $i contains ten distinct words right here for testing.',
+      ];
+      final rawText = paragraphs.join('\n\n');
+      final legacyMobile = const Paginator(wordsPerPage: 110)
+          .paginateWithOffsets(splitSegmentParagraphsWithOffsets(rawText));
+      expect(legacyMobile.length, greaterThan(3));
+
+      for (var p = 0; p < legacyMobile.length; p++) {
+        final migrated = legacyPageToFirstWordIndex(
+          rawText,
+          pageInChapter: p,
+          legacyWordsPerPage: 110,
+        );
+        expect(migrated, legacyMobile[p].firstWordIndex);
+      }
+
+      // Out-of-range legacy page clamps to the last legacy page.
+      expect(
+        legacyPageToFirstWordIndex(
+          rawText,
+          pageInChapter: 999,
+          legacyWordsPerPage: 110,
+        ),
+        legacyMobile.last.firstWordIndex,
+      );
+      expect(
+        legacyPageToFirstWordIndex(
+          rawText,
+          pageInChapter: 0,
+          legacyWordsPerPage: 110,
+        ),
+        0,
+      );
+
+      // Mapping migrated word into denser measured pages lands on the exact
+      // page holding that word.
+      final measured = paginateByMeasuredHeightWithOffsets(
+        paragraphs: splitSegmentParagraphsWithOffsets(rawText),
+        geometry: const MeasuredPageGeometry(
+          firstRowWidth: 350,
+          bodyRowWidth: 350,
+          availableHeight: 500,
+          paragraphSpacing: 14,
+        ),
+        lineUnit: 25,
+        measure: (t, w) => fakeMeasure(t, w, lineUnit: 25),
+      );
+      final targetWord = legacyMobile[2].firstWordIndex!;
+      final newPageIdx = pageIndexForWord(measured, targetWord);
+      expect(measured[newPageIdx].firstWordIndex, lessThanOrEqualTo(targetWord));
+      expect(measured[newPageIdx].lastWordIndex, greaterThanOrEqualTo(targetWord));
+    });
+
+    test('PaginationCache retains recent geometries and evicts LRU', () {
+      final cache = PaginationCache(maxGeometries: 2);
+      const pA = [ReaderPage.emptySection()];
+      const pB = [ReaderPage.emptySection(), ReaderPage.emptySection()];
+      const pC = [ReaderPage.emptySection()];
+
+      cache.put('portrait', 'ch1', pA);
+      cache.put('landscape', 'ch1', pB);
+      // Touch portrait so landscape becomes LRU.
+      expect(cache.get('portrait', 'ch1'), same(pA));
+
+      cache.put('scaled', 'ch1', pC);
+      expect(cache.get('portrait', 'ch1'), same(pA));
+      expect(cache.get('scaled', 'ch1'), same(pC));
+      expect(cache.get('landscape', 'ch1'), isNull);
+
+      cache.invalidateSegment('ch1');
+      expect(cache.get('portrait', 'ch1'), isNull);
+    });
+  });
 }

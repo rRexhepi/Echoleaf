@@ -8,6 +8,348 @@ const _kReadAlongWordTintLight = Color.fromARGB(255, 250, 221, 138);
 const _kReadAlongWordTintDark = Color.fromARGB(255, 120, 100, 62);
 const _kReadAlongSentenceUnderline = Color.fromARGB(255, 199, 151, 63);
 
+// Shared page-card, row, kicker, footer, and note layout constants.
+// Both `_ReaderPageMetrics` (measurement) and `_PageView`/`_ParagraphRow`
+// (rendering) read these constants so measured breaks match drawn heights.
+const _kPageInsets = EdgeInsets.fromLTRB(12, 12, 12, 8);
+const _kCardBorderWidth = 1.0;
+const _kParagraphSpacing = 14.0;
+const _kParagraphMenuWidth = 28.0;
+const _kParagraphMenuTopPadding = 2.0;
+const _kParagraphMenuIconSize = 18.0;
+const _kParagraphMenuMinHeight =
+    _kParagraphMenuTopPadding + _kParagraphMenuIconSize;
+const _kKickerBottomPadding = 18.0;
+const _kFooterTopPadding = 8.0;
+const _kFooterBottomPadding = 4.0;
+const _kNoteTopSpacing = 6.0;
+const _kNotePadding = EdgeInsets.fromLTRB(10, 6, 10, 8);
+const _kNoteBorderWidth = 2.0;
+const _kLayoutRoundingGuard = 0.5;
+
+const _kBodyTextStyle = TextStyle(
+  fontSize: _kBodyFontSize,
+  height: _kBodyLineHeight,
+);
+const _kKickerTextStyle = TextStyle(
+  fontSize: 10,
+  fontWeight: FontWeight.w600,
+  letterSpacing: 1.5,
+);
+const _kFooterTextStyle = TextStyle(
+  fontSize: 10,
+  fontFamilyFallback: [
+    'JetBrains Mono',
+    'Cascadia Code',
+    'Roboto Mono',
+    'monospace',
+  ],
+);
+const _kNoteTextStyle = TextStyle(
+  fontSize: 13,
+  fontStyle: FontStyle.italic,
+);
+
+TextStyle _resolveEffectiveTextStyle(
+  BuildContext context,
+  TextStyle baseStyle, {
+  bool stripColor = false,
+}) {
+  var style = DefaultTextStyle.of(context).style.merge(baseStyle);
+  if (MediaQuery.boldTextOf(context)) {
+    style = style.merge(const TextStyle(fontWeight: FontWeight.bold));
+  }
+  if (stripColor) {
+    style = style.copyWith(
+      color: const Color(0xFF000000),
+      decorationColor: const Color(0xFF000000),
+    );
+  }
+  return style;
+}
+
+/// Shared fingerprint match between [annotations] in [segmentId] and a rendered
+/// [paragraphText] chunk. Used by both `_PageView` (rendering marks) and
+/// `_ReaderPageMetrics` (measuring inline note boxes) so layout never drifts.
+List<Annotation> _marksForParagraphChunk(
+  AnnotationStore annotations,
+  String segmentId,
+  String paragraphText,
+) {
+  final segMarks = annotations.forSegment(segmentId);
+  if (segMarks.isEmpty) return const [];
+  return segMarks.where((a) {
+    if (a.isRange) {
+      final start = a.quoteStart!;
+      final end = a.quoteEnd!;
+      return start >= 0 &&
+          end <= paragraphText.length &&
+          paragraphText.substring(start, end) == a.quote;
+    }
+    final n = paragraphText.length < 40 ? paragraphText.length : 40;
+    if (n == 0) return false;
+    if (a.quote.startsWith(paragraphText.substring(0, n))) return true;
+    final m = a.quote.length < 40 ? a.quote.length : 40;
+    if (m == 0) return false;
+    return paragraphText.startsWith(a.quote.substring(0, m));
+  }).toList();
+}
+
+/// Immutable measured geometry + typography snapshot derived synchronously from
+/// the reader page area `LayoutBuilder` and ambient `BuildContext` BEFORE
+/// building `CurlPageView`. Serves as both the measurer and the cache key.
+class _ReaderPageMetrics {
+  final double viewportWidth;
+  final double viewportHeight;
+  final bool spread;
+  final double contentWidth;
+  final double contentHeight;
+  final double rowBoxWidth;
+  final double footerHeight;
+  final double availableHeight;
+  final double lineUnit;
+  final TextStyle effectiveBodyStyle;
+  final TextStyle effectiveKickerStyle;
+  final TextStyle effectiveFooterStyle;
+  final TextStyle effectiveNoteStyle;
+  final TextDirection textDirection;
+  final TextScaler textScaler;
+  final Locale? locale;
+  final TextHeightBehavior? textHeightBehavior;
+  final bool boldText;
+
+  const _ReaderPageMetrics._({
+    required this.viewportWidth,
+    required this.viewportHeight,
+    required this.spread,
+    required this.contentWidth,
+    required this.contentHeight,
+    required this.rowBoxWidth,
+    required this.footerHeight,
+    required this.availableHeight,
+    required this.lineUnit,
+    required this.effectiveBodyStyle,
+    required this.effectiveKickerStyle,
+    required this.effectiveFooterStyle,
+    required this.effectiveNoteStyle,
+    required this.textDirection,
+    required this.textScaler,
+    required this.locale,
+    required this.textHeightBehavior,
+    required this.boldText,
+  });
+
+  factory _ReaderPageMetrics.fromContext({
+    required BuildContext context,
+    required double viewportWidth,
+    required double viewportHeight,
+    required bool spread,
+  }) {
+    final textDirection = Directionality.of(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+    final locale = Localizations.maybeLocaleOf(context);
+    final textHeightBehavior = DefaultTextHeightBehavior.maybeOf(context);
+    final boldText = MediaQuery.boldTextOf(context);
+
+    final effectiveBodyStyle = _resolveEffectiveTextStyle(
+      context,
+      _kBodyTextStyle,
+      stripColor: true,
+    );
+    final effectiveKickerStyle = _resolveEffectiveTextStyle(
+      context,
+      _kKickerTextStyle,
+      stripColor: true,
+    );
+    final effectiveFooterStyle = _resolveEffectiveTextStyle(
+      context,
+      _kFooterTextStyle,
+      stripColor: true,
+    );
+    final effectiveNoteStyle = _resolveEffectiveTextStyle(
+      context,
+      _kNoteTextStyle,
+      stripColor: true,
+    );
+
+    // Match CurlPageView._effectivePageInsets + Container border + _kPagePadding.
+    final double cardWidth;
+    if (spread) {
+      final leafWidth = viewportWidth / 2.0;
+      cardWidth = math.min(
+        leafWidth - _kPageInsets.left,
+        leafWidth - _kPageInsets.right,
+      );
+    } else {
+      cardWidth = viewportWidth - _kPageInsets.horizontal;
+    }
+    final cardHeight = viewportHeight - _kPageInsets.vertical;
+    final innerCardWidth = math.max(0.0, cardWidth - 2.0 * _kCardBorderWidth);
+    final innerCardHeight = math.max(0.0, cardHeight - 2.0 * _kCardBorderWidth);
+    final contentWidth =
+        math.max(0.0, innerCardWidth - _kPagePadding.horizontal);
+    final contentHeight =
+        math.max(0.0, innerCardHeight - _kPagePadding.vertical);
+    final rowBoxWidth = math.max(0.0, contentWidth - _kParagraphMenuWidth);
+
+    final footerTp = TextPainter(
+      text: TextSpan(text: '9999', style: effectiveFooterStyle),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+    )..layout(maxWidth: contentWidth);
+    final footerHeight =
+        _kFooterTopPadding + _kFooterBottomPadding + footerTp.height;
+    footerTp.dispose();
+
+    final lineTp = _CachedParagraphLayout.createTextPainter(
+      text: 'Ag',
+      style: effectiveBodyStyle,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+      boxWidth: double.infinity,
+    );
+    final lineUnit = lineTp.height;
+    lineTp.dispose();
+
+    final availableHeight = math.max(
+      0.0,
+      contentHeight - footerHeight - _kLayoutRoundingGuard,
+    );
+
+    return _ReaderPageMetrics._(
+      viewportWidth: viewportWidth,
+      viewportHeight: viewportHeight,
+      spread: spread,
+      contentWidth: contentWidth,
+      contentHeight: contentHeight,
+      rowBoxWidth: rowBoxWidth,
+      footerHeight: footerHeight,
+      availableHeight: availableHeight,
+      lineUnit: lineUnit,
+      effectiveBodyStyle: effectiveBodyStyle,
+      effectiveKickerStyle: effectiveKickerStyle,
+      effectiveFooterStyle: effectiveFooterStyle,
+      effectiveNoteStyle: effectiveNoteStyle,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+      boldText: boldText,
+    );
+  }
+
+  /// Measures the chapter kicker at the exact [contentWidth] and returns the
+  /// remaining vertical room for page 0 of that chapter.
+  double firstPageAvailableHeightFor(String chapterLabel) {
+    final kickerTp = TextPainter(
+      text: TextSpan(
+        text: chapterLabel.toUpperCase(),
+        style: effectiveKickerStyle,
+      ),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+    )..layout(maxWidth: contentWidth);
+    final kickerHeight = _kKickerBottomPadding + kickerTp.height;
+    kickerTp.dispose();
+    return math.max(0.0, availableHeight - kickerHeight);
+  }
+
+  MeasuredPageGeometry geometryForChapter(String chapterLabel) =>
+      MeasuredPageGeometry(
+        firstRowWidth: rowBoxWidth,
+        bodyRowWidth: rowBoxWidth,
+        availableHeight: availableHeight,
+        firstPageAvailableHeight: firstPageAvailableHeightFor(chapterLabel),
+        paragraphSpacing: _kParagraphSpacing,
+      );
+
+  /// Measures one unannotated `_ParagraphRow` at [boxWidth] using the exact
+  /// `_CachedParagraphLayout` TextPainter + `_kRenderEditableCaretMargin`
+  /// setup and the trailing `...` icon minimum height.
+  double measureRowHeight(String text, double boxWidth) {
+    final tp = _CachedParagraphLayout.createTextPainter(
+      text: text,
+      style: effectiveBodyStyle,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+      boxWidth: boxWidth,
+    );
+    final height = tp.height;
+    tp.dispose();
+    return math.max(height, _kParagraphMenuMinHeight);
+  }
+
+  /// Measures the extra vertical height of an inline note box rendered below
+  /// a paragraph chunk, or `0.0` if no note matches [chunkText].
+  double measureNoteExtraHeight(
+    AnnotationStore annotations,
+    String segmentId,
+    String chunkText,
+    double boxWidth,
+  ) {
+    final marks = _marksForParagraphChunk(annotations, segmentId, chunkText);
+    if (marks.isEmpty) return 0.0;
+    final note = marks
+        .where((a) => a.kind == AnnotationKind.note && a.note?.isNotEmpty == true)
+        .firstOrNull;
+    if (note == null) return 0.0;
+    final noteMaxWidth = math.max(
+      0.0,
+      boxWidth - _kNoteBorderWidth - _kNotePadding.horizontal,
+    );
+    final tp = TextPainter(
+      text: TextSpan(text: note.note!, style: effectiveNoteStyle),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+    )..layout(maxWidth: noteMaxWidth);
+    final h = _kNoteTopSpacing + _kNotePadding.vertical + tp.height;
+    tp.dispose();
+    return h;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is _ReaderPageMetrics &&
+      other.viewportWidth == viewportWidth &&
+      other.viewportHeight == viewportHeight &&
+      other.spread == spread &&
+      other.effectiveBodyStyle == effectiveBodyStyle &&
+      other.effectiveKickerStyle == effectiveKickerStyle &&
+      other.effectiveFooterStyle == effectiveFooterStyle &&
+      other.effectiveNoteStyle == effectiveNoteStyle &&
+      other.textDirection == textDirection &&
+      other.textScaler == textScaler &&
+      other.locale == locale &&
+      other.textHeightBehavior == textHeightBehavior &&
+      other.boldText == boldText;
+
+  @override
+  int get hashCode => Object.hash(
+        viewportWidth,
+        viewportHeight,
+        spread,
+        effectiveBodyStyle,
+        effectiveKickerStyle,
+        effectiveFooterStyle,
+        effectiveNoteStyle,
+        textDirection,
+        textScaler,
+        locale,
+        textHeightBehavior,
+        boldText,
+      );
+}
+
 typedef _ReadAlongRowKey = ({
   String segmentId,
   int startWordIndex,
@@ -193,7 +535,10 @@ class _PageView extends StatelessWidget {
     return ListenableBuilder(
       listenable: annotations,
       builder: (_, _) => Padding(
-        padding: _kPagePadding,
+        padding: EdgeInsets.only(
+          top: _kPagePadding.top,
+          bottom: _kPagePadding.bottom,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -201,76 +546,78 @@ class _PageView extends StatelessWidget {
             // iOS `chapterHeader`. Only on the first page of a chapter.
             if (pageIdx == 0)
               Padding(
-                padding: const EdgeInsets.only(bottom: 18),
+                padding: EdgeInsets.fromLTRB(
+                  _kPagePadding.left,
+                  0,
+                  _kPagePadding.right,
+                  _kKickerBottomPadding,
+                ),
                 child: Text(
                   chapterLabel.toUpperCase(),
-                  style: TextStyle(
-                    color: colors.inkMuted,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 1.5,
-                  ),
+                  style: _kKickerTextStyle.copyWith(color: colors.inkMuted),
                 ),
               ),
             Expanded(
-              // Word-budget paginator doesn't measure rendered height;
-              // desktop windows can overflow so we let the user scroll
-              // the tail. Mobile is always small and vertical scrolling
-              // on a "page" reads as an off-axis flip — disable it.
+              // Horizontal page padding lives inside the scroll view so
+              // margin bookmark icons and outset whole-paragraph highlights
+              // paint inside the viewport without shrinking ordinary text.
               child: SingleChildScrollView(
                 physics: isMobile
                     ? const NeverScrollableScrollPhysics()
                     : const ClampingScrollPhysics(),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (var i = 0; i < page.items.length; i++)
-                      _ParagraphRow(
-                        key: ValueKey((
-                          segmentId,
-                          page.items[i].paragraphIndex,
-                          page.items[i].chunkWordOffset,
-                        )),
-                        text: page.items[i].text,
-                        segmentId: segmentId,
-                        startWordIndex: page.items[i].startWordIndex,
-                        wordCount: page.items[i].wordCount,
-                        readAlongController: readAlongController,
-                        onSelectionActiveChanged: onSelectionActiveChanged,
-                        isContinuationStart:
-                            i == 0 && page.startsContinuation,
-                        isContinuationEnd:
-                            i == page.items.length - 1 &&
-                                page.endsContinuation,
-                        marks: _marksForParagraphInPage(i),
-                        colors: colors,
-                        onMenu: (globalPos) => onParagraphLongPress(
-                            i, page.items[i].text, globalPos),
-                        onSelectionAction: (type, start, end, quote) =>
-                            onSelectionAction?.call(
-                                i, page.items[i].text, start, end, type),
-                      ),
-                  ],
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    left: _kPagePadding.left,
+                    right: _kPagePadding.right,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (var i = 0; i < page.items.length; i++)
+                        _ParagraphRow(
+                          key: ValueKey((
+                            segmentId,
+                            page.items[i].paragraphIndex,
+                            page.items[i].chunkWordOffset,
+                          )),
+                          text: page.items[i].text,
+                          segmentId: segmentId,
+                          startWordIndex: page.items[i].startWordIndex,
+                          wordCount: page.items[i].wordCount,
+                          readAlongController: readAlongController,
+                          onSelectionActiveChanged: onSelectionActiveChanged,
+                          isContinuationStart:
+                              i == 0 && page.startsContinuation,
+                          isContinuationEnd:
+                              i == page.items.length - 1 &&
+                                  page.endsContinuation,
+                          isLastOnPage: i == page.items.length - 1,
+                          marks: _marksForParagraphInPage(i),
+                          colors: colors,
+                          onMenu: (globalPos) => onParagraphLongPress(
+                              i, page.items[i].text, globalPos),
+                          onSelectionAction: (type, start, end, quote) =>
+                              onSelectionAction?.call(
+                                  i, page.items[i].text, start, end, type),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),
             // In-card page number footer, mono, centered. Matches iOS
             // `pageSurface` trailing `Text("\(pageIndex + 1)")`.
             Padding(
-              padding: const EdgeInsets.only(top: 8, bottom: 4),
+              padding: EdgeInsets.fromLTRB(
+                _kPagePadding.left,
+                _kFooterTopPadding,
+                _kPagePadding.right,
+                _kFooterBottomPadding,
+              ),
               child: Center(
                 child: Text(
                   '${pageIdx + 1}',
-                  style: TextStyle(
-                    color: colors.inkMuted,
-                    fontSize: 10,
-                    fontFamilyFallback: const [
-                      'JetBrains Mono',
-                      'Cascadia Code',
-                      'Roboto Mono',
-                      'monospace',
-                    ],
-                  ),
+                  style: _kFooterTextStyle.copyWith(color: colors.inkMuted),
                 ),
               ),
             ),
@@ -281,33 +628,8 @@ class _PageView extends StatelessWidget {
   }
 
   List<Annotation> _marksForParagraphInPage(int idx) {
-    // We don't have the absolute paragraph index here — the on-tap
-    // callback walks the parent state to recover it. So we fingerprint
-    // each annotation against the paragraph instead:
-    //   - Range highlight: the recorded `quoteStart..quoteEnd` substring
-    //     must exist verbatim at the same offsets in this paragraph.
-    //     Strong enough to identify the owning paragraph without the
-    //     absolute index.
-    //   - Whole-paragraph annotation: either side's first ≤40 chars
-    //     prefixes the other, since long paragraphs may be split across
-    //     pages and short ones may extend the stored quote.
     if (idx >= page.items.length) return const [];
-    final paragraph = page.items[idx].text;
-    return annotations.forSegment(segmentId).where((a) {
-      if (a.isRange) {
-        final start = a.quoteStart!;
-        final end = a.quoteEnd!;
-        return start >= 0 &&
-            end <= paragraph.length &&
-            paragraph.substring(start, end) == a.quote;
-      }
-      final n = paragraph.length < 40 ? paragraph.length : 40;
-      if (n == 0) return false;
-      if (a.quote.startsWith(paragraph.substring(0, n))) return true;
-      final m = a.quote.length < 40 ? a.quote.length : 40;
-      if (m == 0) return false;
-      return paragraph.startsWith(a.quote.substring(0, m));
-    }).toList();
+    return _marksForParagraphChunk(annotations, segmentId, page.items[idx].text);
   }
 }
 
@@ -320,6 +642,7 @@ class _ParagraphRow extends StatelessWidget {
   final void Function(Object token, bool active)? onSelectionActiveChanged;
   final bool isContinuationStart;
   final bool isContinuationEnd;
+  final bool isLastOnPage;
   final List<Annotation> marks;
   final InkAndEchoColors colors;
   final ValueChanged<Offset> onMenu;
@@ -336,6 +659,7 @@ class _ParagraphRow extends StatelessWidget {
     this.onSelectionActiveChanged,
     required this.isContinuationStart,
     required this.isContinuationEnd,
+    required this.isLastOnPage,
     required this.marks,
     required this.colors,
     required this.onMenu,
@@ -357,11 +681,7 @@ class _ParagraphRow extends StatelessWidget {
         .firstOrNull;
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final baseStyle = TextStyle(
-      color: colors.ink,
-      fontSize: _kBodyFontSize,
-      height: _kBodyLineHeight,
-    );
+    final baseStyle = _kBodyTextStyle.copyWith(color: colors.ink);
 
     Widget paragraphText = _ReadAlongParagraphText(
       text: text,
@@ -378,76 +698,101 @@ class _ParagraphRow extends StatelessWidget {
     );
 
     if (wholeHighlight != null) {
-      paragraphText = Container(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        decoration: BoxDecoration(
-          color: wholeHighlight.color.fill,
-          borderRadius: BorderRadius.circular(2),
-        ),
-        child: paragraphText,
-      );
-    }
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 14),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      // Paint whole-paragraph tint as an outset backdrop so it neither shrinks
+      // text width nor adds vertical height that would clip ordinary text.
+      paragraphText = Stack(
+        clipBehavior: Clip.none,
         children: [
-          if (hasBookmark)
-            Padding(
-              padding: const EdgeInsets.only(top: 5, right: 6),
-              child: Icon(Icons.bookmark, size: 12, color: colors.accent),
-            ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                paragraphText,
-                if (note != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
-                      decoration: BoxDecoration(
-                        color: colors.canvasCool,
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border(
-                            left: BorderSide(
-                                color: colors.accent, width: 2)),
-                      ),
-                      child: Text(
-                        note.note!,
-                        style: TextStyle(
-                          color: colors.inkSoft,
-                          fontSize: 13,
-                          fontStyle: FontStyle.italic,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          // ... button -- the only path to whole-paragraph actions
-          // (bookmark, "play from here") now that SelectableText owns
-          // long-press inside the body of the paragraph.
-          SizedBox(
-            width: 28,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapDown: (d) => onMenu(d.globalPosition),
-              child: Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Icon(
-                  Icons.more_horiz,
-                  size: 18,
-                  color: colors.inkMuted,
+          Positioned(
+            left: -4,
+            right: -4,
+            top: 0,
+            bottom: 0,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: wholeHighlight.color.fill,
+                  borderRadius: BorderRadius.circular(2),
                 ),
               ),
             ),
           ),
+          paragraphText,
         ],
-      ),
+      );
+    }
+
+    Widget rowContent = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              paragraphText,
+              if (note != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: _kNoteTopSpacing),
+                  child: Container(
+                    padding: _kNotePadding,
+                    decoration: BoxDecoration(
+                      color: colors.canvasCool,
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border(
+                          left: BorderSide(
+                              color: colors.accent, width: _kNoteBorderWidth)),
+                    ),
+                    child: Text(
+                      note.note!,
+                      style: _kNoteTextStyle.copyWith(color: colors.inkSoft),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        // ... button -- the only path to whole-paragraph actions
+        // (bookmark, "play from here") now that SelectableText owns
+        // long-press inside the body of the paragraph.
+        SizedBox(
+          width: _kParagraphMenuWidth,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: (d) => onMenu(d.globalPosition),
+            child: Padding(
+              padding: const EdgeInsets.only(top: _kParagraphMenuTopPadding),
+              child: Icon(
+                Icons.more_horiz,
+                size: _kParagraphMenuIconSize,
+                color: colors.inkMuted,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+
+    if (hasBookmark) {
+      // Place bookmark indicator in the left page padding gutter so bookmarking
+      // never narrows the text column or pushes lines past the page bottom.
+      rowContent = Stack(
+        clipBehavior: Clip.none,
+        children: [
+          PositionedDirectional(
+            start: -18,
+            top: 5,
+            child: IgnorePointer(
+              child: Icon(Icons.bookmark, size: 12, color: colors.accent),
+            ),
+          ),
+          rowContent,
+        ],
+      );
+    }
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: isLastOnPage ? 0 : _kParagraphSpacing),
+      child: rowContent,
     );
   }
 
@@ -509,6 +854,28 @@ class _CachedParagraphLayout {
   // `SelectableText` identically.
   static const _kRenderEditableCaretMargin = 3.0;
 
+  static double editableMaxWidth(double boxWidth) =>
+      boxWidth.isInfinite
+          ? double.infinity
+          : math.max(0.0, boxWidth - _kRenderEditableCaretMargin);
+
+  static TextPainter createTextPainter({
+    required String text,
+    required TextStyle style,
+    required TextDirection textDirection,
+    required TextScaler textScaler,
+    required Locale? locale,
+    required TextHeightBehavior? textHeightBehavior,
+    required double boxWidth,
+  }) =>
+      TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: textDirection,
+        textScaler: textScaler,
+        locale: locale,
+        textHeightBehavior: textHeightBehavior,
+      )..layout(maxWidth: editableMaxWidth(boxWidth));
+
   TextPainter? _painter;
   String? _text;
   TextStyle? _style;
@@ -527,7 +894,7 @@ class _CachedParagraphLayout {
     required TextHeightBehavior? textHeightBehavior,
     required double boxWidth,
   }) {
-    final maxWidth = math.max(0.0, boxWidth - _kRenderEditableCaretMargin);
+    final maxWidth = editableMaxWidth(boxWidth);
     final existing = _painter;
     if (existing != null &&
         _text == text &&
@@ -540,13 +907,15 @@ class _CachedParagraphLayout {
       return existing;
     }
     existing?.dispose();
-    final tp = TextPainter(
-      text: TextSpan(text: text, style: style),
+    final tp = createTextPainter(
+      text: text,
+      style: style,
       textDirection: textDirection,
       textScaler: textScaler,
       locale: locale,
       textHeightBehavior: textHeightBehavior,
-    )..layout(maxWidth: maxWidth);
+      boxWidth: boxWidth,
+    );
     _painter = tp;
     _text = text;
     _style = style;
@@ -915,13 +1284,8 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
     final notifier = _notifier;
     if (notifier == null) return selectable;
 
-    var effectiveStyle =
-        DefaultTextStyle.of(context).style.merge(widget.baseStyle);
-    if (MediaQuery.boldTextOf(context)) {
-      effectiveStyle = effectiveStyle.merge(
-        const TextStyle(fontWeight: FontWeight.bold),
-      );
-    }
+    final effectiveStyle =
+        _resolveEffectiveTextStyle(context, widget.baseStyle);
     final textDirection = Directionality.of(context);
     final textScaler = MediaQuery.textScalerOf(context);
     final locale = Localizations.maybeLocaleOf(context);

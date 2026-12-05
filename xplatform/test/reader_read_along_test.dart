@@ -191,6 +191,7 @@ class _CountingLibraryStore extends LibraryStore {
     StoredBook book, {
     int? segmentIndex,
     int? pageInChapter,
+    int? wordIndex,
     double? audioSeconds,
   }) async {
     persistProgressCalls++;
@@ -198,6 +199,7 @@ class _CountingLibraryStore extends LibraryStore {
       book,
       segmentIndex: segmentIndex,
       pageInChapter: pageInChapter,
+      wordIndex: wordIndex,
       audioSeconds: audioSeconds,
     );
   }

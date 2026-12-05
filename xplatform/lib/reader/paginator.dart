@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../alignment/aligner.dart';
 
 final RegExp _kParagraphBreakRe = RegExp(r'\n\s*\n');
@@ -384,3 +386,451 @@ bool _isDartWhitespace(int cu) =>
 
 bool _isWs(String ch) =>
     ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
+
+/// Per-page layout budget handed to [paginateByMeasuredHeight].
+/// All values are in logical pixels. Mirrors `App/MeasuredPagination.swift`.
+class MeasuredPageGeometry {
+  /// Width passed to the measurer for the first paragraph on a page.
+  final double firstRowWidth;
+
+  /// Width passed to the measurer for subsequent paragraphs on a page.
+  final double bodyRowWidth;
+
+  /// Vertical height available for stacked paragraphs on pages `>= 1`
+  /// (page surface minus card border, page padding, and footer).
+  final double availableHeight;
+
+  /// Vertical height available on page 0 of a chapter, which may reserve space
+  /// for a wrapped chapter kicker. Defaults to [availableHeight].
+  final double firstPageAvailableHeight;
+
+  /// Vertical gap between stacked paragraphs on the same page.
+  final double paragraphSpacing;
+
+  const MeasuredPageGeometry({
+    required this.firstRowWidth,
+    required this.bodyRowWidth,
+    required this.availableHeight,
+    double? firstPageAvailableHeight,
+    required this.paragraphSpacing,
+  }) : firstPageAvailableHeight = firstPageAvailableHeight ?? availableHeight;
+}
+
+/// Callback returning the rendered height of [text] laid out at [width].
+typedef MeasureTextHeight = double Function(String text, double width);
+
+/// Optional callback returning extra vertical height (e.g. an inline note box)
+/// rendered beneath [text] for source paragraph [paragraphIndex] at [width].
+typedef MeasureExtraRowHeight = double Function(
+  String text,
+  int paragraphIndex,
+  double width,
+);
+
+List<({int start, int end})> _wordCharSpans(String text) {
+  final spans = <({int start, int end})>[];
+  var start = -1;
+  for (var i = 0; i < text.length; i++) {
+    if (isWordSeparatorCodeUnit(text.codeUnitAt(i))) {
+      if (start >= 0) {
+        spans.add((start: start, end: i));
+        start = -1;
+      }
+    } else if (start < 0) {
+      start = i;
+    }
+  }
+  if (start >= 0) {
+    spans.add((start: start, end: text.length));
+  }
+  return spans;
+}
+
+/// Pure greedy height-packer taking plain paragraph strings (sequential
+/// `tokenizeWords` offsets). Mirrors Swift's `paginateByMeasuredHeight`.
+List<ReaderPage> paginateByMeasuredHeight({
+  required List<String> paragraphs,
+  required MeasuredPageGeometry geometry,
+  required double lineUnit,
+  required MeasureTextHeight measure,
+  MeasureExtraRowHeight? extraHeight,
+}) {
+  if (paragraphs.isEmpty) return const [];
+  final slices = <SegmentParagraph>[];
+  var offset = 0;
+  for (final p in paragraphs) {
+    slices.add(SegmentParagraph(text: p, startWordIndex: offset));
+    offset += tokenizeWords(p).length;
+  }
+  return paginateByMeasuredHeightWithOffsets(
+    paragraphs: slices,
+    geometry: geometry,
+    lineUnit: lineUnit,
+    measure: measure,
+    extraHeight: extraHeight,
+  );
+}
+
+/// Pure greedy height-packer preserving exact `tokenizeWords` offsets from
+/// [splitSegmentParagraphsWithOffsets].
+///
+/// Rules (matching `App/MeasuredPagination.swift`):
+/// - Pack paragraphs until the remaining vertical space cannot fit the next
+///   paragraph.
+/// - Split a straddling paragraph at the largest word boundary that fits, using
+///   bounded galloping prefix probes so huge paragraphs never re-measure their
+///   entire remaining tail on every page.
+/// - Orphan guard: do not split a paragraph unless the head chunk is at least
+///   `1.5 * lineUnit` tall; otherwise flush the page (when non-empty) and retry
+///   the paragraph on a fresh page.
+/// - Progress guarantee: on an already-empty page, always place at least 1 word
+///   even if a single token exceeds the page height.
+List<ReaderPage> paginateByMeasuredHeightWithOffsets({
+  required List<SegmentParagraph> paragraphs,
+  required MeasuredPageGeometry geometry,
+  required double lineUnit,
+  required MeasureTextHeight measure,
+  MeasureExtraRowHeight? extraHeight,
+}) {
+  if (paragraphs.isEmpty) return const [];
+
+  final pages = <ReaderPage>[];
+  final current = <PagedParagraph>[];
+  var used = 0.0;
+  var startsContinuation = false;
+  final minHeadHeight = 1.5 * lineUnit;
+
+  void flush({required bool endsContinuation}) {
+    if (current.isEmpty) return;
+    pages.add(ReaderPage(
+      items: List<PagedParagraph>.unmodifiable(current),
+      startsContinuation: startsContinuation,
+      endsContinuation: endsContinuation,
+    ));
+    current.clear();
+    used = 0.0;
+    startsContinuation = endsContinuation;
+  }
+
+  void place({
+    required int paragraphIndex,
+    required String text,
+    required int startWordIndex,
+    required int wordCount,
+    required int chunkWordOffset,
+    required double height,
+    required double spacing,
+  }) {
+    current.add(PagedParagraph(
+      text: text,
+      paragraphIndex: paragraphIndex,
+      startWordIndex: startWordIndex,
+      wordCount: wordCount,
+      chunkWordOffset: chunkWordOffset,
+    ));
+    used += spacing + height;
+  }
+
+  double measureItem(String text, int pIdx, double width) {
+    final base = measure(text, width);
+    if (extraHeight == null) return base;
+    return base + extraHeight(text, pIdx, width);
+  }
+
+  for (var pIdx = 0; pIdx < paragraphs.length; pIdx++) {
+    final entry = paragraphs[pIdx];
+    final rawText = entry.text;
+    if (rawText.isEmpty) continue;
+    final spans = _wordCharSpans(rawText);
+
+    // Zero-token spacer paragraph (e.g. lone ZWSP): preserve as an unsplittable
+    // 0-word item matching legacy `Paginator` and row-key invariants.
+    if (spans.isEmpty) {
+      var firstOnPage = current.isEmpty;
+      var width = firstOnPage ? geometry.firstRowWidth : geometry.bodyRowWidth;
+      var spacing = firstOnPage ? 0.0 : geometry.paragraphSpacing;
+      final pageHeight = pages.isEmpty
+          ? geometry.firstPageAvailableHeight
+          : geometry.availableHeight;
+      var h = measureItem(rawText, pIdx, width);
+      if (!firstOnPage && used + spacing + h > pageHeight) {
+        flush(endsContinuation: false);
+        firstOnPage = true;
+        width = geometry.firstRowWidth;
+        spacing = 0.0;
+        h = measureItem(rawText, pIdx, width);
+      }
+      place(
+        paragraphIndex: pIdx,
+        text: rawText,
+        startWordIndex: entry.startWordIndex,
+        wordCount: 0,
+        chunkWordOffset: 0,
+        height: h,
+        spacing: spacing,
+      );
+      continue;
+    }
+
+    final totalTok = spans.length;
+    var startTok = 0;
+
+    while (startTok < totalTok) {
+      final firstOnPage = current.isEmpty;
+      final width = firstOnPage ? geometry.firstRowWidth : geometry.bodyRowWidth;
+      final spacing = firstOnPage ? 0.0 : geometry.paragraphSpacing;
+      final pageHeight = pages.isEmpty
+          ? geometry.firstPageAvailableHeight
+          : geometry.availableHeight;
+      final available = pageHeight - used - spacing;
+      final remaining = totalTok - startTok;
+
+      String sliceTokens(int endTok) {
+        if (startTok == 0 && endTok == totalTok) return rawText;
+        return rawText.substring(spans[startTok].start, spans[endTok - 1].end);
+      }
+
+      if (available <= 0) {
+        if (!firstOnPage) {
+          flush(endsContinuation: false);
+          continue;
+        }
+        final headText = sliceTokens(startTok + 1);
+        final h = measureItem(headText, pIdx, width);
+        place(
+          paragraphIndex: pIdx,
+          text: headText,
+          startWordIndex: entry.startWordIndex + startTok,
+          wordCount: 1,
+          chunkWordOffset: startTok,
+          height: h,
+          spacing: spacing,
+        );
+        startTok += 1;
+        flush(endsContinuation: startTok < totalTok);
+        continue;
+      }
+
+      // Bounded prefix probe: estimate an upper-ish word count for `available`
+      // and gallop upward until we bracket the overflow, so multi-page
+      // paragraphs never repeatedly measure their entire remaining tail.
+      final estimatedLines =
+          lineUnit > 0 ? math.max(1, (available / lineUnit).ceil()) : 1;
+      final initialStep = math.max(16, math.min(256, estimatedLines * 10));
+
+      var lo = 1;
+      var hi = remaining;
+      var best = 0;
+      var bestHeight = 0.0;
+      var fitsAll = false;
+
+      if (remaining <= initialStep) {
+        final fullHeight = measureItem(sliceTokens(totalTok), pIdx, width);
+        if (fullHeight <= available) {
+          fitsAll = true;
+          best = remaining;
+          bestHeight = fullHeight;
+        } else {
+          hi = remaining - 1;
+        }
+      } else {
+        var step = initialStep;
+        while (true) {
+          final probe = math.min(remaining, step);
+          final h = measureItem(sliceTokens(startTok + probe), pIdx, width);
+          if (h <= available) {
+            best = probe;
+            bestHeight = h;
+            if (probe == remaining) {
+              fitsAll = true;
+              break;
+            }
+            lo = probe + 1;
+            step = probe * 2;
+          } else {
+            hi = probe - 1;
+            break;
+          }
+        }
+      }
+
+      if (fitsAll) {
+        place(
+          paragraphIndex: pIdx,
+          text: sliceTokens(totalTok),
+          startWordIndex: entry.startWordIndex + startTok,
+          wordCount: remaining,
+          chunkWordOffset: startTok,
+          height: bestHeight,
+          spacing: spacing,
+        );
+        startTok = totalTok;
+        continue;
+      }
+
+      // If the page is non-empty and the remaining vertical room is already
+      // below the orphan threshold, no split chunk can pass `minHeadHeight` —
+      // flush immediately without running binary search.
+      if (!firstOnPage && available < minHeadHeight) {
+        flush(endsContinuation: false);
+        continue;
+      }
+
+      while (lo <= hi) {
+        final mid = (lo + hi) >> 1;
+        final h = measureItem(sliceTokens(startTok + mid), pIdx, width);
+        if (h <= available) {
+          best = mid;
+          bestHeight = h;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+
+      final headWords = best;
+      final headHeight = bestHeight;
+      final leavesTail = (startTok + headWords) < totalTok;
+
+      if (headWords >= 1 && headHeight >= minHeadHeight && leavesTail) {
+        final headText = sliceTokens(startTok + headWords);
+        place(
+          paragraphIndex: pIdx,
+          text: headText,
+          startWordIndex: entry.startWordIndex + startTok,
+          wordCount: headWords,
+          chunkWordOffset: startTok,
+          height: headHeight,
+          spacing: spacing,
+        );
+        startTok += headWords;
+        flush(endsContinuation: true);
+      } else if (!firstOnPage) {
+        flush(endsContinuation: false);
+      } else {
+        final k = math.max(headWords, 1);
+        final headText = sliceTokens(startTok + k);
+        final h =
+            k == headWords ? headHeight : measureItem(headText, pIdx, width);
+        place(
+          paragraphIndex: pIdx,
+          text: headText,
+          startWordIndex: entry.startWordIndex + startTok,
+          wordCount: k,
+          chunkWordOffset: startTok,
+          height: h,
+          spacing: spacing,
+        );
+        startTok += k;
+        flush(endsContinuation: startTok < totalTok);
+      }
+    }
+  }
+
+  flush(endsContinuation: false);
+  return pages;
+}
+
+/// Bounded LRU cache of paginated chapters keyed by `(geometryKey, segmentKey)`.
+/// Keeps recent geometry signatures (e.g. portrait, landscape, chrome-hidden)
+/// warm so orientation and scale round-trips hit cache without unbounded growth.
+class PaginationCache {
+  final int maxGeometries;
+  final Map<Object, Map<String, List<ReaderPage>>> _byGeometry = {};
+
+  PaginationCache({this.maxGeometries = 4});
+
+  List<ReaderPage>? get(Object geometryKey, String segmentKey) {
+    final bucket = _byGeometry.remove(geometryKey);
+    if (bucket == null) return null;
+    _byGeometry[geometryKey] = bucket;
+    return bucket[segmentKey];
+  }
+
+  void put(Object geometryKey, String segmentKey, List<ReaderPage> pages) {
+    final bucket = _byGeometry.remove(geometryKey) ?? <String, List<ReaderPage>>{};
+    _byGeometry[geometryKey] = bucket;
+    bucket[segmentKey] = pages;
+    while (_byGeometry.length > maxGeometries) {
+      _byGeometry.remove(_byGeometry.keys.first);
+    }
+  }
+
+  void invalidateSegment(String segmentKey) {
+    for (final bucket in _byGeometry.values) {
+      bucket.remove(segmentKey);
+    }
+  }
+
+  void invalidateAll() => _byGeometry.clear();
+}
+
+/// Converts a legacy saved [pageInChapter] (from the fixed word-budget
+/// [Paginator] with [legacyWordsPerPage]: 110 mobile, 170 desktop) into the
+/// segment-local `tokenizeWords` index of that legacy page's first word.
+int legacyPageToFirstWordIndex(
+  String segmentText, {
+  required int pageInChapter,
+  required int legacyWordsPerPage,
+}) {
+  if (pageInChapter <= 0) return 0;
+  final paragraphs = splitSegmentParagraphsWithOffsets(segmentText);
+  if (paragraphs.isEmpty) return 0;
+  final legacyPages =
+      Paginator(wordsPerPage: legacyWordsPerPage).paginateWithOffsets(paragraphs);
+  if (legacyPages.isEmpty) return 0;
+  final clamped = pageInChapter.clamp(0, legacyPages.length - 1);
+  for (var i = clamped; i >= 0; i--) {
+    final first = legacyPages[i].firstWordIndex;
+    if (first != null) return first;
+  }
+  return 0;
+}
+
+/// Returns the 0-based page index in [pages] holding [wordIndex] (largest page
+/// whose `firstWordIndex <= wordIndex`), or `null` when [pages] has no words.
+int? pageIndexForWordOrNull(List<ReaderPage> pages, int wordIndex) {
+  if (pages.isEmpty) return null;
+  var lo = 0;
+  var hi = pages.length - 1;
+  var best = -1;
+  var sawNull = false;
+  while (lo <= hi) {
+    final mid = (lo + hi) >> 1;
+    final start = pages[mid].firstWordIndex;
+    if (start == null) {
+      sawNull = true;
+      break;
+    }
+    if (start <= wordIndex) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (!sawNull) {
+    if (best >= 0) return best;
+    // wordIndex is smaller than the first page's firstWordIndex (e.g. leading
+    // dropped BOM token): land on page 0.
+    return pages.first.firstWordIndex != null ? 0 : null;
+  }
+  int? firstWordPage;
+  int? linearBest;
+  for (var i = 0; i < pages.length; i++) {
+    final start = pages[i].firstWordIndex;
+    if (start == null) continue;
+    firstWordPage ??= i;
+    if (start <= wordIndex) {
+      linearBest = i;
+    }
+  }
+  return linearBest ?? firstWordPage;
+}
+
+/// Returns the 0-based page index in [pages] holding [wordIndex], defaulting to
+/// `0` when [pages] is empty or has no words.
+int pageIndexForWord(List<ReaderPage> pages, int wordIndex) {
+  if (pages.isEmpty || wordIndex <= 0) return 0;
+  return pageIndexForWordOrNull(pages, wordIndex) ?? 0;
+}

@@ -879,6 +879,7 @@ class LibraryStore extends ChangeNotifier {
     addedAt: book.addedAt,
     currentSegmentIndex: book.currentSegmentIndex,
     currentPageInChapter: book.currentPageInChapter,
+    currentWordIndex: book.currentWordIndex,
     currentAudioSeconds: book.currentAudioSeconds,
   );
 
@@ -1189,6 +1190,7 @@ class LibraryStore extends ChangeNotifier {
     StoredBook book, {
     int? segmentIndex,
     int? pageInChapter,
+    int? wordIndex,
     double? audioSeconds,
   }) async {
     await _updateBook(
@@ -1196,6 +1198,7 @@ class LibraryStore extends ChangeNotifier {
       (latest) => latest.copyWith(
         currentSegmentIndex: segmentIndex,
         currentPageInChapter: pageInChapter,
+        currentWordIndex: wordIndex,
         currentAudioSeconds: audioSeconds,
       ),
       notify: false,
@@ -1293,6 +1296,7 @@ class LibraryStore extends ChangeNotifier {
             addedAt: latest.addedAt,
             currentSegmentIndex: latest.currentSegmentIndex,
             currentPageInChapter: latest.currentPageInChapter,
+            currentWordIndex: latest.currentWordIndex,
             currentAudioSeconds: latest.currentAudioSeconds,
           ),
         );

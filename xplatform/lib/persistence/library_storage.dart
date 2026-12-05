@@ -25,6 +25,7 @@ class StoredBook {
   final DateTime addedAt;
   final int currentSegmentIndex;
   final int currentPageInChapter;
+  final int? currentWordIndex;
   final double? currentAudioSeconds;
 
   const StoredBook({
@@ -39,6 +40,7 @@ class StoredBook {
     required this.addedAt,
     this.currentSegmentIndex = 0,
     this.currentPageInChapter = 0,
+    this.currentWordIndex,
     this.currentAudioSeconds,
   });
 
@@ -47,6 +49,7 @@ class StoredBook {
     String? alignmentPath,
     int? currentSegmentIndex,
     int? currentPageInChapter,
+    int? currentWordIndex,
     double? currentAudioSeconds,
   }) =>
       StoredBook(
@@ -62,6 +65,7 @@ class StoredBook {
         currentSegmentIndex: currentSegmentIndex ?? this.currentSegmentIndex,
         currentPageInChapter:
             currentPageInChapter ?? this.currentPageInChapter,
+        currentWordIndex: currentWordIndex ?? this.currentWordIndex,
         currentAudioSeconds: currentAudioSeconds ?? this.currentAudioSeconds,
       );
 
@@ -80,6 +84,7 @@ class StoredBook {
         'addedAt': addedAt.toUtc().toIso8601String(),
         'currentSegmentIndex': currentSegmentIndex,
         'currentPageInChapter': currentPageInChapter,
+        if (currentWordIndex != null) 'currentWordIndex': currentWordIndex,
         'currentAudioSeconds': currentAudioSeconds,
       };
 
@@ -101,6 +106,7 @@ class StoredBook {
         addedAt: DateTime.parse(j['addedAt'] as String),
         currentSegmentIndex: (j['currentSegmentIndex'] as int?) ?? 0,
         currentPageInChapter: (j['currentPageInChapter'] as int?) ?? 0,
+        currentWordIndex: (j['currentWordIndex'] as num?)?.toInt(),
         currentAudioSeconds: (j['currentAudioSeconds'] as num?)?.toDouble(),
       );
 }

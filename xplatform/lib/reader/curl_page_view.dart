@@ -85,6 +85,15 @@ class CurlPageController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Synchronize [page] and clear any stale curl/slide transient state without
+  /// triggering `setState` on the attached [CurlPageView]. Safe to call during
+  /// a parent `LayoutBuilder` pass or inside a parent `setState` that is
+  /// already rebuilding [CurlPageView] with a new `pageCount` / geometry.
+  void resetToPageSilently(int page) {
+    _page = page;
+    _attached?._resetTransientState();
+  }
+
   /// Transition to [page] using the active [PageTurnMode] (curl, slide, or
   /// instant snap for [PageTurnMode.none]).
   ///
@@ -263,6 +272,7 @@ class _CurlPageViewState extends State<CurlPageView>
         old.controller._attached = null;
       }
       widget.controller._attached = this;
+      _resetTransientState();
     }
     if (old.pageTurnMode != widget.pageTurnMode ||
         old.spread != widget.spread ||
