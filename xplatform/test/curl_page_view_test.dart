@@ -630,12 +630,12 @@ void main() {
           expect(controller.page, 3);
           expect(controller.isUserInteracting, isFalse);
 
-          // Programmatic user turn (keyboard fromUser: true) marks
-          // isUserInteracting during animated transitions without firing
-          // onUserTurnInteraction (caller owns keyboard suspend).
+          // Programmatic user turn (keyboard fromUser: true) fires
+          // onUserTurnInteraction once (suspending read-along follow across all
+          // modes including None) and marks isUserInteracting while animated.
           final keyTurn = controller.animateToPage(2, fromUser: true);
           await tester.pump(const Duration(milliseconds: 50));
-          expect(userTurns, 1);
+          expect(userTurns, 2);
           expect(
             controller.isUserInteracting,
             mode == PageTurnMode.none ? isFalse : isTrue,
@@ -645,6 +645,13 @@ void main() {
           expect(controller.page, 2);
           expect(controller.isUserInteracting, isFalse);
 
+          // Invalid / no-op fromUser turns do not fire onUserTurnInteraction.
+          await controller.animateToPage(2, fromUser: true);
+          await controller.animateToPage(-1, fromUser: true);
+          await controller.animateToPage(99, fromUser: true);
+          await tester.pump();
+          expect(userTurns, 2);
+
           // Drag fires onUserTurnInteraction, holds isUserInteracting while
           // active, and clears immediately on pointer cancel.
           final drag = await tester.startGesture(
@@ -652,14 +659,14 @@ void main() {
           );
           await drag.moveBy(const Offset(-40, 0));
           await tester.pump();
-          expect(userTurns, 2);
+          expect(userTurns, 3);
           expect(controller.isUserInteracting, isTrue);
           await drag.cancel();
           await tester.pump();
           expect(controller.isUserInteracting, isFalse);
           expect(controller.page, 2);
 
-          // Fast interior flick fires onUserTurnInteraction, keeps
+          // Fast interior flick fires onUserTurnInteraction once, keeps
           // isUserInteracting true while settling (for animated modes), and
           // clears when settled.
           await tester.flingFrom(
@@ -668,7 +675,7 @@ void main() {
             1600,
           );
           await tester.pump(const Duration(milliseconds: 40));
-          expect(userTurns, 3);
+          expect(userTurns, 4);
           expect(
             controller.isUserInteracting,
             mode == PageTurnMode.none ? isFalse : isTrue,
@@ -762,9 +769,123 @@ void main() {
     );
 
     testWidgets(
-      'late programmatic follow is ignored during committed drag settle and drag during programmatic turn commits first',
+      'late programmatic follow is ignored during committed drag settle in Slide and Curl, and drag during programmatic turn commits first',
       (tester) async {
-        final controller = CurlPageController(initialPage: 1);
+        for (final mode in [PageTurnMode.slide, PageTurnMode.curl]) {
+          final controller = CurlPageController(initialPage: 1);
+          addTearDown(controller.dispose);
+          final changes = <int>[];
+
+          await tester.pumpWidget(_buildPager(
+            controller: controller,
+            mode: mode,
+            onPageChanged: changes.add,
+          ));
+
+          final rect = tester.getRect(find.byType(CurlPageView));
+
+          // Commit a forward drag (1 -> 2), then fire a late programmatic follow
+          // mid-settle; it must not cancel or revert the user's committed turn.
+          final drag = await tester.startGesture(
+            Offset(rect.right - 30, rect.center.dy),
+          );
+          await drag.moveBy(const Offset(-200, 0));
+          await tester.pump();
+          await drag.up();
+          await tester.pump(const Duration(milliseconds: 50));
+          expect(controller.isUserInteracting, isTrue);
+
+          await controller.animateToPage(0); // fromUser: false
+          await tester.pumpAndSettle();
+          expect(controller.page, 2);
+          expect(changes, [2]);
+
+          // Start a programmatic turn (2 -> 3), then grab to drag mid-flight:
+          // page 3 should commit first so the drag begins from page 3, not 2.
+          final follow = controller.animateToPage(3);
+          await tester.pump(const Duration(milliseconds: 50));
+          final grab = await tester.startGesture(
+            Offset(rect.right - 30, rect.center.dy),
+          );
+          await grab.moveBy(const Offset(-200, 0));
+          await tester.pump();
+          expect(controller.page, 3);
+          await grab.up();
+          await tester.pumpAndSettle();
+          await follow;
+
+          expect(controller.page, 4);
+          expect(changes, [2, 3, 4]);
+        }
+      },
+    );
+
+    testWidgets(
+      'returning to turn origin reverses or springs back without recording the intermediate page',
+      (tester) async {
+        for (final mode in [PageTurnMode.slide, PageTurnMode.curl]) {
+          final controller = CurlPageController(initialPage: 1);
+          addTearDown(controller.dispose);
+          final changes = <int>[];
+          var userTurns = 0;
+
+          await tester.pumpWidget(_buildPager(
+            controller: controller,
+            mode: mode,
+            onPageChanged: changes.add,
+            onUserTurnInteraction: () => userTurns++,
+          ));
+
+          final rect = tester.getRect(find.byType(CurlPageView));
+
+          // Edge tap forward (1 -> 2), then tap back to origin (1) mid-flight.
+          await tester.tapAt(Offset(rect.right - 20, rect.center.dy));
+          await tester.pump(const Duration(milliseconds: 60));
+          expect(controller.effectivePage, 2);
+          await tester.tapAt(Offset(rect.left + 20, rect.center.dy));
+          await tester.pump(const Duration(milliseconds: 40));
+          expect(controller.effectivePage, 1);
+          expect(controller.isUserInteracting, isTrue);
+          await tester.pumpAndSettle();
+
+          expect(controller.page, 1);
+          expect(changes, isEmpty);
+          expect(userTurns, 2);
+          expect(controller.isUserInteracting, isFalse);
+
+          // Programmatic follow (1 -> 2) reversed by keyboard back (fromUser: true)
+          // suspends follow once and never records page 2.
+          final follow = controller.animateToPage(2);
+          await tester.pump(const Duration(milliseconds: 60));
+          final backKey = controller.animateToPage(1, fromUser: true);
+          await tester.pumpAndSettle();
+          await Future.wait([follow, backKey]);
+
+          expect(controller.page, 1);
+          expect(changes, isEmpty);
+          expect(userTurns, 3);
+
+          // Committed drag settle (1 -> 2) reversed by tap back to origin (1).
+          final drag = await tester.startGesture(
+            Offset(rect.right - 30, rect.center.dy),
+          );
+          await drag.moveBy(const Offset(-200, 0));
+          await tester.pump();
+          await drag.up();
+          await tester.pump(const Duration(milliseconds: 50));
+          await tester.tapAt(Offset(rect.left + 20, rect.center.dy));
+          await tester.pumpAndSettle();
+
+          expect(controller.page, 1);
+          expect(changes, isEmpty);
+        }
+      },
+    );
+
+    testWidgets(
+      'tap and keyboard turn during a committed drag settle chain cleanly, and effectivePage works in spread mode',
+      (tester) async {
+        final controller = CurlPageController(initialPage: 0);
         addTearDown(controller.dispose);
         final changes = <int>[];
 
@@ -776,34 +897,60 @@ void main() {
 
         final rect = tester.getRect(find.byType(CurlPageView));
 
-        // Commit a forward drag (1 -> 2), then fire a late programmatic follow
-        // mid-settle; it must not cancel or revert the user's committed turn.
-        final drag = await tester.startGesture(Offset(rect.right - 30, rect.center.dy));
-        await drag.moveBy(const Offset(-200, 0));
+        // Drag commit 0 -> 1, then tap right edge mid-settle to chain 1 -> 2.
+        final drag1 = await tester.startGesture(
+          Offset(rect.right - 30, rect.center.dy),
+        );
+        await drag1.moveBy(const Offset(-200, 0));
         await tester.pump();
-        await drag.up();
+        await drag1.up();
         await tester.pump(const Duration(milliseconds: 50));
-        expect(controller.isUserInteracting, isTrue);
-
-        await controller.animateToPage(0); // fromUser: false
+        await tester.tapAt(Offset(rect.right - 20, rect.center.dy));
         await tester.pumpAndSettle();
         expect(controller.page, 2);
-        expect(changes, [2]);
+        expect(changes, [1, 2]);
 
-        // Start a programmatic turn (2 -> 3), then grab to drag mid-flight:
-        // page 3 should commit first so the drag begins from page 3, not 2.
-        final follow = controller.animateToPage(3);
-        await tester.pump(const Duration(milliseconds: 50));
-        final grab = await tester.startGesture(Offset(rect.right - 30, rect.center.dy));
-        await grab.moveBy(const Offset(-200, 0));
+        // Drag commit 2 -> 3, then keyboard turn mid-settle to chain 3 -> 4.
+        final drag2 = await tester.startGesture(
+          Offset(rect.right - 30, rect.center.dy),
+        );
+        await drag2.moveBy(const Offset(-200, 0));
         await tester.pump();
-        expect(controller.page, 3);
-        await grab.up();
+        await drag2.up();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(controller.effectivePage, 3);
+        final keyChain = controller.animateToPage(
+          controller.effectivePage + 1,
+          fromUser: true,
+        );
         await tester.pumpAndSettle();
-        await follow;
-
+        await keyChain;
         expect(controller.page, 4);
-        expect(changes, [2, 3, 4]);
+        expect(changes, [1, 2, 3, 4]);
+
+        // Spread mode effectivePage chaining: 0 -> 2 -> 4.
+        final spreadController = CurlPageController(initialPage: 0);
+        addTearDown(spreadController.dispose);
+        final spreadChanges = <int>[];
+        await tester.pumpWidget(_buildPager(
+          controller: spreadController,
+          mode: PageTurnMode.slide,
+          spread: true,
+          size: const Size(800, 600),
+          onPageChanged: spreadChanges.add,
+        ));
+
+        final s1 = spreadController.animateToPage(2, fromUser: true);
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(spreadController.effectivePage, 2);
+        final s2 = spreadController.animateToPage(
+          spreadController.effectivePage + 2,
+          fromUser: true,
+        );
+        await tester.pumpAndSettle();
+        await Future.wait([s1, s2]);
+        expect(spreadController.page, 4);
+        expect(spreadChanges, [2, 4]);
       },
     );
 
@@ -815,6 +962,7 @@ void main() {
         var buildCount = 0;
         final stateTokens = <int, Object>{};
 
+        const testSlideDuration = Duration(milliseconds: 260);
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
@@ -825,6 +973,7 @@ void main() {
                   controller: controller,
                   pageCount: 4,
                   pageTurnMode: PageTurnMode.slide,
+                  slideDuration: testSlideDuration,
                   pageBuilder: (_, idx) {
                     buildCount++;
                     return _StatefulProbePage(
