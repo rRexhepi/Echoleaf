@@ -154,6 +154,53 @@ void main() {
       expect(charSpanForWordRange(text, 99, 99), isNull);
     });
 
+    test('U+0085 NEL matches legacy \\s+ pagination budget while keeping tokenizeWords offsets exact', () {
+      // Dart RegExp(r'\s') does not treat U+0085 (NEL) as whitespace, so
+      // legacy pagination counts "First\u0085word" as 1 budget word while
+      // tokenizeWords (matching Foundation .whitespacesAndNewlines) splits it
+      // into 2 alignment tokens ("First", "word").
+      const raw =
+          'First\u0085word sentence. Second\u0085word sentence. Third sentence.';
+      final rawTokens = tokenizeWords(raw);
+      expect(rawTokens, [
+        'First',
+        'word',
+        'sentence.',
+        'Second',
+        'word',
+        'sentence.',
+        'Third',
+        'sentence.',
+      ]);
+
+      final paragraphs = splitSegmentParagraphsWithOffsets(raw);
+      // Budget = 4 legacy \s+ words: first two sentences are 2 + 2 = 4 budget
+      // words and must stay together on page 0; third sentence spills to page 1.
+      final pages =
+          const Paginator(wordsPerPage: 4).paginateWithOffsets(paragraphs);
+      expect(pages.length, 2);
+      expect(
+        pages[0].paragraphs,
+        ['First\u0085word sentence. Second\u0085word sentence.'],
+      );
+      expect(pages[0].items.single.startWordIndex, 0);
+      expect(pages[0].items.single.wordCount, 6);
+      expect(pages[1].paragraphs, ['Third sentence.']);
+      expect(pages[1].items.single.startWordIndex, 6);
+      expect(pages[1].items.single.wordCount, 2);
+
+      // Verify every paged token maps 1:1 to rawTokens.
+      for (final page in pages) {
+        for (final item in page.items) {
+          final tokens = tokenizeWords(item.text);
+          expect(item.wordCount, tokens.length);
+          for (var i = 0; i < tokens.length; i++) {
+            expect(tokens[i], rawTokens[item.startWordIndex + i]);
+          }
+        }
+      }
+    });
+
     test('whole-book EPUB fixture pagination matches tokenizeWords 1:1 across mobile and desktop budgets', () async {
       final epub = File('test/fixtures/sample.epub');
       if (!epub.existsSync()) return;

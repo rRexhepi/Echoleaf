@@ -1527,16 +1527,27 @@ void main() {
       await tester.pump();
     }
 
-    // Highlight word 1 ("beta") inside paragraph 0 (which has a manual range
-    // highlight).
-    player.setPosition(const Duration(milliseconds: 2200));
+    // Word 0 ("Alpha") is in paragraph 0 OUTSIDE the manual range highlight
+    // "beta gamma": must use background word tint ONLY (no double-tinting
+    // foreground overlay).
+    player.setPosition(const Duration(milliseconds: 1200));
     await tester.pump();
 
     final painters = _paragraphPainters(tester);
     expect(painters.length, 2);
     expect(painters[0].word.effectiveStyle.fontWeight, FontWeight.bold);
     expect(painters[0].word.textHeightBehavior, customHeightBehavior);
-    expect(painters[0].word.activeHighlightedText, 'beta');
+    expect(painters[0].word.activeHighlightedText, 'Alpha');
+    expect(painters[0].sentence.activeHighlightedText, isNull);
+    expect(painters[0].sentence.isForegroundWordOverlayActive, isFalse);
+
+    // Word 1 ("beta") is INSIDE the manual range highlight "beta gamma":
+    // must paint ONLY via the foreground blend overlay (no background double
+    // tint underneath).
+    player.setPosition(const Duration(milliseconds: 2200));
+    await tester.pump();
+    expect(painters[0].word.activeHighlightedText, isNull);
+    expect(painters[0].sentence.activeHighlightedText, 'beta');
     expect(painters[0].sentence.isForegroundWordOverlayActive, isTrue);
 
     // Move to paragraph 1 (no manual range highlights): foreground word
@@ -1563,5 +1574,109 @@ void main() {
       });
       expect(foundBoundary, isTrue);
     }
+  });
+
+  testWidgets(
+      'consecutive zero-token ZWSP spacer paragraphs use distinct row keys without collisions',
+      (tester) async {
+    final segments = const [
+      TextSegment(
+        id: 'ch1',
+        title: 'Chapter 1',
+        text: '\u200B\n\n\u200B\n\nAlpha beta gamma.',
+      ),
+    ];
+    final book = makeBook(segments, id: 'book-zwsp-spacers');
+    final alignment = _buildAnchoredAlignment(segments);
+
+    await tester.pumpWidget(wrapReader(
+      ReaderScreen(
+        store: store,
+        book: book,
+        player: player,
+        initialAlignment: alignment,
+        readAlongMode: ReadAlongMode.word,
+        animationsEnabled: false,
+        wordsPerPageOverride: 100,
+      ),
+    ));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+
+    player.setPosition(const Duration(milliseconds: 1200));
+    await tester.pump();
+    expect(
+      _paragraphPainters(tester).single.word.activeHighlightedText,
+      'Alpha',
+    );
+  });
+
+  testWidgets(
+      'aborted horizontal drag that springs back keeps an active selection hold intact until focus clears',
+      (tester) async {
+    var now = DateTime.utc(2026, 12, 4, 12, 0, 0);
+    final segments = const [
+      TextSegment(
+        id: 'ch1',
+        title: 'Chapter 1',
+        text: 'One two three four.\n\nFive six seven eight.',
+      ),
+    ];
+    final book = makeBook(segments, id: 'book-springback-selection');
+    final alignment = _buildAnchoredAlignment(segments);
+
+    await tester.pumpWidget(wrapReader(
+      ReaderScreen(
+        store: store,
+        book: book,
+        player: player,
+        initialAlignment: alignment,
+        readAlongMode: ReadAlongMode.sentence,
+        animationsEnabled: false,
+        swipeToFlipEnabled: true,
+        wordsPerPageOverride: 4,
+        clock: () => now,
+      ),
+    ));
+    await tester.pump();
+
+    player.setPlaying(true);
+    player.emitReadAlongTick(const Duration(milliseconds: 1200));
+    await tester.pump();
+
+    // Establish an active selection on page 0.
+    final editable =
+        tester.state<EditableTextState>(find.byType(EditableText).first);
+    editable.widget.focusNode.requestFocus();
+    await tester.pump();
+    editable.userUpdateTextEditingValue(
+      editable.textEditingValue.copyWith(
+        selection: const TextSelection(baseOffset: 0, extentOffset: 3),
+      ),
+      SelectionChangedCause.longPress,
+    );
+    await tester.pump();
+
+    // Start a tiny horizontal drag that springs back without leaving page 0.
+    final center = tester.getCenter(find.byType(CurlPageView));
+    final gesture = await tester.startGesture(center);
+    await gesture.moveBy(const Offset(-12, 0));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    // Even after the 4s manual-turn suspension expires, the selection is still
+    // active on this mounted row so follow must remain held.
+    now = now.add(const Duration(seconds: 5));
+    player.emitReadAlongTick(const Duration(milliseconds: 5200));
+    await tester.pump();
+    expect(find.textContaining('One two three four.'), findsOneWidget);
+
+    // Clearing focus releases the hold and follow immediately advances to page 1.
+    editable.widget.focusNode.unfocus();
+    await tester.pump();
+    player.emitReadAlongTick(const Duration(milliseconds: 5600));
+    await tester.pump();
+    expect(find.textContaining('Five six seven eight.'), findsOneWidget);
   });
 }

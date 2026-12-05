@@ -228,8 +228,8 @@ class _PageView extends StatelessWidget {
                       _ParagraphRow(
                         key: ValueKey((
                           segmentId,
-                          page.items[i].startWordIndex,
-                          page.items[i].wordCount,
+                          page.items[i].paragraphIndex,
+                          page.items[i].chunkWordOffset,
                         )),
                         text: page.items[i].text,
                         segmentId: segmentId,
@@ -566,12 +566,13 @@ class _CachedParagraphLayout {
 
 enum _ReadAlongPaintPass { wordBackground, foregroundOverlay }
 
-/// Paints read-along word tint (behind `SelectableText`, plus a legible blend
-/// overlay in front when manual range highlights are present so the active word
-/// wins over manual highlights) or amber sentence underline (in front of
-/// `SelectableText`), driven directly by the row's `ValueListenable` via
-/// `CustomPainter.repaint`. `SelectableText.rich` never rebuilds on audio
-/// ticks, preserving active text selection and toolbars.
+/// Paints read-along word tint (behind `SelectableText` outside manual range
+/// highlights, or a single legible blend overlay in front when overlapping a
+/// manual range highlight so the active word wins without double-tinting) or
+/// amber sentence underline (in front of `SelectableText`), driven directly by
+/// the row's `ValueListenable` via `CustomPainter.repaint`.
+/// `SelectableText.rich` never rebuilds on audio ticks, preserving active text
+/// selection and toolbars.
 class ReadAlongLayerPainter extends CustomPainter {
   final String text;
   final TextStyle effectiveStyle;
@@ -583,7 +584,7 @@ class ReadAlongLayerPainter extends CustomPainter {
   final _CachedParagraphLayout _layoutCache;
   final _ReadAlongPaintPass _pass;
   final bool isDark;
-  final bool hasRangeHighlights;
+  final List<({int start, int end})> rangeHighlightSpans;
 
   ReadAlongLayerPainter._({
     required this.text,
@@ -596,7 +597,7 @@ class ReadAlongLayerPainter extends CustomPainter {
     required _CachedParagraphLayout layoutCache,
     required _ReadAlongPaintPass pass,
     required this.isDark,
-    required this.hasRangeHighlights,
+    required this.rangeHighlightSpans,
   })  : _listenable = listenable,
         _layoutCache = layoutCache,
         _pass = pass,
@@ -631,30 +632,47 @@ class ReadAlongLayerPainter extends CustomPainter {
   @visibleForTesting
   bool get isSentencePass => _pass == _ReadAlongPaintPass.foregroundOverlay;
 
-  /// Whether the foreground pass is actively blending word tint over manual
-  /// range highlights so read-along remains visible with legible text.
+  /// Whether the foreground pass is actively blending word tint over an
+  /// overlapping manual range highlight so read-along remains visible with
+  /// legible text.
   @visibleForTesting
   bool get isForegroundWordOverlayActive =>
       _pass == _ReadAlongPaintPass.foregroundOverlay &&
-      hasRangeHighlights &&
       _listenable.value?.mode == ReadAlongMode.word &&
       _activeCharSpan() != null;
+
+  bool _overlapsManualRange(({int start, int end}) span) {
+    for (final range in rangeHighlightSpans) {
+      if (span.start < range.end && range.start < span.end) return true;
+    }
+    return false;
+  }
 
   ({int start, int end})? _activeCharSpan() {
     final state = _listenable.value;
     if (state == null) return null;
-    final matchesPass = switch (_pass) {
-      _ReadAlongPaintPass.wordBackground => state.mode == ReadAlongMode.word,
-      _ReadAlongPaintPass.foregroundOverlay =>
-        state.mode == ReadAlongMode.sentence ||
-            (state.mode == ReadAlongMode.word && hasRangeHighlights),
-    };
-    if (!matchesPass) return null;
-    return charSpanForWordRange(
-      text,
-      state.localStartWord,
-      state.localEndWord,
-    );
+    if (state.mode == ReadAlongMode.sentence) {
+      if (_pass != _ReadAlongPaintPass.foregroundOverlay) return null;
+      return charSpanForWordRange(
+        text,
+        state.localStartWord,
+        state.localEndWord,
+      );
+    }
+    if (state.mode == ReadAlongMode.word) {
+      final span = charSpanForWordRange(
+        text,
+        state.localStartWord,
+        state.localEndWord,
+      );
+      if (span == null) return null;
+      final overlapsManual = _overlapsManualRange(span);
+      return switch (_pass) {
+        _ReadAlongPaintPass.wordBackground => overlapsManual ? null : span,
+        _ReadAlongPaintPass.foregroundOverlay => overlapsManual ? span : null,
+      };
+    }
+    return null;
   }
 
   @override
@@ -699,7 +717,7 @@ class ReadAlongLayerPainter extends CustomPainter {
             final y = box.bottom - 1.5;
             canvas.drawLine(Offset(box.left, y), Offset(box.right, y), paint);
           }
-        } else if (state.mode == ReadAlongMode.word && hasRangeHighlights) {
+        } else if (state.mode == ReadAlongMode.word) {
           // Multiply in light mode keeps dark ink crisp while tinting over
           // manual range highlights; screen in dark mode keeps light ink
           // bright while warming over manual highlights.
@@ -718,6 +736,18 @@ class ReadAlongLayerPainter extends CustomPainter {
     }
   }
 
+  static bool _spansEqual(
+    List<({int start, int end})> a,
+    List<({int start, int end})> b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
   @override
   bool shouldRepaint(covariant ReadAlongLayerPainter oldDelegate) =>
       oldDelegate.text != text ||
@@ -729,7 +759,7 @@ class ReadAlongLayerPainter extends CustomPainter {
       oldDelegate._listenable != _listenable ||
       oldDelegate._pass != _pass ||
       oldDelegate.isDark != isDark ||
-      oldDelegate.hasRangeHighlights != hasRangeHighlights;
+      !_spansEqual(oldDelegate.rangeHighlightSpans, rangeHighlightSpans);
 }
 
 class _ReadAlongParagraphText extends StatefulWidget {
@@ -896,7 +926,20 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
     final textScaler = MediaQuery.textScalerOf(context);
     final locale = Localizations.maybeLocaleOf(context);
     final textHeightBehavior = DefaultTextHeightBehavior.maybeOf(context);
-    final hasRangeHighlights = widget.rangeHighlights.isNotEmpty;
+    final rangeHighlightSpans = widget.rangeHighlights.isEmpty
+        ? const <({int start, int end})>[]
+        : List<({int start, int end})>.unmodifiable([
+            for (final a in widget.rangeHighlights)
+              if (a.quoteStart != null && a.quoteEnd != null)
+                if (math.max(0, math.min(a.quoteEnd!, widget.text.length)) >
+                    math.max(0, math.min(a.quoteStart!, widget.text.length)))
+                  (
+                    start: math.max(
+                        0, math.min(a.quoteStart!, widget.text.length)),
+                    end: math.max(
+                        0, math.min(a.quoteEnd!, widget.text.length)),
+                  ),
+          ]);
 
     return RepaintBoundary(
       child: CustomPaint(
@@ -911,7 +954,7 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
           layoutCache: _layoutCache,
           pass: _ReadAlongPaintPass.wordBackground,
           isDark: widget.isDark,
-          hasRangeHighlights: hasRangeHighlights,
+          rangeHighlightSpans: rangeHighlightSpans,
         ),
         foregroundPainter: ReadAlongLayerPainter._(
           text: widget.text,
@@ -924,7 +967,7 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
           layoutCache: _layoutCache,
           pass: _ReadAlongPaintPass.foregroundOverlay,
           isDark: widget.isDark,
-          hasRangeHighlights: hasRangeHighlights,
+          rangeHighlightSpans: rangeHighlightSpans,
         ),
         child: selectable,
       ),

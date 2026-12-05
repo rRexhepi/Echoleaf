@@ -474,7 +474,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _pendingFollowTurn = null;
     _pendingSeekTargetSeconds = null;
     _pendingSeekDeadline = null;
-    _activeSelectionTokens.clear();
     _suspendFollow();
   }
 
