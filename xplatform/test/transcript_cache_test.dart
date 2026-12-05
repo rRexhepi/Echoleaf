@@ -20,6 +20,14 @@ void main() {
         'sherpa-onnx-whisper-base.en-int8',
       );
       expect(
+        Aligner.defaultModelIdentifier,
+        TranscriptionModel.standardModelIdentifier,
+      );
+      expect(
+        TranscriptionModel.standard.modelIdentifier,
+        TranscriptionModel.standardModelIdentifier,
+      );
+      expect(
         TranscriptionModel.standard.directoryName,
         'sherpa_onnx_whisper_base_en',
       );
@@ -123,31 +131,149 @@ void main() {
     });
 
     test(
-      'reads legacy unkeyed cache as standard only and misses for fast',
+      'reads legacy unkeyed cache with omitted or explicit standard ID as standard only and misses for fast',
       () async {
         final legacyFile = File('${temp.path}/$_audioHash.json');
         await legacyFile.writeAsString(
           jsonEncode({
             'version': 2,
-            'words': [_word('legacy-word').toJson()],
+            'words': [_word('legacy-omitted').toJson()],
           }),
         );
 
-        final standard = await cache.read(
+        final omittedStandard = await cache.read(
           _audioHash,
           modelIdentifier: TranscriptionModel.standard.modelIdentifier,
         );
         expect(
-          standard?.modelIdentifier,
+          omittedStandard?.modelIdentifier,
           TranscriptionModel.standard.modelIdentifier,
         );
-        expect(standard?.words.single.text, 'legacy-word');
-
-        final fast = await cache.read(
-          _audioHash,
-          modelIdentifier: TranscriptionModel.fast.modelIdentifier,
+        expect(omittedStandard?.words.single.text, 'legacy-omitted');
+        expect(
+          await cache.read(
+            _audioHash,
+            modelIdentifier: TranscriptionModel.fast.modelIdentifier,
+          ),
+          isNull,
         );
-        expect(fast, isNull);
+
+        await legacyFile.writeAsString(
+          jsonEncode({
+            'version': 2,
+            'modelIdentifier': TranscriptionModel.standardModelIdentifier,
+            'words': [_word('legacy-explicit').toJson()],
+          }),
+        );
+
+        final explicitStandard = await cache.read(
+          _audioHash,
+          modelIdentifier: TranscriptionModel.standard.modelIdentifier,
+        );
+        expect(
+          explicitStandard?.modelIdentifier,
+          TranscriptionModel.standard.modelIdentifier,
+        );
+        expect(explicitStandard?.words.single.text, 'legacy-explicit');
+        expect(
+          await cache.read(
+            _audioHash,
+            modelIdentifier: TranscriptionModel.fast.modelIdentifier,
+          ),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'standard falls back to Apple openai_whisper-base.en backup caches after its own cache, while fast never does',
+      () async {
+        // Older Brief 01 SHA-only restore tagged openai_whisper-base.en.
+        final legacyFile = File('${temp.path}/$_audioHash.json');
+        await legacyFile.writeAsString(
+          jsonEncode({
+            'version': 2,
+            'modelIdentifier': TranscriptCache.appleStandardModelIdentifier,
+            'words': [_word('apple-legacy').toJson()],
+          }),
+        );
+
+        final fromLegacyApple = await cache.read(
+          _audioHash,
+          modelIdentifier: TranscriptionModel.standardModelIdentifier,
+        );
+        expect(
+          fromLegacyApple?.modelIdentifier,
+          TranscriptCache.appleStandardModelIdentifier,
+        );
+        expect(fromLegacyApple?.words.single.text, 'apple-legacy');
+        expect(
+          await cache.read(
+            _audioHash,
+            modelIdentifier: TranscriptionModel.fastModelIdentifier,
+          ),
+          isNull,
+        );
+
+        // Keyed Apple openai_whisper-base.en takes precedence over legacy Apple.
+        await cache.write(
+          _audioHash,
+          AudioTranscript(
+            modelIdentifier: TranscriptCache.appleStandardModelIdentifier,
+            words: [_word('apple-keyed')],
+          ),
+        );
+        final fromKeyedApple = await cache.read(
+          _audioHash,
+          modelIdentifier: TranscriptionModel.standardModelIdentifier,
+        );
+        expect(
+          fromKeyedApple?.modelIdentifier,
+          TranscriptCache.appleStandardModelIdentifier,
+        );
+        expect(fromKeyedApple?.words.single.text, 'apple-keyed');
+        expect(
+          await cache.read(
+            _audioHash,
+            modelIdentifier: TranscriptionModel.fastModelIdentifier,
+          ),
+          isNull,
+        );
+
+        // Standard's own legacy cache beats Apple fallback.
+        await legacyFile.writeAsString(
+          jsonEncode({
+            'version': 2,
+            'words': [_word('own-legacy')],
+          }),
+        );
+        final fromOwnLegacy = await cache.read(
+          _audioHash,
+          modelIdentifier: TranscriptionModel.standardModelIdentifier,
+        );
+        expect(
+          fromOwnLegacy?.modelIdentifier,
+          TranscriptionModel.standardModelIdentifier,
+        );
+        expect(fromOwnLegacy?.words.single.text, 'own-legacy');
+
+        // Standard's own keyed cache beats everything.
+        await cache.write(
+          _audioHash,
+          AudioTranscript(
+            modelIdentifier: TranscriptionModel.standardModelIdentifier,
+            words: [_word('own-keyed')],
+          ),
+        );
+        final fromOwnKeyed = await cache.read(
+          _audioHash,
+          modelIdentifier: TranscriptionModel.standardModelIdentifier,
+        );
+        expect(
+          fromOwnKeyed?.modelIdentifier,
+          TranscriptionModel.standardModelIdentifier,
+        );
+        expect(fromOwnKeyed?.words.single.text, 'own-keyed');
       },
     );
 

@@ -418,6 +418,34 @@ void main() {
     );
 
     test(
+      'standard align reuses restored Apple base.en cache retaining its ID, while fast does not',
+      () async {
+        final book = await addBook(segments: changedSegments);
+        final restored = await store.importSyncBackup(book, fixture);
+
+        final stages = await alignment
+            .alignBook(restored.book, model: TranscriptionModel.standard)
+            .toList();
+        expect(
+          stages.any((s) => s.label.startsWith('Loaded cached transcript')),
+          isTrue,
+        );
+        final saved = await storage.loadAlignment(restored.book);
+        expect(
+          saved!.modelIdentifier,
+          TranscriptCache.appleStandardModelIdentifier,
+        );
+
+        await expectLater(
+          alignment
+              .alignBook(restored.book, model: TranscriptionModel.fast)
+              .toList(),
+          throwsA(isA<StateError>()),
+        );
+      },
+    );
+
+    test(
       'legacy v2 caches export with the Flutter transcription model',
       () async {
         final book = await addBook();

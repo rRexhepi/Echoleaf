@@ -47,13 +47,22 @@ class WhisperTranscriber {
   static bool _bindingsInitialized = false;
   static int _nextTempFileId = 0;
 
+  static void _ensureBindingsInitialized() {
+    if (_bindingsInitialized) return;
+    so.initBindings();
+    _bindingsInitialized = true;
+  }
+
   /// Currently cached worker pool (keyed by model + config), retired pools
   /// still finishing an in-flight transcription, and pending async pool
   /// disposals so [dispose] can wait for native recognizers to free cleanly.
+  /// At most one native pool is resident at a time: mismatched callers wait
+  /// for the active pool to drain and free before spawning a replacement.
   _ManagedPool? _currentPool;
   final Set<_ManagedPool> _retiredPools = {};
   final Set<Future<void>> _pendingDisposals = {};
   final Map<TranscriptionModel, _ActiveDownload> _activeDownloads = {};
+  int _disposeEpoch = 0;
 
   WhisperTranscriber({
     WhisperConfig? config,
@@ -62,15 +71,16 @@ class WhisperTranscriber {
     @visibleForTesting WhisperPoolSpawner? poolSpawner,
     @visibleForTesting
     String Function(TranscriptionModel model)? downloadRootForModel,
+    @visibleForTesting bool? useWindowsCurlForDownloads,
   }) : _configOverride = config,
        _appSupportDirProvider =
            applicationSupportDirectoryProvider ??
            getApplicationSupportDirectory,
        _poolSpawner = poolSpawner,
-       _downloadRootForModel = downloadRootForModel {
-    if (_poolSpawner == null && !_bindingsInitialized) {
-      so.initBindings();
-      _bindingsInitialized = true;
+       _downloadRootForModel = downloadRootForModel,
+       _useWindowsCurlForDownloads = useWindowsCurlForDownloads {
+    if (_poolSpawner == null) {
+      _ensureBindingsInitialized();
     }
   }
 
@@ -79,6 +89,7 @@ class WhisperTranscriber {
   final Future<Directory> Function() _appSupportDirProvider;
   final WhisperPoolSpawner? _poolSpawner;
   final String Function(TranscriptionModel model)? _downloadRootForModel;
+  final bool? _useWindowsCurlForDownloads;
 
   WhisperConfig get _config => _configOverride ?? WhisperConfig.forHost();
 
@@ -173,7 +184,7 @@ class WhisperTranscriber {
     // rejects certs that Schannel (and curl.exe) would accept — most
     // visibly when an AV is inspecting TLS. Shell out to curl.exe so
     // verification uses the Windows certificate store instead.
-    if (Platform.isWindows && _downloadRootForModel == null) {
+    if (_useWindowsCurlForDownloads ?? Platform.isWindows) {
       yield* _downloadModelViaCurl(dir, files, huggingFaceRoot);
       return;
     }
@@ -336,71 +347,87 @@ class WhisperTranscriber {
   }
 
   /// Acquire a lease on a worker pool matching [model] and the current
-  /// [_config]. Compatible pools are reused across jobs; mismatched pools
-  /// are retired without disrupting any in-flight transcription and
-  /// disposed as soon as their active leases reach zero.
+  /// [_config]. Compatible pools are reused across jobs; when an existing
+  /// pool has a different key or was retired, it keeps running undisturbed
+  /// while incoming mismatched jobs wait for its leases to drain and native
+  /// recognizers to free so at most one pool is resident at a time.
   Future<(_ManagedPool, WhisperInferencePool)> _acquirePool(
     TranscriptionModel model,
   ) async {
-    final config = _config;
-    final key = _PoolKey(
-      model: model,
-      workerCount: config.workerCount,
-      threadsPerWorker: config.threadsPerWorker,
-      useNNAPI: config.useNNAPI,
-    );
-
-    final existing = _currentPool;
-    if (existing != null && existing.key == key && !existing.retired) {
-      existing.activeLeases++;
-      try {
-        final pool = await existing.poolFuture;
-        if (existing.disposed) {
-          throw StateError('WhisperTranscriber is disposed');
-        }
-        return (existing, pool);
-      } catch (_) {
-        _releasePool(existing);
-        rethrow;
-      }
-    }
-
-    if (existing != null) {
-      _currentPool = null;
-      _retirePool(existing);
-    }
-
-    late final _ManagedPool managed;
-    final poolFuture = _spawnPool(model, config).then(
-      (pool) {
-        managed.pool = pool;
-        if (managed.retired && managed.activeLeases == 0) {
-          _disposeManagedPool(managed);
-        }
-        return pool;
-      },
-      onError: (Object error, StackTrace st) {
-        if (identical(_currentPool, managed)) {
-          _currentPool = null;
-        }
-        _retiredPools.remove(managed);
-        Error.throwWithStackTrace(error, st);
-      },
-    );
-
-    managed = _ManagedPool(key: key, poolFuture: poolFuture);
-    managed.activeLeases = 1;
-    _currentPool = managed;
-
-    try {
-      final pool = await managed.poolFuture;
-      if (managed.disposed) {
+    final epoch = _disposeEpoch;
+    while (true) {
+      if (_disposeEpoch != epoch) {
         throw StateError('WhisperTranscriber is disposed');
       }
-      return (managed, pool);
-    } catch (_) {
-      _releasePool(managed);
-      rethrow;
+      final config = _config;
+      final key = _PoolKey(
+        model: model,
+        workerCount: config.workerCount,
+        threadsPerWorker: config.threadsPerWorker,
+        useNNAPI: config.useNNAPI,
+      );
+
+      final existing = _currentPool;
+      if (existing != null && existing.key == key && !existing.retired) {
+        existing.activeLeases++;
+        try {
+          final pool = await existing.poolFuture;
+          if (existing.disposed || _disposeEpoch != epoch) {
+            throw StateError('WhisperTranscriber is disposed');
+          }
+          return (existing, pool);
+        } catch (_) {
+          _releasePool(existing);
+          rethrow;
+        }
+      }
+
+      final blocking =
+          existing ?? (_retiredPools.isEmpty ? null : _retiredPools.first);
+      if (blocking != null) {
+        if (identical(_currentPool, blocking)) {
+          _currentPool = null;
+          _retirePool(blocking);
+        }
+        await blocking.drained.future;
+        continue;
+      }
+
+      late final _ManagedPool managed;
+      final poolFuture = _spawnPool(model, config).then(
+        (pool) {
+          managed.pool = pool;
+          if (managed.retired && managed.activeLeases == 0) {
+            _disposeManagedPool(managed);
+          }
+          return pool;
+        },
+        onError: (Object error, StackTrace st) {
+          if (identical(_currentPool, managed)) {
+            _currentPool = null;
+          }
+          _retiredPools.remove(managed);
+          if (!managed.drained.isCompleted) {
+            managed.drained.complete();
+          }
+          Error.throwWithStackTrace(error, st);
+        },
+      );
+
+      managed = _ManagedPool(key: key, poolFuture: poolFuture);
+      managed.activeLeases = 1;
+      _currentPool = managed;
+
+      try {
+        final pool = await managed.poolFuture;
+        if (managed.disposed || _disposeEpoch != epoch) {
+          throw StateError('WhisperTranscriber is disposed');
+        }
+        return (managed, pool);
+      } catch (_) {
+        _releasePool(managed);
+        rethrow;
+      }
     }
   }
 
@@ -415,22 +442,27 @@ class WhisperTranscriber {
 
   void _retirePool(_ManagedPool managed) {
     managed.retired = true;
+    _retiredPools.add(managed);
     if (managed.activeLeases == 0) {
       _disposeManagedPool(managed);
-    } else {
-      _retiredPools.add(managed);
     }
   }
 
   void _disposeManagedPool(_ManagedPool managed) {
     if (managed.disposed) return;
-    _retiredPools.remove(managed);
     final pool = managed.pool;
     if (pool == null) return;
     managed.disposed = true;
-    final future = Future<void>.sync(pool.dispose).catchError((Object e) {
-      debugPrint('WhisperWorkerPool dispose: $e');
-    });
+    final future = Future<void>.sync(pool.dispose)
+        .catchError((Object e) {
+          debugPrint('WhisperWorkerPool dispose: $e');
+        })
+        .whenComplete(() {
+          _retiredPools.remove(managed);
+          if (!managed.drained.isCompleted) {
+            managed.drained.complete();
+          }
+        });
     _pendingDisposals.add(future);
     unawaited(future.whenComplete(() => _pendingDisposals.remove(future)));
   }
@@ -508,22 +540,16 @@ class WhisperTranscriber {
     required int overlapSeconds,
   }) async* {
     const sampleRate = 16000;
-    const bytesPerSample = 2;
-    final chunkBytes = chunkSeconds * sampleRate * bytesPerSample;
-    final overlapBytes = overlapSeconds * sampleRate * bytesPerSample;
-
-    final (managedPool, pool) = await _acquirePool(model);
+    final runner = FfmpegRunner.instance;
     Process? proc;
     StreamSubscription<String>? stderrSub;
     final stderrBuf = StringBuffer();
 
-    try {
-      final runner = FfmpegRunner.instance;
-      final Stream<List<int>> pcmStream;
-
-      if (runner.useNativeAndroid) {
-        pcmStream = runner.startNativeStream(inputPath: audio.path);
-      } else {
+    yield* _transcribePcmStream(
+      () async {
+        if (runner.useNativeAndroid) {
+          return runner.startNativeStream(inputPath: audio.path);
+        }
         proc = await runner.startFfmpeg([
           '-nostdin',
           '-loglevel',
@@ -538,16 +564,76 @@ class WhisperTranscriber {
           's16le',
           '-',
         ]);
-        stderrSub = proc.stderr.transform(utf8.decoder).listen(stderrBuf.write);
-        pcmStream = proc.stdout;
-      }
+        stderrSub = proc!.stderr
+            .transform(utf8.decoder)
+            .listen(stderrBuf.write);
+        return proc!.stdout;
+      },
+      model: model,
+      totalSeconds: totalSeconds,
+      chunkSeconds: chunkSeconds,
+      overlapSeconds: overlapSeconds,
+      onCompleted: (allWords) async {
+        if (proc != null) {
+          final code = await proc!.exitCode;
+          if (code != 0 && allWords.isEmpty) {
+            throw StateError(
+              'ffmpeg exited with code $code while streaming '
+              '${audio.path}:\n${stderrBuf.toString().trim()}',
+            );
+          }
+        }
+      },
+      onCleanup: () async {
+        await stderrSub?.cancel();
+        try {
+          proc?.kill(ProcessSignal.sigterm);
+        } catch (_) {}
+      },
+    );
+  }
+
+  @visibleForTesting
+  Stream<TranscribeProgress> transcribePcmStreamForTesting(
+    Stream<List<int>> pcmStream, {
+    required TranscriptionModel model,
+    required double totalSeconds,
+    int chunkSeconds = 28,
+    int overlapSeconds = 2,
+  }) => _transcribePcmStream(
+    () async => pcmStream,
+    model: model,
+    totalSeconds: totalSeconds,
+    chunkSeconds: chunkSeconds,
+    overlapSeconds: overlapSeconds,
+  );
+
+  Stream<TranscribeProgress> _transcribePcmStream(
+    Future<Stream<List<int>>> Function() openPcmStream, {
+    required TranscriptionModel model,
+    required double totalSeconds,
+    required int chunkSeconds,
+    required int overlapSeconds,
+    Future<void> Function(List<AudioWord> allWords)? onCompleted,
+    Future<void> Function()? onCleanup,
+  }) async* {
+    const sampleRate = 16000;
+    const bytesPerSample = 2;
+    final chunkBytes = chunkSeconds * sampleRate * bytesPerSample;
+    final overlapBytes = overlapSeconds * sampleRate * bytesPerSample;
+
+    final pending = <_PendingChunk>[];
+    _ManagedPool? managedPool;
+    try {
+      final (acquired, pool) = await _acquirePool(model);
+      managedPool = acquired;
+      final pcmStream = await openPcmStream();
 
       final acc = BytesBuilder(copy: false);
       var chunkIndex = 0;
       Uint8List carryOver = Uint8List(0);
       final allWords = <AudioWord>[];
       final maxInFlight = pool.size;
-      final pending = <_PendingChunk>[];
 
       void dispatchChunk(Uint8List newBytes, {required bool isLast}) {
         final Uint8List samplesBytes = carryOver.isEmpty
@@ -566,13 +652,18 @@ class WhisperTranscriber {
         final ci = chunkIndex;
 
         final samples = _s16leToFloat32(samplesBytes);
+        final future = pool.transcribe(samples, sampleRate);
+        // Mark the future as handled so an early error on a later chunk or a
+        // cancelled stream cannot surface as an unhandled async error while
+        // still propagating when awaited in `_drainOldestPending`.
+        unawaited(future.then<void>((_) {}, onError: (_) {}));
         pending.add(
           _PendingChunk(
             index: ci,
             chunkStartTime: chunkStartTime,
             overlapEndGlobalTime: overlapEndsAt,
             isFirstChunk: ci == 0,
-            future: pool.transcribe(samples, sampleRate),
+            future: future,
           ),
         );
 
@@ -624,14 +715,8 @@ class WhisperTranscriber {
         );
       }
 
-      if (proc != null) {
-        final code = await proc.exitCode;
-        if (code != 0 && allWords.isEmpty) {
-          throw StateError(
-            'ffmpeg exited with code $code while streaming '
-            '${audio.path}:\n${stderrBuf.toString().trim()}',
-          );
-        }
+      if (onCompleted != null) {
+        await onCompleted(allWords);
       }
 
       yield TranscribeProgress(
@@ -640,11 +725,18 @@ class WhisperTranscriber {
         words: allWords,
       );
     } finally {
-      _releasePool(managedPool);
-      await stderrSub?.cancel();
-      try {
-        proc?.kill(ProcessSignal.sigterm);
-      } catch (_) {}
+      if (onCleanup != null) {
+        await onCleanup();
+      }
+      if (pending.isNotEmpty) {
+        await Future.wait(
+          pending.map((c) => c.future.then<void>((_) {}, onError: (_) {})),
+        );
+        pending.clear();
+      }
+      if (managedPool != null) {
+        _releasePool(managedPool);
+      }
     }
   }
 
@@ -700,6 +792,7 @@ class WhisperTranscriber {
     String wavPath, {
     required TranscriptionModel model,
   }) async {
+    _ensureBindingsInitialized();
     final wave = so.readWave(wavPath);
     if (wave.samples.isEmpty) {
       throw StateError('Cannot read WAV: $wavPath');
@@ -795,12 +888,13 @@ class WhisperTranscriber {
   }
 
   Future<void> dispose() async {
+    _disposeEpoch++;
     final toDispose = <_ManagedPool>{?_currentPool, ..._retiredPools};
     _currentPool = null;
-    _retiredPools.clear();
     for (final managed in toDispose) {
       managed.retired = true;
       managed.activeLeases = 0;
+      _retiredPools.add(managed);
       _disposeManagedPool(managed);
     }
     if (_pendingDisposals.isNotEmpty) {
@@ -856,6 +950,7 @@ class _ManagedPool {
   int activeLeases = 0;
   bool retired = false;
   bool disposed = false;
+  final Completer<void> drained = Completer<void>();
 }
 
 class _ActiveDownload {

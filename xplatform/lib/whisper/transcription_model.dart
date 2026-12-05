@@ -7,7 +7,7 @@ enum TranscriptionModel {
   /// Default. Whisper base.en int8 (~161 MB), matching the model size
   /// the Apple build uses.
   standard(
-    modelIdentifier: 'sherpa-onnx-whisper-base.en-int8',
+    modelIdentifier: standardModelIdentifier,
     modelName: 'base.en',
     directoryName: 'sherpa_onnx_whisper_base_en',
     huggingFaceRoot:
@@ -20,7 +20,7 @@ enum TranscriptionModel {
   /// Smaller, faster model. Whisper tiny.en int8 (~104 MB), trading some
   /// transcription accuracy for substantially lower latency.
   fast(
-    modelIdentifier: 'sherpa-onnx-whisper-tiny.en-int8',
+    modelIdentifier: fastModelIdentifier,
     modelName: 'tiny.en',
     directoryName: 'sherpa_onnx_whisper_tiny_en',
     huggingFaceRoot:
@@ -29,6 +29,9 @@ enum TranscriptionModel {
     decoderFileName: 'tiny.en-decoder.int8.onnx',
     tokensFileName: 'tiny.en-tokens.txt',
   );
+
+  static const standardModelIdentifier = 'sherpa-onnx-whisper-base.en-int8';
+  static const fastModelIdentifier = 'sherpa-onnx-whisper-tiny.en-int8';
 
   const TranscriptionModel({
     required this.modelIdentifier,

@@ -32,10 +32,13 @@ class _FakePool implements WhisperInferencePool {
   _FakePool({
     required this.tag,
     Future<List<AudioWord>> Function()? onTranscribe,
-  }) : _onTranscribe = onTranscribe;
+    void Function()? onDispose,
+  }) : _onTranscribe = onTranscribe,
+       _onDispose = onDispose;
 
   final String tag;
   final Future<List<AudioWord>> Function()? _onTranscribe;
+  final void Function()? _onDispose;
 
   int transcribeCalls = 0;
   bool disposed = false;
@@ -62,7 +65,10 @@ class _FakePool implements WhisperInferencePool {
 
   @override
   Future<void> dispose() async {
-    disposed = true;
+    if (!disposed) {
+      disposed = true;
+      _onDispose?.call();
+    }
   }
 }
 
@@ -224,6 +230,7 @@ void main() {
         final slug = model == TranscriptionModel.standard ? 'base' : 'tiny';
         return 'http://${server.address.address}:${server.port}/$slug';
       },
+      useWindowsCurlForDownloads: false,
     );
 
     test(
@@ -539,10 +546,12 @@ void main() {
     );
 
     test(
-      'resetPool and selecting another model do not disrupt an active transcription',
+      'resetPool and selecting another model do not disrupt an active transcription and cap resident pools',
       () async {
         final firstStarted = Completer<void>();
         final releaseFirst = Completer<void>();
+        var livePools = 0;
+        var maxLivePools = 0;
 
         final transcriber = WhisperTranscriber(
           config: const WhisperConfig(
@@ -561,8 +570,11 @@ void main() {
                 required numThreadsPerWorker,
               }) async {
                 final isFirst = spawns.isEmpty;
+                livePools++;
+                if (livePools > maxLivePools) maxLivePools = livePools;
                 final pool = _FakePool(
                   tag: isFirst ? 'standard-active' : 'next-pool',
+                  onDispose: () => livePools--,
                   onTranscribe: isFirst
                       ? () async {
                           if (!firstStarted.isCompleted) {
@@ -603,28 +615,248 @@ void main() {
         await transcriber.resetPool();
         expect(spawns[0].pool.disposed, isFalse);
 
-        // Starting a fast transcription concurrently must also leave the
-        // active standard pool undisturbed.
-        final fastResult = await transcriber.transcribeSamples(
+        // Starting a fast transcription while standard is active must defer
+        // spawning tiny.en until standard drains and frees so residency stays
+        // capped at one pool.
+        final fastJob = transcriber.transcribeSamples(
           samples,
           16000,
           model: TranscriptionModel.fast,
         );
-        expect(fastResult.single.text, 'next-pool');
-        expect(spawns, hasLength(2));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(spawns, hasLength(1));
         expect(spawns[0].pool.disposed, isFalse);
-        expect(spawns[1].pool.disposed, isFalse);
 
-        // Finishing the active standard job disposes its retired pool cleanly.
+        // Finishing the active standard job disposes its retired pool cleanly,
+        // after which the deferred fast job spawns and runs.
         releaseFirst.complete();
         final standardResult = await activeJob;
         expect(standardResult.single.text, 'finished-cleanly');
+
+        final fastResult = await fastJob;
+        expect(fastResult.single.text, 'next-pool');
+        expect(spawns, hasLength(2));
         expect(spawns[0].pool.disposed, isTrue);
-        // The newer fast pool stays warm for reuse.
         expect(spawns[1].pool.disposed, isFalse);
+        expect(maxLivePools, 1);
 
         await transcriber.dispose();
         expect(spawns[1].pool.disposed, isTrue);
+        expect(livePools, 0);
+      },
+    );
+
+    test(
+      'same-key concurrent jobs share one resident pool without waiting',
+      () async {
+        final gate = Completer<void>();
+        var inFlight = 0;
+        var maxInFlight = 0;
+
+        final transcriber = WhisperTranscriber(
+          config: const WhisperConfig(
+            workerCount: 2,
+            threadsPerWorker: 2,
+            useNNAPI: false,
+          ),
+          applicationSupportDirectoryProvider: () async => temp,
+          poolSpawner:
+              ({
+                required encoderPath,
+                required decoderPath,
+                required tokensPath,
+                required useNNAPI,
+                required count,
+                required numThreadsPerWorker,
+              }) async {
+                final pool = _FakePool(
+                  tag: 'shared',
+                  onTranscribe: () async {
+                    inFlight++;
+                    if (inFlight > maxInFlight) maxInFlight = inFlight;
+                    if (inFlight == 2 && !gate.isCompleted) gate.complete();
+                    await gate.future;
+                    inFlight--;
+                    return const [
+                      AudioWord(
+                        text: 'shared',
+                        startSeconds: 0,
+                        endSeconds: 1,
+                        confidence: 1,
+                      ),
+                    ];
+                  },
+                );
+                spawns.add(
+                  _SpawnRecord(
+                    encoderPath: encoderPath,
+                    decoderPath: decoderPath,
+                    tokensPath: tokensPath,
+                    pool: pool,
+                  ),
+                );
+                return pool;
+              },
+        );
+
+        await Future.wait([
+          transcriber.transcribeSamples(
+            samples,
+            16000,
+            model: TranscriptionModel.standard,
+          ),
+          transcriber.transcribeSamples(
+            samples,
+            16000,
+            model: TranscriptionModel.standard,
+          ),
+        ]);
+
+        expect(spawns, hasLength(1));
+        expect(maxInFlight, 2);
+        await transcriber.dispose();
+      },
+    );
+
+    test(
+      'streaming cancellation and chunk errors drain submitted decodes before releasing pool with no unhandled errors',
+      () async {
+        final chunkBytes = 1 * 16000 * 2; // 1 second chunk
+        final pcm = Uint8List(chunkBytes * 3); // 3 chunks
+
+        // Case 1: cancel after first progress emit while chunk 1 is still running.
+        final secondChunkStarted = Completer<void>();
+        final releaseSecondChunk = Completer<void>();
+        var callIndex = 0;
+        late _FakePool cancelPool;
+
+        final cancelTranscriber = WhisperTranscriber(
+          config: const WhisperConfig(
+            workerCount: 1,
+            threadsPerWorker: 2,
+            useNNAPI: false,
+          ),
+          applicationSupportDirectoryProvider: () async => temp,
+          poolSpawner:
+              ({
+                required encoderPath,
+                required decoderPath,
+                required tokensPath,
+                required useNNAPI,
+                required count,
+                required numThreadsPerWorker,
+              }) async {
+                cancelPool = _FakePool(
+                  tag: 'cancel-test',
+                  onTranscribe: () async {
+                    final idx = callIndex++;
+                    if (idx == 1) {
+                      secondChunkStarted.complete();
+                      await releaseSecondChunk.future;
+                      throw StateError('discarded chunk failure');
+                    }
+                    return const [
+                      AudioWord(
+                        text: 'ok',
+                        startSeconds: 0,
+                        endSeconds: 0.5,
+                        confidence: 1,
+                      ),
+                    ];
+                  },
+                );
+                return cancelPool;
+              },
+        );
+
+        late StreamSubscription<TranscribeProgress> sub;
+        Future<void>? cancelling;
+        sub = cancelTranscriber
+            .transcribePcmStreamForTesting(
+              Stream<List<int>>.fromIterable([pcm]),
+              model: TranscriptionModel.standard,
+              totalSeconds: 3,
+              chunkSeconds: 1,
+              overlapSeconds: 0,
+            )
+            .listen((_) {
+              cancelling ??= sub.cancel();
+            });
+
+        await secondChunkStarted.future;
+        await cancelTranscriber.resetPool();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(cancelling, isNotNull);
+        // Pool must stay alive until the already-submitted chunk finishes.
+        expect(cancelPool.disposed, isFalse);
+
+        releaseSecondChunk.complete();
+        await cancelling;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(cancelPool.disposed, isTrue);
+
+        // Case 2: chunk 0 fails while chunk 1 also rejects earlier.
+        var errCall = 0;
+        final chunk0Fail = Completer<List<AudioWord>>();
+        final chunk1Fail = Completer<List<AudioWord>>();
+        late _FakePool errPool;
+
+        final errTranscriber = WhisperTranscriber(
+          config: const WhisperConfig(
+            workerCount: 1,
+            threadsPerWorker: 2,
+            useNNAPI: false,
+          ),
+          applicationSupportDirectoryProvider: () async => temp,
+          poolSpawner:
+              ({
+                required encoderPath,
+                required decoderPath,
+                required tokensPath,
+                required useNNAPI,
+                required count,
+                required numThreadsPerWorker,
+              }) async {
+                errPool = _FakePool(
+                  tag: 'err-test',
+                  onTranscribe: () {
+                    final idx = errCall++;
+                    return idx == 0 ? chunk0Fail.future : chunk1Fail.future;
+                  },
+                );
+                return errPool;
+              },
+        );
+
+        final expectation = expectLater(
+          errTranscriber
+              .transcribePcmStreamForTesting(
+                Stream<List<int>>.fromIterable([pcm]),
+                model: TranscriptionModel.standard,
+                totalSeconds: 3,
+                chunkSeconds: 1,
+                overlapSeconds: 0,
+              )
+              .toList(),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              'chunk-0 failed',
+            ),
+          ),
+        );
+
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        // Reject chunk 1 first, then chunk 0; chunk 1's rejection must not
+        // become an unhandled async error.
+        chunk1Fail.completeError(StateError('chunk-1 failed early'));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        chunk0Fail.completeError(StateError('chunk-0 failed'));
+
+        await expectation;
+        await errTranscriber.dispose();
+        expect(errPool.disposed, isTrue);
       },
     );
 

@@ -32,6 +32,7 @@ class TranscriptCache {
   // files without a model in the filename remain readable as standard
   // (`sherpa-onnx-whisper-base.en-int8`) caches.
   static const _version = 2;
+  static const appleStandardModelIdentifier = 'openai_whisper-base.en';
   final Directory? directory;
 
   const TranscriptCache({this.directory});
@@ -64,12 +65,15 @@ class TranscriptCache {
 
   /// Reads the cached transcript for [audioHash] and [modelIdentifier].
   ///
-  /// Only [TranscriptionModel.standard] falls back to the legacy unkeyed
-  /// `<audioHash>.json` file (and only when its stored model is omitted or
-  /// matches standard), so standard and fast caches never collide or mix.
+  /// Only [TranscriptionModel.standard] falls back beyond its exact keyed
+  /// file: first to a legacy unkeyed `<audioHash>.json` file (omitted or
+  /// matching standard ID), then to an explicitly tagged Apple base.en
+  /// (`openai_whisper-base.en`) transcript from an imported sync backup
+  /// (keyed or legacy SHA-only), retaining that transcript's original ID.
+  /// Fast mode never reads standard, Apple, or legacy unkeyed caches.
   Future<AudioTranscript?> read(
     String audioHash, {
-    String modelIdentifier = Aligner.defaultModelIdentifier,
+    String modelIdentifier = TranscriptionModel.standardModelIdentifier,
   }) async {
     final keyed = await _keyedFile(audioHash, modelIdentifier);
     final exact = await _readFile(
@@ -80,15 +84,31 @@ class TranscriptCache {
     );
     if (exact != null) return exact;
 
-    if (modelIdentifier != TranscriptionModel.standard.modelIdentifier) {
+    if (modelIdentifier != TranscriptionModel.standardModelIdentifier) {
       return null;
     }
 
     final legacy = await _legacyFile(audioHash);
+    final legacyStandard = await _readFile(
+      legacy,
+      expectedModelIdentifier: TranscriptionModel.standardModelIdentifier,
+      fallbackModelIdentifier: TranscriptionModel.standardModelIdentifier,
+      rejectMismatchedModel: true,
+    );
+    if (legacyStandard != null) return legacyStandard;
+
+    final appleKeyed = await _readFile(
+      await _keyedFile(audioHash, appleStandardModelIdentifier),
+      expectedModelIdentifier: appleStandardModelIdentifier,
+      fallbackModelIdentifier: appleStandardModelIdentifier,
+      rejectMismatchedModel: true,
+    );
+    if (appleKeyed != null) return appleKeyed;
+
     return _readFile(
       legacy,
-      expectedModelIdentifier: TranscriptionModel.standard.modelIdentifier,
-      fallbackModelIdentifier: TranscriptionModel.standard.modelIdentifier,
+      expectedModelIdentifier: appleStandardModelIdentifier,
+      fallbackModelIdentifier: TranscriptionModel.standardModelIdentifier,
       rejectMismatchedModel: true,
     );
   }
@@ -97,6 +117,10 @@ class TranscriptCache {
   /// [preferredModel] (typically the installed alignment's modelIdentifier),
   /// then falling back across other cached models for [audioHash] in sorted
   /// order, and finally any legacy unkeyed `<audioHash>.json` file.
+  ///
+  /// When a fallback entry is exported, the backup's `alignment` and
+  /// `transcript` sections may carry different `modelIdentifier` values; each
+  /// section is independently tagged so provenance stays accurate on restore.
   Future<AudioTranscript?> readForExport(
     String audioHash, {
     String? preferredModel,
