@@ -649,12 +649,34 @@ void main() {
         seenSentences.add(h.startWordIndex);
       }
 
-      final first = tracker.highlightAt(
+      // Paragraph-bounded opening ranges:
+      //   0..2  = "The Selfish Giant" (title)
+      //   3..5  = "by Oscar Wilde" (byline)
+      //   6..24 = "Every afternoon, as they were coming from school, the
+      //            children used to go and play in the Giant’s garden."
+      final title = tracker.highlightAt(
+        positionSeconds: 18.2,
+        playbackRate: 1.0,
+        mode: ReadAlongMode.sentence,
+      )!;
+      expect((title.startWordIndex, title.endWordIndex), (0, 2));
+
+      final byline = tracker.highlightAt(
         positionSeconds: 20.0,
         playbackRate: 1.0,
         mode: ReadAlongMode.sentence,
       )!;
-      expect((first.startWordIndex, first.endWordIndex), (dartRanges.first.start, dartRanges.first.end - 1));
+      expect((byline.startWordIndex, byline.endWordIndex), (3, 5));
+
+      // Regression: at 00:27 only the first prose sentence (6..24) is
+      // underlined, never the title or byline above it.
+      final at27 = tracker.highlightAt(
+        positionSeconds: 27.0,
+        playbackRate: 1.0,
+        mode: ReadAlongMode.sentence,
+      )!;
+      expect((at27.startWordIndex, at27.endWordIndex), (6, 24));
+      expect(at27.wordIndex, inInclusiveRange(6, 24));
 
       final last = tracker.highlightAt(
         positionSeconds: 593.0,
@@ -663,6 +685,63 @@ void main() {
       )!;
       expect((last.startWordIndex, last.endWordIndex), (dartRanges.last.start, dartRanges.last.end - 1));
       expect(seenSentences.length, greaterThan(80));
+    });
+
+    test('constrains Dart-native sentence spans to active paragraph without breaking soft wraps', () {
+      // Heading (0..1) and byline (2..4) lack terminal punctuation; chapter-wide
+      // sentenceWordRanges merges 0..10 into sentenceIndex 0, while prose has a
+      // soft-wrapped single newline inside the first sentence (5..10) and a
+      // second sentence (11..14) in the same paragraph.
+      const text =
+          'Chapter One\n\n'
+          'by Aurelia Vance\n\n'
+          'The chronometer chimed\nsoftly at midnight. '
+          'Pemberton waited inside the hall.';
+      const seg = TextSegment(id: 'ch1', text: text);
+      final map = const Aligner().align(
+        audio: _narrate(text, wordSec: 0.4, gapSec: 0.1, startAt: 1.0),
+        segments: const [seg],
+      );
+      // Verify chapter-wide AlignMap sentenceIndex 0 still spans across the
+      // unpunctuated headings (preserving schema/semantics for older maps).
+      expect(sentenceWordRanges(text).first.start, 0);
+      expect(sentenceWordRanges(text).first.end, 11);
+      expect(map.sentences.first.sentenceIndex, 0);
+
+      final tracker = ReadAlongTracker(map, segments: const [seg]);
+
+      // Heading "Chapter One" (words 0..1 at 1.0s..1.9s) underlines only 0..1.
+      final heading = tracker.highlightAt(
+        positionSeconds: 1.1,
+        playbackRate: 1.0,
+        mode: ReadAlongMode.sentence,
+      )!;
+      expect((heading.startWordIndex, heading.endWordIndex), (0, 1));
+
+      // Byline "by Aurelia Vance" (words 2..4 at 2.0s..3.4s) underlines only 2..4.
+      final byline = tracker.highlightAt(
+        positionSeconds: 2.6,
+        playbackRate: 1.0,
+        mode: ReadAlongMode.sentence,
+      )!;
+      expect((byline.startWordIndex, byline.endWordIndex), (2, 4));
+
+      // Soft-wrapped prose sentence "The chronometer chimed\nsoftly at midnight."
+      // (words 5..10 at 3.5s..6.4s) stays intact as one range 5..10.
+      final wrapped = tracker.highlightAt(
+        positionSeconds: 4.1,
+        playbackRate: 1.0,
+        mode: ReadAlongMode.sentence,
+      )!;
+      expect((wrapped.startWordIndex, wrapped.endWordIndex), (5, 10));
+
+      // Second sentence in the same paragraph (words 11..15 at 6.5s..8.9s).
+      final second = tracker.highlightAt(
+        positionSeconds: 6.6,
+        playbackRate: 1.0,
+        mode: ReadAlongMode.sentence,
+      )!;
+      expect((second.startWordIndex, second.endWordIndex), (11, 15));
     });
   });
 

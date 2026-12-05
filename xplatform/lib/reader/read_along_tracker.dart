@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import '../alignment/aligner.dart';
 import '../alignment/alignment_types.dart';
+import 'paginator.dart';
 
 /// User-selected read-along highlighting granularity while an aligned
 /// audiobook plays.
@@ -126,14 +127,17 @@ class ReadAlongTracker {
     for (final seg in segments) {
       if (seg.id.isEmpty || _segmentsById.containsKey(seg.id)) continue;
       final wordCount = tokenizeWords(seg.text).length;
-      final ranges = wordCount > 0
+      final chapterRanges = wordCount > 0
           ? sentenceWordRanges(seg.text)
           : const <WordIndexRange>[];
+      final paraScoped = _buildParagraphSentenceRanges(seg.text, wordCount);
       final meta = _SegmentMeta(
         id: seg.id,
         wordCount: wordCount,
         globalOffset: globalOffset,
-        sentenceRanges: ranges,
+        chapterSentenceRanges: chapterRanges,
+        paragraphRanges: paraScoped.paragraphs,
+        displaySentenceRanges: paraScoped.sentences,
       );
       _segmentsById[seg.id] = meta;
       if (wordCount > 0) {
@@ -141,6 +145,40 @@ class ReadAlongTracker {
         globalOffset += wordCount;
       }
     }
+  }
+
+  static ({List<WordIndexRange> paragraphs, List<WordIndexRange> sentences})
+  _buildParagraphSentenceRanges(String text, int segmentWordCount) {
+    if (segmentWordCount <= 0) {
+      return (
+        paragraphs: const <WordIndexRange>[],
+        sentences: const <WordIndexRange>[],
+      );
+    }
+    final paragraphs = <WordIndexRange>[];
+    final sentences = <WordIndexRange>[];
+    for (final para in splitSegmentParagraphsWithOffsets(text)) {
+      final paraWordCount = tokenizeWords(para.text).length;
+      if (paraWordCount <= 0) continue;
+      final paraStart = para.startWordIndex;
+      final paraEnd = math.min(segmentWordCount, paraStart + paraWordCount);
+      if (paraEnd <= paraStart) continue;
+      paragraphs.add(WordIndexRange(paraStart, paraEnd));
+
+      final localSentences = sentenceWordRanges(para.text);
+      if (localSentences.isEmpty) {
+        sentences.add(WordIndexRange(paraStart, paraEnd));
+      } else {
+        for (final r in localSentences) {
+          final sStart = paraStart + r.start;
+          final sEnd = math.min(paraEnd, paraStart + r.end);
+          if (sEnd > sStart) {
+            sentences.add(WordIndexRange(sStart, sEnd));
+          }
+        }
+      }
+    }
+    return (paragraphs: paragraphs, sentences: sentences);
   }
 
   void _indexWordAnchors(List<WordAnchor> rawWords) {
@@ -234,7 +272,7 @@ class ReadAlongTracker {
       if (!s.startSeconds.isFinite || s.startSeconds < 0) continue;
       if (!s.endSeconds.isFinite) continue;
       final seg = _segmentsById[s.segmentId];
-      if (seg == null || seg.sentenceRanges.isEmpty) continue;
+      if (seg == null || seg.chapterSentenceRanges.isEmpty) continue;
       final end = s.endSeconds >= s.startSeconds
           ? s.endSeconds
           : s.startSeconds;
@@ -257,13 +295,17 @@ class ReadAlongTracker {
       final segId = entry.key;
       final segSentences = entry.value;
       final segWords = wordsBySegment[segId] ?? const <_ResolvedWordAnchor>[];
-      final ranges = _segmentsById[segId]!.sentenceRanges;
-      final mergedByDartSentence = <int, (double start, double end)>{};
+      final seg = _segmentsById[segId]!;
+      final chapterRanges = seg.chapterSentenceRanges;
+      final displayRanges = seg.displaySentenceRanges;
+      final mergedBySentence = <int, (double start, double end)>{};
+      final List<WordIndexRange> emitRanges;
 
-      if (_isNativeDartSentenceIndex(segSentences, segWords, ranges)) {
+      if (_isNativeDartSentenceIndex(segSentences, segWords, chapterRanges)) {
+        emitRanges = chapterRanges;
         for (final s in segSentences) {
           _mergeTimeInterval(
-            mergedByDartSentence,
+            mergedBySentence,
             s.sentenceIndex,
             s.startSeconds,
             s.endSeconds,
@@ -272,9 +314,10 @@ class ReadAlongTracker {
       } else {
         // Imported ICU (or mismatched) sentence anchors: map only when timed
         // word anchors inside the sentence interval identify one unambiguous
-        // local Dart sentence. Unmatched anchors and intervals that straddle
-        // multiple Dart sentences are skipped so query time falls back to the
-        // interpolated word's Dart sentence.
+        // paragraph-bounded Dart sentence. Unmatched anchors and intervals
+        // that straddle multiple sentences or paragraphs are skipped so query
+        // time falls back to the interpolated word's sentence.
+        emitRanges = displayRanges.isNotEmpty ? displayRanges : chapterRanges;
         for (final s in segSentences) {
           final inInterval = _wordsInInterval(
             segWords,
@@ -285,7 +328,7 @@ class ReadAlongTracker {
           int? singleDartSentence;
           var ambiguous = false;
           for (final w in inInterval) {
-            final idx = _sentenceIndexForWord(ranges, w.wordIndex);
+            final idx = _rangeIndexForWord(emitRanges, w.wordIndex);
             if (idx == null) continue;
             if (singleDartSentence == null) {
               singleDartSentence = idx;
@@ -296,7 +339,7 @@ class ReadAlongTracker {
           }
           if (singleDartSentence == null || ambiguous) continue;
           _mergeTimeInterval(
-            mergedByDartSentence,
+            mergedBySentence,
             singleDartSentence,
             s.startSeconds,
             s.endSeconds,
@@ -304,8 +347,8 @@ class ReadAlongTracker {
         }
       }
 
-      for (final merged in mergedByDartSentence.entries) {
-        final r = ranges[merged.key];
+      for (final merged in mergedBySentence.entries) {
+        final r = emitRanges[merged.key];
         if (r.end <= r.start) continue;
         _sentences.add(
           _SentenceSpan(
@@ -401,7 +444,7 @@ class ReadAlongTracker {
     return exact.isNotEmpty ? exact : byStart;
   }
 
-  static int? _sentenceIndexForWord(List<WordIndexRange> ranges, int wordIdx) {
+  static int? _rangeIndexForWord(List<WordIndexRange> ranges, int wordIdx) {
     var lo = 0;
     var hi = ranges.length - 1;
     while (lo <= hi) {
@@ -533,38 +576,73 @@ class ReadAlongTracker {
       final span = _sentences[sIdx];
       if (t <= span.endSeconds) {
         if (wordHit == null) {
+          final bounded = _constrainToParagraph(
+            span.segmentId,
+            span.startWordIndex,
+            span.endWordIndex,
+            span.startWordIndex,
+          );
           return ReadAlongHighlight(
             segmentId: span.segmentId,
-            wordIndex: span.startWordIndex,
-            startWordIndex: span.startWordIndex,
-            endWordIndex: span.endWordIndex,
+            wordIndex: bounded.start,
+            startWordIndex: bounded.start,
+            endWordIndex: bounded.end,
           );
         }
         if (wordHit.segmentId == span.segmentId) {
-          // Keep page-follow on the live tracked word; never clamp back to
-          // span bounds.
+          // Keep page-follow on the live tracked word; never clamp wordIndex
+          // back to span bounds, while constraining the visible underline to
+          // the active paragraph.
+          final bounded = _constrainToParagraph(
+            span.segmentId,
+            span.startWordIndex,
+            span.endWordIndex,
+            wordHit.wordIndex,
+          );
           return ReadAlongHighlight(
             segmentId: span.segmentId,
             wordIndex: wordHit.wordIndex,
-            startWordIndex: span.startWordIndex,
-            endWordIndex: span.endWordIndex,
+            startWordIndex: bounded.start,
+            endWordIndex: bounded.end,
           );
         }
       }
     }
 
     if (wordHit != null) {
-      final ranges = _segmentsById[wordHit.segmentId]?.sentenceRanges;
-      if (ranges != null && ranges.isNotEmpty) {
-        final rangeIdx = _sentenceIndexForWord(ranges, wordHit.wordIndex);
-        if (rangeIdx != null) {
-          final r = ranges[rangeIdx];
+      final seg = _segmentsById[wordHit.segmentId];
+      if (seg != null) {
+        final display = seg.displaySentenceRanges;
+        final displayIdx = _rangeIndexForWord(display, wordHit.wordIndex);
+        if (displayIdx != null) {
+          final r = display[displayIdx];
           if (r.end > r.start) {
             return ReadAlongHighlight(
               segmentId: wordHit.segmentId,
               wordIndex: wordHit.wordIndex,
               startWordIndex: r.start,
               endWordIndex: r.end - 1,
+            );
+          }
+        }
+        final chapterIdx = _rangeIndexForWord(
+          seg.chapterSentenceRanges,
+          wordHit.wordIndex,
+        );
+        if (chapterIdx != null) {
+          final r = seg.chapterSentenceRanges[chapterIdx];
+          if (r.end > r.start) {
+            final bounded = _constrainToParagraph(
+              wordHit.segmentId,
+              r.start,
+              r.end - 1,
+              wordHit.wordIndex,
+            );
+            return ReadAlongHighlight(
+              segmentId: wordHit.segmentId,
+              wordIndex: wordHit.wordIndex,
+              startWordIndex: bounded.start,
+              endWordIndex: bounded.end,
             );
           }
         }
@@ -576,14 +654,45 @@ class ReadAlongTracker {
     // past pre-roll.
     if (sIdx >= 0) {
       final span = _sentences[sIdx];
+      final bounded = _constrainToParagraph(
+        span.segmentId,
+        span.startWordIndex,
+        span.endWordIndex,
+        span.startWordIndex,
+      );
       return ReadAlongHighlight(
         segmentId: span.segmentId,
-        wordIndex: span.startWordIndex,
-        startWordIndex: span.startWordIndex,
-        endWordIndex: span.endWordIndex,
+        wordIndex: bounded.start,
+        startWordIndex: bounded.start,
+        endWordIndex: bounded.end,
       );
     }
     return null;
+  }
+
+  /// Intersects a sentence paint range `[startWord, endWord]` with the
+  /// original paragraph containing the active word so headings/bylines without
+  /// terminal punctuation never merge with adjacent prose paragraphs.
+  ({int start, int end}) _constrainToParagraph(
+    String segmentId,
+    int startWord,
+    int endWord,
+    int activeWord,
+  ) {
+    final paraRanges = _segmentsById[segmentId]?.paragraphRanges;
+    if (paraRanges == null || paraRanges.isEmpty) {
+      return (start: startWord, end: endWord);
+    }
+    final probe = activeWord.clamp(startWord, endWord);
+    final pIdx = _rangeIndexForWord(paraRanges, probe);
+    if (pIdx == null) return (start: startWord, end: endWord);
+    final p = paraRanges[pIdx];
+    final clampedStart = math.max(startWord, p.start);
+    final clampedEnd = math.min(endWord, p.end - 1);
+    if (clampedEnd < clampedStart) {
+      return (start: startWord, end: endWord);
+    }
+    return (start: clampedStart, end: clampedEnd);
   }
 
   bool _isLikelyCut(
@@ -761,13 +870,17 @@ class _SegmentMeta {
   final String id;
   final int wordCount;
   final int globalOffset;
-  final List<WordIndexRange> sentenceRanges;
+  final List<WordIndexRange> chapterSentenceRanges;
+  final List<WordIndexRange> paragraphRanges;
+  final List<WordIndexRange> displaySentenceRanges;
 
   const _SegmentMeta({
     required this.id,
     required this.wordCount,
     required this.globalOffset,
-    required this.sentenceRanges,
+    required this.chapterSentenceRanges,
+    required this.paragraphRanges,
+    required this.displaySentenceRanges,
   });
 }
 
