@@ -33,13 +33,13 @@ class _FakePool implements WhisperInferencePool {
   _FakePool({
     required this.tag,
     Future<List<AudioWord>> Function()? onTranscribe,
-    void Function()? onDispose,
+    FutureOr<void> Function()? onDispose,
   }) : _onTranscribe = onTranscribe,
        _onDispose = onDispose;
 
   final String tag;
   final Future<List<AudioWord>> Function()? _onTranscribe;
-  final void Function()? _onDispose;
+  final FutureOr<void> Function()? _onDispose;
 
   int transcribeCalls = 0;
   bool disposed = false;
@@ -68,7 +68,7 @@ class _FakePool implements WhisperInferencePool {
   Future<void> dispose() async {
     if (!disposed) {
       disposed = true;
-      _onDispose?.call();
+      await _onDispose?.call();
     }
   }
 }
@@ -964,6 +964,193 @@ void main() {
         await expectation;
         await errTranscriber.dispose();
         expect(errPool.disposed, isTrue);
+      },
+    );
+
+    test(
+      'queued different-model streaming job emits waiting stage and cancels promptly before acquiring pool or opening PCM',
+      () async {
+        final firstStarted = Completer<void>();
+        final releaseFirst = Completer<void>();
+
+        final transcriber = WhisperTranscriber(
+          config: const WhisperConfig(
+            workerCount: 1,
+            threadsPerWorker: 2,
+            useNNAPI: false,
+          ),
+          applicationSupportDirectoryProvider: () async => temp,
+          poolSpawner:
+              ({
+                required encoderPath,
+                required decoderPath,
+                required tokensPath,
+                required useNNAPI,
+                required count,
+                required numThreadsPerWorker,
+              }) async {
+                final isFirst = spawns.isEmpty;
+                final pool = _FakePool(
+                  tag: isFirst ? 'active-standard' : 'unexpected-fast',
+                  onTranscribe: isFirst
+                      ? () async {
+                          if (!firstStarted.isCompleted) {
+                            firstStarted.complete();
+                          }
+                          await releaseFirst.future;
+                          return const [
+                            AudioWord(
+                              text: 'done',
+                              startSeconds: 0,
+                              endSeconds: 1,
+                              confidence: 1,
+                            ),
+                          ];
+                        }
+                      : null,
+                );
+                spawns.add(
+                  _SpawnRecord(
+                    encoderPath: encoderPath,
+                    decoderPath: decoderPath,
+                    tokensPath: tokensPath,
+                    pool: pool,
+                  ),
+                );
+                return pool;
+              },
+        );
+
+        final activeJob = transcriber.transcribeSamples(
+          samples,
+          16000,
+          model: TranscriptionModel.standard,
+        );
+        await firstStarted.future;
+
+        var openedPcm = false;
+        final waitingReceived = Completer<TranscribeProgress>();
+        final sub = transcriber
+            .transcribePcmStreamForTesting(
+              const Stream<List<int>>.empty(),
+              model: TranscriptionModel.fast,
+              totalSeconds: 60,
+              chunkSeconds: 1,
+              overlapSeconds: 0,
+              onOpenPcmStream: () => openedPcm = true,
+            )
+            .listen((stage) {
+              if (!waitingReceived.isCompleted) {
+                waitingReceived.complete(stage);
+              }
+            });
+
+        final waitingStage = await waitingReceived.future.timeout(
+          const Duration(seconds: 2),
+        );
+        expect(
+          waitingStage.label,
+          'Waiting for active transcription to finish…',
+        );
+        expect(waitingStage.fraction, isNull);
+
+        // Cancel must return promptly while the active standard job is still
+        // blocked, without spawning tiny.en or opening PCM decode.
+        await sub.cancel().timeout(const Duration(seconds: 2));
+        expect(openedPcm, isFalse);
+        expect(spawns, hasLength(1));
+
+        // Active standard job completes undisturbed.
+        releaseFirst.complete();
+        final stdWords = await activeJob;
+        expect(stdWords.single.text, 'done');
+        await transcriber.dispose();
+      },
+    );
+
+    test(
+      'stalled native pool shutdown bounds later waiters with TimeoutException without allocating a second pool and recovers once free completes',
+      () async {
+        final finishFirstDispose = Completer<void>();
+
+        final transcriber = WhisperTranscriber(
+          config: const WhisperConfig(
+            workerCount: 1,
+            threadsPerWorker: 2,
+            useNNAPI: false,
+          ),
+          applicationSupportDirectoryProvider: () async => temp,
+          poolShutdownTimeout: const Duration(milliseconds: 60),
+          poolSpawner:
+              ({
+                required encoderPath,
+                required decoderPath,
+                required tokensPath,
+                required useNNAPI,
+                required count,
+                required numThreadsPerWorker,
+              }) async {
+                final isFirst = spawns.isEmpty;
+                final pool = _FakePool(
+                  tag: isFirst ? 'stalled-standard' : 'recovered-fast',
+                  onDispose: isFirst ? () => finishFirstDispose.future : null,
+                );
+                spawns.add(
+                  _SpawnRecord(
+                    encoderPath: encoderPath,
+                    decoderPath: decoderPath,
+                    tokensPath: tokensPath,
+                    pool: pool,
+                  ),
+                );
+                return pool;
+              },
+        );
+
+        await transcriber.transcribeSamples(
+          samples,
+          16000,
+          model: TranscriptionModel.standard,
+        );
+        expect(spawns, hasLength(1));
+
+        // Switching to fast starts disposing standard; since dispose stalls,
+        // fast reports TimeoutException instead of hanging or spawning a
+        // second resident pool.
+        await expectLater(
+          transcriber.transcribeSamples(
+            samples,
+            16000,
+            model: TranscriptionModel.fast,
+          ),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(spawns, hasLength(1));
+
+        // Subsequent waiter also fails fast while shutdown remains stalled.
+        await expectLater(
+          transcriber.transcribeSamples(
+            samples,
+            16000,
+            model: TranscriptionModel.fast,
+          ),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(spawns, hasLength(1));
+
+        // Once the stalled owner-isolate free finally finishes, the next job
+        // recovers cleanly and spawns fast.
+        finishFirstDispose.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        final words = await transcriber.transcribeSamples(
+          samples,
+          16000,
+          model: TranscriptionModel.fast,
+        );
+        expect(words.single.text, 'recovered-fast');
+        expect(spawns, hasLength(2));
+        await transcriber.dispose();
       },
     );
 

@@ -63,6 +63,8 @@ class WhisperTranscriber {
   final Map<TranscriptionModel, _ActiveDownload> _activeDownloads = {};
   int _disposeEpoch = 0;
 
+  static const _defaultPoolShutdownTimeout = Duration(seconds: 15);
+
   WhisperTranscriber({
     WhisperConfig? config,
     @visibleForTesting
@@ -71,13 +73,16 @@ class WhisperTranscriber {
     @visibleForTesting
     String Function(TranscriptionModel model)? downloadRootForModel,
     @visibleForTesting bool? useWindowsCurlForDownloads,
+    @visibleForTesting Duration? poolShutdownTimeout,
   }) : _configOverride = config,
        _appSupportDirProvider =
            applicationSupportDirectoryProvider ??
            getApplicationSupportDirectory,
        _poolSpawner = poolSpawner,
        _downloadRootForModel = downloadRootForModel,
-       _useWindowsCurlForDownloads = useWindowsCurlForDownloads {
+       _useWindowsCurlForDownloads = useWindowsCurlForDownloads,
+       _poolShutdownTimeout =
+           poolShutdownTimeout ?? _defaultPoolShutdownTimeout {
     if (_poolSpawner == null) {
       _ensureBindingsInitialized();
     }
@@ -89,6 +94,7 @@ class WhisperTranscriber {
   final WhisperPoolSpawner? _poolSpawner;
   final String Function(TranscriptionModel model)? _downloadRootForModel;
   final bool? _useWindowsCurlForDownloads;
+  final Duration _poolShutdownTimeout;
 
   WhisperConfig get _config => _configOverride ?? WhisperConfig.forHost();
 
@@ -379,9 +385,15 @@ class WhisperTranscriber {
   /// pool has a different key or was retired, it keeps running undisturbed
   /// while incoming mismatched jobs wait for its leases to drain and native
   /// recognizers to free so at most one pool is resident at a time.
-  Future<(_ManagedPool, WhisperInferencePool)> _acquirePool(
-    TranscriptionModel model,
-  ) async {
+  ///
+  /// Returns `null` if [cancelSignal] fires before a pool is acquired.
+  /// Throws [TimeoutException] if a retired pool's native shutdown stalls
+  /// past [_poolShutdownTimeout] without allocating a replacement pool.
+  Future<(_ManagedPool, WhisperInferencePool)?> _acquirePool(
+    TranscriptionModel model, {
+    Future<void>? cancelSignal,
+    void Function()? onWaiting,
+  }) async {
     final epoch = _disposeEpoch;
     while (true) {
       if (_disposeEpoch != epoch) {
@@ -417,7 +429,14 @@ class WhisperTranscriber {
           _currentPool = null;
           _retirePool(blocking);
         }
-        await blocking.drained.future;
+        if (blocking.activeLeases > 0) {
+          onWaiting?.call();
+        }
+        final drained = await _waitForBlockingPool(
+          blocking,
+          cancelSignal: cancelSignal,
+        );
+        if (!drained) return null;
         continue;
       }
 
@@ -435,6 +454,9 @@ class WhisperTranscriber {
             _currentPool = null;
           }
           _retiredPools.remove(managed);
+          if (!managed.leasesReleased.isCompleted) {
+            managed.leasesReleased.complete();
+          }
           if (!managed.drained.isCompleted) {
             managed.drained.complete();
           }
@@ -459,11 +481,96 @@ class WhisperTranscriber {
     }
   }
 
+  /// Waits for [blocking] to release active leases (cancellable promptly,
+  /// never timing out while active transcription is legitimately running) and
+  /// then bounds waiting on its native shutdown to [_poolShutdownTimeout].
+  Future<bool> _waitForBlockingPool(
+    _ManagedPool blocking, {
+    Future<void>? cancelSignal,
+  }) async {
+    if (blocking.activeLeases > 0 && !blocking.leasesReleased.isCompleted) {
+      if (cancelSignal != null) {
+        final outcome = await _raceCancel(
+          blocking.leasesReleased.future.then((_) => true),
+          cancelSignal,
+        );
+        if (outcome != true) return false;
+      } else {
+        await blocking.leasesReleased.future;
+      }
+    }
+
+    if (blocking.drained.isCompleted) return true;
+
+    final startedAt = blocking.shutdownStartedAt;
+    final remaining = startedAt == null
+        ? _poolShutdownTimeout
+        : _poolShutdownTimeout - DateTime.now().difference(startedAt);
+    if (remaining <= Duration.zero) {
+      throw TimeoutException(
+        'Timed out waiting for previous Whisper worker pool to shut down.',
+        _poolShutdownTimeout,
+      );
+    }
+
+    final done = Completer<bool>();
+    final timer = Timer(remaining, () {
+      if (!done.isCompleted) {
+        done.completeError(
+          TimeoutException(
+            'Timed out waiting for previous Whisper worker pool to shut down.',
+            _poolShutdownTimeout,
+          ),
+        );
+      }
+    });
+
+    unawaited(
+      blocking.drained.future.then((_) {
+        if (!done.isCompleted) done.complete(true);
+      }),
+    );
+    if (cancelSignal != null) {
+      unawaited(
+        cancelSignal.then((_) {
+          if (!done.isCompleted) done.complete(false);
+        }),
+      );
+    }
+
+    try {
+      return await done.future;
+    } finally {
+      timer.cancel();
+    }
+  }
+
+  static Future<T?> _raceCancel<T>(Future<T> future, Future<void> cancel) {
+    final completer = Completer<T?>();
+    future.then(
+      (value) {
+        if (!completer.isCompleted) completer.complete(value);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (!completer.isCompleted) {
+          completer.completeError(error, stackTrace);
+        }
+      },
+    );
+    cancel.then((_) {
+      if (!completer.isCompleted) completer.complete(null);
+    });
+    return completer.future;
+  }
+
   void _releasePool(_ManagedPool managed) {
     if (managed.activeLeases > 0) {
       managed.activeLeases--;
     }
     if (managed.retired && managed.activeLeases == 0) {
+      if (!managed.leasesReleased.isCompleted) {
+        managed.leasesReleased.complete();
+      }
       _disposeManagedPool(managed);
     }
   }
@@ -472,6 +579,9 @@ class WhisperTranscriber {
     managed.retired = true;
     _retiredPools.add(managed);
     if (managed.activeLeases == 0) {
+      if (!managed.leasesReleased.isCompleted) {
+        managed.leasesReleased.complete();
+      }
       _disposeManagedPool(managed);
     }
   }
@@ -481,6 +591,7 @@ class WhisperTranscriber {
     final pool = managed.pool;
     if (pool == null) return;
     managed.disposed = true;
+    managed.shutdownStartedAt = DateTime.now();
     final future = Future<void>.sync(pool.dispose)
         .catchError((Object e) {
           debugPrint('WhisperWorkerPool dispose: $e');
@@ -628,8 +739,12 @@ class WhisperTranscriber {
     required double totalSeconds,
     int chunkSeconds = 28,
     int overlapSeconds = 2,
+    void Function()? onOpenPcmStream,
   }) => _transcribePcmStream(
-    () async => pcmStream,
+    () async {
+      onOpenPcmStream?.call();
+      return pcmStream;
+    },
     model: model,
     totalSeconds: totalSeconds,
     chunkSeconds: chunkSeconds,
@@ -644,128 +759,203 @@ class WhisperTranscriber {
     required int overlapSeconds,
     Future<void> Function(List<AudioWord> allWords)? onCompleted,
     Future<void> Function()? onCleanup,
-  }) async* {
-    const sampleRate = 16000;
-    const bytesPerSample = 2;
-    final chunkBytes = chunkSeconds * sampleRate * bytesPerSample;
-    final overlapBytes = overlapSeconds * sampleRate * bytesPerSample;
+  }) {
+    final cancelCompleter = Completer<void>();
+    final finished = Completer<void>();
+    late final StreamController<TranscribeProgress> controller;
 
-    final pending = <_PendingChunk>[];
-    _ManagedPool? managedPool;
-    try {
-      final (acquired, pool) = await _acquirePool(model);
-      managedPool = acquired;
-      final pcmStream = await openPcmStream();
+    Future<void> run() async {
+      const sampleRate = 16000;
+      const bytesPerSample = 2;
+      final chunkBytes = chunkSeconds * sampleRate * bytesPerSample;
+      final overlapBytes = overlapSeconds * sampleRate * bytesPerSample;
 
-      final acc = BytesBuilder(copy: false);
-      var chunkIndex = 0;
-      Uint8List carryOver = Uint8List(0);
-      final allWords = <AudioWord>[];
-      final maxInFlight = pool.size;
+      final pending = <_PendingChunk>[];
+      _ManagedPool? managedPool;
+      StreamIterator<List<int>>? pcmIter;
 
-      void dispatchChunk(Uint8List newBytes, {required bool isLast}) {
-        final Uint8List samplesBytes = carryOver.isEmpty
-            ? newBytes
-            : (Uint8List(carryOver.length + newBytes.length)
-                ..setRange(0, carryOver.length, carryOver)
-                ..setRange(
-                  carryOver.length,
-                  carryOver.length + newBytes.length,
-                  newBytes,
-                ));
-        final chunkStartTime = chunkIndex == 0
-            ? 0.0
-            : (chunkIndex * chunkSeconds - overlapSeconds).toDouble();
-        final overlapEndsAt = (chunkIndex * chunkSeconds).toDouble();
-        final ci = chunkIndex;
-
-        final samples = _s16leToFloat32(samplesBytes);
-        final future = pool.transcribe(samples, sampleRate);
-        // Mark the future as handled so an early error on a later chunk or a
-        // cancelled stream cannot surface as an unhandled async error while
-        // still propagating when awaited in `_drainOldestPending`.
-        unawaited(future.then<void>((_) {}, onError: (_) {}));
-        pending.add(
-          _PendingChunk(
-            index: ci,
-            chunkStartTime: chunkStartTime,
-            overlapEndGlobalTime: overlapEndsAt,
-            isFirstChunk: ci == 0,
-            future: future,
-          ),
-        );
-
-        carryOver = (!isLast && samplesBytes.length >= overlapBytes)
-            ? Uint8List.fromList(
-                samplesBytes.sublist(samplesBytes.length - overlapBytes),
-              )
-            : Uint8List(0);
-        chunkIndex++;
-      }
-
-      await for (final part in pcmStream) {
-        acc.add(part);
-        while (acc.length >= chunkBytes) {
-          final all = acc.takeBytes();
-          final chunkPiece = Uint8List.sublistView(all, 0, chunkBytes);
-          if (all.length > chunkBytes) {
-            acc.add(Uint8List.sublistView(all, chunkBytes));
-          }
-          dispatchChunk(chunkPiece, isLast: false);
-
-          while (pending.length > maxInFlight) {
-            final c = await _drainOldestPending(pending, allWords);
-            yield _progressFor(
-              c,
-              label:
-                  'Transcribing… '
-                  '${(c.chunkStartTime / 60).toStringAsFixed(0)}'
-                  ' / ${(totalSeconds / 60).toStringAsFixed(0)} min',
-              totalSeconds: totalSeconds,
-              chunkSeconds: chunkSeconds,
-            );
-          }
+      void emit(TranscribeProgress progress) {
+        if (!cancelCompleter.isCompleted && !controller.isClosed) {
+          controller.add(progress);
         }
       }
 
-      if (acc.length > 0) {
-        final tail = acc.takeBytes();
-        dispatchChunk(tail, isLast: true);
-      }
-
-      while (pending.isNotEmpty) {
-        final c = await _drainOldestPending(pending, allWords);
-        yield _progressFor(
-          c,
-          label: 'Transcribing final chunks…',
-          totalSeconds: totalSeconds,
-          chunkSeconds: chunkSeconds,
+      try {
+        var emittedWaiting = false;
+        final acquired = await _acquirePool(
+          model,
+          cancelSignal: cancelCompleter.future,
+          onWaiting: () {
+            if (emittedWaiting) return;
+            emittedWaiting = true;
+            emit(
+              const TranscribeProgress(
+                'Waiting for active transcription to finish…',
+                fraction: null,
+              ),
+            );
+          },
         );
-      }
+        if (acquired == null || cancelCompleter.isCompleted) return;
+        final (acquiredManaged, pool) = acquired;
+        managedPool = acquiredManaged;
 
-      if (onCompleted != null) {
-        await onCompleted(allWords);
-      }
+        final pcmStream = await openPcmStream();
+        if (cancelCompleter.isCompleted) return;
 
-      yield TranscribeProgress(
-        'Transcribed ${allWords.length} words.',
-        fraction: 1.0,
-        words: allWords,
-      );
-    } finally {
-      if (onCleanup != null) {
-        await onCleanup();
-      }
-      if (pending.isNotEmpty) {
-        await Future.wait(
-          pending.map((c) => c.future.then<void>((_) {}, onError: (_) {})),
+        final acc = BytesBuilder(copy: false);
+        var chunkIndex = 0;
+        Uint8List carryOver = Uint8List(0);
+        final allWords = <AudioWord>[];
+        final maxInFlight = pool.size;
+
+        void dispatchChunk(Uint8List newBytes, {required bool isLast}) {
+          final Uint8List samplesBytes = carryOver.isEmpty
+              ? newBytes
+              : (Uint8List(carryOver.length + newBytes.length)
+                  ..setRange(0, carryOver.length, carryOver)
+                  ..setRange(
+                    carryOver.length,
+                    carryOver.length + newBytes.length,
+                    newBytes,
+                  ));
+          final chunkStartTime = chunkIndex == 0
+              ? 0.0
+              : (chunkIndex * chunkSeconds - overlapSeconds).toDouble();
+          final overlapEndsAt = (chunkIndex * chunkSeconds).toDouble();
+          final ci = chunkIndex;
+
+          final samples = _s16leToFloat32(samplesBytes);
+          final future = pool.transcribe(samples, sampleRate);
+          // Mark the future as handled so an early error on a later chunk or a
+          // cancelled stream cannot surface as an unhandled async error while
+          // still propagating when awaited in `_drainOldestPending`.
+          unawaited(future.then<void>((_) {}, onError: (_) {}));
+          pending.add(
+            _PendingChunk(
+              index: ci,
+              chunkStartTime: chunkStartTime,
+              overlapEndGlobalTime: overlapEndsAt,
+              isFirstChunk: ci == 0,
+              future: future,
+            ),
+          );
+
+          carryOver = (!isLast && samplesBytes.length >= overlapBytes)
+              ? Uint8List.fromList(
+                  samplesBytes.sublist(samplesBytes.length - overlapBytes),
+                )
+              : Uint8List(0);
+          chunkIndex++;
+        }
+
+        pcmIter = StreamIterator<List<int>>(pcmStream);
+        while (!cancelCompleter.isCompleted) {
+          final hasNext = await _raceCancel(
+            pcmIter.moveNext(),
+            cancelCompleter.future,
+          );
+          if (hasNext != true || cancelCompleter.isCompleted) break;
+          acc.add(pcmIter.current);
+          while (acc.length >= chunkBytes && !cancelCompleter.isCompleted) {
+            final all = acc.takeBytes();
+            final chunkPiece = Uint8List.sublistView(all, 0, chunkBytes);
+            if (all.length > chunkBytes) {
+              acc.add(Uint8List.sublistView(all, chunkBytes));
+            }
+            dispatchChunk(chunkPiece, isLast: false);
+
+            while (pending.length > maxInFlight &&
+                !cancelCompleter.isCompleted) {
+              final c = await _drainOldestPending(pending, allWords);
+              if (cancelCompleter.isCompleted) break;
+              emit(
+                _progressFor(
+                  c,
+                  label:
+                      'Transcribing… '
+                      '${(c.chunkStartTime / 60).toStringAsFixed(0)}'
+                      ' / ${(totalSeconds / 60).toStringAsFixed(0)} min',
+                  totalSeconds: totalSeconds,
+                  chunkSeconds: chunkSeconds,
+                ),
+              );
+            }
+          }
+        }
+
+        if (cancelCompleter.isCompleted) return;
+
+        if (acc.length > 0) {
+          final tail = acc.takeBytes();
+          dispatchChunk(tail, isLast: true);
+        }
+
+        while (pending.isNotEmpty && !cancelCompleter.isCompleted) {
+          final c = await _drainOldestPending(pending, allWords);
+          if (cancelCompleter.isCompleted) break;
+          emit(
+            _progressFor(
+              c,
+              label: 'Transcribing final chunks…',
+              totalSeconds: totalSeconds,
+              chunkSeconds: chunkSeconds,
+            ),
+          );
+        }
+
+        if (cancelCompleter.isCompleted) return;
+
+        if (onCompleted != null) {
+          await onCompleted(allWords);
+        }
+
+        emit(
+          TranscribeProgress(
+            'Transcribed ${allWords.length} words.',
+            fraction: 1.0,
+            words: allWords,
+          ),
         );
-        pending.clear();
-      }
-      if (managedPool != null) {
-        _releasePool(managedPool);
+      } catch (error, stackTrace) {
+        if (!cancelCompleter.isCompleted && !controller.isClosed) {
+          controller.addError(error, stackTrace);
+        }
+      } finally {
+        await pcmIter?.cancel();
+        if (onCleanup != null) {
+          await onCleanup();
+        }
+        if (pending.isNotEmpty) {
+          await Future.wait(
+            pending.map((c) => c.future.then<void>((_) {}, onError: (_) {})),
+          );
+          pending.clear();
+        }
+        if (managedPool != null) {
+          _releasePool(managedPool);
+        }
+        if (!controller.isClosed) {
+          await controller.close();
+        }
+        if (!finished.isCompleted) {
+          finished.complete();
+        }
       }
     }
+
+    controller = StreamController<TranscribeProgress>(
+      onListen: () {
+        unawaited(run());
+      },
+      onCancel: () {
+        if (!cancelCompleter.isCompleted) {
+          cancelCompleter.complete();
+        }
+        return finished.future;
+      },
+    );
+    return controller.stream;
   }
 
   Future<_PendingChunk> _drainOldestPending(
@@ -805,7 +995,8 @@ class WhisperTranscriber {
     int sampleRate, {
     TranscriptionModel model = TranscriptionModel.standard,
   }) async {
-    final (managedPool, pool) = await _acquirePool(model);
+    final acquired = await _acquirePool(model);
+    final (managedPool, pool) = acquired!;
     try {
       return await pool.transcribe(samples, sampleRate);
     } finally {
@@ -922,11 +1113,22 @@ class WhisperTranscriber {
     for (final managed in toDispose) {
       managed.retired = true;
       managed.activeLeases = 0;
+      if (!managed.leasesReleased.isCompleted) {
+        managed.leasesReleased.complete();
+      }
       _retiredPools.add(managed);
       _disposeManagedPool(managed);
     }
     if (_pendingDisposals.isNotEmpty) {
-      await Future.wait(List.of(_pendingDisposals));
+      try {
+        await Future.wait(
+          List.of(_pendingDisposals),
+        ).timeout(_poolShutdownTimeout);
+      } on TimeoutException {
+        debugPrint(
+          'Timed out waiting for WhisperWorkerPool shutdown during dispose',
+        );
+      }
     }
   }
 
@@ -978,6 +1180,8 @@ class _ManagedPool {
   int activeLeases = 0;
   bool retired = false;
   bool disposed = false;
+  DateTime? shutdownStartedAt;
+  final Completer<void> leasesReleased = Completer<void>();
   final Completer<void> drained = Completer<void>();
 }
 
