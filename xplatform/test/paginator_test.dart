@@ -77,30 +77,45 @@ void main() {
       expect(pages.single.items.single.wordCount, 300);
     });
 
-    test('splitSegmentParagraphs + Paginator preserve exact tokenizeWords indices across unicode separators and BOM', () {
+    test('splitSegmentParagraphsWithOffsets preserves legacy trim/layout while matching tokenizeWords offsets on BOM, ZWSP, NEL and lone CR', () {
       const raw =
           '\uFEFF\n\n  First\u00A0sentence.\nSoft\u0085wrapped\u200Bword.  \r\n\r\n'
+          '\uFEFFAttached bom.\n\n\uFEFF Detached bom.\n\n'
+          'Lone\r\rcr stays one paragraph.\n\n'
           'Repeated line.\n\nRepeated line.\n\n'
           'Sentence one here. Sentence two follows. Sentence three closes\u3000it.';
       final expectedTokens = tokenizeWords(raw);
-      final paragraphs = splitSegmentParagraphs(raw);
-      final pages = const Paginator(wordsPerPage: 5).paginate(paragraphs);
+      final slices = splitSegmentParagraphsWithOffsets(raw);
+      final pages = const Paginator(wordsPerPage: 5).paginateWithOffsets(slices);
 
-      final reconstructed = <String>[];
-      var cursor = 0;
+      // Leading/standalone BOM is trimmed out of displayed text (preserving
+      // legacy chunk-local annotation offsets), and lone \r\r does not split.
+      expect(slices.first.text, 'First\u00A0sentence. Soft\u0085wrapped\u200Bword.');
+      expect(slices.first.startWordIndex, 1); // after standalone U+FEFF token 0
+      expect(slices[1].text, 'Attached bom.');
+      expect(slices[2].text, 'Detached bom.');
+      expect(slices[3].text, 'Lone\r\rcr stays one paragraph.');
+
+      // Every displayed word maps to its exact index in tokenizeWords(raw).
       for (final page in pages) {
         expect(page.items.length, page.paragraphs.length);
         for (var i = 0; i < page.items.length; i++) {
           final item = page.items[i];
           expect(item.text, page.paragraphs[i]);
           final itemTokens = tokenizeWords(item.text);
-          expect(item.startWordIndex, cursor);
           expect(item.wordCount, itemTokens.length);
-          reconstructed.addAll(itemTokens);
-          cursor += item.wordCount;
+          for (var w = 0; w < itemTokens.length; w++) {
+            final expected = expectedTokens[item.startWordIndex + w];
+            // Attached BOM ("\uFEFFAttached") stays token-aligned to "Attached".
+            expect(
+              expected == itemTokens[w] || expected == '\uFEFF${itemTokens[w]}',
+              isTrue,
+              reason:
+                  'word ${item.startWordIndex + w}: expected $expected, got ${itemTokens[w]}',
+            );
+          }
         }
       }
-      expect(reconstructed, expectedTokens);
 
       // Repeated paragraphs get distinct paragraph indices and word offsets.
       final repeated = [
@@ -111,6 +126,16 @@ void main() {
       expect(repeated.length, 2);
       expect(repeated[0].paragraphIndex, isNot(repeated[1].paragraphIndex));
       expect(repeated[0].startWordIndex, lessThan(repeated[1].startWordIndex));
+    });
+
+    test('ZWSP preserves legacy word-budget page breaks while tracking exact tokenizeWords count', () {
+      // 3 whitespace-separated tokens (fits budget=3), but 5 tokenizeWords tokens.
+      const text = 'one\u200Btwo three\u200Bfour five.';
+      final pages = const Paginator(wordsPerPage: 3)
+          .paginateWithOffsets(splitSegmentParagraphsWithOffsets(text));
+      expect(pages.length, 1);
+      expect(pages.single.items.single.startWordIndex, 0);
+      expect(pages.single.items.single.wordCount, 5);
     });
 
     test('charSpanForWordRange returns exact single-word and multi-word spans', () {
@@ -138,17 +163,23 @@ void main() {
 
       for (final seg in book.segments) {
         final rawTokens = tokenizeWords(seg.text);
-        final paragraphs = splitSegmentParagraphs(seg.text);
+        final paragraphs = splitSegmentParagraphsWithOffsets(seg.text);
         for (final budget in const [110, 170]) {
-          final pages = Paginator(wordsPerPage: budget).paginate(paragraphs);
-          final pagedTokens = <String>[];
-          var expectedOffset = 0;
+          final pages =
+              Paginator(wordsPerPage: budget).paginateWithOffsets(paragraphs);
           for (final page in pages) {
             for (final item in page.items) {
-              expect(item.startWordIndex, expectedOffset,
-                  reason: 'segment ${seg.id} budget $budget offset drift');
               final chunkTokens = tokenizeWords(item.text);
               expect(item.wordCount, chunkTokens.length);
+              for (var w = 0; w < chunkTokens.length; w++) {
+                final raw = rawTokens[item.startWordIndex + w];
+                expect(
+                  raw == chunkTokens[w] || raw == '\uFEFF${chunkTokens[w]}',
+                  isTrue,
+                  reason:
+                      'segment ${seg.id} budget $budget word ${item.startWordIndex + w}',
+                );
+              }
               if (budget == 110 && item.wordCount > 0) {
                 final firstSpan = charSpanForWordRange(item.text, 0, 0);
                 final lastSpan = charSpanForWordRange(
@@ -167,12 +198,8 @@ void main() {
                   chunkTokens.last,
                 );
               }
-              pagedTokens.addAll(chunkTokens);
-              expectedOffset += item.wordCount;
             }
           }
-          expect(pagedTokens, rawTokens,
-              reason: 'segment ${seg.id} budget $budget token mismatch');
           if (budget == 110) totalWordsChecked += rawTokens.length;
         }
       }

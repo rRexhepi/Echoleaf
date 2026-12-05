@@ -456,12 +456,13 @@ class _CurlPageViewState extends State<CurlPageView>
     _animTo = null;
     _userDragging = true;
     _userTurnAnimating = false;
+    _activeDirection = null;
+    _disposeSnapshot();
     widget.onUserTurnInteraction?.call();
     _pointerX = d.localPosition.dx;
     _pointerY = d.localPosition.dy;
     _originX = _pointerX;
     _originY = _pointerY;
-    _activeDirection = null;
     setState(() {});
   }
 

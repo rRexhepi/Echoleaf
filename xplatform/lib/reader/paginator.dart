@@ -2,75 +2,88 @@ import '../alignment/aligner.dart';
 
 // Mirrors `_wordSeparatorCodeUnits` in `alignment/aligner.dart` (the 26 BMP
 // whitespace/newline scalars matching Foundation's `.whitespacesAndNewlines`;
-// includes U+0085 NEL and U+200B ZWSP, excludes U+FEFF BOM). Keeping paragraph
-// splitting, pagination word budgets, and char-span lookups on this exact set
-// guarantees page word offsets match `tokenizeWords(segment.text)` 1:1.
+// includes U+0085 NEL and U+200B ZWSP, excludes U+FEFF BOM). Used for exact
+// read-along word-offset accounting and word-to-character span lookups.
 const _kWordSeparatorCodeUnits = <int>{
   0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020, 0x0085, 0x00A0, 0x1680,
   0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008,
   0x2009, 0x200A, 0x200B, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
 };
 
+final RegExp _kParagraphBreakRe = RegExp(r'\n\s*\n');
+final RegExp _kSoftWrapRe = RegExp(r'\s*\n\s*');
+final RegExp _kWhitespaceRunRe = RegExp(r'\s+');
+final RegExp _kLeadingWhitespaceRe = RegExp(r'^\s*');
+
 bool isWordSeparatorCodeUnit(int codeUnit) =>
     _kWordSeparatorCodeUnits.contains(codeUnit);
 
-/// Split a chapter's raw text into display paragraphs while preserving the exact
-/// `tokenizeWords(text)` sequence and word indices.
-///
-/// Blank lines (two or more line breaks separated only by word separators)
-/// start a new paragraph; single internal line breaks collapse to a single
-/// space; leading/trailing word separators are trimmed without stripping
-/// non-separator characters such as U+FEFF.
-List<String> splitSegmentParagraphs(String text) {
-  final paragraphs = <String>[];
-  final buffer = StringBuffer();
-  String? pendingSep;
+/// A display-normalized paragraph alongside its exact 0-based starting word
+/// index in `tokenizeWords(segment.text)`.
+class SegmentParagraph {
+  final String text;
+  final int startWordIndex;
 
-  void flushParagraph() {
-    if (buffer.isNotEmpty) {
-      paragraphs.add(buffer.toString());
-      buffer.clear();
+  const SegmentParagraph({
+    required this.text,
+    required this.startWordIndex,
+  });
+}
+
+/// Split a chapter's raw text into display paragraphs using the exact legacy
+/// blank-line / soft-wrap / trim rules (preserving existing page breaks and
+/// chunk-local annotation offsets) while tracking each paragraph's exact
+/// 0-based `tokenizeWords(text)` offset — even when leading/standalone BOM
+/// (`U+FEFF`) characters are trimmed out of display text.
+List<SegmentParagraph> splitSegmentParagraphsWithOffsets(String text) {
+  final result = <SegmentParagraph>[];
+  var wordCursor = 0;
+  var sliceStart = 0;
+
+  void consumeSlice(int start, int end) {
+    final raw = text.substring(start, end);
+    final rawTokenCount = tokenizeWords(raw).length;
+    final normalized = raw.replaceAll(_kSoftWrapRe, ' ').trim();
+    if (normalized.isNotEmpty) {
+      final leadingDropped = _leadingDroppedTokens(raw);
+      result.add(SegmentParagraph(
+        text: normalized,
+        startWordIndex: wordCursor + leadingDropped,
+      ));
     }
-    pendingSep = null;
+    wordCursor += rawTokenCount;
   }
 
-  var i = 0;
-  final n = text.length;
-  while (i < n) {
-    if (isWordSeparatorCodeUnit(text.codeUnitAt(i))) {
-      final runStart = i;
-      var lineBreaks = 0;
-      while (i < n && isWordSeparatorCodeUnit(text.codeUnitAt(i))) {
-        final cu = text.codeUnitAt(i);
-        if (cu == 0x000A) {
-          lineBreaks++;
-        } else if (cu == 0x000D) {
-          lineBreaks++;
-          if (i + 1 < n && text.codeUnitAt(i + 1) == 0x000A) {
-            i++;
-          }
-        }
-        i++;
-      }
-      if (lineBreaks >= 2) {
-        flushParagraph();
-      } else if (buffer.isNotEmpty) {
-        pendingSep = lineBreaks == 1 ? ' ' : text.substring(runStart, i);
-      }
-    } else {
-      final wordStart = i;
-      while (i < n && !isWordSeparatorCodeUnit(text.codeUnitAt(i))) {
-        i++;
-      }
-      if (pendingSep != null) {
-        buffer.write(pendingSep);
-        pendingSep = null;
-      }
-      buffer.write(text.substring(wordStart, i));
-    }
+  for (final match in _kParagraphBreakRe.allMatches(text)) {
+    consumeSlice(sliceStart, match.start);
+    wordCursor += tokenizeWords(text.substring(match.start, match.end)).length;
+    sliceStart = match.end;
   }
-  flushParagraph();
-  return paragraphs;
+  consumeSlice(sliceStart, text.length);
+  return result;
+}
+
+/// Convenience helper returning only the normalized paragraph strings.
+List<String> splitSegmentParagraphs(String text) =>
+    splitSegmentParagraphsWithOffsets(text)
+        .map((p) => p.text)
+        .toList(growable: false);
+
+/// Number of `tokenizeWords` tokens stripped before the first non-`\s`
+/// character of [raw]. Handles BOM (`U+FEFF`), which Dart's `.trim()` strips
+/// while `tokenizeWords` treats as a non-separator character.
+int _leadingDroppedTokens(String raw) {
+  final leading = _kLeadingWhitespaceRe.firstMatch(raw)?.group(0) ?? '';
+  if (leading.isEmpty) return 0;
+  final prefixTokens = tokenizeWords(leading).length;
+  if (prefixTokens == 0) return 0;
+  if (leading.length < raw.length &&
+      !isWordSeparatorCodeUnit(raw.codeUnitAt(leading.length - 1))) {
+    // Final non-separator char in `leading` (e.g. BOM in "\uFEFFHello") was
+    // part of the first retained word token rather than a separate token.
+    return prefixTokens - 1;
+  }
+  return prefixTokens;
 }
 
 /// Character span `[start, end)` in [text] covering the inclusive local word
@@ -150,27 +163,36 @@ class PagedParagraph {
   int get endWordIndex => startWordIndex + wordCount - 1;
 }
 
-/// Word-budget paginator. Mirrors the Apple build's split: ~170 words per
-/// single page on desktop, ~110 words per page on mobile. When a paragraph
-/// would push the running word count past the budget, close the page on the
-/// nearest sentence boundary.
-///
-/// Output: list of [ReaderPage], each containing a list of paragraph strings
-/// (and parallel [items] with segment-local word offsets) to render in order.
-/// Sentence-level overflow keeps the same paragraph straddling two pages, with
-/// continuation flags so the renderer can omit indentation on the continuation.
+/// Word-budget paginator output page. [items] is the canonical list of
+/// paragraph chunks with exact segment-local word offsets; [paragraphs] is a
+/// derived view of their display text.
 class ReaderPage {
-  final List<String> paragraphs;
   final List<PagedParagraph> items;
   final bool startsContinuation;
   final bool endsContinuation;
 
   const ReaderPage({
-    required this.paragraphs,
-    this.items = const [],
+    required this.items,
     this.startsContinuation = false,
     this.endsContinuation = false,
   });
+
+  /// Synthetic placeholder page for an empty chapter section. `wordCount` is 0
+  /// so read-along highlighting and page follow never target it.
+  const ReaderPage.emptySection()
+      : items = const [
+          PagedParagraph(
+            text: '(empty section)',
+            paragraphIndex: 0,
+            startWordIndex: 0,
+            wordCount: 0,
+          ),
+        ],
+        startsContinuation = false,
+        endsContinuation = false;
+
+  List<String> get paragraphs =>
+      [for (final item in items) item.text];
 
   /// Segment-local word index of the first real word on this page, or `null`
   /// for synthetic/empty pages.
@@ -191,54 +213,70 @@ class ReaderPage {
   }
 }
 
+/// Word-budget paginator. Mirrors the Apple build's split: ~170 words per
+/// single page on desktop, ~110 words per page on mobile. When a paragraph
+/// would push the running word count past the budget, close the page on the
+/// nearest sentence boundary.
 class Paginator {
   final int wordsPerPage;
 
   const Paginator({this.wordsPerPage = 170});
 
-  /// `paragraphs` are already paragraph-split + soft-wrap-collapsed (via
-  /// [splitSegmentParagraphs]).
+  /// Paginates plain paragraph strings (sequential `tokenizeWords` offsets).
   List<ReaderPage> paginate(List<String> paragraphs) {
+    if (paragraphs.isEmpty) return const [];
+    final slices = <SegmentParagraph>[];
+    var offset = 0;
+    for (final p in paragraphs) {
+      slices.add(SegmentParagraph(text: p, startWordIndex: offset));
+      offset += tokenizeWords(p).length;
+    }
+    return paginateWithOffsets(slices);
+  }
+
+  /// Paginates [SegmentParagraph] entries carrying exact `tokenizeWords` start
+  /// offsets while keeping page-break budgets identical to the legacy `\s+`
+  /// word counter so existing books keep stable page breaks and annotations.
+  List<ReaderPage> paginateWithOffsets(List<SegmentParagraph> paragraphs) {
     if (paragraphs.isEmpty) return const [];
     final pages = <ReaderPage>[];
     final current = <PagedParagraph>[];
-    var currentWords = 0;
+    var currentBudgetWords = 0;
     var startsContinuation = false;
 
     void flush({required bool endsContinuation}) {
       if (current.isEmpty) return;
-      final items = List<PagedParagraph>.unmodifiable(current);
       pages.add(ReaderPage(
-        paragraphs: List<String>.unmodifiable(items.map((e) => e.text)),
-        items: items,
+        items: List<PagedParagraph>.unmodifiable(current),
         startsContinuation: startsContinuation,
         endsContinuation: endsContinuation,
       ));
       current.clear();
-      currentWords = 0;
+      currentBudgetWords = 0;
       startsContinuation = endsContinuation;
     }
 
-    var segmentWordOffset = 0;
     for (var pIdx = 0; pIdx < paragraphs.length; pIdx++) {
-      var remaining = paragraphs[pIdx];
+      final entry = paragraphs[pIdx];
+      var remaining = entry.text;
+      var segmentWordOffset = entry.startWordIndex;
       var chunkWordOffset = 0;
       while (true) {
-        final remainingWords = _wordCount(remaining);
-        if (currentWords + remainingWords <= wordsPerPage) {
+        final remainingBudgetWords = _budgetWordCount(remaining);
+        final remainingTokens = tokenizeWords(remaining).length;
+        if (currentBudgetWords + remainingBudgetWords <= wordsPerPage) {
           current.add(PagedParagraph(
             text: remaining,
             paragraphIndex: pIdx,
             startWordIndex: segmentWordOffset,
-            wordCount: remainingWords,
+            wordCount: remainingTokens,
             chunkWordOffset: chunkWordOffset,
           ));
-          segmentWordOffset += remainingWords;
-          currentWords += remainingWords;
+          currentBudgetWords += remainingBudgetWords;
           break;
         }
         // Try to split on a sentence boundary so the page closes cleanly.
-        final budgetLeft = wordsPerPage - currentWords;
+        final budgetLeft = wordsPerPage - currentBudgetWords;
         final split = _splitOnSentence(
           remaining,
           maxWords: budgetLeft > 0 ? budgetLeft : 1,
@@ -252,27 +290,26 @@ class Paginator {
               text: remaining,
               paragraphIndex: pIdx,
               startWordIndex: segmentWordOffset,
-              wordCount: remainingWords,
+              wordCount: remainingTokens,
               chunkWordOffset: chunkWordOffset,
             ));
-            segmentWordOffset += remainingWords;
-            currentWords += remainingWords;
+            currentBudgetWords += remainingBudgetWords;
             break;
           }
           flush(endsContinuation: false);
           continue;
         }
-        final (head, tail) = split;
-        final headWords = _wordCount(head);
+        final (head, tail, gapDroppedTokens) = split;
+        final headTokens = tokenizeWords(head).length;
         current.add(PagedParagraph(
           text: head,
           paragraphIndex: pIdx,
           startWordIndex: segmentWordOffset,
-          wordCount: headWords,
+          wordCount: headTokens,
           chunkWordOffset: chunkWordOffset,
         ));
-        segmentWordOffset += headWords;
-        chunkWordOffset += headWords;
+        segmentWordOffset += headTokens + gapDroppedTokens;
+        chunkWordOffset += headTokens + gapDroppedTokens;
         flush(endsContinuation: true);
         remaining = tail;
       }
@@ -282,24 +319,14 @@ class Paginator {
   }
 }
 
-int _wordCount(String s) => tokenizeWords(s).length;
-
-String _trimWordSeparators(String s) {
-  var start = 0;
-  var end = s.length;
-  while (start < end && isWordSeparatorCodeUnit(s.codeUnitAt(start))) {
-    start++;
-  }
-  while (end > start && isWordSeparatorCodeUnit(s.codeUnitAt(end - 1))) {
-    end--;
-  }
-  return s.substring(start, end);
-}
+int _budgetWordCount(String s) =>
+    s.split(_kWhitespaceRunRe).where((w) => w.isNotEmpty).length;
 
 /// Split `p` so that `head` ends at a sentence boundary and contains at
-/// most `maxWords` words. Returns null if no usable boundary is reachable
-/// (e.g. paragraph is one giant sentence longer than the budget).
-(String head, String tail)? _splitOnSentence(
+/// most `maxWords` budget words. Returns `(head, tail, gapDroppedTokens)` or
+/// null if no usable boundary is reachable (e.g. paragraph is one giant
+/// sentence longer than the budget).
+(String head, String tail, int gapDroppedTokens)? _splitOnSentence(
   String p, {
   required int maxWords,
 }) {
@@ -317,7 +344,7 @@ String _trimWordSeparators(String s) {
               p[j] == ')')) {
         j++;
       }
-      if (j >= p.length || isWordSeparatorCodeUnit(p.codeUnitAt(j))) {
+      if (j >= p.length || _isWs(p[j])) {
         boundaries.add(j);
       }
     }
@@ -327,7 +354,7 @@ String _trimWordSeparators(String s) {
   int? bestEnd;
   for (final end in boundaries) {
     final head = p.substring(0, end);
-    final w = _wordCount(head);
+    final w = _budgetWordCount(head);
     if (w == 0) continue;
     if (w <= maxWords) {
       bestEnd = end;
@@ -336,8 +363,14 @@ String _trimWordSeparators(String s) {
     }
   }
   if (bestEnd == null) return null;
-  final head = _trimWordSeparators(p.substring(0, bestEnd));
-  final tail = _trimWordSeparators(p.substring(bestEnd));
+  final rawHead = p.substring(0, bestEnd);
+  final rawTail = p.substring(bestEnd);
+  final head = rawHead.trim();
+  final tail = rawTail.trim();
   if (head.isEmpty || tail.isEmpty) return null;
-  return (head, tail);
+  final gapDropped = _leadingDroppedTokens(rawTail);
+  return (head, tail, gapDropped);
 }
+
+bool _isWs(String ch) =>
+    ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';

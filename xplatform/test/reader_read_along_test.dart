@@ -33,6 +33,12 @@ class _FakeAudioPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   int readAlongSubCount = 0;
   int readAlongCancelCount = 0;
 
+  /// When true, `seekSeconds` records [lastRequestedSeekSeconds] without
+  /// updating `_position` immediately (simulating trailing libmpv/ExoPlayer
+  /// position reporting until the seek lands).
+  bool deferSeekPositionUpdate = false;
+  double? lastRequestedSeekSeconds;
+
   int get activeReadAlongSubscriptions =>
       readAlongSubCount - readAlongCancelCount;
 
@@ -67,10 +73,21 @@ class _FakeAudioPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
     }
   }
 
-  /// Emits a seek/position update via ChangeNotifier (mirrors player seek).
+  /// Simulates a stale 5 Hz ChangeNotifier position event without emitting on
+  /// the high-cadence read-along stream.
+  void notifyStaleChangeNotifierPosition(Duration pos) {
+    _position = pos;
+    notifyListeners();
+  }
+
+  /// Emits a seek/position update (mirrors `just_audio`: notifies listeners
+  /// and emits on `createPositionStream` when playing).
   void setPosition(Duration pos) {
     _position = pos;
     notifyListeners();
+    if (_playing && !_readAlongTicks.isClosed) {
+      _readAlongTicks.add(pos);
+    }
   }
 
   @override
@@ -132,15 +149,15 @@ class _FakeAudioPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
 
   @override
   Future<void> seekSeconds(double seconds) async {
-    _position = Duration(microseconds: (seconds * 1000000).round());
-    notifyListeners();
+    lastRequestedSeekSeconds = seconds;
+    if (deferSeekPositionUpdate) return;
+    setPosition(Duration(microseconds: (seconds * 1000000).round()));
   }
 
   @override
   Future<void> skip(Duration delta) async {
     final next = _position + delta;
-    _position = next < Duration.zero ? Duration.zero : next;
-    notifyListeners();
+    setPosition(next < Duration.zero ? Duration.zero : next);
   }
 
   @override
@@ -160,6 +177,28 @@ class _FakeAudioPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   Future<void> dispose() async {
     await _readAlongTicks.close();
     super.dispose();
+  }
+}
+
+class _CountingLibraryStore extends LibraryStore {
+  int persistProgressCalls = 0;
+
+  _CountingLibraryStore({required super.storage});
+
+  @override
+  Future<void> updateProgress(
+    StoredBook book, {
+    int? segmentIndex,
+    int? pageInChapter,
+    double? audioSeconds,
+  }) async {
+    persistProgressCalls++;
+    await super.updateProgress(
+      book,
+      segmentIndex: segmentIndex,
+      pageInChapter: pageInChapter,
+      audioSeconds: audioSeconds,
+    );
   }
 }
 
@@ -198,8 +237,7 @@ AlignmentMap _buildAnchoredAlignment(
     for (var sIdx = 0; sIdx < sRanges.length; sIdx++) {
       final r = sRanges[sIdx];
       if (r.start >= segStarts.length) continue;
-      final lastIdx =
-          (r.end - 1).clamp(r.start, segStarts.length - 1);
+      final lastIdx = (r.end - 1).clamp(r.start, segStarts.length - 1);
       sentences.add(SentenceAnchor(
         segmentId: seg.id,
         sentenceIndex: sIdx,
@@ -238,20 +276,31 @@ List<TextSpan> _leafSpans(SelectableText widget) {
   return out;
 }
 
-String _plainText(SelectableText widget) =>
-    _leafSpans(widget).map((s) => s.text ?? '').join();
-
 List<SelectableText> _visibleParagraphTexts(WidgetTester tester) =>
     tester.widgetList<SelectableText>(find.byType(SelectableText)).toList();
 
+/// Returns all mounted [ReadAlongLayerPainter]s paired with their row text.
+List<({ReadAlongLayerPainter word, ReadAlongLayerPainter sentence})>
+    _paragraphPainters(WidgetTester tester) {
+  final out = <({ReadAlongLayerPainter word, ReadAlongLayerPainter sentence})>[];
+  for (final cp in tester.widgetList<CustomPaint>(find.byType(CustomPaint))) {
+    final bg = cp.painter;
+    final fg = cp.foregroundPainter;
+    if (bg is ReadAlongLayerPainter && fg is ReadAlongLayerPainter) {
+      out.add((word: bg, sentence: fg));
+    }
+  }
+  return out;
+}
+
 void main() {
   late Directory tempDir;
-  late LibraryStore store;
+  late _CountingLibraryStore store;
   late _FakeAudioPlayer player;
 
   setUp(() {
     tempDir = Directory.systemTemp.createTempSync('echoleaf_read_along_test_');
-    store = LibraryStore(storage: LibraryStorage(root: tempDir));
+    store = _CountingLibraryStore(storage: LibraryStorage(root: tempDir));
     player = _FakeAudioPlayer();
   });
 
@@ -286,7 +335,7 @@ void main() {
       );
 
   testWidgets(
-      'default readAlongMode is sentence and renders Apple amber underline',
+      'default readAlongMode is sentence and paints Apple amber underline',
       (tester) async {
     final segments = const [
       TextSegment(
@@ -298,7 +347,6 @@ void main() {
     final book = makeBook(segments);
     final alignment = _buildAnchoredAlignment(segments);
 
-    // Omit readAlongMode to verify default is ReadAlongMode.sentence.
     final screen = ReaderScreen(
       store: store,
       book: book,
@@ -316,27 +364,19 @@ void main() {
     player.setPosition(const Duration(milliseconds: 2200));
     await tester.pump();
 
-    final texts = _visibleParagraphTexts(tester);
-    expect(texts.length, 2);
-
-    final firstSpans = _leafSpans(texts[0]);
-    expect(_plainText(texts[0]), 'Alpha beta gamma. Delta epsilon zeta.');
-    final underlined = firstSpans
-        .where((s) =>
-            s.style?.decoration == TextDecoration.underline &&
-            s.style?.decorationColor == _kAmberUnderline)
-        .map((s) => s.text)
-        .join();
-    expect(underlined, 'Alpha beta gamma.');
+    final painters = _paragraphPainters(tester);
+    expect(painters.length, 2);
+    expect(painters[0].sentence.activeHighlightedText, 'Alpha beta gamma.');
+    expect(painters[0].sentence.activePaintColor, _kAmberUnderline);
+    expect(painters[0].word.activeHighlightedText, isNull);
 
     // Second paragraph stays unhighlighted.
-    final secondUnderlined = _leafSpans(texts[1])
-        .where((s) => s.style?.decoration == TextDecoration.underline);
-    expect(secondUnderlined, isEmpty);
+    expect(painters[1].sentence.activeHighlightedText, isNull);
+    expect(painters[1].word.activeHighlightedText, isNull);
   });
 
   testWidgets(
-      'word mode renders Apple light/dark word tint and off mode clears highlight',
+      'word mode paints Apple light/dark word tint and off mode clears highlight',
       (tester) async {
     final segments = const [
       TextSegment(
@@ -366,18 +406,10 @@ void main() {
     player.setPosition(const Duration(milliseconds: 3200));
     await tester.pump();
 
-    var spans = _leafSpans(_visibleParagraphTexts(tester).single);
-    expect(
-      spans
-          .where((s) => s.style?.backgroundColor == _kWordTintLight)
-          .map((s) => s.text)
-          .join(),
-      'three',
-    );
-    expect(
-      spans.where((s) => s.style?.decoration == TextDecoration.underline),
-      isEmpty,
-    );
+    var p = _paragraphPainters(tester).single;
+    expect(p.word.activeHighlightedText, 'three');
+    expect(p.word.activePaintColor, _kWordTintLight);
+    expect(p.sentence.activeHighlightedText, isNull);
 
     // Dark theme word mode.
     await tester.pumpWidget(wrapReader(
@@ -393,14 +425,9 @@ void main() {
     ));
     await tester.pump();
 
-    spans = _leafSpans(_visibleParagraphTexts(tester).single);
-    expect(
-      spans
-          .where((s) => s.style?.backgroundColor == _kWordTintDark)
-          .map((s) => s.text)
-          .join(),
-      'three',
-    );
+    p = _paragraphPainters(tester).single;
+    expect(p.word.activeHighlightedText, 'three');
+    expect(p.word.activePaintColor, _kWordTintDark);
 
     // Switch to off -> highlight clears immediately.
     await tester.pumpWidget(wrapReader(
@@ -416,8 +443,9 @@ void main() {
     ));
     await tester.pump();
 
-    spans = _leafSpans(_visibleParagraphTexts(tester).single);
-    expect(spans.where((s) => s.style?.backgroundColor != null), isEmpty);
+    p = _paragraphPainters(tester).single;
+    expect(p.word.activeHighlightedText, isNull);
+    expect(p.sentence.activeHighlightedText, isNull);
   });
 
   testWidgets(
@@ -432,9 +460,6 @@ void main() {
       ),
     ];
     final book = makeBook(segments);
-    // Words:
-    // 0:Repeat 1:me. | 2:Middle 3:words. | 4:Repeat 5:me. |
-    // 6:Long 7:start 8:one 9:two. | 10:Long 11:tail 12:three 13:four.
     final alignment = _buildAnchoredAlignment(segments);
 
     await tester.pumpWidget(wrapReader(
@@ -454,24 +479,10 @@ void main() {
     player.setPosition(const Duration(milliseconds: 5200));
     await tester.pump();
 
-    final texts = _visibleParagraphTexts(tester);
-    expect(texts.length, 4);
-    expect(_plainText(texts[0]), 'Repeat me.');
-    expect(_plainText(texts[2]), 'Repeat me.');
-
-    // First "Repeat me." must NOT be underlined; second "Repeat me." MUST be.
-    expect(
-      _leafSpans(texts[0])
-          .where((s) => s.style?.decoration == TextDecoration.underline),
-      isEmpty,
-    );
-    expect(
-      _leafSpans(texts[2])
-          .where((s) => s.style?.decoration == TextDecoration.underline)
-          .map((s) => s.text)
-          .join(),
-      'Repeat me.',
-    );
+    final painters = _paragraphPainters(tester);
+    expect(painters.length, 4);
+    expect(painters[0].sentence.activeHighlightedText, isNull);
+    expect(painters[2].sentence.activeHighlightedText, 'Repeat me.');
 
     // Start playback and advance into the continued paragraph's second chunk
     // on page 2 (word 10 "Long" -> 11.0s).
@@ -480,81 +491,27 @@ void main() {
     player.emitReadAlongTick(const Duration(milliseconds: 11200));
     await tester.pump();
 
-    final page2Texts = _visibleParagraphTexts(tester);
-    expect(page2Texts.length, 1);
-    expect(_plainText(page2Texts.single), 'Long tail three four.');
+    final page2Painters = _paragraphPainters(tester);
+    expect(page2Painters.length, 1);
     expect(
-      _leafSpans(page2Texts.single)
-          .where((s) => s.style?.decoration == TextDecoration.underline)
-          .map((s) => s.text)
-          .join(),
+      page2Painters.single.sentence.activeHighlightedText,
       'Long tail three four.',
     );
   });
 
   testWidgets(
-      'composes read-along highlight cleanly with manual range annotations in sentence and word mode',
+      'active text selection in the narrated row survives word and sentence ticks and holds off page follow',
       (tester) async {
     final segments = const [
       TextSegment(
         id: 'ch1',
         title: 'Chapter 1',
-        text: 'Alpha beta gamma delta.',
+        text: 'Alpha beta gamma delta.\n\nEpsilon zeta eta theta.',
       ),
     ];
-    final book = makeBook(segments, id: 'book-annot');
+    final book = makeBook(segments);
     final alignment = _buildAnchoredAlignment(segments);
 
-    // Pre-populate a manual range highlight on "beta gamma".
-    await tester.runAsync(() async {
-      final annotations = AnnotationStore(storage: store.storage, book: book);
-      await annotations.add(Annotation(
-        id: 'a1',
-        segmentId: 'ch1',
-        paragraphIndex: 0,
-        kind: AnnotationKind.highlight,
-        color: HighlightColor.sage,
-        quote: 'beta gamma',
-        quoteStart: 6,
-        quoteEnd: 16,
-        createdAt: DateTime.utc(2026, 12, 4),
-      ));
-    });
-
-    // Sentence mode: manual sage background preserved under amber underline.
-    await tester.pumpWidget(wrapReader(
-      ReaderScreen(
-        store: store,
-        book: book,
-        player: player,
-        initialAlignment: alignment,
-        readAlongMode: ReadAlongMode.sentence,
-        animationsEnabled: false,
-      ),
-    ));
-    await tester.pump();
-    // Deterministically await the reader's AnnotationStore load in runAsync.
-    final railFinder = find.byType(ReaderChapterRail);
-    if (railFinder.evaluate().isNotEmpty) {
-      final readerAnnotations =
-          tester.widget<ReaderChapterRail>(railFinder).annotations;
-      await tester.runAsync(() => readerAnnotations.load());
-      await tester.pump();
-    }
-
-    player.setPosition(const Duration(milliseconds: 2200)); // word 1 "beta"
-    await tester.pump();
-
-    final sentenceSpans = _leafSpans(_visibleParagraphTexts(tester).single);
-    expect(sentenceSpans.map((s) => s.text).toList(),
-        ['Alpha ', 'beta gamma', ' delta.']);
-    final overlapSpan = sentenceSpans.firstWhere((s) => s.text == 'beta gamma');
-    expect(overlapSpan.style?.backgroundColor, HighlightColor.sage.fill);
-    expect(overlapSpan.style?.decoration, TextDecoration.underline);
-    expect(overlapSpan.style?.decorationColor, _kAmberUnderline);
-
-    // Word mode: active word "beta" gets Apple word tint (precedence over
-    // manual highlight), while " gamma" keeps manual sage highlight.
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
         store: store,
@@ -563,20 +520,221 @@ void main() {
         initialAlignment: alignment,
         readAlongMode: ReadAlongMode.word,
         animationsEnabled: false,
+        wordsPerPageOverride: 4,
       ),
     ));
     await tester.pump();
 
-    final wordSpans = _leafSpans(_visibleParagraphTexts(tester).single);
-    expect(wordSpans.map((s) => s.text).join(), 'Alpha beta gamma delta.');
-    final betaSpan = wordSpans.firstWhere((s) => s.text == 'beta');
-    expect(betaSpan.style?.backgroundColor, _kWordTintLight);
-    final restAnnot = wordSpans.firstWhere((s) => s.text == ' gamma');
-    expect(restAnnot.style?.backgroundColor, HighlightColor.sage.fill);
+    player.setPlaying(true);
+    player.emitReadAlongTick(const Duration(milliseconds: 1200)); // word 0
+    await tester.pump();
+
+    // Create a real non-collapsed text selection in the active paragraph.
+    final selectableBefore = _visibleParagraphTexts(tester).single;
+    final editableState =
+        tester.state<EditableTextState>(find.byType(EditableText).first);
+    const activeSelection = TextSelection(baseOffset: 0, extentOffset: 10);
+    editableState.userUpdateTextEditingValue(
+      editableState.textEditingValue.copyWith(selection: activeSelection),
+      SelectionChangedCause.longPress,
+    );
+    await tester.pump();
+    expect(editableState.textEditingValue.selection, activeSelection);
+
+    // Advance across multiple word ticks in the same row: selection MUST stay
+    // intact and SelectableText must never rebuild.
+    for (final ms in [2200, 3200, 4200]) {
+      player.emitReadAlongTick(Duration(milliseconds: ms));
+      await tester.pump();
+      expect(editableState.textEditingValue.selection, activeSelection);
+      expect(
+        identical(_visibleParagraphTexts(tester).single, selectableBefore),
+        isTrue,
+      );
+    }
+    expect(_paragraphPainters(tester).single.word.activeHighlightedText, 'delta.');
+
+    // Audio advances onto page 2 while selection is still active: follow MUST
+    // hold off so the user's selection is not torn away.
+    player.emitReadAlongTick(const Duration(milliseconds: 5200));
+    await tester.pump();
+    expect(find.textContaining('Alpha beta gamma delta.'), findsOneWidget);
+    expect(find.textContaining('Epsilon zeta eta theta.'), findsNothing);
+
+    // Collapse selection -> next audio tick resumes page follow onto page 2.
+    editableState.userUpdateTextEditingValue(
+      editableState.textEditingValue
+          .copyWith(selection: const TextSelection.collapsed(offset: 0)),
+      SelectionChangedCause.tap,
+    );
+    await tester.pump();
+
+    player.emitReadAlongTick(const Duration(milliseconds: 6200));
+    await tester.pump();
+    expect(find.textContaining('Epsilon zeta eta theta.'), findsOneWidget);
   });
 
   testWidgets(
-      'audio ticks only rebuild affected paragraph rows and never rebuild page or unaffected paragraphs',
+      'open paragraph action menu holds off automatic page follow until dismissed',
+      (tester) async {
+    final segments = const [
+      TextSegment(
+        id: 'ch1',
+        title: 'Chapter 1',
+        text: 'One two three four.\n\nFive six seven eight.',
+      ),
+    ];
+    final book = makeBook(segments);
+    final alignment = _buildAnchoredAlignment(segments);
+
+    await tester.pumpWidget(wrapReader(
+      ReaderScreen(
+        store: store,
+        book: book,
+        player: player,
+        initialAlignment: alignment,
+        readAlongMode: ReadAlongMode.sentence,
+        animationsEnabled: false,
+        wordsPerPageOverride: 4,
+      ),
+    ));
+    await tester.pump();
+
+    player.setPlaying(true);
+    player.emitReadAlongTick(const Duration(milliseconds: 1200));
+    await tester.pump();
+    expect(find.textContaining('One two three four.'), findsOneWidget);
+
+    // Open the paragraph `...` menu (descendant of CurlPageView, not header).
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byType(CurlPageView),
+            matching: find.byIcon(Icons.more_horiz),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Play audiobook from here'), findsOneWidget);
+
+    // Audio advances onto page 2 while menu is open -> must NOT flip page!
+    player.emitReadAlongTick(const Duration(milliseconds: 5200));
+    await tester.pump();
+    expect(find.textContaining('One two three four.'), findsOneWidget);
+
+    // Dismiss the menu -> next tick follows onto page 2.
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+    player.emitReadAlongTick(const Duration(milliseconds: 6200));
+    await tester.pump();
+    expect(find.textContaining('Five six seven eight.'), findsOneWidget);
+  });
+
+  testWidgets(
+      'preserves manual range annotations and legacy continuation-page annotation keys alongside read-along',
+      (tester) async {
+    final segments = const [
+      TextSegment(
+        id: 'ch1',
+        title: 'Chapter 1',
+        // Page 0: "Intro here." (2w) + "Long head one two." (4w) = 6w
+        // Page 1 (startsContinuation): "Long tail alpha beta." (4w) + "After para." (2w)
+        text: 'Intro here.\n\nLong head one two. Long tail alpha beta.\n\nAfter para.',
+      ),
+    ];
+    final book = makeBook(segments, id: 'book-annot');
+    final alignment = _buildAnchoredAlignment(segments);
+
+    // Pre-populate:
+    // 1) A range highlight on page 0's "head one"
+    // 2) A legacy whole-paragraph highlight on page 1's continuation chunk
+    //    (legacy `_absoluteParagraphIndex` for page 1, item 0 is 0).
+    await tester.runAsync(() async {
+      final annotations = AnnotationStore(storage: store.storage, book: book);
+      await annotations.add(Annotation(
+        id: 'range-1',
+        segmentId: 'ch1',
+        paragraphIndex: 1,
+        kind: AnnotationKind.highlight,
+        color: HighlightColor.sage,
+        quote: 'head one',
+        quoteStart: 5,
+        quoteEnd: 13,
+        createdAt: DateTime.utc(2026, 12, 4),
+      ));
+      await annotations.add(Annotation(
+        id: 'cont-1',
+        segmentId: 'ch1',
+        paragraphIndex: 0,
+        kind: AnnotationKind.highlight,
+        color: HighlightColor.rose,
+        quote: 'Long tail alpha beta.',
+        createdAt: DateTime.utc(2026, 12, 4),
+      ));
+    });
+
+    await tester.pumpWidget(wrapReader(
+      ReaderScreen(
+        store: store,
+        book: book,
+        player: player,
+        initialAlignment: alignment,
+        readAlongMode: ReadAlongMode.sentence,
+        animationsEnabled: false,
+        wordsPerPageOverride: 6,
+      ),
+    ));
+    await tester.pump();
+    final railFinder = find.byType(ReaderChapterRail);
+    if (railFinder.evaluate().isNotEmpty) {
+      final readerAnnotations =
+          tester.widget<ReaderChapterRail>(railFinder).annotations;
+      await tester.runAsync(() => readerAnnotations.load());
+      await tester.pump();
+    }
+
+    // On page 0: manual sage range highlight stays intact in SelectableText
+    // while amber sentence underline paints independently over it.
+    player.setPosition(const Duration(milliseconds: 4200)); // word 3 "head"
+    await tester.pump();
+    final p0Texts = _visibleParagraphTexts(tester);
+    final rangeSpan =
+        _leafSpans(p0Texts[1]).firstWhere((s) => s.text == 'head one');
+    expect(rangeSpan.style?.backgroundColor, HighlightColor.sage.fill);
+    expect(
+      _paragraphPainters(tester)[1].sentence.activeHighlightedText,
+      'Long head one two.',
+    );
+
+    // Advance to page 1 (startsContinuation): read-along highlights the
+    // continuation chunk at its exact word offset (word 6 -> 7.0s) AND
+    // the legacy saved annotation on that continuation chunk still surfaces in
+    // its `...` menu.
+    player.setPlaying(true);
+    await tester.pump();
+    player.emitReadAlongTick(const Duration(milliseconds: 7200));
+    await tester.pump();
+
+    expect(
+      _paragraphPainters(tester)[0].sentence.activeHighlightedText,
+      'Long tail alpha beta.',
+    );
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byType(CurlPageView),
+            matching: find.byIcon(Icons.more_horiz),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Remove highlight'), findsOneWidget);
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+      'audio ticks never rebuild SelectableText, page, or shell, and only notify affected row listenable',
       (tester) async {
     final segments = const [
       TextSegment(
@@ -589,11 +747,6 @@ void main() {
       ),
     ];
     final book = makeBook(segments);
-    // Word offsets:
-    // para 0: 0..5 ("First sentence one." = 0..2, "First sentence two." = 3..5)
-    // para 1: 6..8
-    // para 2: 9..11
-    // para 3: 12..14
     final alignment = _buildAnchoredAlignment(segments);
 
     await tester.pumpWidget(wrapReader(
@@ -613,7 +766,6 @@ void main() {
     await tester.pump();
     expect(player.activeReadAlongSubscriptions, 1);
 
-    // Move to word 0 (sentence 0 of para 0), then snapshot widget instances.
     player.emitReadAlongTick(const Duration(milliseconds: 1100));
     await tester.pump();
 
@@ -622,42 +774,49 @@ void main() {
       find.byType(SingleChildScrollView),
     );
     final texts0 = _visibleParagraphTexts(tester);
+    final painters = _paragraphPainters(tester);
     expect(texts0.length, 4);
+    expect(painters.length, 4);
 
-    // Emit multiple ticks inside the SAME sentence (words 0, 1, 2):
-    // paint range is unchanged -> 0 page rebuilds and 0 paragraph rebuilds!
+    // Attach direct listener counts to each row's ValueListenable.
+    final rowNotifications = List<int>.filled(4, 0);
+    for (var i = 0; i < 4; i++) {
+      final idx = i;
+      void listener() => rowNotifications[idx]++;
+      painters[idx].sentence.repaintListenable.addListener(listener);
+      addTearDown(
+          () => painters[idx].sentence.repaintListenable.removeListener(listener));
+    }
+
+    // Multiple ticks inside the SAME sentence (words 0, 1, 2):
+    // 0 notifications on ALL rows and 0 widget rebuilds anywhere!
     player.emitReadAlongTick(const Duration(milliseconds: 1500));
     player.emitReadAlongTick(const Duration(milliseconds: 2100));
     player.emitReadAlongTick(const Duration(milliseconds: 3100));
     await tester.pump();
-
+    expect(rowNotifications, [0, 0, 0, 0]);
     expect(identical(tester.widget<ReaderShell>(find.byType(ReaderShell)), shell0), isTrue);
     expect(identical(tester.widget<SingleChildScrollView>(find.byType(SingleChildScrollView)), scroll0), isTrue);
-    final textsSameSentence = _visibleParagraphTexts(tester);
     for (var i = 0; i < 4; i++) {
-      expect(identical(textsSameSentence[i], texts0[i]), isTrue,
-          reason: 'paragraph $i should not rebuild inside the same sentence');
+      expect(identical(_visibleParagraphTexts(tester)[i], texts0[i]), isTrue);
     }
 
-    // Advance to sentence 2 of para 0 (word 3 -> 4.0s): ONLY para 0 rebuilds.
+    // Advance to sentence 2 of para 0 (word 3 -> 4.0s): ONLY row 0 notifies,
+    // and SelectableText widgets still do NOT rebuild!
     player.emitReadAlongTick(const Duration(milliseconds: 4200));
     await tester.pump();
-    expect(identical(tester.widget<SingleChildScrollView>(find.byType(SingleChildScrollView)), scroll0), isTrue);
-    final textsSent2 = _visibleParagraphTexts(tester);
-    expect(identical(textsSent2[0], texts0[0]), isFalse);
-    expect(identical(textsSent2[1], texts0[1]), isTrue);
-    expect(identical(textsSent2[2], texts0[2]), isTrue);
-    expect(identical(textsSent2[3], texts0[3]), isTrue);
+    expect(rowNotifications, [1, 0, 0, 0]);
+    expect(painters[0].sentence.activeHighlightedText, 'First sentence two.');
+    for (var i = 0; i < 4; i++) {
+      expect(identical(_visibleParagraphTexts(tester)[i], texts0[i]), isTrue);
+    }
 
-    // Advance from para 0 to para 1 (word 6 -> 7.0s): ONLY para 0 & para 1 rebuild.
+    // Advance from para 0 to para 1 (word 6 -> 7.0s): ONLY row 0 & row 1 notify!
     player.emitReadAlongTick(const Duration(milliseconds: 7200));
     await tester.pump();
-    expect(identical(tester.widget<SingleChildScrollView>(find.byType(SingleChildScrollView)), scroll0), isTrue);
-    final textsPara1 = _visibleParagraphTexts(tester);
-    expect(identical(textsPara1[0], textsSent2[0]), isFalse);
-    expect(identical(textsPara1[1], textsSent2[1]), isFalse);
-    expect(identical(textsPara1[2], textsSent2[2]), isTrue);
-    expect(identical(textsPara1[3], textsSent2[3]), isTrue);
+    expect(rowNotifications, [2, 1, 0, 0]);
+    expect(painters[0].sentence.activeHighlightedText, isNull);
+    expect(painters[1].sentence.activeHighlightedText, 'Second paragraph text.');
 
     // Pause cancels high-cadence stream subscription.
     player.setPlaying(false);
@@ -666,20 +825,138 @@ void main() {
   });
 
   testWidgets(
-      'follow runs only during playback, respects 4s suspension on manual tap/drag/chapter jump, and resumes when highlight returns to displayed page',
+      'single position producer during active playback ignores stale ChangeNotifier ticks',
+      (tester) async {
+    final segments = const [
+      TextSegment(
+        id: 'ch1',
+        title: 'Chapter 1',
+        text: 'One two three four.\n\nFive six seven eight.',
+      ),
+    ];
+    final book = makeBook(segments);
+    final alignment = _buildAnchoredAlignment(segments);
+
+    await tester.pumpWidget(wrapReader(
+      ReaderScreen(
+        store: store,
+        book: book,
+        player: player,
+        initialAlignment: alignment,
+        readAlongMode: ReadAlongMode.word,
+        animationsEnabled: false,
+        wordsPerPageOverride: 4,
+      ),
+    ));
+    await tester.pump();
+
+    player.setPlaying(true);
+    await tester.pump();
+
+    // High-cadence stream advances to page 2, word 5 ("six", 6.2s).
+    player.emitReadAlongTick(const Duration(milliseconds: 6200));
+    await tester.pump();
+    expect(find.textContaining('Five six seven eight.'), findsOneWidget);
+    expect(_paragraphPainters(tester).single.word.activeHighlightedText, 'six');
+
+    // A stale 5 Hz ChangeNotifier tick reporting an older position (page 0,
+    // 2.2s) MUST be ignored while the high-cadence stream is active.
+    player.notifyStaleChangeNotifierPosition(const Duration(milliseconds: 2200));
+    await tester.pump();
+    expect(find.textContaining('Five six seven eight.'), findsOneWidget);
+    expect(_paragraphPainters(tester).single.word.activeHighlightedText, 'six');
+  });
+
+  testWidgets(
+      'play-from-paragraph ignores stale pre-seek ticks until seek lands and then resumes follow',
+      (tester) async {
+    var now = DateTime.utc(2026, 12, 4, 12, 0, 0);
+    final segments = const [
+      TextSegment(
+        id: 'ch1',
+        title: 'Chapter 1',
+        // Page 0: 0..3 (1s..4s), Page 1: 4..7 (5s..8s), Page 2: 8..11 (9s..12s)
+        text: 'One two three four.\n\nFive six seven eight.\n\nNine ten eleven twelve.',
+      ),
+    ];
+    final book = makeBook(segments);
+    final alignment = _buildAnchoredAlignment(segments);
+
+    await tester.pumpWidget(wrapReader(
+      ReaderScreen(
+        store: store,
+        book: book,
+        player: player,
+        initialAlignment: alignment,
+        readAlongMode: ReadAlongMode.sentence,
+        animationsEnabled: false,
+        wordsPerPageOverride: 4,
+        clock: () => now,
+      ),
+    ));
+    await tester.pump();
+
+    // Start playing on page 0 (1.2s).
+    player.setPlaying(true);
+    player.emitReadAlongTick(const Duration(milliseconds: 1200));
+    await tester.pump();
+    expect(find.textContaining('One two three four.'), findsOneWidget);
+
+    // User manually flips forward to page 1 (follow suspended for 4s).
+    final curlRect = tester.getRect(find.byType(CurlPageView));
+    await tester.tapAt(Offset(curlRect.right - 20, curlRect.center.dy));
+    await tester.pump();
+    expect(find.textContaining('Five six seven eight.'), findsOneWidget);
+
+    // Simulate a backend whose position lags briefly after seekSeconds().
+    player.deferSeekPositionUpdate = true;
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byType(CurlPageView),
+            matching: find.byIcon(Icons.more_horiz),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Play audiobook from here'));
+    await tester.pumpAndSettle();
+    expect(player.lastRequestedSeekSeconds, closeTo(5.0, 0.01));
+
+    // Stale pre-seek tick still reporting page 0 (1.5s) MUST NOT yank the
+    // reader back to page 0!
+    player.emitReadAlongTick(const Duration(milliseconds: 1500));
+    await tester.pump();
+    expect(find.textContaining('Five six seven eight.'), findsOneWidget);
+
+    // Seek lands near 5.0s -> highlight lights up on page 1 AND suspension
+    // clears so advancing to page 2 (9.2s) follows immediately (< 4s later).
+    player.emitReadAlongTick(const Duration(milliseconds: 5100));
+    await tester.pump();
+    expect(
+      _paragraphPainters(tester).single.sentence.activeHighlightedText,
+      'Five six seven eight.',
+    );
+
+    now = now.add(const Duration(seconds: 1));
+    player.emitReadAlongTick(const Duration(milliseconds: 9200));
+    await tester.pump();
+    expect(find.textContaining('Nine ten eleven twelve.'), findsOneWidget);
+  });
+
+  testWidgets(
+      'follow runs only during playback, respects 4s suspension on manual tap/keyboard, resumes when highlight returns, and avoids persisting per follow jump',
       (tester) async {
     var now = DateTime.utc(2026, 12, 4, 12, 0, 0);
     final segments = const [
       TextSegment(
         id: 'ch1',
         title: 'First Chapter',
-        // Page 0: 0..3, Page 1: 4..7, Page 2: 8..11 (with wordsPerPage=4)
         text: 'One two three four.\n\nFive six seven eight.\n\nNine ten eleven twelve.',
       ),
       TextSegment(
         id: 'ch2',
         title: 'Second Chapter',
-        // Page 3 (global): 0..3
         text: 'Alpha beta gamma delta.',
       ),
     ];
@@ -707,16 +984,21 @@ void main() {
     expect(find.textContaining('One two three four.'), findsOneWidget);
     expect(find.textContaining('Five six seven eight.'), findsNothing);
 
-    // 2. Starting playback follows immediately to page 1.
+    // 2. Starting playback follows immediately to page 1 WITHOUT triggering an
+    // extra storage write (relies on 2s timer + dispose).
+    final savesBeforeFollow = store.persistProgressCalls;
     player.setPlaying(true);
     await tester.pump();
     expect(find.textContaining('Five six seven eight.'), findsOneWidget);
+    expect(store.persistProgressCalls, savesBeforeFollow);
 
-    // 3. Manual left-edge tap back to page 0 suspends follow for 4 seconds.
+    // 3. Manual left-edge tap back to page 0 persists immediately and suspends
+    // follow for 4 seconds.
     final curlRect = tester.getRect(find.byType(CurlPageView));
     await tester.tapAt(Offset(curlRect.left + 20, curlRect.center.dy));
     await tester.pump();
     expect(find.textContaining('One two three four.'), findsOneWidget);
+    expect(store.persistProgressCalls, greaterThan(savesBeforeFollow));
 
     // Still suspended at +2s while audio ticks on page 1.
     now = now.add(const Duration(seconds: 2));
@@ -731,27 +1013,22 @@ void main() {
     expect(find.textContaining('Five six seven eight.'), findsOneWidget);
 
     // 4. Manual forward tap to page 2 while audio is still on page 1:
-    // stays suspended while audio is on page 1, then RESUMES EARLY when audio
-    // enters page 2, and follows onto chapter 2 within the original 4s window!
+    // stays suspended, then RESUMES EARLY when audio enters page 2, and
+    // follows onto chapter 2 within the original 4s window!
     await tester.tapAt(Offset(curlRect.right - 20, curlRect.center.dy));
     await tester.pump();
     expect(find.textContaining('Nine ten eleven twelve.'), findsOneWidget);
 
-    // +1s: audio still on page 1 -> stays on page 2 (suspended).
     now = now.add(const Duration(seconds: 1));
     player.emitReadAlongTick(const Duration(milliseconds: 7500));
     await tester.pump();
     expect(find.textContaining('Nine ten eleven twelve.'), findsOneWidget);
 
-    // +2s: audio enters page 2 (word 8 -> 9.0s) -> highlight returned to
-    // displayed page, clearing suspension early!
     now = now.add(const Duration(seconds: 1));
     player.emitReadAlongTick(const Duration(milliseconds: 9200));
     await tester.pump();
     expect(find.textContaining('Nine ten eleven twelve.'), findsOneWidget);
 
-    // +2.5s (still < 4s since manual tap!): audio crosses into Chapter 2
-    // (word 12 global -> 13.0s) -> follows immediately to Chapter 2!
     now = now.add(const Duration(milliseconds: 500));
     player.emitReadAlongTick(const Duration(milliseconds: 13200));
     await tester.pump();
@@ -807,7 +1084,6 @@ void main() {
     await tester.pump();
     expect(find.textContaining('One two three four.'), findsOneWidget);
 
-    // Begin horizontal drag without committing; audio moves to page 1 mid-drag.
     final center = tester.getCenter(find.byType(CurlPageView));
     final gesture = await tester.startGesture(center);
     await gesture.moveBy(const Offset(-25, 0));
@@ -817,7 +1093,6 @@ void main() {
     await tester.pump();
     expect(find.textContaining('One two three four.'), findsOneWidget);
 
-    // Release (spring-back) -> still suspended within 4s window.
     await gesture.up();
     await tester.pump();
 
@@ -826,7 +1101,6 @@ void main() {
     await tester.pump();
     expect(find.textContaining('One two three four.'), findsOneWidget);
 
-    // After 4s expires -> follows to page 1.
     now = now.add(const Duration(milliseconds: 2100));
     player.emitReadAlongTick(const Duration(milliseconds: 7200));
     await tester.pump();
@@ -840,21 +1114,17 @@ void main() {
       TextSegment(
         id: 'ch1',
         title: 'Chapter 1',
-        // Global page 0 (left of spread 0): 4 words (1s..4s)
         text: 'Chapter one words here.',
       ),
       TextSegment(
         id: 'ch2',
         title: 'Chapter 2',
-        // Global page 1 (right of spread 0): 4 words (5s..8s)
-        // Global page 2 (left of spread 1): 4 words (9s..12s)
         text: 'Chapter two first page.\n\nChapter two second page.',
       ),
     ];
     final book = makeBook(segments);
     final alignment = _buildAnchoredAlignment(segments);
 
-    // Wide viewport triggers spread mode (width >= 600 && width/height >= 0.8).
     await tester.binding.setSurfaceSize(const Size(1000, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -872,7 +1142,6 @@ void main() {
     ));
     await tester.pump();
 
-    // Both Chapter 1 (left) and Chapter 2 page 0 (right) are visible.
     expect(find.textContaining('Chapter one words here.'), findsOneWidget);
     expect(find.textContaining('Chapter two first page.'), findsOneWidget);
     expect(find.textContaining('Chapter two second page.'), findsNothing);
@@ -883,8 +1152,7 @@ void main() {
     final shellBeforeCross =
         tester.widget<ReaderShell>(find.byType(ReaderShell));
 
-    // Cross chapter boundary into Chapter 2 page 0 (right side of SAME spread):
-    // must NOT trigger a page turn or shell rebuild!
+    // Cross chapter boundary into Chapter 2 page 0 (right side of SAME spread).
     player.emitReadAlongTick(const Duration(milliseconds: 5200)); // ch2 word 0
     await tester.pump();
     expect(
@@ -897,14 +1165,12 @@ void main() {
     expect(find.textContaining('Chapter one words here.'), findsOneWidget);
     expect(find.textContaining('Chapter two first page.'), findsOneWidget);
 
-    final texts = _visibleParagraphTexts(tester);
-    final ch2Page0 =
-        texts.firstWhere((t) => _plainText(t) == 'Chapter two first page.');
+    final painters = _paragraphPainters(tester);
+    final ch2Painter = painters.firstWhere(
+      (p) => p.sentence.text == 'Chapter two first page.',
+    );
     expect(
-      _leafSpans(ch2Page0)
-          .where((s) => s.style?.decoration == TextDecoration.underline)
-          .map((s) => s.text)
-          .join(),
+      ch2Painter.sentence.activeHighlightedText,
       'Chapter two first page.',
     );
 
@@ -926,7 +1192,6 @@ void main() {
       ),
     ];
     final book = makeBook(segments);
-    // Word i starts at (1 + i) seconds.
     final alignment = _buildAnchoredAlignment(segments);
 
     await tester.pumpWidget(wrapReader(
@@ -946,42 +1211,26 @@ void main() {
 
     for (final rate in [0.75, 1.0, 1.5, 2.0]) {
       await player.setRate(rate);
-      // Playing tick at media position 4.2s -> word3 (starts at 4.0s), NOT 4.2 * rate.
       player.emitReadAlongTick(const Duration(milliseconds: 4200));
       await tester.pump();
-
-      var highlighted = _leafSpans(_visibleParagraphTexts(tester).single)
-          .where((s) => s.style?.backgroundColor == _kWordTintLight)
-          .map((s) => s.text)
-          .join();
       expect(
-        highlighted,
+        _paragraphPainters(tester).single.word.activeHighlightedText,
         'word3',
         reason: 'at rate=${rate}x, playing media position 4.2s must map to word3',
       );
 
-      // Seeking forward to 7.2s -> word6 (starts at 7.0s), NOT 7.2 * rate.
       await player.seekSeconds(7.2);
       await tester.pump();
-      highlighted = _leafSpans(_visibleParagraphTexts(tester).single)
-          .where((s) => s.style?.backgroundColor == _kWordTintLight)
-          .map((s) => s.text)
-          .join();
       expect(
-        highlighted,
+        _paragraphPainters(tester).single.word.activeHighlightedText,
         'word6',
         reason: 'at rate=${rate}x, seek media position 7.2s must map to word6',
       );
 
-      // Seeking backward to 2.2s -> word1 (starts at 2.0s).
       await player.seekSeconds(2.2);
       await tester.pump();
-      highlighted = _leafSpans(_visibleParagraphTexts(tester).single)
-          .where((s) => s.style?.backgroundColor == _kWordTintLight)
-          .map((s) => s.text)
-          .join();
       expect(
-        highlighted,
+        _paragraphPainters(tester).single.word.activeHighlightedText,
         'word1',
         reason: 'at rate=${rate}x, backward seek 2.2s must map to word1',
       );
@@ -1037,9 +1286,6 @@ void main() {
     await tester.pump();
     expect(find.textContaining('Final chapter words here.'), findsOneWidget);
 
-    // Trigger a manual chapter jump back to Chapter 1 via the chapter nav
-    // callback (exercises `_goToSegment(0)` without expanding the desktop
-    // sidebar's tab bar in the Ahem test font).
     final railFinder = find.byType(ReaderChapterRail);
     if (railFinder.evaluate().isNotEmpty) {
       tester.widget<ReaderChapterRail>(railFinder).onPickChapter(0);
@@ -1052,13 +1298,11 @@ void main() {
     }
     expect(find.textContaining('One two three four.'), findsOneWidget);
 
-    // Within 4s: audio still playing in ch3 -> stays on ch1 (suspended).
     now = now.add(const Duration(seconds: 2));
     player.emitReadAlongTick(const Duration(milliseconds: 14200));
     await tester.pump();
     expect(find.textContaining('One two three four.'), findsOneWidget);
 
-    // After 4s: follow resumes and jumps back to ch3.
     now = now.add(const Duration(milliseconds: 2100));
     player.emitReadAlongTick(const Duration(milliseconds: 15200));
     await tester.pump();
@@ -1097,20 +1341,16 @@ void main() {
     await tester.pump();
     expect(find.textContaining('One two three four.'), findsOneWidget);
 
-    // Rapid ticks across page 1 -> snaps immediately once without suspending follow.
     player.emitReadAlongTick(const Duration(milliseconds: 5200));
     player.emitReadAlongTick(const Duration(milliseconds: 5400));
     player.emitReadAlongTick(const Duration(milliseconds: 5600));
     await tester.pump();
     expect(find.textContaining('Five six seven eight.'), findsOneWidget);
 
-    // Immediately continues following onto page 2 (not mistakenly treated as manual turn).
     player.emitReadAlongTick(const Duration(milliseconds: 9200));
     await tester.pump();
     expect(find.textContaining('Nine ten eleven twelve.'), findsOneWidget);
 
-    // Direct CurlPageView spread anchor normalization: animateToPage(1) while
-    // already on spread (0, 1) is a no-op and does not fire onPageChanged.
     final controller = CurlPageController(initialPage: 0);
     addTearDown(controller.dispose);
     final changed = <int>[];
