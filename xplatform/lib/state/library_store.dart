@@ -172,6 +172,7 @@ class LibraryStore extends ChangeNotifier {
     required List<String> inputPaths,
     required String outputPath,
   })? _concatAudioOverride;
+  final void Function(Directory dir)? _onPostCommitCleanup;
   Future<void>? _androidForegroundQueue;
   bool _loaded = false;
   bool _importing = false;
@@ -193,6 +194,7 @@ class LibraryStore extends ChangeNotifier {
       required List<String> inputPaths,
       required String outputPath,
     })? concatAudioOverride,
+    @visibleForTesting void Function(Directory dir)? onPostCommitCleanup,
   }) : storage = storage ?? alignment?.storage ?? LibraryStorage(),
        _alignment = alignment,
        _transcriptionModel = transcriptionModel,
@@ -201,7 +203,8 @@ class LibraryStore extends ChangeNotifier {
        _audioProbe = audioProbe ?? probeAudioFile,
        _isAndroidOverride = isAndroidOverride,
        _ebookConvertBinOverride = ebookConvertBinOverride,
-       _concatAudioOverride = concatAudioOverride;
+       _concatAudioOverride = concatAudioOverride,
+       _onPostCommitCleanup = onPostCommitCleanup;
 
   bool get _isAndroid => _isAndroidOverride ?? Platform.isAndroid;
 
@@ -656,6 +659,7 @@ class LibraryStore extends ChangeNotifier {
     var installedAudio = false;
     var installedChapters = false;
     final chaptersDest = File('${dir.path}/chapters.json');
+    final StoredBook updated;
     try {
       retired = await _retireForAudioCommit(dir, destAudio: destAudio);
       await incomingAudio.rename(destAudio.path);
@@ -664,7 +668,7 @@ class LibraryStore extends ChangeNotifier {
         await incomingChapters.rename(chaptersDest.path);
         installedChapters = true;
       }
-      final updated = await _updateBook(
+      updated = await _updateBook(
         current,
         (latest) => _withReplacedAudio(
           latest,
@@ -672,11 +676,6 @@ class LibraryStore extends ChangeNotifier {
           originalFileName: originalFileName,
         ),
       );
-      await _discardRetiredSidecars(retired);
-      retired = null;
-      _clearStaleAudioFiles(dir, except: destAudio.uri.pathSegments.last);
-      _clearStaleRetiredDirs(dir, active: retired);
-      return updated;
     } catch (_) {
       if (installedChapters &&
           FileSystemEntity.typeSync(chaptersDest.path, followLinks: false) ==
@@ -696,6 +695,20 @@ class LibraryStore extends ChangeNotifier {
       retired = null;
       rethrow;
     }
+
+    // Commit boundary crossed: book.json now points at the new audio/chapters.
+    // Post-commit cleanup is best-effort and must never trigger rollback or
+    // fail the already-committed attach.
+    try {
+      await _discardRetiredSidecars(retired);
+      retired = null;
+      _onPostCommitCleanup?.call(dir);
+      _clearStaleAudioFiles(dir, except: destAudio.uri.pathSegments.last);
+      _clearStaleRetiredDirs(dir, active: retired);
+    } catch (e) {
+      debugPrint('post-commit audio cleanup failed for ${dir.path}: $e');
+    }
+    return updated;
   }
 
   /// The parts in playback order: by track-number tag when every part
@@ -784,7 +797,13 @@ class LibraryStore extends ChangeNotifier {
   /// partially rolled-back attachments, skipping symlinks and [active].
   void _clearStaleRetiredDirs(Directory dir, {Directory? active}) {
     final activePath = active?.path;
-    for (final entity in dir.listSync(followLinks: false)) {
+    final List<FileSystemEntity> entries;
+    try {
+      entries = dir.listSync(followLinks: false);
+    } catch (_) {
+      return;
+    }
+    for (final entity in entries) {
       if (entity is! Directory) continue;
       if (activePath != null && entity.path == activePath) continue;
       if (FileSystemEntity.typeSync(entity.path, followLinks: false) !=
@@ -803,7 +822,13 @@ class LibraryStore extends ChangeNotifier {
   /// Drops every prior `audiobook.*` file other than [except] when the new
   /// attachment uses a different extension.
   void _clearStaleAudioFiles(Directory dir, {required String except}) {
-    for (final entity in dir.listSync(followLinks: false)) {
+    final List<FileSystemEntity> entries;
+    try {
+      entries = dir.listSync(followLinks: false);
+    } catch (_) {
+      return;
+    }
+    for (final entity in entries) {
       if (entity is! File) continue;
       final name = entity.uri.pathSegments.last;
       if (name == except) continue;

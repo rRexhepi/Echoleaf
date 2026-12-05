@@ -1048,6 +1048,51 @@ exit 1
       }
     });
 
+    test('post-commit cleanup failure does not roll back or delete committed audio and chapters', () async {
+      final seeded = await seedAlignedBook();
+      final bookDir = seeded.audioFile.parent;
+      final cleanupFailStore = LibraryStore(
+        storage: storage,
+        isAndroidOverride: false,
+        audioProbe: (_, {fileName}) async => const AudioProbeResult.playable(),
+        onPostCommitCleanup: (_) =>
+            throw const FileSystemException('Simulated directory listing error'),
+      );
+      addTearDown(cleanupFailStore.dispose);
+      await cleanupFailStore.load();
+
+      final committedBytes = _silentWavBytes(sampleCount: 1600, fillByte: 11);
+      final singleReplacement = File('${temp.path}/committed.wav')
+        ..writeAsBytesSync(committedBytes);
+      final singleUpdated = await cleanupFailStore.attachAudio(
+        seeded.book,
+        singleReplacement,
+        originalFileName: 'committed.wav',
+      );
+      expect(singleUpdated.audioPath, '${bookDir.path}/audiobook.wav');
+      expect(singleUpdated.audioOriginalFileName, 'committed.wav');
+      expect(await File(singleUpdated.audioPath!).readAsBytes(), committedBytes);
+      expect((await storage.find(seeded.book.id))!.audioPath, singleUpdated.audioPath);
+
+      if (hasFfmpeg) {
+        final p1 = File('${temp.path}/post1.wav')
+          ..writeAsBytesSync(_silentWavBytes(sampleCount: 1600, fillByte: 12));
+        final p2 = File('${temp.path}/post2.wav')
+          ..writeAsBytesSync(_silentWavBytes(sampleCount: 1600, fillByte: 13));
+        final multiUpdated = await cleanupFailStore.attachAudioParts(
+          singleUpdated,
+          [p1, p2],
+        );
+        expect(multiUpdated.audioPath, '${bookDir.path}/audiobook.wav');
+        expect(await File(multiUpdated.audioPath!).exists(), isTrue);
+        expect(await File('${bookDir.path}/chapters.json').exists(), isTrue);
+        expect(
+          (await storage.find(seeded.book.id))!.audioPath,
+          multiUpdated.audioPath,
+        );
+      }
+    });
+
     test('rejected post-stitch multipart probe deletes staged incoming files and preserves current book', () async {
       if (!hasFfmpeg) return;
       final seeded = await seedAlignedBook();
