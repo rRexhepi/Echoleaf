@@ -37,9 +37,7 @@ struct OnboardingView: View {
             Spacer()
             logomark
             VStack(spacing: 12) {
-                (Text("Ink ")
-                    + Text("and").italic().foregroundColor(Theme.accent)
-                    + Text(" Echo"))
+                Text("Echoleaf")
                     .font(.system(size: 32, design: .serif))
                     .fontWeight(.semibold)
                     .foregroundStyle(Theme.ink)
@@ -121,7 +119,7 @@ struct OnboardingView: View {
                 .font(.system(size: 32, design: .serif))
                 .fontWeight(.semibold)
                 .foregroundStyle(Theme.ink)
-            Text("Bring an ebook and an audiobook. Ink and Echo will pair them on this device.")
+            Text("Bring an ebook and an audiobook. Echoleaf will pair them on this device.")
                 .font(.system(size: 15, design: .serif))
                 .foregroundStyle(Theme.inkSoft)
                 .multilineTextAlignment(.center)
@@ -149,7 +147,7 @@ struct OnboardingView: View {
     // MARK: - Pieces
 
     private var logomark: some View {
-        Image("InkAndEchoMark")
+        Image(decorative: "InkAndEchoMark")
             .resizable()
             .scaledToFill()
             .frame(width: 96, height: 96)

@@ -18,7 +18,7 @@ class OnboardingSlide {
 const List<OnboardingSlide> kOnboardingSlides = [
   OnboardingSlide(
     kicker: 'Welcome',
-    title: 'Ink and Echo',
+    title: 'Echoleaf',
     body: 'An ebook + audiobook reader that keeps the page and the voice in sync.',
     icon: Icons.menu_book_outlined,
   ),

@@ -190,11 +190,11 @@ struct SettingsView: View {
                     }
                     .tint(Theme.accent)
                 }
-                Link(destination: URL(string: "https://github.com/rRexhepi/ink-and-echo-app/issues")!) {
+                Link(destination: URL(string: "https://github.com/rRexhepi/echoleaf-app/issues")!) {
                     Label("Report a problem", systemImage: "ladybug")
                 }
                 .tint(Theme.accent)
-                Link(destination: URL(string: "mailto:rexhep.rexhepi.5@gmail.com?subject=Ink%20and%20Echo%20feedback")!) {
+                Link(destination: URL(string: "mailto:rexhep.rexhepi.5@gmail.com?subject=Echoleaf%20feedback")!) {
                     Label("Email the developer", systemImage: "envelope")
                 }
                 .tint(Theme.accent)
@@ -304,7 +304,7 @@ private struct TipJarSheet: View {
                         .disabled(tipJar.isPurchasing)
                     }
                 } header: {
-                    Text("Thanks for helping keep Ink and Echo free.")
+                    Text("Thanks for helping keep Echoleaf free.")
                         .textCase(nil)
                 } footer: {
                     switch feedback {

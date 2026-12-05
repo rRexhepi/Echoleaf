@@ -89,8 +89,11 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
+            // path_provider_windows derives the application support directory
+            // from CompanyName + ProductName; keep both stable across the
+            // rename so existing Windows installs keep their library and cache.
             VALUE "CompanyName", "com.rexhep" "\0"
-            VALUE "FileDescription", "ink_and_echo" "\0"
+            VALUE "FileDescription", "Echoleaf" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "ink_and_echo" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.rexhep. All rights reserved." "\0"

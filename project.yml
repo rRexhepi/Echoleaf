@@ -53,7 +53,8 @@ targets:
     info:
       path: App/InfoiOS.plist
       properties:
-        CFBundleDisplayName: "Ink and Echo"
+        CFBundleDisplayName: "Echoleaf"
+        CFBundleName: "Echoleaf"
         CFBundleShortVersionString: "0.2.2"
         CFBundleVersion: "14"
         LSRequiresIPhoneOS: true
@@ -83,7 +84,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         NSHumanReadableCopyright: "Copyright © 2026 Rexhep Rexhepi"
         # Register as an opener for ebook + audiobook file types so
-        # "Open in…" from Files / Mail / Safari surfaces Ink and Echo.
+        # "Open in…" from Files / Mail / Safari surfaces Echoleaf.
         CFBundleDocumentTypes:
           - CFBundleTypeName: EPUB Book
             LSHandlerRank: Default
@@ -97,7 +98,7 @@ targets:
             LSHandlerRank: Alternate
             LSItemContentTypes:
               # .m4b — the app's headline audiobook format; without its UTI
-              # the share sheet never offers Ink and Echo for it.
+              # the share sheet never offers Echoleaf for it.
               - com.apple.protected-mpeg-4-audio-b
               - com.apple.m4a-audio
               - public.mp3
@@ -136,7 +137,7 @@ targets:
         # UIKit-on-AppKit. Gets us iBooks-quality `UIPageViewController.pageCurl`
         # on Mac for free — same renderer Apple Books on Mac uses. The
         # Calibre PDF→EPUB path is no longer relevant (sandbox blocks it
-        # anyway), so the AppKit Ink and Echo target's reason to exist is gone.
+        # anyway), so the old AppKit target's reason to exist is gone.
         SUPPORTS_MACCATALYST: YES
         # Same bundle ID across iOS + Catalyst so it's one product on App
         # Store Connect, not two.

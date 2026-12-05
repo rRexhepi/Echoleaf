@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Build the Flutter Android release split-per-ABI APKs and copy them into
+# xplatform/dist using the release naming convention:
+#   echoleaf-<version>-android-<abi>.apk
+#
+# Usage (from repo root or anywhere):
+#   xplatform/scripts/package-android.sh               # build release + stage
+#   xplatform/scripts/package-android.sh --out-dir DIR # override output dir
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+XPLATFORM_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+APK_DIR="$XPLATFORM_DIR/build/app/outputs/flutter-apk"
+OUT_DIR="$XPLATFORM_DIR/dist"
+
+if ! command -v flutter >/dev/null 2>&1; then
+  export PATH="$PATH:$HOME/flutter/bin"
+fi
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --out-dir)
+      shift
+      [ "$#" -gt 0 ] || { echo "missing value for --out-dir" >&2; exit 2; }
+      OUT_DIR="$1"
+      ;;
+    *)
+      echo "unknown arg: $1" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+VERSION="$(awk -F'[ :+]+' '/^version:/ {print $2; exit}' "$XPLATFORM_DIR/pubspec.yaml")"
+[ -n "$VERSION" ] || { echo "could not read version from pubspec.yaml" >&2; exit 1; }
+echo "==> version $VERSION"
+
+echo "==> flutter build apk --release --split-per-abi"
+(cd "$XPLATFORM_DIR" && flutter pub get && flutter build apk --release --split-per-abi)
+
+shopt -s nullglob
+apks=("$APK_DIR"/app-*-release.apk)
+shopt -u nullglob
+
+if [ "${#apks[@]}" -eq 0 ]; then
+  echo "no release split APKs matching $APK_DIR/app-*-release.apk" >&2
+  exit 1
+fi
+
+mkdir -p "$OUT_DIR"
+copied=()
+for f in "${apks[@]}"; do
+  base="${f##*/}"
+  abi="${base#app-}"
+  abi="${abi%-release.apk}"
+  dest="$OUT_DIR/echoleaf-${VERSION}-android-${abi}.apk"
+  cp "$f" "$dest"
+  copied+=("$dest")
+done
+
+echo
+echo "==> done. APKs in $OUT_DIR"
+ls -lh "${copied[@]}"

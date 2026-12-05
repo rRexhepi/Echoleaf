@@ -58,6 +58,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final aboutTop = tester.getTopLeft(find.text('ABOUT')).dy;
+    expect(find.text('Echoleaf'), findsOneWidget);
     final supportTop = tester.getTopLeft(find.text('SUPPORT')).dy;
     final donateTop = tester.getTopLeft(find.text('Donate')).dy;
     final reportTop = tester.getTopLeft(find.text('Report a problem')).dy;
@@ -80,11 +81,11 @@ void main() {
       [
         (r'https://cash.app/$Rexhep', LaunchMode.externalApplication),
         (
-          'https://github.com/rRexhepi/ink-and-echo-app/issues',
+          'https://github.com/rRexhepi/echoleaf-app/issues',
           LaunchMode.externalApplication,
         ),
         (
-          'mailto:rexhep.rexhepi.5@gmail.com?subject=Ink%20and%20Echo%20feedback',
+          'mailto:rexhep.rexhepi.5@gmail.com?subject=Echoleaf%20feedback',
           LaunchMode.externalApplication,
         ),
       ],

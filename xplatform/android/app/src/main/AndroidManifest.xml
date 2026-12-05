@@ -11,7 +11,7 @@
          can show its mandatory notification. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application
-        android:label="Ink and Echo"
+        android:label="Echoleaf"
         android:name=".InkAndEchoApplication"
         android:icon="@mipmap/ic_launcher">
         <activity

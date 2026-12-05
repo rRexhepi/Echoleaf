@@ -51,10 +51,10 @@ struct SourceGuideView: View {
                 ) {
                     plainRow(
                         "Audible, Kindle, Libby, Storytel",
-                        detail: "These are DRM-locked: their apps never hand over a file that Ink and Echo — or any other reader — can open. A purchase there stays inside their app."
+                        detail: "These are DRM-locked: their apps never hand over a file that Echoleaf — or any other reader — can open. A purchase there stays inside their app."
                     )
                 }
-                Text("Ink and Echo reads the files you own: .epub, .mobi, or .pdf for the text, .m4b or .mp3 for the narration.")
+                Text("Echoleaf reads the files you own: .epub, .mobi, or .pdf for the text, .m4b or .mp3 for the narration.")
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(Theme.inkMuted)
                     .padding(.top, 4)

@@ -208,7 +208,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Ink and Echo',
+      title: 'Echoleaf',
       debugShowCheckedModeBanner: false,
       theme: buildTheme(Brightness.light),
       darkTheme: buildTheme(Brightness.dark),

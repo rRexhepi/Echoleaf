@@ -58,7 +58,7 @@ struct LibraryView: View {
             ) { result in
                 handleImportPicker(result)
             }
-            // "Open in Ink and Echo" from Files / Mail / Safari. The app
+            // "Open in Echoleaf" from Files / Mail / Safari. The app
             // declares CFBundleDocumentTypes for these formats; without this
             // handler the system launches the app and the URL silently
             // vanishes.
@@ -682,7 +682,7 @@ private struct LibraryEmptyState: View {
                     .font(.system(size: 24, design: .serif))
                     .fontWeight(.semibold)
                     .foregroundStyle(Theme.ink)
-                Text("Add an ebook and its audiobook. Ink and Echo will transcribe the audio on this device and align it to the text. No upload, no account.")
+                Text("Add an ebook and its audiobook. Echoleaf will transcribe the audio on this device and align it to the text. No upload, no account.")
                     .font(.system(size: 15, design: .serif))
                     .foregroundStyle(Theme.inkSoft)
                     .multilineTextAlignment(.center)

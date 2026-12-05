@@ -192,7 +192,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Widget build(BuildContext context) {
     return AppScaffold(
       header: AppHeader(
-        title: 'Ink and Echo',
+        title: 'Echoleaf',
         leading: AppHeaderAction(
           icon: Icons.settings_outlined,
           onTap: _openSettings,
