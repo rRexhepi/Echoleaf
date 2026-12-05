@@ -12,6 +12,7 @@ import '../settings/settings_screen.dart';
 import '../state/library_store.dart';
 import '../theme.dart';
 import '../widgets/app_dialog.dart';
+import '../whisper/transcription_model.dart';
 import '../whisper/whisper_config.dart';
 import '../widgets/app_header.dart';
 import '../widgets/app_primary_action.dart';
@@ -30,7 +31,9 @@ class LibraryScreen extends StatefulWidget {
   final ValueChanged<bool> onSwipeToFlipChanged;
   final TranscriptionPerformance transcriptionPerformance;
   final ValueChanged<TranscriptionPerformance>
-      onTranscriptionPerformanceChanged;
+  onTranscriptionPerformanceChanged;
+  final TranscriptionModel transcriptionModel;
+  final ValueChanged<TranscriptionModel> onTranscriptionModelChanged;
   final ValueChanged<String?> onOpenBook;
 
   const LibraryScreen({
@@ -46,6 +49,8 @@ class LibraryScreen extends StatefulWidget {
     required this.onSwipeToFlipChanged,
     required this.transcriptionPerformance,
     required this.onTranscriptionPerformanceChanged,
+    required this.transcriptionModel,
+    required this.onTranscriptionModelChanged,
     required this.onOpenBook,
   });
 
@@ -74,7 +79,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       // zenity/qarma/kdialog is installed; tell the user how to fix it.
       final msg = Platform.isLinux
           ? 'File picker failed: install zenity (`sudo apt install zenity`) '
-              'or kdialog and try again.'
+                'or kdialog and try again.'
           : 'File picker failed: $e';
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       return;
@@ -84,9 +89,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final book = await widget.store.importBook(picked);
     if (!mounted) return;
     if (book == null && widget.store.lastError != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(widget.store.lastError!)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(widget.store.lastError!)));
     } else if (book != null) {
       _openReader(book);
     }
@@ -94,16 +99,18 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   void _openReader(StoredBook book) {
     widget.onOpenBook(book.id);
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => ReaderScreen(
-        store: widget.store,
-        book: book,
-        animationsEnabled: widget.animationsEnabled,
-        defaultHighlightColor: widget.defaultHighlightColor,
-        swipeToFlipEnabled: widget.swipeToFlipEnabled,
-        onOpened: widget.onOpenBook,
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ReaderScreen(
+          store: widget.store,
+          book: book,
+          animationsEnabled: widget.animationsEnabled,
+          defaultHighlightColor: widget.defaultHighlightColor,
+          swipeToFlipEnabled: widget.swipeToFlipEnabled,
+          onOpened: widget.onOpenBook,
+        ),
       ),
-    ));
+    );
   }
 
   Future<void> _showInFolder(StoredBook book) async {
@@ -121,9 +128,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final updated = await widget.store.reimportBook(book);
     if (!mounted) return;
     if (updated == null && widget.store.lastError != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(widget.store.lastError!)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(widget.store.lastError!)));
     }
   }
 
@@ -131,7 +138,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final confirmed = await showAppConfirmDialog(
       context: context,
       title: 'Remove "${book.title}"?',
-      message: 'Removes the EPUB, audio, alignment, and annotations '
+      message:
+          'Removes the EPUB, audio, alignment, and annotations '
           'for this book from this device.',
       confirmLabel: 'Remove',
       destructive: true,
@@ -141,28 +149,39 @@ class _LibraryScreenState extends State<LibraryScreen> {
       await widget.store.delete(book);
     } on FormatException catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.message)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
     }
   }
 
   void _openSettings() {
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => SettingsScreen(
-        currentTheme: widget.currentTheme,
-        onThemeChanged: widget.onThemeChanged,
-        animationsEnabled: widget.animationsEnabled,
-        onAnimationsChanged: widget.onAnimationsChanged,
-        defaultHighlightColor: widget.defaultHighlightColor,
-        onDefaultHighlightColorChanged: widget.onDefaultHighlightColorChanged,
-        swipeToFlipEnabled: widget.swipeToFlipEnabled,
-        onSwipeToFlipChanged: widget.onSwipeToFlipChanged,
-        transcriptionPerformance: widget.transcriptionPerformance,
-        onTranscriptionPerformanceChanged:
-            widget.onTranscriptionPerformanceChanged,
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ListenableBuilder(
+          listenable: Listenable.merge([
+            widget.store,
+            activeTranscriptionPerformance,
+          ]),
+          builder: (_, _) => SettingsScreen(
+            currentTheme: widget.currentTheme,
+            onThemeChanged: widget.onThemeChanged,
+            animationsEnabled: widget.animationsEnabled,
+            onAnimationsChanged: widget.onAnimationsChanged,
+            defaultHighlightColor: widget.defaultHighlightColor,
+            onDefaultHighlightColorChanged:
+                widget.onDefaultHighlightColorChanged,
+            swipeToFlipEnabled: widget.swipeToFlipEnabled,
+            onSwipeToFlipChanged: widget.onSwipeToFlipChanged,
+            transcriptionPerformance: activeTranscriptionPerformance.value,
+            onTranscriptionPerformanceChanged:
+                widget.onTranscriptionPerformanceChanged,
+            transcriptionModel: widget.store.transcriptionModel,
+            onTranscriptionModelChanged: widget.onTranscriptionModelChanged,
+          ),
+        ),
       ),
-    ));
+    );
   }
 
   String get _importLabel => isMobile ? 'Import EPUB' : 'Import book';

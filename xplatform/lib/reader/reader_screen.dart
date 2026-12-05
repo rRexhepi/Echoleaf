@@ -19,6 +19,7 @@ import '../persistence/library_storage.dart';
 import '../platform/form_factor.dart';
 import '../state/library_store.dart';
 import '../theme.dart';
+import '../whisper/transcription_model.dart';
 import '../widgets/app_dialog.dart';
 import '../widgets/app_file_io.dart';
 import 'audio_sheet.dart';
@@ -350,6 +351,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _aligning ||
       widget.store.isAudioBusy(_book.id);
 
+  bool get _alignedWithFast =>
+      _alignment?.modelIdentifier == TranscriptionModel.fast.modelIdentifier;
+
+  bool get _isFastSetting =>
+      widget.store.transcriptionModel == TranscriptionModel.fast;
+
   void _showAudioMessage(String message) {
     if (mounted) {
       ScaffoldMessenger.of(
@@ -509,12 +516,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
         );
       });
 
-  Future<void> _runAlign() async {
+  Future<void> _runAlign({TranscriptionModel? model}) async {
     if (_audioActionsBusy) {
       _showAudioMessage('An audio sync operation is already in progress.');
       return;
     }
-    final job = widget.store.startAlignment(_book);
+    final job = widget.store.startAlignment(_book, model: model);
     // First-run shows the fullscreen overlay; re-aligns surface inline
     // since the user is already in the middle of reading.
     _attachToAlignmentJob(job, showFullscreen: _alignment == null);
@@ -542,7 +549,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Alignment failed: $e'),
-            action: SnackBarAction(label: 'Retry', onPressed: _runAlign),
+            action: SnackBarAction(
+              label: 'Retry',
+              onPressed: () => _runAlign(model: job.model),
+            ),
           ),
         );
       },
@@ -579,7 +589,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
           messenger.showSnackBar(SnackBar(
             content: const Text(
                 "Alignment finished but no anchors landed. The audiobook may not match this EPUB."),
-            action: SnackBarAction(label: 'Retry', onPressed: _runAlign),
+            action: SnackBarAction(
+              label: 'Retry',
+              onPressed: () => _runAlign(model: job.model),
+            ),
           ));
         } else {
           messenger.showSnackBar(SnackBar(
@@ -654,7 +667,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   }
                 },
               ),
-              if (_book.audioPath != null)
+              if (_book.audioPath != null &&
+                  (_alignment == null || !_alignedWithFast || _isFastSetting))
                 ListTile(
                   leading: Icon(
                     _alignment == null
@@ -673,6 +687,33 @@ class _ReaderScreenState extends State<ReaderScreen> {
                       : () {
                           Navigator.of(sheet).pop();
                           _runAlign();
+                        },
+                ),
+              if (_book.audioPath != null &&
+                  _alignment != null &&
+                  (_alignedWithFast || _isFastSetting))
+                ListTile(
+                  leading: Icon(
+                    _isFastSetting ? Icons.auto_awesome : Icons.refresh,
+                    color: colors.accent,
+                  ),
+                  title: Text(
+                    'Re-align with Standard',
+                    style: TextStyle(color: colors.accent),
+                  ),
+                  subtitle: Text(
+                    _isFastSetting
+                        ? (_alignedWithFast
+                            ? 'Currently aligned with Fast. Keeps Fast as your default.'
+                            : 'More accurate. Keeps Fast as your default.')
+                        : 'Currently aligned with Fast.',
+                    style: TextStyle(color: colors.inkMuted),
+                  ),
+                  onTap: _audioActionsBusy
+                      ? null
+                      : () {
+                          Navigator.of(sheet).pop();
+                          _runAlign(model: TranscriptionModel.standard);
                         },
                 ),
               if (_book.audioPath != null && _alignment != null)

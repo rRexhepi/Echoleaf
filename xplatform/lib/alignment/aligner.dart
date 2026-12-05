@@ -1,3 +1,4 @@
+import '../whisper/transcription_model.dart';
 import 'alignment_types.dart';
 
 /// Whisper-emitted word with timing. Constructed from the FFI transcribe
@@ -43,7 +44,8 @@ class AudioWord {
 /// never anchor. Anchors that drift wildly from the median audio-per-book
 /// ratio get filtered.
 class Aligner {
-  static const defaultModelIdentifier = 'sherpa-onnx-whisper-base.en-int8';
+  static const defaultModelIdentifier =
+      TranscriptionModel.standardModelIdentifier;
   final String modelIdentifier;
   final int lookahead;
   static const int _searchHorizon = 800;

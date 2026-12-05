@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../annotations/annotation_types.dart';
 import '../main.dart' show AppThemeChoice;
 import '../theme.dart';
+import '../whisper/transcription_model.dart';
 import '../whisper/whisper_config.dart';
 import '../widgets/app_header.dart';
 import '../widgets/app_list.dart';
@@ -35,6 +36,8 @@ class SettingsScreen extends StatelessWidget {
   final TranscriptionPerformance transcriptionPerformance;
   final ValueChanged<TranscriptionPerformance>
       onTranscriptionPerformanceChanged;
+  final TranscriptionModel transcriptionModel;
+  final ValueChanged<TranscriptionModel>? onTranscriptionModelChanged;
   final ExternalUrlLauncher urlLauncher;
 
   const SettingsScreen({
@@ -49,6 +52,8 @@ class SettingsScreen extends StatelessWidget {
     required this.onSwipeToFlipChanged,
     required this.transcriptionPerformance,
     required this.onTranscriptionPerformanceChanged,
+    this.transcriptionModel = TranscriptionModel.standard,
+    this.onTranscriptionModelChanged,
     this.urlLauncher = launchUrl,
   });
 
@@ -63,6 +68,25 @@ class SettingsScreen extends StatelessWidget {
     }
   }
 
+  static String _modelLabel(TranscriptionModel m) {
+    switch (m) {
+      case TranscriptionModel.standard:
+        return 'Standard (more accurate)';
+      case TranscriptionModel.fast:
+        return 'Fast (less accurate)';
+    }
+  }
+
+  static String _modelSubtitle(TranscriptionModel m) {
+    switch (m) {
+      case TranscriptionModel.standard:
+        return 'Default. Uses Whisper base.en for stronger word matching.';
+      case TranscriptionModel.fast:
+        return 'Uses Whisper tiny.en for quicker alignment on slower devices. '
+            'You can re-align a book with Standard later.';
+    }
+  }
+
   static String _perfLabel(TranscriptionPerformance p) {
     switch (p) {
       case TranscriptionPerformance.max:
@@ -70,7 +94,7 @@ class SettingsScreen extends StatelessWidget {
       case TranscriptionPerformance.balanced:
         return 'Balanced';
       case TranscriptionPerformance.light:
-        return 'Light';
+        return 'Low CPU';
     }
   }
 
@@ -85,17 +109,19 @@ class SettingsScreen extends StatelessWidget {
   static String _perfSubtitle(TranscriptionPerformance p) {
     final cfg = WhisperConfig.forLevel(p);
     final totalThreads = cfg.workerCount * cfg.threadsPerWorker;
-    final ramMb = cfg.workerCount * 270;
+    final workers = cfg.workerCount == 1
+        ? '1 worker'
+        : '${cfg.workerCount} workers';
     switch (p) {
       case TranscriptionPerformance.max:
-        return 'Fastest. ${cfg.workerCount} workers × '
-            '${cfg.threadsPerWorker} threads (~$ramMb MB RAM).';
+        return 'Most CPU ($workers × ${cfg.threadsPerWorker} threads). '
+            'Finishes sooner, but the device runs warmer.';
       case TranscriptionPerformance.balanced:
-        return 'Default. $totalThreads threads, single worker '
-            '(~$ramMb MB RAM). Phone stays responsive.';
+        return 'Moderate CPU ($totalThreads threads, $workers). '
+            'Keeps the device responsive.';
       case TranscriptionPerformance.light:
-        return 'Smallest footprint. 2 threads. Pick when running other '
-            'apps in the foreground.';
+        return 'Fewest threads ($totalThreads threads). Slower, and leaves '
+            'headroom for other apps.';
     }
   }
 
@@ -164,7 +190,8 @@ class SettingsScreen extends StatelessWidget {
           AppSwitchTile(
             title: const Text('Page-turn animations'),
             subtitle: const Text(
-                'Curl on tap and arrow keys. Drag always shows the curl.'),
+              'Curl on tap and arrow keys. Drag always shows the curl.',
+            ),
             value: animationsEnabled,
             onChanged: onAnimationsChanged,
           ),
@@ -172,8 +199,9 @@ class SettingsScreen extends StatelessWidget {
             AppSwitchTile(
               title: const Text('Swipe to turn page'),
               subtitle: const Text(
-                  'Off by default on desktop so text selection works. '
-                  'Edge taps and arrow keys still flip the page.'),
+                'Off by default on desktop so text selection works. '
+                'Edge taps and arrow keys still flip the page.',
+              ),
               value: swipeToFlipEnabled,
               onChanged: onSwipeToFlipChanged,
             ),
@@ -192,12 +220,42 @@ class SettingsScreen extends StatelessWidget {
           const SizedBox(height: 8),
           const AppSectionHeader('Transcription'),
           AppListTile(
-            title: const Text('Performance'),
+            title: const Text('Transcription model'),
+            subtitle: Text(
+              'Downloaded on first use. Takes effect on the next alignment.',
+              style: TextStyle(color: colors.inkMuted),
+            ),
+          ),
+          RadioGroup<TranscriptionModel>(
+            groupValue: transcriptionModel,
+            onChanged: (v) {
+              if (v != null) onTranscriptionModelChanged?.call(v);
+            },
+            child: Column(
+              children: [
+                for (final m in TranscriptionModel.values)
+                  AppListTile(
+                    leading: Radio<TranscriptionModel>(
+                      value: m,
+                      activeColor: colors.accent,
+                    ),
+                    title: Text(_modelLabel(m)),
+                    subtitle: Text(
+                      _modelSubtitle(m),
+                      style: TextStyle(color: colors.inkMuted),
+                    ),
+                    onTap: () => onTranscriptionModelChanged?.call(m),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          AppListTile(
+            title: const Text('CPU usage'),
             subtitle: Text(
               '${_deviceSummary()} '
-              'Audiobook transcription uses Whisper on the CPU. Higher '
-              'levels run more threads in parallel — faster, but the '
-              'device runs hotter and other apps slow down.',
+              'Controls how many CPU threads Whisper uses during alignment. '
+              'Independent of the model above.',
               style: TextStyle(color: colors.inkMuted),
             ),
           ),
@@ -229,7 +287,8 @@ class SettingsScreen extends StatelessWidget {
           const AppListTile(
             title: Text('Ink and Echo'),
             subtitle: Text(
-                'Audiobook + ebook sync reader. Cross-platform port from the Apple build.'),
+              'Audiobook + ebook sync reader. Cross-platform port from the Apple build.',
+            ),
           ),
           const SizedBox(height: 8),
           const AppSectionHeader('Support'),

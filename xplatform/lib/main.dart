@@ -12,6 +12,7 @@ import 'onboarding/onboarding_screen.dart';
 import 'reader/reader_screen.dart';
 import 'state/library_store.dart';
 import 'theme.dart';
+import 'whisper/transcription_model.dart';
 import 'whisper/whisper_config.dart';
 
 const _kThemePref = 'inkandecho.theme';
@@ -20,7 +21,27 @@ const _kOnboardedPref = 'inkandecho.hasCompletedOnboarding';
 const _kAnimationsPref = 'inkandecho.animationsEnabled';
 const _kHighlightColorPref = 'inkandecho.defaultHighlightColor';
 const _kSwipeToFlipPref = 'inkandecho.swipeToFlipEnabled';
-const _kTranscriptionPerfPref = 'inkandecho.transcriptionPerformance';
+const kTranscriptionPerfPref = 'inkandecho.transcriptionPerformance';
+const kTranscriptionModelPref = 'inkandecho.transcriptionModel';
+
+TranscriptionPerformance loadTranscriptionPerformance(
+  SharedPreferences? prefs,
+) => TranscriptionPerformanceCodec.parse(
+  prefs?.getString(kTranscriptionPerfPref),
+);
+
+Future<void> saveTranscriptionPerformance(
+  SharedPreferences prefs,
+  TranscriptionPerformance level,
+) => prefs.setString(kTranscriptionPerfPref, level.name);
+
+TranscriptionModel loadTranscriptionModel(SharedPreferences? prefs) =>
+    TranscriptionModel.parse(prefs?.getString(kTranscriptionModelPref));
+
+Future<void> saveTranscriptionModel(
+  SharedPreferences prefs,
+  TranscriptionModel model,
+) => prefs.setString(kTranscriptionModelPref, model.name);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -64,6 +85,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
   bool _swipeToFlipEnabled = true;
   TranscriptionPerformance _transcriptionPerformance =
       WhisperConfig.defaultForHost;
+  TranscriptionModel _transcriptionModel = TranscriptionModel.standard;
   String? _lastBookId;
 
   @override
@@ -78,26 +100,25 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
       prefs = await SharedPreferences.getInstance();
     } catch (_) {}
     final raw = prefs?.getString(_kThemePref);
-    final choice = AppThemeChoice.values
-            .where((t) => t.name == raw)
-            .firstOrNull ??
+    final choice =
+        AppThemeChoice.values.where((t) => t.name == raw).firstOrNull ??
         AppThemeChoice.system;
     _lastBookId = prefs?.getString(_kLastBookPref);
     _onboarded = prefs?.getBool(_kOnboardedPref) ?? false;
     _animationsEnabled = prefs?.getBool(_kAnimationsPref) ?? true;
     final hcRaw = prefs?.getString(_kHighlightColorPref);
-    _defaultHighlightColor = HighlightColor.values
-            .where((c) => c.name == hcRaw)
-            .firstOrNull ??
+    _defaultHighlightColor =
+        HighlightColor.values.where((c) => c.name == hcRaw).firstOrNull ??
         HighlightColor.amber;
     // Default OFF on desktop so the gesture stops intercepting drag-
     // selection; ON elsewhere where swipe is the natural navigation.
-    final isDesktop = Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+    final isDesktop =
+        Platform.isWindows || Platform.isLinux || Platform.isMacOS;
     _swipeToFlipEnabled = prefs?.getBool(_kSwipeToFlipPref) ?? !isDesktop;
-    _transcriptionPerformance = TranscriptionPerformanceCodec.parse(
-      prefs?.getString(_kTranscriptionPerfPref),
-    );
+    _transcriptionPerformance = loadTranscriptionPerformance(prefs);
     activeTranscriptionPerformance.value = _transcriptionPerformance;
+    _transcriptionModel = loadTranscriptionModel(prefs);
+    _store.setTranscriptionModel(_transcriptionModel);
     setState(() {
       _theme = choice;
       _bootstrapped = true;
@@ -130,7 +151,8 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
   }
 
   Future<void> setTranscriptionPerformance(
-      TranscriptionPerformance level) async {
+    TranscriptionPerformance level,
+  ) async {
     setState(() => _transcriptionPerformance = level);
     activeTranscriptionPerformance.value = level;
     // Dispose the existing worker pool so the next transcribe respawns
@@ -138,7 +160,14 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     // alignment yet this session.
     await _store.alignment.resetTranscriberPool();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kTranscriptionPerfPref, level.name);
+    await saveTranscriptionPerformance(prefs, level);
+  }
+
+  Future<void> setTranscriptionModel(TranscriptionModel model) async {
+    setState(() => _transcriptionModel = model);
+    _store.setTranscriptionModel(model);
+    final prefs = await SharedPreferences.getInstance();
+    await saveTranscriptionModel(prefs, model);
   }
 
   Future<void> rememberLastBook(String? id) async {
@@ -188,23 +217,24 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
               body: const Center(child: CircularProgressIndicator()),
             )
           : !_onboarded
-              ? OnboardingScreen(onDone: _completeOnboarding)
-              : _Boot(
-                  store: _store,
-                  lastBookId: _lastBookId,
-                  currentTheme: _theme,
-                  onThemeChanged: setTheme,
-                  animationsEnabled: _animationsEnabled,
-                  onAnimationsChanged: setAnimationsEnabled,
-                  defaultHighlightColor: _defaultHighlightColor,
-                  onDefaultHighlightColorChanged: setDefaultHighlightColor,
-                  swipeToFlipEnabled: _swipeToFlipEnabled,
-                  onSwipeToFlipChanged: setSwipeToFlipEnabled,
-                  transcriptionPerformance: _transcriptionPerformance,
-                  onTranscriptionPerformanceChanged:
-                      setTranscriptionPerformance,
-                  onOpenBook: rememberLastBook,
-                ),
+          ? OnboardingScreen(onDone: _completeOnboarding)
+          : _Boot(
+              store: _store,
+              lastBookId: _lastBookId,
+              currentTheme: _theme,
+              onThemeChanged: setTheme,
+              animationsEnabled: _animationsEnabled,
+              onAnimationsChanged: setAnimationsEnabled,
+              defaultHighlightColor: _defaultHighlightColor,
+              onDefaultHighlightColorChanged: setDefaultHighlightColor,
+              swipeToFlipEnabled: _swipeToFlipEnabled,
+              onSwipeToFlipChanged: setSwipeToFlipEnabled,
+              transcriptionPerformance: _transcriptionPerformance,
+              onTranscriptionPerformanceChanged: setTranscriptionPerformance,
+              transcriptionModel: _transcriptionModel,
+              onTranscriptionModelChanged: setTranscriptionModel,
+              onOpenBook: rememberLastBook,
+            ),
     );
   }
 }
@@ -222,7 +252,9 @@ class _Boot extends StatefulWidget {
   final ValueChanged<bool> onSwipeToFlipChanged;
   final TranscriptionPerformance transcriptionPerformance;
   final ValueChanged<TranscriptionPerformance>
-      onTranscriptionPerformanceChanged;
+  onTranscriptionPerformanceChanged;
+  final TranscriptionModel transcriptionModel;
+  final ValueChanged<TranscriptionModel> onTranscriptionModelChanged;
   final ValueChanged<String?> onOpenBook;
 
   const _Boot({
@@ -238,6 +270,8 @@ class _Boot extends StatefulWidget {
     required this.onSwipeToFlipChanged,
     required this.transcriptionPerformance,
     required this.onTranscriptionPerformanceChanged,
+    required this.transcriptionModel,
+    required this.onTranscriptionModelChanged,
     required this.onOpenBook,
   });
 
@@ -259,22 +293,24 @@ class _BootState extends State<_Boot> {
           final book = last == null
               ? null
               : widget.store.books
-                  .where((b) => b.id == last)
-                  .cast<dynamic>()
-                  .firstOrNull;
+                    .where((b) => b.id == last)
+                    .cast<dynamic>()
+                    .firstOrNull;
           if (book != null) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (!context.mounted) return;
-              Navigator.of(context).push(MaterialPageRoute(
-                builder: (_) => ReaderScreen(
-                  store: widget.store,
-                  book: book,
-                  animationsEnabled: widget.animationsEnabled,
-                  defaultHighlightColor: widget.defaultHighlightColor,
-                  swipeToFlipEnabled: widget.swipeToFlipEnabled,
-                  onOpened: widget.onOpenBook,
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => ReaderScreen(
+                    store: widget.store,
+                    book: book,
+                    animationsEnabled: widget.animationsEnabled,
+                    defaultHighlightColor: widget.defaultHighlightColor,
+                    swipeToFlipEnabled: widget.swipeToFlipEnabled,
+                    onOpened: widget.onOpenBook,
+                  ),
                 ),
-              ));
+              );
             });
           }
         }
@@ -291,6 +327,8 @@ class _BootState extends State<_Boot> {
           transcriptionPerformance: widget.transcriptionPerformance,
           onTranscriptionPerformanceChanged:
               widget.onTranscriptionPerformanceChanged,
+          transcriptionModel: widget.transcriptionModel,
+          onTranscriptionModelChanged: widget.onTranscriptionModelChanged,
           onOpenBook: widget.onOpenBook,
         );
       },
