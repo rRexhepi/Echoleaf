@@ -55,8 +55,8 @@ targets:
       properties:
         CFBundleDisplayName: "Echoleaf"
         CFBundleName: "Echoleaf"
-        CFBundleShortVersionString: "0.2.2"
-        CFBundleVersion: "14"
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "15"
         LSRequiresIPhoneOS: true
         LSApplicationCategoryType: public.app-category.education
         UIFileSharingEnabled: true
@@ -123,8 +123,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.rexhep.InkAndEcho
         PRODUCT_NAME: InkAndEcho
-        MARKETING_VERSION: "0.2.2"
-        CURRENT_PROJECT_VERSION: "14"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "15"
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
