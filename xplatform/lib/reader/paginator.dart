@@ -1,22 +1,9 @@
 import '../alignment/aligner.dart';
 
-// Mirrors `_wordSeparatorCodeUnits` in `alignment/aligner.dart` (the 26 BMP
-// whitespace/newline scalars matching Foundation's `.whitespacesAndNewlines`;
-// includes U+0085 NEL and U+200B ZWSP, excludes U+FEFF BOM). Used for exact
-// read-along word-offset accounting and word-to-character span lookups.
-const _kWordSeparatorCodeUnits = <int>{
-  0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020, 0x0085, 0x00A0, 0x1680,
-  0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008,
-  0x2009, 0x200A, 0x200B, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
-};
-
 final RegExp _kParagraphBreakRe = RegExp(r'\n\s*\n');
 final RegExp _kSoftWrapRe = RegExp(r'\s*\n\s*');
 final RegExp _kWhitespaceRunRe = RegExp(r'\s+');
 final RegExp _kLeadingWhitespaceRe = RegExp(r'^\s*');
-
-bool isWordSeparatorCodeUnit(int codeUnit) =>
-    _kWordSeparatorCodeUnits.contains(codeUnit);
 
 /// A display-normalized paragraph alongside its exact 0-based starting word
 /// index in `tokenizeWords(segment.text)`.

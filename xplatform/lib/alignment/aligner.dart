@@ -304,14 +304,14 @@ const _wordSeparatorCodeUnits = <int>{
   0x2009, 0x200A, 0x200B, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
 };
 
-bool _isWordSeparator(int codeUnit) =>
+bool isWordSeparatorCodeUnit(int codeUnit) =>
     _wordSeparatorCodeUnits.contains(codeUnit);
 
 List<String> tokenizeWords(String text) {
   final words = <String>[];
   var start = -1;
   for (var i = 0; i < text.length; i++) {
-    if (_isWordSeparator(text.codeUnitAt(i))) {
+    if (isWordSeparatorCodeUnit(text.codeUnitAt(i))) {
       if (start >= 0) {
         words.add(text.substring(start, i));
         start = -1;
@@ -338,11 +338,10 @@ String _normalizeWord(String w) => w
 
 /// Approximate sentence boundary detection. Foundation's
 /// `enumerateSubstrings(.bySentences)` is locale-aware and ICU-backed; Dart's
-/// stdlib has no equivalent. This regex-based version handles the common
-/// English cases (`.`/`!`/`?` followed by whitespace and a capital). It will
-/// diverge from Foundation on dialogue, abbreviations, and non-Latin scripts.
-/// Acceptable for Phase 1 because sentence anchors only feed sentence-level
-/// highlighting, which is currently disabled at non-1x rate anyway.
+/// stdlib has no equivalent. This punctuation scan handles common English
+/// cases (`.`/`!`/`?` followed by optional closing quotes/parens and
+/// whitespace) and will diverge from Foundation on dialogue, abbreviations,
+/// and non-Latin scripts.
 List<WordIndexRange> sentenceWordRanges(String text) {
   final sentenceCharRanges = <List<int>>[];
   var sentenceStart = 0;
@@ -354,10 +353,11 @@ List<WordIndexRange> sentenceWordRanges(String text) {
           text[j] == '”' || text[j] == '’' || text[j] == ')')) {
         j++;
       }
-      final hasWs = j < text.length && _isWordSeparator(text.codeUnitAt(j));
+      final hasWs =
+          j < text.length && isWordSeparatorCodeUnit(text.codeUnitAt(j));
       if (hasWs || j >= text.length) {
         sentenceCharRanges.add([sentenceStart, j]);
-        while (j < text.length && _isWordSeparator(text.codeUnitAt(j))) {
+        while (j < text.length && isWordSeparatorCodeUnit(text.codeUnitAt(j))) {
           j++;
         }
         sentenceStart = j;
@@ -373,7 +373,7 @@ List<WordIndexRange> sentenceWordRanges(String text) {
   var inWord = false;
   var wordStart = 0;
   for (var i = 0; i < text.length; i++) {
-    final isWs = _isWordSeparator(text.codeUnitAt(i));
+    final isWs = isWordSeparatorCodeUnit(text.codeUnitAt(i));
     if (isWs) {
       if (inWord) {
         wordCharSpans.add([wordStart, i]);
