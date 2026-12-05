@@ -280,7 +280,19 @@ struct ImportService {
         try Task.checkCancellation()
 
         let files = FileManager.default
-        let stagingDirectory = bookDir.appendingPathComponent("attach-\(UUID().uuidString)", isDirectory: true)
+        let stagingPrefix = "attach-"
+        let directoryKeys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        if let entries = try? files.contentsOfDirectory(at: bookDir, includingPropertiesForKeys: Array(directoryKeys)) {
+            for entry in entries {
+                let name = entry.lastPathComponent
+                guard name.hasPrefix(stagingPrefix),
+                      UUID(uuidString: String(name.dropFirst(stagingPrefix.count))) != nil,
+                      let values = try? entry.resourceValues(forKeys: directoryKeys),
+                      values.isDirectory == true, values.isSymbolicLink == false else { continue }
+                try? files.removeItem(at: entry)
+            }
+        }
+        let stagingDirectory = bookDir.appendingPathComponent(stagingPrefix + UUID().uuidString, isDirectory: true)
         try files.createDirectory(at: stagingDirectory, withIntermediateDirectories: false)
         var discardStagingDirectory = true
         defer { if discardStagingDirectory { try? files.removeItem(at: stagingDirectory) } }
