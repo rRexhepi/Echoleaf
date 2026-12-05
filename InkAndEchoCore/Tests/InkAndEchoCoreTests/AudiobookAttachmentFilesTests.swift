@@ -96,6 +96,23 @@ struct AudiobookAttachmentFilesTests {
         #expect(files.fileExists(atPath: chapters.path))
     }
 
+    @Test func replacingLegacyUppercaseExtensionKeepsNewAudio() throws {
+        let book = try makeBookDirectory()
+        let files = FileManager.default
+        defer { try? files.removeItem(at: book) }
+        let old = book.appendingPathComponent("audiobook.M4B")
+        let incoming = book.appendingPathComponent("incoming-audio")
+        let attached = book.appendingPathComponent("audiobook.m4b")
+        try Data("legacy audio".utf8).write(to: old)
+        try Data("replacement".utf8).write(to: incoming)
+
+        try AudiobookAttachmentFiles.install(audio: incoming, at: attached, sidecars: []) {}
+        AudiobookAttachmentFiles.removeSupersededAudio(beside: attached)
+
+        #expect(try Data(contentsOf: attached) == Data("replacement".utf8))
+        #expect(try files.contentsOfDirectory(atPath: book.path).count == 1)
+    }
+
     private func makeBookDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

@@ -174,7 +174,9 @@ public struct SyncBackup: Codable, Sendable {
         if digest != audio.sha256 {
             if audio.partsSha256 == nil,
                ConvertedAudiobookSource.originalDigest(beside: url, matching: digest) == audio.sha256 {
-                try verifyAudioDuration(at: url)
+                // Older backups can lack a measured duration. Both file
+                // digests still have to match the conversion's sidecar.
+                if audio.durationSeconds > 0 { try verifyAudioDuration(at: url) }
             } else {
                 try verifyMultipartAudio(at: url)
             }

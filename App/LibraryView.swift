@@ -54,8 +54,7 @@ struct LibraryView: View {
             }
             .fileImporter(
                 isPresented: $showingImporter,
-                allowedContentTypes: (EBookImporterRegistry.supportedExtensions + EBookImporterRegistry.scrivenerExtensions)
-                    .compactMap { UTType(filenameExtension: $0) }
+                allowedContentTypes: ebookContentTypes
             ) { result in
                 handleImportPicker(result)
             }
@@ -252,6 +251,15 @@ struct LibraryView: View {
             }
         }
         .background(Theme.canvas)
+    }
+
+    private var ebookContentTypes: [UTType] {
+        let extensions = EBookImporterRegistry.supportedExtensions + EBookImporterRegistry.scrivenerExtensions
+        let fileTypes = extensions.compactMap { UTType(filenameExtension: $0) }
+        // Extension lookup defaults to public.data and can miss a Scrivener package.
+        let projectType = UTType("com.literatureandlatte.scrivener3.scriv")
+        // Let the importer explain unknown regular files.
+        return [.data] + fileTypes + [projectType].compactMap { $0 }
     }
 
     private var gridColumns: [GridItem] {

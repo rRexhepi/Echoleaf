@@ -70,6 +70,7 @@ public enum AudiobookFileError: LocalizedError, Equatable {
     case copyProtected(String)
     case sourceUnavailable(String)
     case unreadable(String)
+    case preparationFailed(String)
     case storageFull
 
     public var errorDescription: String? {
@@ -88,9 +89,17 @@ public enum AudiobookFileError: LocalizedError, Equatable {
             return "“\(name)” couldn't be opened. Make sure the file is downloaded and available."
         case .unreadable(let name):
             return "“\(name)” can't be read as audio."
+        case .preparationFailed(let name):
+            return "“\(name)” couldn't be prepared for playback."
         case .storageFull:
             return "There isn't enough storage to attach this audiobook."
         }
+    }
+
+    public static func preparationFailure(_ error: Error, source: URL) -> AudiobookFileError {
+        if let error = error as? AudiobookFileError { return error }
+        if isOutOfStorage(error) { return .storageFull }
+        return .preparationFailed(source.lastPathComponent)
     }
 
     public static func readFailure(_ error: Error, source: URL) -> AudiobookFileError {

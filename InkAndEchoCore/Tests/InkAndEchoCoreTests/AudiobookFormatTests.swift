@@ -73,17 +73,66 @@ struct AudiobookFormatTests {
     }
 
     @Test(arguments: ["ogg", "opus"], [true, false])
-    func convertsOggToReadableM4A(ext: String, lossless: Bool) async throws {
+    func convertsOggToCompactAAC(ext: String, forStitching: Bool) async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let source = try fixture("tone", ext)
         let output = directory.appendingPathComponent("converted.m4a")
-        try await OggAudiobookConverter.convert(source, to: output, lossless: lossless) { _ in }
+        try await OggAudiobookConverter.convert(source, to: output, forStitching: forStitching) { _ in }
         let duration = try AudiobookFormat.readableDuration(of: output, reporting: source)
-        #expect(abs(duration - 0.5) < 0.05)
+        let assetDuration = try await AVURLAsset(url: output).load(.duration)
+        #expect(abs(duration - 0.5) < 0.001)
+        #expect(abs(assetDuration.seconds - duration) < 0.001)
         let reader = try AVAudioFile(forReading: output)
         #expect(reader.processingFormat.channelCount == (ext == "ogg" ? 2 : 1))
-        #expect(reader.fileFormat.streamDescription.pointee.mFormatID == (lossless ? kAudioFormatAppleLossless : kAudioFormatMPEG4AAC))
+        #expect(reader.fileFormat.streamDescription.pointee.mFormatID == kAudioFormatMPEG4AAC)
+    }
+
+    @Test(arguments: [true, false])
+    func unusualSampleRateUsesALACWithoutResampling(forStitching: Bool) async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try fixture("high-rate", "ogg")
+        let output = directory.appendingPathComponent("converted.m4a")
+        try await OggAudiobookConverter.convert(source, to: output, forStitching: forStitching) { _ in }
+        let reader = try AVAudioFile(forReading: output)
+        #expect(reader.fileFormat.streamDescription.pointee.mFormatID == kAudioFormatAppleLossless)
+        #expect(reader.processingFormat.sampleRate == 96_000)
+        #expect(reader.length == 48_000)
+    }
+
+    @Test func distinguishesUnsupportedAndCorruptOggInputs() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let output = directory.appendingPathComponent("converted.m4a")
+        let corrupt = directory.appendingPathComponent("truncated.ogg")
+        let input = try Data(contentsOf: fixture("tone", "ogg"))
+        try input.prefix(100).write(to: corrupt)
+        let cases: [(URL, AudiobookFileError, String)] = [
+            (try fixture("flac", "ogg"), .unsupportedOggCodec("flac.ogg"), "Ogg files can contain Vorbis or Opus audio"),
+            (try fixture("surround", "opus"), .unsupportedOggStream("surround.opus"), "unsupported sample rate or channel layout"),
+            (corrupt, .unreadable("truncated.ogg"), "can't be read as audio"),
+        ]
+        for (source, error, message) in cases {
+            await #expect(throws: error) {
+                try await OggAudiobookConverter.convert(source, to: output) { _ in }
+            }
+            #expect(error.localizedDescription.contains(message))
+            #expect(!FileManager.default.fileExists(atPath: output.path))
+        }
+    }
+
+    @Test func conversionWriteFailureHasPreparationMessage() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try fixture("tone", "opus")
+        let output = directory.appendingPathComponent("missing/converted.m4a")
+        let error = AudiobookFileError.preparationFailed("tone.opus")
+        await #expect(throws: error) {
+            try await OggAudiobookConverter.convert(source, to: output) { _ in }
+        }
+        #expect(error.localizedDescription.contains("couldn't be prepared for playback"))
+        #expect(AudiobookFileError.preparationFailure(POSIXError(.ENOSPC), source: source) == .storageFull)
     }
 
     @Test func conversionChecksForCancellationBetweenChunks() async throws {
@@ -95,7 +144,7 @@ struct AudiobookFormatTests {
         let resumeDecoding = DispatchSemaphore(value: 0)
         let conversion = Task {
             defer { events.finish() }
-            try await OggAudiobookConverter.convert(source, to: output, lossless: false) { fraction in
+            try await OggAudiobookConverter.convert(source, to: output) { fraction in
                 if fraction < 1 {
                     events.yield()
                     resumeDecoding.wait()

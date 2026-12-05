@@ -152,6 +152,29 @@ struct SyncBackupTests {
         }
     }
 
+    @Test func convertedAudioAcceptsUnknownDurationButRejectsIncorrectMeasuredDuration() throws {
+        let backup = try SyncBackup.decode(fixture(named: "sync-backup-android.inkecho-sync"))
+        let legacy = try modifiedFixture(named: "sync-backup-android.inkecho-sync") { json in
+            var audio = try #require(json["audio"] as? [String: Any])
+            audio["durationSeconds"] = 0
+            json["audio"] = audio
+        }
+        try withAudio(duration: backup.audio.durationSeconds + 1.25) { audioURL, cache in
+            let sidecar = ConvertedAudiobookSource.sidecar(in: audioURL.deletingLastPathComponent())
+            try ConvertedAudiobookSource(sourceSHA256: backup.audio.sha256, convertedSHA256: sha256(ofFileAt: audioURL))
+                .write(to: sidecar)
+            #expect(throws: SyncBackupError.audioMismatch) {
+                try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
+            }
+            let restored = try legacy.restore(forAudioAt: audioURL, input: input, cache: cache)
+            #expect(restored.alignment.words == backup.alignment.words)
+            try FileManager.default.removeItem(at: sidecar)
+            #expect(throws: SyncBackupError.audioMismatch) {
+                try legacy.restore(forAudioAt: audioURL, input: input, cache: cache)
+            }
+        }
+    }
+
     @Test func rejectsReorderedPartsOrDurationsAtLeastOneSecondApart() throws {
         let backup = try SyncBackup.decode(fixture())
         let parts = try #require(backup.audio.partsSha256)
@@ -429,8 +452,10 @@ struct SyncBackupTests {
         try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    private func modifiedFixture(_ edit: (inout [String: Any]) throws -> Void) throws -> SyncBackup {
-        var json = try jsonObject(fixture())
+    private func modifiedFixture(
+        named name: String = "sync-backup.inkecho-sync", _ edit: (inout [String: Any]) throws -> Void
+    ) throws -> SyncBackup {
+        var json = try jsonObject(fixture(named: name))
         try edit(&json)
         return try SyncBackup.decode(JSONSerialization.data(withJSONObject: json))
     }

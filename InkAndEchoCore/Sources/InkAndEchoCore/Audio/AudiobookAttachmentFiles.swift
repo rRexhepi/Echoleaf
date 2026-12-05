@@ -34,11 +34,14 @@ public enum AudiobookAttachmentFiles {
         let files = FileManager.default
         let directory = attachedAudio.deletingLastPathComponent().resolvingSymlinksInPath()
         guard let entries = try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
-        // The listing may spell a symlink path differently. The filename
-        // identifies the installed file among its siblings.
-        for entry in entries where entry.lastPathComponent.hasPrefix("audiobook.")
-            && entry.lastPathComponent != attachedAudio.lastPathComponent {
-            try? files.removeItem(at: entry)
+        let name = attachedAudio.lastPathComponent
+        // APFS can retain the old casing when rename replaces an entry.
+        // Prefer the exact name so a separate legacy file can still be retired.
+        let exactNameIsListed = entries.contains { $0.lastPathComponent == name }
+        for entry in entries where entry.lastPathComponent.hasPrefix("audiobook.") {
+            let entryName = entry.lastPathComponent
+            let isAttached = exactNameIsListed ? entryName == name : entryName.caseInsensitiveCompare(name) == .orderedSame
+            if !isAttached { try? files.removeItem(at: entry) }
         }
     }
 

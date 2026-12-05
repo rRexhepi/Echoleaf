@@ -196,7 +196,7 @@ struct ImportService {
             let asset: AVURLAsset
             if AudiobookFormat.requiresConversion(source) {
                 let decoded = staging.appendingPathComponent("part-\(index).m4a")
-                try await OggAudiobookConverter.convert(source, to: decoded, lossless: true) { fraction in
+                try await OggAudiobookConverter.convert(source, to: decoded, forStitching: true) { fraction in
                     progress(preparationShare * (Double(index) + fraction) / Double(urls.count))
                 }
                 asset = AVURLAsset(url: decoded)
@@ -268,12 +268,17 @@ struct ImportService {
     ) async throws -> ConvertedAudiobookSource {
         let snapshot = staging.appendingPathComponent(source.lastPathComponent)
         try await copyAudio(source, to: snapshot)
-        try await OggAudiobookConverter.convert(snapshot, to: incoming, lossless: false) { progress(0.95 * $0) }
-        let converted = try ConvertedAudiobookSource(
-            sourceSHA256: sha256(ofFileAt: snapshot), convertedSHA256: sha256(ofFileAt: incoming)
-        )
-        progress(1)
-        return converted
+        try await OggAudiobookConverter.convert(snapshot, to: incoming) { progress(0.95 * $0) }
+        do {
+            let converted = try ConvertedAudiobookSource(
+                sourceSHA256: sha256(ofFileAt: snapshot), convertedSHA256: sha256(ofFileAt: incoming)
+            )
+            progress(1)
+            return converted
+        } catch {
+            try Task.checkCancellation()
+            throw AudiobookFileError.preparationFailure(error, source: source)
+        }
     }
 
     private nonisolated static func partTitle(for asset: AVAsset, fallback url: URL) async -> String {
