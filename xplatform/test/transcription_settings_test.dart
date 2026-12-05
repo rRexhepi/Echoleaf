@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_service.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
@@ -20,6 +22,98 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _EmptyLibraryStorage extends LibraryStorage {
   @override
   Future<List<StoredBook>> loadAll() async => const [];
+}
+
+class _FakeForegroundTaskClient implements AndroidForegroundTaskClient {
+  _FakeForegroundTaskClient({this.saveDataHandler, this.startServiceHandler});
+
+  final Future<bool> Function(String key, Object value)? saveDataHandler;
+  final Future<ServiceRequestResult> Function(
+    _FakeForegroundTaskClient client,
+    String? savedRequestRaw,
+  )?
+  startServiceHandler;
+
+  final Map<String, Object> storedData = {};
+  final List<Function(Object)> _callbacks = [];
+  bool running = false;
+  int startCalls = 0;
+  int stopCalls = 0;
+  int activeStarts = 0;
+  int maxConcurrentStarts = 0;
+
+  void emitToMain(Map<String, Object?> payload) {
+    final encoded = jsonEncode(payload);
+    for (final cb in List<Function(Object)>.of(_callbacks)) {
+      cb(encoded);
+    }
+  }
+
+  @override
+  void init() {}
+
+  @override
+  Future<NotificationPermission> checkNotificationPermission() async =>
+      NotificationPermission.granted;
+
+  @override
+  Future<NotificationPermission> requestNotificationPermission() async =>
+      NotificationPermission.granted;
+
+  @override
+  Future<bool> saveData({required String key, required Object value}) async {
+    if (saveDataHandler != null) {
+      final ok = await saveDataHandler!(key, value);
+      if (!ok) return false;
+    }
+    storedData[key] = value;
+    return true;
+  }
+
+  @override
+  Future<ServiceRequestResult> startService({
+    required int serviceId,
+    required String notificationTitle,
+    required String notificationText,
+    required Function callback,
+  }) async {
+    startCalls++;
+    activeStarts++;
+    if (activeStarts > maxConcurrentStarts) {
+      maxConcurrentStarts = activeStarts;
+    }
+    running = true;
+    final raw = storedData[kTranscriptionRequestTaskKey] as String?;
+    if (startServiceHandler != null) {
+      final result = await startServiceHandler!(this, raw);
+      if (result is ServiceRequestFailure) {
+        running = false;
+        activeStarts--;
+      }
+      return result;
+    }
+    return const ServiceRequestSuccess();
+  }
+
+  @override
+  Future<bool> isRunningService() async => running;
+
+  @override
+  Future<void> stopService() async {
+    stopCalls++;
+    if (running) {
+      running = false;
+      activeStarts--;
+    }
+  }
+
+  @override
+  void addTaskDataCallback(Function(Object) callback) =>
+      _callbacks.add(callback);
+
+  @override
+  void removeTaskDataCallback(Function(Object) callback) =>
+      _callbacks.remove(callback);
 }
 
 class _RecordingAlignmentService extends AlignmentService {
@@ -440,46 +534,43 @@ void main() {
     );
 
     test(
-      'serializes Android foreground service ownership across concurrent books with atomic requests',
+      'serializes Android foreground service ownership, emits waiting stage, and writes atomic requests',
       () async {
         final service = _RecordingAlignmentService(storage: storage);
         final firstEntered = Completer<void>();
         final releaseFirst = Completer<void>();
-        var activeOwners = 0;
-        var maxConcurrentOwners = 0;
         final observedRequests = <TranscriptionTaskRequest>[];
 
-        final store = LibraryStore(
-          alignment: service,
-          transcriptionModel: TranscriptionModel.fast,
-          androidForegroundRunner: (book, job, request) async {
-            activeOwners++;
-            if (activeOwners > maxConcurrentOwners) {
-              maxConcurrentOwners = activeOwners;
-            }
-            // Verify atomic round-trip matches the immutable job.model.
-            final decoded = TranscriptionTaskRequest.decode(request.encode())!;
-            expect(decoded.bookId, book.id);
-            expect(decoded.model, job.model);
-            observedRequests.add(decoded);
-            try {
-              if (book.id == 'book-a') {
+        final client = _FakeForegroundTaskClient(
+          startServiceHandler: (c, raw) async {
+            final req = TranscriptionTaskRequest.decode(raw)!;
+            observedRequests.add(req);
+            unawaited(() async {
+              if (req.bookId == 'book-a') {
                 firstEntered.complete();
                 await releaseFirst.future;
               }
+              final book = (await storage.find(req.bookId))!;
               await storage.writeAlignment(
                 book,
                 AlignmentMap(
                   words: const [],
                   sentences: const [],
                   createdAt: DateTime.utc(2026),
-                  modelIdentifier: decoded.model.modelIdentifier,
+                  modelIdentifier: req.model.modelIdentifier,
                 ),
               );
-            } finally {
-              activeOwners--;
-            }
+              c.emitToMain({'event': 'done', 'bookId': req.bookId});
+            }());
+            return const ServiceRequestSuccess();
           },
+        );
+
+        final store = LibraryStore(
+          alignment: service,
+          transcriptionModel: TranscriptionModel.fast,
+          foregroundTaskClient: client,
+          androidServicePollInterval: const Duration(milliseconds: 10),
         );
         addTearDown(store.dispose);
 
@@ -491,16 +582,20 @@ void main() {
           bookB,
           model: TranscriptionModel.standard,
         );
-        // Mutating the global setting while both jobs are active/queued must
-        // not alter either job's snapshotted model.
+        final jobBStages = <String>[jobB.lastStage.label];
+        final subB = jobB.stream.listen((s) => jobBStages.add(s.label));
+        addTearDown(subB.cancel);
+
+        // Mutating global setting while jobs are active/queued must not alter
+        // either job's snapshotted model.
         store.setTranscriptionModel(TranscriptionModel.standard);
 
         await firstEntered.future;
-        // Book B must wait until Book A releases the foreground service slot.
         await Future<void>.delayed(const Duration(milliseconds: 20));
         expect(observedRequests, hasLength(1));
         expect(observedRequests.single.bookId, 'book-a');
         expect(observedRequests.single.model, TranscriptionModel.fast);
+        expect(jobBStages, contains('Waiting for another alignment…'));
 
         releaseFirst.complete();
         await Future.wait([
@@ -509,7 +604,8 @@ void main() {
         ]);
         await Future<void>.delayed(Duration.zero);
 
-        expect(maxConcurrentOwners, 1);
+        expect(client.maxConcurrentStarts, 1);
+        expect(service.calls, isEmpty);
         expect(observedRequests.map((r) => (r.bookId, r.model)).toList(), [
           ('book-a', TranscriptionModel.fast),
           ('book-b', TranscriptionModel.standard),
@@ -526,38 +622,264 @@ void main() {
     );
 
     test(
-      'Android foreground fallback keeps immutable job.model after global setting changes',
+      'saveData returning false skips startService and keeps inline fallback inside the Android queue with immutable job.model',
       () async {
-        final service = _RecordingAlignmentService(storage: storage);
-        final failForeground = Completer<void>();
+        final inlineGate = Completer<void>();
+        final service = _RecordingAlignmentService(
+          storage: storage,
+          gates: [inlineGate],
+        );
+        var saveAttempts = 0;
+        final secondStarted = Completer<void>();
+
+        final client = _FakeForegroundTaskClient(
+          saveDataHandler: (key, value) async {
+            saveAttempts++;
+            return saveAttempts > 1;
+          },
+          startServiceHandler: (c, raw) async {
+            final req = TranscriptionTaskRequest.decode(raw)!;
+            secondStarted.complete();
+            unawaited(() async {
+              final book = (await storage.find(req.bookId))!;
+              await storage.writeAlignment(
+                book,
+                AlignmentMap(
+                  words: const [],
+                  sentences: const [],
+                  createdAt: DateTime.utc(2026),
+                  modelIdentifier: req.model.modelIdentifier,
+                ),
+              );
+              c.emitToMain({'event': 'done', 'bookId': req.bookId});
+            }());
+            return const ServiceRequestSuccess();
+          },
+        );
 
         final store = LibraryStore(
           alignment: service,
           transcriptionModel: TranscriptionModel.fast,
-          androidForegroundRunner: (book, job, request) async {
-            await failForeground.future;
-            throw StateError('foreground service unavailable');
-          },
+          foregroundTaskClient: client,
+          androidServicePollInterval: const Duration(milliseconds: 10),
         );
         addTearDown(store.dispose);
 
-        final book = await addBook(store, id: 'book-fallback');
-        final job = store.startAlignment(book);
-        // Change global setting before foreground fails and falls back inline.
+        final bookA = await addBook(store, id: 'book-save-fail');
+        final bookB = await addBook(store, id: 'book-queued');
+
+        final jobA = store.startAlignment(bookA);
+        final jobB = store.startAlignment(
+          bookB,
+          model: TranscriptionModel.standard,
+        );
         store.setTranscriptionModel(TranscriptionModel.standard);
-        failForeground.complete();
+
+        // Wait for bookA's saveData(false) -> inline fallback to enter alignBook.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(client.startCalls, 0);
+        expect(service.calls, [
+          (bookId: 'book-save-fail', model: TranscriptionModel.fast),
+        ]);
+        // Book B must stay queued while Book A's inline fallback holds the slot.
+        expect(secondStarted.isCompleted, isFalse);
+
+        inlineGate.complete();
+        await Future.wait([
+          jobA.stream.drain<void>(),
+          jobB.stream.drain<void>(),
+        ]);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(jobA.failed, isFalse);
+        expect(jobB.failed, isFalse);
+        expect(client.startCalls, 1);
+        expect(
+          (await store.loadAlignment(store.latestBook(bookA)))!.modelIdentifier,
+          TranscriptionModel.fast.modelIdentifier,
+        );
+        expect(
+          (await store.loadAlignment(store.latestBook(bookB)))!.modelIdentifier,
+          TranscriptionModel.standard.modelIdentifier,
+        );
+      },
+    );
+
+    test(
+      'startService failure falls back inline with immutable job.model',
+      () async {
+        final service = _RecordingAlignmentService(storage: storage);
+        final client = _FakeForegroundTaskClient(
+          startServiceHandler: (c, raw) async =>
+              ServiceRequestFailure(error: StateError('cannot start service')),
+        );
+        final store = LibraryStore(
+          alignment: service,
+          transcriptionModel: TranscriptionModel.fast,
+          foregroundTaskClient: client,
+          androidServicePollInterval: const Duration(milliseconds: 10),
+        );
+        addTearDown(store.dispose);
+
+        final book = await addBook(store, id: 'book-start-fail');
+        final job = store.startAlignment(book);
+        store.setTranscriptionModel(TranscriptionModel.standard);
 
         await job.stream.drain<void>();
         await Future<void>.delayed(Duration.zero);
 
         expect(job.failed, isFalse);
-        expect(job.model, TranscriptionModel.fast);
         expect(service.calls, [
-          (bookId: 'book-fallback', model: TranscriptionModel.fast),
+          (bookId: 'book-start-fail', model: TranscriptionModel.fast),
         ]);
+      },
+    );
+
+    test(
+      'started service alignment error surfaces once without inline rerun and releases the slot',
+      () async {
+        final service = _RecordingAlignmentService(storage: storage);
+        final client = _FakeForegroundTaskClient(
+          startServiceHandler: (c, raw) async {
+            final req = TranscriptionTaskRequest.decode(raw)!;
+            unawaited(() async {
+              await Future<void>.delayed(const Duration(milliseconds: 5));
+              if (req.bookId == 'book-err') {
+                // Also covers null bookId errors from onStart/onDestroy.
+                c.emitToMain({
+                  'event': 'error',
+                  'bookId': null,
+                  'message': 'corrupt audio stream',
+                });
+                return;
+              }
+              final book = (await storage.find(req.bookId))!;
+              await storage.writeAlignment(
+                book,
+                AlignmentMap(
+                  words: const [],
+                  sentences: const [],
+                  createdAt: DateTime.utc(2026),
+                  modelIdentifier: req.model.modelIdentifier,
+                ),
+              );
+              c.emitToMain({'event': 'done', 'bookId': req.bookId});
+            }());
+            return const ServiceRequestSuccess();
+          },
+        );
+
+        final store = LibraryStore(
+          alignment: service,
+          transcriptionModel: TranscriptionModel.fast,
+          foregroundTaskClient: client,
+          androidServicePollInterval: const Duration(milliseconds: 10),
+        );
+        addTearDown(store.dispose);
+
+        final bookErr = await addBook(store, id: 'book-err');
+        final bookNext = await addBook(store, id: 'book-next');
+
+        final jobErr = store.startAlignment(bookErr);
+        final jobNext = store.startAlignment(
+          bookNext,
+          model: TranscriptionModel.standard,
+        );
+
+        await expectLater(
+          jobErr.stream.drain<void>(),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('corrupt audio stream'),
+            ),
+          ),
+        );
+        await jobNext.stream.drain<void>();
+        await Future<void>.delayed(Duration.zero);
+
+        expect(jobErr.failed, isTrue);
+        expect(jobNext.failed, isFalse);
+        expect(service.calls, isEmpty);
         expect(
-          (await store.loadAlignment(store.latestBook(book)))!.modelIdentifier,
-          TranscriptionModel.fast.modelIdentifier,
+          (await store.loadAlignment(
+            store.latestBook(bookNext),
+          ))!.modelIdentifier,
+          TranscriptionModel.standard.modelIdentifier,
+        );
+      },
+    );
+
+    test(
+      'detects silent service disappearance, fails once without inline rerun, and releases the slot',
+      () async {
+        final service = _RecordingAlignmentService(storage: storage);
+        final client = _FakeForegroundTaskClient(
+          startServiceHandler: (c, raw) async {
+            final req = TranscriptionTaskRequest.decode(raw)!;
+            unawaited(() async {
+              await Future<void>.delayed(const Duration(milliseconds: 5));
+              if (req.bookId == 'book-killed') {
+                // Simulate OS process death: service stops with no done/error.
+                c.running = false;
+                c.activeStarts--;
+                return;
+              }
+              final book = (await storage.find(req.bookId))!;
+              await storage.writeAlignment(
+                book,
+                AlignmentMap(
+                  words: const [],
+                  sentences: const [],
+                  createdAt: DateTime.utc(2026),
+                  modelIdentifier: req.model.modelIdentifier,
+                ),
+              );
+              c.emitToMain({'event': 'done', 'bookId': req.bookId});
+            }());
+            return const ServiceRequestSuccess();
+          },
+        );
+
+        final store = LibraryStore(
+          alignment: service,
+          transcriptionModel: TranscriptionModel.fast,
+          foregroundTaskClient: client,
+          androidServicePollInterval: const Duration(milliseconds: 10),
+        );
+        addTearDown(store.dispose);
+
+        final bookKilled = await addBook(store, id: 'book-killed');
+        final bookAfter = await addBook(store, id: 'book-after');
+
+        final jobKilled = store.startAlignment(bookKilled);
+        final jobAfter = store.startAlignment(
+          bookAfter,
+          model: TranscriptionModel.standard,
+        );
+
+        await expectLater(
+          jobKilled.stream.drain<void>(),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('stopped unexpectedly'),
+            ),
+          ),
+        );
+        await jobAfter.stream.drain<void>();
+        await Future<void>.delayed(Duration.zero);
+
+        expect(jobKilled.failed, isTrue);
+        expect(jobAfter.failed, isFalse);
+        expect(service.calls, isEmpty);
+        expect(
+          (await store.loadAlignment(
+            store.latestBook(bookAfter),
+          ))!.modelIdentifier,
+          TranscriptionModel.standard.modelIdentifier,
         );
       },
     );

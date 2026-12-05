@@ -62,6 +62,92 @@ class AlignmentJob extends ChangeNotifier {
   }
 }
 
+/// Thin seam over [FlutterForegroundTask] so Android foreground lifecycle
+/// (setup failure fallback, started-service errors, process disappearance,
+/// and slot serialization) can be tested against the production path.
+@visibleForTesting
+abstract class AndroidForegroundTaskClient {
+  void init();
+  Future<NotificationPermission> checkNotificationPermission();
+  Future<NotificationPermission> requestNotificationPermission();
+  Future<bool> saveData({required String key, required Object value});
+  Future<ServiceRequestResult> startService({
+    required int serviceId,
+    required String notificationTitle,
+    required String notificationText,
+    required Function callback,
+  });
+  Future<bool> isRunningService();
+  Future<void> stopService();
+  void addTaskDataCallback(Function(Object) callback);
+  void removeTaskDataCallback(Function(Object) callback);
+}
+
+class _FlutterForegroundTaskClient implements AndroidForegroundTaskClient {
+  @override
+  void init() {
+    FlutterForegroundTask.init(
+      androidNotificationOptions: AndroidNotificationOptions(
+        channelId: 'com.rexhep.inkandecho.transcription',
+        channelName: 'Audiobook transcription',
+        channelDescription:
+            'Progress for the audiobook alignment running in background.',
+        channelImportance: NotificationChannelImportance.LOW,
+        priority: NotificationPriority.LOW,
+      ),
+      iosNotificationOptions: const IOSNotificationOptions(),
+      foregroundTaskOptions: ForegroundTaskOptions(
+        eventAction: ForegroundTaskEventAction.nothing(),
+        autoRunOnBoot: false,
+        autoRunOnMyPackageReplaced: false,
+        allowWakeLock: true,
+        allowWifiLock: false,
+      ),
+    );
+  }
+
+  @override
+  Future<NotificationPermission> checkNotificationPermission() =>
+      FlutterForegroundTask.checkNotificationPermission();
+
+  @override
+  Future<NotificationPermission> requestNotificationPermission() =>
+      FlutterForegroundTask.requestNotificationPermission();
+
+  @override
+  Future<bool> saveData({required String key, required Object value}) =>
+      FlutterForegroundTask.saveData(key: key, value: value);
+
+  @override
+  Future<ServiceRequestResult> startService({
+    required int serviceId,
+    required String notificationTitle,
+    required String notificationText,
+    required Function callback,
+  }) => FlutterForegroundTask.startService(
+    serviceId: serviceId,
+    notificationTitle: notificationTitle,
+    notificationText: notificationText,
+    callback: callback,
+  );
+
+  @override
+  Future<bool> isRunningService() => FlutterForegroundTask.isRunningService;
+
+  @override
+  Future<void> stopService() async {
+    await FlutterForegroundTask.stopService();
+  }
+
+  @override
+  void addTaskDataCallback(Function(Object) callback) =>
+      FlutterForegroundTask.addTaskDataCallback(callback);
+
+  @override
+  void removeTaskDataCallback(Function(Object) callback) =>
+      FlutterForegroundTask.removeTaskDataCallback(callback);
+}
+
 class LibraryStore extends ChangeNotifier {
   final LibraryStorage storage;
   final AlignmentService? _alignment;
@@ -71,12 +157,8 @@ class LibraryStore extends ChangeNotifier {
   final Map<String, AlignmentJob> _alignmentJobs = {};
   final Map<String, Completer<void>> _audioOperations = {};
   final Map<String, Future<void>> _bookWrites = {};
-  final Future<void> Function(
-    StoredBook book,
-    AlignmentJob job,
-    TranscriptionTaskRequest request,
-  )?
-  _androidForegroundRunner;
+  final AndroidForegroundTaskClient? _foregroundTaskClient;
+  final Duration _androidServicePollInterval;
   Future<void>? _androidForegroundQueue;
   bool _loaded = false;
   bool _importing = false;
@@ -87,17 +169,14 @@ class LibraryStore extends ChangeNotifier {
     LibraryStorage? storage,
     AlignmentService? alignment,
     TranscriptionModel transcriptionModel = TranscriptionModel.standard,
+    @visibleForTesting AndroidForegroundTaskClient? foregroundTaskClient,
     @visibleForTesting
-    Future<void> Function(
-      StoredBook book,
-      AlignmentJob job,
-      TranscriptionTaskRequest request,
-    )?
-    androidForegroundRunner,
+    Duration androidServicePollInterval = const Duration(seconds: 2),
   }) : storage = storage ?? alignment?.storage ?? LibraryStorage(),
        _alignment = alignment,
        _transcriptionModel = transcriptionModel,
-       _androidForegroundRunner = androidForegroundRunner;
+       _foregroundTaskClient = foregroundTaskClient,
+       _androidServicePollInterval = androidServicePollInterval;
 
   List<StoredBook> get books => List.unmodifiable(_books);
   bool get isImporting => _importing;
@@ -530,7 +609,7 @@ class LibraryStore extends ChangeNotifier {
     try {
       // Android: foreground service so the OS won't kill the isolate
       // when the app is backgrounded. Other platforms run inline.
-      if (Platform.isAndroid || _androidForegroundRunner != null) {
+      if (Platform.isAndroid || _foregroundTaskClient != null) {
         await _runAlignmentViaForegroundService(book, job);
       } else {
         await _runAlignmentInline(book, job);
@@ -563,10 +642,12 @@ class LibraryStore extends ChangeNotifier {
     }
   }
 
-  /// Serializes Android foreground service ownership so only one alignment job
-  /// writes [kTranscriptionRequestTaskKey], runs service 5552, and stops it at
-  /// a time. Desktop runs inline and never enters this queue.
+  /// Serializes Android alignment ownership so only one job writes
+  /// [kTranscriptionRequestTaskKey], runs service 5552 (or its inline fallback
+  /// after cleanup), and stops the service at a time. Desktop runs inline and
+  /// never enters this queue.
   Future<void> _withAndroidForegroundServiceSlot(
+    AlignmentJob job,
     Future<void> Function() action,
   ) async {
     final previous = _androidForegroundQueue;
@@ -574,6 +655,7 @@ class LibraryStore extends ChangeNotifier {
     _androidForegroundQueue = slot.future;
     try {
       if (previous != null) {
+        job._emit(const AlignStage('Waiting for another alignment…'));
         await previous;
       }
       await action();
@@ -588,73 +670,99 @@ class LibraryStore extends ChangeNotifier {
   Future<void> _runAlignmentViaForegroundService(
     StoredBook book,
     AlignmentJob job,
+  ) => _withAndroidForegroundServiceSlot(job, () async {
+    final fallbackInline = await _runAndroidForegroundAttempt(book, job);
+    if (fallbackInline) {
+      await _runAlignmentInline(book, job);
+    }
+  });
+
+  /// Runs a single Android foreground service attempt while the caller holds
+  /// the foreground slot. Returns `true` ONLY when setup or service startup
+  /// failed before the service ran (allowing an inline fallback with
+  /// [job.model]). Errors reported by a started service or unexpected service
+  /// disappearance are thrown so they surface once without re-running inline.
+  Future<bool> _runAndroidForegroundAttempt(
+    StoredBook book,
+    AlignmentJob job,
   ) async {
-    var fallbackInline = false;
-    await _withAndroidForegroundServiceSlot(() async {
-      final request = TranscriptionTaskRequest(
-        bookId: book.id,
-        model: job.model,
-      );
-      final customRunner = _androidForegroundRunner;
-      if (customRunner != null) {
-        try {
-          await customRunner(book, job, request);
-        } catch (e, st) {
-          debugPrint(
-            'foreground service path threw, falling back inline: $e\n$st',
-          );
-          fallbackInline = true;
-        }
+    final client = _foregroundTaskClient ?? _FlutterForegroundTaskClient();
+    final request = TranscriptionTaskRequest(bookId: book.id, model: job.model);
+    final completer = Completer<void>();
+
+    void callback(Object data) {
+      if (data is! String) return;
+      final Object? decoded;
+      try {
+        decoded = jsonDecode(data);
+      } catch (_) {
         return;
       }
-
-      final completer = Completer<void>();
-      void callback(Object data) {
-        if (data is! String) return;
-        final msg = jsonDecode(data) as Map<String, dynamic>;
-        if (msg['bookId'] != book.id) return;
-        switch (msg['event']) {
-          case 'stage':
-            final fraction = msg['fraction'];
-            job._emit(
-              AlignStage(
-                msg['label'] as String,
-                fraction: fraction is num ? fraction.toDouble() : null,
+      if (decoded is! Map<String, dynamic>) return;
+      final msgBookId = decoded['bookId'];
+      switch (decoded['event']) {
+        case 'stage':
+          if (msgBookId != book.id) return;
+          final label = decoded['label'];
+          if (label is! String) return;
+          final fraction = decoded['fraction'];
+          job._emit(
+            AlignStage(
+              label,
+              fraction: fraction is num ? fraction.toDouble() : null,
+            ),
+          );
+        case 'done':
+          if (msgBookId != book.id) return;
+          if (!completer.isCompleted) completer.complete();
+        case 'error':
+          // Slot ownership guarantees an error with null bookId (e.g. failure
+          // before request decode or unexpected destroy) belongs to this job.
+          if (msgBookId != null && msgBookId != book.id) return;
+          if (!completer.isCompleted) {
+            final message = decoded['message'];
+            completer.completeError(
+              StateError(
+                message is String && message.isNotEmpty
+                    ? message
+                    : 'Background alignment failed.',
               ),
             );
-          case 'done':
-            if (!completer.isCompleted) completer.complete();
-          case 'error':
-            if (!completer.isCompleted) {
-              completer.completeError(StateError(msg['message'] as String));
-            }
-        }
+          }
       }
+    }
 
-      var serviceActive = false;
-      FlutterForegroundTask.addTaskDataCallback(callback);
+    var shouldEnsureStopped = false;
+    Timer? watchdog;
+    client.addTaskDataCallback(callback);
+    try {
+      // Phase 1: service setup and start. Failures here fall back inline.
       try {
-        await _ensureForegroundServiceInitialized();
-        final permission =
-            await FlutterForegroundTask.checkNotificationPermission();
+        _ensureForegroundServiceInitialized(client);
+        final permission = await client.checkNotificationPermission();
         if (permission != NotificationPermission.granted) {
-          final granted =
-              await FlutterForegroundTask.requestNotificationPermission();
+          final granted = await client.requestNotificationPermission();
           if (granted != NotificationPermission.granted) {
             // Without notification grant the OS rejects the service silently;
             // fall back inline using the snapshotted job.model.
-            fallbackInline = true;
-            return;
+            unawaited(completer.future.then<void>((_) {}, onError: (_) {}));
+            return true;
           }
         }
         // MethodChannel args don't reach TaskHandler.onStart; round-trip
-        // bookId + model as one atomic request under a single key.
-        await FlutterForegroundTask.saveData(
+        // bookId + model as one atomic request under a single key. If saving
+        // fails, do not start the service (that would run a stale request).
+        final saved = await client.saveData(
           key: kTranscriptionRequestTaskKey,
           value: request.encode(),
         );
-        serviceActive = true;
-        final result = await FlutterForegroundTask.startService(
+        if (!saved) {
+          debugPrint('foreground service request saveData returned false');
+          unawaited(completer.future.then<void>((_) {}, onError: (_) {}));
+          return true;
+        }
+        shouldEnsureStopped = true;
+        final result = await client.startService(
           serviceId: 5552,
           notificationTitle: 'Aligning audiobook',
           notificationText: 'Preparing ${book.title}',
@@ -662,48 +770,73 @@ class LibraryStore extends ChangeNotifier {
         );
         if (result is ServiceRequestFailure) {
           debugPrint('foreground service start failed: ${result.error}');
-          fallbackInline = true;
-          return;
+          unawaited(completer.future.then<void>((_) {}, onError: (_) {}));
+          return true;
         }
-        await completer.future;
       } catch (e, st) {
         debugPrint(
-          'foreground service path threw, falling back inline: $e\n$st',
+          'foreground service setup/start threw, falling back inline: $e\n$st',
         );
-        fallbackInline = true;
-      } finally {
-        FlutterForegroundTask.removeTaskDataCallback(callback);
-        if (serviceActive && await FlutterForegroundTask.isRunningService) {
-          await FlutterForegroundTask.stopService();
+        unawaited(completer.future.then<void>((_) {}, onError: (_) {}));
+        return true;
+      }
+
+      // Phase 2: service is running. Actual alignment errors or unexpected
+      // service disappearance surface once without re-running inline.
+      if (!completer.isCompleted) {
+        var notRunningPolls = 0;
+        var polling = false;
+        watchdog = Timer.periodic(_androidServicePollInterval, (_) async {
+          if (completer.isCompleted || polling) return;
+          polling = true;
+          try {
+            final running = await client.isRunningService();
+            if (completer.isCompleted) return;
+            if (running) {
+              notRunningPolls = 0;
+            } else {
+              notRunningPolls++;
+              if (notRunningPolls >= 2) {
+                completer.completeError(
+                  StateError(
+                    'Background alignment service stopped unexpectedly.',
+                  ),
+                );
+              }
+            }
+          } catch (e) {
+            if (!completer.isCompleted) {
+              completer.completeError(
+                StateError('Could not verify background alignment service: $e'),
+              );
+            }
+          } finally {
+            polling = false;
+          }
+        });
+      }
+
+      await completer.future;
+      return false;
+    } finally {
+      watchdog?.cancel();
+      client.removeTaskDataCallback(callback);
+      if (shouldEnsureStopped) {
+        try {
+          if (await client.isRunningService()) {
+            await client.stopService();
+          }
+        } catch (e, st) {
+          debugPrint('foreground service stop failed: $e\n$st');
         }
       }
-    });
-    if (fallbackInline) {
-      await _runAlignmentInline(book, job);
     }
   }
 
   bool _foregroundInitialized = false;
-  Future<void> _ensureForegroundServiceInitialized() async {
+  void _ensureForegroundServiceInitialized(AndroidForegroundTaskClient client) {
     if (_foregroundInitialized) return;
-    FlutterForegroundTask.init(
-      androidNotificationOptions: AndroidNotificationOptions(
-        channelId: 'com.rexhep.inkandecho.transcription',
-        channelName: 'Audiobook transcription',
-        channelDescription:
-            'Progress for the audiobook alignment running in background.',
-        channelImportance: NotificationChannelImportance.LOW,
-        priority: NotificationPriority.LOW,
-      ),
-      iosNotificationOptions: const IOSNotificationOptions(),
-      foregroundTaskOptions: ForegroundTaskOptions(
-        eventAction: ForegroundTaskEventAction.nothing(),
-        autoRunOnBoot: false,
-        autoRunOnMyPackageReplaced: false,
-        allowWakeLock: true,
-        allowWifiLock: false,
-      ),
-    );
+    client.init();
     _foregroundInitialized = true;
   }
 
