@@ -6,6 +6,7 @@ import 'package:archive/archive.dart';
 import 'package:xml/xml.dart';
 
 import '../alignment/alignment_types.dart';
+import '../formats/supported_formats.dart';
 
 /// Result of importing an ebook: enough metadata for the library + the
 /// segmented text the aligner needs.
@@ -52,8 +53,15 @@ class EPUBImporter implements EBookImporter {
     final Archive archive;
     try {
       archive = ZipDecoder().decodeBytes(bytes);
-    } catch (e) {
-      throw ImporterError('Cannot open archive: $e');
+    } catch (_) {
+      throw const ImporterError(SupportedFormats.unreadableEbookMessage);
+    }
+    if (archive.files.isEmpty) {
+      throw const ImporterError(SupportedFormats.unreadableEbookMessage);
+    }
+
+    if (_hasNonFontDrm(archive)) {
+      throw const ImporterError(SupportedFormats.drmEbookMessage);
     }
 
     final containerXml = _extractText(archive, 'META-INF/container.xml');
@@ -217,6 +225,38 @@ String collapsePathSegments(String path) {
 String _dirname(String path) {
   final i = path.lastIndexOf('/');
   return i < 0 ? '' : path.substring(0, i);
+}
+
+// MARK: - encryption.xml (DRM detection)
+
+const _fontObfuscationAlgorithms = {
+  'http://www.idpf.org/2008/embedding',
+  'http://ns.adobe.com/pdf/enc#rc',
+};
+
+/// Returns true when `META-INF/encryption.xml` declares encryption other than
+/// standard EPUB font obfuscation (IDPF / Adobe font mangling).
+bool _hasNonFontDrm(Archive archive) {
+  final raw = _extractTextOrNull(archive, 'META-INF/encryption.xml');
+  if (raw == null || raw.trim().isEmpty) return false;
+  try {
+    final doc = XmlDocument.parse(raw);
+    for (final encryptedData in doc.descendants.whereType<XmlElement>()) {
+      if (_localName(encryptedData.name.qualified) != 'EncryptedData') continue;
+      final method = encryptedData.descendants
+          .whereType<XmlElement>()
+          .where((e) => _localName(e.name.qualified) == 'EncryptionMethod')
+          .firstOrNull;
+      final algorithm = method?.getAttribute('Algorithm')?.trim().toLowerCase();
+      if (algorithm == null || !_fontObfuscationAlgorithms.contains(algorithm)) {
+        return true;
+      }
+    }
+    return false;
+  } catch (_) {
+    // Malformed encryption.xml in an EPUB indicates a protected or broken file.
+    return true;
+  }
 }
 
 // MARK: - container.xml

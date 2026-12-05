@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../formats/audio_format_probe.dart';
 import 'android_native_decoder.dart';
 
 /// Result of a single audio-decode invocation. `code` follows ffmpeg
@@ -98,19 +100,126 @@ class FfmpegRunner {
         .join('\n');
     await listFile.writeAsString('$lines\n');
     try {
-      return await _runHostBinary(_ffmpegBin, [
+      final args = <String>[
         '-y',
         '-f', 'concat',
         '-safe', '0',
         '-i', listFile.path,
         '-c', 'copy',
-        outputPath,
-      ]);
+      ];
+      if (outputPath.toLowerCase().endsWith('.m4p')) {
+        args.addAll(['-f', 'mp4']);
+      }
+      args.add(outputPath);
+      return await _runHostBinary(_ffmpegBin, args);
     } finally {
       try {
         await listDir.delete(recursive: true);
       } catch (_) {}
     }
+  }
+
+  /// Probes [inputPath] using `ffprobe` (format/streams/packet side-data) and
+  /// a short `ffmpeg` decode pass to distinguish playable audio from DRM and
+  /// unreadable/damaged files on desktop.
+  Future<AudioProbeResult> probeAudio(String inputPath) async {
+    if (useNativeAndroid) {
+      return AndroidNativeDecoder.probe(inputPath);
+    }
+
+    final ProcessResult probeProc;
+    try {
+      probeProc = await Process.run(_ffprobeBin, [
+        '-v', 'error',
+        '-show_format',
+        '-show_streams',
+        '-show_packets',
+        '-read_intervals', '%+#3',
+        '-print_format', 'json',
+        inputPath,
+      ], runInShell: false);
+    } on ProcessException {
+      return const AudioProbeResult.playable(detail: 'ffmpeg_unavailable');
+    }
+
+    final probeStdout = probeProc.stdout.toString().trim();
+    final probeStderr = probeProc.stderr.toString().trim();
+    if (probeProc.exitCode != 0) {
+      return AudioProbeResult.unreadable(
+        detail: probeStderr.isNotEmpty ? probeStderr : probeStdout,
+      );
+    }
+
+    final Map<String, dynamic> decoded;
+    try {
+      final raw = jsonDecode(probeStdout);
+      if (raw is! Map<String, dynamic>) {
+        return const AudioProbeResult.unreadable(
+          detail: 'Unexpected ffprobe JSON',
+        );
+      }
+      decoded = raw;
+    } catch (e) {
+      return AudioProbeResult.unreadable(detail: 'Invalid ffprobe JSON: $e');
+    }
+
+    final streams = (decoded['streams'] as List<dynamic>?) ?? const [];
+    final audioStreams = [
+      for (final s in streams)
+        if (s is Map<String, dynamic> && s['codec_type'] == 'audio') s,
+    ];
+    if (audioStreams.isEmpty) {
+      return const AudioProbeResult.unreadable(detail: 'No audio stream found');
+    }
+
+    for (final stream in audioStreams) {
+      final tag = (stream['codec_tag_string'] as String?)?.toLowerCase();
+      if (tag == 'drms' || tag == 'drmi' || tag == 'enca' || tag == 'aavd') {
+        return AudioProbeResult.drmProtected(detail: 'Encrypted stream ($tag)');
+      }
+    }
+
+    final packets = (decoded['packets'] as List<dynamic>?) ?? const [];
+    for (final pkt in packets) {
+      if (pkt is! Map<String, dynamic>) continue;
+      final sideData = (pkt['side_data_list'] as List<dynamic>?) ?? const [];
+      for (final entry in sideData) {
+        if (entry is! Map<String, dynamic>) continue;
+        final kind = (entry['side_data_type'] as String?)?.toLowerCase() ?? '';
+        if (kind.contains('encryption')) {
+          return AudioProbeResult.drmProtected(detail: kind);
+        }
+      }
+    }
+
+    final format = decoded['format'] as Map<String, dynamic>?;
+    final rawDuration =
+        format?['duration'] ?? audioStreams.first['duration'];
+    final parsedDuration = rawDuration is num
+        ? rawDuration.toDouble()
+        : double.tryParse(rawDuration?.toString() ?? '');
+    final duration = (parsedDuration != null &&
+            parsedDuration.isFinite &&
+            parsedDuration > 0)
+        ? parsedDuration
+        : null;
+
+    // Decode a short slice to confirm frames actually decode cleanly.
+    final decodeRes = await _runHostBinary(_ffmpegBin, [
+      '-v', 'error',
+      '-i', inputPath,
+      '-map', '0:a:0',
+      '-t', '0.5',
+      '-f', 'null',
+      '-',
+    ]);
+    if (decodeRes.code == 127) {
+      return AudioProbeResult.playable(durationSeconds: duration);
+    }
+    if (!decodeRes.ok) {
+      return AudioProbeResult.unreadable(detail: decodeRes.output);
+    }
+    return AudioProbeResult.playable(durationSeconds: duration);
   }
 
   /// Value of a container-level metadata [tag] (e.g. 'track', 'title'), or

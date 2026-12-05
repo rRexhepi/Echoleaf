@@ -11,6 +11,8 @@ import '../alignment/alignment_types.dart';
 import '../alignment/sync_backup.dart';
 import '../alignment/transcript_cache.dart';
 import '../alignment/transcription_task_handler.dart';
+import '../formats/audio_format_probe.dart';
+import '../formats/supported_formats.dart';
 import '../import/ebook_importer.dart';
 import '../import/mobi_importer.dart';
 import '../import/pdf_importer.dart';
@@ -163,6 +165,8 @@ class LibraryStore extends ChangeNotifier {
   final Map<String, Future<void>> _bookWrites = {};
   final AndroidForegroundTaskClient? _foregroundTaskClient;
   final Duration _androidServicePollInterval;
+  final AudioProbeCallback _audioProbe;
+  final bool? _isAndroidOverride;
   Future<void>? _androidForegroundQueue;
   bool _loaded = false;
   bool _importing = false;
@@ -176,11 +180,17 @@ class LibraryStore extends ChangeNotifier {
     @visibleForTesting AndroidForegroundTaskClient? foregroundTaskClient,
     @visibleForTesting
     Duration androidServicePollInterval = const Duration(seconds: 2),
+    @visibleForTesting AudioProbeCallback? audioProbe,
+    @visibleForTesting bool? isAndroidOverride,
   }) : storage = storage ?? alignment?.storage ?? LibraryStorage(),
        _alignment = alignment,
        _transcriptionModel = transcriptionModel,
        _foregroundTaskClient = foregroundTaskClient,
-       _androidServicePollInterval = androidServicePollInterval;
+       _androidServicePollInterval = androidServicePollInterval,
+       _audioProbe = audioProbe ?? probeAudioFile,
+       _isAndroidOverride = isAndroidOverride;
+
+  bool get _isAndroid => _isAndroidOverride ?? Platform.isAndroid;
 
   List<StoredBook> get books => List.unmodifiable(_books);
   bool get isImporting => _importing;
@@ -268,12 +278,16 @@ class LibraryStore extends ChangeNotifier {
     return 'Download from https://calibre-ebook.com/download';
   }
 
-  Future<StoredBook?> importViaCalibre(File source) async {
+  Future<StoredBook?> importViaCalibre(
+    File source, {
+    String? originalFileName,
+  }) async {
     _importing = true;
     _lastError = null;
     notifyListeners();
     Directory? tmpDir;
-    final label = source.path.split('.').last.toUpperCase();
+    final ext = SupportedFormats.extensionOf(originalFileName ?? source.path);
+    final label = ext.isEmpty ? 'Ebook' : '.${ext.toUpperCase()}';
     try {
       if (!await _isCalibreAvailable()) {
         _lastError =
@@ -289,10 +303,14 @@ class LibraryStore extends ChangeNotifier {
         tmpEpub.path,
       ]);
       if (proc.exitCode != 0 || !tmpEpub.existsSync()) {
-        _lastError =
-            '$label conversion failed (exit ${proc.exitCode}). '
-                    '${proc.stderr}'
-                .trim();
+        final stderrLower = '${proc.stderr}'.toLowerCase();
+        if (stderrLower.contains('drm') ||
+            stderrLower.contains('encrypted') ||
+            stderrLower.contains('password')) {
+          _lastError = SupportedFormats.drmEbookMessage;
+        } else {
+          _lastError = SupportedFormats.unreadableEbookMessage;
+        }
         return null;
       }
       _importing = false;
@@ -302,8 +320,8 @@ class LibraryStore extends ChangeNotifier {
           '$label conversion failed: ${e.message}. '
           '$_calibreInstallHint.';
       return null;
-    } catch (e) {
-      _lastError = '$label conversion failed: $e';
+    } catch (_) {
+      _lastError = SupportedFormats.unreadableEbookMessage;
       return null;
     } finally {
       try {
@@ -314,16 +332,25 @@ class LibraryStore extends ChangeNotifier {
     }
   }
 
-  Future<StoredBook?> importBook(File file) {
-    final lower = file.path.toLowerCase();
-    if (lower.endsWith('.epub')) return importEPUB(file);
-    if (lower.endsWith('.mobi') ||
-        lower.endsWith('.prc') ||
-        lower.endsWith('.azw')) {
+  Future<StoredBook?> importBook(File file, {String? originalFileName}) async {
+    final ext = SupportedFormats.extensionOf(originalFileName ?? file.path);
+    if (!SupportedFormats.isSupportedEbookExtension(
+      ext,
+      isAndroid: _isAndroid,
+    )) {
+      _lastError = SupportedFormats.unsupportedEbookMessage(
+        ext,
+        isAndroid: _isAndroid,
+      );
+      notifyListeners();
+      return null;
+    }
+    if (ext == 'epub') return importEPUB(file);
+    if (ext == 'mobi' || ext == 'prc' || ext == 'azw') {
       return importMOBI(file);
     }
-    if (lower.endsWith('.pdf') && Platform.isAndroid) return importPDF(file);
-    return importViaCalibre(file);
+    if (ext == 'pdf' && _isAndroid) return importPDF(file);
+    return importViaCalibre(file, originalFileName: originalFileName);
   }
 
   Future<StoredBook?> importEPUB(File file) =>
@@ -369,8 +396,14 @@ class LibraryStore extends ChangeNotifier {
       await storage.save(book);
       _books.insert(0, book);
       return book;
-    } catch (e) {
-      _lastError = e.toString();
+    } on ImporterError catch (e) {
+      _lastError = e.message;
+      return null;
+    } on FileSystemException {
+      _lastError = SupportedFormats.unreadableEbookMessage;
+      return null;
+    } catch (_) {
+      _lastError = SupportedFormats.unreadableEbookMessage;
       return null;
     } finally {
       _importing = false;
@@ -380,6 +413,26 @@ class LibraryStore extends ChangeNotifier {
 
   static const _retirePrefix = '.retire-';
 
+  Future<void> _validateAudioFile(File audio, {String? fileName}) async {
+    if (!await audio.exists()) {
+      throw FileSystemException('Cannot open file', audio.path);
+    }
+    final probe = await _audioProbe(audio, fileName: fileName);
+    switch (probe.status) {
+      case AudioProbeStatus.playable:
+        return;
+      case AudioProbeStatus.drmProtected:
+        throw AudioAttachException.drmProtected(source: audio.path);
+      case AudioProbeStatus.unsupportedFormat:
+        final ext =
+            probe.detail ??
+            SupportedFormats.extensionOf(fileName ?? audio.path);
+        throw AudioAttachException.unsupportedFormat(ext, source: audio.path);
+      case AudioProbeStatus.unreadable:
+        throw AudioAttachException.unreadable(source: audio.path);
+    }
+  }
+
   Future<StoredBook> attachAudio(
     StoredBook book,
     File audio, {
@@ -387,8 +440,10 @@ class LibraryStore extends ChangeNotifier {
   }) => _withAudioOperation(book, (current) async {
     final dir = await storage.bookDir(current.id);
     final sourceName = audio.uri.pathSegments.last;
-    final dot = sourceName.lastIndexOf('.');
-    final extension = dot > 0 ? sourceName.substring(dot) : '';
+    final effectiveName = originalFileName ?? sourceName;
+    await _validateAudioFile(audio, fileName: effectiveName);
+    final ext = SupportedFormats.extensionOf(effectiveName);
+    final extension = ext.isNotEmpty ? '.$ext' : '';
     final dest = File('${dir.path}/audiobook$extension');
     final incoming = File('${dir.path}/audiobook.incoming');
     Directory? retired;
@@ -417,7 +472,7 @@ class LibraryStore extends ChangeNotifier {
       (latest) => _withReplacedAudio(
         latest,
         audioPath: dest.path,
-        originalFileName: originalFileName ?? sourceName,
+        originalFileName: effectiveName,
       ),
     );
     _clearStaleAudioFiles(dir, except: dest.uri.pathSegments.last);
@@ -425,13 +480,17 @@ class LibraryStore extends ChangeNotifier {
     return updated;
   });
 
-  /// Multi-part attach (desktop): parts are ordered, stitched with ffmpeg's
-  /// concat demuxer (lossless stream copy) into `audiobook.incoming.<ext>`,
-  /// and only a successful stitch retires the old audio — same
-  /// temp-then-retire dance as the Swift app, so a failed stitch leaves the
-  /// current audiobook and its alignment untouched. Part offsets land beside
-  /// the audio in `chapters.json` (parity with Swift's AudiobookChapters).
+  /// Multi-part attach (desktop): parts are validated, ordered, stitched with
+  /// ffmpeg's concat demuxer (lossless stream copy) into
+  /// `audiobook.incoming.<ext>`, and only a successful stitch retires the old
+  /// audio — same temp-then-retire dance as the Swift app, so a failed stitch
+  /// leaves the current audiobook, settings, and alignment untouched. Part
+  /// offsets land beside the audio in `chapters.json` (parity with Swift's
+  /// AudiobookChapters).
   Future<StoredBook> attachAudioParts(StoredBook book, List<File> parts) {
+    if (parts.isEmpty) {
+      throw const AudioAttachException.unreadable();
+    }
     if (parts.length == 1) return attachAudio(book, parts.single);
     return _withAudioOperation(
       book,
@@ -443,11 +502,15 @@ class LibraryStore extends ChangeNotifier {
     StoredBook book,
     List<File> parts,
   ) async {
+    for (final part in parts) {
+      await _validateAudioFile(part);
+    }
+
     final ordered = await orderedAudioParts(parts);
 
-    String extOf(File f) => f.path.split('.').last.toLowerCase();
+    String extOf(File f) => SupportedFormats.extensionOf(f.path);
     final ext = extOf(ordered.first);
-    if (!ordered.every((f) => extOf(f) == ext)) {
+    if (ext.isEmpty || !ordered.every((f) => extOf(f) == ext)) {
       throw const FormatException(
         'All parts must share one format — the stitch is a lossless stream copy.',
       );
@@ -481,8 +544,9 @@ class LibraryStore extends ChangeNotifier {
         outputPath: incoming.path,
       );
       if (!result.ok) {
-        throw FormatException('Stitch failed: ${result.output}');
+        throw AudioAttachException.unreadable(source: incoming.path);
       }
+      await _validateAudioFile(incoming, fileName: 'audiobook.$ext');
 
       final partsSha256 = await _hashAudioPartsInIsolate(partPaths);
       await writeJsonFileAtomically(incomingChapters, {

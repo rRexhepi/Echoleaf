@@ -8,6 +8,7 @@ import 'package:ink_and_echo/alignment/alignment_service.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/alignment/sync_backup.dart';
 import 'package:ink_and_echo/alignment/transcript_cache.dart';
+import 'package:ink_and_echo/formats/audio_format_probe.dart';
 import 'package:ink_and_echo/import/ebook_importer.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/state/library_store.dart';
@@ -268,7 +269,10 @@ void main() {
         transcriberFactory: () =>
             throw StateError('Whisper must not be opened'),
       );
-      store = LibraryStore(alignment: alignment);
+      store = LibraryStore(
+        alignment: alignment,
+        audioProbe: (_, {fileName}) async => const AudioProbeResult.playable(),
+      );
     });
 
     tearDown(() async {
@@ -1201,7 +1205,11 @@ void main() {
         final failingStorage = _FailingSaveStorage(
           root: Directory('${temp.path}/Books'),
         );
-        final failingStore = LibraryStore(storage: failingStorage);
+        final failingStore = LibraryStore(
+          storage: failingStorage,
+          audioProbe: (_, {fileName}) async =>
+              const AudioProbeResult.playable(),
+        );
         addTearDown(failingStore.dispose);
         await failingStore.load();
         final current = (await failingStorage.find(book.id))!;
