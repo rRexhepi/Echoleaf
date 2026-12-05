@@ -451,16 +451,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
         );
       });
 
-  Future<double?> _resolveAudioDurationSeconds() async {
-    final duration = await _player.resolveDuration();
-    if (duration == null || duration <= Duration.zero) return null;
+  double? get _readyAudioDurationSeconds {
+    final duration = _player.readyDurationFor(_book.audioPath);
+    if (duration == null) return null;
     return duration.inMicroseconds / Duration.microsecondsPerSecond;
   }
 
   Future<void> _exportSyncBackup() =>
       _performAudioAction('Could not export sync backup', () async {
-        final durationSeconds = await _resolveAudioDurationSeconds();
-        if (!mounted) return;
+        final durationSeconds = _readyAudioDurationSeconds;
         if (durationSeconds == null) {
           throw const FormatException(
             'Audiobook duration is not available yet. Try again in a moment.',
@@ -493,14 +492,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
           allowedExtensions: const ['json'],
         );
         if (file == null || !mounted) return;
-        final attachedDurationSeconds = _book.audioPath == null
-            ? null
-            : await _resolveAudioDurationSeconds();
-        if (!mounted) return;
         final restored = await widget.store.importSyncBackup(
           _book,
           file,
-          attachedDurationSeconds: attachedDurationSeconds,
+          attachedDurationSeconds: _readyAudioDurationSeconds,
         );
         if (!mounted) return;
         setState(() {
