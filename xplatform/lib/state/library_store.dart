@@ -276,13 +276,22 @@ class LibraryStore extends ChangeNotifier {
     final extension = dot > 0 ? sourceName.substring(dot) : '';
     final dest = File('${dir.path}/audiobook$extension');
     final incoming = File('${dir.path}/audiobook.incoming');
+    Directory? retired;
     try {
       await audio.copy(incoming.path);
-      await incoming.rename(dest.path);
+      retired = await _retireAudioSidecars(dir);
+      try {
+        await incoming.rename(dest.path);
+      } catch (_) {
+        await _restoreRetiredSidecars(dir, retired);
+        retired = null;
+        rethrow;
+      }
     } finally {
       if (await incoming.exists()) await incoming.delete();
+      await _discardRetiredSidecars(retired);
     }
-    _clearStaleAudioArtifacts(dir, except: dest.uri.pathSegments.last);
+    _clearStaleAudioFiles(dir, except: dest.uri.pathSegments.last);
     return _updateBook(
       current,
       (latest) => _withReplacedAudio(
@@ -323,41 +332,55 @@ class LibraryStore extends ChangeNotifier {
     final dir = await storage.bookDir(book.id);
     final incoming = File('${dir.path}/audiobook.incoming.$ext');
     if (incoming.existsSync()) incoming.deleteSync();
-
-    final chapters = <Map<String, Object>>[];
-    var cursor = 0.0;
-    for (final part in ordered) {
-      final stem = _fileStem(part.path);
-      final title =
-          await FfmpegRunner.instance.probeFormatTag(part.path, 'title');
-      chapters.add({
-        'title': (title == null || title.isEmpty) ? stem : title,
-        'startSeconds': cursor,
-      });
-      cursor += await FfmpegRunner.instance.probeDurationSeconds(part.path);
-    }
-
-    final partPaths = [for (final f in ordered) f.path];
-    final result = await FfmpegRunner.instance.concatAudio(
-      inputPaths: partPaths,
-      outputPath: incoming.path,
-    );
-    if (!result.ok) {
-      try {
-        incoming.deleteSync();
-      } catch (_) {}
-      throw FormatException('Stitch failed: ${result.output}');
-    }
-
-    final partsSha256 = await _hashAudioPartsInIsolate(partPaths);
-
-    _clearStaleAudioArtifacts(dir, except: incoming.uri.pathSegments.last);
     final dest = File('${dir.path}/audiobook.$ext');
-    incoming.renameSync(dest.path);
-    await writeJsonFileAtomically(File('${dir.path}/chapters.json'), {
-      'chapters': chapters,
-      'partsSha256': partsSha256,
-    });
+    Directory? retired;
+
+    try {
+      final chapters = <Map<String, Object>>[];
+      var cursor = 0.0;
+      for (final part in ordered) {
+        final stem = _fileStem(part.path);
+        final title =
+            await FfmpegRunner.instance.probeFormatTag(part.path, 'title');
+        chapters.add({
+          'title': (title == null || title.isEmpty) ? stem : title,
+          'startSeconds': cursor,
+        });
+        cursor += await FfmpegRunner.instance.probeDurationSeconds(part.path);
+      }
+
+      final partPaths = [for (final f in ordered) f.path];
+      final result = await FfmpegRunner.instance.concatAudio(
+        inputPaths: partPaths,
+        outputPath: incoming.path,
+      );
+      if (!result.ok) {
+        throw FormatException('Stitch failed: ${result.output}');
+      }
+
+      final partsSha256 = await _hashAudioPartsInIsolate(partPaths);
+
+      retired = await _retireAudioSidecars(dir);
+      try {
+        await incoming.rename(dest.path);
+      } catch (_) {
+        await _restoreRetiredSidecars(dir, retired);
+        retired = null;
+        rethrow;
+      }
+      await writeJsonFileAtomically(File('${dir.path}/chapters.json'), {
+        'chapters': chapters,
+        'partsSha256': partsSha256,
+      });
+    } finally {
+      if (await incoming.exists()) {
+        try {
+          await incoming.delete();
+        } catch (_) {}
+      }
+      await _discardRetiredSidecars(retired);
+    }
+    _clearStaleAudioFiles(dir, except: dest.uri.pathSegments.last);
 
     return _updateBook(
       book,
@@ -390,22 +413,57 @@ class LibraryStore extends ChangeNotifier {
     return sorted;
   }
 
-  /// Drops every prior `audiobook.*` file (the new pick may have a different
-  /// extension), the alignment JSON it was computed against, and any
-  /// chapters.json from a previous multi-part attach. Without this, swapping
-  /// in a different audiobook would leave a stale alignment.json that the
-  /// next reader open would happily reload — wrong word timestamps,
-  /// paragraphs jumping to the wrong audio position. [except] shields the
-  /// just-stitched incoming temp.
-  void _clearStaleAudioArtifacts(Directory dir, {String? except}) {
+  /// Moves `chapters.json` and `alignment.json` out of [dir] into a temporary
+  /// staging directory before swapping a newly attached audiobook into place,
+  /// so a crash or failed cleanup can never pair new audio with old part
+  /// hashes or stale alignment timings. Throws without modifying the audio if
+  /// either sidecar cannot be moved.
+  Future<Directory?> _retireAudioSidecars(Directory dir) async {
+    const names = ['chapters.json', 'alignment.json'];
+    final existing = [
+      for (final name in names)
+        if (await File('${dir.path}/$name').exists()) name,
+    ];
+    if (existing.isEmpty) return null;
+    final backup = await dir.createTemp('.retire-');
+    try {
+      for (final name in existing) {
+        await File('${dir.path}/$name').rename('${backup.path}/$name');
+      }
+      return backup;
+    } catch (_) {
+      await _restoreRetiredSidecars(dir, backup);
+      rethrow;
+    }
+  }
+
+  Future<void> _restoreRetiredSidecars(Directory dir, Directory? backup) async {
+    if (backup == null || !await backup.exists()) return;
+    for (final entity in backup.listSync()) {
+      if (entity is! File) continue;
+      final name = entity.uri.pathSegments.last;
+      try {
+        await entity.rename('${dir.path}/$name');
+      } catch (_) {}
+    }
+    await _discardRetiredSidecars(backup);
+  }
+
+  Future<void> _discardRetiredSidecars(Directory? backup) async {
+    if (backup == null || !await backup.exists()) return;
+    try {
+      await backup.delete(recursive: true);
+    } catch (_) {}
+  }
+
+  /// Drops every prior `audiobook.*` file other than [except] when the new
+  /// attachment uses a different extension.
+  void _clearStaleAudioFiles(Directory dir, {required String except}) {
     for (final entity in dir.listSync()) {
       if (entity is! File) continue;
       final name = entity.uri.pathSegments.last;
       if (name == except) continue;
-      if (name == 'audiobook' ||
-          name.startsWith('audiobook.') ||
-          name == 'alignment.json' ||
-          name == 'chapters.json') {
+      if (name == 'audiobook' || name.startsWith('audiobook.')) {
         try {
           entity.deleteSync();
         } catch (_) {}
