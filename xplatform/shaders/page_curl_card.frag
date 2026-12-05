@@ -32,10 +32,6 @@ uniform float direction;      // 0.0 = forward, 1.0 = backward
 uniform vec4 backColor;       // fallback parchment when no back texture
 uniform float hasBack;        // 1.0 → sample backImage on the back face,
                               // 0.0 → fall back to backColor parchment.
-uniform float flipSnapshot;   // 1.0 on Impeller (Android) where
-                              // `toImageSync` returns a bottom-left V
-                              // snapshot; 0.0 on Skia desktop where it
-                              // lands top-left.
 uniform sampler2D image;      // current page (= leaf's front)
 uniform sampler2D backImage;  // page on the back of the curling leaf
 
@@ -51,7 +47,11 @@ vec2 sampleUVIn(vec2 p, vec4 rect) {
 }
 
 vec2 flipUV(vec2 uv) {
-    return vec2(uv.x, mix(uv.y, 1.0 - uv.y, flipSnapshot));
+#if defined(IMPELLER_TARGET_OPENGLES) && !defined(IMPELLER_OPENGLES_UNFLIPPED_DEPRECATED)
+    return vec2(uv.x, 1.0 - uv.y);
+#else
+    return uv;
+#endif
 }
 
 out vec4 fragColor;

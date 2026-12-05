@@ -29,8 +29,6 @@ uniform float cornerRadius;   // unused
 uniform float direction;      // 0.0 = forward, 1.0 = backward
 uniform vec4 backColor;
 uniform float hasBack;
-uniform float flipSnapshot;   // 1.0 on Impeller (Android) BL-V snapshots;
-                              // 0.0 on Skia desktop.
 uniform sampler2D image;
 uniform sampler2D backImage;
 
@@ -45,7 +43,11 @@ vec2 uvIn(vec2 p, vec4 rect) {
 }
 
 vec2 flipUV(vec2 uv) {
-    return vec2(uv.x, mix(uv.y, 1.0 - uv.y, flipSnapshot));
+#if defined(IMPELLER_TARGET_OPENGLES) && !defined(IMPELLER_OPENGLES_UNFLIPPED_DEPRECATED)
+    return vec2(uv.x, 1.0 - uv.y);
+#else
+    return uv;
+#endif
 }
 
 bool insideRect(vec2 p, vec4 rect) {
