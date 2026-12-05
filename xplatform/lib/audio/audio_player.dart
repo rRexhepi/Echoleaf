@@ -46,6 +46,8 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
   );
   String? _currentPath;
   bool _ready = false;
+  bool _disposed = false;
+  Future<void>? _loadFuture;
   double _rate = 1.0;
   Timer? _sleepTimer;
   Duration? _sleepRemaining;
@@ -81,10 +83,29 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
     String? bookId,
     String? title,
     String? author,
+  }) {
+    final future = _loadFileImpl(
+      path,
+      bookId: bookId,
+      title: title,
+      author: author,
+    );
+    _loadFuture = future;
+    future.whenComplete(() {
+      if (identical(_loadFuture, future)) _loadFuture = null;
+    });
+    return future;
+  }
+
+  Future<void> _loadFileImpl(
+    String path, {
+    String? bookId,
+    String? title,
+    String? author,
   }) async {
     _ready = false;
     _currentPath = path;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
     try {
       try {
         final source = _isMobile
@@ -117,7 +138,40 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
     } catch (_) {
       _ready = false;
     }
-    notifyListeners();
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Returns the loaded track duration if known, waiting for an in-flight
+  /// [loadFile] and the player's duration stream up to [timeout].
+  Future<Duration?> resolveDuration({
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (_disposed) return null;
+    final current = duration;
+    if (current != null && current > Duration.zero) return current;
+    final deadline = DateTime.now().add(timeout);
+    final loading = _loadFuture;
+    if (loading != null) {
+      try {
+        await loading.timeout(timeout);
+      } catch (_) {}
+    }
+    if (_disposed || !_ready) return null;
+    final afterLoad = duration;
+    if (afterLoad != null && afterLoad > Duration.zero) return afterLoad;
+    if (_currentPath == null) return null;
+    final remaining = deadline.difference(DateTime.now());
+    if (remaining <= Duration.zero) return null;
+    try {
+      return await _player.durationStream
+          .where((d) => d != null && d > Duration.zero)
+          .first
+          .timeout(remaining);
+    } on TimeoutException {
+      return null;
+    } on StateError {
+      return null;
+    }
   }
 
   Future<void> play() => _player.play();
@@ -189,6 +243,7 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
 
   @override
   Future<void> dispose() async {
+    _disposed = true;
     _sleepTimer?.cancel();
     await _positionSub?.cancel();
     await _stateSub?.cancel();
