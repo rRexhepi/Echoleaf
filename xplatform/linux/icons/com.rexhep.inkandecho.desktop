@@ -2,7 +2,7 @@
 Type=Application
 Name=Echoleaf
 GenericName=Audiobook + Ebook Reader
-Comment=An audiobook reader that knows where you are in the text.
+Comment=Echoleaf syncs your audiobook with its ebook as you read.
 Exec=ink_and_echo
 Icon=com.rexhep.inkandecho
 Terminal=false

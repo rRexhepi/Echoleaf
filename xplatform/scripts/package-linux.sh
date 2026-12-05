@@ -24,6 +24,8 @@ BINARY=ink_and_echo
 APP_ID=com.rexhep.inkandecho
 PKG=echoleaf
 OLD_PKG=ink-and-echo
+# Keep the on-disk install root stable across the package rename.
+INSTALL_DIR=ink-and-echo
 ARCH=amd64
 MAINTAINER='Rexhep Rexhepi <rexhep.rexhepi.5@gmail.com>'
 HOMEPAGE='https://rrexhepi.github.io/ink-and-echo-app/'
@@ -71,11 +73,11 @@ stage_one() {
   local stage; stage="$(mktemp -d)"
   trap 'rm -rf "$stage"' RETURN
 
-  install -d "$stage/opt/$PKG"
-  cp -a "$BUNDLE_DIR/." "$stage/opt/$PKG/"
+  install -d "$stage/opt/$INSTALL_DIR"
+  cp -a "$BUNDLE_DIR/." "$stage/opt/$INSTALL_DIR/"
 
   install -d "$stage/usr/bin"
-  ln -s "/opt/$PKG/$BINARY" "$stage/usr/bin/$BINARY"
+  ln -s "/opt/$INSTALL_DIR/$BINARY" "$stage/usr/bin/$BINARY"
 
   install -Dm644 "$ICONS_DIR/$APP_ID.desktop" \
     "$stage/usr/share/applications/$APP_ID.desktop"
