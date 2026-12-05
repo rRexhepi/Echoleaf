@@ -1597,7 +1597,7 @@ void main() {
         player: player,
         initialAlignment: alignment,
         readAlongMode: ReadAlongMode.word,
-        animationsEnabled: false,
+        pageTurnMode: PageTurnMode.none,
         wordsPerPageOverride: 100,
       ),
     ));
@@ -1633,7 +1633,7 @@ void main() {
         player: player,
         initialAlignment: alignment,
         readAlongMode: ReadAlongMode.sentence,
-        animationsEnabled: false,
+        pageTurnMode: PageTurnMode.none,
         swipeToFlipEnabled: true,
         wordsPerPageOverride: 4,
         clock: () => now,
