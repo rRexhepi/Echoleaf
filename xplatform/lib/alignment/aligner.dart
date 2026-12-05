@@ -294,15 +294,33 @@ class WordIndexRange {
 }
 
 // Shared word separators matching Foundation's CharacterSet.whitespacesAndNewlines
-// (26 scalars). Keep identical to InkAndEchoCore/Sources/InkAndEchoCore/Alignment/Aligner.swift.
+// (26 BMP scalars). Keep identical to InkAndEchoCore/Sources/InkAndEchoCore/Alignment/Aligner.swift.
 // Includes U+0085 (NEL) and U+200B (ZWSP); excludes U+FEFF (BOM).
-final _wordSeparators = RegExp(
-  r'[\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680'
-  r'\u2000-\u200b\u2028\u2029\u202f\u205f\u3000]+',
-);
+const _wordSeparatorCodeUnits = <int>{
+  0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020, 0x0085, 0x00A0, 0x1680,
+  0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008,
+  0x2009, 0x200A, 0x200B, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
+};
 
-List<String> tokenizeWords(String text) =>
-    text.split(_wordSeparators).where((s) => s.isNotEmpty).toList();
+bool _isWordSeparator(int codeUnit) =>
+    _wordSeparatorCodeUnits.contains(codeUnit);
+
+List<String> tokenizeWords(String text) {
+  final words = <String>[];
+  var start = -1;
+  for (var i = 0; i < text.length; i++) {
+    if (_isWordSeparator(text.codeUnitAt(i))) {
+      if (start >= 0) {
+        words.add(text.substring(start, i));
+        start = -1;
+      }
+    } else if (start < 0) {
+      start = i;
+    }
+  }
+  if (start >= 0) words.add(text.substring(start));
+  return words;
+}
 
 final RegExp _punctOrSpace = RegExp(r'^[\s\p{P}]+|[\s\p{P}]+$', unicode: true);
 
@@ -334,10 +352,10 @@ List<WordIndexRange> sentenceWordRanges(String text) {
           text[j] == '”' || text[j] == '’' || text[j] == ')')) {
         j++;
       }
-      final hasWs = j < text.length && _isWhitespace(text[j]);
+      final hasWs = j < text.length && _isWordSeparator(text.codeUnitAt(j));
       if (hasWs || j >= text.length) {
         sentenceCharRanges.add([sentenceStart, j]);
-        while (j < text.length && _isWhitespace(text[j])) {
+        while (j < text.length && _isWordSeparator(text.codeUnitAt(j))) {
           j++;
         }
         sentenceStart = j;
@@ -353,7 +371,7 @@ List<WordIndexRange> sentenceWordRanges(String text) {
   var inWord = false;
   var wordStart = 0;
   for (var i = 0; i < text.length; i++) {
-    final isWs = _isWhitespace(text[i]);
+    final isWs = _isWordSeparator(text.codeUnitAt(i));
     if (isWs) {
       if (inWord) {
         wordCharSpans.add([wordStart, i]);
@@ -385,5 +403,3 @@ List<WordIndexRange> sentenceWordRanges(String text) {
   }
   return ranges;
 }
-
-bool _isWhitespace(String ch) => _wordSeparators.hasMatch(ch);
