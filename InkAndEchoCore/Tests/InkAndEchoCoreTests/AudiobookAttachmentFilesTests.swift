@@ -75,6 +75,24 @@ struct AudiobookAttachmentFilesTests {
         }
     }
 
+    @Test func audioCleanupKeepsTheAttachedFileThroughDirectoryAlias() throws {
+        let directory = try makeBookDirectory()
+        let files = FileManager.default
+        defer { try? files.removeItem(at: directory) }
+        let book = directory.appendingPathComponent("book", isDirectory: true)
+        let alias = directory.appendingPathComponent("alias", isDirectory: true)
+        try files.createDirectory(at: book, withIntermediateDirectories: false)
+        try files.createSymbolicLink(at: alias, withDestinationURL: book)
+        let keep = book.appendingPathComponent("audiobook.m4a")
+        let remove = book.appendingPathComponent("audiobook.mp3")
+        let chapters = book.appendingPathComponent("chapters.json")
+        for url in [keep, remove, chapters] { try Data(url.lastPathComponent.utf8).write(to: url) }
+        AudiobookAttachmentFiles.removeSupersededAudio(beside: alias.appendingPathComponent("audiobook.m4a"))
+        #expect(files.fileExists(atPath: keep.path))
+        #expect(!files.fileExists(atPath: remove.path))
+        #expect(files.fileExists(atPath: chapters.path))
+    }
+
     private func makeBookDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

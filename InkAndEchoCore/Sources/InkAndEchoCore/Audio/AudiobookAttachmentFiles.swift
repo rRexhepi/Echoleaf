@@ -16,14 +16,27 @@ public enum AudiobookAttachmentFiles {
         let files = FileManager.default
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
         guard let entries = try? files.contentsOfDirectory(at: bookDirectory, includingPropertiesForKeys: Array(keys)) else { return }
-        let activePaths = Set(active.map(\.standardizedFileURL.path))
+        let activeNames = Set(active.map(\.lastPathComponent))
         for entry in entries {
             let name = entry.lastPathComponent
             guard name.hasPrefix(preparationPrefix),
                   UUID(uuidString: String(name.dropFirst(preparationPrefix.count))) != nil,
-                  !activePaths.contains(entry.standardizedFileURL.path),
+                  !activeNames.contains(name),
                   let values = try? entry.resourceValues(forKeys: keys),
                   values.isDirectory == true, values.isSymbolicLink == false else { continue }
+            try? files.removeItem(at: entry)
+        }
+    }
+
+    /// Retire older audio after the new attachment has been committed.
+    public static func removeSupersededAudio(beside attachedAudio: URL) {
+        let files = FileManager.default
+        let directory = attachedAudio.deletingLastPathComponent()
+        guard let entries = try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
+        // The listing may spell a symlink path differently. The filename
+        // identifies the installed file among its siblings.
+        for entry in entries where entry.lastPathComponent.hasPrefix("audiobook.")
+            && entry.lastPathComponent != attachedAudio.lastPathComponent {
             try? files.removeItem(at: entry)
         }
     }

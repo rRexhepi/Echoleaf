@@ -330,12 +330,7 @@ struct ImportService {
         }
 
         // Keep the old extension on disk until its replacement is committed.
-        let files = FileManager.default
-        if let entries = try? files.contentsOfDirectory(at: bookDir, includingPropertiesForKeys: nil) {
-            for entry in entries where entry.lastPathComponent.hasPrefix("audiobook.") && entry != stored {
-                try? files.removeItem(at: entry)
-            }
-        }
+        AudiobookAttachmentFiles.removeSupersededAudio(beside: stored)
     }
 
     private func bookDir(for book: Book) throws -> URL {
