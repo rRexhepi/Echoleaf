@@ -236,14 +236,17 @@ class TranscriptCache {
     String? expectedModelIdentifier,
     required String fallbackModelIdentifier,
     required bool rejectMismatchedModel,
-  }) => Isolate.run(
-    () => _decodeFile(
-      file,
-      expectedModelIdentifier: expectedModelIdentifier,
-      fallbackModelIdentifier: fallbackModelIdentifier,
-      rejectMismatchedModel: rejectMismatchedModel,
-    ),
-  );
+  }) async {
+    if (!await file.exists()) return null;
+    return Isolate.run(
+      () => _decodeFile(
+        file,
+        expectedModelIdentifier: expectedModelIdentifier,
+        fallbackModelIdentifier: fallbackModelIdentifier,
+        rejectMismatchedModel: rejectMismatchedModel,
+      ),
+    );
+  }
 
   static Future<AudioTranscript?> _decodeFile(
     File file, {
@@ -252,7 +255,6 @@ class TranscriptCache {
     required bool rejectMismatchedModel,
   }) async {
     try {
-      if (!await file.exists()) return null;
       final json = await readJsonFile(file) as Map<String, dynamic>;
       final version = json['version'];
       if (version is! int || version != _version) return null;

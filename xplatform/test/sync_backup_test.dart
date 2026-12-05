@@ -809,7 +809,8 @@ void main() {
           throwsFormatException,
         );
 
-        // Matching ordered parts + < 1s duration delta succeeds and caches under local merged hash.
+        // Matching ordered parts and a duration delta under 1s use the local
+        // merged file's hash and the imported transcript's model cache key.
         final restored = await store.importSyncBackup(
           book,
           fixture,
@@ -818,8 +819,12 @@ void main() {
         expect(restored.transcriptCacheFailed, isFalse);
         expect(restored.map.words, hasLength(2));
         final localMergedHash = await audioSha256(File(book.audioPath!));
+        final cacheKey = TranscriptCache.cacheKey(
+          localMergedHash,
+          TranscriptCache.appleStandardModelIdentifier,
+        );
         expect(
-          await File('${cacheDirectory.path}/$localMergedHash.json').exists(),
+          await File('${cacheDirectory.path}/$cacheKey.json').exists(),
           isTrue,
         );
 
@@ -833,6 +838,10 @@ void main() {
         );
         final decoded = await SyncBackup.read(exported);
         expect(decoded.partsSha256, parts.cast<String>());
+        expect(
+          decoded.transcript?.modelIdentifier,
+          TranscriptCache.appleStandardModelIdentifier,
+        );
       },
     );
 
