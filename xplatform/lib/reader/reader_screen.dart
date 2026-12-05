@@ -134,6 +134,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   StreamSubscription<Duration>? _readAlongPosSub;
   DateTime? _followSuspendedUntil;
   ({int page, int gen})? _pendingFollowTurn;
+  int? _supersededFollowCommitPage;
   int _followTurnGen = 0;
   double? _pendingSeekTargetSeconds;
   DateTime? _pendingSeekDeadline;
@@ -489,7 +490,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   int _displayedPageAnchor() {
     final raw = _pageController.hasClients
-        ? _pageController.page
+        ? _pageController.effectivePage
         : _globalIndex(_segmentIndex, _pageInChapter);
     final clamped =
         _flatIndex.isEmpty ? 0 : raw.clamp(0, _flatIndex.length - 1);
@@ -560,10 +561,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (_pendingFollowTurn?.page == targetAnchor) return;
 
     if (_pageController.hasClients) {
+      final previousFollowPage = _pendingFollowTurn?.page;
       final gen = ++_followTurnGen;
       _pendingFollowTurn = (page: targetAnchor, gen: gen);
+      _supersededFollowCommitPage = previousFollowPage;
+      late final Future<void> turn;
+      try {
+        turn = _pageController.animateToPage(targetAnchor);
+      } finally {
+        _supersededFollowCommitPage = null;
+      }
       unawaited(
-        _pageController.animateToPage(targetAnchor).whenComplete(() {
+        turn.whenComplete(() {
           if (_pendingFollowTurn?.gen == gen) {
             _pendingFollowTurn = null;
           }
@@ -612,8 +621,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   void _onPageChanged(int idx) {
     if (idx < 0 || idx >= _flatIndex.length) return;
-    final wasFollowDriven = _pendingFollowTurn?.page == idx;
-    if (wasFollowDriven) {
+    final wasSupersededFollow = _supersededFollowCommitPage == idx;
+    final wasPendingFollow = _pendingFollowTurn?.page == idx;
+    final wasFollowDriven = wasSupersededFollow || wasPendingFollow;
+    if (wasSupersededFollow) {
+      _supersededFollowCommitPage = null;
+    } else if (wasPendingFollow) {
       _pendingFollowTurn = null;
     } else {
       _suspendFollow();

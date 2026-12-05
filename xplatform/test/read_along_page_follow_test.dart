@@ -33,6 +33,28 @@ class _StubLibraryStorage extends LibraryStorage {
   Future<void> save(StoredBook book) async {}
 }
 
+class _CountingLibraryStore extends LibraryStore {
+  _CountingLibraryStore({required super.storage});
+
+  int persistProgressCalls = 0;
+
+  @override
+  Future<void> updateProgress(
+    StoredBook book, {
+    int? segmentIndex,
+    int? pageInChapter,
+    double? audioSeconds,
+  }) async {
+    persistProgressCalls++;
+    await super.updateProgress(
+      book,
+      segmentIndex: segmentIndex,
+      pageInChapter: pageInChapter,
+      audioSeconds: audioSeconds,
+    );
+  }
+}
+
 class _FakeAudioPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   bool _playing = false;
   Duration _position = Duration.zero;
@@ -497,6 +519,155 @@ void main() {
       expect(_pageText('BetaOne'), findsOneWidget);
       expect(_pageText('AlphaZero'), findsNothing);
       expect(find.byType(ShaderBuilder), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'superseded in-flight follow does not suspend or persist progress and retries immediately if dropped',
+    (tester) async {
+      final store = _CountingLibraryStore(storage: _StubLibraryStorage());
+      final player = _FakeAudioPlayer();
+      var now = DateTime.utc(2026, 1, 1, 12);
+      var mode = PageTurnMode.slide;
+      late StateSetter updateMode;
+      addTearDown(store.dispose);
+      addTearDown(player.dispose);
+
+      tester.view.physicalSize = const Size(420, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: StatefulBuilder(
+            builder: (_, setState) {
+              updateMode = setState;
+              return ReaderScreen(
+                store: store,
+                book: _makeBook(),
+                pageTurnMode: mode,
+                readAlongMode: ReadAlongMode.sentence,
+                swipeToFlipEnabled: true,
+                player: player,
+                initialAlignment: _makeAlignment(),
+                clock: () => now,
+                wordsPerPageOverride: 6,
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      final savesBefore = store.persistProgressCalls;
+
+      // Start slide follow 0 -> 1 and stop mid-flight.
+      player.emitNarration(playing: true, seconds: 10.5);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(_pageText('AlphaZero'), findsOneWidget);
+      expect(_pageText('BetaOne'), findsOneWidget);
+
+      // Supersede mid-flight with a follow tick to page 2: commits page 1
+      // synchronously without treating it as a manual turn (no persist, no 4s
+      // suspend), then slides cleanly to page 2.
+      player.emitPositionTick(20.5);
+      await tester.pump();
+      expect(store.persistProgressCalls, savesBefore);
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(_pageText('BetaOne'), findsOneWidget);
+      expect(_pageText('GammaTwo'), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(_pageText('GammaTwo'), findsOneWidget);
+      expect(store.persistProgressCalls, savesBefore);
+
+      // Start follow 2 -> 3 within 1s (proving no false 4s suspension), then
+      // supersede mid-flight toward page 1 and drop that replacing turn via a
+      // mode switch. Next tick retries page 1 immediately without 4s block.
+      now = now.add(const Duration(seconds: 1));
+      player.emitPositionTick(30.5);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(_pageText('GammaTwo'), findsOneWidget);
+      expect(_pageText('DeltaThree'), findsOneWidget);
+
+      player.emitPositionTick(10.5);
+      await tester.pump();
+      expect(store.persistProgressCalls, savesBefore);
+
+      updateMode(() => mode = PageTurnMode.none);
+      await tester.pumpAndSettle();
+      expect(_pageText('DeltaThree'), findsOneWidget);
+
+      now = now.add(const Duration(seconds: 1));
+      player.emitPositionTick(10.8);
+      await tester.pump();
+      expect(_pageText('BetaOne'), findsOneWidget);
+      expect(store.persistProgressCalls, savesBefore);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'returning to origin page mid-follow reverses directly without committing target or persisting',
+    (tester) async {
+      final store = _CountingLibraryStore(storage: _StubLibraryStorage());
+      final player = _FakeAudioPlayer();
+      var now = DateTime.utc(2026, 1, 1, 12);
+      addTearDown(store.dispose);
+      addTearDown(player.dispose);
+
+      await pumpReader(
+        tester,
+        store: store,
+        player: player,
+        pageTurnMode: PageTurnMode.slide,
+        clock: () => now,
+      );
+
+      final controller =
+          tester.widget<CurlPageView>(find.byType(CurlPageView)).controller;
+      final savesBefore = store.persistProgressCalls;
+      expect(controller.page, 0);
+
+      // Start slide follow 0 -> 1 and pause mid-flight.
+      player.emitNarration(playing: true, seconds: 10.5);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(controller.page, 0);
+      expect(controller.effectivePage, 1);
+      expect(_pageText('AlphaZero'), findsOneWidget);
+      expect(_pageText('BetaOne'), findsOneWidget);
+
+      // Narration skips back to origin page 0 mid-flight: enters pager's
+      // reverse-to-origin path immediately without committing page 1.
+      player.emitPositionTick(0.5);
+      await tester.pump();
+      expect(controller.page, 0);
+      expect(controller.effectivePage, 0);
+
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(controller.page, 0);
+      expect(_pageText('AlphaZero'), findsOneWidget);
+      expect(_pageText('BetaOne'), findsOneWidget);
+
+      await tester.pumpAndSettle();
+      expect(controller.page, 0);
+      expect(_pageText('AlphaZero'), findsOneWidget);
+      expect(_pageText('BetaOne'), findsNothing);
+      expect(store.persistProgressCalls, savesBefore);
+
+      // Follow remains unsuspended and immediately follows a subsequent turn.
+      now = now.add(const Duration(seconds: 1));
+      player.emitPositionTick(10.5);
+      await tester.pumpAndSettle();
+      expect(controller.page, 1);
+      expect(_pageText('BetaOne'), findsOneWidget);
+      expect(store.persistProgressCalls, savesBefore);
 
       await tester.pumpWidget(const SizedBox.shrink());
     },
