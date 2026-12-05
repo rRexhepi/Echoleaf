@@ -25,7 +25,11 @@ class _EmptyLibraryStorage extends LibraryStorage {
 }
 
 class _FakeForegroundTaskClient implements AndroidForegroundTaskClient {
-  _FakeForegroundTaskClient({this.saveDataHandler, this.startServiceHandler});
+  _FakeForegroundTaskClient({
+    this.saveDataHandler,
+    this.startServiceHandler,
+    this.isRunningHandler,
+  });
 
   final Future<bool> Function(String key, Object value)? saveDataHandler;
   final Future<ServiceRequestResult> Function(
@@ -33,6 +37,8 @@ class _FakeForegroundTaskClient implements AndroidForegroundTaskClient {
     String? savedRequestRaw,
   )?
   startServiceHandler;
+  final Future<bool> Function(_FakeForegroundTaskClient client)?
+  isRunningHandler;
 
   final Map<String, Object> storedData = {};
   final List<Function(Object)> _callbacks = [];
@@ -96,7 +102,10 @@ class _FakeForegroundTaskClient implements AndroidForegroundTaskClient {
   }
 
   @override
-  Future<bool> isRunningService() async => running;
+  Future<bool> isRunningService() async {
+    if (isRunningHandler != null) return isRunningHandler!(this);
+    return running;
+  }
 
   @override
   Future<void> stopService() async {
@@ -881,6 +890,101 @@ void main() {
           ))!.modelIdentifier,
           TranscriptionModel.standard.modelIdentifier,
         );
+      },
+    );
+
+    test(
+      'tolerates a single transient isRunningService error and fails only on two consecutive misses',
+      () async {
+        final service = _RecordingAlignmentService(storage: storage);
+        var pollCount = 0;
+        final recovered = Completer<void>();
+
+        final client = _FakeForegroundTaskClient(
+          isRunningHandler: (c) async {
+            if (!c.running) return false;
+            pollCount++;
+            // Poll 1 throws, poll 2 returns true (resets miss count),
+            // poll 3 throws again, poll 4 returns true (still alive).
+            if (pollCount == 1 || pollCount == 3) {
+              throw StateError('transient binder error');
+            }
+            if (pollCount >= 4 && !recovered.isCompleted) {
+              recovered.complete();
+            }
+            return true;
+          },
+          startServiceHandler: (c, raw) async {
+            final req = TranscriptionTaskRequest.decode(raw)!;
+            unawaited(() async {
+              await recovered.future;
+              final book = (await storage.find(req.bookId))!;
+              await storage.writeAlignment(
+                book,
+                AlignmentMap(
+                  words: const [],
+                  sentences: const [],
+                  createdAt: DateTime.utc(2026),
+                  modelIdentifier: req.model.modelIdentifier,
+                ),
+              );
+              c.emitToMain({'event': 'done', 'bookId': req.bookId});
+            }());
+            return const ServiceRequestSuccess();
+          },
+        );
+
+        final store = LibraryStore(
+          alignment: service,
+          transcriptionModel: TranscriptionModel.fast,
+          foregroundTaskClient: client,
+          androidServicePollInterval: const Duration(milliseconds: 10),
+        );
+        addTearDown(store.dispose);
+
+        final book = await addBook(store, id: 'book-transient');
+        final job = store.startAlignment(book);
+        await job.stream.drain<void>();
+        await Future<void>.delayed(Duration.zero);
+
+        expect(job.failed, isFalse);
+        expect(service.calls, isEmpty);
+        expect(pollCount, greaterThanOrEqualTo(4));
+
+        // Now verify two consecutive isRunningService exceptions fail the job.
+        var failPolls = 0;
+        final failingClient = _FakeForegroundTaskClient(
+          isRunningHandler: (c) async {
+            if (!c.running) return false;
+            failPolls++;
+            throw StateError('persistent binder error');
+          },
+        );
+        final failingStore = LibraryStore(
+          alignment: service,
+          transcriptionModel: TranscriptionModel.fast,
+          foregroundTaskClient: failingClient,
+          androidServicePollInterval: const Duration(milliseconds: 10),
+        );
+        addTearDown(failingStore.dispose);
+
+        final bookFail = await addBook(failingStore, id: 'book-poll-fail');
+        final jobFail = failingStore.startAlignment(bookFail);
+        await expectLater(
+          jobFail.stream.drain<void>(),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('persistent binder error'),
+            ),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        expect(jobFail.failed, isTrue);
+        expect(failPolls, greaterThanOrEqualTo(2));
+        expect(service.calls, isEmpty);
       },
     );
   });

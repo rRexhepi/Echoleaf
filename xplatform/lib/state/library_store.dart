@@ -784,7 +784,7 @@ class LibraryStore extends ChangeNotifier {
       // Phase 2: service is running. Actual alignment errors or unexpected
       // service disappearance surface once without re-running inline.
       if (!completer.isCompleted) {
-        var notRunningPolls = 0;
+        var missedPolls = 0;
         var polling = false;
         watchdog = Timer.periodic(_androidServicePollInterval, (_) async {
           if (completer.isCompleted || polling) return;
@@ -793,10 +793,10 @@ class LibraryStore extends ChangeNotifier {
             final running = await client.isRunningService();
             if (completer.isCompleted) return;
             if (running) {
-              notRunningPolls = 0;
+              missedPolls = 0;
             } else {
-              notRunningPolls++;
-              if (notRunningPolls >= 2) {
+              missedPolls++;
+              if (missedPolls >= 2) {
                 completer.completeError(
                   StateError(
                     'Background alignment service stopped unexpectedly.',
@@ -805,7 +805,9 @@ class LibraryStore extends ChangeNotifier {
               }
             }
           } catch (e) {
-            if (!completer.isCompleted) {
+            if (completer.isCompleted) return;
+            missedPolls++;
+            if (missedPolls >= 2) {
               completer.completeError(
                 StateError('Could not verify background alignment service: $e'),
               );
