@@ -87,10 +87,9 @@ flutter build linux
   `build/linux/x64/release/deb/echoleaf_<version>_amd64.deb` (lite) and
   `build/linux/x64/release/deb/echoleaf-full_<version>_amd64.deb` (includes
   `calibre` as a dependency).
-- **Android**: `flutter build apk --release --split-per-abi` produces per-ABI
-  release APKs packaged for distribution as
-  `echoleaf-<version>-android-<abi>.apk` (for example `arm64-v8a`,
-  `armeabi-v7a`, `x86_64`).
+- **Android**: `scripts/package-android.sh` builds the release split-ABI APKs
+  and stages them under `dist/echoleaf-<version>-android-<abi>.apk` (for
+  example `arm64-v8a`, `armeabi-v7a`, `x86_64`).
 
 ## Layout
 
