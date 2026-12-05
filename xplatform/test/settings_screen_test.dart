@@ -80,7 +80,7 @@ void main() {
       [
         (r'https://cash.app/$Rexhep', LaunchMode.externalApplication),
         (
-          'https://github.com/rRexhepi/ink-and-echo-app/issues',
+          'https://github.com/rRexhepi/echoleaf-app/issues',
           LaunchMode.externalApplication,
         ),
         (

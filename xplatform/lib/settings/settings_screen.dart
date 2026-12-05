@@ -20,7 +20,7 @@ typedef ExternalUrlLauncher = Future<bool> Function(
 class SettingsScreen extends StatelessWidget {
   static final Uri donateUri = Uri.parse(r'https://cash.app/$Rexhep');
   static final Uri reportProblemUri =
-      Uri.parse('https://github.com/rRexhepi/ink-and-echo-app/issues');
+      Uri.parse('https://github.com/rRexhepi/echoleaf-app/issues');
   static final Uri emailDeveloperUri = Uri.parse(
     'mailto:rexhep.rexhepi.5@gmail.com?subject=Echoleaf%20feedback',
   );

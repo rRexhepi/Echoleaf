@@ -28,7 +28,7 @@ OLD_PKG=ink-and-echo
 INSTALL_DIR=ink-and-echo
 ARCH=amd64
 MAINTAINER='Rexhep Rexhepi <rexhep.rexhepi.5@gmail.com>'
-HOMEPAGE='https://rrexhepi.github.io/ink-and-echo-app/'
+HOMEPAGE='https://rrexhepi.github.io/echoleaf-app/'
 
 if ! command -v flutter >/dev/null 2>&1; then
   export PATH="$PATH:$HOME/flutter/bin"

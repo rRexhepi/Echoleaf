@@ -5,7 +5,7 @@ an audiobook and its matching ebook side-by-side, follows the narration with
 word- or sentence-level highlighting, and lets you annotate freely.
 
 Install instructions for end users live at
-https://rrexhepi.github.io/ink-and-echo-app/
+https://rrexhepi.github.io/echoleaf-app/
 
 ## Surfaces
 

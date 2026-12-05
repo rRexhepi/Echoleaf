@@ -190,7 +190,7 @@ struct SettingsView: View {
                     }
                     .tint(Theme.accent)
                 }
-                Link(destination: URL(string: "https://github.com/rRexhepi/ink-and-echo-app/issues")!) {
+                Link(destination: URL(string: "https://github.com/rRexhepi/echoleaf-app/issues")!) {
                     Label("Report a problem", systemImage: "ladybug")
                 }
                 .tint(Theme.accent)

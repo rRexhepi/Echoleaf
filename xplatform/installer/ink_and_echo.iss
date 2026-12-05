@@ -13,7 +13,7 @@
 ; existing install dir on upgrade).
 #define MyAppLegacyName "Ink and Echo"
 #define MyAppPublisher "Rexhep Rexhepi"
-#define MyAppURL "https://github.com/rRexhepi/InkAndEcho"
+#define MyAppURL "https://github.com/rRexhepi/Echoleaf"
 #define MyAppExeName "ink_and_echo.exe"
 
 [Setup]
