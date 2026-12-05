@@ -8,7 +8,7 @@
       "internalID": "2B27B087",
       "localizations": [
         {
-          "description": "A small tip to support Ink and Echo.",
+          "description": "A small tip to support Echoleaf.",
           "displayName": "Small Thanks",
           "locale": "en_US"
         }
@@ -23,7 +23,7 @@
       "internalID": "68CAE472",
       "localizations": [
         {
-          "description": "A big tip to support Ink and Echo.",
+          "description": "A big tip to support Echoleaf.",
           "displayName": "Big Thanks",
           "locale": "en_US"
         }
@@ -38,7 +38,7 @@
       "internalID": "6A042997",
       "localizations": [
         {
-          "description": "A huge tip to support Ink and Echo.",
+          "description": "A huge tip to support Echoleaf.",
           "displayName": "Huge Thanks",
           "locale": "en_US"
         }

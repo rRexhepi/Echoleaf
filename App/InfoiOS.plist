@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Ink and Echo</string>
+	<string>Echoleaf</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>

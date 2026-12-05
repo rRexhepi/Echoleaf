@@ -31,7 +31,7 @@ struct InkAndEchoApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Ink and Echo") {
+        WindowGroup("Echoleaf") {
             MigrationGate {
                 LibraryView()
                     .environment(alignment as AlignmentCoordinator?)

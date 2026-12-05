@@ -121,7 +121,7 @@ struct OnboardingView: View {
                 .font(.system(size: 32, design: .serif))
                 .fontWeight(.semibold)
                 .foregroundStyle(Theme.ink)
-            Text("Bring an ebook and an audiobook. Ink and Echo will pair them on this device.")
+            Text("Bring an ebook and an audiobook. Echoleaf will pair them on this device.")
                 .font(.system(size: 15, design: .serif))
                 .foregroundStyle(Theme.inkSoft)
                 .multilineTextAlignment(.center)
