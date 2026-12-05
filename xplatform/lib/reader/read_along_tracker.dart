@@ -589,22 +589,28 @@ class ReadAlongTracker {
             endWordIndex: bounded.end,
           );
         }
-        if (wordHit.segmentId == span.segmentId) {
-          // Keep page-follow on the live tracked word; never clamp wordIndex
-          // back to span bounds, while constraining the visible underline to
-          // the active paragraph.
+        if (wordHit.segmentId == span.segmentId &&
+            wordHit.wordIndex >= span.startWordIndex &&
+            wordHit.wordIndex <= span.endWordIndex) {
+          // Use the timed span only when the tracked word lies inside its
+          // paragraph-constrained range so page-follow and underline always
+          // agree; otherwise fall through to the tracked word's display
+          // sentence.
           final bounded = _constrainToParagraph(
             span.segmentId,
             span.startWordIndex,
             span.endWordIndex,
             wordHit.wordIndex,
           );
-          return ReadAlongHighlight(
-            segmentId: span.segmentId,
-            wordIndex: wordHit.wordIndex,
-            startWordIndex: bounded.start,
-            endWordIndex: bounded.end,
-          );
+          if (wordHit.wordIndex >= bounded.start &&
+              wordHit.wordIndex <= bounded.end) {
+            return ReadAlongHighlight(
+              segmentId: span.segmentId,
+              wordIndex: wordHit.wordIndex,
+              startWordIndex: bounded.start,
+              endWordIndex: bounded.end,
+            );
+          }
         }
       }
     }

@@ -169,7 +169,7 @@ class _PageView extends StatelessWidget {
   final AnnotationStore annotations;
   final String segmentId;
   final _ReadAlongHighlightController? readAlongController;
-  final ValueChanged<bool>? onSelectionActiveChanged;
+  final void Function(Object token, bool active)? onSelectionActiveChanged;
   final void Function(int pIndexInPage, String text, Offset globalPos)
       onParagraphLongPress;
   final void Function(int pIndexInPage, String text, int start, int end,
@@ -226,6 +226,11 @@ class _PageView extends StatelessWidget {
                   children: [
                     for (var i = 0; i < page.items.length; i++)
                       _ParagraphRow(
+                        key: ValueKey((
+                          segmentId,
+                          page.items[i].startWordIndex,
+                          page.items[i].wordCount,
+                        )),
                         text: page.items[i].text,
                         segmentId: segmentId,
                         startWordIndex: page.items[i].startWordIndex,
@@ -312,7 +317,7 @@ class _ParagraphRow extends StatelessWidget {
   final int startWordIndex;
   final int wordCount;
   final _ReadAlongHighlightController? readAlongController;
-  final ValueChanged<bool>? onSelectionActiveChanged;
+  final void Function(Object token, bool active)? onSelectionActiveChanged;
   final bool isContinuationStart;
   final bool isContinuationEnd;
   final List<Annotation> marks;
@@ -322,6 +327,7 @@ class _ParagraphRow extends StatelessWidget {
       onSelectionAction;
 
   const _ParagraphRow({
+    super.key,
     required this.text,
     required this.segmentId,
     required this.startWordIndex,
@@ -367,8 +373,8 @@ class _ParagraphRow extends StatelessWidget {
       rangeHighlights: rangeHighlights,
       baseStyle: baseStyle,
       isDark: isDark,
-      contextMenuBuilder: (ctx, state) =>
-          _buildSelectionMenu(ctx, state, text),
+      contextMenuBuilder: (ctx, state, onSelectionDismissed) =>
+          _buildSelectionMenu(ctx, state, text, onSelectionDismissed),
     );
 
     if (wholeHighlight != null) {
@@ -446,7 +452,11 @@ class _ParagraphRow extends StatelessWidget {
   }
 
   Widget _buildSelectionMenu(
-      BuildContext ctx, EditableTextState state, String text) {
+    BuildContext ctx,
+    EditableTextState state,
+    String text,
+    VoidCallback onSelectionDismissed,
+  ) {
     final selection = state.textEditingValue.selection;
     if (!selection.isValid || selection.isCollapsed) {
       return AdaptiveTextSelectionToolbar.buttonItems(
@@ -464,6 +474,7 @@ class _ParagraphRow extends StatelessWidget {
           label: 'Highlight',
           onPressed: () {
             state.hideToolbar();
+            onSelectionDismissed();
             onSelectionAction?.call(
                 _ParaActionType.highlight, start, end, quote);
           },
@@ -472,6 +483,7 @@ class _ParagraphRow extends StatelessWidget {
           label: 'Note',
           onPressed: () {
             state.hideToolbar();
+            onSelectionDismissed();
             onSelectionAction?.call(
                 _ParaActionType.note, start, end, quote);
           },
@@ -481,6 +493,7 @@ class _ParagraphRow extends StatelessWidget {
           onPressed: () {
             Clipboard.setData(ClipboardData(text: quote));
             state.hideToolbar();
+            onSelectionDismissed();
           },
         ),
       ],
@@ -502,6 +515,7 @@ class _CachedParagraphLayout {
   TextDirection? _direction;
   TextScaler? _scaler;
   Locale? _locale;
+  TextHeightBehavior? _textHeightBehavior;
   double? _maxWidth;
 
   TextPainter layoutFor({
@@ -510,6 +524,7 @@ class _CachedParagraphLayout {
     required TextDirection textDirection,
     required TextScaler textScaler,
     required Locale? locale,
+    required TextHeightBehavior? textHeightBehavior,
     required double boxWidth,
   }) {
     final maxWidth = math.max(0.0, boxWidth - _kRenderEditableCaretMargin);
@@ -520,6 +535,7 @@ class _CachedParagraphLayout {
         _direction == textDirection &&
         _scaler == textScaler &&
         _locale == locale &&
+        _textHeightBehavior == textHeightBehavior &&
         _maxWidth == maxWidth) {
       return existing;
     }
@@ -529,6 +545,7 @@ class _CachedParagraphLayout {
       textDirection: textDirection,
       textScaler: textScaler,
       locale: locale,
+      textHeightBehavior: textHeightBehavior,
     )..layout(maxWidth: maxWidth);
     _painter = tp;
     _text = text;
@@ -536,6 +553,7 @@ class _CachedParagraphLayout {
     _direction = textDirection;
     _scaler = textScaler;
     _locale = locale;
+    _textHeightBehavior = textHeightBehavior;
     _maxWidth = maxWidth;
     return tp;
   }
@@ -546,22 +564,26 @@ class _CachedParagraphLayout {
   }
 }
 
-enum _ReadAlongPaintPass { wordBackground, sentenceUnderline }
+enum _ReadAlongPaintPass { wordBackground, foregroundOverlay }
 
-/// Paints read-along word tint (behind `SelectableText`) or amber sentence
-/// underline (in front of `SelectableText`) driven directly by the row's
-/// `ValueListenable` via `CustomPainter.repaint`. `SelectableText.rich` never
-/// rebuilds on audio ticks, preserving active text selection and toolbars.
+/// Paints read-along word tint (behind `SelectableText`, plus a legible blend
+/// overlay in front when manual range highlights are present so the active word
+/// wins over manual highlights) or amber sentence underline (in front of
+/// `SelectableText`), driven directly by the row's `ValueListenable` via
+/// `CustomPainter.repaint`. `SelectableText.rich` never rebuilds on audio
+/// ticks, preserving active text selection and toolbars.
 class ReadAlongLayerPainter extends CustomPainter {
   final String text;
   final TextStyle effectiveStyle;
   final TextDirection textDirection;
   final TextScaler textScaler;
   final Locale? locale;
+  final TextHeightBehavior? textHeightBehavior;
   final ValueListenable<_RowReadAlongState?> _listenable;
   final _CachedParagraphLayout _layoutCache;
   final _ReadAlongPaintPass _pass;
   final bool isDark;
+  final bool hasRangeHighlights;
 
   ReadAlongLayerPainter._({
     required this.text,
@@ -569,10 +591,12 @@ class ReadAlongLayerPainter extends CustomPainter {
     required this.textDirection,
     required this.textScaler,
     required this.locale,
+    required this.textHeightBehavior,
     required ValueListenable<_RowReadAlongState?> listenable,
     required _CachedParagraphLayout layoutCache,
     required _ReadAlongPaintPass pass,
     required this.isDark,
+    required this.hasRangeHighlights,
   })  : _listenable = listenable,
         _layoutCache = layoutCache,
         _pass = pass,
@@ -591,24 +615,39 @@ class ReadAlongLayerPainter extends CustomPainter {
   /// Active color painted by this pass, or `null` when inactive.
   @visibleForTesting
   Color? get activePaintColor {
-    if (_activeCharSpan() == null) return null;
-    return switch (_pass) {
-      _ReadAlongPaintPass.wordBackground =>
-        isDark ? _kReadAlongWordTintDark : _kReadAlongWordTintLight,
-      _ReadAlongPaintPass.sentenceUnderline => _kReadAlongSentenceUnderline,
-    };
+    final state = _listenable.value;
+    if (state == null || _activeCharSpan() == null) return null;
+    if (state.mode == ReadAlongMode.sentence) {
+      return _pass == _ReadAlongPaintPass.foregroundOverlay
+          ? _kReadAlongSentenceUnderline
+          : null;
+    }
+    if (state.mode == ReadAlongMode.word) {
+      return isDark ? _kReadAlongWordTintDark : _kReadAlongWordTintLight;
+    }
+    return null;
   }
 
   @visibleForTesting
-  bool get isSentencePass => _pass == _ReadAlongPaintPass.sentenceUnderline;
+  bool get isSentencePass => _pass == _ReadAlongPaintPass.foregroundOverlay;
+
+  /// Whether the foreground pass is actively blending word tint over manual
+  /// range highlights so read-along remains visible with legible text.
+  @visibleForTesting
+  bool get isForegroundWordOverlayActive =>
+      _pass == _ReadAlongPaintPass.foregroundOverlay &&
+      hasRangeHighlights &&
+      _listenable.value?.mode == ReadAlongMode.word &&
+      _activeCharSpan() != null;
 
   ({int start, int end})? _activeCharSpan() {
     final state = _listenable.value;
     if (state == null) return null;
     final matchesPass = switch (_pass) {
       _ReadAlongPaintPass.wordBackground => state.mode == ReadAlongMode.word,
-      _ReadAlongPaintPass.sentenceUnderline =>
-        state.mode == ReadAlongMode.sentence,
+      _ReadAlongPaintPass.foregroundOverlay =>
+        state.mode == ReadAlongMode.sentence ||
+            (state.mode == ReadAlongMode.word && hasRangeHighlights),
     };
     if (!matchesPass) return null;
     return charSpanForWordRange(
@@ -620,8 +659,9 @@ class ReadAlongLayerPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final state = _listenable.value;
     final charSpan = _activeCharSpan();
-    if (charSpan == null || size.width <= 0) return;
+    if (state == null || charSpan == null || size.width <= 0) return;
 
     final tp = _layoutCache.layoutFor(
       text: text,
@@ -629,6 +669,7 @@ class ReadAlongLayerPainter extends CustomPainter {
       textDirection: textDirection,
       textScaler: textScaler,
       locale: locale,
+      textHeightBehavior: textHeightBehavior,
       boxWidth: size.width,
     );
     final boxes = tp.getBoxesForSelection(
@@ -648,14 +689,31 @@ class ReadAlongLayerPainter extends CustomPainter {
             paint,
           );
         }
-      case _ReadAlongPaintPass.sentenceUnderline:
-        final paint = Paint()
-          ..color = _kReadAlongSentenceUnderline
-          ..strokeWidth = 1.5
-          ..style = PaintingStyle.stroke;
-        for (final box in boxes) {
-          final y = box.bottom - 1.5;
-          canvas.drawLine(Offset(box.left, y), Offset(box.right, y), paint);
+      case _ReadAlongPaintPass.foregroundOverlay:
+        if (state.mode == ReadAlongMode.sentence) {
+          final paint = Paint()
+            ..color = _kReadAlongSentenceUnderline
+            ..strokeWidth = 1.5
+            ..style = PaintingStyle.stroke;
+          for (final box in boxes) {
+            final y = box.bottom - 1.5;
+            canvas.drawLine(Offset(box.left, y), Offset(box.right, y), paint);
+          }
+        } else if (state.mode == ReadAlongMode.word && hasRangeHighlights) {
+          // Multiply in light mode keeps dark ink crisp while tinting over
+          // manual range highlights; screen in dark mode keeps light ink
+          // bright while warming over manual highlights.
+          final blendPaint = Paint()
+            ..color =
+                isDark ? _kReadAlongWordTintDark : _kReadAlongWordTintLight
+            ..blendMode = isDark ? BlendMode.screen : BlendMode.multiply
+            ..style = PaintingStyle.fill;
+          for (final box in boxes) {
+            canvas.drawRRect(
+              RRect.fromRectAndRadius(box.toRect(), const Radius.circular(2)),
+              blendPaint,
+            );
+          }
         }
     }
   }
@@ -667,9 +725,11 @@ class ReadAlongLayerPainter extends CustomPainter {
       oldDelegate.textDirection != textDirection ||
       oldDelegate.textScaler != textScaler ||
       oldDelegate.locale != locale ||
+      oldDelegate.textHeightBehavior != textHeightBehavior ||
       oldDelegate._listenable != _listenable ||
       oldDelegate._pass != _pass ||
-      oldDelegate.isDark != isDark;
+      oldDelegate.isDark != isDark ||
+      oldDelegate.hasRangeHighlights != hasRangeHighlights;
 }
 
 class _ReadAlongParagraphText extends StatefulWidget {
@@ -678,11 +738,15 @@ class _ReadAlongParagraphText extends StatefulWidget {
   final int startWordIndex;
   final int wordCount;
   final _ReadAlongHighlightController? readAlongController;
-  final ValueChanged<bool>? onSelectionActiveChanged;
+  final void Function(Object token, bool active)? onSelectionActiveChanged;
   final List<Annotation> rangeHighlights;
   final TextStyle baseStyle;
   final bool isDark;
-  final EditableTextContextMenuBuilder contextMenuBuilder;
+  final Widget Function(
+    BuildContext context,
+    EditableTextState state,
+    VoidCallback onSelectionDismissed,
+  ) contextMenuBuilder;
 
   const _ReadAlongParagraphText({
     required this.text,
@@ -706,6 +770,8 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
   _ReadAlongRowKey? _subscribedKey;
   ValueListenable<_RowReadAlongState?>? _notifier;
   final _layoutCache = _CachedParagraphLayout();
+  late final FocusNode _focusNode;
+  final _selectionToken = Object();
   bool _hasActiveSelection = false;
 
   _ReadAlongRowKey? get _desiredKey =>
@@ -720,12 +786,24 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
   @override
   void initState() {
     super.initState();
+    _focusNode = FocusNode()..addListener(_handleFocusChanged);
     _syncSubscription(null);
   }
 
   @override
   void didUpdateWidget(covariant _ReadAlongParagraphText oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final rowIdentityChanged = oldWidget.text != widget.text ||
+        oldWidget.segmentId != widget.segmentId ||
+        oldWidget.startWordIndex != widget.startWordIndex ||
+        oldWidget.wordCount != widget.wordCount;
+    if (_hasActiveSelection &&
+        (rowIdentityChanged ||
+            oldWidget.onSelectionActiveChanged !=
+                widget.onSelectionActiveChanged)) {
+      _hasActiveSelection = false;
+      oldWidget.onSelectionActiveChanged?.call(_selectionToken, false);
+    }
     if (oldWidget.readAlongController != widget.readAlongController ||
         _subscribedKey != _desiredKey) {
       _syncSubscription(oldWidget.readAlongController);
@@ -747,23 +825,36 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
     }
   }
 
+  void _setSelectionActive(bool active) {
+    if (active == _hasActiveSelection) return;
+    _hasActiveSelection = active;
+    widget.onSelectionActiveChanged?.call(_selectionToken, active);
+  }
+
+  void _handleFocusChanged() {
+    if (!_focusNode.hasFocus) {
+      _setSelectionActive(false);
+    }
+  }
+
   void _handleSelectionChanged(
     TextSelection selection,
     SelectionChangedCause? cause,
   ) {
     final active = selection.isValid && !selection.isCollapsed;
-    if (active != _hasActiveSelection) {
-      _hasActiveSelection = active;
-      widget.onSelectionActiveChanged?.call(active);
-    }
+    _setSelectionActive(active);
+  }
+
+  void _handleToolbarSelectionDismissed() {
+    _setSelectionActive(false);
+    _focusNode.unfocus();
   }
 
   @override
   void dispose() {
-    if (_hasActiveSelection) {
-      _hasActiveSelection = false;
-      widget.onSelectionActiveChanged?.call(false);
-    }
+    _setSelectionActive(false);
+    _focusNode.removeListener(_handleFocusChanged);
+    _focusNode.dispose();
     _layoutCache.dispose();
     final key = _subscribedKey;
     if (key != null && widget.readAlongController != null) {
@@ -782,43 +873,61 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
           widget.baseStyle,
         ),
       ),
+      focusNode: _focusNode,
       style: widget.baseStyle,
       onSelectionChanged: _handleSelectionChanged,
-      contextMenuBuilder: widget.contextMenuBuilder,
+      contextMenuBuilder: (ctx, state) => widget.contextMenuBuilder(
+        ctx,
+        state,
+        _handleToolbarSelectionDismissed,
+      ),
     );
     final notifier = _notifier;
     if (notifier == null) return selectable;
 
-    final effectiveStyle =
+    var effectiveStyle =
         DefaultTextStyle.of(context).style.merge(widget.baseStyle);
+    if (MediaQuery.boldTextOf(context)) {
+      effectiveStyle = effectiveStyle.merge(
+        const TextStyle(fontWeight: FontWeight.bold),
+      );
+    }
     final textDirection = Directionality.of(context);
     final textScaler = MediaQuery.textScalerOf(context);
     final locale = Localizations.maybeLocaleOf(context);
+    final textHeightBehavior = DefaultTextHeightBehavior.maybeOf(context);
+    final hasRangeHighlights = widget.rangeHighlights.isNotEmpty;
 
-    return CustomPaint(
-      painter: ReadAlongLayerPainter._(
-        text: widget.text,
-        effectiveStyle: effectiveStyle,
-        textDirection: textDirection,
-        textScaler: textScaler,
-        locale: locale,
-        listenable: notifier,
-        layoutCache: _layoutCache,
-        pass: _ReadAlongPaintPass.wordBackground,
-        isDark: widget.isDark,
+    return RepaintBoundary(
+      child: CustomPaint(
+        painter: ReadAlongLayerPainter._(
+          text: widget.text,
+          effectiveStyle: effectiveStyle,
+          textDirection: textDirection,
+          textScaler: textScaler,
+          locale: locale,
+          textHeightBehavior: textHeightBehavior,
+          listenable: notifier,
+          layoutCache: _layoutCache,
+          pass: _ReadAlongPaintPass.wordBackground,
+          isDark: widget.isDark,
+          hasRangeHighlights: hasRangeHighlights,
+        ),
+        foregroundPainter: ReadAlongLayerPainter._(
+          text: widget.text,
+          effectiveStyle: effectiveStyle,
+          textDirection: textDirection,
+          textScaler: textScaler,
+          locale: locale,
+          textHeightBehavior: textHeightBehavior,
+          listenable: notifier,
+          layoutCache: _layoutCache,
+          pass: _ReadAlongPaintPass.foregroundOverlay,
+          isDark: widget.isDark,
+          hasRangeHighlights: hasRangeHighlights,
+        ),
+        child: selectable,
       ),
-      foregroundPainter: ReadAlongLayerPainter._(
-        text: widget.text,
-        effectiveStyle: effectiveStyle,
-        textDirection: textDirection,
-        textScaler: textScaler,
-        locale: locale,
-        listenable: notifier,
-        layoutCache: _layoutCache,
-        pass: _ReadAlongPaintPass.sentenceUnderline,
-        isDark: widget.isDark,
-      ),
-      child: selectable,
     );
   }
 }

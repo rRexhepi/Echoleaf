@@ -387,17 +387,23 @@ List<WordIndexRange> sentenceWordRanges(String text) {
   if (inWord) wordCharSpans.add([wordStart, text.length]);
 
   final ranges = <WordIndexRange>[];
+  var idx = 0;
   for (final r in sentenceCharRanges) {
     final sStart = r[0], sEnd = r[1];
+    while (idx < wordCharSpans.length) {
+      final span = wordCharSpans[idx];
+      if ((span[0] + span[1]) ~/ 2 >= sStart) break;
+      idx++;
+    }
     int? first;
     int? last;
-    for (var idx = 0; idx < wordCharSpans.length; idx++) {
+    while (idx < wordCharSpans.length) {
       final span = wordCharSpans[idx];
       final center = (span[0] + span[1]) ~/ 2;
-      if (center >= sStart && center < sEnd) {
-        first ??= idx;
-        last = idx;
-      }
+      if (center >= sEnd) break;
+      first ??= idx;
+      last = idx;
+      idx++;
     }
     if (first != null && last != null) {
       ranges.add(WordIndexRange(first, last + 1));
