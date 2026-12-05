@@ -7,6 +7,7 @@ import '../annotations/annotation_types.dart';
 import '../main.dart' show AppThemeChoice;
 import '../persistence/library_storage.dart';
 import '../platform/form_factor.dart';
+import '../reader/page_turn_mode.dart';
 import '../reader/reader_screen.dart';
 import '../settings/settings_screen.dart';
 import '../state/library_store.dart';
@@ -23,8 +24,8 @@ class LibraryScreen extends StatefulWidget {
   final LibraryStore store;
   final AppThemeChoice currentTheme;
   final ValueChanged<AppThemeChoice> onThemeChanged;
-  final bool animationsEnabled;
-  final ValueChanged<bool> onAnimationsChanged;
+  final PageTurnMode pageTurnMode;
+  final ValueChanged<PageTurnMode> onPageTurnModeChanged;
   final HighlightColor defaultHighlightColor;
   final ValueChanged<HighlightColor> onDefaultHighlightColorChanged;
   final bool swipeToFlipEnabled;
@@ -41,8 +42,8 @@ class LibraryScreen extends StatefulWidget {
     required this.store,
     required this.currentTheme,
     required this.onThemeChanged,
-    required this.animationsEnabled,
-    required this.onAnimationsChanged,
+    required this.pageTurnMode,
+    required this.onPageTurnModeChanged,
     required this.defaultHighlightColor,
     required this.onDefaultHighlightColorChanged,
     required this.swipeToFlipEnabled,
@@ -104,7 +105,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         builder: (_) => ReaderScreen(
           store: widget.store,
           book: book,
-          animationsEnabled: widget.animationsEnabled,
+          pageTurnMode: widget.pageTurnMode,
           defaultHighlightColor: widget.defaultHighlightColor,
           swipeToFlipEnabled: widget.swipeToFlipEnabled,
           onOpened: widget.onOpenBook,
@@ -162,12 +163,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
           listenable: Listenable.merge([
             widget.store,
             activeTranscriptionPerformance,
+            activePageTurnMode,
           ]),
           builder: (_, _) => SettingsScreen(
             currentTheme: widget.currentTheme,
             onThemeChanged: widget.onThemeChanged,
-            animationsEnabled: widget.animationsEnabled,
-            onAnimationsChanged: widget.onAnimationsChanged,
+            pageTurnMode: activePageTurnMode.value,
+            onPageTurnModeChanged: widget.onPageTurnModeChanged,
             defaultHighlightColor: widget.defaultHighlightColor,
             onDefaultHighlightColorChanged:
                 widget.onDefaultHighlightColorChanged,

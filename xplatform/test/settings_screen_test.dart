@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
 import 'package:ink_and_echo/main.dart' show AppThemeChoice;
+import 'package:ink_and_echo/reader/page_turn_mode.dart';
 import 'package:ink_and_echo/settings/settings_screen.dart';
 import 'package:ink_and_echo/theme.dart';
 import 'package:ink_and_echo/whisper/whisper_config.dart';
@@ -16,8 +17,8 @@ Widget _buildTestSettings({
     home: SettingsScreen(
       currentTheme: AppThemeChoice.system,
       onThemeChanged: (_) {},
-      animationsEnabled: true,
-      onAnimationsChanged: (_) {},
+      pageTurnMode: PageTurnMode.curl,
+      onPageTurnModeChanged: (_) {},
       defaultHighlightColor: HighlightColor.amber,
       onDefaultHighlightColorChanged: (_) {},
       swipeToFlipEnabled: true,

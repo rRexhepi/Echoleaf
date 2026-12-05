@@ -1,0 +1,574 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_shaders/flutter_shaders.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ink_and_echo/reader/curl_page_view.dart';
+import 'package:ink_and_echo/reader/page_turn_mode.dart';
+
+Widget _buildPager({
+  required CurlPageController controller,
+  required PageTurnMode mode,
+  int pageCount = 6,
+  bool spread = false,
+  bool swipeEnabled = true,
+  ValueChanged<int>? onPageChanged,
+  VoidCallback? onMiddleTap,
+  Size size = const Size(400, 700),
+}) {
+  return MaterialApp(
+    home: Scaffold(
+      body: Center(
+        child: SizedBox(
+          width: size.width,
+          height: size.height,
+          child: CurlPageView(
+            controller: controller,
+            pageCount: pageCount,
+            spread: spread,
+            pageTurnMode: mode,
+            swipeEnabled: swipeEnabled,
+            onPageChanged: onPageChanged,
+            onMiddleTap: onMiddleTap,
+            pageBuilder: (_, idx) => Container(
+              color: Colors.white,
+              alignment: Alignment.center,
+              child: Text('Page $idx'),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+void main() {
+  group('PageTurnMode.none', () {
+    testWidgets('edge taps and middle tap work instantly without animations',
+        (tester) async {
+      final controller = CurlPageController(initialPage: 1);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+      var middleTaps = 0;
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.none,
+        onPageChanged: changes.add,
+        onMiddleTap: () => middleTaps++,
+      ));
+
+      final rect = tester.getRect(find.byType(CurlPageView));
+
+      // Right edge tap -> instant advance without needing animation settle.
+      await tester.tapAt(Offset(rect.right - 20, rect.center.dy));
+      await tester.pump();
+      expect(controller.page, 2);
+      expect(find.text('Page 2'), findsOneWidget);
+      expect(find.byType(ShaderBuilder), findsNothing);
+      expect(changes, [2]);
+
+      // Left edge tap -> instant back.
+      await tester.tapAt(Offset(rect.left + 20, rect.center.dy));
+      await tester.pump();
+      expect(controller.page, 1);
+      expect(changes, [2, 1]);
+
+      // Middle tap -> chrome toggle callback.
+      await tester.tapAt(rect.center);
+      await tester.pump();
+      expect(middleTaps, 1);
+      expect(controller.page, 1);
+    });
+
+    testWidgets(
+        'drag commits past threshold or fast flick with no curl/slide layer',
+        (tester) async {
+      final controller = CurlPageController(initialPage: 1);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.none,
+        onPageChanged: changes.add,
+      ));
+
+      final rect = tester.getRect(find.byType(CurlPageView));
+
+      // Slow drag below threshold stays on page 1.
+      final shortDrag = await tester.startGesture(rect.center);
+      await shortDrag.moveBy(const Offset(-60, 0));
+      await tester.pump();
+      expect(find.byType(ShaderBuilder), findsNothing);
+      expect(find.text('Page 2'), findsNothing);
+      await shortDrag.up();
+      await tester.pump();
+      expect(controller.page, 1);
+      expect(changes, isEmpty);
+
+      // Slow drag past 35% threshold commits immediately on release.
+      final longDrag = await tester.startGesture(Offset(rect.right - 40, rect.center.dy));
+      await longDrag.moveBy(const Offset(-180, 0));
+      await tester.pump();
+      expect(find.byType(ShaderBuilder), findsNothing);
+      expect(find.text('Page 1'), findsOneWidget);
+      expect(find.text('Page 2'), findsNothing);
+      await longDrag.up();
+      await tester.pump();
+      expect(controller.page, 2);
+      expect(changes, [2]);
+
+      // Fast interior flick (88 logical px in ~55ms) turns forward immediately.
+      await tester.flingFrom(
+        Offset(rect.center.dx + 40, rect.center.dy),
+        const Offset(-88, 0),
+        1600,
+      );
+      await tester.pump();
+      expect(controller.page, 3);
+      expect(changes, [2, 3]);
+    });
+
+    testWidgets('animateToPage switches immediately including non-adjacent target',
+        (tester) async {
+      final controller = CurlPageController(initialPage: 0);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.none,
+        onPageChanged: changes.add,
+      ));
+
+      await controller.animateToPage(4);
+      await tester.pump();
+      expect(controller.page, 4);
+      expect(find.text('Page 4'), findsOneWidget);
+      expect(changes, [4]);
+
+      controller.jumpToPage(1);
+      await tester.pump();
+      expect(controller.page, 1);
+      expect(find.text('Page 1'), findsOneWidget);
+      // jumpToPage remains instant navigation without firing onPageChanged.
+      expect(changes, [4]);
+    });
+  });
+
+  group('PageTurnMode.slide', () {
+    testWidgets('drag follows finger, commits past threshold, and springs back below',
+        (tester) async {
+      final controller = CurlPageController(initialPage: 1);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.slide,
+        onPageChanged: changes.add,
+      ));
+
+      final rect = tester.getRect(find.byType(CurlPageView));
+
+      // Drag left 100px (< 35% of 400): incoming page 2 is visible mid-drag.
+      final drag = await tester.startGesture(Offset(rect.center.dx + 40, rect.center.dy));
+      await drag.moveBy(const Offset(-20, 0)); // cross slop
+      await tester.pump();
+      await drag.moveBy(const Offset(-80, 0));
+      await tester.pump();
+      expect(find.text('Page 1'), findsOneWidget);
+      expect(find.text('Page 2'), findsOneWidget);
+      expect(find.byType(ShaderBuilder), findsNothing);
+
+      // Release slowly -> springs back to page 1.
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(controller.page, 1);
+      expect(find.text('Page 1'), findsOneWidget);
+      expect(find.text('Page 2'), findsNothing);
+      expect(changes, isEmpty);
+
+      // Drag left past threshold (200px) -> commits to page 2.
+      final commitDrag = await tester.startGesture(Offset(rect.right - 40, rect.center.dy));
+      await commitDrag.moveBy(const Offset(-20, 0));
+      await tester.pump();
+      await commitDrag.moveBy(const Offset(-200, 0));
+      await tester.pump();
+      await commitDrag.up();
+      await tester.pumpAndSettle();
+      expect(controller.page, 2);
+      expect(find.text('Page 2'), findsOneWidget);
+      expect(changes, [2]);
+    });
+
+    testWidgets('fast interior flick commits and drag cancel resets cleanly',
+        (tester) async {
+      final controller = CurlPageController(initialPage: 2);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.slide,
+        onPageChanged: changes.add,
+      ));
+
+      final rect = tester.getRect(find.byType(CurlPageView));
+
+      // Fast interior flick (~88 logical px, 1600 px/s) turns to page 3.
+      await tester.flingFrom(
+        Offset(rect.center.dx + 40, rect.center.dy),
+        const Offset(-88, 0),
+        1600,
+      );
+      await tester.pumpAndSettle();
+      expect(controller.page, 3);
+      expect(changes, [3]);
+
+      // Mid-drag cancel even past commit threshold (e.g. Android system back
+      // gesture canceling the pointer) clears incoming slide layer and stays
+      // on page 3 without committing.
+      final canceled = await tester.startGesture(Offset(rect.right - 20, rect.center.dy));
+      await canceled.moveBy(const Offset(-25, 0));
+      await tester.pump();
+      await canceled.moveBy(const Offset(-180, 0));
+      await tester.pump();
+      expect(find.text('Page 4'), findsOneWidget);
+      await canceled.cancel();
+      await tester.pump();
+      expect(controller.page, 3);
+      expect(find.text('Page 4'), findsNothing);
+      expect(changes, [3]);
+    });
+
+    testWidgets('boundary drag on first page does not expose a blank incoming page',
+        (tester) async {
+      final controller = CurlPageController(initialPage: 0);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.slide,
+        onPageChanged: changes.add,
+      ));
+
+      final rect = tester.getRect(find.byType(CurlPageView));
+      final drag = await tester.startGesture(rect.center);
+      await drag.moveBy(const Offset(120, 0));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('slide-incoming--1')), findsNothing);
+      expect(find.text('Page 0'), findsOneWidget);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(controller.page, 0);
+      expect(changes, isEmpty);
+    });
+
+    testWidgets(
+        'programmatic animateToPage slides non-adjacent targets and jumpToPage cancels in-flight turn',
+        (tester) async {
+      final controller = CurlPageController(initialPage: 0);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.slide,
+        onPageChanged: changes.add,
+      ));
+
+      // Non-adjacent jump (e.g. read-along following audio ahead to page 4).
+      final turn = controller.animateToPage(4);
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.text('Page 0'), findsOneWidget);
+      expect(find.text('Page 4'), findsOneWidget);
+      await tester.pumpAndSettle();
+      await turn;
+      expect(controller.page, 4);
+      expect(changes, [4]);
+
+      // Start another animated turn, then cancel it with jumpToPage mid-flight.
+      final interrupted = controller.animateToPage(1);
+      await tester.pump(const Duration(milliseconds: 60));
+      controller.jumpToPage(5);
+      await tester.pumpAndSettle();
+      await interrupted;
+      expect(controller.page, 5);
+      expect(find.text('Page 5'), findsOneWidget);
+      // Interrupted animateToPage must NOT overwrite jumpToPage or fire callback.
+      expect(changes, [4]);
+    });
+
+    testWidgets('re-entrant animateToPage supersedes earlier turn cleanly',
+        (tester) async {
+      final controller = CurlPageController(initialPage: 0);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.slide,
+        onPageChanged: changes.add,
+      ));
+
+      final first = controller.animateToPage(1);
+      await tester.pump(const Duration(milliseconds: 60));
+      final second = controller.animateToPage(3);
+      await tester.pumpAndSettle();
+      await Future.wait([first, second]);
+
+      expect(controller.page, 3);
+      expect(changes, [3]);
+    });
+
+    testWidgets('spread mode slides two-page spreads cleanly', (tester) async {
+      final controller = CurlPageController(initialPage: 0);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.slide,
+        spread: true,
+        size: const Size(800, 600),
+        onPageChanged: changes.add,
+      ));
+
+      expect(find.text('Page 0'), findsOneWidget);
+      expect(find.text('Page 1'), findsOneWidget);
+
+      final rect = tester.getRect(find.byType(CurlPageView));
+      await tester.tapAt(Offset(rect.right - 20, rect.center.dy));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.text('Page 2'), findsOneWidget);
+      expect(find.text('Page 3'), findsOneWidget);
+      await tester.pumpAndSettle();
+
+      expect(controller.page, 2);
+      expect(changes, [2]);
+    });
+  });
+
+  group('PageTurnMode.curl', () {
+    testWidgets(
+        'boundary drag on page 0 stays flat without spawning curl layer',
+        (tester) async {
+      final controller = CurlPageController(initialPage: 0);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.curl,
+        onPageChanged: changes.add,
+      ));
+
+      final rect = tester.getRect(find.byType(CurlPageView));
+      final drag = await tester.startGesture(rect.center);
+      await drag.moveBy(const Offset(120, 0));
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(ShaderBuilder), findsNothing);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(controller.page, 0);
+      expect(changes, isEmpty);
+    });
+
+    testWidgets(
+        'reversing drag past origin does not commit forward page turn',
+        (tester) async {
+      final controller = CurlPageController(initialPage: 1);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.curl,
+        onPageChanged: changes.add,
+      ));
+
+      final rect = tester.getRect(find.byType(CurlPageView));
+      final drag = await tester.startGesture(rect.center);
+      // Lock forward direction, then drag far right past origin.
+      await drag.moveBy(const Offset(-40, 0));
+      await tester.pump();
+      await drag.moveBy(const Offset(240, 0));
+      await tester.pump();
+      await drag.up();
+      await tester.pumpAndSettle();
+
+      expect(controller.page, 1);
+      expect(changes, isEmpty);
+    });
+
+    testWidgets('drag cancel aborts active curl cleanly', (tester) async {
+      final controller = CurlPageController(initialPage: 1);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.curl,
+        onPageChanged: changes.add,
+      ));
+
+      final rect = tester.getRect(find.byType(CurlPageView));
+      final drag = await tester.startGesture(Offset(rect.right - 40, rect.center.dy));
+      await drag.moveBy(const Offset(-25, 0));
+      await tester.pump();
+      await drag.moveBy(const Offset(-80, 0));
+      await tester.pump();
+      await drag.cancel();
+      await tester.pump();
+
+      expect(controller.page, 1);
+      expect(find.byType(ShaderBuilder), findsNothing);
+      expect(changes, isEmpty);
+    });
+
+    testWidgets('fast interior flick commits in Curl mode', (tester) async {
+      final controller = CurlPageController(initialPage: 2);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.curl,
+        onPageChanged: changes.add,
+      ));
+
+      final rect = tester.getRect(find.byType(CurlPageView));
+      await tester.flingFrom(
+        Offset(rect.center.dx + 40, rect.center.dy),
+        const Offset(-88, 0),
+        1600,
+      );
+      await tester.pumpAndSettle();
+
+      expect(controller.page, 3);
+      expect(changes, [3]);
+    });
+
+    testWidgets('jumpToPage cancels in-flight animateToPage in Curl mode',
+        (tester) async {
+      final controller = CurlPageController(initialPage: 0);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.curl,
+        onPageChanged: changes.add,
+      ));
+
+      final turn = controller.animateToPage(3);
+      await tester.pump(const Duration(milliseconds: 50));
+      controller.jumpToPage(5);
+      await tester.pumpAndSettle();
+      await turn;
+
+      expect(controller.page, 5);
+      expect(changes, isEmpty);
+    });
+
+    testWidgets('spread mode Curl animates non-adjacent spreads cleanly',
+        (tester) async {
+      final controller = CurlPageController(initialPage: 0);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.curl,
+        spread: true,
+        size: const Size(800, 600),
+        onPageChanged: changes.add,
+      ));
+
+      final turn = controller.animateToPage(4);
+      await tester.pumpAndSettle();
+      await turn;
+
+      expect(controller.page, 4);
+      expect(find.text('Page 4'), findsOneWidget);
+      expect(find.text('Page 5'), findsOneWidget);
+      expect(changes, [4]);
+    });
+  });
+
+  group('Shared input rules', () {
+    testWidgets('swipeEnabled=false blocks drags while keeping edge taps',
+        (tester) async {
+      final controller = CurlPageController(initialPage: 1);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+
+      await tester.pumpWidget(_buildPager(
+        controller: controller,
+        mode: PageTurnMode.slide,
+        swipeEnabled: false,
+        onPageChanged: changes.add,
+      ));
+
+      final rect = tester.getRect(find.byType(CurlPageView));
+      await tester.flingFrom(rect.center, const Offset(-150, 0), 1400);
+      await tester.pumpAndSettle();
+      expect(controller.page, 1);
+      expect(changes, isEmpty);
+
+      await tester.tapAt(Offset(rect.right - 20, rect.center.dy));
+      await tester.pumpAndSettle();
+      expect(controller.page, 2);
+      expect(changes, [2]);
+    });
+
+    testWidgets('switching pageTurnMode mid-transition resets cleanly',
+        (tester) async {
+      final controller = CurlPageController(initialPage: 0);
+      addTearDown(controller.dispose);
+      final changes = <int>[];
+      var mode = PageTurnMode.slide;
+      late StateSetter updateMode;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (_, setState) {
+                updateMode = setState;
+                return SizedBox(
+                  width: 400,
+                  height: 700,
+                  child: CurlPageView(
+                    controller: controller,
+                    pageCount: 6,
+                    pageTurnMode: mode,
+                    onPageChanged: changes.add,
+                    pageBuilder: (_, idx) => Center(child: Text('Page $idx')),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+
+      final pending = controller.animateToPage(2);
+      await tester.pump(const Duration(milliseconds: 60));
+      updateMode(() => mode = PageTurnMode.none);
+      await tester.pumpAndSettle();
+      await pending;
+
+      expect(controller.page, 0);
+      expect(changes, isEmpty);
+
+      // Subsequent turn uses the new None mode instantly.
+      await controller.animateToPage(2);
+      await tester.pump();
+      expect(controller.page, 2);
+      expect(changes, [2]);
+    });
+  });
+}

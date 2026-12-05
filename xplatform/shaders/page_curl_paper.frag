@@ -26,7 +26,7 @@ uniform vec2 pointer;
 uniform vec2 origin;
 uniform vec4 container;
 uniform float cornerRadius;   // unused
-uniform float direction;      // unused (geometry comes from the drag vec)
+uniform float direction;      // 0.0 = forward, 1.0 = backward
 uniform vec4 backColor;
 uniform float hasBack;
 uniform float flipSnapshot;   // 1.0 on Impeller (Android) BL-V snapshots;
@@ -44,8 +44,8 @@ vec2 uvIn(vec2 p, vec4 rect) {
     );
 }
 
-vec4 sampleSnapshot(sampler2D s, vec2 uv) {
-    return texture(s, vec2(uv.x, mix(uv.y, 1.0 - uv.y, flipSnapshot)));
+vec2 flipUV(vec2 uv) {
+    return vec2(uv.x, mix(uv.y, 1.0 - uv.y, flipSnapshot));
 }
 
 bool insideRect(vec2 p, vec4 rect) {
@@ -61,10 +61,12 @@ void main() {
 
     if (!insideRect(xy, container)) return;
 
+    bool forward = direction < 0.5;
     vec2 drag = pointer - origin;
+    float signedDx = forward ? -drag.x : drag.x;
     float dragLen = length(drag);
-    if (dragLen < 1.0) {
-        fragColor = sampleSnapshot(image, uvIn(xy, container));
+    if (signedDx <= 0.0 || dragLen < 1.0) {
+        fragColor = texture(image, flipUV(uvIn(xy, container)));
         return;
     }
     vec2 dirLift = -drag / dragLen;
@@ -85,15 +87,15 @@ void main() {
             vec2 xOrigBH = F + dirLift * s_bh;
             if (insideRect(xOrigBH, container)) {
                 if (hasBack > 0.5) {
-                    fragColor = sampleSnapshot(backImage,
-                                               uvIn(xOrigBH, container));
+                    fragColor = texture(backImage,
+                                        flipUV(uvIn(xOrigBH, container)));
                 } else {
                     fragColor = backColor;
                 }
                 return;
             }
         }
-        fragColor = sampleSnapshot(image, uvIn(xy, container));
+        fragColor = texture(image, flipUV(uvIn(xy, container)));
         // Soft shadow under the bulge.
         if (dStatic < r * 2.5) {
             float t = dStatic / (r * 2.5);
@@ -105,7 +107,7 @@ void main() {
     }
 
     if (dProj > dragLen) {
-        fragColor = sampleSnapshot(image, uvIn(xy, container));
+        fragColor = texture(image, flipUV(uvIn(xy, container)));
         return;
     }
 
@@ -121,8 +123,8 @@ void main() {
 
         if (s_back <= dragLen && insideRect(xOrigBack, container)) {
             if (hasBack > 0.5) {
-                fragColor = sampleSnapshot(backImage,
-                                           uvIn(xOrigBack, container));
+                fragColor = texture(backImage,
+                                    flipUV(uvIn(xOrigBack, container)));
             } else {
                 fragColor = backColor;
             }
@@ -130,13 +132,13 @@ void main() {
             return;
         }
         if (s_front <= dragLen && insideRect(xOrigFront, container)) {
-            fragColor = sampleSnapshot(image, uvIn(xOrigFront, container));
+            fragColor = texture(image, flipUV(uvIn(xOrigFront, container)));
             fragColor.rgb *= mix(0.88, 1.0, sq);
             return;
         }
         // Both candidates off the page; drop back to flat so the
         // straight-line edge of the page isn't replaced by reveal.
-        fragColor = sampleSnapshot(image, uvIn(xy, container));
+        fragColor = texture(image, flipUV(uvIn(xy, container)));
         return;
     }
 

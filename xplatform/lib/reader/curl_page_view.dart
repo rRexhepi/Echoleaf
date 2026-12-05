@@ -2,23 +2,33 @@ import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_shaders/flutter_shaders.dart';
+
+import 'page_turn_mode.dart';
 
 // Impeller (Android) returns `RenderRepaintBoundary.toImageSync` with
 // bottom-left V, so a top-left sample reads upside-down. Skia desktop is
 // already top-left, so the flip stays off there.
 final bool _impellerSnapshotRotated = Platform.isAndroid;
 
-/// Direction of a page-curl gesture.
+// Velocity threshold (logical px/s) that lets a quick flick commit or cancel
+// a drag even before crossing [CurlPageView.commitThreshold].
+const double _kFlingVelocity = 300.0;
+
+// Cap synchronous snapshot rasterization on high-DPR Android screens so curl
+// start doesn't drop frames rasterizing 3x–4x full-screen bitmaps.
+const double _kAndroidSnapshotMaxPixelRatio = 1.5;
+
+/// Direction of a page-turn gesture.
 enum CurlDirection {
-  /// Right→left curl that reveals the next page. Triggered by a leftward
-  /// drag.
+  /// Right→left turn that reveals the next page. Triggered by a leftward drag.
   forward,
 
-  /// Left→right curl that reveals the previous page. Triggered by a
-  /// rightward drag.
+  /// Left→right turn that reveals the previous page. Triggered by a rightward
+  /// drag.
   backward,
 }
 
@@ -53,14 +63,15 @@ class CurlPageController extends ChangeNotifier {
   int get page => _page;
   bool get hasClients => _attached != null;
 
-  /// Snap to [page] without playing the curl animation.
+  /// Snap to [page] immediately without playing a page-turn transition.
   void jumpToPage(int page) {
     _page = page;
     _attached?._snapTo(page);
     notifyListeners();
   }
 
-  /// Play the curl animation, then settle on [page].
+  /// Transition to [page] using the active [PageTurnMode] (curl, slide, or
+  /// instant snap for [PageTurnMode.none]).
   Future<void> animateToPage(int page) async {
     final state = _attached;
     if (state == null) {
@@ -72,12 +83,14 @@ class CurlPageController extends ChangeNotifier {
   }
 }
 
-/// Horizontal pager with a GLSL cylindrical page-curl. The curl operates
-/// on the **flipping page only** — in spread mode the page that *isn't*
-/// being turned stays in the tree as a real sibling widget, not part of
-/// the curl shader's source texture. That's what makes a two-page spread
-/// read as two physical sheets rather than one continuous sheet with a
-/// fold drawn over it.
+/// Horizontal pager supporting three [PageTurnMode] transitions across taps,
+/// keyboard navigation, drags, and programmatic [CurlPageController.animateToPage]:
+/// - [PageTurnMode.curl]: GLSL cylindrical paper curl (single) or rigid
+///   spine-hinged leaf rotation (spread).
+/// - [PageTurnMode.slide]: horizontal page slide that tracks the finger 1:1
+///   and settles smoothly without snapshots or shaders.
+/// - [PageTurnMode.none]: instant page change on tap, keyboard, programmatic
+///   turn, or drag past threshold/flick.
 class CurlPageView extends StatefulWidget {
   const CurlPageView({
     super.key,
@@ -90,9 +103,10 @@ class CurlPageView extends StatefulWidget {
     this.spreadGutter,
     this.commitThreshold = 0.35,
     this.commitDuration = const Duration(milliseconds: 360),
+    this.slideDuration = const Duration(milliseconds: 260),
     this.springBackDuration = const Duration(milliseconds: 240),
     this.edgeTapFraction = 0.25,
-    this.animationsEnabled = true,
+    this.pageTurnMode = PageTurnMode.curl,
     this.swipeEnabled = true,
     this.pageInsets = EdgeInsets.zero,
   });
@@ -116,15 +130,13 @@ class CurlPageView extends StatefulWidget {
   /// Fraction of viewport width on each side that flips a page on tap.
   final double edgeTapFraction;
 
-  /// When false, tap and drag-commit snap without animating. The
-  /// drag-in-progress curl stays on either way; it's direct manipulation,
-  /// not animation.
-  final bool animationsEnabled;
+  /// Transition style for taps, drags, keyboard navigation, and
+  /// `controller.animateToPage`.
+  final PageTurnMode pageTurnMode;
 
-  /// When false, horizontal drag never triggers the curl — page turns
-  /// happen only via edge taps, keyboard, or `controller.animateToPage`.
-  /// Lets desktop users drag-select text without fighting the page
-  /// gesture. The animated curl still plays on every other trigger.
+  /// When false, horizontal drag never turns pages — turns happen only via
+  /// edge taps, keyboard, or `controller.animateToPage`. Lets desktop users
+  /// drag-select text without fighting the page gesture.
   final bool swipeEnabled;
 
   /// Leaf-bounds to card-bounds insets. The shader uses these so the
@@ -137,15 +149,18 @@ class CurlPageView extends StatefulWidget {
   /// Optional separator widget shown between the two pages in spread mode.
   final Widget? spreadGutter;
 
-  /// Drag travel as a fraction of the *flipping leaf's* width that the
-  /// user must cross before release commits to the next/previous page.
+  /// Drag travel as a fraction of the page width that the user must cross
+  /// before release commits to the next/previous page (unless flicked).
   final double commitThreshold;
 
-  /// Duration of the "finish the curl" animation when a drag commits.
+  /// Duration of the curl commit animation.
   final Duration commitDuration;
 
-  /// Duration of the "snap back to flat" animation when a drag is released
-  /// below [commitThreshold].
+  /// Duration of the slide settle / programmatic slide animation.
+  final Duration slideDuration;
+
+  /// Duration of the snap-back animation when a drag is released without
+  /// committing.
   final Duration springBackDuration;
 
   @override
@@ -155,38 +170,42 @@ class CurlPageView extends StatefulWidget {
 class _CurlPageViewState extends State<CurlPageView>
     with TickerProviderStateMixin {
   late final AnimationController _anim;
+  int _transitionToken = 0;
   CurlDirection? _activeDirection;
+  int? _targetPage;
 
-  // Touch position in the flipping leaf's local coordinate space. So
-  // (origin = leaf width, pointer = 0) is a complete forward curl, etc.
+  // Touch position in viewport coordinates.
   double _originX = 0;
   double _originY = 0;
   double _pointerX = 0;
   double _pointerY = 0;
 
+  // Slide horizontal translation in viewport coordinates.
+  double _slideOffset = 0;
+  double? _slideAnimFrom;
+  double? _slideAnimTo;
+
   // Flipping leaf's intrinsic dimensions (half the viewport in spread
-  // mode, full in single mode). The curl shader treats this as the size
-  // of the page texture and the bound for drag / commit math.
+  // mode, full in single mode).
   double _leafWidth = 1;
   double _leafHeight = 1;
 
-  // Total viewport width seen by the GestureDetector. In spread mode this
-  // is 2× _leafWidth; in single mode it equals _leafWidth. Drag is allowed
-  // anywhere in [0, _viewportWidth] so the curl can sweep across the
-  // spine onto the static page's half.
+  // Total viewport width seen by the GestureDetector.
   double _viewportWidth = 1;
 
-  double? _animFrom;
-  double? _animTo;
+  Offset? _animFrom;
+  Offset? _animTo;
+  bool _isDragging = false;
+  bool _isProgrammatic = false;
   bool _dragLocked = false;
 
-  // Front of the flipping leaf, captured once on gesture start so the
+  // Front of the flipping leaf, captured once on curl start so the
   // shader doesn't re-rasterise the page tree every frame.
   ui.Image? _flippingSnapshot;
   final GlobalKey _flippingKey = GlobalKey();
 
-  // Back of the flipping leaf, i.e. the page the user lands on. Sampled
-  // by the shader once theta crosses vertical.
+  // Back of the flipping leaf (spread mode only — holds the incoming opposite
+  // page of the next/previous spread).
   ui.Image? _backSnapshot;
   final GlobalKey _backKey = GlobalKey();
 
@@ -197,8 +216,7 @@ class _CurlPageViewState extends State<CurlPageView>
   @override
   void initState() {
     super.initState();
-    _anim = AnimationController(vsync: this)
-      ..addListener(_onAnimTick);
+    _anim = AnimationController(vsync: this)..addListener(_onAnimTick);
     widget.controller._attached = this;
   }
 
@@ -211,10 +229,16 @@ class _CurlPageViewState extends State<CurlPageView>
       }
       widget.controller._attached = this;
     }
+    if (old.pageTurnMode != widget.pageTurnMode ||
+        old.spread != widget.spread ||
+        (old.swipeEnabled && !widget.swipeEnabled && _isDragging)) {
+      _resetTransientState();
+    }
   }
 
   @override
   void dispose() {
+    _transitionToken++;
     _anim.dispose();
     _disposeSnapshot();
     if (widget.controller._attached == this) {
@@ -225,76 +249,65 @@ class _CurlPageViewState extends State<CurlPageView>
 
   // --- Page index helpers -------------------------------------------------
 
-  /// Global index of the page that flips on a forward gesture from the
-  /// current view. In spread mode that's the right page of the current
-  /// spread; otherwise just the current page.
-  int get _forwardFlippingPage =>
-      widget.spread ? widget.controller._page + 1 : widget.controller._page;
+  int get _step => widget.spread ? 2 : 1;
 
-  /// Global index of the page that flips on a backward gesture.
-  int get _backwardFlippingPage =>
-      widget.spread
-          ? widget.controller._page
-          : widget.controller._page;
+  int _alignPage(int page) => widget.spread ? page & ~1 : page;
 
-  /// Page revealed when the forward turn completes — the new flipping
-  /// page if the user then immediately flips forward again. In single
-  /// mode that's the next page; in spread mode the right page of the
-  /// next spread.
-  int get _afterForwardFlippingPage =>
-      widget.spread ? widget.controller._page + 3 : widget.controller._page + 1;
+  int get _currentPage => _alignPage(widget.controller._page);
 
-  /// Page revealed when the backward turn completes.
-  int get _afterBackwardFlippingPage =>
-      widget.spread ? widget.controller._page - 2 : widget.controller._page - 1;
+  bool _hasPage(int idx) => idx >= 0 && idx < widget.pageCount;
+
+  int _adjacentTarget(CurlDirection dir) =>
+      dir == CurlDirection.forward ? _currentPage + _step : _currentPage - _step;
+
+  bool _canTurn(CurlDirection dir) => _hasPage(_adjacentTarget(dir));
 
   /// Page revealed underneath the curling leaf — i.e. what the bottom
   /// layer should show on the flipping side.
   int? get _revealedPage {
     final dir = _activeDirection;
     if (dir == null) return null;
+    final target = _targetPage ?? _adjacentTarget(dir);
     if (widget.spread) {
-      // Forward: page 2k+1 flips away → page 2k+3 is revealed (the new
-      // right page of the next spread).
-      // Backward: page 2k flips away → page 2k-2 is revealed (the new
-      // left page of the previous spread).
-      return dir == CurlDirection.forward
-          ? _afterForwardFlippingPage
-          : _afterBackwardFlippingPage;
+      // Forward: right page (2k+1) flips away -> new right page (target + 1).
+      // Backward: left page (2k) flips away -> new left page (target).
+      return dir == CurlDirection.forward ? target + 1 : target;
     }
-    return dir == CurlDirection.forward
-        ? widget.controller._page + 1
-        : widget.controller._page - 1;
+    return target;
   }
-
-  bool _hasPage(int idx) => idx >= 0 && idx < widget.pageCount;
 
   GlobalKey _boundaryKeyFor(int idx) =>
       _pageBoundaryKeys.putIfAbsent(idx, GlobalKey.new);
 
-  // Page printed on the back of the flipping leaf. Single mode: just
-  // the next/previous page. Spread forward: the new left page of the
-  // next spread (it lands where the leaf settles). Spread backward:
-  // the new right page.
+  // Page printed on the back of the flipping leaf. Needed in spread mode
+  // where the back face reveals the opposite half of the target spread.
+  // Single-page mode uses parchment `backColor` so it avoids both a second
+  // synchronous snapshot on Android and showing a duplicate copy of the
+  // incoming page on the back of the curling leaf.
   int? get _backOfLeafPage {
+    if (!widget.spread) return null;
     final dir = _activeDirection;
     if (dir == null) return null;
-    final p = widget.controller._page;
-    if (widget.spread) {
-      return dir == CurlDirection.forward ? p + 2 : p - 1;
-    }
-    return dir == CurlDirection.forward ? p + 1 : p - 1;
+    final target = _targetPage ?? _adjacentTarget(dir);
+    return dir == CurlDirection.forward ? target : target + 1;
   }
 
   // --- Snapshot management ------------------------------------------------
+
+  double _snapshotPixelRatio() {
+    final dpr = MediaQuery.of(context).devicePixelRatio;
+    if (Platform.isAndroid) {
+      return dpr.clamp(1.0, _kAndroidSnapshotMaxPixelRatio);
+    }
+    return dpr;
+  }
 
   ui.Image? _captureBoundary(GlobalKey key) {
     final boundary =
         key.currentContext?.findRenderObject() as RenderRepaintBoundary?;
     if (boundary == null) return null;
-    final dpr = MediaQuery.of(context).devicePixelRatio;
     try {
-      return boundary.toImageSync(pixelRatio: dpr);
+      return boundary.toImageSync(pixelRatio: _snapshotPixelRatio());
     } catch (_) {
       return null;
     }
@@ -303,7 +316,9 @@ class _CurlPageViewState extends State<CurlPageView>
   void _captureFlippingSnapshot() {
     _disposeSnapshot();
     _flippingSnapshot = _captureBoundary(_flippingKey);
-    _backSnapshot = _captureBoundary(_backKey);
+    if (widget.spread) {
+      _backSnapshot = _captureBoundary(_backKey);
+    }
   }
 
   void _disposeSnapshot() {
@@ -313,73 +328,114 @@ class _CurlPageViewState extends State<CurlPageView>
     _backSnapshot = null;
   }
 
+  void _resetTransientState({bool bumpToken = true}) {
+    if (bumpToken) _transitionToken++;
+    _anim.stop();
+    _activeDirection = null;
+    _targetPage = null;
+    _isDragging = false;
+    _isProgrammatic = false;
+    _dragLocked = false;
+    _animFrom = null;
+    _animTo = null;
+    _slideOffset = 0;
+    _slideAnimFrom = null;
+    _slideAnimTo = null;
+    _disposeSnapshot();
+  }
+
   // --- Controller plumbing ------------------------------------------------
 
   void _snapTo(int page) {
-    _anim.stop();
-    _activeDirection = null;
-    _animFrom = null;
-    _animTo = null;
+    _resetTransientState();
     _pointerX = _originX;
     _pointerY = _originY;
-    _disposeSnapshot();
     if (mounted) setState(() {});
   }
 
   Future<void> _animateTo(int target) async {
-    if (target == widget.controller._page) return;
     if (target < 0 || target >= widget.pageCount) return;
-    if (!widget.animationsEnabled) {
-      final landed = widget.spread ? target & ~1 : target;
+    final landed = _alignPage(target);
+    final current = _currentPage;
+    if (landed == current && _targetPage == null) return;
+    if (_isProgrammatic && _targetPage == landed) return;
+
+    _resetTransientState();
+
+    if (landed == current) {
+      if (mounted) setState(() {});
+      return;
+    }
+
+    if (widget.pageTurnMode == PageTurnMode.none) {
       setState(() {
         widget.controller._page = landed;
-        _activeDirection = null;
-        _disposeSnapshot();
       });
       widget.onPageChanged?.call(landed);
       return;
     }
-    final dir = target > widget.controller._page
-        ? CurlDirection.forward
-        : CurlDirection.backward;
+
+    final dir =
+        landed > current ? CurlDirection.forward : CurlDirection.backward;
+    final token = _transitionToken;
+    _isProgrammatic = true;
+    _activeDirection = dir;
+    _targetPage = landed;
+
+    if (widget.pageTurnMode == PageTurnMode.slide) {
+      _slideOffset = 0;
+      setState(() {});
+      final dest =
+          dir == CurlDirection.forward ? -_viewportWidth : _viewportWidth;
+      final completed = await _tweenSlideTo(dest, widget.slideDuration);
+      if (!completed || !mounted || token != _transitionToken) return;
+      setState(() {
+        widget.controller._page = landed;
+        _resetTransientState(bumpToken: false);
+      });
+      widget.onPageChanged?.call(landed);
+      return;
+    }
+
+    // PageTurnMode.curl
     setState(() {
-      _activeDirection = dir;
       _originX = _originForDir(dir);
       _originY = _cardRect().center.dy;
       _pointerX = _originX;
       _pointerY = _originY;
     });
     await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || token != _transitionToken) return;
     _captureFlippingSnapshot();
-    final dest = _commitDestForDir(dir);
-    await _tweenPointerTo(dest, widget.commitDuration);
-    if (!mounted) return;
+    final destX = _commitDestForDir(dir);
+    final completed = await _tweenPointerTo(
+      Offset(destX, _originY),
+      widget.commitDuration,
+    );
+    if (!completed || !mounted || token != _transitionToken) return;
     setState(() {
-      widget.controller._page = widget.spread ? target & ~1 : target;
-      _activeDirection = null;
+      widget.controller._page = landed;
       _pointerX = _originX;
       _pointerY = _originY;
-      _disposeSnapshot();
+      _resetTransientState(bumpToken: false);
     });
-    widget.onPageChanged?.call(widget.controller._page);
+    widget.onPageChanged?.call(landed);
   }
 
-  // Spine x of the flipping leaf. The fold emerges from this edge and
-  // tracks the finger toward the opposite side.
+  // Leading edge x of the flipping leaf.
   double _originForDir(CurlDirection dir) =>
       dir == CurlDirection.forward ? _cardRect().right : _cardRect().left;
 
-  /// Where the pointer needs to land for a full-flip (progress = 2.0).
-  /// Since `progress = (origin − pointer)·sign / pageWidth` and we want
-  /// progress = 2.0, pointer = origin − 2·pageWidth·sign — which may
-  /// well be off-screen if the user touched anywhere except the far
-  /// edge. That's fine; the shader clamps progress and the user never
-  /// physically interacts with the off-screen part of the animation.
+  /// Destination x for a full curl commit.
+  ///
+  /// Spread mode (`page_curl_card.frag`) maps `progress = dx / pageW` across
+  /// `[0, 2]`, while single-page paper curl (`page_curl_paper.frag`) finishes
+  /// rolling completely off the opposite edge once `dragLen > pageW + r`
+  /// (`r = 0.06 * pageW`).
   double _commitDestForDir(CurlDirection dir) {
     final pageW = _cardRect().width;
-    return dir == CurlDirection.forward
-        ? _originX - 2 * pageW
-        : _originX + 2 * pageW;
+    final travel = widget.spread ? 2.0 * pageW : 1.15 * pageW;
+    return dir == CurlDirection.forward ? _originX - travel : _originX + travel;
   }
 
   // Insets adjusted per side. The spine edge gets zero inset in spread
@@ -425,62 +481,131 @@ class _CurlPageViewState extends State<CurlPageView>
   // Card rect of the flipping leaf; feeds the shader's container uniform.
   Rect _cardRect() => _cardRectForSide(_flippingSide());
 
+  bool _shouldCommit({
+    required double signedDx,
+    required double referenceWidth,
+    required double signedVelocity,
+  }) {
+    final width = referenceWidth.clamp(1.0, double.infinity);
+    final fraction = signedDx / width;
+    if (signedVelocity <= -_kFlingVelocity) return false;
+    if (signedVelocity >= _kFlingVelocity && signedDx >= 0) return true;
+    return fraction >= widget.commitThreshold;
+  }
+
   // --- Drag handling ------------------------------------------------------
 
   void _onDragStart(DragStartDetails d) {
     if (_dragLocked) return;
-    _anim.stop();
-    _animFrom = null;
-    _animTo = null;
+    _resetTransientState();
+    _isDragging = true;
     _pointerX = d.localPosition.dx;
     _pointerY = d.localPosition.dy;
     _originX = _pointerX;
     _originY = _pointerY;
-    _activeDirection = null;
-    setState(() {});
+    if (widget.pageTurnMode != PageTurnMode.none) {
+      setState(() {});
+    }
   }
 
   void _onDragUpdate(DragUpdateDetails d) {
-    if (_dragLocked) return;
-    _pointerX = d.localPosition.dx;
+    if (_dragLocked || !_isDragging) return;
+    final rawX = d.localPosition.dx;
     _pointerY = d.localPosition.dy;
-    if (_activeDirection == null) {
-      if (_pointerX < _originX - 4) {
-        _activeDirection = CurlDirection.forward;
-      } else if (_pointerX > _originX + 4) {
-        _activeDirection = CurlDirection.backward;
-      }
-      if (_activeDirection != null) {
-        // origin stays at the touch start position — progress is the
-        // actual finger travel, not absolute viewport-x. That way the
-        // page begins at zero rotation no matter where on the leaf the
-        // user grabbed.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || _activeDirection == null) return;
-          _captureFlippingSnapshot();
-          setState(() {});
-        });
-      }
+
+    switch (widget.pageTurnMode) {
+      case PageTurnMode.none:
+        _pointerX = rawX;
+        return;
+
+      case PageTurnMode.slide:
+        _pointerX = rawX;
+        final rawDx = _pointerX - _originX;
+        if (rawDx < 0) {
+          if (_canTurn(CurlDirection.forward)) {
+            _activeDirection = CurlDirection.forward;
+            _targetPage = _adjacentTarget(CurlDirection.forward);
+            _slideOffset = rawDx.clamp(-_viewportWidth, 0.0);
+          } else {
+            _activeDirection = null;
+            _targetPage = null;
+            _slideOffset = 0;
+          }
+        } else if (rawDx > 0) {
+          if (_canTurn(CurlDirection.backward)) {
+            _activeDirection = CurlDirection.backward;
+            _targetPage = _adjacentTarget(CurlDirection.backward);
+            _slideOffset = rawDx.clamp(0.0, _viewportWidth);
+          } else {
+            _activeDirection = null;
+            _targetPage = null;
+            _slideOffset = 0;
+          }
+        } else {
+          _slideOffset = 0;
+        }
+        setState(() {});
+        return;
+
+      case PageTurnMode.curl:
+        if (_activeDirection == null) {
+          if (rawX < _originX - 4 && _canTurn(CurlDirection.forward)) {
+            _activeDirection = CurlDirection.forward;
+            _targetPage = _adjacentTarget(CurlDirection.forward);
+          } else if (rawX > _originX + 4 && _canTurn(CurlDirection.backward)) {
+            _activeDirection = CurlDirection.backward;
+            _targetPage = _adjacentTarget(CurlDirection.backward);
+          }
+          if (_activeDirection != null) {
+            final token = _transitionToken;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted ||
+                  token != _transitionToken ||
+                  _activeDirection == null) {
+                return;
+              }
+              _captureFlippingSnapshot();
+              setState(() {});
+            });
+          }
+        }
+        // Keep pointer monotonic in the locked curl direction so crossing back
+        // over the touch origin cannot invert the fold axis.
+        if (_activeDirection == CurlDirection.forward) {
+          _pointerX = rawX.clamp(0.0, _originX);
+        } else if (_activeDirection == CurlDirection.backward) {
+          _pointerX = rawX.clamp(_originX, _viewportWidth);
+        } else {
+          _pointerX = rawX.clamp(0.0, _viewportWidth);
+        }
+        setState(() {});
+        return;
     }
-    _pointerX = _pointerX.clamp(0.0, _viewportWidth);
-    setState(() {});
+  }
+
+  void _onDragCancel() {
+    if (!_isDragging) return;
+    _resetTransientState();
+    _pointerX = _originX;
+    _pointerY = _originY;
+    if (mounted) setState(() {});
   }
 
   void _onTapUp(TapUpDetails d) {
-    if (_dragLocked) return;
+    if (_dragLocked || _isDragging) return;
     final x = d.localPosition.dx;
     final edge = _viewportWidth * widget.edgeTapFraction;
-    final step = widget.spread ? 2 : 1;
+    final base =
+        _isProgrammatic && _targetPage != null ? _targetPage! : _currentPage;
     if (x < edge) {
-      final target = widget.controller._page - step;
+      final target = base - _step;
       if (_hasPage(target)) {
         _animateTo(target);
         return;
       }
     } else if (x > _viewportWidth - edge) {
-      final target = widget.controller._page + step;
-      final flippingTarget = widget.spread ? target + 1 : target;
-      if (_hasPage(flippingTarget) || _hasPage(target)) {
+      final target = base + _step;
+      if (_hasPage(target)) {
         _animateTo(target);
         return;
       }
@@ -489,87 +614,195 @@ class _CurlPageViewState extends State<CurlPageView>
   }
 
   void _onDragEnd(DragEndDetails d) {
-    final dir = _activeDirection;
-    if (dir == null) {
-      setState(() {});
-      return;
-    }
-    // Commit threshold is measured against the visible card, not the
-    // leaf or viewport, so it still fires at 35% of the page when the
-    // user grabbed the padding or dragged across the spine.
-    final dxFraction = (_originX - _pointerX).abs() /
-        _cardRect().width.clamp(1.0, double.infinity);
-    final canCommit = dir == CurlDirection.forward
-        ? _hasPage(_forwardFlippingPage + 1)
-        : _hasPage(_backwardFlippingPage - 1);
-    if (canCommit && dxFraction >= widget.commitThreshold) {
-      final newLeftPage = dir == CurlDirection.forward
-          ? widget.controller._page + (widget.spread ? 2 : 1)
-          : widget.controller._page - (widget.spread ? 2 : 1);
-      if (!widget.animationsEnabled) {
-        setState(() {
-          widget.controller._page =
-              widget.spread ? newLeftPage & ~1 : newLeftPage;
-          _activeDirection = null;
-          _pointerX = _originX;
-          _pointerY = _originY;
-          _disposeSnapshot();
-        });
-        widget.onPageChanged?.call(widget.controller._page);
+    if (!_isDragging) return;
+    _isDragging = false;
+    final velocity = d.primaryVelocity ?? 0.0;
+
+    switch (widget.pageTurnMode) {
+      case PageTurnMode.none:
+        final delta = _pointerX - _originX;
+        CurlDirection? dir;
+        if (delta < 0 || (delta == 0 && velocity < 0)) {
+          dir = CurlDirection.forward;
+        } else if (delta > 0 || (delta == 0 && velocity > 0)) {
+          dir = CurlDirection.backward;
+        }
+        _pointerX = _originX;
+        _pointerY = _originY;
+        if (dir == null || !_canTurn(dir)) return;
+        final signedDx = dir == CurlDirection.forward ? -delta : delta;
+        final signedVelocity =
+            dir == CurlDirection.forward ? -velocity : velocity;
+        if (_shouldCommit(
+          signedDx: signedDx,
+          referenceWidth: _cardRect().width,
+          signedVelocity: signedVelocity,
+        )) {
+          final target = _adjacentTarget(dir);
+          setState(() {
+            widget.controller._page = target;
+          });
+          widget.onPageChanged?.call(target);
+        }
         return;
-      }
-      final dest = _commitDestForDir(dir);
-      _dragLocked = true;
-      _tweenPointerTo(dest, widget.commitDuration).then((_) {
-        if (!mounted) return;
-        setState(() {
-          widget.controller._page =
-              widget.spread ? newLeftPage & ~1 : newLeftPage;
-          _activeDirection = null;
-          _pointerX = _originX;
-          _pointerY = _originY;
-          _disposeSnapshot();
-        });
-        widget.onPageChanged?.call(widget.controller._page);
-        _dragLocked = false;
-      });
-    } else {
-      if (!widget.animationsEnabled) {
-        setState(() {
-          _pointerX = _originX;
-          _pointerY = _originY;
-          _activeDirection = null;
-          _disposeSnapshot();
-        });
+
+      case PageTurnMode.slide:
+        var dir = _activeDirection;
+        if (dir == null && velocity.abs() >= _kFlingVelocity) {
+          final flickDir =
+              velocity < 0 ? CurlDirection.forward : CurlDirection.backward;
+          if (_canTurn(flickDir)) {
+            dir = flickDir;
+            _activeDirection = dir;
+            _targetPage = _adjacentTarget(dir);
+          }
+        }
+        if (dir == null) {
+          _resetTransientState();
+          setState(() {});
+          return;
+        }
+        final target = _targetPage ?? _adjacentTarget(dir);
+        final signedDx =
+            dir == CurlDirection.forward ? -_slideOffset : _slideOffset;
+        final signedVelocity =
+            dir == CurlDirection.forward ? -velocity : velocity;
+        final commit = _hasPage(target) &&
+            _shouldCommit(
+              signedDx: signedDx,
+              referenceWidth: _viewportWidth,
+              signedVelocity: signedVelocity,
+            );
+        final token = _transitionToken;
+        _dragLocked = true;
+        if (commit) {
+          final dest =
+              dir == CurlDirection.forward ? -_viewportWidth : _viewportWidth;
+          _tweenSlideTo(dest, widget.slideDuration).then((completed) {
+            if (!completed || !mounted || token != _transitionToken) return;
+            setState(() {
+              widget.controller._page = target;
+              _resetTransientState(bumpToken: false);
+            });
+            widget.onPageChanged?.call(target);
+          });
+        } else {
+          _tweenSlideTo(0.0, widget.springBackDuration).then((completed) {
+            if (!completed || !mounted || token != _transitionToken) return;
+            setState(() {
+              _resetTransientState(bumpToken: false);
+            });
+          });
+        }
         return;
-      }
-      _dragLocked = true;
-      _tweenPointerTo(_originX, widget.springBackDuration).then((_) {
-        if (!mounted) return;
-        setState(() {
-          _activeDirection = null;
-          _disposeSnapshot();
-        });
-        _dragLocked = false;
-      });
+
+      case PageTurnMode.curl:
+        final dir = _activeDirection;
+        if (dir == null) {
+          if (velocity.abs() >= _kFlingVelocity) {
+            final flickDir =
+                velocity < 0 ? CurlDirection.forward : CurlDirection.backward;
+            if (_canTurn(flickDir)) {
+              unawaited(_animateTo(_adjacentTarget(flickDir)));
+              return;
+            }
+          }
+          _resetTransientState();
+          setState(() {});
+          return;
+        }
+        final target = _targetPage ?? _adjacentTarget(dir);
+        final signedDx = dir == CurlDirection.forward
+            ? (_originX - _pointerX)
+            : (_pointerX - _originX);
+        final signedVelocity =
+            dir == CurlDirection.forward ? -velocity : velocity;
+        final commit = _hasPage(target) &&
+            _shouldCommit(
+              signedDx: signedDx,
+              referenceWidth: _cardRect().width,
+              signedVelocity: signedVelocity,
+            );
+        final token = _transitionToken;
+        _dragLocked = true;
+        if (commit) {
+          if (_flippingSnapshot == null) {
+            _captureFlippingSnapshot();
+          }
+          final destX = _commitDestForDir(dir);
+          _tweenPointerTo(Offset(destX, _originY), widget.commitDuration)
+              .then((completed) {
+            if (!completed || !mounted || token != _transitionToken) return;
+            setState(() {
+              widget.controller._page = target;
+              _pointerX = _originX;
+              _pointerY = _originY;
+              _resetTransientState(bumpToken: false);
+            });
+            widget.onPageChanged?.call(target);
+          });
+        } else {
+          _tweenPointerTo(
+            Offset(_originX, _originY),
+            widget.springBackDuration,
+          ).then((completed) {
+            if (!completed || !mounted || token != _transitionToken) return;
+            setState(() {
+              _pointerX = _originX;
+              _pointerY = _originY;
+              _resetTransientState(bumpToken: false);
+            });
+          });
+        }
+        return;
     }
   }
 
   // --- Animation plumbing -------------------------------------------------
 
-  Future<void> _tweenPointerTo(double dest, Duration duration) {
-    _animFrom = _pointerX;
+  Future<bool> _tweenPointerTo(Offset dest, Duration duration) async {
+    _slideAnimFrom = null;
+    _slideAnimTo = null;
+    _animFrom = Offset(_pointerX, _pointerY);
     _animTo = dest;
     _anim.duration = duration;
-    return _anim.forward(from: 0);
+    try {
+      await _anim.forward(from: 0).orCancel;
+      return true;
+    } on TickerCanceled {
+      return false;
+    }
+  }
+
+  Future<bool> _tweenSlideTo(double dest, Duration duration) async {
+    _animFrom = null;
+    _animTo = null;
+    _slideAnimFrom = _slideOffset;
+    _slideAnimTo = dest;
+    _anim.duration = duration;
+    try {
+      await _anim.forward(from: 0).orCancel;
+      return true;
+    } on TickerCanceled {
+      return false;
+    }
   }
 
   void _onAnimTick() {
+    final slideFrom = _slideAnimFrom;
+    final slideTo = _slideAnimTo;
+    if (slideFrom != null && slideTo != null) {
+      final t = Curves.easeOutCubic.transform(_anim.value);
+      _slideOffset = slideFrom + (slideTo - slideFrom) * t;
+      if (mounted) setState(() {});
+      return;
+    }
     final from = _animFrom;
     final to = _animTo;
     if (from == null || to == null) return;
     final t = Curves.easeOut.transform(_anim.value);
-    _pointerX = from + (to - from) * t;
+    _pointerX = from.dx + (to.dx - from.dx) * t;
+    _pointerY = from.dy + (to.dy - from.dy) * t;
     if (mounted) setState(() {});
   }
 
@@ -592,20 +825,18 @@ class _CurlPageViewState extends State<CurlPageView>
         _leafWidth = widget.spread ? viewportWidth / 2 : viewportWidth;
         _leafHeight = viewportHeight;
 
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onHorizontalDragStart: widget.swipeEnabled ? _onDragStart : null,
-          onHorizontalDragUpdate: widget.swipeEnabled ? _onDragUpdate : null,
-          onHorizontalDragEnd: widget.swipeEnabled ? _onDragEnd : null,
-          onTapUp: _onTapUp,
-          child: Stack(
-            fit: StackFit.expand,
-            clipBehavior: Clip.hardEdge,
-            children: [
+        final List<Widget> stackChildren;
+        switch (widget.pageTurnMode) {
+          case PageTurnMode.none:
+            stackChildren = _buildBaseLayout();
+          case PageTurnMode.slide:
+            stackChildren = _buildSlideLayers(dir);
+          case PageTurnMode.curl:
+            stackChildren = [
               // Hidden back-leaf goes BEHIND the base layout so the
               // static / flipping card covers it visually. It still
               // paints (so its RepaintBoundary captures), which we need
-              // for the curl shader's back-face sampler.
+              // for the spread curl shader's back-face sampler.
               ..._buildHiddenBackLeafLayer(),
               ..._buildBaseLayout(),
               ..._buildRevealLayer(dir),
@@ -616,17 +847,101 @@ class _CurlPageViewState extends State<CurlPageView>
                   backSnapshot: _backSnapshot,
                   backColor: backColor,
                 ),
-            ],
+            ];
+        }
+
+        return Listener(
+          onPointerCancel: widget.swipeEnabled ? (_) => _onDragCancel() : null,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            dragStartBehavior: DragStartBehavior.down,
+            onHorizontalDragStart: widget.swipeEnabled ? _onDragStart : null,
+            onHorizontalDragUpdate: widget.swipeEnabled ? _onDragUpdate : null,
+            onHorizontalDragEnd: widget.swipeEnabled ? _onDragEnd : null,
+            onHorizontalDragCancel: widget.swipeEnabled ? _onDragCancel : null,
+            onTapUp: _onTapUp,
+            child: Stack(
+              fit: StackFit.expand,
+              clipBehavior: Clip.hardEdge,
+              children: stackChildren,
+            ),
           ),
         );
       },
     );
   }
 
+  List<Widget> _buildSlideLayers(CurlDirection? dir) {
+    final incomingTarget = dir != null ? _targetPage : null;
+    final incomingOffset = dir == CurlDirection.forward
+        ? _slideOffset + _viewportWidth
+        : _slideOffset - _viewportWidth;
+    return [
+      Positioned.fill(
+        child: Transform.translate(
+          offset: Offset(_slideOffset, 0),
+          child: Stack(
+            fit: StackFit.expand,
+            children: _buildBaseLayout(),
+          ),
+        ),
+      ),
+      if (dir != null && incomingTarget != null && _hasPage(incomingTarget))
+        Positioned.fill(
+          key: ValueKey('slide-incoming-$incomingTarget'),
+          child: IgnorePointer(
+            child: Transform.translate(
+              offset: Offset(incomingOffset, 0),
+              child: _buildSlideSpread(incomingTarget),
+            ),
+          ),
+        ),
+    ];
+  }
+
+  Widget _buildSlideSpread(int baseIdx) {
+    if (!widget.spread) {
+      return _buildUnkeyedCard(baseIdx, LeafSide.single);
+    }
+    final leftIdx = baseIdx & ~1;
+    final rightIdx = leftIdx + 1;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fromRect(
+          rect: Rect.fromLTWH(0, 0, _leafWidth, _leafHeight),
+          child: _hasPage(leftIdx)
+              ? _buildUnkeyedCard(leftIdx, LeafSide.left)
+              : const SizedBox.shrink(),
+        ),
+        Positioned.fromRect(
+          rect: Rect.fromLTWH(_leafWidth, 0, _leafWidth, _leafHeight),
+          child: _hasPage(rightIdx)
+              ? _buildUnkeyedCard(rightIdx, LeafSide.right)
+              : const SizedBox.shrink(),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildUnkeyedCard(int idx, LeafSide side) {
+    final insets = _effectivePageInsets(side);
+    Widget card = RepaintBoundary(
+      child: LeafSideScope(
+        side: side,
+        child: Builder(builder: (ctx) => widget.pageBuilder(ctx, idx)),
+      ),
+    );
+    if (insets != EdgeInsets.zero) {
+      card = Padding(padding: insets, child: card);
+    }
+    return _clipShadowToSide(card, side);
+  }
+
   /// The page content at rest. In spread mode that's two side-by-side
-  /// pages with the gutter between them; in single mode just one. These
-  /// stay in the tree during a curl (the *static* side keeps showing
-  /// uninterrupted, the *flipping* side gets covered by the curl layer).
+  /// pages; in single mode just one. These stay in the tree during a curl
+  /// (the *static* side keeps showing uninterrupted, the *flipping* side gets
+  /// covered by the curl layer).
   List<Widget> _buildBaseLayout() {
     final page = widget.controller._page;
     final dir = _activeDirection;
@@ -658,10 +973,12 @@ class _CurlPageViewState extends State<CurlPageView>
           _leafHeight,
         ),
         child: _hasPage(staticIdx)
-            ? _hostedPage(staticIdx,
+            ? _hostedPage(
+                staticIdx,
                 key: ValueKey('static-$staticIdx'),
                 captureKey: _boundaryKeyFor(staticIdx),
-                side: _sideForIdx(staticIdx))
+                side: _sideForIdx(staticIdx),
+              )
             : const SizedBox.shrink(),
       ),
       Positioned.fromRect(
@@ -672,10 +989,12 @@ class _CurlPageViewState extends State<CurlPageView>
           _leafHeight,
         ),
         child: _hasPage(flippingIdx)
-            ? _hostedPage(flippingIdx,
+            ? _hostedPage(
+                flippingIdx,
                 key: _flippingKey,
                 captureKey: _boundaryKeyFor(flippingIdx),
-                side: _sideForIdx(flippingIdx))
+                side: _sideForIdx(flippingIdx),
+              )
             : const SizedBox.shrink(),
       ),
     ];
@@ -707,8 +1026,9 @@ class _CurlPageViewState extends State<CurlPageView>
       ),
     );
     final insets = _effectivePageInsets(side);
-    final padded =
-        insets == EdgeInsets.zero ? boundaries : Padding(padding: insets, child: boundaries);
+    final padded = insets == EdgeInsets.zero
+        ? boundaries
+        : Padding(padding: insets, child: boundaries);
     return _clipShadowToSide(padded, side);
   }
 
@@ -738,17 +1058,7 @@ class _CurlPageViewState extends State<CurlPageView>
     final idx = _revealedPage;
     if (idx == null || !_hasPage(idx)) return const [];
     final side = _sideForIdx(idx);
-    final insets = _effectivePageInsets(side);
-    Widget revealCard = RepaintBoundary(
-      child: LeafSideScope(
-        side: side,
-        child: Builder(builder: (ctx) => widget.pageBuilder(ctx, idx)),
-      ),
-    );
-    if (insets != EdgeInsets.zero) {
-      revealCard = Padding(padding: insets, child: revealCard);
-    }
-    revealCard = _clipShadowToSide(revealCard, side);
+    final revealCard = _buildUnkeyedCard(idx, side);
     if (!widget.spread) {
       return [Positioned.fill(child: revealCard)];
     }
@@ -766,9 +1076,9 @@ class _CurlPageViewState extends State<CurlPageView>
   }
 
   // Card-sized RepaintBoundary holding the page on the back of the
-  // flipping leaf. Sits behind the base layout so the static / flipping
-  // card covers it visually, but its layer still paints (Opacity(0)
-  // would short-circuit paint and leave the snapshot empty).
+  // flipping leaf (spread mode only). Sits behind the base layout so the
+  // static / flipping card covers it visually, but its layer still paints
+  // (Opacity(0) would short-circuit paint and leave the snapshot empty).
   List<Widget> _buildHiddenBackLeafLayer() {
     final backIdx = _backOfLeafPage;
     if (backIdx == null || !_hasPage(backIdx)) return const [];
@@ -797,6 +1107,26 @@ class _CurlPageViewState extends State<CurlPageView>
     required ui.Image? backSnapshot,
     required Color backColor,
   }) {
+    final card = _cardRect();
+    final Offset shaderOrigin;
+    final Offset shaderPointer;
+    if (widget.spread) {
+      shaderOrigin = Offset(_originX, _originY);
+      shaderPointer = Offset(_pointerX, _pointerY);
+    } else {
+      // Anchor single-page paper curl to the card's leading edge and drive
+      // the fold axis by monotonic horizontal drag travel. This prevents
+      // mid-screen drags from leaving an unpeeled strip behind the touch
+      // origin and keeps vertical thumb drift from twisting the fold.
+      final edgeX = dir == CurlDirection.forward ? card.right : card.left;
+      final travel = dir == CurlDirection.forward
+          ? (_originX - _pointerX).clamp(0.0, double.infinity)
+          : (_pointerX - _originX).clamp(0.0, double.infinity);
+      final foldX =
+          dir == CurlDirection.forward ? edgeX - travel : edgeX + travel;
+      shaderOrigin = Offset(edgeX, _originY);
+      shaderPointer = Offset(foldX, _originY);
+    }
     // Spans the full viewport. The shader emits transparent outside the
     // container rect so the static page sibling shows through, except in
     // the curl zone where the cylinder has rolled past the spine.
@@ -804,11 +1134,11 @@ class _CurlPageViewState extends State<CurlPageView>
       child: _CurlLayer(
         snapshot: snapshot,
         backSnapshot: backSnapshot,
-        pointer: Offset(_pointerX, _pointerY),
-        origin: Offset(_originX, _originY),
+        pointer: shaderPointer,
+        origin: shaderOrigin,
         direction: dir,
         backColor: backColor,
-        container: _cardRect(),
+        container: card,
         shaderAssetKey: widget.spread
             ? 'shaders/page_curl_card.frag'
             : 'shaders/page_curl_paper.frag',

@@ -12,6 +12,7 @@ import 'package:ink_and_echo/annotations/annotation_types.dart';
 import 'package:ink_and_echo/library/library_screen.dart';
 import 'package:ink_and_echo/main.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
+import 'package:ink_and_echo/reader/page_turn_mode.dart';
 import 'package:ink_and_echo/settings/settings_screen.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
@@ -238,8 +239,8 @@ void main() {
               builder: (_, setState) => SettingsScreen(
                 currentTheme: AppThemeChoice.system,
                 onThemeChanged: (_) {},
-                animationsEnabled: true,
-                onAnimationsChanged: (_) {},
+                pageTurnMode: PageTurnMode.curl,
+                onPageTurnModeChanged: (_) {},
                 defaultHighlightColor: HighlightColor.amber,
                 onDefaultHighlightColorChanged: (_) {},
                 swipeToFlipEnabled: false,
@@ -305,8 +306,8 @@ void main() {
             home: SettingsScreen(
               currentTheme: AppThemeChoice.system,
               onThemeChanged: (_) {},
-              animationsEnabled: true,
-              onAnimationsChanged: (_) {},
+              pageTurnMode: PageTurnMode.curl,
+              onPageTurnModeChanged: (_) {},
               defaultHighlightColor: HighlightColor.amber,
               onDefaultHighlightColorChanged: (_) {},
               swipeToFlipEnabled: false,
@@ -346,8 +347,8 @@ void main() {
               store: store,
               currentTheme: AppThemeChoice.system,
               onThemeChanged: (_) {},
-              animationsEnabled: true,
-              onAnimationsChanged: (_) {},
+              pageTurnMode: PageTurnMode.curl,
+              onPageTurnModeChanged: (_) {},
               defaultHighlightColor: HighlightColor.amber,
               onDefaultHighlightColorChanged: (_) {},
               swipeToFlipEnabled: false,

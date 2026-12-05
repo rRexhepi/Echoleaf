@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'annotations/annotation_types.dart';
 import 'library/library_screen.dart';
 import 'onboarding/onboarding_screen.dart';
+import 'reader/page_turn_mode.dart';
 import 'reader/reader_screen.dart';
 import 'state/library_store.dart';
 import 'theme.dart';
@@ -18,7 +19,6 @@ import 'whisper/whisper_config.dart';
 const _kThemePref = 'inkandecho.theme';
 const _kLastBookPref = 'inkandecho.lastOpenedBookID';
 const _kOnboardedPref = 'inkandecho.hasCompletedOnboarding';
-const _kAnimationsPref = 'inkandecho.animationsEnabled';
 const _kHighlightColorPref = 'inkandecho.defaultHighlightColor';
 const _kSwipeToFlipPref = 'inkandecho.swipeToFlipEnabled';
 const kTranscriptionPerfPref = 'inkandecho.transcriptionPerformance';
@@ -80,7 +80,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
   AppThemeChoice _theme = AppThemeChoice.system;
   bool _bootstrapped = false;
   bool _onboarded = true;
-  bool _animationsEnabled = true;
+  PageTurnMode _pageTurnMode = PageTurnMode.defaultForPlatform();
   HighlightColor _defaultHighlightColor = HighlightColor.amber;
   bool _swipeToFlipEnabled = true;
   TranscriptionPerformance _transcriptionPerformance =
@@ -105,7 +105,8 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
         AppThemeChoice.system;
     _lastBookId = prefs?.getString(_kLastBookPref);
     _onboarded = prefs?.getBool(_kOnboardedPref) ?? false;
-    _animationsEnabled = prefs?.getBool(_kAnimationsPref) ?? true;
+    _pageTurnMode = loadPageTurnMode(prefs);
+    activePageTurnMode.value = _pageTurnMode;
     final hcRaw = prefs?.getString(_kHighlightColorPref);
     _defaultHighlightColor =
         HighlightColor.values.where((c) => c.name == hcRaw).firstOrNull ??
@@ -132,10 +133,11 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     await prefs.setString(_kThemePref, choice.name);
   }
 
-  Future<void> setAnimationsEnabled(bool enabled) async {
-    setState(() => _animationsEnabled = enabled);
+  Future<void> setPageTurnMode(PageTurnMode mode) async {
+    setState(() => _pageTurnMode = mode);
+    activePageTurnMode.value = mode;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_kAnimationsPref, enabled);
+    await savePageTurnMode(prefs, mode);
   }
 
   Future<void> setDefaultHighlightColor(HighlightColor color) async {
@@ -223,8 +225,8 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
               lastBookId: _lastBookId,
               currentTheme: _theme,
               onThemeChanged: setTheme,
-              animationsEnabled: _animationsEnabled,
-              onAnimationsChanged: setAnimationsEnabled,
+              pageTurnMode: _pageTurnMode,
+              onPageTurnModeChanged: setPageTurnMode,
               defaultHighlightColor: _defaultHighlightColor,
               onDefaultHighlightColorChanged: setDefaultHighlightColor,
               swipeToFlipEnabled: _swipeToFlipEnabled,
@@ -244,8 +246,8 @@ class _Boot extends StatefulWidget {
   final String? lastBookId;
   final AppThemeChoice currentTheme;
   final ValueChanged<AppThemeChoice> onThemeChanged;
-  final bool animationsEnabled;
-  final ValueChanged<bool> onAnimationsChanged;
+  final PageTurnMode pageTurnMode;
+  final ValueChanged<PageTurnMode> onPageTurnModeChanged;
   final HighlightColor defaultHighlightColor;
   final ValueChanged<HighlightColor> onDefaultHighlightColorChanged;
   final bool swipeToFlipEnabled;
@@ -262,8 +264,8 @@ class _Boot extends StatefulWidget {
     required this.lastBookId,
     required this.currentTheme,
     required this.onThemeChanged,
-    required this.animationsEnabled,
-    required this.onAnimationsChanged,
+    required this.pageTurnMode,
+    required this.onPageTurnModeChanged,
     required this.defaultHighlightColor,
     required this.onDefaultHighlightColorChanged,
     required this.swipeToFlipEnabled,
@@ -304,7 +306,7 @@ class _BootState extends State<_Boot> {
                   builder: (_) => ReaderScreen(
                     store: widget.store,
                     book: book,
-                    animationsEnabled: widget.animationsEnabled,
+                    pageTurnMode: widget.pageTurnMode,
                     defaultHighlightColor: widget.defaultHighlightColor,
                     swipeToFlipEnabled: widget.swipeToFlipEnabled,
                     onOpened: widget.onOpenBook,
@@ -318,8 +320,8 @@ class _BootState extends State<_Boot> {
           store: widget.store,
           currentTheme: widget.currentTheme,
           onThemeChanged: widget.onThemeChanged,
-          animationsEnabled: widget.animationsEnabled,
-          onAnimationsChanged: widget.onAnimationsChanged,
+          pageTurnMode: widget.pageTurnMode,
+          onPageTurnModeChanged: widget.onPageTurnModeChanged,
           defaultHighlightColor: widget.defaultHighlightColor,
           onDefaultHighlightColorChanged: widget.onDefaultHighlightColorChanged,
           swipeToFlipEnabled: widget.swipeToFlipEnabled,

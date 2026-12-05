@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../annotations/annotation_types.dart';
 import '../main.dart' show AppThemeChoice;
+import '../reader/page_turn_mode.dart';
 import '../theme.dart';
 import '../whisper/transcription_model.dart';
 import '../whisper/whisper_config.dart';
@@ -27,8 +28,8 @@ class SettingsScreen extends StatelessWidget {
 
   final AppThemeChoice currentTheme;
   final ValueChanged<AppThemeChoice> onThemeChanged;
-  final bool animationsEnabled;
-  final ValueChanged<bool> onAnimationsChanged;
+  final PageTurnMode pageTurnMode;
+  final ValueChanged<PageTurnMode>? onPageTurnModeChanged;
   final HighlightColor defaultHighlightColor;
   final ValueChanged<HighlightColor> onDefaultHighlightColorChanged;
   final bool swipeToFlipEnabled;
@@ -44,8 +45,8 @@ class SettingsScreen extends StatelessWidget {
     super.key,
     required this.currentTheme,
     required this.onThemeChanged,
-    required this.animationsEnabled,
-    required this.onAnimationsChanged,
+    this.pageTurnMode = PageTurnMode.curl,
+    this.onPageTurnModeChanged,
     required this.defaultHighlightColor,
     required this.onDefaultHighlightColorChanged,
     required this.swipeToFlipEnabled,
@@ -65,6 +66,28 @@ class SettingsScreen extends StatelessWidget {
         return 'Light';
       case AppThemeChoice.dark:
         return 'Dark';
+    }
+  }
+
+  static String _pageTurnLabel(PageTurnMode m) {
+    switch (m) {
+      case PageTurnMode.curl:
+        return 'Curl';
+      case PageTurnMode.slide:
+        return 'Slide';
+      case PageTurnMode.none:
+        return 'None';
+    }
+  }
+
+  static String _pageTurnSubtitle(PageTurnMode m) {
+    switch (m) {
+      case PageTurnMode.curl:
+        return 'Paper curl animation.';
+      case PageTurnMode.slide:
+        return 'Horizontal slide that follows your finger.';
+      case PageTurnMode.none:
+        return 'Instant page change with no animation.';
     }
   }
 
@@ -187,13 +210,35 @@ class SettingsScreen extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           const AppSectionHeader('Reading'),
-          AppSwitchTile(
-            title: const Text('Page-turn animations'),
-            subtitle: const Text(
-              'Curl on tap and arrow keys. Drag always shows the curl.',
+          AppListTile(
+            title: const Text('Page turn'),
+            subtitle: Text(
+              'Applies to taps, drags, arrow keys, and read-along.',
+              style: TextStyle(color: colors.inkMuted),
             ),
-            value: animationsEnabled,
-            onChanged: onAnimationsChanged,
+          ),
+          RadioGroup<PageTurnMode>(
+            groupValue: pageTurnMode,
+            onChanged: (v) {
+              if (v != null) onPageTurnModeChanged?.call(v);
+            },
+            child: Column(
+              children: [
+                for (final mode in PageTurnMode.values)
+                  AppListTile(
+                    leading: Radio<PageTurnMode>(
+                      value: mode,
+                      activeColor: colors.accent,
+                    ),
+                    title: Text(_pageTurnLabel(mode)),
+                    subtitle: Text(
+                      _pageTurnSubtitle(mode),
+                      style: TextStyle(color: colors.inkMuted),
+                    ),
+                    onTap: () => onPageTurnModeChanged?.call(mode),
+                  ),
+              ],
+            ),
           ),
           if (isDesktop)
             AppSwitchTile(

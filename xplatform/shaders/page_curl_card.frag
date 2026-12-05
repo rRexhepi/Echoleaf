@@ -50,8 +50,8 @@ vec2 sampleUVIn(vec2 p, vec4 rect) {
     );
 }
 
-vec4 sampleSnapshot(sampler2D s, vec2 uv) {
-    return texture(s, vec2(uv.x, mix(uv.y, 1.0 - uv.y, flipSnapshot)));
+vec2 flipUV(vec2 uv) {
+    return vec2(uv.x, mix(uv.y, 1.0 - uv.y, flipSnapshot));
 }
 
 out vec4 fragColor;
@@ -112,7 +112,7 @@ void main() {
             if (hasBack > 0.5) {
                 vec2 uv = sampleUVIn(vec2(pPaper, xy.y), container);
                 uv.x = 1.0 - uv.x;
-                fragColor = sampleSnapshot(backImage, uv);
+                fragColor = texture(backImage, flipUV(uv));
             } else {
                 fragColor = backColor;
             }
@@ -121,7 +121,7 @@ void main() {
             fragColor.rgb *= light;
         } else {
             // Front face — sample page N at pPaper directly.
-            fragColor = sampleSnapshot(image, sampleUVIn(vec2(pPaper, xy.y), container));
+            fragColor = texture(image, flipUV(sampleUVIn(vec2(pPaper, xy.y), container)));
             // Slight darkening as the page tilts up.
             float light = mix(1.0, 0.9, s);
             fragColor.rgb *= light;

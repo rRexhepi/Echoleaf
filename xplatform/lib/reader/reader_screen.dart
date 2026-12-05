@@ -24,6 +24,7 @@ import '../widgets/app_dialog.dart';
 import '../widgets/app_file_io.dart';
 import 'audio_sheet.dart';
 import 'curl_page_view.dart';
+import 'page_turn_mode.dart';
 import 'paginator.dart';
 
 part 'reader_widgets.dart';
@@ -73,7 +74,7 @@ _SegmentKind _classifySegmentTitle(String title) {
 class ReaderScreen extends StatefulWidget {
   final LibraryStore store;
   final StoredBook book;
-  final bool animationsEnabled;
+  final PageTurnMode pageTurnMode;
   final HighlightColor defaultHighlightColor;
   final bool swipeToFlipEnabled;
   final ValueChanged<String?>? onOpened;
@@ -81,7 +82,7 @@ class ReaderScreen extends StatefulWidget {
     super.key,
     required this.store,
     required this.book,
-    this.animationsEnabled = true,
+    this.pageTurnMode = PageTurnMode.curl,
     this.defaultHighlightColor = HighlightColor.amber,
     this.swipeToFlipEnabled = true,
     this.onOpened,
@@ -1170,7 +1171,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       controller: _pageController,
       pageCount: _flatIndex.length,
       spread: spread,
-      animationsEnabled: widget.animationsEnabled,
+      pageTurnMode: widget.pageTurnMode,
       swipeEnabled: widget.swipeToFlipEnabled,
       pageInsets: const EdgeInsets.fromLTRB(12, 12, 12, 8),
       onPageChanged: _onPageChanged,
