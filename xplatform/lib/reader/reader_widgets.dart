@@ -1415,11 +1415,37 @@ class _ParagraphRow extends StatefulWidget {
 
 class _ParagraphRowState extends State<_ParagraphRow> {
   final GlobalKey _rowKey = GlobalKey();
+  final Object _menuOverlayToken = Object();
   bool _hovered = false;
   bool _menuActive = false;
   bool _hasActiveSelection = false;
+  int _selectionMenuOverlayMountCount = 0;
+  VoidCallback? _activeOverlayDismiss;
+  bool _suppressNextParagraphTap = false;
   bool _interceptNextSecondaryContextMenu = false;
   Offset? _pendingSecondaryTapPos;
+
+  bool get _hasMountedSelectionMenu => _selectionMenuOverlayMountCount > 0;
+
+  @override
+  void didUpdateWidget(covariant _ParagraphRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_hasMountedSelectionMenu &&
+        oldWidget.onSelectionActiveChanged != widget.onSelectionActiveChanged) {
+      oldWidget.onSelectionActiveChanged?.call(_menuOverlayToken, false);
+      widget.onSelectionActiveChanged?.call(_menuOverlayToken, true);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_hasMountedSelectionMenu) {
+      _selectionMenuOverlayMountCount = 0;
+      _activeOverlayDismiss = null;
+      widget.onSelectionActiveChanged?.call(_menuOverlayToken, false);
+    }
+    super.dispose();
+  }
 
   void _setHovered(bool value) {
     if (_hovered == value || !mounted) return;
@@ -1429,6 +1455,41 @@ class _ParagraphRowState extends State<_ParagraphRow> {
   void _handleSelectionActiveChanged(Object token, bool active) {
     _hasActiveSelection = active;
     widget.onSelectionActiveChanged?.call(token, active);
+  }
+
+  void _handleSelectionOverlayMountedChanged(
+    bool overlayMounted,
+    VoidCallback? dismissCallback,
+  ) {
+    if (overlayMounted) {
+      final wasMounted = _hasMountedSelectionMenu;
+      _selectionMenuOverlayMountCount++;
+      _activeOverlayDismiss = dismissCallback;
+      if (!wasMounted) {
+        widget.onSelectionActiveChanged?.call(_menuOverlayToken, true);
+      }
+    } else {
+      if (_selectionMenuOverlayMountCount > 0) {
+        _selectionMenuOverlayMountCount--;
+      }
+      if (_activeOverlayDismiss == dismissCallback) {
+        _activeOverlayDismiss = null;
+      }
+      if (!_hasMountedSelectionMenu) {
+        widget.onSelectionActiveChanged?.call(_menuOverlayToken, false);
+      }
+    }
+  }
+
+  void _handleParagraphTap() {
+    if (_suppressNextParagraphTap ||
+        _hasMountedSelectionMenu ||
+        _hasActiveSelection) {
+      _suppressNextParagraphTap = false;
+      _activeOverlayDismiss?.call();
+      return;
+    }
+    widget.onTap?.call();
   }
 
   Offset _rowCenterGlobalPosition() {
@@ -1477,6 +1538,11 @@ class _ParagraphRowState extends State<_ParagraphRow> {
     } else {
       _pendingSecondaryTapPos = null;
       _interceptNextSecondaryContextMenu = false;
+      // If a selection or selection menu overlay is already open when a
+      // primary tap starts inside this paragraph, let that tap dismiss
+      // without also toggling chrome or flipping pages.
+      _suppressNextParagraphTap =
+          _hasMountedSelectionMenu || _hasActiveSelection;
     }
   }
 
@@ -1508,7 +1574,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
       wordCount: widget.wordCount,
       readAlongController: widget.readAlongController,
       onSelectionActiveChanged: _handleSelectionActiveChanged,
-      onTap: widget.onTap,
+      onTap: widget.onTap == null ? null : _handleParagraphTap,
       rangeHighlights: rangeHighlights,
       baseStyle: baseStyle,
       palette: palette,
@@ -1655,6 +1721,8 @@ class _ParagraphRowState extends State<_ParagraphRow> {
             _OpenParagraphMenuIntent(),
         SingleActivator(LogicalKeyboardKey.f10, shift: true):
             _OpenParagraphMenuIntent(),
+        SingleActivator(LogicalKeyboardKey.escape):
+            _DismissParagraphMenuIntent(),
       },
       child: Actions(
         actions: <Type, Action<Intent>>{
@@ -1663,6 +1731,10 @@ class _ParagraphRowState extends State<_ParagraphRow> {
               unawaited(_openWholeParagraphMenu(_rowCenterGlobalPosition()));
               return null;
             },
+          ),
+          _DismissParagraphMenuIntent: _ConditionalDismissParagraphMenuAction(
+            isOverlayActive: () => _hasMountedSelectionMenu,
+            onDismiss: () => _activeOverlayDismiss?.call(),
           ),
         },
         child: Semantics(
@@ -1734,7 +1806,9 @@ class _ParagraphRowState extends State<_ParagraphRow> {
         : widget.text;
 
     void dismiss() {
-      state.hideToolbar();
+      if (state.mounted) {
+        state.hideToolbar();
+      }
       onSelectionDismissed();
     }
 
@@ -1780,24 +1854,100 @@ class _ParagraphRowState extends State<_ParagraphRow> {
     }
 
     final anchors = state.contextMenuAnchors;
-    return CustomSingleChildLayout(
-      delegate: TextSelectionToolbarLayoutDelegate(
-        anchorAbove: anchors.primaryAnchor,
-        anchorBelow: anchors.secondaryAnchor ?? anchors.primaryAnchor,
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 220, maxWidth: 300),
-        child: _ParagraphMenuCard(
-          palette: palette,
-          hasAlignment: widget.hasAlignment,
-          defaultHighlightColor: widget.defaultHighlightColor,
-          existing: widget.existingAnnotations,
-          onSelect: handleAction,
-          onDismiss: dismiss,
+    return _SelectionMenuOverlayHost(
+      onMountedChanged: _handleSelectionOverlayMountedChanged,
+      onDismiss: dismiss,
+      child: CustomSingleChildLayout(
+        delegate: TextSelectionToolbarLayoutDelegate(
+          anchorAbove: anchors.primaryAnchor,
+          anchorBelow: anchors.secondaryAnchor ?? anchors.primaryAnchor,
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 220, maxWidth: 300),
+          child: TextFieldTapRegion(
+            consumeOutsideTaps: true,
+            onTapOutside: (_) => dismiss(),
+            child: _ParagraphMenuCard(
+              palette: palette,
+              hasAlignment: widget.hasAlignment,
+              defaultHighlightColor: widget.defaultHighlightColor,
+              existing: widget.existingAnnotations,
+              onSelect: handleAction,
+              onDismiss: dismiss,
+            ),
+          ),
         ),
       ),
     );
   }
+}
+
+class _ConditionalDismissParagraphMenuAction
+    extends Action<_DismissParagraphMenuIntent> {
+  final bool Function() isOverlayActive;
+  final VoidCallback onDismiss;
+
+  _ConditionalDismissParagraphMenuAction({
+    required this.isOverlayActive,
+    required this.onDismiss,
+  });
+
+  @override
+  bool isEnabled(_DismissParagraphMenuIntent intent) => isOverlayActive();
+
+  @override
+  Object? invoke(_DismissParagraphMenuIntent intent) {
+    onDismiss();
+    return null;
+  }
+}
+
+/// Tracks the exact mount/unmount lifecycle of an inline selection menu card
+/// in `EditableText`'s overlay so page-follow holds while the menu is visible
+/// independently of `SelectableText` focus or collapsed-selection state.
+class _SelectionMenuOverlayHost extends StatefulWidget {
+  final void Function(bool mounted, VoidCallback? dismiss) onMountedChanged;
+  final VoidCallback onDismiss;
+  final Widget child;
+
+  const _SelectionMenuOverlayHost({
+    required this.onMountedChanged,
+    required this.onDismiss,
+    required this.child,
+  });
+
+  @override
+  State<_SelectionMenuOverlayHost> createState() =>
+      _SelectionMenuOverlayHostState();
+}
+
+class _SelectionMenuOverlayHostState extends State<_SelectionMenuOverlayHost> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onMountedChanged(true, widget.onDismiss);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SelectionMenuOverlayHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.onMountedChanged != widget.onMountedChanged) {
+      oldWidget.onMountedChanged(false, oldWidget.onDismiss);
+      widget.onMountedChanged(true, widget.onDismiss);
+    } else if (oldWidget.onDismiss != widget.onDismiss) {
+      widget.onMountedChanged(false, oldWidget.onDismiss);
+      widget.onMountedChanged(true, widget.onDismiss);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.onMountedChanged(false, widget.onDismiss);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 class _HoverParagraphMenuButton extends StatelessWidget {
@@ -3008,6 +3158,8 @@ class ReaderParagraphRowTestHarness extends StatefulWidget {
   final List<({int start, int end, HighlightColor color})> rangeHighlights;
   final bool hasBookmark;
   final Annotation? note;
+  final void Function(Object token, bool active)? onSelectionActiveChanged;
+  final VoidCallback? onTap;
   final void Function(String actionType, {HighlightColor? color, String? id})?
       onAction;
   final void Function(
@@ -3040,6 +3192,8 @@ class ReaderParagraphRowTestHarness extends StatefulWidget {
     this.rangeHighlights = const [],
     this.hasBookmark = false,
     this.note,
+    this.onSelectionActiveChanged,
+    this.onTap,
     this.onAction,
     this.onSelectionAction,
   });
@@ -3082,6 +3236,8 @@ class _ReaderParagraphRowTestHarnessState
               widget.highlight == null
           ? null
           : _controller,
+      onSelectionActiveChanged: widget.onSelectionActiveChanged,
+      onTap: widget.onTap,
       isContinuationStart: false,
       isContinuationEnd: false,
       isLastOnPage: widget.isLastOnPage,

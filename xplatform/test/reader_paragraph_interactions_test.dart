@@ -848,5 +848,94 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'mounted selection menu card holds its own token across focus loss and dismisses on outside tap or Escape without leaking taps',
+      (tester) async {
+        final activeTokens = <Object>{};
+        var bodyTaps = 0;
+        var paragraphTaps = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => bodyTaps++,
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.all(40),
+                    child: SizedBox(
+                      width: 340,
+                      child: ReaderParagraphRowTestHarness(
+                        text: 'One two three four.',
+                        wordCount: 4,
+                        onSelectionActiveChanged: (token, active) {
+                          if (active) {
+                            activeTokens.add(token);
+                          } else {
+                            activeTokens.remove(token);
+                          }
+                        },
+                        onTap: () => paragraphTaps++,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(activeTokens, isEmpty);
+
+        // Long-press on the short line (center is past end of text -> may have
+        // collapsed selection, yet selection card mounts and MUST hold follow).
+        await tester.longPress(find.byType(SelectableText));
+        await tester.pumpAndSettle();
+        expect(find.text('Play from here'), findsOneWidget);
+        expect(activeTokens, isNotEmpty);
+
+        // Outside tap at (5, 5) dismisses the card, clears all hold tokens,
+        // and consumes the tap so the underlying body never sees it.
+        await tester.tapAt(const Offset(5, 5));
+        await tester.pumpAndSettle();
+        expect(find.text('Play from here'), findsNothing);
+        expect(activeTokens, isEmpty);
+        expect(bodyTaps, 0);
+        expect(paragraphTaps, 0);
+
+        // Native selection without toolbar still holds on its own token;
+        // showing toolbar adds a second independent hold token; hiding toolbar
+        // releases only the overlay token while selection stays held.
+        final editable =
+            tester.state<EditableTextState>(find.byType(EditableText));
+        editable.userUpdateTextEditingValue(
+          editable.textEditingValue.copyWith(
+            selection: const TextSelection(baseOffset: 0, extentOffset: 3),
+          ),
+          SelectionChangedCause.longPress,
+        );
+        await tester.pump();
+        expect(activeTokens.length, 1);
+
+        editable.showToolbar();
+        await tester.pumpAndSettle();
+        expect(find.text('Play from here'), findsOneWidget);
+        expect(activeTokens.length, 2);
+
+        // Escape dismisses the overlay card and releases hold tokens.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.text('Play from here'), findsNothing);
+        expect(activeTokens, isEmpty);
+
+        // Subsequent normal tap on the paragraph fires onTap as expected.
+        await tester.tap(find.byType(SelectableText));
+        await tester.pump();
+        expect(paragraphTaps, 1);
+      },
+    );
   });
 }
