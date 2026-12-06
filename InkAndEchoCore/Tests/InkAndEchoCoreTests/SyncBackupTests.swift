@@ -355,6 +355,62 @@ struct SyncBackupTests {
         #expect(nativeOnly.words.first?.startSeconds == 2)
     }
 
+    @Test(arguments: [AlignmentChoice.normal, .fast])
+    func restoresBackupAndReusesTranscriptInCorrespondingLightChoice(choice: AlignmentChoice) async throws {
+        let shared = try SyncBackup.decode(fixture())
+        let (audioURL, cache) = try makeAudio()
+        defer { try? FileManager.default.removeItem(at: audioURL.deletingLastPathComponent()) }
+        let model = choice.modelIdentifier
+        let key = try #require(cache.key(forAudioAt: audioURL, model: model))
+        let words = [AudioWord(text: "Ishmael", startSeconds: 1, endSeconds: 1.5, confidence: 1)]
+        try cache.write(words, key: key)
+        let map = WhisperAligner(choice: choice).alignTranscript(words, input: input)
+        let backup = try SyncBackup.make(
+            app: shared.app, audioURL: audioURL, durationSeconds: shared.audio.durationSeconds,
+            originalFileName: shared.audio.originalFileName, alignment: map,
+            title: shared.book.title, author: shared.book.author, input: input, cache: cache
+        )
+        try FileManager.default.removeItem(at: cache.directory)
+
+        let decoded = try SyncBackup.decode(backup.encoded())
+        let restored = try decoded.restore(forAudioAt: audioURL, input: input, cache: cache)
+        #expect(restored.alignment.modelIdentifier == model)
+        #expect(decoded.transcript?.modelIdentifier == model)
+        #expect(restored.alignment.wordTimes == map.wordTimes)
+        #expect(cache.load(key: key)?.map(\.startSeconds) == [1])
+
+        let lightChoice: AlignmentChoice = choice == .normal ? .light : .lightFast
+        let lightMap = try await WhisperAligner(choice: lightChoice, cache: cache).align(audioURL: audioURL, input: input)
+        #expect(lightMap.modelIdentifier == model)
+        #expect(lightMap.words == map.words)
+        #expect(lightMap.wordTimes == map.wordTimes)
+    }
+
+    @Test func fastToNormalRealignmentUsesNativeBaseTranscript() async throws {
+        let (audioURL, cache) = try makeAudio()
+        defer { try? FileManager.default.removeItem(at: audioURL.deletingLastPathComponent()) }
+        let digest = try sha256(ofFileAt: audioURL)
+        let fastKey = try #require(cache.key(forAudioAt: audioURL, model: AlignmentChoice.fast.modelIdentifier))
+        try cache.write([AudioWord(text: "Ishmael", startSeconds: 1, endSeconds: 1.5, confidence: 1)], key: fastKey)
+        let fast = try await WhisperAligner(choice: .fast, cache: cache).align(audioURL: audioURL, input: input)
+        #expect(AlignmentChoice.isFastModel(fast.modelIdentifier))
+        #expect(fast.words.first?.startSeconds == 1)
+        #expect(cache.load(forAudioSHA256: digest, preferredModel: AlignmentChoice.normal.modelIdentifier) == nil)
+
+        let importedKey = try #require(cache.key(forAudioAt: audioURL, model: androidModel))
+        try cache.write([AudioWord(text: "Ishmael", startSeconds: 0.5, endSeconds: 1, confidence: 1)], key: importedKey)
+        #expect(cache.load(
+            forAudioSHA256: digest, preferredModel: AlignmentChoice.normal.modelIdentifier, allowOtherModels: false
+        ) == nil)
+        let baseKey = try #require(cache.key(forAudioAt: audioURL, model: AlignmentChoice.normal.modelIdentifier))
+        try cache.write([AudioWord(text: "Ishmael", startSeconds: 2, endSeconds: 2.5, confidence: 1)], key: baseKey)
+        let normal = try await WhisperAligner(choice: .normal, cache: cache).align(
+            audioURL: audioURL, input: input, allowOtherTranscriptModels: false
+        ) { _ in }
+        #expect(normal.modelIdentifier == AlignmentChoice.normal.modelIdentifier)
+        #expect(normal.words.first?.startSeconds == 2)
+    }
+
     @Test func makeIncludesCachedTranscriptAndItsModelIdentifier() throws {
         let shared = try SyncBackup.decode(fixture())
         try withAudio { audioURL, cache in

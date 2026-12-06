@@ -88,7 +88,8 @@ struct ReaderView: View {
     /// align-on-attach prompt (duration estimate + one-time model-download
     /// mention), computed when the attach lands so both are current.
     @State var alignPromptMessage: String?
-    @State private var showRealignConfirmation = false
+    @AppStorage(AppSettings.alignmentChoiceKey) private var alignmentChoice: AlignmentChoice = .normal
+    @State private var realignmentChoice: AlignmentChoice?
 
     @State var noteAnchor: ParagraphAnchor?
     @State var noteEditingExisting: Annotation?
@@ -234,7 +235,7 @@ struct ReaderView: View {
 
     private var readerHasModal: Bool {
         if showAudioImporter || pendingAudioParts != nil || attachError != nil
-            || alignPromptMessage != nil || showRealignConfirmation || alignmentError != nil
+            || alignPromptMessage != nil || realignmentChoice != nil || alignmentError != nil
             || persistError != nil || noteAnchor != nil || noteEditingExisting != nil
             || viewingNote != nil || showAnnotationsSheet || showTypographyPopover
             || showSyncBackupImporter || syncBackupError != nil || iosShowSettings
@@ -420,19 +421,25 @@ struct ReaderView: View {
         )) {
             Button("Start syncing") {
                 alignPromptMessage = nil
-                alignment.start(book: book, modelContext: modelContext)
+                alignment.start(book: book, modelContext: modelContext, choice: alignmentChoice)
             }
             Button("Later", role: .cancel) { alignPromptMessage = nil }
         } message: {
             Text(alignPromptMessage ?? "")
         }
-        .alert("Re-align audio?", isPresented: $showRealignConfirmation) {
-            Button("Re-align") {
-                alignment.start(book: book, modelContext: modelContext, allowOtherTranscriptModels: false)
+        .alert("Re-align audio?", isPresented: Binding(
+            get: { realignmentChoice != nil },
+            set: { if !$0 { realignmentChoice = nil } }
+        ), presenting: realignmentChoice) { choice in
+            Button("Re-align with \(choice.title)") {
+                alignment.start(
+                    book: book, modelContext: modelContext, choice: choice, allowOtherTranscriptModels: false
+                )
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Re-align uses WhisperKit for more accurate word timing. It reuses a saved WhisperKit transcript when available, or transcribes the audiobook on this device.")
+        } message: { choice in
+            let download = modelDownloadMessage(for: choice)
+            Text("Re-align reuses a transcript from this device when available.\(download)")
         }
         .alert("Alignment failed", isPresented: Binding(
             get: { alignmentError != nil },
@@ -2421,10 +2428,10 @@ struct ReaderView: View {
     /// `.onChange(of: alignment.lastFinishedBookID)` modifier in `body`.
     func runAlignment() {
         if alignmentMap != nil {
-            showRealignConfirmation = true
+            realignmentChoice = alignmentChoice
             return
         }
-        alignment.start(book: book, modelContext: modelContext)
+        alignment.start(book: book, modelContext: modelContext, choice: alignmentChoice)
     }
 
     /// Reloads the on-disk alignment map after the coordinator signals
@@ -2560,11 +2567,14 @@ struct ReaderView: View {
     private func promptAlignAfterAttach() {
         guard !alignment.isRunning else { return }
         let minutes = max(1, Int((book.totalDurationSeconds / WhisperAligner.realtimeFactor / 60).rounded()))
-        var message = "Read-along needs a one-time sync — about \(minutes) min for this audiobook. Keep the app open while it runs."
-        if !WhisperAligner.isModelDownloaded() {
-            message += " The first sync also downloads a ~150 MB model."
-        }
-        alignPromptMessage = message
+        let estimate = alignmentChoice == .normal ? " Allow about \(minutes) min for this audiobook." : ""
+        alignPromptMessage = "Read-along needs a one-time sync.\(estimate) Keep the app open while it runs."
+            + modelDownloadMessage(for: alignmentChoice)
+    }
+
+    private func modelDownloadMessage(for choice: AlignmentChoice) -> String {
+        guard !WhisperAligner.isModelDownloaded(variant: choice.modelIdentifier) else { return "" }
+        return " The first sync with \(choice.title) may download an alignment model (\(choice.modelDownloadSize))."
     }
 }
 
@@ -2584,6 +2594,12 @@ extension ReaderView {
             Label(alignmentMap != nil ? "Re-align audio" : "Align audio", systemImage: "waveform.path")
         }
         .disabled(fileActionsDisabled)
+        if let alignmentMap, alignmentChoice != .normal || AlignmentChoice.isFastModel(alignmentMap.modelIdentifier) {
+            Button("Re-align with Normal", systemImage: "waveform.path") {
+                realignmentChoice = .normal
+            }
+            .disabled(fileActionsDisabled)
+        }
         Button {
             showAudioImporter = true
         } label: {

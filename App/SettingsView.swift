@@ -57,6 +57,7 @@ enum AppSettings {
     static let wordHighlightingKey = "inkandecho.wordHighlighting"
     /// Read-along mode: `ReadAlongMode` raw value (off / word / sentence).
     static let readAlongModeKey = "inkandecho.readAlongMode"
+    static let alignmentChoiceKey = "inkandecho.alignmentChoice"
 
     /// Default for every `readAlongModeKey` @AppStorage declaration.
     /// Read-along ships ON (word mode) — the device live-test passed, and
@@ -91,14 +92,12 @@ struct SettingsView: View {
     @AppStorage(AppSettings.defaultHighlightColorKey) private var defaultHighlightColorRaw: String = AnnotationColor.amber.rawValue
     @AppStorage(AppSettings.readAlongModeKey) private var readAlongModeRaw: String = AppSettings.initialReadAlongModeRaw()
     @AppStorage(AppSettings.backgroundAudioKey) private var backgroundAudioEnabled: Bool = false
+    @AppStorage(AppSettings.alignmentChoiceKey) private var alignmentChoice: AlignmentChoice = .normal
     @State private var showSourceGuide = false
     @State private var showTipJar = false
     @State private var showLicences = false
-    /// Model prefetch row state. `modelDownloaded` snapshots the on-disk
-    /// check once per Settings open (the row flips it on success).
-    @State private var modelDownloaded = WhisperAligner.isModelDownloaded()
-    @State private var modelDownloadProgress: Double?
-    @State private var modelDownloadError: String?
+    @State private var modelDownload: (id: UUID, variant: String, progress: Double)?
+    @State private var modelDownloadError: (variant: String, message: String)?
 
     private var theme: Binding<ThemeChoice> {
         Binding(
@@ -152,14 +151,36 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                modelPrefetchRow
-                if !modelDownloaded {
-                    Text("Grab it now and your first book starts aligning without the download wait.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            }
+
+            Section("Alignment") {
+                ForEach(AlignmentChoice.allCases) { choice in
+                    Button {
+                        alignmentChoice = choice
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(choice.title)
+                                    .foregroundStyle(.primary)
+                                Text(choice.note)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if alignmentChoice == choice {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(Theme.accent)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(alignmentChoice == choice ? .isSelected : [])
                 }
-                if let modelDownloadError {
-                    Text(modelDownloadError)
+                modelPrefetchRow
+                if let error = modelDownloadError, error.variant == alignmentChoice.modelIdentifier {
+                    Text(error.message)
                         .font(.caption)
                         .foregroundStyle(Theme.warning)
                 }
@@ -227,38 +248,43 @@ struct SettingsView: View {
     /// runs, so a prefetched model is exactly what the first job finds.
     @ViewBuilder
     private var modelPrefetchRow: some View {
-        if modelDownloaded {
-            Label("Alignment model downloaded", systemImage: "checkmark.circle")
-                .foregroundStyle(.secondary)
-        } else if let progress = modelDownloadProgress {
+        let variant = alignmentChoice.modelIdentifier
+        if let download = modelDownload, download.variant == variant {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Downloading alignment model…")
-                ProgressView(value: progress)
+                ProgressView(value: download.progress)
                     .tint(Theme.accent)
             }
+        } else if WhisperAligner.isModelDownloaded(variant: variant) {
+            Label("Alignment model downloaded", systemImage: "checkmark.circle")
+                .foregroundStyle(.secondary)
         } else {
             Button {
-                downloadModel()
+                downloadModel(variant: variant)
             } label: {
-                Label("Download alignment model (~150 MB)", systemImage: "arrow.down.circle")
+                Label("Download alignment model (\(alignmentChoice.modelDownloadSize))", systemImage: "arrow.down.circle")
             }
+            .disabled(modelDownload != nil)
             .tint(Theme.accent)
         }
     }
 
-    private func downloadModel() {
+    private func downloadModel(variant: String) {
+        let id = UUID()
         modelDownloadError = nil
-        modelDownloadProgress = 0
+        modelDownload = (id, variant, 0)
         Task {
+            defer { modelDownload = nil }
             do {
-                try await WhisperAligner.prefetchModel { fraction in
-                    Task { @MainActor in modelDownloadProgress = fraction }
+                try await WhisperAligner.prefetchModel(variant: variant) { fraction in
+                    Task { @MainActor in
+                        guard let download = modelDownload, download.id == id else { return }
+                        modelDownload?.progress = max(download.progress, fraction)
+                    }
                 }
-                modelDownloaded = true
             } catch {
-                modelDownloadError = error.localizedDescription
+                modelDownloadError = (variant, error.localizedDescription)
             }
-            modelDownloadProgress = nil
         }
     }
 

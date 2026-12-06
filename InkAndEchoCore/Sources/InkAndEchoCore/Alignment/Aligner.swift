@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import WhisperKit
+import os
 
 /// Aligns audiobook narration to ebook text, producing a single AlignmentMap
 /// containing both word- and sentence-level anchors.
@@ -25,11 +26,13 @@ public protocol AudioTextAligner: Sendable {
 /// without external alignment models.
 public struct WhisperAligner: AudioTextAligner {
     public let modelIdentifier: String
+    private let choice: AlignmentChoice
     private let cache: TranscriptCache
 
     /// `base.en`: ~16× realtime on Apple silicon via Core ML + ANE; meaningfully
     /// better word recognition than tiny.en.
     public static let defaultModel = "openai_whisper-base.en"
+    public static let fastModel = "openai_whisper-tiny.en"
 
     /// Override `modelIdentifier` for heavier models.
     public init(modelIdentifier: String = WhisperAligner.defaultModel) {
@@ -37,7 +40,16 @@ public struct WhisperAligner: AudioTextAligner {
     }
 
     init(modelIdentifier: String = WhisperAligner.defaultModel, cache: TranscriptCache) {
-        self.modelIdentifier = modelIdentifier
+        self.init(choice: .normal, modelIdentifier: modelIdentifier, cache: cache)
+    }
+
+    public init(choice: AlignmentChoice, modelIdentifier: String? = nil) {
+        self.init(choice: choice, modelIdentifier: modelIdentifier, cache: TranscriptCache())
+    }
+
+    init(choice: AlignmentChoice, modelIdentifier: String? = nil, cache: TranscriptCache) {
+        self.modelIdentifier = modelIdentifier ?? choice.modelIdentifier
+        self.choice = choice
         self.cache = cache
     }
 
@@ -46,7 +58,7 @@ public struct WhisperAligner: AudioTextAligner {
     public static let realtimeFactor: Double = 16
 
     /// Whether the alignment model is already on disk — app surfaces use
-    /// this to warn about the one-time ~150 MB download before a job, and
+    /// this to show the one-time download before a job, and
     /// to render the Settings prefetch row.
     public static func isModelDownloaded(variant: String = defaultModel) -> Bool {
         modelIsComplete(at: localModelFolder(variant: variant))
@@ -85,6 +97,47 @@ public struct WhisperAligner: AudioTextAligner {
         onPartial: (@Sendable (AlignmentMap, Double) -> Void)? = nil,
         progress: @Sendable @escaping (AlignmentStage) -> Void
     ) async throws -> AlignmentMap {
+        guard let priority = choice.taskPriority else {
+            return try await alignAtCurrentPriority(
+                audioURL: audioURL, input: input, allowOtherTranscriptModels: allowOtherTranscriptModels,
+                onPartial: onPartial, progress: progress
+            )
+        }
+
+        // Awaiting Task.value from a foreground task would raise a utility
+        // task's priority. The continuation waits for cancellation to fully
+        // unwind without raising the worker's priority.
+        let worker = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                worker.withLock { current in
+                    current = Task.detached(priority: priority) {
+                        do {
+                            let map = try await alignAtCurrentPriority(
+                                audioURL: audioURL, input: input,
+                                allowOtherTranscriptModels: allowOtherTranscriptModels,
+                                onPartial: onPartial, progress: progress
+                            )
+                            continuation.resume(returning: map)
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                    if Task.isCancelled { current?.cancel() }
+                }
+            }
+        } onCancel: {
+            worker.withLock { $0?.cancel() }
+        }
+    }
+
+    private func alignAtCurrentPriority(
+        audioURL: URL,
+        input: AlignmentInput,
+        allowOtherTranscriptModels: Bool,
+        onPartial: (@Sendable (AlignmentMap, Double) -> Void)?,
+        progress: @Sendable @escaping (AlignmentStage) -> Void
+    ) async throws -> AlignmentMap {
         let digest = try? sha256(ofFileAt: audioURL)
         try Task.checkCancellation()
         if let digest, let cached = cache.load(
@@ -117,7 +170,9 @@ public struct WhisperAligner: AudioTextAligner {
             // so once the model is on disk, alignment works offline.
             pipe = try await WhisperKit(WhisperKitConfig(
                 model: modelIdentifier,
-                modelFolder: modelFolder.path
+                modelFolder: modelFolder.path,
+                computeOptions: choice.computeOptions,
+                prewarm: choice.prewarmsModels
             ))
         } catch is CancellationError {
             throw CancellationError()
@@ -128,7 +183,11 @@ public struct WhisperAligner: AudioTextAligner {
         }
 
         progress(.transcribing(snippet: nil, fraction: 0, etaSeconds: nil))
-        let options = DecodingOptions(wordTimestamps: true)
+        let device = ProcessInfo.processInfo
+        let workerCount = choice.clipWorkerCount(
+            activeCores: device.activeProcessorCount, physicalMemory: device.physicalMemory
+        )
+        let options = DecodingOptions(wordTimestamps: true, concurrentWorkerCount: workerCount)
 
         // WhisperKit's window size; partial callbacks fire at this cadence.
         let whisperWindowSeconds: Double = 30.0
@@ -143,6 +202,15 @@ public struct WhisperAligner: AudioTextAligner {
         var audioWords: [AudioWord] = []
         var loadCursor: Double = 0
         var chunkIndex = 0
+        func reportTranscription(snippet: String?, processedAudio: Double) {
+            let fraction = totalAudioSeconds > 0 ? min(1, processedAudio / totalAudioSeconds) : nil
+            let elapsed = Date().timeIntervalSince(transcribeStart)
+            let speed = elapsed > 0.5 ? processedAudio / elapsed : 0
+            let remaining = totalAudioSeconds - processedAudio
+            let eta = speed > 0 && remaining > 0 ? remaining / speed : nil
+            progress(.transcribing(snippet: snippet, fraction: fraction, etaSeconds: eta))
+        }
+
         // `totalAudioSeconds <= 0` means the duration probe failed: take one
         // full-chunk pass and bail via the in-loop break. With a known
         // duration, loop strictly against it — comparing against
@@ -155,55 +223,55 @@ public struct WhisperAligner: AudioTextAligner {
             // cancelled job only stops once WhisperKit's own internals
             // happen to check, which can be a full chunk (~19 s) later.
             try Task.checkCancellation()
-            let chunkStart = loadCursor
-            let chunkEnd = totalAudioSeconds > 0
-                ? min(chunkStart + loadChunkSeconds, totalAudioSeconds)
-                : chunkStart + loadChunkSeconds
-            // Load PAST the seam: a hard cut at `chunkEnd` slices the word
-            // straddling it mid-phoneme, garbling it in both chunks. The
-            // tail overlap lets THIS chunk transcribe that word cleanly; the
-            // next chunk's re-transcription of the zone is dropped by the
-            // seam dedup below (Flutter aligner parity).
-            let loadEnd = totalAudioSeconds > 0
-                ? min(chunkEnd + Self.seamOverlapSeconds, totalAudioSeconds)
-                : chunkEnd
+            let batchStart = loadCursor
+            var clips: [(start: Double, end: Double)] = []
+            repeat {
+                let start = loadCursor
+                let end = totalAudioSeconds > 0
+                    ? min(start + loadChunkSeconds, totalAudioSeconds)
+                    : start + loadChunkSeconds
+                clips.append((start, end))
+                loadCursor = end
+            } while clips.count < workerCount && loadCursor < totalAudioSeconds
+            let singleClip = clips.count == 1
 
             let callback: TranscriptionCallback = { partial in
                 let snippet = String(partial.text.suffix(80))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                let processedAudio = min(
-                    totalAudioSeconds > 0 ? totalAudioSeconds : .infinity,
-                    chunkStart + Double(partial.windowId + 1) * whisperWindowSeconds
-                )
-                let fraction: Double? = totalAudioSeconds > 0
-                    ? min(1.0, processedAudio / totalAudioSeconds)
-                    : nil
-                let elapsed = Date().timeIntervalSince(transcribeStart)
-                let speed = elapsed > 0.5 ? processedAudio / elapsed : 0
-                let remainingAudio = max(0, totalAudioSeconds - processedAudio)
-                let eta: TimeInterval? = (speed > 0 && totalAudioSeconds > 0 && remainingAudio > 0)
-                    ? remainingAudio / speed
-                    : nil
-                progress(.transcribing(
-                    snippet: snippet.isEmpty ? nil : snippet,
-                    fraction: fraction,
-                    etaSeconds: eta
-                ))
+                // The batch API replaces the decoder's window ID with the
+                // clip index. Report progress at batch completion there.
+                let processedAudio = singleClip
+                    ? batchStart + Double(partial.windowId + 1) * whisperWindowSeconds
+                    : batchStart
+                reportTranscription(snippet: snippet.isEmpty ? nil : snippet, processedAudio: processedAudio)
                 return nil
             }
 
-            let chunkResults: [TranscriptionResult]
+            let batchResults: [[TranscriptionResult]]
             do {
-                let samples = try AudioProcessor.loadAudioAsFloatArray(
-                    fromPath: audioURL.path,
-                    startTime: chunkStart,
-                    endTime: loadEnd
-                )
-                chunkResults = try await pipe.transcribe(
-                    audioArray: samples,
-                    decodeOptions: options,
-                    callback: callback
-                )
+                let audioArrays = try clips.map { clip in
+                    try Task.checkCancellation()
+                    // Extend past the seam so the decoder hears the whole
+                    // word. The next clip's duplicate is removed below.
+                    let loadEnd = totalAudioSeconds > 0
+                        ? min(clip.end + Self.seamOverlapSeconds, totalAudioSeconds)
+                        : clip.end
+                    return try loadSamples(from: audioURL, start: clip.start, end: loadEnd)
+                }
+                if singleClip {
+                    batchResults = [try await pipe.transcribe(
+                        audioArray: audioArrays[0], decodeOptions: options, callback: callback
+                    )]
+                } else {
+                    // concurrentWorkerCount applies only to WhisperKit's
+                    // batched path. The app also bounds the arrays it loads.
+                    let results = await pipe.transcribeWithResults(
+                        audioArrays: audioArrays, decodeOptions: options, callback: callback
+                    )
+                    try Task.checkCancellation()
+                    batchResults = try results.map { try $0.get() }
+                    reportTranscription(snippet: nil, processedAudio: loadCursor)
+                }
             } catch is CancellationError {
                 // The user cancelled the job. Wrapping this in
                 // `transcriptionFailed` would turn an intentional abort into
@@ -214,63 +282,65 @@ public struct WhisperAligner: AudioTextAligner {
                 throw AlignerError.transcriptionFailed(error.localizedDescription)
             }
 
-            for result in chunkResults {
-                for seg in result.segments {
-                    for word in (seg.words ?? []) {
-                        let normalized = normalizeWord(word.word)
-                        let absStart = Double(word.start) + chunkStart
-                        // The head of this chunk re-covers the previous
-                        // chunk's tail overlap — drop re-transcriptions.
-                        if Self.isSeamDuplicate(
-                            text: normalized,
-                            startSeconds: absStart,
-                            chunkStart: chunkStart,
-                            recent: audioWords.suffix(50)
-                        ) {
-                            continue
+            for (clip, chunkResults) in zip(clips, batchResults) {
+                try Task.checkCancellation()
+                let (chunkStart, chunkEnd) = clip
+                for result in chunkResults {
+                    for seg in result.segments {
+                        for word in (seg.words ?? []) {
+                            let normalized = normalizeWord(word.word)
+                            let absStart = Double(word.start) + chunkStart
+                            // The head of this chunk re-covers the previous
+                            // chunk's tail overlap — drop re-transcriptions.
+                            if Self.isSeamDuplicate(
+                                text: normalized,
+                                startSeconds: absStart,
+                                chunkStart: chunkStart,
+                                recent: audioWords.suffix(50)
+                            ) {
+                                continue
+                            }
+                            audioWords.append(AudioWord(
+                                text: normalized,
+                                startSeconds: absStart,
+                                endSeconds: Double(word.end) + chunkStart,
+                                confidence: Float(word.probability)
+                            ))
                         }
-                        audioWords.append(AudioWord(
-                            text: normalized,
-                            startSeconds: absStart,
-                            endSeconds: Double(word.end) + chunkStart,
-                            confidence: Float(word.probability)
-                        ))
+                    }
+                }
+
+                chunkIndex += 1
+                // Emit a partial map for the transcript so far. Throttle: the
+                // first three chunks unconditionally (chapter 1 word-follow goes
+                // live after ~19 s), then every 3rd — each emit re-runs the
+                // greedy matcher over the whole accumulated transcript. Skip the
+                // final chunk; the full map lands right after the loop.
+                let emitPartial = onPartial != nil && chunkEnd < totalAudioSeconds
+                    && (chunkIndex <= 3 || chunkIndex % 3 == 0)
+                // Ten minutes in is enough signal to judge whether this is even
+                // the right audiobook: healthy narration lands well over one
+                // anchor per minute, a mismatched (or wrong-language, or
+                // wrong-edition) file lands near zero. Warn once — the pipe is
+                // one-way, so cancelling stays the user's call.
+                let checkMatchRate = chunkIndex == 2 && chunkEnd > 0
+                if emitPartial || checkMatchRate, !audioWords.isEmpty {
+                    let sorted = audioWords.sorted {
+                        ($0.startSeconds, $0.endSeconds) < ($1.startSeconds, $1.endSeconds)
+                    }
+                    let partial = alignWords(audio: sorted, book: book, segments: input.segments, truncateTail: true)
+                    if checkMatchRate {
+                        let perMinute = Double(partial.words.count) / (chunkEnd / 60)
+                        if perMinute < Self.minHealthyAnchorsPerMinute {
+                            progress(.lowMatchWarning(anchorsPerMinute: perMinute))
+                        }
+                    }
+                    if emitPartial {
+                        onPartial?(partial, chunkEnd)
                     }
                 }
             }
-
-            loadCursor = chunkEnd
             if totalAudioSeconds <= 0 { break }
-
-            chunkIndex += 1
-            // Emit a partial map for the transcript so far. Throttle: the
-            // first three chunks unconditionally (chapter 1 word-follow goes
-            // live after ~19 s), then every 3rd — each emit re-runs the
-            // greedy matcher over the whole accumulated transcript. Skip the
-            // final chunk; the full map lands right after the loop.
-            let emitPartial = onPartial != nil && loadCursor < totalAudioSeconds
-                && (chunkIndex <= 3 || chunkIndex % 3 == 0)
-            // Ten minutes in is enough signal to judge whether this is even
-            // the right audiobook: healthy narration lands well over one
-            // anchor per minute, a mismatched (or wrong-language, or
-            // wrong-edition) file lands near zero. Warn once — the pipe is
-            // one-way, so cancelling stays the user's call.
-            let checkMatchRate = chunkIndex == 2 && totalAudioSeconds > 0 && loadCursor > 0
-            if emitPartial || checkMatchRate, !audioWords.isEmpty {
-                let sorted = audioWords.sorted {
-                    ($0.startSeconds, $0.endSeconds) < ($1.startSeconds, $1.endSeconds)
-                }
-                let partial = alignWords(audio: sorted, book: book, segments: input.segments, truncateTail: true)
-                if checkMatchRate {
-                    let perMinute = Double(partial.words.count) / (loadCursor / 60)
-                    if perMinute < Self.minHealthyAnchorsPerMinute {
-                        progress(.lowMatchWarning(anchorsPerMinute: perMinute))
-                    }
-                }
-                if emitPartial {
-                    onPartial?(partial, loadCursor)
-                }
-            }
         }
 
         // Overlap zones can interleave slightly (chunk i's tail word may
@@ -288,6 +358,21 @@ public struct WhisperAligner: AudioTextAligner {
         let map = alignWords(audio: audioWords, book: book, segments: input.segments)
         progress(.complete(wordsAligned: map.words.count, sentencesAligned: map.sentences.count))
         return map
+    }
+
+    private func loadSamples(from audioURL: URL, start: Double, end: Double) throws -> [Float] {
+        guard let maxReadFrames = choice.maxReadFrames else {
+            return try AudioProcessor.loadAudioAsFloatArray(
+                fromPath: audioURL.path, startTime: start, endTime: end
+            )
+        }
+        return try autoreleasepool {
+            let buffer = try AudioProcessor.loadAudio(
+                fromPath: audioURL.path, startTime: start, endTime: end, maxReadFrameSize: maxReadFrames
+            )
+            guard let samples = buffer.floatChannelData?.pointee else { return [] }
+            return Array(UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength)))
+        }
     }
 
     /// Anchors-per-minute below which the transcript almost certainly isn't
@@ -492,7 +577,7 @@ public struct WhisperAligner: AudioTextAligner {
 
     /// Returns the local model folder, downloading it first when absent or
     /// incomplete (an interrupted download leaves a partial folder; the hub
-    /// snapshot resumes it). The download is the silent ~150 MB first-run
+    /// snapshot resumes it). The download is the one-time first-run
     /// cost that used to hide behind a static "2%" — surface it as its own
     /// stage with real progress.
     private static func ensureModelOnDisk(

@@ -37,6 +37,21 @@ struct TranscriptCacheTests {
         #expect(cache.load(key: "abc-tiny.en") == nil)
     }
 
+    @Test func autoFallbackStaysInTheModelFamily() throws {
+        let cache = try makeCache()
+        defer { try? FileManager.default.removeItem(at: cache.directory) }
+        let base = "sherpa-onnx-whisper-base.en-int8"
+        let tiny = "sherpa-onnx-whisper-tiny.en-int8"
+        cache.store(words, key: "abc-\(base)")
+        cache.store(words, key: "abc-some-other-model")
+        #expect(cache.load(forAudioSHA256: "abc", preferredModel: WhisperAligner.defaultModel)?.model == base)
+        #expect(cache.load(forAudioSHA256: "abc", preferredModel: WhisperAligner.fastModel) == nil)
+        cache.store(words, key: "abc-\(tiny)")
+        #expect(cache.load(forAudioSHA256: "abc", preferredModel: WhisperAligner.fastModel)?.model == tiny)
+        #expect(cache.load(forAudioSHA256: "abc", preferredModel: WhisperAligner.fastModel, allowOtherModels: false) == nil)
+        #expect(cache.load(forAudioSHA256: "abc", preferredModel: "unknown") == nil)
+    }
+
     @Test func versionMismatchReadsAsMiss() throws {
         let cache = try makeCache()
         cache.store(words, key: "abc-base.en")

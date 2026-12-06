@@ -26,6 +26,7 @@ struct AlignmentService {
     @discardableResult
     func runAlignment(
         for book: Book,
+        choice: AlignmentChoice,
         allowOtherTranscriptModels: Bool = true,
         onPartial: @MainActor @escaping (AlignmentMap, Double) -> Void = { _, _ in },
         progress: @MainActor @escaping (AlignmentStage) -> Void = { _ in }
@@ -76,7 +77,7 @@ struct AlignmentService {
         let imported = try await importer.importBook(from: ebookURL)
         let input = AlignmentInput(segments: imported.segments)
 
-        let aligner = WhisperAligner()
+        let aligner = WhisperAligner(choice: choice)
         let map = try await aligner.align(
             audioURL: audioURL,
             input: input,

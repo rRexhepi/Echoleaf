@@ -65,7 +65,7 @@ struct OnboardingView: View {
             }
             VStack(spacing: 14) {
                 onboardingCell(n: 1, title: "Attach", body: "Drop in an .epub and the matching .m4b. Both stay on this device.")
-                onboardingCell(n: 2, title: "Align", body: "WhisperKit transcribes the audio locally and anchors each paragraph.")
+                onboardingCell(n: 2, title: "Align", body: "Sync the audio on this device. Choose Normal, Fast, Light or Light and fast in Settings.")
                 onboardingCell(n: 3, title: "Read along", body: "The page follows the narrator. Press and hold a paragraph to play from there.")
             }
             .padding(.horizontal, 24)

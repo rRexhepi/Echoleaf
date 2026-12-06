@@ -56,20 +56,19 @@ struct TranscriptCache: Sendable {
     func load(
         forAudioSHA256 digest: String, preferredModel: String, allowOtherModels: Bool = true
     ) -> (model: String, words: [AudioWord])? {
-        if let key = Self.key(audioSHA256: digest, model: preferredModel),
-           let words = load(key: key), !words.isEmpty {
+        if let words = nonemptyWords(forAudioSHA256: digest, model: preferredModel) {
             return (preferredModel, words)
         }
-        guard allowOtherModels else { return nil }
-        let prefix = "\(digest)-"
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        for name in names.sorted() where name.hasPrefix(prefix) && name.hasSuffix(".json") {
-            let model = String(name.dropFirst(prefix.count).dropLast(5))
-            guard let key = Self.key(audioSHA256: digest, model: model),
-                  let words = load(key: key), !words.isEmpty else { continue }
-            return (model, words)
-        }
-        return nil
+        guard allowOtherModels,
+              let equivalent = AlignmentChoice.equivalentTranscriptModel(for: preferredModel),
+              let words = nonemptyWords(forAudioSHA256: digest, model: equivalent) else { return nil }
+        return (equivalent, words)
+    }
+
+    private func nonemptyWords(forAudioSHA256 digest: String, model: String) -> [AudioWord]? {
+        guard let key = Self.key(audioSHA256: digest, model: model),
+              let words = load(key: key), !words.isEmpty else { return nil }
+        return words
     }
 
     /// Best-effort: a failed cache write must never fail the alignment.
