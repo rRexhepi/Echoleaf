@@ -45,10 +45,19 @@ struct LibraryView: View {
     /// instead of installing a second one. Cleared implicitly by deletion:
     /// a stale ID just means the next "Try it" reinstalls.
     @AppStorage("inkandecho.demoBookID") private var demoBookID: String = ""
+    #if targetEnvironment(macCatalyst)
+    @Environment(MacFileOpenRouter.self) private var fileOpenRouter: MacFileOpenRouter?
+    @Environment(TipJar.self) private var tipJar
+    @State private var dropIsTargeted = false
+    @State private var processingFileOpen = false
+    @State private var audiobookHandoff = MacAudiobookHandoff()
+    @State private var showingAudiobookConfirmation = false
+    #endif
 
     var body: some View {
-        rootLayout
+        libraryContent
             .background(Theme.canvas)
+            .focusedSceneValue(\.libraryCommands, libraryCommands)
             .onAppear {
                 restoreLastBookIfNeeded()
             }
@@ -66,19 +75,15 @@ struct LibraryView: View {
                 if let book = newValue {
                     lastOpenedBookID = book.id.uuidString
                 }
+                #if targetEnvironment(macCatalyst)
+                audiobookHandoff.setTarget(newValue?.id)
+                #endif
             }
             .fileImporter(
                 isPresented: $showingImporter,
                 allowedContentTypes: ebookContentTypes
             ) { result in
                 handleImportPicker(result)
-            }
-            // "Open in Echoleaf" from Files / Mail / Safari. The app
-            // declares CFBundleDocumentTypes for these formats; without this
-            // handler the system launches the app and the URL silently
-            // vanishes.
-            .onOpenURL { url in
-                handleOpenURL(url)
             }
             .alert("Import failed", isPresented: Binding(
                 get: { importError != nil },
@@ -105,7 +110,11 @@ struct LibraryView: View {
                 OnboardingView(
                     onFinish: {
                         hasCompletedOnboarding = true
+                        #if targetEnvironment(macCatalyst)
+                        showingImporter = fileOpenRouter?.hasPendingRequests != true
+                        #else
                         showingImporter = true
+                        #endif
                     },
                     onTryDemo: {
                         hasCompletedOnboarding = true
@@ -114,6 +123,9 @@ struct LibraryView: View {
                 )
             }
             .sheet(isPresented: $showSettings) {
+                #if targetEnvironment(macCatalyst)
+                MacSettingsSheet(tipJar: tipJar)
+                #else
                 NavigationStack {
                     IOSSettingsView()
                         .navigationTitle("Settings")
@@ -124,27 +136,125 @@ struct LibraryView: View {
                             }
                         }
                 }
+                #endif
             }
+            #if targetEnvironment(macCatalyst)
+            .alert(
+                "Attach Audiobook?",
+                isPresented: $showingAudiobookConfirmation,
+                presenting: audiobookHandoff.pending
+            ) { request in
+                Button(request.urls.count > 1 ? "Stitch and Attach" : "Attach") {
+                    audiobookHandoff.confirm(id: request.id)
+                }
+                Button("Cancel", role: .cancel) { audiobookHandoff.consume(id: request.id) }
+            } message: { request in
+                Text(audiobookConfirmationMessage(request))
+            }
+            #endif
+    }
+
+    @ViewBuilder
+    private var libraryContent: some View {
+        #if targetEnvironment(macCatalyst)
+        rootLayout
+            .environment(audiobookHandoff)
+            .background(MacWindowChrome(title: selectedBook?.title ?? "Echoleaf"))
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let pending = audiobookHandoff.pending, audiobookHandoff.request == nil {
+                    audiobookDestinationBar(for: pending)
+                }
+            }
+            .overlay {
+                if dropIsTargeted {
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(Theme.accent, lineWidth: 2)
+                        .padding(4)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .onDrop(of: [.fileURL], isTargeted: $dropIsTargeted) { providers in
+                fileOpenRouter?.acceptDrop(providers) ?? false
+            }
+            .onChange(of: fileOpenRouter?.nextID, initial: true) { _, _ in
+                processMacFileOpenQueue()
+            }
+            .onChange(of: canProcessMacFileOpen) { _, _ in
+                processMacFileOpenQueue()
+            }
+            .onChange(of: confirmableAudiobookID) { _, id in
+                if id != nil { showingAudiobookConfirmation = true }
+            }
+        #else
+        rootLayout
+            .onOpenURL { url in
+                handleOpenURL(url)
+            }
+        #endif
+    }
+
+    private var canUseLibraryCommands: Bool {
+        #if targetEnvironment(macCatalyst)
+        if showingAudiobookConfirmation { return false }
+        #endif
+        return hasCompletedOnboarding && !showingImporter && !showSettings && !showSourceGuide && importError == nil
+    }
+
+    private var libraryCommands: LibraryCommands {
+        let canPresent: Bool
+        #if targetEnvironment(macCatalyst)
+        canPresent = canUseLibraryCommands && !importing && !processingFileOpen
+        #else
+        canPresent = canUseLibraryCommands && !importing
+        #endif
+        let canPlay = canUseLibraryCommands && selectedBook == nil && audio.hasAudio
+        var commands = LibraryCommands(isPlaying: canPlay && audio.engine.state == .playing)
+        if canPresent {
+            commands.importBook = presentBookImporter
+            commands.showSettings = presentSettings
+        }
+        if canPlay {
+            switch audio.engine.state {
+            case .ready, .playing, .paused: commands.togglePlayback = toggleLibraryPlayback
+            case .idle, .loading, .error: break
+            }
+        }
+        return commands
+    }
+
+    private func presentBookImporter() { showingImporter = true }
+
+    private func presentSettings() { showSettings = true }
+
+    private func toggleLibraryPlayback() {
+        if audio.engine.state == .playing {
+            audio.engine.pause()
+        } else {
+            try? audio.engine.play()
+        }
     }
 
     private var rootLayout: some View {
         NavigationStack {
-            iosLibraryGrid
+            libraryGrid
                 .navigationTitle("Library")
-                .navigationBarTitleDisplayMode(.large)
+                .navigationBarTitleDisplayMode(libraryTitleDisplayMode)
                 .navigationDestination(item: $selectedBook) { book in
                     ReaderView(book: book).id(book.id)
                 }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            showingImporter = true
-                        } label: {
+                        Button(action: presentBookImporter) {
                             if importing {
                                 ProgressView().controlSize(.small)
                             } else {
+                                #if targetEnvironment(macCatalyst)
+                                Label("Import Book…", systemImage: "plus")
+                                #else
                                 Image(systemName: "plus")
                                     .font(.system(size: 16, weight: .semibold))
+                                #endif
                             }
                         }
                         .disabled(importing)
@@ -158,29 +268,45 @@ struct LibraryView: View {
                                 }
                             }
                         } label: {
+                            #if targetEnvironment(macCatalyst)
+                            Label("Sort Library", systemImage: "arrow.up.arrow.down")
+                            #else
                             Image(systemName: "arrow.up.arrow.down")
                                 .font(.system(size: 14, weight: .medium))
+                            #endif
                         }
                         .tint(Theme.inkSoft)
                     }
                     ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            showSettings = true
-                        } label: {
+                        Button(action: presentSettings) {
+                            #if targetEnvironment(macCatalyst)
+                            Label("Settings", systemImage: "gearshape")
+                            #else
                             Image(systemName: "gearshape")
                                 .font(.system(size: 16))
+                            #endif
                         }
                         .tint(Theme.inkSoft)
                     }
                 }
         }
         .tint(Theme.accent)
+        .environment(\.libraryPresentationActive, !canUseLibraryCommands)
     }
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    private var iosLibraryGrid: some View {
-        grid.safeAreaInset(edge: .bottom, spacing: 0) {
+    private var libraryTitleDisplayMode: NavigationBarItem.TitleDisplayMode {
+        #if targetEnvironment(macCatalyst)
+        .inline
+        #else
+        .large
+        #endif
+    }
+
+    private var libraryGrid: some View {
+        grid
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             // Now-playing bar: the shared engine keeps playing in the library;
             // this is the way back to the playing book. Hidden when nothing
             // is loaded. A pushed reader covers it (inset is on the root).
@@ -233,7 +359,7 @@ struct LibraryView: View {
     private var grid: some View {
         Group {
             if books.isEmpty {
-                LibraryEmptyState(onImport: { showingImporter = true })
+                LibraryEmptyState(onImport: presentBookImporter)
             } else {
                 ScrollView {
                     VStack(spacing: 24) {
@@ -241,6 +367,10 @@ struct LibraryView: View {
                             ContinueCard(book: hero) {
                                 selectedBook = hero
                             }
+                            #if targetEnvironment(macCatalyst)
+                            .modifier(MacLibraryHover(cornerRadius: 10))
+                            .contextMenu { bookActions(for: hero) }
+                            #endif
                         }
                         LazyVGrid(columns: gridColumns, spacing: 28) {
                             ForEach(sortedBooks) { book in
@@ -250,18 +380,21 @@ struct LibraryView: View {
                                     BookCard(book: book)
                                 }
                                 .buttonStyle(.plain)
+                                #if targetEnvironment(macCatalyst)
+                                .modifier(MacLibraryHover(cornerRadius: 6))
+                                #endif
                                 .contextMenu {
-                                    Button(role: .destructive) {
-                                        deleteBook(book)
-                                    } label: {
-                                        Label("Remove from Library", systemImage: "trash")
-                                    }
+                                    bookActions(for: book)
                                 }
                             }
                         }
                     }
                     .padding(.horizontal, 24)
                     .padding(.vertical, 24)
+                    #if targetEnvironment(macCatalyst)
+                    .frame(maxWidth: 1040)
+                    .frame(maxWidth: .infinity)
+                    #endif
                 }
             }
         }
@@ -278,8 +411,28 @@ struct LibraryView: View {
     }
 
     private var gridColumns: [GridItem] {
+        #if targetEnvironment(macCatalyst)
+        [GridItem(.adaptive(minimum: 132, maximum: 176), spacing: 24, alignment: .top)]
+        #else
         let count = horizontalSizeClass == .regular ? 4 : 2
         return Array(repeating: GridItem(.flexible(), spacing: 24, alignment: .top), count: count)
+        #endif
+    }
+
+    @ViewBuilder
+    private func bookActions(for book: Book) -> some View {
+        #if targetEnvironment(macCatalyst)
+        Button {
+            selectedBook = book
+        } label: {
+            Label("Open Book", systemImage: "book")
+        }
+        #endif
+        Button(role: .destructive) {
+            deleteBook(book)
+        } label: {
+            Label("Remove from Library", systemImage: "trash")
+        }
     }
 
     private func handleImportPicker(_ result: Result<URL, Error>) {
@@ -291,20 +444,120 @@ struct LibraryView: View {
         }
     }
 
-    /// Shared by the file picker and "Open in…" URLs.
+    /// Shared by the file picker and mobile "Open in…" URLs.
     private func importBook(at url: URL) {
+        importing = true
         Task { @MainActor in
-            importing = true
             defer { importing = false }
             do {
-                let service = ImportService(modelContext: modelContext)
-                let book = try await service.importBook(from: url)
-                selectedBook = book
+                selectedBook = try await importEbook(from: url)
             } catch {
                 importError = error.localizedDescription
             }
         }
     }
+
+    private func importEbook(from url: URL) async throws -> Book {
+        try await ImportService(modelContext: modelContext).importBook(from: url)
+    }
+
+    #if targetEnvironment(macCatalyst)
+    private var canProcessMacFileOpen: Bool {
+        canUseLibraryCommands && !audiobookHandoff.readerHasModal(for: selectedBook?.id)
+            && !importing && !processingFileOpen && audiobookHandoff.pending == nil
+    }
+
+    private func processMacFileOpenQueue() {
+        guard canProcessMacFileOpen, let items = fileOpenRouter?.takeNext() else { return }
+        processingFileOpen = true
+        Task { @MainActor in
+            defer { processingFileOpen = false }
+            var audioFiles: [ScopedIncomingFile] = []
+            var ebookFiles: [ScopedIncomingFile] = []
+            var failures: [String] = []
+            for item in items {
+                switch item {
+                case .success(let file) where AudiobookFormat.isAudioFile(file.url):
+                    audioFiles.append(file)
+                case .success(let file):
+                    ebookFiles.append(file)
+                case .failure(let error):
+                    failures.append(error.localizedDescription)
+                }
+            }
+
+            var importedBook: Book?
+            importing = !ebookFiles.isEmpty
+            for file in ebookFiles {
+                do {
+                    importedBook = try await importEbook(from: file.url)
+                } catch {
+                    failures.append("\(file.url.lastPathComponent)\n\(error.localizedDescription)")
+                }
+            }
+            importing = false
+
+            if audioFiles.isEmpty {
+                if let importedBook { selectedBook = importedBook }
+            } else {
+                let urls = await ImportService.resolvedPartOrder(audioFiles.map(\.url))
+                // A dropped ebook and its audio can go straight into the
+                // reader. With multiple ebooks, let the user choose the match.
+                let target: Book?
+                switch ebookFiles.count {
+                case 0: target = selectedBook
+                case 1: target = importedBook
+                default: target = nil
+                }
+                selectedBook = target
+                audiobookHandoff.stage(IncomingAudiobook(urls: urls, retaining: audioFiles), targetID: target?.id)
+            }
+
+            if !failures.isEmpty { importError = failures.joined(separator: "\n\n") }
+        }
+    }
+
+    private var confirmableAudiobookID: UUID? {
+        guard canUseLibraryCommands, !audiobookHandoff.readerHasModal(for: selectedBook?.id), !processingFileOpen,
+              audiobookHandoff.request == nil, let book = selectedBook,
+              audiobookHandoff.targetID == book.id,
+              alignment.canBeginBookFileOperation(for: book.id) else { return nil }
+        return audiobookHandoff.pending?.id
+    }
+
+    private func audiobookConfirmationMessage(_ request: IncomingAudiobook) -> String {
+        let title = selectedBook?.title ?? ""
+        let prompt = request.urls.count > 1
+            ? "Stitch these files into one audiobook for “\(title)”?"
+            : "Attach this audiobook to “\(title)”?"
+        let sources = request.urls.enumerated().map { index, url in
+            request.urls.count > 1 ? "\(index + 1). \(url.lastPathComponent)" : url.lastPathComponent
+        }
+        let replacement = selectedBook?.audiobookFileURL == nil ? [] : ["This replaces the current audiobook and its sync."]
+        return ([prompt] + sources + replacement).joined(separator: "\n")
+    }
+
+    private func audiobookDestinationBar(for request: IncomingAudiobook) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "headphones")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(audiobookHandoff.targetID == nil
+                     ? "Open the matching ebook to attach the audiobook."
+                     : "Audiobook ready to attach when the reader is available.")
+                    .font(.callout.weight(.medium))
+                Text(request.urls.map(\.lastPathComponent).joined(separator: ", "))
+                    .font(.caption)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button("Cancel") { audiobookHandoff.consume(id: request.id) }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 10)
+        .foregroundStyle(Theme.ink)
+        .background(Theme.canvasCool)
+    }
+    #endif
 
     /// "Try it with a demo book": install the bundled epub + m4b +
     /// pre-baked alignment trio (word-follow live immediately, zero model
@@ -321,8 +574,8 @@ struct LibraryView: View {
             importError = "The demo book isn't bundled in this build."
             return
         }
+        importing = true
         Task { @MainActor in
-            importing = true
             defer { importing = false }
             do {
                 let service = ImportService(modelContext: modelContext)
@@ -335,6 +588,7 @@ struct LibraryView: View {
         }
     }
 
+    #if !targetEnvironment(macCatalyst)
     private func handleOpenURL(_ url: URL) {
         guard AudiobookFormat.isAudioFile(url) else {
             importBook(at: url)
@@ -347,6 +601,7 @@ struct LibraryView: View {
             importError = error.localizedDescription
         }
     }
+    #endif
 
     private func deleteBook(_ book: Book) {
         guard !alignment.hasBookFileOperation(for: book.id) else {
@@ -398,6 +653,25 @@ struct LibraryView: View {
     }
     #endif
 }
+
+#if targetEnvironment(macCatalyst)
+private struct MacLibraryHover: ViewModifier {
+    let cornerRadius: CGFloat
+    @State private var isHovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if isHovering {
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .strokeBorder(Theme.accent.opacity(0.65), lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onHover { isHovering = $0 }
+    }
+}
+#endif
 
 /// Now-playing bar pinned to the bottom of the library. Tapping the bar opens
 /// the playing book; the trailing button toggles play/pause. Scoped as its

@@ -10,11 +10,15 @@ extension ReaderView {
 
     @ViewBuilder
     var iosReaderLayout: some View {
+        #if targetEnvironment(macCatalyst)
+        padLayout
+        #else
         if horizontalSizeClass == .compact {
             phoneLayout
         } else {
             padLayout
         }
+        #endif
     }
 
     /// The reader's page surface. Uses `PageCurlReaderContainer`
@@ -29,7 +33,7 @@ extension ReaderView {
     /// passes `true`; iPhone and iPad portrait pass `false`.
     @ViewBuilder
     func iosPageContent(useSpread: Bool) -> some View {
-        Group {
+        let content = Group {
             if loadingSegments {
                 ProgressView().padding(.top, 80)
             } else if let loadError {
@@ -63,6 +67,10 @@ extension ReaderView {
                 .shadow(color: Color.black.opacity(0.18), radius: 14, x: 0, y: 6)
                 .padding(.horizontal, useSpread ? 24 : 12)
                 .padding(.vertical, 16)
+                #if targetEnvironment(macCatalyst)
+                .overlay(alignment: .leading) { desktopPageButton(forward: false) }
+                .overlay(alignment: .trailing) { desktopPageButton(forward: true) }
+                #endif
             } else if let segment = currentSegment {
                 // Scroll mode (paginate toggle off) — fall through to the
                 // shared scroll renderer.
@@ -71,7 +79,11 @@ extension ReaderView {
                 Text("Empty chapter").foregroundStyle(Theme.inkMuted).padding()
             }
         }
+        #if targetEnvironment(macCatalyst)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #else
         .frame(maxWidth: .infinity)
+        #endif
         .background(Theme.canvasCool)
         // Measure the page-content SLOT (not the curling container) so a page
         // curl — which transforms child pages and spams scene relayouts — can
@@ -84,38 +96,101 @@ extension ReaderView {
             }
         )
         .onPreferenceChange(PageAreaSizeKey.self) { slot in
+            #if targetEnvironment(macCatalyst)
+            let roundedSlot = CGSize(width: slot.width.rounded(), height: slot.height.rounded())
+            if roundedSlot.width > 1, roundedSlot.height > 1, catalystPageSlot != roundedSlot {
+                catalystPageSlot = roundedSlot
+            }
+            #else
             updateReaderPageArea(fromSlot: slot, useSpread: useSpread)
+            #endif
         }
         .focusable()
-        // Without explicitly taking focus, `onKeyPress` never fires —
-        // arrow-key / space page turns on iPad keyboards and Catalyst
-        // depended on the focus system happening to pick this Group.
         .focused($pageFocused)
         .onAppear { pageFocused = true }
-        .onKeyPress(.leftArrow) {
-            iosFlipController?(false)
-            return .handled
+        .onChange(of: readerPresentationActive) { _, presenting in
+            if !presenting { pageFocused = true }
         }
-        .onKeyPress(.rightArrow) {
-            iosFlipController?(true)
-            return .handled
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .pageUp, .pageDown]) { press in
+            guard paginated, !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
+            let forward = press.key == .rightArrow || press.key == .downArrow || press.key == .pageDown
+            return iosFlipController?(forward) == true ? .handled : .ignored
         }
-        .onKeyPress(.space) {
-            iosFlipController?(true)
-            return .handled
+
+        #if targetEnvironment(macCatalyst)
+        content.task(id: catalystPageSlot) {
+            if readerPageArea != .zero {
+                // Reflow after the geometry settles instead of rebuilding
+                // all chapters and the curl controller for every drag tick.
+                do { try await Task.sleep(for: .milliseconds(150)) }
+                catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            let spread = catalystPageSlot.width >= 760
+            let inset: CGFloat = spread ? 48 : 24
+            let surfaceWidth = (catalystPageSlot.width - inset) / (spread ? 2 : 1)
+            let pageWidth = min(surfaceWidth.rounded(.down), pageColumnMaxWidth + 2 * pageHorizontalPadding)
+            let area = CGSize(width: pageWidth, height: catalystPageSlot.height - 32)
+            applyCatalystPageArea(area, useSpread: spread)
+        }
+        #else
+        content.onKeyPress(.space, phases: [.down, .repeat]) { press in
+            guard !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
+            if canToggleReaderPlayback {
+                if press.phase == .down { audio.toggleReaderPlayback() }
+                return .handled
+            }
+            guard paginated else { return .ignored }
+            return iosFlipController?(true) == true ? .handled : .ignored
         }
         .task(id: "\(segments.count)-\(useSpread)-\(pageAreaKey)") {
             recomputeFlatPageBoundaries(useSpread: useSpread)
         }
+        #endif
     }
 
+    private func isUnmodifiedReaderKey(_ press: KeyPress) -> Bool {
+        press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty
+    }
+
+    #if targetEnvironment(macCatalyst)
+    private func desktopPageButton(forward: Bool) -> some View {
+        let label = forward ? "Next page" : "Previous page"
+        let current = iosCurlBinding.wrappedValue
+        let next = flatBoundariesUseSpread ? (current / 2) * 2 + 2 : current + 1
+        return Button {
+            _ = iosFlipController?(forward)
+            pageFocused = true
+        } label: {
+            Image(systemName: forward ? "chevron.right" : "chevron.left")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.inkMuted)
+                .frame(width: 22, height: 32)
+                .contentShape(Rectangle())
+        }
+        .readerButtonStyle()
+        .disabled(forward ? next >= flatTotalPages : current < (flatBoundariesUseSpread ? 2 : 1))
+        .accessibilityLabel(label)
+        .help(label)
+    }
+    #endif
+
     private var iosCurlBinding: Binding<Int> {
-        Binding(
+        #if targetEnvironment(macCatalyst)
+        let areaKey = flatBoundariesAreaKey
+        let useSpread = flatBoundariesUseSpread
+        #endif
+        return Binding(
             get: {
                 let segID = selectedSegmentID ?? segments.first?.id ?? ""
                 return flatGlobalIndex(segmentID: segID, pageIdx: currentPageIndex)
             },
             set: { newGlobal in
+                #if targetEnvironment(macCatalyst)
+                // A curl completing during reflow still carries an index
+                // into the previous geometry's page sequence.
+                guard areaKey == flatBoundariesAreaKey, useSpread == flatBoundariesUseSpread else { return }
+                #endif
                 guard let mapping = flatSegmentAndPage(forGlobalIndex: newGlobal) else { return }
                 if mapping.segmentID != selectedSegmentID {
                     isRestoringProgress = true
@@ -181,16 +256,24 @@ extension ReaderView {
             // Two-page spread when the iPad is landscape (width > height),
             // matching Books.app. Portrait drops to single-page since each
             // half would otherwise be too narrow for the 17pt serif body.
+            #if targetEnvironment(macCatalyst)
+            let useSpread = flatBoundariesUseSpread
+            let expandedWidth: CGFloat = 232
+            let railWidth: CGFloat = 44
+            #else
             let useSpread = geo.size.width > geo.size.height
+            let expandedWidth: CGFloat = 280
+            let railWidth: CGFloat = 64
+            #endif
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     if iosSidebarVisible {
                         iosExpandedSidebar
-                            .frame(width: 280)
+                            .frame(width: expandedWidth)
                             .transition(.move(edge: .leading).combined(with: .opacity))
                     } else {
                         iosCollapsedRail
-                            .frame(width: 64)
+                            .frame(width: railWidth)
                     }
                     Divider().background(Theme.hairline)
                     iosPageContent(useSpread: useSpread)
@@ -209,22 +292,31 @@ extension ReaderView {
             .animation(.easeInOut(duration: 0.22), value: iosSidebarVisible)
             .ignoresSafeArea(.keyboard)
         }
+        #if targetEnvironment(macCatalyst)
+        .navigationTitle(book.title)
+        #else
         .navigationTitle("")
+        #endif
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $iosShowSettings) {
+            #if targetEnvironment(macCatalyst)
+            MacSettingsSheet(tipJar: tipJar)
+            #else
             iosSettingsSheet
+            #endif
         }
     }
 
     var iosCollapsedRail: some View {
         VStack(spacing: 4) {
-            iosRailButton(icon: "line.3.horizontal", isSelected: false) {
+            iosRailButton(icon: "line.3.horizontal", label: "Show Sidebar", isSelected: false) {
                 withAnimation { iosSidebarVisible = true }
             }
             Spacer().frame(height: 14)
             ForEach(SidebarTab.allCases, id: \.self) { tab in
                 iosRailButton(
                     icon: railIcon(for: tab),
+                    label: tab.rawValue,
                     isSelected: sidebarTab == tab && iosSidebarVisible
                 ) {
                     sidebarTab = tab
@@ -232,7 +324,7 @@ extension ReaderView {
                 }
             }
             Spacer()
-            iosRailButton(icon: "gearshape", isSelected: false) {
+            iosRailButton(icon: "gearshape", label: "Settings", isSelected: false) {
                 iosShowSettings = true
             }
             .padding(.bottom, 12)
@@ -250,12 +342,17 @@ extension ReaderView {
         }
     }
 
-    private func iosRailButton(icon: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func iosRailButton(icon: String, label: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        #if targetEnvironment(macCatalyst)
+        let size: CGFloat = 32
+        #else
+        let size: CGFloat = 40
+        #endif
+        return Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(isSelected ? Theme.accent : Theme.inkMuted)
-                .frame(width: 40, height: 40)
+                .frame(width: size, height: size)
                 .background {
                     if isSelected {
                         RoundedRectangle(cornerRadius: 10)
@@ -264,7 +361,11 @@ extension ReaderView {
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .readerButtonStyle()
+        #if targetEnvironment(macCatalyst)
+        .accessibilityLabel(label)
+        .help(label)
+        #endif
     }
 
     var iosExpandedSidebar: some View {
@@ -292,7 +393,11 @@ extension ReaderView {
                         .frame(width: 32, height: 32)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .readerButtonStyle()
+                #if targetEnvironment(macCatalyst)
+                .accessibilityLabel("Hide Sidebar")
+                .help("Hide Sidebar")
+                #endif
             }
             .padding(.horizontal, 18)
             .padding(.top, 16)
@@ -595,6 +700,7 @@ extension ReaderView {
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Done") { iosShowSettings = false }
+                            .keyboardShortcut(.cancelAction)
                     }
                 }
         }
@@ -638,4 +744,41 @@ extension ReaderView {
         .background(Theme.canvas)
     }
 }
+
+extension View {
+    @ViewBuilder
+    func readerButtonStyle() -> some View {
+        #if targetEnvironment(macCatalyst)
+        buttonStyle(ReaderHoverButtonStyle())
+        #else
+        buttonStyle(.plain)
+        #endif
+    }
+}
+
+#if targetEnvironment(macCatalyst)
+private struct ReaderHoverButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(ReaderHover(pressed: configuration.isPressed))
+    }
+}
+
+private struct ReaderHover: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovering = false
+    let pressed: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if isEnabled && (hovering || pressed) {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Theme.ink.opacity(pressed ? 0.14 : 0.08))
+                }
+            }
+            .opacity(isEnabled ? 1 : 0.45)
+            .onHover { hovering = $0 }
+    }
+}
+#endif
 #endif

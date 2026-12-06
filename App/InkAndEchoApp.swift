@@ -44,27 +44,47 @@ struct InkAndEchoApp: App {
 
     var body: some Scene {
         WindowGroup("Echoleaf") {
-            MigrationGate {
-                LibraryView()
-                    .environment(alignment as AlignmentCoordinator?)
-                    .environment(Self.audio)
-                    .environment(tipJar)
-            }
-            .onAppear {
-                applyTheme(theme)
-                showStoreRecoveryNotice = Self.storeRecoveryBackupURL != nil
-            }
-            .onChange(of: themeRaw) { _, newRaw in
-                let newChoice = ThemeChoice(rawValue: newRaw) ?? .system
-                applyTheme(newChoice)
-            }
-            .sheet(isPresented: $showStoreRecoveryNotice) {
-                if let url = Self.storeRecoveryBackupURL {
-                    StoreRecoveryNotice(backupURL: url)
+            librarySceneContent
+                .onAppear {
+                    applyTheme(theme)
+                    showStoreRecoveryNotice = Self.storeRecoveryBackupURL != nil
                 }
-            }
+                .onChange(of: themeRaw) { _, newRaw in
+                    let newChoice = ThemeChoice(rawValue: newRaw) ?? .system
+                    applyTheme(newChoice)
+                }
+                .sheet(isPresented: $showStoreRecoveryNotice) {
+                    if let url = Self.storeRecoveryBackupURL {
+                        StoreRecoveryNotice(backupURL: url)
+                    }
+                }
         }
         .modelContainer(Self.container)
+        #if targetEnvironment(macCatalyst)
+        .defaultSize(width: 1000, height: 700)
+        .windowResizability(.contentMinSize)
+        .commands { MacCommands() }
+        #else
+        .commands { IPadSettingsCommands() }
+        #endif
+    }
+
+    @ViewBuilder
+    private var librarySceneContent: some View {
+        #if targetEnvironment(macCatalyst)
+        MacFileOpenWindow { libraryContent }
+        #else
+        libraryContent
+        #endif
+    }
+
+    private var libraryContent: some View {
+        MigrationGate {
+            LibraryView()
+                .environment(alignment as AlignmentCoordinator?)
+                .environment(Self.audio)
+                .environment(tipJar)
+        }
     }
 
     /// The only place a ModelContainer is constructed. Versioned (V1 = as
@@ -122,6 +142,23 @@ struct InkAndEchoApp: App {
         return backupURL
     }
 }
+
+#if targetEnvironment(macCatalyst)
+private struct MacFileOpenWindow<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @State private var fileOpenRouter = MacFileOpenRouter()
+
+    var body: some View {
+        content()
+            .environment(fileOpenRouter)
+            .onOpenURL { fileOpenRouter.send($0) }
+            .frame(
+                minWidth: MacWindowChrome.minimumSize.width,
+                minHeight: MacWindowChrome.minimumSize.height
+            )
+    }
+}
+#endif
 
 /// One-time notice after `makeContainer()` reset an unopenable store. The
 /// old behavior was silent: annotations and positions vanished with no

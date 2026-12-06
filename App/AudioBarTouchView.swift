@@ -56,6 +56,9 @@ struct AudioBarTouchView: View {
                     .padding(.top, compact ? 6 : 12)
                     .padding(.bottom, compact ? 14 : 16)
             } else {
+                #if targetEnvironment(macCatalyst)
+                desktopTransport
+                #else
                 transportRow
                     .padding(.horizontal, 16)
                     .padding(.top, compact ? 6 : 12)
@@ -70,6 +73,7 @@ struct AudioBarTouchView: View {
                         .padding(.horizontal, 16)
                         .padding(.bottom, 16)
                 }
+                #endif
             }
         }
         .background(Theme.canvasCool)
@@ -77,6 +81,27 @@ struct AudioBarTouchView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: skipTapCount)
         .sensoryFeedback(.selection, trigger: rateTapCount)
     }
+
+    #if targetEnvironment(macCatalyst)
+    private var desktopTransport: some View {
+        VStack(spacing: 4) {
+            if let onSentenceStep {
+                sentenceRow(step: onSentenceStep)
+            }
+            HStack(spacing: 8) {
+                playPause(size: 32)
+                skipButton(seconds: -15, symbol: "gobackward.15")
+                skipButton(seconds: 15, symbol: "goforward.15")
+                ScrubberRow(engine: engine, chapterEndTime: chapterEndTime)
+                    .padding(.horizontal, 6)
+                pillRow.frame(width: onAlign == nil ? 148 : 214)
+            }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+    }
+    #endif
 
     private var transportRow: some View {
         HStack(spacing: 14) {
@@ -123,18 +148,14 @@ struct AudioBarTouchView: View {
                     .foregroundStyle(Theme.onAccent)
                     .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .readerButtonStyle()
             }
         }
     }
 
     private func playPause(size: CGFloat) -> some View {
         Button {
-            if engine.state == .playing {
-                engine.pause()
-            } else {
-                try? engine.play()
-            }
+            audio.toggleReaderPlayback()
         } label: {
             Image(systemName: engine.state == .playing ? "pause.fill" : "play.fill")
                 .font(.system(size: size * 0.36, weight: .semibold))
@@ -145,7 +166,7 @@ struct AudioBarTouchView: View {
                 .shadow(color: Color.black.opacity(0.18), radius: 4, x: 0, y: 2)
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .readerButtonStyle()
         .disabled(engine.state == .idle || engine.state == .loading)
     }
 
@@ -235,24 +256,30 @@ struct AudioBarTouchView: View {
                 .frame(width: 44, height: 36)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .readerButtonStyle()
         .disabled(engine.duration <= 0)
         .accessibilityLabel(label)
     }
 
     private func skipButton(seconds: TimeInterval, symbol: String) -> some View {
-        Button {
-            let target = max(0, min(engine.duration, engine.currentTime + seconds))
-            engine.seek(to: target)
+        #if targetEnvironment(macCatalyst)
+        let size: CGFloat = 28
+        let iconSize: CGFloat = 16
+        #else
+        let size: CGFloat = 44
+        let iconSize: CGFloat = 22
+        #endif
+        return Button {
+            audio.skipReaderPlayback(seconds: seconds)
             skipTapCount += 1
         } label: {
             Image(systemName: symbol)
-                .font(.system(size: 22, weight: .regular))
+                .font(.system(size: iconSize, weight: .regular))
                 .foregroundStyle(Theme.inkSoft)
-                .frame(width: 44, height: 36)
+                .frame(width: size, height: 36)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .readerButtonStyle()
         .disabled(engine.duration <= 0)
     }
 
@@ -285,28 +312,7 @@ struct AudioBarTouchView: View {
 
     private var sleepMenu: some View {
         Menu {
-            Button {
-                audio.cancelSleepTimer()
-            } label: {
-                HStack {
-                    Text("Off")
-                    if audio.sleepTarget == nil {
-                        Image(systemName: "checkmark")
-                    }
-                }
-            }
-            ForEach(AudioCoordinator.sleepMinutes, id: \.self) { minutes in
-                Button("\(minutes) min") {
-                    audio.setSleepTimer(minutes: minutes)
-                }
-            }
-            // Only when aligned AND the chapter end is still ahead — arming
-            // a target the playhead already passed would fire within a tick.
-            if let end = chapterEndTime?(), end > engine.currentTime + 1 {
-                Button("End of chapter") {
-                    audio.setSleepTimer(untilAudioTime: end)
-                }
-            }
+            ReaderSleepTimerActions(engine: engine, chapterEndTime: chapterEndTime)
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "moon.zzz")
@@ -335,6 +341,57 @@ struct AudioBarTouchView: View {
         // `%g`, not `%.2g`: two significant digits truncated 1.25 to "1.2×"
         // in the pill and menu while actually playing 1.25×.
         rate == floor(rate) ? "\(Int(rate))×" : String(format: "%g×", rate)
+    }
+}
+
+extension AudioCoordinator {
+    func toggleReaderPlayback() {
+        if engine.state == .playing {
+            engine.pause()
+        } else {
+            try? engine.play()
+        }
+    }
+
+    func skipReaderPlayback(seconds: TimeInterval) {
+        let target = max(0, min(engine.duration, engine.currentTime + seconds))
+        engine.seek(to: target)
+    }
+}
+
+struct ReaderSleepTimerActions: View {
+    @Environment(AudioCoordinator.self) private var audio
+
+    let engine: AudioEngine
+    let chapterEndTime: (() -> TimeInterval?)?
+    var onPick: () -> Void = {}
+
+    var body: some View {
+        Button {
+            audio.cancelSleepTimer()
+            onPick()
+        } label: {
+            HStack {
+                Text("Off")
+                if audio.sleepTarget == nil {
+                    Image(systemName: "checkmark")
+                }
+            }
+        }
+        ForEach(AudioCoordinator.sleepMinutes, id: \.self) { minutes in
+            Button("\(minutes) min") {
+                audio.setSleepTimer(minutes: minutes)
+                onPick()
+            }
+        }
+        // A target the playhead already passed would fire within a tick.
+        if let end = chapterEndTime?(), end > engine.currentTime + 1 {
+            Button("End of chapter") {
+                guard let end = chapterEndTime?(), end > engine.currentTime + 1 else { return }
+                audio.setSleepTimer(untilAudioTime: end)
+                onPick()
+            }
+        }
     }
 }
 
