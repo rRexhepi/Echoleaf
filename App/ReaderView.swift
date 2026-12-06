@@ -1372,7 +1372,10 @@ struct ReaderView: View {
         chapter: ReaderChapter, geometry: ReaderGeometry
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            paragraphRow(text: text, segmentID: segment.id, paragraphIndex: index, chunkWordOffset: offset)
+            paragraphRow(
+                text: text, segmentID: segment.id, paragraphIndex: index, chunkWordOffset: offset,
+                chapter: chapter, geometry: geometry
+            )
             if let byline = chapter.byline(after: index, fragment: text) {
                 Text(byline)
                     .font(Font(geometry.typography.font(for: .byline)))
@@ -1498,15 +1501,17 @@ struct ReaderView: View {
     }
 
     @ViewBuilder
-    func paragraphRow(text: String, segmentID: String, paragraphIndex: Int, chunkWordOffset: Int = 0) -> some View {
+    private func paragraphRow(
+        text: String, segmentID: String, paragraphIndex: Int, chunkWordOffset: Int,
+        chapter: ReaderChapter, geometry: ReaderGeometry
+    ) -> some View {
         // Offsets must come from the segment this row RENDERS, not the
         // selected one: the page-curl prefetches the adjacent chapter's
         // page while `selectedSegmentID` still points at the old chapter,
         // and offsets summed over the wrong chapter's paragraphs broke
         // read-along highlighting and tap-to-seek on every chapter's
         // entry page.
-        let chapter = readerChapters[segmentID]
-        let paragraphWordOffset = chapter?.paragraphStarts[paragraphIndex] ?? 0
+        let paragraphWordOffset = chapter.paragraphStarts[paragraphIndex]
         // For split paragraphs the displayed text is a chunk; word indices
         // need to count from the chunk's start, not the paragraph's.
         let wordOffset = paragraphWordOffset + chunkWordOffset
@@ -1522,11 +1527,10 @@ struct ReaderView: View {
             highlightMode: rowHighlightMode(for: segmentID),
             annotations: annotations(forSegment: segmentID, paragraph: paragraphIndex),
             palette: readerPalette,
-            typography: chapter?.style(for: paragraphIndex, using: readerGeometry?.typography ?? readerTypography)
-                ?? readerTypography,
-            menuWidth: readerGeometry?.paragraphMenuWidth ?? 0,
+            typography: chapter.style(for: paragraphIndex, using: geometry.typography),
+            menuWidth: geometry.paragraphMenuWidth,
             startsParagraph: chunkWordOffset == 0,
-            isChapterFirst: paragraphIndex == chapter?.firstBodyParagraph,
+            isChapterFirst: paragraphIndex == chapter.firstBodyParagraph,
             onToggleChrome: toggleReaderChrome,
             onPlayFromWord: { localWordIdx in
                 seekToWord(segmentID: segmentID, wordOffset: wordOffset, localIndex: localWordIdx)

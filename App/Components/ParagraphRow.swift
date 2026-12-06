@@ -108,7 +108,7 @@ struct ParagraphRow: View {
                     hovered: hoveringText || hoveringMenu, anchor: paragraphMenuAnchor
                 )
                 // Fit within the page margin and stop at the next row.
-                .frame(width: geometry.size.width, height: min(44, geometry.size.height))
+                .frame(width: menuWidth, height: min(44, geometry.size.height))
                 .onHover { hoveringMenu = $0 }
             }
             .frame(width: menuWidth)
