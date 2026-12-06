@@ -6,7 +6,8 @@ import 'dart:math' as math;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/foundation.dart' show ValueListenable, visibleForTesting;
-import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
+import 'package:flutter/gestures.dart'
+    show PointerScrollEvent, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
@@ -41,6 +42,7 @@ import 'reader_settings.dart';
 import 'reader_settings_sheet.dart';
 
 part 'reader_widgets.dart';
+part 'reader_scroll.dart';
 part 'reader_header.dart';
 part 'reader_audio_bar.dart';
 part 'reader_chapter_nav.dart';
@@ -241,9 +243,20 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // granular vs spread-pair granular — so we recreate it on toggle.
   bool _spreadMode = false;
 
+  // Scroll reading mode (`activeReaderSettings.value.scroll`). All scroll
+  // bookkeeping lives in `_ReaderScrollState` inside `reader_scroll.dart`.
+  bool _scrollMode = false;
+  bool _needsPageSyncFromScroll = false;
+  late final _ReaderScrollState _scrollState;
+
+  void _setScrollState(VoidCallback fn) => setState(fn);
+
   @override
   void initState() {
     super.initState();
+    _scrollMode = activeReaderSettings.value.scroll;
+    _scrollState = _ReaderScrollState();
+    activeReaderSettings.addListener(_onReaderSettingsChanged);
     final coordinator = _coordinator;
     _ownsPlayer = coordinator == null && widget.player == null;
     _player = coordinator?.player ?? widget.player ?? InkAndEchoAudioPlayer();
@@ -343,6 +356,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           _notesSignatureBySegment.clear();
           _cachedNotesSigBySegment.clear();
           _cachedNotesRevision = -1;
+          _scrollState.invalidateSegments();
           _resetSegmentState();
           _segmentIndex = _book.segments.isEmpty
               ? 0
@@ -361,6 +375,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 _pagesForSegmentAt(_segmentIndex)[_pageInChapter]
                         .firstWordIndex ??
                     0;
+          } else if (_scrollMode) {
+            _needsPageSyncFromScroll = true;
+            _flushSegmentOffsets();
+            _scrollState.prepareForAnchor(
+              segmentIndex: _segmentIndex,
+              wordIndex: _anchorWordIndex,
+              alignFraction: 0.0,
+            );
           } else if (_activeMetrics != null) {
             final pages = _ensureSegmentMeasured(_segmentIndex);
             _pageInChapter = pageIndexForWord(pages, _anchorWordIndex)
@@ -489,6 +511,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   @override
   void dispose() {
+    activeReaderSettings.removeListener(_onReaderSettingsChanged);
     _readAlongPosSub?.cancel();
     _coordinator?.removeListener(_onCoordinatorChanged);
     _player.removeListener(_onPlayerChanged);
@@ -497,6 +520,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _persistProgress();
     _alignSub?.cancel();
     _pageController.dispose();
+    _scrollState.dispose();
     if (_ownsPlayer) _player.dispose();
     _annotations.dispose();
     super.dispose();
@@ -953,6 +977,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _onUserTurnInteraction() {
     _followTurnGen++;
     _pendingFollowTurn = null;
+    _scrollState.cancelFollow();
     _pendingSeekTargetSeconds = null;
     _pendingSeekDeadline = null;
     _suspendFollow();
@@ -980,6 +1005,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
           : (globalPage == anchor);
 
   void _maybeFollowHighlight(ReadAlongHighlight highlight) {
+    if (_scrollMode) {
+      _maybeFollowHighlightInScroll(highlight);
+      return;
+    }
     if (!_isActiveAudioBook ||
         !_player.isPlaying ||
         _effectiveReadAlongMode == ReadAlongMode.off) {
@@ -1109,6 +1138,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _goToSegment(int i, {bool toLastPage = false}) {
+    if (_scrollMode) {
+      _goToSegmentInScroll(i, toLastPage: toLastPage);
+      return;
+    }
     if (i < 0 || i >= _book.segments.length) return;
     _onUserTurnInteraction();
     if (_useMeasuredPagination && _activeMetrics == null) {
@@ -1191,6 +1224,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
     required bool compact,
     required ReaderSettings settings,
   }) {
+    final resyncFromScroll = !settings.scroll && _needsPageSyncFromScroll;
+    if (resyncFromScroll) {
+      _needsPageSyncFromScroll = false;
+    }
     final inputs = _ReaderLayoutInputs.fromContext(
       context: pageCtx,
       viewportWidth: constraints.maxWidth,
@@ -1204,7 +1241,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final inputsChanged = _lastLayoutInputs != inputs;
     final annotationsChanged = _lastAnnotationsRevision != annotationsRev;
 
-    if (!inputsChanged && !annotationsChanged && _activeMetrics != null) return;
+    if (!inputsChanged &&
+        !annotationsChanged &&
+        !resyncFromScroll &&
+        _activeMetrics != null) {
+      return;
+    }
 
     _lastLayoutInputs = inputs;
     _lastAnnotationsRevision = annotationsRev;
@@ -1224,12 +1266,29 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
     if (!_useMeasuredPagination) {
       _activeMetrics = metrics;
+      if (settings.scroll) {
+        _needsPageSyncFromScroll = true;
+        return;
+      }
+      if (resyncFromScroll && _book.segments.isNotEmpty) {
+        final segPages = _pagesForSegmentAt(_segmentIndex);
+        _pageInChapter = pageIndexForWord(segPages, _anchorWordIndex)
+            .clamp(0, segPages.length - 1);
+        _flushSegmentOffsets();
+      }
       if (spreadChanged) {
         _spreadMode = wantsSpread;
         final globalIdx = _totalPages == 0
             ? 0
             : _globalIndex(_segmentIndex, _pageInChapter);
         _swapControllerToPage(wantsSpread ? (globalIdx & ~1) : globalIdx);
+      } else if (resyncFromScroll && _totalPages > 0) {
+        final globalIdx = _globalIndex(_segmentIndex, _pageInChapter);
+        _followTurnGen++;
+        _pendingFollowTurn = null;
+        _pageController.resetToPageSilently(
+          _spreadMode ? (globalIdx & ~1) : globalIdx,
+        );
       }
       return;
     }
@@ -1247,7 +1306,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
       }
     }
 
-    if (!spreadChanged && !metricsChanged && !notesChanged) return;
+    if (!spreadChanged &&
+        !metricsChanged &&
+        !notesChanged &&
+        !resyncFromScroll) {
+      return;
+    }
 
     final wasUninitialized = _activeMetrics == null;
     _spreadMode = wantsSpread;
@@ -1266,6 +1330,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
           _offsetsDirty = true;
         }
       }
+    }
+
+    // In scroll mode, avoid eager chapter pagination; keep `_activeMetrics`
+    // and `_segmentIndexById` up to date and defer page measurement until
+    // returning to paginated mode.
+    if (settings.scroll) {
+      _needsPageSyncFromScroll = true;
+      _flushSegmentOffsets();
+      return;
     }
 
     if (_book.segments.isEmpty) {
@@ -2043,6 +2116,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _flipBy(int direction) {
+    if (_scrollMode) {
+      _flipByInScroll(direction);
+      return;
+    }
     if (!_pageController.hasClients || _totalPages == 0) return;
     final step = (_spreadMode ? 2 : 1) * direction;
     final target = _pageController.effectivePage + step;
@@ -2354,112 +2431,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _toggleReaderChrome();
   }
 
-  /// Placeholder scroll-mode body reusing the shared cover, chapter-opening,
-  /// and paragraph-row helpers. Replaced with full multi-chapter smooth
-  /// follow scrolling when the scroll worker integrates.
-  Widget _readerScrollPlaceholder(
-    BuildContext pageCtx,
-    ReaderPalette palette,
-    _ReaderPageMetrics metrics,
-  ) {
-    if (_book.segments.isEmpty) {
-      return ColoredBox(color: palette.background);
-    }
-    final seg = _book.segments[_segmentIndex];
-    final opening = _chapterOpeningForSegment(_segmentIndex);
-    if (opening.isCover) {
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: _toggleReaderChrome,
-        child: _ReaderCoverPage(
-          book: _book,
-          palette: palette,
-          metrics: metrics,
-        ),
-      );
-    }
-    final paragraphs = _paragraphsForSegment(seg);
-    final startIdx = opening.firstBodyParagraphIndex < paragraphs.length
-        ? opening.firstBodyParagraphIndex
-        : 0;
-    final openingLayout =
-        opening.hasHeader ? metrics.openingLayoutFor(opening) : null;
-    final colors = context.colors;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: _toggleReaderChrome,
-      child: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(
-          metrics.horizontalPadding,
-          metrics.topPadding,
-          metrics.horizontalPadding,
-          metrics.bottomPadding + 24,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (openingLayout != null)
-              _ChapterOpeningHeader(
-                opening: opening,
-                layout: openingLayout,
-                metrics: metrics,
-                palette: palette,
-              ),
-            for (var pIdx = startIdx; pIdx < paragraphs.length; pIdx++) ...[
-              () {
-                final item = PagedParagraph(
-                  text: paragraphs[pIdx].text,
-                  paragraphIndex: pIdx,
-                  startWordIndex: paragraphs[pIdx].startWordIndex,
-                  wordCount: tokenizeWords(paragraphs[pIdx].text).length,
-                );
-                return _buildReaderParagraphRow(
-                  item: item,
-                  segmentId: seg.id,
-                  opening: opening,
-                  metrics: metrics,
-                  palette: palette,
-                  colors: colors,
-                  annotations: _annotations,
-                  segmentParagraphs: paragraphs,
-                  readAlongController: _readAlongController,
-                  onSelectionActiveChanged: _onSelectionActiveChanged,
-                  hasAlignment: _alignment != null,
-                  defaultHighlightColor: widget.defaultHighlightColor,
-                  isContinuationStart: false,
-                  isContinuationEnd: false,
-                  isLast: pIdx == paragraphs.length - 1,
-                  onMenu: (globalPos) => _onParagraphLongPress(
-                    _segmentIndex,
-                    item,
-                    globalPos,
-                  ),
-                  onDirectAction: (action) =>
-                      _applyParagraphAction(_segmentIndex, item, action),
-                  onTap: _toggleReaderChrome,
-                  onSelectionAction: (type, start, end, quote, color) =>
-                      _onSelectionAction(
-                    _segmentIndex,
-                    item,
-                    start,
-                    end,
-                    type,
-                    color: color,
-                  ),
-                );
-              }(),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
   /// Page surface used by phone, tablet, and desktop. Computes post-rail
   /// measured geometry and spread eligibility inside `LayoutBuilder` after
   /// reserving `_kReaderProgressHeight` BEFORE constructing `CurlPageView`, so
-  /// Curl, snapshots, and the bottom progress footer always share one
-  /// consistent page list and word anchor.
+  /// Curl, snapshots, scroll mode, and the bottom progress footer always share
+  /// one consistent geometry and word anchor.
   Widget _readerPageView() {
     final settings = activeReaderSettings.value;
     final palette = resolveReaderPalette(
@@ -2492,7 +2468,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         );
         final activeSpread = _spreadMode;
         final Widget readingBody = settings.scroll && _activeMetrics != null
-            ? _readerScrollPlaceholder(pageCtx, palette, _activeMetrics!)
+            ? _buildReaderScrollSurface(pageCtx, palette, _activeMetrics!)
             : Listener(
                 key: _pageAreaKey,
                 behavior: HitTestBehavior.translucent,
