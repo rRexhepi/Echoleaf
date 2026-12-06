@@ -92,6 +92,15 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Rexhep Rexhepi</string>
+	<key>UIAppFonts</key>
+	<array>
+		<string>Literata-Variable.ttf</string>
+		<string>Literata-Italic-Variable.ttf</string>
+		<string>SourceSerif4-Variable.ttf</string>
+		<string>SourceSerif4-Italic-Variable.ttf</string>
+		<string>AtkinsonHyperlegibleNext-Variable.ttf</string>
+		<string>AtkinsonHyperlegibleNext-Italic-Variable.ttf</string>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UISceneConfigurations</key>

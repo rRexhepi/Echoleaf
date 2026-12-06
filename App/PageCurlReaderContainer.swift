@@ -3,11 +3,15 @@ import SwiftUI
 import UIKit
 
 struct PageCurlReaderContainer: UIViewControllerRepresentable {
+    static let edgeTapWidth: CGFloat = 24
+
     let totalPages: Int
     @Binding var currentIndex: Int
     /// Toggling at runtime requires rebuilding — bump the SwiftUI `.id`.
     let useSpread: Bool
+    let paperColor: UIColor
     let pageBuilder: (Int) -> AnyView
+    let fillerBuilder: (Int) -> AnyView
     /// Escape hatch for imperative animated flips. Snap flips go through `currentIndex`.
     @Binding var flipController: ((Bool) -> Bool)?
     /// When false, PVC's built-in curl gestures are disabled and a custom
@@ -26,11 +30,11 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         )
         pvc.dataSource = context.coordinator
         pvc.delegate = context.coordinator
-        // iOS ≤25: this paints the curl-back face parchment instead of white.
-        // iOS 26: regression — `.pageCurl` hardcodes the back face to white
-        // regardless of this. Left set for older iOS and in case Apple fixes it.
-        pvc.view.backgroundColor = Self.parchmentCanvasUIColor
+        // Some UIKit versions use white for the curl back face regardless
+        // of the controller background. The front and fillers use the theme.
+        pvc.view.backgroundColor = paperColor
         pvc.view.isOpaque = true
+        context.coordinator.pageView = pvc.view
         if totalPages > 0 {
             setControllers(on: pvc, animated: false, direction: .forward)
         }
@@ -79,13 +83,6 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         }
         coordinator.instantPan?.isEnabled = !animationsEnabled
         coordinator.edgeTap?.isEnabled = !animationsEnabled
-    }
-
-    /// Mirror of `Theme.canvas` — UIKit needs `UIColor`. Keep in sync.
-    static let parchmentCanvasUIColor = UIColor { trait in
-        trait.userInterfaceStyle == .dark
-            ? UIColor(red:  27/255, green:  24/255, blue:  21/255, alpha: 1)
-            : UIColor(red: 244/255, green: 239/255, blue: 230/255, alpha: 1)
     }
 
     func updateUIViewController(_ pvc: UIPageViewController, context: Context) {
@@ -150,13 +147,8 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         // match the number required (1)". It also squares off an odd page
         // count's final spread. `didFinishAnimating` clamps the landing back
         // onto a real page, so the curl simply bounces at the ends.
-        guard index >= 0, index < totalPages else {
-            return IndexedHostingController(
-                pageIndex: index,
-                rootView: AnyView(Color(uiColor: Self.parchmentCanvasUIColor))
-            )
-        }
-        return IndexedHostingController(pageIndex: index, rootView: pageBuilder(index))
+        let content = index >= 0 && index < totalPages ? pageBuilder(index) : fillerBuilder(index)
+        return IndexedHostingController(pageIndex: index, rootView: content, paperColor: paperColor)
     }
 
     func makeCoordinator() -> Coordinator {
@@ -165,6 +157,7 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
         var parent: PageCurlReaderContainer
+        weak var pageView: UIView?
         weak var instantPan: UIPanGestureRecognizer?
         weak var edgeTap: UITapGestureRecognizer?
         var isActive = true
@@ -197,7 +190,7 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         @objc func handleEdgeTap(_ g: UITapGestureRecognizer) {
             guard let view = g.view else { return }
             let p = g.location(in: view)
-            let edge: CGFloat = 24
+            let edge = PageCurlReaderContainer.edgeTapWidth
             if p.x < edge {
                 flipPage(forward: false)
             } else if p.x > view.bounds.width - edge {
@@ -330,20 +323,19 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
             return abs(v.x) > abs(v.y)
         }
 
-        // Edge tap defers to any subview that owns its own gesture
-        // recognizer (⋯ menu, text view), so its only field of action is
-        // empty page area on the outer 24pt.
+        // UIKit and instant-turn taps own the same outer strip. Center
+        // taps belong to text and the page backing surface.
         func gestureRecognizer(
             _ g: UIGestureRecognizer,
             shouldReceive touch: UITouch
         ) -> Bool {
-            guard g === edgeTap, let container = g.view else { return true }
+            guard g is UITapGestureRecognizer, let container = pageView else { return true }
+            let point = touch.location(in: container)
+            let edge = PageCurlReaderContainer.edgeTapWidth
+            guard point.x < edge || point.x > container.bounds.width - edge else { return false }
             var v: UIView? = touch.view
             while let cur = v, cur !== container {
-                if let rs = cur.gestureRecognizers,
-                   rs.contains(where: { $0 !== g && $0.isEnabled }) {
-                    return false
-                }
+                if cur is UITextView || cur is UIControl { return false }
                 v = cur.superview
             }
             return true
@@ -355,10 +347,10 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
 final class IndexedHostingController: UIHostingController<AnyView> {
     let pageIndex: Int
 
-    init(pageIndex: Int, rootView: AnyView) {
+    init(pageIndex: Int, rootView: AnyView, paperColor: UIColor) {
         self.pageIndex = pageIndex
         super.init(rootView: rootView)
-        view.backgroundColor = PageCurlReaderContainer.parchmentCanvasUIColor
+        view.backgroundColor = paperColor
         view.isOpaque = true
         view.layer.isOpaque = true
     }

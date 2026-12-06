@@ -6,6 +6,7 @@ struct MacWindowChrome: UIViewRepresentable {
     static let minimumSize = CGSize(width: 700, height: 520)
 
     let title: String
+    let hidesTitle: Bool
 
     func makeUIView(context: Context) -> ChromeView {
         let view = ChromeView()
@@ -14,13 +15,15 @@ struct MacWindowChrome: UIViewRepresentable {
     }
 
     func updateUIView(_ view: ChromeView, context: Context) {
-        guard view.windowTitle != title else { return }
+        guard view.windowTitle != title || view.hidesWindowTitle != hidesTitle else { return }
         view.windowTitle = title
+        view.hidesWindowTitle = hidesTitle
         view.updateTitle()
     }
 
     final class ChromeView: UIView {
         var windowTitle = "Echoleaf"
+        var hidesWindowTitle = false
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -36,8 +39,10 @@ struct MacWindowChrome: UIViewRepresentable {
             // UIKit can lay out the navigation stack again after a title
             // change. Keep the write outside the SwiftUI update pass.
             Task { @MainActor in
-                guard let scene = window?.windowScene, scene.title != windowTitle else { return }
-                scene.title = windowTitle
+                guard let scene = window?.windowScene else { return }
+                if scene.title != windowTitle { scene.title = windowTitle }
+                let visibility: UITitlebarTitleVisibility = hidesWindowTitle ? .hidden : .visible
+                if scene.titlebar?.titleVisibility != visibility { scene.titlebar?.titleVisibility = visibility }
             }
         }
     }

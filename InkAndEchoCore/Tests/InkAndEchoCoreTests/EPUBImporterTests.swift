@@ -21,6 +21,7 @@ struct EPUBImporterTests {
         #expect(book.author == "Fyodor Dostoyevsky")
         #expect(book.coverImageData?.count == 69425)
         #expect(book.warnings.isEmpty)
+        #expect(book.readerCoverHref == "content/resources/_cover_.jpg")
     }
 
     @Test func segmentIDsAreStableAndUnique() async throws {
@@ -128,10 +129,106 @@ struct EPUBImporterCompatibilityTests {
         }
     }
 
+    @Test func sectionMetadataFollowsSpineSplitsWithoutChangingText() async throws {
+        let xhtml = """
+        <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+        <section epub:type="frontmatter" xml:lang="fr-CA">
+        <h1 id="front" style="text-align: center">Dédicace</h1>
+        <p><em>À mon<br/>cher ami</em></p>
+        </section>
+        <section epub:type="bodymatter"><h1 id="story">One</h1>
+        <p>Story &amp; text.</p></section>
+        </body></html>
+        """
+        let epub = try makeEPUB(spineFiles: [
+            "book.xhtml": xhtml,
+            "Navigation/nav.xhtml": """
+            <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+            <nav epub:type="toc"><ol>
+            <li><a href="../book.xhtml#front">Dedication</a></li>
+            <li><a href="../book.xhtml#story">Chapter One</a></li>
+            </ol></nav></body></html>
+            """,
+        ], hrefs: ["book.xhtml"], metadata: "<dc:language>en-GB</dc:language>",
+           manifest: #"<item id="nav" href="Navigation/nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"#)
+        defer { try? FileManager.default.removeItem(at: epub) }
+        let book = try await EPUBImporter().importBook(from: epub)
+        #expect(book.segments == [
+            TextSegment(id: "s0_front", title: "Dedication", text: "Dédicace\n\nÀ mon\ncher ami"),
+            TextSegment(id: "s0_story", title: "Chapter One", text: "One\n\nStory & text."),
+        ])
+        #expect(book.readerPresentation["s0_front"] == ReaderSectionPresentation(
+            kind: .frontMatter,
+            language: "fr-CA",
+            paragraphs: [
+                0: ReaderParagraphPresentation(isHeading: true, isCentered: true),
+                1: ReaderParagraphPresentation(isItalic: true, lineBreakOffsets: [5]),
+            ]
+        ))
+        #expect(book.readerPresentation["s0_story"] == ReaderSectionPresentation(kind: .body, language: "en-GB"))
+    }
+
+    @Test func readerCoverUsesLocalRasterFromLegacyGuideWithoutAddingText() async throws {
+        let epub = try makeEPUB(spineFiles: [
+            "Text/cover.xhtml": #"<html><head><title>Cover</title></head><body><img src="../Images/jacket%20art.png" alt="Jacket"/></body></html>"#,
+            "Text/story.xhtml": #"<html xml:lang="pt-BR"><body><p>História.</p></body></html>"#,
+            "Images/jacket art.png": "test image data",
+        ], hrefs: ["Text/cover.xhtml", "Text/story.xhtml"], metadata: "<dc:language>en</dc:language>",
+           guide: #"<guide><reference type="cover" href="Text/cover.xhtml"/></guide>"#)
+        defer { try? FileManager.default.removeItem(at: epub) }
+        let book = try await EPUBImporter().importBook(from: epub)
+        #expect(book.segments == [TextSegment(id: "s1", title: nil, text: "História.")])
+        #expect(book.readerCoverHref == "OEBPS/Images/jacket art.png")
+        #expect(book.coverImageData == Data("test image data".utf8))
+        #expect(book.readerPresentation == ["s1": ReaderSectionPresentation(kind: .body, language: "pt-BR")])
+    }
+
+    @Test func landmarksAndStylesOnlyApplyWhereSourceSupportsThem() async throws {
+        let epub = try makeEPUB(spineFiles: [
+            "Text/front.xhtml": """
+            <html><body>
+            <h2>Before the story</h2>
+            <p><i>Repeated</i></p>
+            <p>Repeated</p>
+            <p>This is <em>partly italic</em>.</p>
+            <p align="center">First<br title="break"/>Line</p>
+            </body></html>
+            """,
+            "Text/story.xhtml": """
+            <html xml:lang="invalid tag"><body>
+            <!-- <section epub:type="cover"> -->
+            <script>const markup = '<section epub:type="cover">';</script>
+            <h1>Cover</h1><p>This is a chapter.</p>
+            </body></html>
+            """,
+            "Navigation/nav.xhtml": """
+            <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+            <nav epub:type="toc"><ol><li><a href="../Text/story.xhtml">Cover</a></li></ol></nav>
+            <nav epub:type="landmarks"><ol>
+            <li><a href="../Text/front.xhtml" epub:type="foreword">Foreword</a></li>
+            </ol></nav></body></html>
+            """,
+        ], hrefs: ["Text/front.xhtml", "Text/story.xhtml"],
+           manifest: #"<item id="nav" href="Navigation/nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"#)
+        defer { try? FileManager.default.removeItem(at: epub) }
+        let book = try await EPUBImporter().importBook(from: epub)
+        #expect(book.readerPresentation["s0"] == ReaderSectionPresentation(
+            kind: .frontMatter,
+            paragraphs: [
+                0: ReaderParagraphPresentation(isHeading: true),
+                4: ReaderParagraphPresentation(isCentered: true),
+            ]
+        ))
+        #expect(book.readerPresentation["s1"] == ReaderSectionPresentation(kind: .body))
+        #expect(book.readerCoverHref == nil)
+    }
+
     /// Minimal one-spine-per-href EPUB written to a temp file. `spineFiles`
     /// maps raw zip entry names (relative to OEBPS/) to xhtml; `hrefs` are
     /// the manifest/spine spellings, possibly percent-encoded or dangling.
-    private func makeEPUB(spineFiles: [String: String], hrefs: [String]) throws -> URL {
+    private func makeEPUB(
+        spineFiles: [String: String], hrefs: [String], metadata: String = "", manifest: String = "", guide: String = ""
+    ) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("test-\(UUID().uuidString).epub")
         let archive = try Archive(url: url, accessMode: .create)
@@ -151,8 +248,8 @@ struct EPUBImporterCompatibilityTests {
         let itemrefs = hrefs.indices.map { #"<itemref idref="s\#($0)"/>"# }.joined()
         try add("OEBPS/content.opf", """
         <?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0">
-        <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Test</dc:title><dc:creator>Tester</dc:creator></metadata>
-        <manifest>\(items)</manifest><spine>\(itemrefs)</spine></package>
+        <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Test</dc:title><dc:creator>Tester</dc:creator>\(metadata)</metadata>
+        <manifest>\(items)\(manifest)</manifest><spine>\(itemrefs)</spine>\(guide)</package>
         """)
         for (name, xhtml) in spineFiles {
             try add("OEBPS/\(name)", xhtml)

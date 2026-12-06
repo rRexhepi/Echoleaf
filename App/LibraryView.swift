@@ -160,7 +160,10 @@ struct LibraryView: View {
         #if targetEnvironment(macCatalyst)
         rootLayout
             .environment(audiobookHandoff)
-            .background(MacWindowChrome(title: selectedBook?.title ?? "Echoleaf"))
+            .background(MacWindowChrome(
+                title: selectedBook?.title ?? "Echoleaf",
+                hidesTitle: selectedBook != nil
+            ))
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let pending = audiobookHandoff.pending, audiobookHandoff.request == nil {
                     audiobookDestinationBar(for: pending)

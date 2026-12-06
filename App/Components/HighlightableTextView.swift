@@ -1,250 +1,413 @@
 #if os(iOS)
+import CoreText
 import SwiftUI
 import UIKit
 
-/// UITextView wrapper that supports per-word tap (toggle) and drag (paint).
-/// `wordRanges` maps a local word index to its `NSRange` in the rendered
-/// string. `onToggleWord` fires once on a tap-without-drag; `onPaintWord`
-/// fires once per newly-entered word during a drag.
+/// Selectable TextKit 1 view that uses the same container geometry as the paginator.
 struct HighlightableTextView: UIViewRepresentable {
-    let attributedString: AttributedString
+    let attributedString: NSAttributedString
+    let dropCap: ReaderDropCap?
     let wordRanges: [(localIndex: Int, range: NSRange)]
     let wordBackgrounds: [(range: NSRange, color: UIColor)]
-    /// Read-along sentence mode: the range to underline (DESIGN.md
-    /// `highlight-sentence` amber), nil for none.
-    let sentenceUnderline: NSRange?
-    /// Tint shown live under the finger while drag-painting, before the
-    /// annotations commit at gesture end.
-    let paintPreviewColor: UIColor
+    let highlightedWords: Set<Int>
+    let activeWord: NSRange?
+    let sentence: NSRange?
+    let palette: ReaderPalette
+    let paragraphMenu: () -> UIMenu
+    let paragraphActions: () -> [UIAccessibilityCustomAction]
     let onToggleWord: (Int) -> Void
     let onPaintWord: (Int) -> Void
-    /// Fired once when a paint gesture (drag or edit-menu Highlight)
-    /// finishes — the canonical-re-render point.
     let onPaintEnded: () -> Void
+    let onToggleChrome: () -> Void
+    let onOpenParagraphMenu: (UIAction?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> InnerTextView {
-        let v = InnerTextView()
-        v.isEditable = false
-        // `isSelectable = true` enables the system long-press → loupe →
-        // Copy / Look Up / Translate menu on a per-word basis. Our
-        // overridden touchesBegan/Moved/Ended still see the touch first;
-        // a quick tap fires `onToggleWord`, a sustained press hands off
-        // to UIKit's selection gesture.
-        v.isSelectable = true
-        v.isScrollEnabled = false
-        v.backgroundColor = .clear
-        v.textContainerInset = .zero
-        v.textContainer.lineFragmentPadding = 0
-        v.dataDetectorTypes = []
-        v.setContentCompressionResistancePriority(.required, for: .vertical)
-        v.setContentHuggingPriority(.required, for: .vertical)
-        v.delegate = context.coordinator
-        return v
+        let view = InnerTextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.isScrollEnabled = false
+        view.contentInsetAdjustmentBehavior = .never
+        view.backgroundColor = .clear
+        view.textContainerInset = .zero
+        view.dataDetectorTypes = []
+        view.setContentCompressionResistancePriority(.required, for: .vertical)
+        view.setContentHuggingPriority(.required, for: .vertical)
+        view.delegate = context.coordinator
+        view.installChromeTap(delegate: context.coordinator)
+        #if targetEnvironment(macCatalyst)
+        view.addInteraction(UIContextMenuInteraction(delegate: context.coordinator))
+        #endif
+        return view
     }
 
-    func updateUIView(_ v: InnerTextView, context: Context) {
-        v.wordRanges = wordRanges
-        v.onToggleWord = onToggleWord
-        v.onPaintWord = onPaintWord
-        v.onPaintEnded = onPaintEnded
-        v.paintPreviewColor = paintPreviewColor
-        v.applyAttributedString(attributedString, backgrounds: wordBackgrounds, underline: sentenceUnderline)
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: InnerTextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        return CGSize(width: width, height: uiView.measureHeight(width: width))
     }
 
-    /// `textView(_:editMenuForTextIn:suggestedActions:)` is the documented
-    /// hook for adding actions to the system selection menu; overriding
-    /// `editMenu(...)` on the UITextView subclass compiles but isn't what
-    /// iOS calls.
-    final class Coordinator: NSObject, UITextViewDelegate {
+    func updateUIView(_ view: InnerTextView, context: Context) {
+        view.setDropCap(dropCap, color: UIColor(palette.accent))
+        view.wordRanges = wordRanges
+        view.highlightedWords = highlightedWords
+        view.onToggleWord = onToggleWord
+        view.onPaintWord = onPaintWord
+        view.onPaintEnded = onPaintEnded
+        view.onToggleChrome = onToggleChrome
+        #if targetEnvironment(macCatalyst)
+        view.onOpenParagraphMenu = onOpenParagraphMenu
+        #endif
+        view.paragraphMenu = paragraphMenu
+        view.paragraphActions = paragraphActions
+        view.tintColor = UIColor(palette.ink)
+        view.apply(
+            attributedString, backgrounds: wordBackgrounds, activeWord: activeWord,
+            wordTint: palette.wordTint, wordInk: palette.wordInk,
+            sentence: sentence, sentenceColor: palette.sentenceUnderline
+        )
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate, UIContextMenuInteractionDelegate, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            // A tap that clears an existing selection belongs to UITextView.
+            (gestureRecognizer.view as? InnerTextView)?.selectedRange.length == 0
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
+            !event.modifierFlags.contains(.control)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool {
+            guard let view = gestureRecognizer.view, let otherView = other.view else { return false }
+            return otherView.isDescendant(of: view)
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            (textView as? InnerTextView)?.refreshAccessibilityActions()
+        }
+
+        // Let UITextView drive the loupe and selection handles. The same
+        // long press presents paragraph actions alongside the native selection menu.
         func textView(
             _ textView: UITextView,
             editMenuForTextIn range: NSRange,
             suggestedActions: [UIMenuElement]
         ) -> UIMenu? {
-            guard let inner = textView as? InnerTextView else { return nil }
-            let words = inner.wordRanges
-                .filter { NSIntersectionRange($0.range, range).length > 0 }
-                .map(\.localIndex)
-            guard !words.isEmpty, let paint = inner.onPaintWord else { return nil }
-            let highlight = UIAction(title: "Highlight") { [weak inner] _ in
-                for idx in words { paint(idx) }
-                inner?.onPaintEnded?()
-                inner?.selectedTextRange = nil
+            guard let view = textView as? InnerTextView, let paragraph = view.paragraphMenu?() else { return nil }
+            let selection = view.selectionHighlightAction(for: range).map { [$0] } ?? []
+            return UIMenu(children: paragraph.children + selection + suggestedActions)
+        }
+
+        func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
+        ) -> UIContextMenuConfiguration? {
+            guard let view = interaction.view as? InnerTextView else { return nil }
+            // Catalyst uses a native context menu for secondary clicks, even
+            // when the pointer is over whitespace and there is no selection.
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak view] suggested in
+                guard let view, let paragraph = view.paragraphMenu?() else { return nil }
+                let selection = view.selectionHighlightAction(for: view.selectedRange).map { [$0] } ?? []
+                return UIMenu(children: paragraph.children + selection + suggested)
             }
-            return UIMenu(children: [highlight] + suggestedActions)
         }
     }
 
     final class InnerTextView: UITextView {
+        private let capLabel = UILabel()
+        private var dropCap: ReaderDropCap?
         var wordRanges: [(localIndex: Int, range: NSRange)] = []
+        var highlightedWords: Set<Int> = []
+        var paragraphMenu: (() -> UIMenu)?
+        var paragraphActions: (() -> [UIAccessibilityCustomAction])? {
+            didSet { refreshAccessibilityActions() }
+        }
         var onToggleWord: ((Int) -> Void)?
         var onPaintWord: ((Int) -> Void)?
         var onPaintEnded: (() -> Void)?
-        var paintPreviewColor: UIColor = .systemYellow.withAlphaComponent(0.3)
+        var onToggleChrome: (() -> Void)?
+        #if targetEnvironment(macCatalyst)
+        var onOpenParagraphMenu: ((UIAction?) -> Void)?
 
-        /// Squared pixel threshold before a press is reclassified as a drag.
-        /// Below this, lift = tap (toggle); at/above, the drag begins and we
-        /// paint everything visited from the press onward.
-        private let moveThresholdSquared: CGFloat = 64
+        override var keyCommands: [UIKeyCommand]? {
+            let contextMenu = UIKeyCommand(
+                title: "Paragraph Actions", action: #selector(openParagraphMenu),
+                input: "\r", modifierFlags: .control
+            )
+            contextMenu.wantsPriorityOverSystemBehavior = true
+            return (super.keyCommands ?? []) + [contextMenu]
+        }
 
-        private var touchStart: CGPoint?
-        private var startWord: Int?
-        private var visited: Set<Int> = []
-        private var inDragSession = false
-        private var lastLaidOutWidth: CGFloat = 0
+        @objc private func openParagraphMenu() {
+            onOpenParagraphMenu?(selectionHighlightAction(for: selectedRange))
+        }
+        #endif
 
-        /// SwiftUI hands us a layout width via `bounds`; pin the text
-        /// container to it and recompute intrinsic height from there.
-        /// Without this, UITextView (isScrollEnabled = false) reports
-        /// the unbounded line width as its intrinsic content size and
-        /// SwiftUI lays a whole paragraph out on one line.
+        private let storage: NSTextStorage
+        private var baseText: NSAttributedString?
+        private var wordBackgrounds: [(range: NSRange, color: UIColor)] = []
+        private var activeWord: NSRange?
+        private var wordTint: UIColor?
+        private var wordInk: UIColor?
+
+        init() {
+            let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+            container.lineFragmentPadding = 0
+            let layoutManager = SentenceLayoutManager()
+            layoutManager.addTextContainer(container)
+            storage = NSTextStorage()
+            storage.addLayoutManager(layoutManager)
+            super.init(frame: .zero, textContainer: container)
+            capLabel.isUserInteractionEnabled = false
+            capLabel.isAccessibilityElement = false
+            capLabel.isHidden = true
+            addSubview(capLabel)
+            container.widthTracksTextView = false
+            container.heightTracksTextView = false
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        func installChromeTap(delegate: UIGestureRecognizerDelegate) {
+            let doubleTap = UITapGestureRecognizer()
+            doubleTap.numberOfTapsRequired = 2
+            let singleTap = UITapGestureRecognizer(target: self, action: #selector(toggleChrome))
+            // Use the system double-tap interval before acting on a single
+            // tap, while UIKit continues to handle the text selection itself.
+            singleTap.require(toFail: doubleTap)
+            for tap in [singleTap, doubleTap] {
+                tap.cancelsTouchesInView = false
+                tap.delaysTouchesBegan = false
+                tap.delaysTouchesEnded = false
+                tap.delegate = delegate
+                addGestureRecognizer(tap)
+            }
+        }
+
+        @objc private func toggleChrome() {
+            if selectedRange.length == 0 { onToggleChrome?() }
+        }
+
         override func layoutSubviews() {
+            if bounds.width > 0 { setContainerWidth(bounds.width) }
             super.layoutSubviews()
-            let w = bounds.width
-            if w > 0, abs(w - lastLaidOutWidth) > 0.5 {
-                lastLaidOutWidth = w
-                textContainer.size = CGSize(width: w, height: .greatestFiniteMagnitude)
+            if let dropCap { capLabel.frame = dropCap.labelFrame }
+        }
+
+        func setDropCap(_ cap: ReaderDropCap?, color: UIColor) {
+            capLabel.textColor = color
+            guard dropCap != cap else { return }
+            dropCap = cap
+            capLabel.text = cap?.initial
+            capLabel.font = cap?.font
+            capLabel.isHidden = cap == nil
+            ReaderDropCap.apply(cap, to: textContainer)
+            invalidateIntrinsicContentSize()
+            setNeedsLayout()
+        }
+
+        func measureHeight(width: CGFloat) -> CGFloat {
+            setContainerWidth(width)
+            layoutManager.ensureLayout(for: textContainer)
+            return ceil(max(layoutManager.usedRect(for: textContainer).height, dropCap?.height ?? 0))
+        }
+
+        private func setContainerWidth(_ width: CGFloat) {
+            let size = CGSize(width: width, height: .greatestFiniteMagnitude)
+            if textContainer.size != size { textContainer.size = size }
+        }
+
+        func apply(
+            _ base: NSAttributedString, backgrounds: [(range: NSRange, color: UIColor)],
+            activeWord newWord: NSRange?, wordTint newTint: UIColor, wordInk newInk: UIColor?,
+            sentence: NSRange?, sentenceColor: UIColor
+        ) {
+            let changedText = baseText?.isEqual(to: base) != true
+            if changedText {
+                let selection = selectedRange
+                let preserveSelection = storage.string == base.string && selection.length > 0
+                storage.setAttributedString(base)
+                baseText = base
+                if preserveSelection { selectedRange = selection }
                 invalidateIntrinsicContentSize()
             }
-        }
-
-        override var intrinsicContentSize: CGSize {
-            let w = lastLaidOutWidth > 0 ? lastLaidOutWidth : bounds.width
-            guard w > 0 else { return super.intrinsicContentSize }
-            let size = sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
-            return CGSize(width: UIView.noIntrinsicMetric, height: ceil(size.height))
-        }
-
-        func applyAttributedString(_ s: AttributedString, backgrounds: [(range: NSRange, color: UIColor)] = [], underline: NSRange? = nil) {
-            let ns = NSMutableAttributedString(attributedString: NSAttributedString(s))
-            let full = NSRange(location: 0, length: ns.length)
-            let para = NSMutableParagraphStyle()
-            para.lineSpacing = BodyTextMetrics.lineSpacing
-            ns.addAttribute(NSAttributedString.Key.paragraphStyle, value: para, range: full)
-            // Font + ink go INTO the candidate string, not onto the view
-            // after assignment. The old view-level `font =` / `textColor =`
-            // setters wrote `.font`/`.foregroundColor` into the live storage
-            // only, so the freshly built `ns` never compared equal and every
-            // update reassigned `attributedText` — a full TextKit relayout
-            // per row per word tick that also killed any in-progress text
-            // selection. (They're also why UIKit renders a color at all: the
-            // bridged SwiftUI.ForegroundColor key means nothing to UITextView.)
-            ns.addAttribute(.font, value: BodyTextMetrics.font, range: full)
-            ns.addAttribute(.foregroundColor, value: UIColor(Theme.ink), range: full)
-            // SwiftUI `Color` backgrounds don't survive `NSAttributedString(_:)`,
-            // so per-word paint + read-along backgrounds are applied here as real
-            // UIColor attributes.
-            for bg in backgrounds {
-                let r = NSIntersectionRange(bg.range, full)
-                if r.length > 0 {
-                    ns.addAttribute(.backgroundColor, value: bg.color, range: r)
-                }
+            let changedBackgrounds = !wordBackgrounds.elementsEqual(backgrounds) {
+                $0.range == $1.range && $0.color == $1.color
             }
-            // Sentence-mode underline goes into the candidate string too, so
-            // the equality short-circuit below still works: word ticks within
-            // the same sentence build an identical string and skip the
-            // relayout — sentence mode reassigns once per sentence.
-            if let underline {
-                let r = NSIntersectionRange(underline, full)
-                if r.length > 0 {
-                    ns.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: r)
-                    ns.addAttribute(.underlineColor, value: UIColor(Theme.highlightSentence), range: r)
-                }
-            }
-            if attributedText?.isEqual(to: ns) != true {
-                attributedText = ns
-                invalidateIntrinsicContentSize()
-            }
-            tintColor = UIColor(Theme.ink)
-        }
-
-        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-            guard let p = touches.first?.location(in: self) else {
-                super.touchesBegan(touches, with: event); return
-            }
-            touchStart = p
-            inDragSession = false
-            visited.removeAll()
-            startWord = wordIndex(at: p)
-            super.touchesBegan(touches, with: event)
-        }
-
-        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-            guard let start = touchStart,
-                  let p = touches.first?.location(in: self) else {
-                super.touchesMoved(touches, with: event); return
-            }
-            if !inDragSession {
-                let dx = p.x - start.x, dy = p.y - start.y
-                if dx*dx + dy*dy >= moveThresholdSquared {
-                    inDragSession = true
-                    if let w = startWord, !visited.contains(w) {
-                        visited.insert(w)
-                        paintWordDuringDrag(w)
+            if changedText || changedBackgrounds || activeWord != newWord || wordTint != newTint || wordInk != newInk {
+                // Edit only the affected color attributes during playback. The
+                // text and style stay in place, so playback keeps selection intact.
+                storage.beginEditing()
+                if !changedText {
+                    if changedBackgrounds {
+                        for background in wordBackgrounds {
+                            storage.removeAttribute(.backgroundColor, range: background.range)
+                        }
+                    }
+                    if let activeWord {
+                        storage.removeAttribute(.backgroundColor, range: activeWord)
+                        if wordInk != nil {
+                            base.enumerateAttribute(.foregroundColor, in: activeWord) { ink, range, _ in
+                                if let ink { self.storage.addAttribute(.foregroundColor, value: ink, range: range) }
+                            }
+                        }
                     }
                 }
+                for background in backgrounds where changedText || changedBackgrounds || background.range == activeWord {
+                    storage.addAttribute(.backgroundColor, value: background.color, range: background.range)
+                }
+                wordBackgrounds = backgrounds
+                activeWord = newWord
+                wordTint = newTint
+                wordInk = newInk
+                if let newWord {
+                    storage.addAttribute(.backgroundColor, value: newTint, range: newWord)
+                    if let newInk {
+                        storage.addAttribute(.foregroundColor, value: newInk, range: newWord)
+                    }
+                }
+                storage.endEditing()
             }
-            if inDragSession, let idx = wordIndex(at: p), !visited.contains(idx) {
-                visited.insert(idx)
-                paintWordDuringDrag(idx)
-            }
-            super.touchesMoved(touches, with: event)
+            (layoutManager as? SentenceLayoutManager)?.setSentence(sentence, color: sentenceColor)
         }
 
-        /// Insert the annotation AND tint the word locally. The canonical
-        /// re-render is deferred to gesture end (`onPaintEnded`) because it
-        /// re-identifies the page container — doing that per word destroyed
-        /// this very text view mid-drag. The transient attribute is what the
-        /// user sees until then; the commit's rebuild replaces it.
-        private func paintWordDuringDrag(_ idx: Int) {
-            onPaintWord?(idx)
-            if let entry = wordRanges.first(where: { $0.localIndex == idx }) {
-                textStorage.addAttribute(.backgroundColor, value: paintPreviewColor, range: entry.range)
-            }
+        func selectionHighlightAction(for range: NSRange) -> UIAction? {
+            guard let action = selectionHighlight(for: range) else { return nil }
+            return UIAction(title: action.name) { _ in _ = action.perform() }
         }
 
-        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-            if !inDragSession, let w = startWord {
-                onToggleWord?(w)
-            } else if inDragSession, !visited.isEmpty {
-                onPaintEnded?()
+        func refreshAccessibilityActions() {
+            var actions = paragraphActions?() ?? []
+            if let action = selectionHighlight(for: selectedRange) {
+                actions.insert(UIAccessibilityCustomAction(name: action.name) { _ in action.perform() }, at: 0)
             }
-            touchStart = nil
-            startWord = nil
-            visited.removeAll()
-            inDragSession = false
-            super.touchesEnded(touches, with: event)
+            accessibilityCustomActions = actions
         }
 
-        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-            if inDragSession, !visited.isEmpty {
-                // The words painted so far are already inserted; commit the
-                // re-render so the canonical tint replaces the transient one.
-                onPaintEnded?()
-            }
-            touchStart = nil
-            startWord = nil
-            visited.removeAll()
-            inDragSession = false
-            super.touchesCancelled(touches, with: event)
+        private func selectionHighlight(for range: NSRange) -> (name: String, perform: () -> Bool)? {
+            guard range.length > 0, range.location != NSNotFound else { return nil }
+            let words = wordRanges.filter { NSIntersectionRange($0.range, range).length > 0 }.map(\.localIndex)
+            guard let first = words.first else { return nil }
+            let remove = words.count == 1 && highlightedWords.contains(first)
+            let name = remove ? "Remove Word Highlight" : "Highlight Selection"
+            return (name, { [weak self] in
+                guard let self else { return false }
+                selectedTextRange = nil
+                if words.count == 1 {
+                    onToggleWord?(first)
+                } else {
+                    for word in words { onPaintWord?(word) }
+                    onPaintEnded?()
+                }
+                return true
+            })
         }
+    }
+}
 
-        private func wordIndex(at point: CGPoint) -> Int? {
-            guard let position = closestPosition(to: point) else { return nil }
-            let offset = self.offset(from: beginningOfDocument, to: position)
-            // Bias the lookup toward the word that *contains* the offset; fall
-            // back to the closest end-of-range so taps just past the last
-            // character of a word still register on that word.
-            for entry in wordRanges where NSLocationInRange(offset, entry.range) {
-                return entry.localIndex
-            }
-            return wordRanges.min(by: {
-                abs($0.range.location + $0.range.length / 2 - offset)
-                < abs($1.range.location + $1.range.length / 2 - offset)
-            })?.localIndex
+/// Draws a 2-point underline through the whitespace between descenders.
+/// TextKit supplies the line geometry and the same positioned glyphs and
+/// fallback fonts it used to paint the text.
+private final class SentenceLayoutManager: NSLayoutManager {
+    private let thickness: CGFloat = 2
+    private var sentence: NSRange?
+    private var color: UIColor = .clear
+    private var capturedInk: [CGRect]?
+
+    func setSentence(_ range: NSRange?, color: UIColor) {
+        guard sentence != range || self.color != color else { return }
+        let previous = sentence
+        sentence = range
+        self.color = color
+        let full = NSRange(location: 0, length: textStorage?.length ?? 0)
+        if let previous, previous != range {
+            invalidateDisplay(forCharacterRange: NSIntersectionRange(previous, full))
         }
+        if let range { invalidateDisplay(forCharacterRange: NSIntersectionRange(range, full)) }
+    }
+
+    override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        guard let sentence else {
+            super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+            return
+        }
+        let range = NSIntersectionRange(glyphRange(forCharacterRange: sentence, actualCharacterRange: nil), glyphsToShow)
+        guard range.length > 0, let context = UIGraphicsGetCurrentContext() else {
+            super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+            return
+        }
+        var strokes: [CGRect] = []
+        enumerateLineFragments(forGlyphRange: range) { line, used, container, lineRange, _ in
+            // An offset drop cap shares a line with body text. Place the
+            // stroke relative to a glyph on the line's ordinary baseline.
+            let baselineGlyph = (lineRange.location..<NSMaxRange(lineRange)).first { glyph in
+                let character = self.characterIndexForGlyph(at: glyph)
+                return self.textStorage?.attribute(.baselineOffset, at: character, effectiveRange: nil) == nil
+            } ?? lineRange.location
+            let baseline = line.minY + self.location(forGlyphAt: baselineGlyph).y
+            let y = min(baseline + 4, used.maxY - self.thickness)
+            let linePart = NSIntersectionRange(lineRange, range)
+            self.enumerateEnclosingRects(
+                forGlyphRange: linePart, withinSelectedGlyphRange: linePart, in: container
+            ) { rect, _ in
+                let start = max(rect.minX, used.minX)
+                let end = min(rect.maxX, used.maxX)
+                if start < end {
+                    strokes.append(CGRect(
+                        x: origin.x + start, y: origin.y + y, width: end - start, height: self.thickness
+                    ))
+                }
+            }
+        }
+        capturedInk = []
+        super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+        let ink = (capturedInk ?? []).sorted { $0.minX < $1.minX }
+        capturedInk = nil
+
+        context.saveGState()
+        context.setFillColor(color.cgColor)
+        for stroke in strokes {
+            var start = stroke.minX
+            for glyph in ink where glyph.maxY > stroke.minY && glyph.minY < stroke.maxY {
+                let gapStart = glyph.minX - 1
+                let gapEnd = glyph.maxX + 1
+                if gapEnd <= start || gapStart >= stroke.maxX { continue }
+                if gapStart > start {
+                    context.fill(CGRect(x: start, y: stroke.minY, width: gapStart - start, height: thickness))
+                }
+                start = gapEnd
+            }
+            if start < stroke.maxX {
+                context.fill(CGRect(x: start, y: stroke.minY, width: stroke.maxX - start, height: thickness))
+            }
+        }
+        context.restoreGState()
+    }
+
+    override func showCGGlyphs(
+        _ glyphs: UnsafePointer<CGGlyph>, positions: UnsafePointer<CGPoint>, count: Int,
+        font: UIFont, textMatrix: CGAffineTransform, attributes: [NSAttributedString.Key: Any], in context: CGContext
+    ) {
+        if capturedInk != nil, count > 0 {
+            var boxes = [CGRect](repeating: .zero, count: count)
+            let ctFont = font as CTFont
+            CTFontGetBoundingRectsForGlyphs(ctFont, .default, glyphs, &boxes, count)
+            var glyphTransform = textMatrix
+            glyphTransform.tx = 0
+            glyphTransform.ty = 0
+            for (index, box) in boxes.enumerated() where !box.isEmpty {
+                let point = positions[index]
+                capturedInk?.append(box.applying(glyphTransform).offsetBy(dx: point.x, dy: point.y))
+            }
+        }
+        super.showCGGlyphs(
+            glyphs, positions: positions, count: count, font: font, textMatrix: textMatrix,
+            attributes: attributes, in: context
+        )
     }
 }
 #endif

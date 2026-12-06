@@ -11,6 +11,8 @@ struct ReaderView: View {
 
     @Environment(\.modelContext) var modelContext
     @Environment(\.colorScheme) var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.libraryPresentationActive) private var libraryPresentationActive
     #if os(iOS) && !targetEnvironment(macCatalyst)
     @Environment(PhoneWatchTransfers.self) private var watchTransfers: PhoneWatchTransfers?
@@ -22,6 +24,7 @@ struct ReaderView: View {
     #endif
 
     @State var segments: [TextSegment] = []
+    @State private var leadingCoverSegment: TextSegment?
     @State var selectedSegmentID: String?
     @State var loadingSegments = true
     @State var loadError: String?
@@ -101,7 +104,16 @@ struct ReaderView: View {
     /// app launch.
     @State var annotationRevision: Int = 0
 
-    @AppStorage("inkandecho.paginated") var paginated: Bool = true
+    private var readerPreferences = ReaderPreferences()
+    var paginated: Bool { !(readerGeometry?.scroll ?? readerPreferences.scroll) }
+    @State private var readerSystemScheme: ColorScheme?
+    private var readerScheme: ColorScheme { readerSystemScheme ?? colorScheme }
+    var readerPalette: ReaderPalette { ReaderPalette(theme: readerPreferences.theme, scheme: readerScheme) }
+    var readerPaletteKey: String {
+        let theme = readerPreferences.theme
+        return theme == .system ? "system-\(readerScheme)" : theme.rawValue
+    }
+    var readerIsPreparingPages: Bool { !segments.isEmpty && flatPageBoundaries.isEmpty }
     @AppStorage(AppSettings.readAlongModeKey) var readAlongModeRaw: String = AppSettings.initialReadAlongModeRaw()
     /// Three-way read-along mode (off / word / sentence). Replaces the old
     /// wordHighlighting bool; `initialReadAlongModeRaw` migrates it.
@@ -110,9 +122,6 @@ struct ReaderView: View {
     /// in the background instead of switching. See `AudioCoordinator`.
     @AppStorage(AppSettings.backgroundAudioKey) var backgroundAudioEnabled: Bool = false
     @AppStorage(AppSettings.animationsEnabledKey) var animationsEnabled: Bool = true
-    /// Aa ladder step. `BodyTextMetrics` reads the same key — this property
-    /// exists so the reader can observe changes and re-paginate.
-    @AppStorage(AppSettings.typographyStepKey) var typographyStep: Int = BodyTextMetrics.defaultStep
     @State var showTypographyPopover = false
     @State var currentPageIndex: Int = 0
     @State var sidebarTab: SidebarTab = .chapters
@@ -129,7 +138,7 @@ struct ReaderView: View {
     @State var iosShowLeaveAlignmentConfirm: Bool = false
     /// iPhone ambient mode: when true, the header + audio bar slide off so
     /// the page is the only thing on screen. Tap the page to toggle.
-    @State var iosChromeHidden: Bool = false
+    @State var iosChromeHidden = true
     /// Filled by `PageCurlReaderContainer.makeUIViewController` so the
     /// SwiftUI tap zones can request an animated page flip (left half →
     /// back, right half → forward). The container clears `nil` checks
@@ -153,7 +162,13 @@ struct ReaderView: View {
     /// scroll-suspension gesture — must not invalidate the view tree.
     @State var followState = FollowState()
     @State var activeScrollParagraph: Int?
+    @State private var scrollPosition = ReaderScrollPosition()
+    @State private var scrollTargetWord: Int?
+    @State private var scrollSaveTask: Task<Void, Never>?
     @State private var didRestoreProgress = false
+    @State private var readerDataLoaded = false
+    @State private var readerChapters: [String: ReaderChapter] = [:]
+    @State private var bookWordCount = 0
 
     /// Pre-filtered + pre-sorted anchors per segment. Built once when the
     /// alignment map loads (or changes) and looked up by segment ID in
@@ -183,39 +198,20 @@ struct ReaderView: View {
     /// page index survives the chapter assignment.
     @State var isRestoringProgress: Bool = false
 
-    /// Cached per-chapter page counts at the current word budget. Used by
-    /// the page-curl containers (UIPageViewController.pageCurl on iOS,
-    /// NSPageController.book on macOS) to expose a flat 0..<total page
-    /// index. Recomputed on segments load and any size-class change.
+    /// Chapter page counts under the committed geometry and typography.
     @State var flatPageBoundaries: [(segmentID: String, count: Int)] = []
-    @State var flatBoundariesBudget: Int = 0
-    /// Whether the flat boundaries were paginated for a two-page spread.
-    /// This is the mode the curl is REALLY in — follow's spread-visibility
-    /// math keys off it rather than any layout-path-local flag.
     @State var flatBoundariesUseSpread: Bool = false
-    /// Live pixel size of one page surface, reported by the curl container.
-    /// Drives measured-height pagination; `.zero` until the first layout
-    /// (paginator falls back to the word budget meanwhile).
-    @State var readerPageArea: CGSize = .zero
-    /// Geometry signature the flat boundaries were paginated at. A change
-    /// (rotation, keyboard inset) invalidates page indices the same way a
-    /// budget change does.
-    @State var flatBoundariesAreaKey: Int = 0
-    /// First word of the current page, captured under the OLD geometry the
-    /// instant before it changes, so the reading position survives a
-    /// re-pagination. Consumed once by `recomputeFlatPageBoundaries`.
-    @State var pendingAnchorWord: Int?
+    @State private var readerGeometry: ReaderGeometry?
+    @State private var readerSlot: CGSize = .zero
+    @State private var readerSlotAllowsSpread = false
+    @State var paginationRevision = 0
+    @State private var paginationTask: Task<Void, Never>?
+    @State private var readerPages: [String: [PageContent]] = [:]
+    @State private var readingAnchor: (segmentID: String, pageIndex: Int, word: Int)?
     #if targetEnvironment(macCatalyst)
-    @State var catalystPageSlot: CGSize = .zero
-    @State private var catalystReadingAnchor: (segmentID: String, pageIndex: Int, word: Int)?
     @State private var showChapterPicker = false
     @State private var showSleepTimer = false
     #endif
-    /// Memoized measured paginations, shared by page building, the read-along
-    /// lookup, and the flat-boundary count so a chapter is measured once per
-    /// geometry rather than on every page flip.
-    @State var paginationCache = PaginationCache()
-
     var body: some View {
         let reader = applySyncBackupPanels(to: applyAlertsAndSheets(to: readerEventLayer))
             .focusedSceneValue(\.readerModalActive, readerHasModal)
@@ -263,7 +259,7 @@ struct ReaderView: View {
     /// the full chain in one expression exceeds the type-checker's budget.
     private var readerEventLayer: some View {
         readerLayout
-            .background(Theme.canvas)
+            .background { ReaderSystemAppearanceObserver { readerSystemScheme = $0 } }
             .navigationTitle(book.title)
         .background {
             // Engine ticks `currentTime` at 30 Hz; isolating the read
@@ -276,11 +272,10 @@ struct ReaderView: View {
             }
         }
         .onChange(of: selectedSegmentID) { _, _ in
-            #if targetEnvironment(macCatalyst)
-            if catalystReadingAnchor?.segmentID != selectedSegmentID {
-                catalystReadingAnchor = nil
+            if readingAnchor?.segmentID != selectedSegmentID {
+                readingAnchor = nil
             }
-            #endif
+            if scrollPosition.segmentID != selectedSegmentID { scrollPosition.reset() }
             // This handler used to live on the long-dead `pageContent` view,
             // which meant it never registered: the restore flag latched true
             // forever (permanently disabling narration-follow) and chapter
@@ -298,6 +293,8 @@ struct ReaderView: View {
                 // the user moved elsewhere, so a pause at the (still
                 // narrating) armed sentence would read as broken playback.
                 currentPageIndex = 0
+                activeScrollParagraph = nil
+                scrollTargetWord = nil
                 followState.suspendedUntil = Date().addingTimeInterval(4)
                 audio.disarmShadowing()
             }
@@ -305,17 +302,15 @@ struct ReaderView: View {
             saveReadingPosition()
         }
         .onChange(of: currentPageIndex) { _, newValue in
-            #if targetEnvironment(macCatalyst)
-            if catalystReadingAnchor?.pageIndex == newValue,
-               catalystReadingAnchor?.segmentID == selectedSegmentID {
+            if readingAnchor?.pageIndex == newValue,
+               readingAnchor?.segmentID == selectedSegmentID {
                 // A resize moved the same word to a different page. Keep the
                 // saved anchor without treating this as a manual page turn.
                 followState.drivenPage = nil
                 saveReadingPosition()
                 return
             }
-            catalystReadingAnchor = nil
-            #endif
+            readingAnchor = nil
             if newValue == followState.drivenPage {
                 // Our own narration-follow turn arriving. Consume the token so
                 // a later MANUAL turn onto this same page isn't mistaken for
@@ -339,19 +334,14 @@ struct ReaderView: View {
         .onChange(of: alignment.fileChangeRevision(for: book.id)) { _, _ in
             Task { await loadAlignmentIfPresent() }
         }
-        .onChange(of: typographyStep) { _, _ in
-            // Capture the reading position under the OUTGOING typography:
-            // the layout cache still holds the old tables (wordLayout(for:)
-            // would rebuild them keyed to the new step). Then drop every
-            // pagination and recompute — the word-anchor remap in
-            // recomputeFlatPageBoundaries restores the page.
-            #if targetEnvironment(macCatalyst)
-            pendingAnchorWord = stableCatalystWord ?? wordLayoutCache.startWord(ofPage: currentPageIndex)
-            #else
-            pendingAnchorWord = wordLayoutCache.startWord(ofPage: currentPageIndex)
-            #endif
-            paginationCache.invalidateAll()
-            recomputeFlatPageBoundaries(useSpread: flatBoundariesUseSpread)
+        .onChange(of: readerConfigurationKey) { _, _ in
+            updateReaderGeometry(slot: readerSlot, allowSpread: readerSlotAllowsSpread)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { saveReadingPosition() }
+        }
+        .onChange(of: voiceOverEnabled, initial: true) { _, enabled in
+            if enabled { iosChromeHidden = false }
         }
         .onChange(of: alignment.partialRevision) { _, _ in
             // A partial map landed for the running job. Swap it in (only
@@ -362,6 +352,8 @@ struct ReaderView: View {
             Task { await applyAlignmentMap(partial) }
         }
         .onDisappear {
+            paginationTask?.cancel()
+            scrollSaveTask?.cancel()
             saveReadingPosition()
             #if targetEnvironment(macCatalyst)
             audiobookHandoff?.setReaderModal(false, for: book.id)
@@ -473,36 +465,8 @@ struct ReaderView: View {
         .sheet(item: $viewingNote) { annotation in
             noteViewSheet(for: annotation)
         }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    switchPageTurnMode()
-                } label: {
-                    Label(paginated ? "Scroll" : "Paginate",
-                          systemImage: paginated ? "scroll" : "book.pages")
-                }
-                .help(paginated ? "Switch to scroll mode" : "Switch to paginated mode")
-            }
-            // Aa (iPad / Catalyst chrome; the phone header has its own).
-            ToolbarItem(placement: .primaryAction) {
-                typographyButton
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showAnnotationsSheet = true
-                } label: {
-                    Label("Annotations", systemImage: "list.bullet.indent")
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                if book.audiobookFileURL != nil {
-                    Menu {
-                        audioSyncActions
-                    } label: {
-                        Label("Audio and sync", systemImage: "waveform")
-                    }
-                }
-            }
+        .sheet(isPresented: $showTypographyPopover) {
+            ReaderTypographySheet(preferences: readerPreferences)
         }
         .sheet(isPresented: $showAnnotationsSheet) {
             AnnotationsListSheet(
@@ -517,27 +481,23 @@ struct ReaderView: View {
         }
     }
 
-    /// Aa entry point: pops the shared `TypographyStepper`. One `@State`
-    /// backs both chrome placements (toolbar on iPad/Catalyst, phone
-    /// header) — only one is ever on screen.
     var typographyButton: some View {
         Button {
             showTypographyPopover = true
         } label: {
-            Label("Text size", systemImage: "textformat.size")
+            Image(systemName: "textformat.size")
         }
-        .popover(isPresented: $showTypographyPopover) {
-            TypographyStepper()
-                .padding(16)
-                .presentationCompactAdaptation(.popover)
-        }
+        .accessibilityLabel("Text settings")
+        .help("Text settings")
+    }
+
+    func toggleReaderChrome() {
+        guard !readerPresentationActive else { return }
+        iosChromeHidden.toggle()
     }
 
     private func switchPageTurnMode() {
-        #if targetEnvironment(macCatalyst)
-        catalystReadingAnchor = nil
-        #endif
-        paginated.toggle()
+        readerPreferences.scroll.toggle()
     }
 
     #if targetEnvironment(macCatalyst)
@@ -558,12 +518,13 @@ struct ReaderView: View {
         if hasText {
             commands.goToChapter = { showChapterPicker = true }
             commands.cyclePageTurn = switchPageTurnMode
-            let step = min(max(0, typographyStep), BodyTextMetrics.bodySizes.count - 1)
-            if BodyTextMetrics.bodySizes.indices.contains(step + 1) {
-                commands.increaseTextSize = { typographyStep = step + 1 }
+            commands.openTypography = { showTypographyPopover = true }
+            commands.toggleControls = toggleReaderChrome
+            if readerPreferences.size < 32 {
+                commands.increaseTextSize = { readerPreferences.size += 1 }
             }
-            if BodyTextMetrics.bodySizes.indices.contains(step - 1) {
-                commands.decreaseTextSize = { typographyStep = step - 1 }
+            if readerPreferences.size > 14 {
+                commands.decreaseTextSize = { readerPreferences.size -= 1 }
             }
         }
         if canToggleReaderPlayback {
@@ -664,7 +625,7 @@ struct ReaderView: View {
                 currentPageIndex = 0
             }
         } else {
-            activeScrollParagraph = loc.paragraphIndex
+            scrollTargetWord = layout.firstWord(ofParagraph: loc.paragraphIndex)
         }
     }
 
@@ -936,6 +897,9 @@ struct ReaderView: View {
     func chaptersTab(onNavigate: (() -> Void)?) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
+                if let cover = leadingCoverSegment {
+                    chapterRow(segment: cover, index: -1, onNavigate: onNavigate)
+                }
                 ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
                     chapterRow(segment: segment, index: index, onNavigate: onNavigate)
                 }
@@ -952,13 +916,12 @@ struct ReaderView: View {
             onNavigate?()
         } label: {
             HStack(alignment: .center, spacing: 10) {
-                Text(romanNumeral(index + 1))
-                    .font(.system(size: 11, design: .serif))
-                    .italic()
+                Text(index < 0 ? "" : romanNumeral(index + 1))
+                    .font(.system(size: 11))
                     .foregroundStyle(Theme.inkMuted)
                     .frame(width: 24, alignment: .trailing)
                 Text(chapterTitle(segment, index: index))
-                    .font(.system(size: 13, design: .serif))
+                    .font(.system(size: 13))
                     .fontWeight(isSelected ? .semibold : .regular)
                     .foregroundStyle(isSelected ? Theme.ink : Theme.inkSoft)
                     .lineLimit(2)
@@ -1170,249 +1133,301 @@ struct ReaderView: View {
 
     @ViewBuilder
     func scrollView(segment: TextSegment) -> some View {
-        ScrollView {
+        if let chapter = readerChapters[segment.id], let geometry = readerGeometry {
             ScrollViewReader { proxy in
-                VStack(alignment: .leading, spacing: 18) {
-                    chapterHeader(for: segment)
-                    ForEach(Array(paragraphs(of: segment.text).enumerated()), id: \.offset) { idx, para in
-                        paragraphRow(text: para, segmentID: segment.id, paragraphIndex: idx)
+                ScrollView {
+                    if chapter.isCover, let cover = readerCoverImage {
+                        fittedReaderCover(cover)
+                            .frame(maxWidth: geometry.columnWidth, maxHeight: geometry.area.height)
+                            .frame(maxWidth: .infinity)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            chapterOpening(chapter, geometry: geometry)
+                                .id("chapter-opening")
+                            LazyVStack(alignment: .leading, spacing: geometry.typography.paragraphSpacing) {
+                                ForEach(chapter.paragraphs.indices, id: \.self) { index in
+                                    let text = chapter.paragraphs[index]
+                                    readerParagraph(text, index: index, segment: segment, chapter: chapter, geometry: geometry)
+                                        .background {
+                                            GeometryReader { row in
+                                                Color.clear.preference(
+                                                    key: ReaderScrollRowsKey.self,
+                                                    value: [index: row.frame(in: .named("reader-scroll"))]
+                                                )
+                                            }
+                                        }
+                                        .overlay(alignment: .topLeading) {
+                                            if let target = scrollTargetWord,
+                                               chapter.paragraphIndex(for: target) == index {
+                                                Color.clear.frame(width: 1, height: 1)
+                                                    .offset(y: chapter.style(for: index, using: geometry.typography)
+                                                        .lineOffset(in: text, width: geometry.columnWidth,
+                                                                    word: target - chapter.paragraphStarts[index],
+                                                                    isChapterFirst: index == chapter.firstBodyParagraph))
+                                                    .id("word-anchor")
+                                                    .allowsHitTesting(false)
+                                            }
+                                        }
+                                        .id(index)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: geometry.columnWidth, alignment: .leading)
+                        .padding(.vertical, geometry.verticalPadding)
+                        .frame(maxWidth: .infinity)
+                        .background {
+                            if #unavailable(iOS 18) {
+                                ReaderLegacyScrollObserver(onInteraction: markReaderScrollInteraction)
+                            }
+                        }
                     }
                 }
-                .frame(maxWidth: 640, alignment: .leading)
-                .padding(.horizontal, 56)
-                .padding(.vertical, 48)
-                .id("top")
-                .onChange(of: selectedSegmentID) { _, _ in
-                    proxy.scrollTo("top", anchor: .top)
+                .coordinateSpace(name: "reader-scroll")
+                .onPreferenceChange(ReaderScrollRowsKey.self) { rows in
+                    guard let visible = rows.filter({ $0.value.maxY > 0 }).min(by: { $0.key < $1.key }) else { return }
+                    scrollPosition.update(
+                        segmentID: segment.id, paragraph: visible.key, offset: max(0, -visible.value.minY),
+                        word: chapter.paragraphStarts[visible.key]
+                    )
+                    guard didRestoreProgress else { return }
+                    scrollSaveTask?.cancel()
+                    scrollSaveTask = Task {
+                        do { try await Task.sleep(for: .milliseconds(400)) }
+                        catch { return }
+                        guard !paginated, selectedSegmentID == segment.id else { return }
+                        saveReadingPosition()
+                    }
                 }
-                .onChange(of: activeScrollParagraph) { _, p in
-                    guard let p else { return }
+                .onChange(of: activeScrollParagraph, initial: true) { _, paragraph in
+                    guard let paragraph, scrollTargetWord == nil else { return }
                     withAnimation(.easeInOut(duration: 0.35)) {
-                        proxy.scrollTo(p, anchor: .center)
+                        proxy.scrollTo(paragraph, anchor: .center)
+                    }
+                }
+                .task(id: "\(paginationRevision)-\(scrollTargetWord ?? -1)") {
+                    guard !Task.isCancelled, let target = scrollTargetWord else { return }
+                    if target == 0 {
+                        proxy.scrollTo("chapter-opening", anchor: .top)
+                    } else if let paragraph = chapter.paragraphIndex(for: target) {
+                        proxy.scrollTo(paragraph, anchor: .top)
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        proxy.scrollTo("word-anchor", anchor: .top)
                     }
                 }
             }
+            .id(segment.id)
+            .readerScrollInteraction(markReaderScrollInteraction)
         }
-        // Scroll mode's analogue of the manual page turn: any touch-drag means
-        // the user took the wheel, so back narration-follow off briefly instead
-        // of re-centering the narrated paragraph mid-scroll. `simultaneous` so
-        // it observes the scroll without competing with it.
-        .simultaneousGesture(
-            DragGesture().onChanged { _ in
-                followState.suspendedUntil = Date().addingTimeInterval(4)
-            }
-        )
     }
 
+    func markReaderScrollInteraction() {
+        followState.suspendedUntil = Date().addingTimeInterval(4)
+        if scrollTargetWord != nil { scrollTargetWord = nil }
+        if activeScrollParagraph != nil { activeScrollParagraph = nil }
+    }
 
-
-    /// One page of the spread: chapter running header, body paragraphs,
-    /// page-number footer. No background or border — those sit on the
-    /// spread container so the two pages share one continuous frame.
     @ViewBuilder
     func pageSurface(segment: TextSegment, page: PageContent, pageIndex: Int) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            chapterHeader(for: segment)
-                .padding(.bottom, 24)
-            VStack(alignment: .leading, spacing: 16) {
-                ForEach(Array(page.paragraphs.enumerated()), id: \.element.id) { idx, para in
-                    paragraphRow(
-                        text: para.text,
-                        segmentID: segment.id,
-                        paragraphIndex: para.originalIndex,
-                        chunkWordOffset: para.wordOffsetWithinParagraph
-                    )
-                    .padding(.leading, idx == 0 ? 0 : 16)
+        if let chapter = readerChapters[segment.id], let geometry = readerGeometry {
+            if chapter.isCover, let cover = readerCoverImage {
+                fittedReaderCover(cover)
+                    .padding(.horizontal, geometry.horizontalMargin)
+                    .padding(.vertical, geometry.verticalPadding)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    if pageIndex == 0 {
+                        chapterOpening(chapter, geometry: geometry)
+                    }
+                    VStack(alignment: .leading, spacing: geometry.typography.paragraphSpacing) {
+                        ForEach(page.paragraphs) { paragraph in
+                            readerParagraph(
+                                paragraph.text, index: paragraph.originalIndex,
+                                offset: paragraph.wordOffsetWithinParagraph, segment: segment,
+                                chapter: chapter, geometry: geometry
+                            )
+                        }
+                    }
                 }
-            }
-            Spacer(minLength: 0)
-            Text(pageFooterLabel(segment: segment, pageIndex: pageIndex))
-                .font(.system(.caption2, design: .monospaced))
-                .foregroundStyle(Theme.inkMuted)
-                .frame(maxWidth: .infinity, alignment: .center)
-        }
-        .frame(maxWidth: pageColumnMaxWidth, alignment: .leading)
-        .padding(.horizontal, pageHorizontalPadding)
-        .padding(.top, pageVerticalPadding)
-        .padding(.bottom, pageBottomPadding)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    }
-
-    /// Book-global "X of Y" for the page footer. The chapter-local number
-    /// it replaces read as a bug — the curl exposes one flat sequence
-    /// across chapters, so the footer should count the same way.
-    func pageFooterLabel(segment: TextSegment, pageIndex: Int) -> String {
-        guard flatTotalPages > 0 else { return "\(pageIndex + 1)" }
-        return "\(flatGlobalIndex(segmentID: segment.id, pageIdx: pageIndex) + 1) of \(flatTotalPages)"
-    }
-
-    /// Column and margins shared by the renderer and the page measurer.
-    var pageColumnMaxWidth: CGFloat {
-        #if targetEnvironment(macCatalyst)
-        return 460
-        #elseif os(iOS)
-        return horizontalSizeClass == .compact ? .infinity : 460
-        #else
-        return 460
-        #endif
-    }
-
-    var pageHorizontalPadding: CGFloat {
-        #if targetEnvironment(macCatalyst)
-        return 28
-        #elseif os(iOS)
-        return horizontalSizeClass == .compact ? 24 : 56
-        #else
-        return 56
-        #endif
-    }
-
-    var pageVerticalPadding: CGFloat {
-        #if targetEnvironment(macCatalyst)
-        return 24
-        #elseif os(iOS)
-        return horizontalSizeClass == .compact ? 24 : 48
-        #else
-        return 48
-        #endif
-    }
-
-    var pageBottomPadding: CGFloat {
-        #if targetEnvironment(macCatalyst)
-        return 24
-        #else
-        return 40
-        #endif
-    }
-
-    /// Words allowed on a page before `pageBreaks` closes the page. The
-    /// values are tuned per device class so a typical paragraph fits
-    /// without overflow given the column width and 17pt-on-25pt body
-    /// metrics. The 240-word single-mode budget the macOS reader used to
-    /// ship was right for a wide window but caused iPhone overflow with
-    /// long paragraphs — text would get clipped at the bottom with an
-    /// ellipsis and the continuation never appeared on the next page.
-    func wordsBudget(useSpread: Bool) -> Int {
-        // Tuned downward after empirical iPad / iPhone testing — the
-        // previous values let chunks slip past the visible page height
-        // because the word-count model under-predicts line count when
-        // paragraphs run long. Conservative budgets here mean the splitter
-        // always closes a chunk before SwiftUI clips with an ellipsis.
-        // macOS shares the iPad single-page budget so a reader moving
-        // between the two sees the same page breaks.
-        let base: Int
-        if useSpread {
-            base = 95
-        } else {
-            #if os(iOS)
-            base = horizontalSizeClass == .compact ? 120 : 170
-            #else
-            base = 170
-            #endif
-        }
-        // The budgets above were tuned at the 17 pt default. Page capacity
-        // falls with the inverse square of the body size (fewer words per
-        // line AND fewer lines per page) — the spread path has no measured
-        // pagination, so it depends on this scaling to avoid clipping at
-        // large sizes.
-        let scale = pow(17.0 / Double(BodyTextMetrics.bodySize), 2)
-        return max(20, Int((Double(base) * scale).rounded()))
-    }
-
-    /// Stable integer signature of the current page-surface size, used to key
-    /// caches and detect when a re-pagination is needed.
-    var pageAreaKey: Int {
-        Int(readerPageArea.width.rounded()) &* 100_003 &+ Int(readerPageArea.height.rounded())
-    }
-
-    #if os(iOS)
-    /// Translate the live page-surface size into a measured-pagination budget,
-    /// matching `pageSurface`'s layout exactly: column = page width minus the
-    /// horizontal book margin (capped on iPad), text width = column minus the
-    /// row's margin/actions chrome (and the indent for non-first rows), and the
-    /// paragraph block = page height minus the header, page number, paddings,
-    /// and a one-line safety margin that absorbs measurement drift and the
-    /// occasional highlight pill. Returns nil before the first layout or when
-    /// the surface is too small to paginate sensibly (falls back to the word
-    /// budget then).
-    func measuredPageGeometry() -> MeasuredPageGeometry? {
-        let area = readerPageArea
-        guard area.width > 1, area.height > 1 else { return nil }
-
-        let column = min(pageColumnMaxWidth, area.width - 2 * pageHorizontalPadding)
-        // ParagraphRow HStack: margin(16) + spacing(8) + text + spacing(8) + actions(22).
-        let rowChrome: CGFloat = 16 + 8 + 8 + 22
-        let indent: CGFloat = 16   // pageSurface adds this to every non-first row
-        let firstWidth = column - rowChrome
-        let bodyWidth = column - rowChrome - indent
-        guard firstWidth > 40, bodyWidth > 40 else { return nil }
-
-        let lineUnit = BodyTextMetrics.lineUnit
-        // chapterHeader (10pt semibold, one line) + its 24pt bottom padding.
-        let headerBlock = ceil(UIFont.systemFont(ofSize: 10, weight: .semibold).lineHeight) + 24
-        // Bottom-pinned page number (caption2 ≈ 11pt, one line).
-        let pageNumber = ceil(UIFont.systemFont(ofSize: 11).lineHeight)
-        let available = area.height
-            - pageVerticalPadding   // pageSurface top padding
-            - pageBottomPadding
-            - headerBlock
-            - pageNumber
-            - lineUnit              // one-line safety margin
-        guard available > 3 * lineUnit else { return nil }
-
-        return MeasuredPageGeometry(
-            firstRowWidth: firstWidth,
-            bodyRowWidth: bodyWidth,
-            availableHeight: available,
-            paragraphSpacing: 16
-        )
-    }
-    #endif
-
-    /// The single pagination entry point. Uses measured-height pagination on
-    /// the iOS single-page and Catalyst single/spread surfaces once their
-    /// size is known. The iPad spread and pre-layout use a word budget. All three
-    /// consumers — page building, the read-along word→page map, and the flat
-    /// page count — route through here so they always agree, and results are
-    /// memoized per chapter + geometry.
-    func paginatedPages(for segment: TextSegment) -> [PageContent] {
-        // Both keys carry the Aa step: measured pagination depends on it via
-        // the metrics, and the word budget only via a lossy rounding — two
-        // steps could collide on the same budget.
-        let step = BodyTextMetrics.currentStep
-        #if os(iOS)
-        #if targetEnvironment(macCatalyst)
-        let useMeasuredLayout = true
-        #else
-        let useMeasuredLayout = !flatBoundariesUseSpread
-        #endif
-        if useMeasuredLayout, let geometry = measuredPageGeometry() {
-            return paginationCache.pages(forKey: "m|\(segment.id)|\(pageAreaKey)|t\(step)") {
-                paginateByMeasuredHeight(
-                    paragraphs: paragraphs(of: segment.text),
-                    geometry: geometry,
-                    lineUnit: BodyTextMetrics.lineUnit,
-                    measure: { BodyTextMetrics.measuredHeight($0, width: $1) }
-                )
+                .frame(width: geometry.columnWidth, alignment: .leading)
+                .padding(.vertical, geometry.verticalPadding)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
-        #endif
-        let budget = flatBoundariesBudget > 0 ? flatBoundariesBudget : wordsBudget(useSpread: flatBoundariesUseSpread)
-        return paginationCache.pages(forKey: "w|\(segment.id)|\(budget)|\(flatBoundariesUseSpread)|t\(step)") {
-            pageBreaks(for: segment.text, wordsPerPage: budget)
-        }
+    }
+
+    private var readerCoverImage: Image? {
+        book.coverImageData.flatMap { Image(platformData: $0) }
+    }
+
+    private func fittedReaderCover(_ image: Image) -> some View {
+        image.resizable()
+            .scaledToFit()
+            .accessibilityLabel("Cover of \(book.title)")
     }
 
     @ViewBuilder
-    func chapterHeader(for segment: TextSegment) -> some View {
-        Text(displayChapterLabel(for: segment))
-            .font(.system(size: 10, weight: .semibold))
-            .textCase(.uppercase)
-            .tracking(1.5)
-            .foregroundStyle(Theme.inkMuted)
-            #if targetEnvironment(macCatalyst)
-            .lineLimit(1)
-            #endif
+    private func chapterOpening(_ chapter: ReaderChapter, geometry: ReaderGeometry) -> some View {
+        if let opening = chapter.opening {
+            let metrics = geometry.openingMetrics(for: opening)
+            VStack(alignment: .leading, spacing: 0) {
+                if let kicker = opening.kicker {
+                    Text(kicker)
+                        .font(.system(size: 12, weight: .semibold))
+                        .tracking(2.4)
+                        .foregroundStyle(readerPalette.muted)
+                        .frame(height: 16)
+                        .padding(.bottom, 12)
+                }
+                if let title = opening.title {
+                    Text(title)
+                        .font(Font(geometry.typography.font(for: .title)))
+                        .foregroundStyle(readerPalette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: metrics.titleHeight, alignment: .topLeading)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                if let byline = opening.byline {
+                    Text(byline)
+                        .font(Font(geometry.typography.font(for: .byline)))
+                        .foregroundStyle(readerPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: metrics.bylineHeight, alignment: .topLeading)
+                }
+            }
+            .padding(.top, metrics.top)
+            .padding(.bottom, metrics.bottom)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func readerParagraph(
+        _ text: String, index: Int, offset: Int = 0, segment: TextSegment,
+        chapter: ReaderChapter, geometry: ReaderGeometry
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            paragraphRow(text: text, segmentID: segment.id, paragraphIndex: index, chunkWordOffset: offset)
+            if let byline = chapter.byline(after: index, fragment: text) {
+                Text(byline)
+                    .font(Font(geometry.typography.font(for: .byline)))
+                    .foregroundStyle(readerPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: geometry.headingHeight(byline, role: .byline), alignment: .topLeading)
+            }
+        }
+    }
+
+    private var readerConfigurationKey: String {
+        [
+            readerPreferences.font.rawValue, String(readerPreferences.size),
+            String(readerPreferences.lineSpacing), String(Double(readerPreferences.margins.fraction)),
+            String(readerPreferences.justify), String(readerPreferences.indent),
+            String(readerPreferences.scroll), String(readerPreferences.dropCap), String(Double(readerPreferences.scaledSize))
+        ].joined(separator: "|")
+    }
+
+    private var readerTypography: ReaderBodyStyle {
+        ReaderBodyStyle(
+            choice: readerPreferences.font, size: readerPreferences.scaledSize, lineSpacing: readerPreferences.lineSpacing,
+            justify: readerPreferences.justify, indent: readerPreferences.indent, dropCap: readerPreferences.dropCap
+        )
+    }
+
+    func canUseReaderSpread(in size: CGSize) -> Bool {
+        let columnWidth = size.width / 2 * (1 - 2 * readerPreferences.margins.fraction)
+        return columnWidth >= ReaderGeometry.averageCharacterWidth(in: readerTypography.font) * 45
+    }
+
+    /// Keep the old pages interactive while the replacement is measured.
+    /// Layout and the flat page sequence commit together with the latest word.
+    func updateReaderGeometry(slot: CGSize, allowSpread: Bool, force: Bool = false) {
+        let slot = CGSize(width: slot.width.rounded(.down), height: slot.height.rounded(.down))
+        guard slot.width > 1, slot.height > 1 else { return }
+        readerSlot = slot
+        readerSlotAllowsSpread = allowSpread
+        paginationTask?.cancel()
+        let scroll = readerPreferences.scroll
+        let spread = !scroll && allowSpread && canUseReaderSpread(in: slot)
+        let area = CGSize(width: slot.width / (spread ? 2 : 1), height: slot.height)
+        let configuration = readerConfigurationKey
+        guard force || readerPages.isEmpty || readerGeometry?.area != area || flatBoundariesUseSpread != spread
+                || readerGeometry?.configuration != configuration else { return }
+        let geometry = ReaderGeometry(
+            area: area, marginFraction: readerPreferences.margins.fraction,
+            typography: readerTypography, scroll: scroll, configuration: configuration
+        )
+        let orderedIDs = (leadingCoverSegment.map { [$0.id] } ?? []) + segments.map(\.id)
+        guard !orderedIDs.isEmpty else {
+            readerGeometry = geometry
+            return
+        }
+        let savedChapterID = didRestoreProgress ? nil : book.consolidatedProgress()?.currentCFI
+        let chapterID = savedChapterID ?? currentSegment?.id
+        let chapters = readerChapters
+        let prioritize = chapterID.map { selected in [selected] + orderedIDs.filter { $0 != selected } } ?? orderedIDs
+        let debounce = readerGeometry.map { $0.configuration != configuration } ?? false
+        paginationTask = Task {
+            if debounce {
+                do { try await Task.sleep(for: .milliseconds(120)) }
+                catch { return }
+            }
+            let pagination = Task.detached(priority: .userInitiated) { () -> [String: [PageContent]]? in
+                var pages: [String: [PageContent]] = [:]
+                for id in prioritize {
+                    guard !Task.isCancelled else { return nil }
+                    if let chapter = chapters[id] { pages[id] = geometry.pages(for: chapter) }
+                }
+                return pages
+            }
+            let result = await withTaskCancellationHandler {
+                await pagination.value
+            } onCancel: {
+                pagination.cancel()
+            }
+            guard !Task.isCancelled, let result else { return }
+            commitReaderPages(result, orderedIDs: orderedIDs, geometry: geometry, spread: spread)
+        }
+    }
+
+    func paginatedPages(for segment: TextSegment) -> [PageContent] {
+        readerPages[segment.id] ?? []
+    }
+
+    private func currentScrollWord() -> Int? {
+        if let scrollTargetWord { return scrollTargetWord }
+        guard let segmentID = selectedSegmentID, let chapter = readerChapters[segmentID],
+              let geometry = readerGeometry else { return scrollTargetWord }
+        if scrollPosition.segmentID == segmentID,
+           let index = scrollPosition.paragraph, chapter.paragraphs.indices.contains(index) {
+            let style = chapter.style(for: index, using: geometry.typography)
+            return chapter.paragraphStarts[index] + style.firstVisibleWord(
+                in: chapter.paragraphs[index], width: geometry.columnWidth,
+                offset: scrollPosition.offset, isChapterFirst: index == chapter.firstBodyParagraph
+            )
+        }
+        return stableReadingWord ?? currentPageFirstWord()
+    }
+
+    @ViewBuilder
+    var readerProgressFooter: some View {
+        if let segment = currentSegment, let chapter = readerChapters[segment.id], readerGeometry != nil {
+            let word = stableReadingWord ?? currentPageFirstWord() ?? 0
+            let narration = anchorsBySegment[segment.id] ?? []
+            let end = partialFrontier == nil ? narration.map(\.endSeconds).max() : nil
+            ReaderProgressFooter(
+                palette: readerPalette, bookWordCount: bookWordCount, chapter: chapter,
+                pageWord: word, chapterStartsOnPage: flatGlobalIndex(segmentID: segment.id, pageIdx: 0) + 1,
+                pageStarts: wordLayout(for: segment).pageStarts,
+                totalPages: flatTotalPages, scrollPosition: paginated ? nil : scrollPosition,
+                engine: audioIsThisBook ? engine : nil,
+                narrationStart: { index in
+                    alignmentMap.flatMap { denseStart(segmentID: segment.id, wordIndex: index, map: $0) }
+                        ?? narration.last(where: { $0.wordIndex <= index })?.startSeconds
+                },
+                narrationEnd: end
+            )
+        }
     }
 
     @ViewBuilder
@@ -1423,9 +1438,8 @@ struct ReaderView: View {
         // and offsets summed over the wrong chapter's paragraphs broke
         // read-along highlighting and tap-to-seek on every chapter's
         // entry page.
-        let rowSegment = segments.first(where: { $0.id == segmentID })
-        let paragraphTexts = rowSegment.map { paragraphs(of: $0.text) } ?? []
-        let paragraphWordOffset = wordOffsetForParagraph(paragraphIndex, paragraphs: paragraphTexts)
+        let chapter = readerChapters[segmentID]
+        let paragraphWordOffset = chapter?.paragraphStarts[paragraphIndex] ?? 0
         // For split paragraphs the displayed text is a chunk; word indices
         // need to count from the chunk's start, not the paragraph's.
         let wordOffset = paragraphWordOffset + chunkWordOffset
@@ -1440,6 +1454,12 @@ struct ReaderView: View {
             activeWordTracker: activeWordTracker,
             highlightMode: rowHighlightMode(for: segmentID),
             annotations: annotations(forSegment: segmentID, paragraph: paragraphIndex),
+            palette: readerPalette,
+            typography: chapter?.style(for: paragraphIndex, using: readerGeometry?.typography ?? readerTypography)
+                ?? readerTypography,
+            startsParagraph: chunkWordOffset == 0,
+            isChapterFirst: paragraphIndex == chapter?.firstBodyParagraph,
+            onToggleChrome: toggleReaderChrome,
             onPlayFromWord: { localWordIdx in
                 seekToWord(segmentID: segmentID, wordOffset: wordOffset, localIndex: localWordIdx)
             },
@@ -1645,14 +1665,6 @@ struct ReaderView: View {
 
     // MARK: - Word seek + active-word tracking
 
-    func wordOffsetForParagraph(_ idx: Int, paragraphs: [String]) -> Int {
-        var offset = 0
-        for i in 0..<min(idx, paragraphs.count) {
-            offset += tokenizeWords(paragraphs[i]).count
-        }
-        return offset
-    }
-
     /// Lookup tables behind `paragraphIndex(forWordIndex:)` and
     /// `pageIndex(forWordIndex:)`, rebuilt only when the chapter or the flat
     /// pagination budget changes. Both lookups run per narrated-word change
@@ -1660,24 +1672,11 @@ struct ReaderView: View {
     /// whole chapter each call is exactly the main-thread stall the 10 Hz
     /// tick cap used to paper over.
     private func wordLayout(for segment: TextSegment) -> SegmentWordLayoutCache {
-        let budget = flatBoundariesBudget > 0 ? flatBoundariesBudget : wordsBudget(useSpread: flatBoundariesUseSpread)
-        // `pageAreaKey` is in the key so measured-mode page starts recompute
-        // when the surface resizes (rotation / keyboard), not just on a budget
-        // change; the Aa step for the same reason as the pagination cache.
-        let key = "\(segment.id)|\(budget)|\(flatBoundariesUseSpread)|\(pageAreaKey)|\(segment.text.count)|t\(BodyTextMetrics.currentStep)"
+        let key = "\(segment.id)|\(paginationRevision)"
         if wordLayoutCache.key != key {
-            let paras = paragraphs(of: segment.text)
-            var paragraphStarts: [Int] = []
-            paragraphStarts.reserveCapacity(paras.count)
-            var cumulative = 0
-            for para in paras {
-                paragraphStarts.append(cumulative)
-                cumulative += tokenizeWords(para).count
-            }
-            let pageStarts = paginatedPages(for: segment).map { page in
-                page.paragraphs.first.map { paragraphStarts[$0.originalIndex] + $0.wordOffsetWithinParagraph } ?? 0
-            }
-            wordLayoutCache.update(key: key, paragraphStarts: paragraphStarts, pageStarts: pageStarts)
+            let starts = readerChapters[segment.id]?.paragraphStarts ?? []
+            let pageStarts = paginatedPages(for: segment).map { $0.firstWord(paragraphStarts: starts) }
+            wordLayoutCache.update(key: key, paragraphStarts: starts, pageStarts: pageStarts)
         }
         return wordLayoutCache
     }
@@ -1735,6 +1734,7 @@ struct ReaderView: View {
                 currentPageIndex = page
             } else {
                 selectedSegmentID = target.id
+                scrollTargetWord = nil
                 activeScrollParagraph = paragraphIndex(forWordIndex: aw.wordIndex, in: target)
             }
             return
@@ -1756,6 +1756,10 @@ struct ReaderView: View {
             followState.drivenPage = targetPage
             currentPageIndex = targetPage
         } else if let paraIdx = paragraphIndex(forWordIndex: aw.wordIndex, in: segment) {
+            if let anchor = scrollTargetWord {
+                guard paragraphIndex(forWordIndex: anchor, in: segment) != paraIdx else { return }
+                scrollTargetWord = nil
+            }
             activeScrollParagraph = paraIdx
         }
         #endif
@@ -1907,111 +1911,6 @@ struct ReaderView: View {
         return ReadAlongTiming.word(at: time, in: denseWords)
     }
 
-    /// Page-break the chapter into chunks that each fit visually on one
-    /// page. Two passes:
-    ///
-    /// 1. For each paragraph, if the running page already has content and
-    ///    adding this paragraph would exceed `wordsPerPage`, close the page
-    ///    and start a new one.
-    /// 2. If a single paragraph itself exceeds `wordsPerPage` (common with
-    ///    long expository paragraphs in 19th-century novels), split it at
-    ///    sentence boundaries so each chunk fits. Each chunk records its
-    ///    word offset within the source paragraph so word-level seek and
-    ///    active-word tracking still resolve correctly across the split.
-    ///
-    /// Without the second pass, an oversized paragraph would be placed on
-    /// its own page and SwiftUI would clip the bottom with an ellipsis,
-    /// dropping the trailing text from the visible page entirely.
-    func pageBreaks(for chapterText: String, wordsPerPage: Int = 120) -> [PageContent] {
-        let allParas = paragraphs(of: chapterText)
-        var pages: [PageContent] = []
-        var current: [PagedParagraph] = []
-        var wordCount = 0
-        var pageIdx = 0
-        var nextChunkID = 0
-
-        func flushPage() {
-            guard !current.isEmpty else { return }
-            pages.append(PageContent(index: pageIdx, paragraphs: current))
-            pageIdx += 1
-            current = []
-            wordCount = 0
-        }
-
-        for (originalIdx, paraText) in allParas.enumerated() {
-            let words = paraText.split(separator: " ").map(String.init)
-            let count = words.count
-
-            if count <= wordsPerPage {
-                if wordCount + count > wordsPerPage {
-                    flushPage()
-                }
-                current.append(PagedParagraph(
-                    originalIndex: originalIdx,
-                    text: paraText,
-                    wordOffsetWithinParagraph: 0,
-                    chunkID: nextChunkID
-                ))
-                nextChunkID += 1
-                wordCount += count
-            } else {
-                // Long paragraph: flush whatever page we're building, then
-                // split into sentence-aligned chunks that each fit budget.
-                flushPage()
-                let chunks = chunkParagraph(words: words, sentenceRanges: ReadAlongText.sentenceWordRanges(in: paraText), budget: wordsPerPage)
-                for chunk in chunks {
-                    current.append(PagedParagraph(
-                        originalIndex: originalIdx,
-                        text: chunk.text,
-                        wordOffsetWithinParagraph: chunk.startWord,
-                        chunkID: nextChunkID
-                    ))
-                    nextChunkID += 1
-                    wordCount = chunk.wordCount
-                    flushPage()
-                }
-            }
-        }
-        flushPage()
-        if pages.isEmpty {
-            pages.append(PageContent(index: 0, paragraphs: []))
-        }
-        return pages
-    }
-
-    private struct ParagraphChunk {
-        let startWord: Int
-        let wordCount: Int
-        let text: String
-    }
-
-    /// Split a too-long paragraph's words into chunks under `budget` size,
-    /// snapping chunk ends to the nearest sentence boundary so the prose
-    /// breaks at a natural pause rather than mid-clause. Falls back to a
-    /// hard word-count split if no sentence boundary is reachable.
-    private func chunkParagraph(words: [String], sentenceRanges: [(start: Int, end: Int)], budget: Int) -> [ParagraphChunk] {
-        guard !words.isEmpty else { return [] }
-        // Sentence ends in word-index space. If sentenceRanges is empty
-        // (rare — no detected sentences), fall back to budget-sized splits.
-        let sentenceEnds: [Int] = sentenceRanges.map { $0.end }
-        var chunks: [ParagraphChunk] = []
-        var cursor = 0
-        while cursor < words.count {
-            let hardEnd = min(cursor + budget, words.count)
-            // Pick the latest sentence end that lies in (cursor, hardEnd].
-            // If none exists in range, fall back to hardEnd (will mid-split).
-            let snap = sentenceEnds.last(where: { $0 > cursor && $0 <= hardEnd }) ?? hardEnd
-            let chunkWords = words[cursor..<snap]
-            chunks.append(ParagraphChunk(
-                startWord: cursor,
-                wordCount: chunkWords.count,
-                text: chunkWords.joined(separator: " ")
-            ))
-            cursor = snap
-        }
-        return chunks
-    }
-
     // MARK: - Banners / bars
 
     var alignmentBanner: some View {
@@ -2158,6 +2057,11 @@ struct ReaderView: View {
 
     var currentSegment: TextSegment? {
         guard let id = selectedSegmentID ?? segments.first?.id else { return nil }
+        return readerDisplaySegment(for: id)
+    }
+
+    func readerDisplaySegment(for id: String) -> TextSegment? {
+        if let cover = leadingCoverSegment, id == cover.id { return cover }
         return segments.first(where: { $0.id == id })
     }
 
@@ -2168,87 +2072,53 @@ struct ReaderView: View {
         finishedLoadingBookID = nil
         #endif
         await loadSegments()
-        // Seed the boundaries before alignment loading can suspend. A later
-        // recompute could overwrite the spread layout already measured by
-        // the view's pagination task.
-        #if targetEnvironment(macCatalyst)
-        recomputeFlatPageBoundaries(useSpread: flatBoundariesUseSpread)
-        #else
-        recomputeFlatPageBoundaries()
-        #endif
         guard !Task.isCancelled else { return }
+        updateReaderGeometry(slot: readerSlot, allowSpread: readerSlotAllowsSpread, force: true)
         audio.present(book: book, backgroundMode: backgroundAudioEnabled)
         await loadAlignmentIfPresent()
         guard !Task.isCancelled else { return }
-        restoreProgress()
-        didRestoreProgress = true
+        readerDataLoaded = true
+        restoreProgressIfReady()
         #if targetEnvironment(macCatalyst)
         finishedLoadingBookID = book.id
         #endif
     }
 
-    #if targetEnvironment(macCatalyst)
-    /// Keep the original word across successive window sizes. Anchoring each
-    /// intermediate page's first word would walk backward as page breaks move.
-    private var stableCatalystWord: Int? {
-        guard let anchor = catalystReadingAnchor, anchor.segmentID == currentSegment?.id,
+    private func restoreProgressIfReady() {
+        guard readerDataLoaded, !flatPageBoundaries.isEmpty, !didRestoreProgress else { return }
+        restoreProgress()
+        didRestoreProgress = true
+    }
+
+    private var stableReadingWord: Int? {
+        guard let anchor = readingAnchor, anchor.segmentID == currentSegment?.id,
               anchor.pageIndex == currentPageIndex else { return nil }
         return anchor.word
     }
 
-    func applyCatalystPageArea(_ area: CGSize, useSpread: Bool) {
-        guard area.width > 1, area.height > 1,
-              area != readerPageArea || useSpread != flatBoundariesUseSpread else { return }
-        pendingAnchorWord = paginated ? (stableCatalystWord ?? currentPageFirstWord()) : nil
-        readerPageArea = area
-        // A live resize creates many sizes. Keep only the committed pagination
-        // in memory instead of retaining every geometry the window visited.
-        paginationCache.invalidateAll()
-        recomputeFlatPageBoundaries(useSpread: useSpread)
-    }
-    #endif
-
-    /// Walk every chapter and cache its page count at the active word
-    /// budget (single-page or spread). The flat sequence of pages is what
-    /// the page-curl containers index into, so the user can swipe past
-    /// the end of a chapter and land at the next chapter's page 0 with no
-    /// gap or reload — the iBooks continuous reading model.
-    func recomputeFlatPageBoundaries(useSpread: Bool = false) {
-        let budget = wordsBudget(useSpread: useSpread)
-        // Page indices don't survive a re-pagination — carry the position
-        // across as the current page's first WORD and remap it under the new
-        // layout below. `pendingAnchorWord` was captured under the OLD geometry
-        // the instant before the surface resized; for spread flips with no
-        // prior capture, fall back to reading it now (still the old budget,
-        // since the new one isn't applied yet). Keeps the reading position
-        // stable through rotation / spread flips and the restore→recompute
-        // sequence on open.
-        let anchorWord = pendingAnchorWord
-            ?? ((budget != flatBoundariesBudget && flatBoundariesBudget > 0 && paginated)
-                ? currentPageFirstWord()
-                : nil)
-        pendingAnchorWord = nil
-
-        // Apply the new layout signature BEFORE paginating so `paginatedPages`
-        // (and its cache key) reflect the new spread mode / page geometry.
-        flatBoundariesBudget = budget
-        flatBoundariesUseSpread = useSpread
-        flatBoundariesAreaKey = pageAreaKey
-
-        var result: [(String, Int)] = []
-        for segment in segments {
-            let pages = paginatedPages(for: segment)
-            result.append((segment.id, max(1, pages.count)))
-        }
-        flatPageBoundaries = result
-
-        if let word = anchorWord, let segment = currentSegment,
-           let page = pageIndex(forWordIndex: word, in: segment) {
-            #if targetEnvironment(macCatalyst)
-            catalystReadingAnchor = (segment.id, page, word)
-            #endif
+    private func commitReaderPages(
+        _ pages: [String: [PageContent]], orderedIDs: [String], geometry: ReaderGeometry, spread: Bool
+    ) {
+        let wasScroll = readerGeometry?.scroll == true
+        let anchor = wasScroll ? currentScrollWord() : (stableReadingWord ?? currentPageFirstWord())
+        if !wasScroll && geometry.scroll { scrollPosition.reset() }
+        readerGeometry = geometry
+        readerPages = pages
+        flatBoundariesUseSpread = spread
+        flatPageBoundaries = orderedIDs.map { ($0, pages[$0]?.count ?? 0) }
+        paginationRevision &+= 1
+        if didRestoreProgress, let anchor, let segment = currentSegment,
+           let page = pageIndex(forWordIndex: anchor, in: segment) {
+            readingAnchor = (segment.id, page, anchor)
             currentPageIndex = page
+            if geometry.scroll {
+                activeScrollParagraph = nil
+                scrollTargetWord = anchor
+                followState.suspendedUntil = Date().addingTimeInterval(4)
+            }
+            saveReadingPosition(wordOverride: anchor)
         }
+        restoreProgressIfReady()
     }
 
     /// Total flat page count across every chapter at the current budget.
@@ -2299,6 +2169,32 @@ struct ReaderView: View {
                 return
             }
             let imported = try await importer.importBook(from: url)
+            var chapters: [String: ReaderChapter] = [:]
+            var wordCount = 0
+            var chapterNumber = 1
+            let hasCover = (book.coverImageData ?? imported.coverImageData) != nil
+            for segment in imported.segments {
+                let chapter = ReaderChapter(
+                    segment: segment, number: chapterNumber, author: book.author, bookStartWord: wordCount,
+                    hasCover: hasCover, presentation: imported.readerPresentation[segment.id]
+                )
+                chapters[segment.id] = chapter
+                wordCount += chapter.wordCount
+                if chapter.opening != nil { chapterNumber += 1 }
+            }
+            let coverID = "$echoleaf.cover"
+            if hasCover, imported.readerCoverHref != nil, chapters[coverID] == nil,
+               !chapters.values.contains(where: \.isCover) {
+                let cover = TextSegment(id: coverID, title: "Cover", text: "")
+                leadingCoverSegment = cover
+                chapters[coverID] = ReaderChapter(
+                    segment: cover, number: 0, author: "", bookStartWord: 0, hasCover: true
+                )
+            } else {
+                leadingCoverSegment = nil
+            }
+            readerChapters = chapters
+            bookWordCount = wordCount
             segments = imported.segments
             // Backfill cover for books imported before the filename
             // heuristic in OPFDelegate.result() landed — those `Book`
@@ -2327,37 +2223,36 @@ struct ReaderView: View {
             followState.drivenPage = page
             selectedSegmentID = segment.id
             currentPageIndex = page
-            if !paginated { activeScrollParagraph = paragraphIndex(forWordIndex: word.wordIndex, in: segment) }
+            readingAnchor = (segment.id, page, word.wordIndex)
+            if !paginated { scrollTargetWord = word.wordIndex }
             return
         }
         #endif
         if let progress = book.consolidatedProgress(),
            !progress.currentCFI.isEmpty,
-           let segment = segments.first(where: { $0.id == progress.currentCFI }) {
+           let segment = readerDisplaySegment(for: progress.currentCFI) {
             // Suppress the chapter-change page reset for this one assignment
             // so the saved page index survives. The flag clears on the next
             // selectedSegmentID change handler.
             isRestoringProgress = selectedSegmentID != progress.currentCFI
             selectedSegmentID = progress.currentCFI
-            // Prefer the word anchor: a raw page index is only meaningful at
-            // the budget it was saved under, so restoring it after an
-            // orientation / size-class change landed chapters away from the
-            // true position. -1 = pre-V2 row or scroll mode; use the index.
+            // Older stores only have a page index. Later versions use the
+            // same saved word for both paged and continuous reading.
             if progress.firstWordIndex >= 0,
                let page = pageIndex(forWordIndex: progress.firstWordIndex, in: segment) {
                 currentPageIndex = page
-                #if targetEnvironment(macCatalyst)
-                catalystReadingAnchor = (segment.id, page, progress.firstWordIndex)
-                #endif
+                readingAnchor = (segment.id, page, progress.firstWordIndex)
+                if !paginated { scrollTargetWord = progress.firstWordIndex }
             } else {
-                currentPageIndex = max(0, progress.currentPageIndex)
+                currentPageIndex = min(max(0, progress.currentPageIndex), max(0, paginatedPages(for: segment).count - 1))
+                if !paginated { scrollTargetWord = currentPageFirstWord() }
             }
         } else if selectedSegmentID == nil {
-            selectedSegmentID = segments.first?.id
+            selectedSegmentID = leadingCoverSegment?.id ?? segments.first?.id
         }
     }
 
-    private func saveReadingPosition() {
+    private func saveReadingPosition(wordOverride: Int? = nil) {
         guard didRestoreProgress, let segmentID = selectedSegmentID else { return }
 
         let progress: ReadingProgress
@@ -2380,18 +2275,10 @@ struct ReaderView: View {
         }
 
         progress.currentCFI = segmentID
-        progress.currentPageIndex = currentPageIndex
-        // Budget-independent anchor (see ReadingProgress.firstWordIndex).
-        #if targetEnvironment(macCatalyst)
-        let firstWord = stableCatalystWord ?? currentPageFirstWord()
-        #else
-        let firstWord = paginated ? currentPageFirstWord() : nil
-        #endif
-        if paginated, let word = firstWord {
-            progress.firstWordIndex = word
-        } else {
-            progress.firstWordIndex = -1
-        }
+        let firstWord = wordOverride ?? (paginated ? (stableReadingWord ?? currentPageFirstWord()) : currentScrollWord())
+        let scrollPage = firstWord.flatMap { word in currentSegment.flatMap { pageIndex(forWordIndex: word, in: $0) } }
+        progress.currentPageIndex = paginated ? currentPageIndex : (scrollPage ?? currentPageIndex)
+        progress.firstWordIndex = firstWord ?? -1
         progress.lastReadAt = .now
         saveOrReport()
     }
@@ -2486,6 +2373,7 @@ struct ReaderView: View {
     }
 
     func displayChapterLabel(for segment: TextSegment) -> String {
+        if readerChapters[segment.id]?.isCover == true { return "Cover" }
         guard let index = segments.firstIndex(where: { $0.id == segment.id }) else { return "" }
         return ReadAlongText.chapterLabel(for: segment, index: index)
     }
@@ -2897,7 +2785,7 @@ final class SegmentWordLayoutCache {
     private var paragraphStarts: [Int] = []
     /// `pageStarts[g]` = chapter-global index of page `g`'s first word, at the
     /// budget the flat page-curl sequence paginates with.
-    private var pageStarts: [Int] = []
+    private(set) var pageStarts: [Int] = []
 
     func update(key: String, paragraphStarts: [Int], pageStarts: [Int]) {
         self.key = key
@@ -2906,11 +2794,11 @@ final class SegmentWordLayoutCache {
     }
 
     func paragraphIndex(forWord word: Int) -> Int? {
-        containerIndex(of: word, in: paragraphStarts)
+        readerContainerIndex(for: word, starts: paragraphStarts)
     }
 
     func pageIndex(forWord word: Int) -> Int? {
-        containerIndex(of: word, in: pageStarts)
+        readerContainerIndex(for: word, starts: pageStarts)
     }
 
     /// Chapter-global index of the paragraph's first word, for jumping to a
@@ -2925,53 +2813,11 @@ final class SegmentWordLayoutCache {
         pageStarts.indices.contains(p) ? pageStarts[p] : nil
     }
 
-    /// Largest index whose start word is ≤ `word` — `starts` is ascending, so
-    /// that's the paragraph/page containing the word. Words before the first
-    /// start clamp to 0, words past the last start to the final entry.
-    private func containerIndex(of word: Int, in starts: [Int]) -> Int? {
-        guard !starts.isEmpty else { return nil }
-        var lo = 0, hi = starts.count - 1, best = 0
-        while lo <= hi {
-            let mid = (lo + hi) / 2
-            if starts[mid] <= word {
-                best = mid
-                lo = mid + 1
-            } else {
-                hi = mid - 1
-            }
-        }
-        return best
-    }
+
 }
 
 struct ParagraphAnchor: Identifiable, Equatable {
     let segmentID: String
     let paragraphIndex: Int
     var id: String { "\(segmentID)#p\(paragraphIndex)" }
-}
-
-struct PageContent: Identifiable {
-    let index: Int
-    let paragraphs: [PagedParagraph]
-    var id: Int { index }
-}
-
-struct PagedParagraph: Identifiable {
-    let originalIndex: Int
-    let text: String
-    /// Word offset of this chunk inside its source paragraph. 0 for whole
-    /// paragraphs; non-zero when a long paragraph was split across pages
-    /// at sentence boundaries to avoid clipping.
-    let wordOffsetWithinParagraph: Int
-    /// Distinct id per chunk so SwiftUI's ForEach doesn't collapse two
-    /// chunks of the same source paragraph into a single row.
-    let chunkID: Int
-    var id: Int { chunkID }
-
-    init(originalIndex: Int, text: String, wordOffsetWithinParagraph: Int = 0, chunkID: Int? = nil) {
-        self.originalIndex = originalIndex
-        self.text = text
-        self.wordOffsetWithinParagraph = wordOffsetWithinParagraph
-        self.chunkID = chunkID ?? originalIndex
-    }
 }

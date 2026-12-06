@@ -1,303 +1,69 @@
 #if os(iOS)
 import SwiftUI
+import UIKit
 import InkAndEchoCore
 
-/// iOS layouts for `ReaderView`. Dispatches between iPhone (compact width)
-/// and iPad (regular width). Both layouts share the same underlying
-/// pagination, alignment, and annotation machinery from `ReaderView`; the
-/// chrome around the page surface is different per device class.
 extension ReaderView {
-
-    @ViewBuilder
     var iosReaderLayout: some View {
-        #if targetEnvironment(macCatalyst)
-        padLayout
-        #else
-        if horizontalSizeClass == .compact {
-            phoneLayout
-        } else {
-            padLayout
-        }
-        #endif
-    }
+        GeometryReader { geometry in
+            let usesRail = readerUsesRail && geometry.size.width >= 520
+            let canExpandRail = usesRail && geometry.size.width >= 700
+            let compactPanel = geometry.size.width >= 580
+                && (readerRunsOnMac || geometry.size.height < 520)
 
-    /// The reader's page surface. Uses `PageCurlReaderContainer`
-    /// (UIPageViewController.pageCurl) so the page-turn animation is
-    /// identical to Apple's Books app — gesture-driven curl from any
-    /// edge, peek-the-next-page when you lift the corner, swipe-velocity
-    /// determines whether the turn completes or springs back. Catalyst
-    /// runs the same UIKit path on macOS.
-    ///
-    /// `useSpread = true` switches the underlying `UIPageViewController`
-    /// to `.mid` spine so two pages render side-by-side. iPad landscape
-    /// passes `true`; iPhone and iPad portrait pass `false`.
-    @ViewBuilder
-    func iosPageContent(useSpread: Bool) -> some View {
-        let content = Group {
-            if loadingSegments {
-                ProgressView().padding(.top, 80)
-            } else if let loadError {
-                Text(loadError).font(.callout).foregroundStyle(.red).padding()
-            } else if !segments.isEmpty, paginated, flatTotalPages > 0 {
-                PageCurlReaderContainer(
-                    totalPages: flatTotalPages,
-                    currentIndex: iosCurlBinding,
-                    useSpread: useSpread,
-                    pageBuilder: { idx in iosBuildPage(at: idx) },
-                    flipController: $iosFlipController,
-                    animationsEnabled: animationsEnabled
-                )
-                // Re-create the container whenever the boundary budget OR
-                // spread mode flips so UIPageViewController throws away its
-                // cached view controllers and rebuilds for the new layout.
-                //
-                // `annotationRevision` is a `@State` counter incremented by
-                // every insert/delete/edit of an annotation. SwiftData
-                // relationship reads (`book.annotations`) don't reliably
-                // trigger body re-evaluation on iOS 17, so we drive the
-                // identity change explicitly. Without it the action saves
-                // but the page looks unchanged until you flip away and back
-                // — or worse, until you relaunch the app.
-                .id("curl-\(useSpread ? "spread" : "single")-\(flatBoundariesBudget)-\(flatBoundariesAreaKey)-\(segments.count)-\(annotationRevision)-ra\(readAlongMode.rawValue)-\(alignmentMap != nil)-\(displayedAlignmentFileRevision)")
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(Theme.hairlineStrong, lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.18), radius: 14, x: 0, y: 6)
-                .padding(.horizontal, useSpread ? 24 : 12)
-                .padding(.vertical, 16)
-                #if targetEnvironment(macCatalyst)
-                .overlay(alignment: .leading) { desktopPageButton(forward: false) }
-                .overlay(alignment: .trailing) { desktopPageButton(forward: true) }
-                #endif
-            } else if let segment = currentSegment {
-                // Scroll mode (paginate toggle off) — fall through to the
-                // shared scroll renderer.
-                scrollView(segment: segment)
-            } else {
-                Text("Empty chapter").foregroundStyle(Theme.inkMuted).padding()
-            }
-        }
-        #if targetEnvironment(macCatalyst)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        #else
-        .frame(maxWidth: .infinity)
-        #endif
-        .background(Theme.canvasCool)
-        // Measure the page-content SLOT (not the curling container) so a page
-        // curl — which transforms child pages and spams scene relayouts — can
-        // never report a changed size mid-gesture and re-paginate underneath
-        // the live UIPageViewController. The curl surface is this slot minus
-        // the container's fixed padding; derived + rounded in the handler.
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(key: PageAreaSizeKey.self, value: proxy.size)
-            }
-        )
-        .onPreferenceChange(PageAreaSizeKey.self) { slot in
-            #if targetEnvironment(macCatalyst)
-            let roundedSlot = CGSize(width: slot.width.rounded(), height: slot.height.rounded())
-            if roundedSlot.width > 1, roundedSlot.height > 1, catalystPageSlot != roundedSlot {
-                catalystPageSlot = roundedSlot
-            }
-            #else
-            updateReaderPageArea(fromSlot: slot, useSpread: useSpread)
-            #endif
-        }
-        .focusable()
-        .focused($pageFocused)
-        .onAppear { pageFocused = true }
-        .onChange(of: readerPresentationActive) { _, presenting in
-            if !presenting { pageFocused = true }
-        }
-        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .pageUp, .pageDown]) { press in
-            guard paginated, !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
-            let forward = press.key == .rightArrow || press.key == .downArrow || press.key == .pageDown
-            return iosFlipController?(forward) == true ? .handled : .ignored
-        }
-
-        #if targetEnvironment(macCatalyst)
-        content.task(id: catalystPageSlot) {
-            if readerPageArea != .zero {
-                // Reflow after the geometry settles instead of rebuilding
-                // all chapters and the curl controller for every drag tick.
-                do { try await Task.sleep(for: .milliseconds(150)) }
-                catch { return }
-            }
-            guard !Task.isCancelled else { return }
-            let spread = catalystPageSlot.width >= 760
-            let inset: CGFloat = spread ? 48 : 24
-            let surfaceWidth = (catalystPageSlot.width - inset) / (spread ? 2 : 1)
-            let pageWidth = min(surfaceWidth.rounded(.down), pageColumnMaxWidth + 2 * pageHorizontalPadding)
-            let area = CGSize(width: pageWidth, height: catalystPageSlot.height - 32)
-            applyCatalystPageArea(area, useSpread: spread)
-        }
-        #else
-        content.onKeyPress(.space, phases: [.down, .repeat]) { press in
-            guard !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
-            if canToggleReaderPlayback {
-                if press.phase == .down { audio.toggleReaderPlayback() }
-                return .handled
-            }
-            guard paginated else { return .ignored }
-            return iosFlipController?(true) == true ? .handled : .ignored
-        }
-        .task(id: "\(segments.count)-\(useSpread)-\(pageAreaKey)") {
-            recomputeFlatPageBoundaries(useSpread: useSpread)
-        }
-        #endif
-    }
-
-    private func isUnmodifiedReaderKey(_ press: KeyPress) -> Bool {
-        press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty
-    }
-
-    #if targetEnvironment(macCatalyst)
-    private func desktopPageButton(forward: Bool) -> some View {
-        let label = forward ? "Next page" : "Previous page"
-        let current = iosCurlBinding.wrappedValue
-        let next = flatBoundariesUseSpread ? (current / 2) * 2 + 2 : current + 1
-        return Button {
-            _ = iosFlipController?(forward)
-            pageFocused = true
-        } label: {
-            Image(systemName: forward ? "chevron.right" : "chevron.left")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Theme.inkMuted)
-                .frame(width: 22, height: 32)
-                .contentShape(Rectangle())
-        }
-        .readerButtonStyle()
-        .disabled(forward ? next >= flatTotalPages : current < (flatBoundariesUseSpread ? 2 : 1))
-        .accessibilityLabel(label)
-        .help(label)
-    }
-    #endif
-
-    private var iosCurlBinding: Binding<Int> {
-        #if targetEnvironment(macCatalyst)
-        let areaKey = flatBoundariesAreaKey
-        let useSpread = flatBoundariesUseSpread
-        #endif
-        return Binding(
-            get: {
-                let segID = selectedSegmentID ?? segments.first?.id ?? ""
-                return flatGlobalIndex(segmentID: segID, pageIdx: currentPageIndex)
-            },
-            set: { newGlobal in
-                #if targetEnvironment(macCatalyst)
-                // A curl completing during reflow still carries an index
-                // into the previous geometry's page sequence.
-                guard areaKey == flatBoundariesAreaKey, useSpread == flatBoundariesUseSpread else { return }
-                #endif
-                guard let mapping = flatSegmentAndPage(forGlobalIndex: newGlobal) else { return }
-                if mapping.segmentID != selectedSegmentID {
-                    isRestoringProgress = true
-                    selectedSegmentID = mapping.segmentID
-                }
-                currentPageIndex = mapping.pageIdx
-            }
-        )
-    }
-
-    private func iosBuildPage(at globalIndex: Int) -> AnyView {
-        guard let mapping = flatSegmentAndPage(forGlobalIndex: globalIndex),
-              let segment = segments.first(where: { $0.id == mapping.segmentID })
-        else {
-            return AnyView(Color(uiColor: .systemBackground))
-        }
-        let pages = paginatedPages(for: segment)
-        let safeIdx = max(0, min(mapping.pageIdx, pages.count - 1))
-        guard pages.indices.contains(safeIdx) else {
-            return AnyView(Color(uiColor: .systemBackground))
-        }
-        // Border lives INSIDE the page surface, so when this page curls
-        // away the border curls with it instead of staying anchored in
-        // screen space (which is what made the spine look like it was
-        // painted on top of the lifted leaf). In spread mode the inner
-        // edges of two adjacent pages meet to form the gutter line — no
-        // separate spine overlay needed.
-        return AnyView(
-            pageSurface(segment: segment, page: pages[safeIdx], pageIndex: safeIdx)
-                .background(Theme.canvas)
-                .overlay(
-                    Rectangle()
-                        .strokeBorder(Theme.hairlineStrong, lineWidth: 1)
-                )
-        )
-    }
-
-    /// Derive the curl page-surface size from the page-content slot (slot minus
-    /// the curl container's fixed padding) and store it ROUNDED, so sub-point
-    /// layout flutter during a curl never bumps `pageAreaKey` and re-paginates
-    /// the live page controller. Captures the current page's first word before a
-    /// genuine resize so the reading position survives the re-pagination.
-    func updateReaderPageArea(fromSlot slot: CGSize, useSpread: Bool) {
-        let horizontalInset: CGFloat = useSpread ? 48 : 24   // .padding(.horizontal, 24|12) × 2
-        let verticalInset: CGFloat = 32                       // .padding(.vertical, 16) × 2
-        let area = CGSize(
-            width: max(0, (slot.width - horizontalInset).rounded()),
-            height: max(0, (slot.height - verticalInset).rounded())
-        )
-        guard area.width > 1, area.height > 1, area != readerPageArea else { return }
-        if readerPageArea != .zero { pendingAnchorWord = currentPageFirstWord() }
-        readerPageArea = area
-    }
-
-    // MARK: - iPad layout
-
-    /// iPad: collapsible icon-rail sidebar (44pt) on the left, two-page
-    /// spread (or single page in portrait) in the middle, audio bar at the
-    /// bottom. Tapping the rail icon expands the sidebar to ~280pt with
-    /// the same Chapters / Bookmarks / Notes tabs from macOS.
-    var padLayout: some View {
-        GeometryReader { geo in
-            // Two-page spread when the iPad is landscape (width > height),
-            // matching Books.app. Portrait drops to single-page since each
-            // half would otherwise be too narrow for the 17pt serif body.
-            #if targetEnvironment(macCatalyst)
-            let useSpread = flatBoundariesUseSpread
-            let expandedWidth: CGFloat = 232
-            let railWidth: CGFloat = 44
-            #else
-            let useSpread = geo.size.width > geo.size.height
-            let expandedWidth: CGFloat = 280
-            let railWidth: CGFloat = 64
-            #endif
             VStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    if iosSidebarVisible {
-                        iosExpandedSidebar
-                            .frame(width: expandedWidth)
-                            .transition(.move(edge: .leading).combined(with: .opacity))
-                    } else {
-                        iosCollapsedRail
-                            .frame(width: railWidth)
+                // Control visibility never feeds the unpadded page slot.
+                // Shown bars cover the page margins and may cover text.
+                iosPageContent(allowSpread: readerRunsOnMac
+                    || (readerUsesRail && geometry.size.width > geometry.size.height))
+                    .overlay(alignment: .leading) {
+                        if usesRail && !iosChromeHidden {
+                            readerRail(canExpand: canExpandRail)
+                                .padding(.top, readerTitleBarHeight)
+                        }
                     }
-                    Divider().background(Theme.hairline)
-                    iosPageContent(useSpread: useSpread)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .top) {
+                        if !iosChromeHidden {
+                            readerTitleBar(canExpandRail: canExpandRail)
+                                .accessibilitySortPriority(1)
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        VStack(spacing: 0) {
+                            if iosChromeHidden && audioIsThisBook && attachProgress == nil {
+                                ReaderFloatingAudioControls(
+                                    bookID: book.id,
+                                    palette: readerPalette,
+                                    onExpand: toggleReaderChrome
+                                )
+                            }
+                            readerNotices
+                            readerAudioFooter(canExpandRail: canExpandRail, compactPanel: compactPanel)
+                        }
+                    }
+                ZStack {
+                    Color.clear.frame(height: 44).allowsHitTesting(false)
+                    readerProgressFooter
                 }
-                if let notice = syncBackupWorkingMessage ?? seekNotice {
-                    seekNoticeBanner(notice)
-                } else if alignmentRunning {
-                    alignmentBanner
-                } else if let toast = alignmentToast {
-                    alignmentToastBanner(toast)
-                }
-                iosAudioFooter
             }
-            .background(Theme.canvas)
-            .animation(.easeInOut(duration: 0.22), value: iosSidebarVisible)
-            .ignoresSafeArea(.keyboard)
         }
-        #if targetEnvironment(macCatalyst)
-        .navigationTitle(book.title)
-        #else
-        .navigationTitle("")
-        #endif
-        .navigationBarTitleDisplayMode(.inline)
+        .background {
+            #if targetEnvironment(macCatalyst)
+            readerPalette.paper
+                .ignoresSafeArea(.container, edges: [.leading, .trailing, .bottom])
+                .background(Theme.canvas.ignoresSafeArea())
+            #else
+            readerPalette.paper.ignoresSafeArea()
+            #endif
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationBarBackButtonHidden()
+        .ignoresSafeArea(.keyboard)
+        .onAppear {
+            if iosChromeHidden && UIAccessibility.isSwitchControlRunning {
+                toggleReaderChrome()
+            }
+        }
         .sheet(isPresented: $iosShowSettings) {
             #if targetEnvironment(macCatalyst)
             MacSettingsSheet(tipJar: tipJar)
@@ -305,207 +71,8 @@ extension ReaderView {
             iosSettingsSheet
             #endif
         }
-    }
-
-    var iosCollapsedRail: some View {
-        VStack(spacing: 4) {
-            iosRailButton(icon: "line.3.horizontal", label: "Show Sidebar", isSelected: false) {
-                withAnimation { iosSidebarVisible = true }
-            }
-            Spacer().frame(height: 14)
-            ForEach(SidebarTab.allCases, id: \.self) { tab in
-                iosRailButton(
-                    icon: railIcon(for: tab),
-                    label: tab.rawValue,
-                    isSelected: sidebarTab == tab && iosSidebarVisible
-                ) {
-                    sidebarTab = tab
-                    withAnimation { iosSidebarVisible = true }
-                }
-            }
-            Spacer()
-            iosRailButton(icon: "gearshape", label: "Settings", isSelected: false) {
-                iosShowSettings = true
-            }
-            .padding(.bottom, 12)
-        }
-        .padding(.top, 14)
-        .frame(maxHeight: .infinity)
-        .background(Theme.canvasCool)
-    }
-
-    private func railIcon(for tab: SidebarTab) -> String {
-        switch tab {
-        case .chapters: return "list.bullet"
-        case .bookmarks: return "bookmark"
-        case .notes: return "text.bubble"
-        }
-    }
-
-    private func iosRailButton(icon: String, label: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        #if targetEnvironment(macCatalyst)
-        let size: CGFloat = 32
-        #else
-        let size: CGFloat = 40
-        #endif
-        return Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(isSelected ? Theme.accent : Theme.inkMuted)
-                .frame(width: size, height: size)
-                .background {
-                    if isSelected {
-                        RoundedRectangle(cornerRadius: 10)
-                            .fill(Theme.accent.opacity(0.14))
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .readerButtonStyle()
-        #if targetEnvironment(macCatalyst)
-        .accessibilityLabel(label)
-        .help(label)
-        #endif
-    }
-
-    var iosExpandedSidebar: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(book.title)
-                        .font(.system(size: 15, design: .serif))
-                        .fontWeight(.semibold)
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(2)
-                    Text(book.author)
-                        .font(.system(size: 12, design: .serif))
-                        .italic()
-                        .foregroundStyle(Theme.inkMuted)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Button {
-                    withAnimation { iosSidebarVisible = false }
-                } label: {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 14))
-                        .foregroundStyle(Theme.inkMuted)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .readerButtonStyle()
-                #if targetEnvironment(macCatalyst)
-                .accessibilityLabel("Hide Sidebar")
-                .help("Hide Sidebar")
-                #endif
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 16)
-            .padding(.bottom, 14)
-            Divider().background(Theme.hairline)
-            sidebarTabBar
-            Divider().background(Theme.hairline)
-            sidebarTabContent()
-            Divider().background(Theme.hairline)
-            sidebarFooter
-        }
-        .background(Theme.canvasCool)
-    }
-
-    // MARK: - iPad audio footer
-
-    @ViewBuilder
-    var iosAudioFooter: some View {
-        if attachProgress != nil {
-            attachAudiobookBar
-        } else if showSwitchToAudioBar {
-            switchToAudiobookBar
-        } else if book.audiobookFileURL != nil {
-            AudioBarTouchView(
-                engine: engine,
-                compact: false,
-                onAlign: alignment.canBeginBookFileOperation(for: book.id) ? { runAlignment() } : nil,
-                alignmentExists: alignmentMap != nil,
-                onRequestExpand: nil,
-                chapterEndTime: { currentChapterEndSeconds() },
-                loadError: audioLoadErrorMessage,
-                onRetry: { retryAudioLoad() },
-                onSentenceStep: denseWords.isEmpty ? nil : { seekToSentence(offset: $0) }
-            )
-        } else {
-            attachAudiobookBar
-        }
-    }
-
-    /// Background mode, another book playing: a single tap to bring the shared
-    /// engine onto this book (resuming its saved spot) instead of live
-    /// transport for a book that isn't currently loaded.
-    var switchToAudiobookBar: some View {
-        Button {
-            activateThisBookAudio()
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "play.circle.fill")
-                    .font(.system(size: 22))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Play this audiobook")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text("“\(audio.loadedTitle)” is playing")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.inkMuted)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(Theme.ink)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.canvasCool)
-            .overlay(Rectangle().fill(Theme.hairline).frame(height: 1), alignment: .top)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - iPhone layout
-
-    /// iPhone: full-bleed single page, top header (chapter title + drawer
-    /// access), bottom compact audio bar that taps to expand. Slide-up
-    /// chapter drawer reuses the macOS sidebar tab content.
-    ///
-    /// Ambient mode: tap the page to slide the chrome off and read with
-    /// nothing but the type and a faint right-edge gesture cue. Tap again
-    /// to bring the chrome back.
-    var phoneLayout: some View {
-        ZStack(alignment: .bottom) {
-            VStack(spacing: 0) {
-                phoneHeader
-                iosPageContent(useSpread: false)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if let notice = syncBackupWorkingMessage ?? seekNotice {
-                    seekNoticeBanner(notice)
-                } else if alignmentRunning {
-                    alignmentBanner
-                } else if let toast = alignmentToast {
-                    alignmentToastBanner(toast)
-                }
-                phoneAudioBarOrAttach
-            }
-            .background(Theme.canvas)
-        }
-        .navigationBarBackButtonHidden(false)
-        .toolbar(.hidden, for: .navigationBar)
-        .sheet(isPresented: $iosShowSettings) {
-            iosSettingsSheet
-        }
         .sheet(isPresented: $iosShowChapterSheet) {
-            phoneDrawerSheet
-                .presentationDetents([.large, .medium])
-                .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $iosShowAudioSheet) {
-            phoneAudioSheet
+            readerContentsSheet
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
@@ -519,51 +86,261 @@ extension ReaderView {
                 alignment.cancel()
                 iosDismiss()
             }
-            Button("Stay", role: .cancel) { }
+            Button("Stay", role: .cancel) {}
         } message: {
-            Text("WhisperKit is still transcribing this book. Leaving keeps the job running in the background — the library row will show progress.")
+            Text("Syncing can continue in the background. The library shows its progress.")
         }
     }
 
-    /// Right-edge swipe-to-turn gesture cue. Slowly fades in/out so it
-    /// reads as a hint rather than an active control. Only visible while
-    /// the chrome is hidden (ambient reading).
-    private var phoneEdgeHint: some View {
-        TimelineView(.animation(minimumInterval: 0.04, paused: false)) { timeline in
-            let phase = (timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4)) / 2.4
-            let pulse = 0.30 + 0.25 * sin(phase * .pi * 2)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.inkMuted.opacity(pulse))
+    private var readerRunsOnMac: Bool {
+        #if targetEnvironment(macCatalyst)
+        true
+        #else
+        false
+        #endif
+    }
+
+    private var readerUsesRail: Bool {
+        readerRunsOnMac || UIDevice.current.userInterfaceIdiom == .pad
+    }
+
+    private var readerTitleBarHeight: CGFloat { 50 }
+
+    /// Measure the unpadded slot. UIKit's child views change size during
+    /// a curl and must never drive repagination.
+    private func iosPageContent(allowSpread: Bool) -> some View {
+        GeometryReader { geometry in
+            let slot = CGSize(width: geometry.size.width.rounded(.down), height: geometry.size.height.rounded(.down))
+            pageSlot
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .task(id: ReaderSlot(size: slot, allowSpread: allowSpread)) {
+                    #if targetEnvironment(macCatalyst)
+                    if paginationRevision != 0 {
+                        do { try await Task.sleep(for: .milliseconds(150)) }
+                        catch { return }
+                    }
+                    #endif
+                    guard !Task.isCancelled, slot.width > 1, slot.height > 1 else { return }
+                    updateReaderGeometry(slot: slot, allowSpread: allowSpread)
+                }
+        }
+        .background(readerPalette.paper)
+        .focusable()
+        .focusEffectDisabled()
+        .focused($pageFocused)
+        .onAppear { pageFocused = true }
+        .onChange(of: readerPresentationActive) { _, presenting in
+            if !presenting { pageFocused = true }
+        }
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .pageUp, .pageDown]) { press in
+            guard !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
+            guard paginated else {
+                markReaderScrollInteraction()
+                return .ignored
+            }
+            let forward = press.key == .rightArrow || press.key == .downArrow || press.key == .pageDown
+            return iosFlipController?(forward) == true ? .handled : .ignored
+        }
+        .onKeyPress(keys: [.escape]) { press in
+            guard !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
+            toggleReaderChrome()
+            return .handled
+        }
+        #if !targetEnvironment(macCatalyst)
+        .onKeyPress(.space, phases: [.down, .repeat]) { press in
+            guard !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
+            if canToggleReaderPlayback {
+                if press.phase == .down { audio.toggleReaderPlayback() }
+                return .handled
+            }
+            guard paginated else { return .ignored }
+            return iosFlipController?(true) == true ? .handled : .ignored
+        }
+        #endif
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Reading page")
+        .accessibilityAction(named: Text(iosChromeHidden ? "Show reader controls" : "Hide reader controls")) {
+            toggleReaderChrome()
+        }
+        .accessibilityAction(.escape) {
+            if !readerPresentationActive { toggleReaderChrome() }
+        }
+        .accessibilityAction(.magicTap) {
+            if !readerPresentationActive && canToggleReaderPlayback { audio.toggleReaderPlayback() }
         }
     }
 
-    var phoneHeader: some View {
-        HStack(alignment: .center, spacing: 6) {
-            phoneHeaderButton(icon: "chevron.left") { iosBackToLibrary() }
-            phoneHeaderButton(icon: "line.3.horizontal") { iosShowChapterSheet = true }
-            Spacer(minLength: 0)
-            Text(currentSegment.map { displayChapterLabel(for: $0) } ?? book.title)
-                .font(.system(size: 13, design: .serif))
-                .fontWeight(.semibold)
-                .foregroundStyle(Theme.ink)
+    @ViewBuilder
+    private var pageSlot: some View {
+        if loadingSegments || readerIsPreparingPages {
+            ProgressView()
+                .tint(readerPalette.accent)
+                .padding(.top, 80)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background { idlePaper }
+        } else if let loadError {
+            Text(loadError)
+                .font(.callout)
+                .foregroundStyle(readerPalette.ink)
+                .padding()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background { idlePaper }
+        } else if paginated && flatTotalPages > 0 {
+            curlSurface
+        } else if let segment = currentSegment, !paginated {
+            scrollView(segment: segment)
+        } else {
+            Group {
+                if currentSegment != nil {
+                    ProgressView().tint(readerPalette.accent)
+                } else {
+                    Text("Empty chapter").foregroundStyle(readerPalette.muted)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { idlePaper }
+        }
+    }
+
+    private var idlePaper: some View {
+        readerPalette.paper.onTapGesture(perform: toggleReaderChrome)
+    }
+
+    private var curlSurface: some View {
+        let identity = curlIdentity
+        return PageCurlReaderContainer(
+            totalPages: flatTotalPages,
+            currentIndex: iosCurlBinding(identity: identity),
+            useSpread: identity.useSpread,
+            paperColor: UIColor(readerPalette.paper),
+            pageBuilder: { iosBuildPage(at: $0, identity: identity) },
+            fillerBuilder: { AnyView(readerPaper(at: $0, useSpread: identity.useSpread)) },
+            flipController: $iosFlipController,
+            animationsEnabled: animationsEnabled
+        )
+        .id(identity)
+        #if targetEnvironment(macCatalyst)
+        .overlay(alignment: .leading) {
+            if !iosChromeHidden { desktopPageButton(forward: false, identity: identity) }
+        }
+        .overlay(alignment: .trailing) {
+            if !iosChromeHidden { desktopPageButton(forward: true, identity: identity) }
+        }
+        #endif
+    }
+
+    private var curlIdentity: ReaderCurlIdentity {
+        ReaderCurlIdentity(
+            revision: paginationRevision,
+            useSpread: flatBoundariesUseSpread,
+            totalPages: flatTotalPages,
+            annotationRevision: annotationRevision,
+            readAlongMode: readAlongMode.rawValue,
+            hasAlignment: alignmentMap != nil,
+            alignmentFileRevision: displayedAlignmentFileRevision,
+            paletteKey: readerPaletteKey
+        )
+    }
+
+    private func iosCurlBinding(identity: ReaderCurlIdentity) -> Binding<Int> {
+        Binding(
+            get: {
+                let segmentID = selectedSegmentID ?? currentSegment?.id ?? ""
+                return flatGlobalIndex(segmentID: segmentID, pageIdx: currentPageIndex)
+            },
+            set: { newGlobal in
+                // UIKit can deliver a completed turn after reflow has remapped
+                // the reading anchor into a different flat sequence.
+                guard paginated, identity == curlIdentity,
+                      let mapping = flatSegmentAndPage(forGlobalIndex: newGlobal) else { return }
+                if mapping.segmentID != selectedSegmentID {
+                    isRestoringProgress = true
+                    selectedSegmentID = mapping.segmentID
+                }
+                currentPageIndex = mapping.pageIdx
+            }
+        )
+    }
+
+    private func iosBuildPage(at globalIndex: Int, identity: ReaderCurlIdentity) -> AnyView {
+        let paper = readerPaper(at: globalIndex, useSpread: identity.useSpread)
+        guard identity == curlIdentity,
+              let mapping = flatSegmentAndPage(forGlobalIndex: globalIndex),
+              let segment = readerDisplaySegment(for: mapping.segmentID)
+        else { return AnyView(paper) }
+        let pages = paginatedPages(for: segment)
+        guard pages.indices.contains(mapping.pageIdx) else { return AnyView(paper) }
+
+        return AnyView(
+            pageSurface(segment: segment, page: pages[mapping.pageIdx], pageIndex: mapping.pageIdx)
+                .background { paper }
+        )
+    }
+
+    private func readerPaper(at index: Int, useSpread: Bool) -> some View {
+        let isLeft = index.isMultiple(of: 2)
+        return GeometryReader { geometry in
+            readerPalette.paper
+                .onTapGesture { location in
+                    // Keep the outer turn zones free. Text and controls
+                    // layered over this backing surface own their own taps.
+                    let edge = PageCurlReaderContainer.edgeTapWidth
+                    if (!useSpread || isLeft) && location.x < edge { return }
+                    if (!useSpread || !isLeft) && location.x > geometry.size.width - edge { return }
+                    toggleReaderChrome()
+                }
+                .overlay(alignment: isLeft ? .trailing : .leading) {
+                    if useSpread {
+                        LinearGradient(
+                            colors: [.clear, readerPalette.ink.opacity(0.12)],
+                            startPoint: isLeft ? .leading : .trailing,
+                            endPoint: isLeft ? .trailing : .leading
+                        )
+                        .frame(width: 16)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                }
+        }
+    }
+
+    private func isUnmodifiedReaderKey(_ press: KeyPress) -> Bool {
+        press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty
+    }
+
+    #if targetEnvironment(macCatalyst)
+    private func desktopPageButton(forward: Bool, identity: ReaderCurlIdentity) -> some View {
+        let current = iosCurlBinding(identity: identity).wrappedValue
+        let next = identity.useSpread ? (current / 2) * 2 + 2 : current + 1
+        let label = forward ? "Next page" : "Previous page"
+        return readerIconButton(forward ? "chevron.right" : "chevron.left", label: label, size: 24) {
+            _ = iosFlipController?(forward)
+            pageFocused = true
+        }
+        .disabled(forward ? next >= flatTotalPages : current < (identity.useSpread ? 2 : 1))
+    }
+    #endif
+
+    private func readerTitleBar(canExpandRail: Bool) -> some View {
+        HStack(spacing: 0) {
+            readerIconButton("chevron.left", label: "Library") {
+                if alignmentRunning { iosShowLeaveAlignmentConfirm = true }
+                else { iosDismiss() }
+            }
+            Text(book.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(readerPalette.ink)
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .minimumScaleFactor(0.75)
                 .frame(maxWidth: .infinity)
-            Spacer(minLength: 0)
-            phoneHeaderButton(icon: "textformat.size") { showTypographyPopover = true }
-                .popover(isPresented: $showTypographyPopover) {
-                    TypographyStepper()
-                        .padding(16)
-                        .presentationCompactAdaptation(.popover)
-                }
+                .accessibilityAddTraits(.isHeader)
+            typographyButton
+                .buttonStyle(ReaderTypographyToolbarStyle(palette: readerPalette))
+            readerIconButton("list.bullet", label: "Contents") {
+                if canExpandRail { iosSidebarVisible.toggle() }
+                else { iosShowChapterSheet = true }
+            }
             Menu {
-                Button {
-                    paginated.toggle()
-                } label: {
-                    Label(paginated ? "Switch to scroll" : "Switch to paginated",
-                          systemImage: paginated ? "scroll" : "book.pages")
-                }
                 Button {
                     showAnnotationsSheet = true
                 } label: {
@@ -571,128 +348,164 @@ extension ReaderView {
                 }
                 if book.audiobookFileURL != nil {
                     audioSyncActions
+                    Divider()
                 }
-                Divider()
                 Button {
                     iosShowSettings = true
                 } label: {
                     Label("Settings", systemImage: "gearshape")
                 }
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Theme.inkSoft)
-                    .frame(width: 40, height: 40)
-                    .background(Theme.canvasDeep.opacity(0.5))
-                    .clipShape(Circle())
+                readerIcon("ellipsis", size: 44)
+            }
+            .menuStyle(.borderlessButton)
+            .accessibilityLabel("Reader options")
+        }
+        .padding(.horizontal, 10)
+        .frame(height: readerTitleBarHeight)
+        .background(readerPalette.chrome)
+        .overlay(alignment: .bottom) { readerChromeRule.frame(height: 1) }
+    }
+
+    private func readerRail(canExpand: Bool) -> some View {
+        let expanded = canExpand && iosSidebarVisible
+        return HStack(spacing: 0) {
+            VStack(spacing: 4) {
+                ForEach(SidebarTab.allCases, id: \.self) { tab in
+                    readerIconButton(readerRailIcon(for: tab), label: tab.rawValue.capitalized) {
+                        sidebarTab = tab
+                        if canExpand { iosSidebarVisible = true }
+                        else { iosShowChapterSheet = true }
+                    }
+                    .background(expanded && sidebarTab == tab ? readerPalette.line : .clear, in: .rect(cornerRadius: 8))
+                    .accessibilityAddTraits(expanded && sidebarTab == tab ? [.isSelected] : [])
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(width: 52)
+            .padding(.top, 12)
+            if expanded {
+                readerChromeRule.frame(width: 1)
+                sidebarTabContent()
+                    .frame(width: readerRunsOnMac ? 224 : 252)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Theme.canvas)
-        .overlay(Rectangle().fill(Theme.hairline).frame(height: 1), alignment: .bottom)
+        .background(readerPalette.chrome)
+        .overlay(alignment: .trailing) { readerChromeRule.frame(width: 1) }
     }
 
-    /// Pop the navigation stack back to the library list. Bound to the
-    /// chevron-left in the phone header since hiding the navbar disables
-    /// the system back-swipe gesture.
-    ///
-    /// If alignment is running for this book, surface a confirmation
-    /// first — the job survives popping the view (the coordinator owns
-    /// the Task), but the user has no way to know that without being
-    /// told. iPad's system back doesn't route through here; on iPad the
-    /// library row's "Aligning…" pill plays the same role.
-    private func iosBackToLibrary() {
-        if alignmentRunning {
-            iosShowLeaveAlignmentConfirm = true
-        } else {
-            iosDismiss()
+    private func readerRailIcon(for tab: SidebarTab) -> String {
+        switch tab {
+        case .chapters: "list.bullet"
+        case .bookmarks: "bookmark"
+        case .notes: "text.bubble"
         }
     }
 
-    private func phoneHeaderButton(icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(Theme.inkSoft)
-                .frame(width: 40, height: 40)
-                .background(Theme.canvasDeep.opacity(0.5))
-                .clipShape(Circle())
+    private func readerIconButton(_ symbol: String, label: String, size: CGFloat = 44, action: @escaping () -> Void) -> some View {
+        Button(action: action) { readerIcon(symbol, size: size) }
+            .readerButtonStyle(ink: readerPalette.ink)
+            .accessibilityLabel(label)
+            .help(label)
+    }
+
+    private func readerIcon(_ symbol: String, size: CGFloat) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: size < 44 ? 11 : 16, weight: .semibold))
+            .foregroundStyle(readerPalette.accent)
+            .frame(width: size, height: min(size + 6, 44))
+            .contentShape(Rectangle())
+    }
+
+    private var readerContentsSheet: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(book.title)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(readerPalette.ink)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 18)
+                .accessibilityAddTraits(.isHeader)
+            sidebarTabBar
+            readerChromeRule.frame(height: 1)
+            sidebarTabContent(onNavigate: { iosShowChapterSheet = false })
         }
-        .buttonStyle(.plain)
+        .background(readerPalette.paper)
+    }
+
+    private var readerChromeRule: some View { readerPalette.line.allowsHitTesting(false) }
+
+    @ViewBuilder
+    private var readerNotices: some View {
+        if let notice = syncBackupWorkingMessage ?? seekNotice {
+            seekNoticeBanner(notice)
+        } else if alignmentRunning {
+            alignmentBanner
+        } else if let toast = alignmentToast {
+            alignmentToastBanner(toast)
+        }
     }
 
     @ViewBuilder
-    var phoneAudioBarOrAttach: some View {
+    private func readerAudioFooter(canExpandRail: Bool, compactPanel: Bool) -> some View {
         if attachProgress != nil {
             attachAudiobookBar
         } else if showSwitchToAudioBar {
             switchToAudiobookBar
-        } else if book.audiobookFileURL != nil {
-            AudioBarTouchView(
-                engine: engine,
-                compact: true,
-                onAlign: nil,
-                alignmentExists: alignmentMap != nil,
-                onRequestExpand: { iosShowAudioSheet = true },
-                chapterEndTime: { currentChapterEndSeconds() },
-                loadError: audioLoadErrorMessage,
-                onRetry: { retryAudioLoad() }
-            )
-        } else {
-            attachAudiobookBar
+        } else if let error = audioLoadErrorMessage {
+            ReaderAudioLoadError(palette: readerPalette, message: error, onRetry: retryAudioLoad)
+        } else if !iosChromeHidden {
+            if book.audiobookFileURL != nil {
+                ReaderAudioPanel(
+                    bookID: book.id,
+                    palette: readerPalette,
+                    compact: compactPanel,
+                    chapterTitle: currentSegment.map { displayChapterLabel(for: $0) },
+                    chapterEndTime: currentChapterEndSeconds,
+                    readAlongMode: $readAlongModeRaw,
+                    hasAlignment: alignmentMap != nil,
+                    onChapters: {
+                        sidebarTab = .chapters
+                        if canExpandRail { iosSidebarVisible = true }
+                        else { iosShowChapterSheet = true }
+                    },
+                    onAlign: alignment.canBeginBookFileOperation(for: book.id) ? { runAlignment() } : nil,
+                    onSentenceStep: denseWords.isEmpty ? nil : { seekToSentence(offset: $0) }
+                )
+            } else {
+                attachAudiobookBar
+            }
         }
     }
 
-    var phoneDrawerSheet: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Contents")
-                    .font(.system(size: 11, weight: .semibold))
-                    .tracking(1.2)
-                    .textCase(.uppercase)
-                    .foregroundStyle(Theme.inkMuted)
-                Text(book.title)
-                    .font(.system(size: 22, design: .serif))
-                    .fontWeight(.semibold)
-                    .foregroundStyle(Theme.ink)
-                    .lineLimit(2)
-            }
-            .padding(.horizontal, 24)
-            .padding(.top, 8)
-            .padding(.bottom, 14)
-            HStack(spacing: 8) {
-                ForEach(SidebarTab.allCases, id: \.self) { tab in
-                    Button {
-                        sidebarTab = tab
-                    } label: {
-                        Text(tab.rawValue.capitalized)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(sidebarTab == tab ? Theme.accent : Theme.inkMuted)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background {
-                                if sidebarTab == tab {
-                                    Capsule().fill(Theme.accent.opacity(0.14))
-                                } else {
-                                    Capsule().stroke(Theme.hairline, lineWidth: 1)
-                                }
-                            }
-                    }
-                    .buttonStyle(.plain)
+    private var switchToAudiobookBar: some View {
+        Button {
+            activateThisBookAudio()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(readerPalette.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Play this audiobook")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(readerPalette.ink)
+                    Text("“\(audio.loadedTitle)” is playing")
+                        .font(.caption)
+                        .foregroundStyle(readerPalette.muted)
+                        .lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 14)
-            Divider().background(Theme.hairline)
-            sidebarTabContent(onNavigate: { iosShowChapterSheet = false })
-                .background(Theme.canvas)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(readerPalette.chrome)
+            .overlay(alignment: .top) { readerChromeRule.frame(height: 1) }
+            .contentShape(Rectangle())
         }
-        .background(Theme.canvas)
+        .readerButtonStyle(ink: readerPalette.ink)
     }
 
-    var iosSettingsSheet: some View {
+    private var iosSettingsSheet: some View {
         NavigationStack {
             IOSSettingsView()
                 .navigationTitle("Settings")
@@ -705,51 +518,42 @@ extension ReaderView {
                 }
         }
     }
+}
 
-    var phoneAudioSheet: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 4) {
-                Text("Now reading")
-                    .font(.system(size: 11, weight: .semibold))
-                    .tracking(1.2)
-                    .textCase(.uppercase)
-                    .foregroundStyle(Theme.inkMuted)
-                Text(currentSegment.map { displayChapterLabel(for: $0) } ?? book.title)
-                    .font(.system(size: 18, design: .serif))
-                    .fontWeight(.semibold)
-                    .foregroundStyle(Theme.ink)
-                    .multilineTextAlignment(.center)
-                Text(book.author)
-                    .font(.system(size: 13, design: .serif))
-                    .italic()
-                    .foregroundStyle(Theme.inkMuted)
-            }
-            .padding(.horizontal, 24)
-            .padding(.top, 18)
-            .padding(.bottom, 22)
-            AudioBarTouchView(
-                engine: engine,
-                compact: false,
-                onAlign: alignment.canBeginBookFileOperation(for: book.id) ? { runAlignment() } : nil,
-                alignmentExists: alignmentMap != nil,
-                onRequestExpand: nil,
-                chapterEndTime: { currentChapterEndSeconds() },
-                loadError: audioLoadErrorMessage,
-                onRetry: { retryAudioLoad() },
-                onSentenceStep: denseWords.isEmpty ? nil : { seekToSentence(offset: $0) }
-            )
-            .background(Color.clear)
-            Spacer(minLength: 0)
-        }
-        .background(Theme.canvas)
+private struct ReaderSlot: Equatable {
+    let size: CGSize
+    let allowSpread: Bool
+}
+
+private struct ReaderTypographyToolbarStyle: ButtonStyle {
+    let palette: ReaderPalette
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(palette.accent)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
     }
+}
+
+private struct ReaderCurlIdentity: Hashable {
+    // The ReaderView bumps this when a new page geometry or page sequence commits.
+    let revision: Int
+    let useSpread: Bool
+    let totalPages: Int
+    let annotationRevision: Int
+    let readAlongMode: String
+    let hasAlignment: Bool
+    let alignmentFileRevision: Int
+    let paletteKey: String
 }
 
 extension View {
     @ViewBuilder
-    func readerButtonStyle() -> some View {
+    func readerButtonStyle(ink: Color = Theme.ink) -> some View {
         #if targetEnvironment(macCatalyst)
-        buttonStyle(ReaderHoverButtonStyle())
+        buttonStyle(ReaderHoverButtonStyle(ink: ink))
         #else
         buttonStyle(.plain)
         #endif
@@ -758,14 +562,17 @@ extension View {
 
 #if targetEnvironment(macCatalyst)
 private struct ReaderHoverButtonStyle: ButtonStyle {
+    let ink: Color
+
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.modifier(ReaderHover(pressed: configuration.isPressed))
+        configuration.label.modifier(ReaderHover(ink: ink, pressed: configuration.isPressed))
     }
 }
 
 private struct ReaderHover: ViewModifier {
     @Environment(\.isEnabled) private var isEnabled
     @State private var hovering = false
+    let ink: Color
     let pressed: Bool
 
     func body(content: Content) -> some View {
@@ -773,7 +580,7 @@ private struct ReaderHover: ViewModifier {
             .background {
                 if isEnabled && (hovering || pressed) {
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(Theme.ink.opacity(pressed ? 0.14 : 0.08))
+                        .fill(ink.opacity(pressed ? 0.14 : 0.08))
                 }
             }
             .opacity(isEnabled ? 1 : 0.45)
