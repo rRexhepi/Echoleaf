@@ -12,7 +12,7 @@ public struct MeasuredPageGeometry {
     }
 }
 
-public struct PageContent {
+public struct PageContent: Sendable {
     public let index: Int
     public let paragraphs: [PagedParagraph]
 
@@ -22,7 +22,7 @@ public struct PageContent {
     }
 }
 
-public struct PagedParagraph: Identifiable {
+public struct PagedParagraph: Identifiable, Sendable {
     public let originalIndex: Int
     public let text: String
     public let wordOffsetWithinParagraph: Int

@@ -334,9 +334,10 @@ private struct ReaderAudioScrubber: View {
             let inset: CGFloat = compact ? 0 : 7
             let width = max(geometry.size.width - 2 * inset, 0)
             let filled = canSeek ? width * CGFloat(displayTime / duration) : 0
+            let height: CGFloat = compact ? 3 : 4
             ZStack(alignment: .leading) {
-                Capsule().fill(palette.line).frame(width: width)
-                Capsule().fill(palette.accent).frame(width: filled)
+                Capsule().fill(palette.line).frame(width: width, height: height)
+                Capsule().fill(palette.accent).frame(width: filled, height: height)
                 if !compact && canSeek {
                     Circle()
                         .fill(palette.accent)
@@ -344,7 +345,7 @@ private struct ReaderAudioScrubber: View {
                         .offset(x: filled - 7)
                 }
             }
-            .frame(height: compact ? 3 : 4)
+            .frame(height: height)
             .padding(.horizontal, inset)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .contentShape(Rectangle())

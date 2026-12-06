@@ -6,7 +6,7 @@ import InkAndEchoCore
 /// The renderer and paginator apply the same attributes to the same text.
 /// Keep paragraph indents inside TextKit so continuation lines retain the
 /// full column width and split fragments never acquire a false indent.
-struct ReaderBodyStyle {
+struct ReaderBodyStyle: Sendable {
     let choice: ReaderFont
     let size: CGFloat
     let lineSpacing: CGFloat
@@ -17,7 +17,7 @@ struct ReaderBodyStyle {
     var role: Role = .body
     var presentation: ReaderParagraphPresentation?
 
-    enum Role {
+    enum Role: Sendable {
         case body, title, byline, frontMatter
     }
 
@@ -115,28 +115,6 @@ struct ReaderBodyStyle {
         storage.addLayoutManager(manager)
         manager.ensureLayout(for: container)
         return (storage, manager, container)
-    }
-}
-
-@MainActor
-final class PaginationCache {
-    private var store: [String: [PageContent]] = [:]
-
-    func pages(forKey key: String, compute: () -> [PageContent]) -> [PageContent] {
-        if let cached = store[key] { return cached }
-        let pages = compute()
-        store[key] = pages
-        return pages
-    }
-
-    func invalidateAll() { store.removeAll() }
-}
-
-struct PageAreaSizeKey: PreferenceKey {
-    static let defaultValue: CGSize = .zero
-    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
-        let next = nextValue()
-        if next != .zero { value = next }
     }
 }
 

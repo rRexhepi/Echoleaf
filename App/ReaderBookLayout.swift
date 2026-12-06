@@ -2,8 +2,8 @@ import SwiftUI
 import UIKit
 import InkAndEchoCore
 
-struct ReaderChapter {
-    struct Opening {
+struct ReaderChapter: Sendable {
+    struct Opening: Sendable {
         let kicker: String
         let title: String?
         let byline: String?
@@ -15,6 +15,7 @@ struct ReaderChapter {
     let bookStartWord: Int
     let isCover: Bool
     let opening: Opening?
+    let bylineAfterHeading: String?
     let firstBodyParagraph: Int
     private let titleParagraph: Int?
     private let bylineParagraph: Int?
@@ -64,10 +65,12 @@ struct ReaderChapter {
         self.titleParagraph = leadingTitle
         self.bylineParagraph = leadingByline
         self.firstBodyParagraph = leadingByline.map { $0 + 1 } ?? next
+        let needsByline = hasAuthor && leadingByline == nil && !self.frontMatter
+        self.bylineAfterHeading = needsByline && leadingTitle != nil ? author : nil
         self.opening = self.frontMatter ? nil : Opening(
             kicker: chapter.uppercased(),
             title: leadingTitle == nil && cleanedName != chapter ? cleanedName : nil,
-            byline: hasAuthor && leadingByline == nil ? author : nil
+            byline: needsByline && leadingTitle == nil ? author : nil
         )
     }
 
@@ -88,9 +91,14 @@ struct ReaderChapter {
         }
         return style
     }
+
+    func byline(after paragraph: Int, fragment: String) -> String? {
+        guard paragraph == titleParagraph, paragraphs[paragraph].hasSuffix(fragment) else { return nil }
+        return bylineAfterHeading
+    }
 }
 
-struct ReaderGeometry {
+struct ReaderGeometry: Sendable {
     let area: CGSize
     let marginFraction: CGFloat
     let typography: ReaderBodyStyle
@@ -118,14 +126,8 @@ struct ReaderGeometry {
     }
 
     func openingMetrics(for opening: ReaderChapter.Opening) -> OpeningMetrics {
-        func height(_ text: String?, role: ReaderBodyStyle.Role) -> CGFloat {
-            guard let text else { return 0 }
-            var label = typography
-            label.role = role
-            return label.measuredHeight(text, width: columnWidth, startsParagraph: true, isChapterFirst: false)
-        }
-        let titleHeight = height(opening.title, role: .title)
-        let bylineHeight = height(opening.byline, role: .byline)
+        let titleHeight = opening.title.map { headingHeight($0, role: .title) } ?? 0
+        let bylineHeight = opening.byline.map { headingHeight($0, role: .byline) } ?? 0
         let spaceBeforeText = availableHeight - 28 - titleHeight - bylineHeight - typography.lineUnit * 3
         return OpeningMetrics(
             top: max(0, min(90, availableHeight * 0.13, spaceBeforeText - 18)),
@@ -133,14 +135,61 @@ struct ReaderGeometry {
             titleHeight: titleHeight, bylineHeight: bylineHeight
         )
     }
+
+    func headingHeight(_ text: String, role: ReaderBodyStyle.Role) -> CGFloat {
+        var label = typography
+        label.role = role
+        return label.measuredHeight(text, width: columnWidth, startsParagraph: true, isChapterFirst: false)
+    }
+
+    /// Each measurement owns its TextKit stack and draws into no view, so
+    /// reflow can run independently of the onscreen TextKit instances.
+    func pages(for chapter: ReaderChapter) -> [PageContent] {
+        if chapter.isCover { return [PageContent(index: 0, paragraphs: [])] }
+        let openingHeight = chapter.opening.map { openingMetrics(for: $0).height } ?? 0
+        return paginateByMeasuredHeight(
+            paragraphs: chapter.paragraphs,
+            geometry: MeasuredPageGeometry(
+                availableHeight: availableHeight, openingHeight: openingHeight,
+                paragraphSpacing: typography.paragraphSpacing
+            ),
+            lineUnit: typography.lineUnit
+        ) { text, index, startsParagraph in
+            let bodyHeight = chapter.style(for: index, using: typography).measuredHeight(
+                text, width: columnWidth, startsParagraph: startsParagraph, isChapterFirst: index == chapter.firstBodyParagraph
+            )
+            let bylineHeight = chapter.byline(after: index, fragment: text)
+                .map { headingHeight($0, role: .byline) } ?? 0
+            return bodyHeight + bylineHeight
+        }
+    }
 }
 
 @Observable
 final class ReaderScrollPosition {
-    @ObservationIgnored var segmentID: String?
-    @ObservationIgnored var paragraph: Int?
-    @ObservationIgnored var offset: CGFloat = 0
+    @ObservationIgnored private(set) var segmentID: String?
+    @ObservationIgnored private(set) var paragraph: Int?
+    @ObservationIgnored private(set) var offset: CGFloat = 0
+    @ObservationIgnored var retainedWord: Int?
     var progressWord = 0
+
+    func update(segmentID: String, paragraph: Int, offset: CGFloat, word: Int) {
+        if segmentID != self.segmentID || paragraph != self.paragraph || abs(offset - self.offset) >= 1 {
+            retainedWord = nil
+        }
+        self.segmentID = segmentID
+        self.paragraph = paragraph
+        self.offset = offset
+        self.progressWord = word
+    }
+
+    func reset() {
+        segmentID = nil
+        paragraph = nil
+        offset = 0
+        retainedWord = nil
+        progressWord = 0
+    }
 }
 
 struct ReaderProgressFooter: View {

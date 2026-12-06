@@ -136,7 +136,7 @@ struct SettingsView: View {
 
             Section("Highlights") {
                 highlightColorRow
-                Text("Used when you tap or drag-paint a word.")
+                Text("Used for word highlights and when you drag to highlight.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

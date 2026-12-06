@@ -12,6 +12,7 @@ struct ReaderView: View {
     @Environment(\.modelContext) var modelContext
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.libraryPresentationActive) private var libraryPresentationActive
     #if os(iOS) && !targetEnvironment(macCatalyst)
     @Environment(PhoneWatchTransfers.self) private var watchTransfers: PhoneWatchTransfers?
@@ -104,10 +105,14 @@ struct ReaderView: View {
     @State var annotationRevision: Int = 0
 
     private var readerPreferences = ReaderPreferences()
-    var paginated: Bool { !readerPreferences.scroll }
+    var paginated: Bool { !(readerGeometry?.scroll ?? readerPreferences.scroll) }
     @State private var readerSystemScheme: ColorScheme?
     private var readerScheme: ColorScheme { readerSystemScheme ?? colorScheme }
     var readerPalette: ReaderPalette { ReaderPalette(theme: readerPreferences.theme, scheme: readerScheme) }
+    var readerPaletteKey: String {
+        let theme = readerPreferences.theme
+        return theme == .system ? "system-\(readerScheme)" : theme.rawValue
+    }
     @AppStorage(AppSettings.readAlongModeKey) var readAlongModeRaw: String = AppSettings.initialReadAlongModeRaw()
     /// Three-way read-along mode (off / word / sentence). Replaces the old
     /// wordHighlighting bool; `initialReadAlongModeRaw` migrates it.
@@ -198,16 +203,13 @@ struct ReaderView: View {
     @State private var readerSlot: CGSize = .zero
     @State private var readerSlotAllowsSpread = false
     @State var paginationRevision = 0
+    @State private var paginationTask: Task<Void, Never>?
+    @State private var readerPages: [String: [PageContent]] = [:]
     @State private var readingAnchor: (segmentID: String, pageIndex: Int, word: Int)?
     #if targetEnvironment(macCatalyst)
     @State private var showChapterPicker = false
     @State private var showSleepTimer = false
     #endif
-    /// Memoized measured paginations, shared by page building, the read-along
-    /// lookup, and the flat-boundary count so a chapter is measured once per
-    /// geometry rather than on every page flip.
-    @State var paginationCache = PaginationCache()
-
     var body: some View {
         let reader = applySyncBackupPanels(to: applyAlertsAndSheets(to: readerEventLayer))
             .focusedSceneValue(\.readerModalActive, readerHasModal)
@@ -272,6 +274,7 @@ struct ReaderView: View {
             if readingAnchor?.segmentID != selectedSegmentID {
                 readingAnchor = nil
             }
+            if scrollPosition.segmentID != selectedSegmentID { scrollPosition.reset() }
             // This handler used to live on the long-dead `pageContent` view,
             // which meant it never registered: the restore flag latched true
             // forever (permanently disabling narration-follow) and chapter
@@ -336,6 +339,9 @@ struct ReaderView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { saveReadingPosition() }
         }
+        .onChange(of: voiceOverEnabled, initial: true) { _, enabled in
+            if enabled { iosChromeHidden = false }
+        }
         .onChange(of: alignment.partialRevision) { _, _ in
             // A partial map landed for the running job. Swap it in (only
             // when the job is THIS book's) so read-along and tap-to-play go
@@ -345,6 +351,7 @@ struct ReaderView: View {
             Task { await applyAlignmentMap(partial) }
         }
         .onDisappear {
+            paginationTask?.cancel()
             saveReadingPosition()
             #if targetEnvironment(macCatalyst)
             audiobookHandoff?.setReaderModal(false, for: book.id)
@@ -1137,7 +1144,7 @@ struct ReaderView: View {
                             LazyVStack(alignment: .leading, spacing: geometry.typography.paragraphSpacing) {
                                 ForEach(chapter.paragraphs.indices, id: \.self) { index in
                                     let text = chapter.paragraphs[index]
-                                    paragraphRow(text: text, segmentID: segment.id, paragraphIndex: index)
+                                    readerParagraph(text, index: index, segment: segment, chapter: chapter, geometry: geometry)
                                         .background {
                                             GeometryReader { row in
                                                 Color.clear.preference(
@@ -1170,13 +1177,14 @@ struct ReaderView: View {
                 .coordinateSpace(name: "reader-scroll")
                 .onPreferenceChange(ReaderScrollRowsKey.self) { rows in
                     guard let visible = rows.filter({ $0.value.maxY > 0 }).min(by: { $0.key < $1.key }) else { return }
-                    scrollPosition.segmentID = segment.id
-                    scrollPosition.paragraph = visible.key
-                    scrollPosition.offset = max(0, -visible.value.minY)
-                    scrollPosition.progressWord = chapter.paragraphStarts[visible.key]
+                    scrollPosition.update(
+                        segmentID: segment.id, paragraph: visible.key, offset: max(0, -visible.value.minY),
+                        word: chapter.paragraphStarts[visible.key]
+                    )
                 }
                 .onChange(of: activeScrollParagraph) { _, paragraph in
                     guard let paragraph else { return }
+                    scrollPosition.retainedWord = nil
                     withAnimation(.easeInOut(duration: 0.35)) {
                         proxy.scrollTo(paragraph, anchor: .center)
                     }
@@ -1192,6 +1200,13 @@ struct ReaderView: View {
                             guard !Task.isCancelled else { return }
                             proxy.scrollTo("word-anchor", anchor: .top)
                         }
+                        // ScrollView reports the actual viewport after the
+                        // programmatic jump. Subsequent wheel, key, and touch
+                        // movement supersede this exact restored word.
+                        do { try await Task.sleep(for: .milliseconds(45)) }
+                        catch { return }
+                        scrollPosition.retainedWord = target
+                        scrollTargetWord = nil
                     } else if let paragraph = activeScrollParagraph {
                         proxy.scrollTo(paragraph, anchor: .center)
                     }
@@ -1204,6 +1219,7 @@ struct ReaderView: View {
                     activeScrollParagraph = nil
                     scrollTargetWord = nil
                 }
+                scrollPosition.retainedWord = nil
             })
         }
     }
@@ -1223,11 +1239,10 @@ struct ReaderView: View {
                     }
                     VStack(alignment: .leading, spacing: geometry.typography.paragraphSpacing) {
                         ForEach(page.paragraphs) { paragraph in
-                            paragraphRow(
-                                text: paragraph.text,
-                                segmentID: segment.id,
-                                paragraphIndex: paragraph.originalIndex,
-                                chunkWordOffset: paragraph.wordOffsetWithinParagraph
+                            readerParagraph(
+                                paragraph.text, index: paragraph.originalIndex,
+                                offset: paragraph.wordOffsetWithinParagraph, segment: segment,
+                                chapter: chapter, geometry: geometry
                             )
                         }
                     }
@@ -1280,9 +1295,23 @@ struct ReaderView: View {
         }
     }
 
+    private func readerParagraph(
+        _ text: String, index: Int, offset: Int = 0, segment: TextSegment,
+        chapter: ReaderChapter, geometry: ReaderGeometry
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            paragraphRow(text: text, segmentID: segment.id, paragraphIndex: index, chunkWordOffset: offset)
+            if let byline = chapter.byline(after: index, fragment: text) {
+                Text(byline)
+                    .font(Font(geometry.typography.font(for: .byline)))
+                    .foregroundStyle(readerPalette.muted)
+                    .frame(height: geometry.headingHeight(byline, role: .byline), alignment: .topLeading)
+            }
+        }
+    }
+
     private var readerConfigurationKey: String {
         [
-            readerPreferences.theme.rawValue, readerScheme == .dark ? "dark" : "light",
             readerPreferences.font.rawValue, String(readerPreferences.size),
             String(readerPreferences.lineSpacing), String(Double(readerPreferences.margins.fraction)),
             String(readerPreferences.justify), String(readerPreferences.indent),
@@ -1302,60 +1331,65 @@ struct ReaderView: View {
         return columnWidth >= ReaderGeometry.averageCharacterWidth(in: readerTypography.font) * 45
     }
 
-    /// Both page modes are measured using the committed page slot. Capture the
-    /// outgoing word before changing any geometry, including when the control
-    /// bars change the room available to the page.
-    func updateReaderGeometry(slot: CGSize, allowSpread: Bool) {
+    /// Keep the old pages interactive while the replacement is measured.
+    /// Layout and the flat page sequence commit together with the latest word.
+    func updateReaderGeometry(slot: CGSize, allowSpread: Bool, force: Bool = false) {
         let slot = CGSize(width: slot.width.rounded(.down), height: slot.height.rounded(.down))
         guard slot.width > 1, slot.height > 1 else { return }
         readerSlot = slot
         readerSlotAllowsSpread = allowSpread
-        let spread = paginated && allowSpread && canUseReaderSpread(in: slot)
+        paginationTask?.cancel()
+        let scroll = readerPreferences.scroll
+        let spread = !scroll && allowSpread && canUseReaderSpread(in: slot)
         let area = CGSize(width: slot.width / (spread ? 2 : 1), height: slot.height)
         let configuration = readerConfigurationKey
-        guard readerGeometry?.area != area || flatBoundariesUseSpread != spread
+        guard force || readerGeometry?.area != area || flatBoundariesUseSpread != spread
                 || readerGeometry?.configuration != configuration else { return }
-
-        let wasScroll = readerGeometry?.scroll == true
-        let anchor = wasScroll ? currentScrollWord() : (stableReadingWord ?? currentPageFirstWord())
-        if !wasScroll && !paginated { scrollPosition.segmentID = nil }
-        readerGeometry = ReaderGeometry(
+        let geometry = ReaderGeometry(
             area: area, marginFraction: readerPreferences.margins.fraction,
-            typography: readerTypography, scroll: !paginated, configuration: configuration
+            typography: readerTypography, scroll: scroll, configuration: configuration
         )
-        flatBoundariesUseSpread = spread
-        rebuildReaderPages(keeping: anchor)
-        if !paginated, let anchor { scrollTargetWord = anchor }
-        restoreProgressIfReady()
-        if didRestoreProgress, anchor != nil { saveReadingPosition(wordOverride: anchor) }
+        let orderedIDs = (leadingCoverSegment.map { [$0.id] } ?? []) + segments.map(\.id)
+        guard !orderedIDs.isEmpty else {
+            readerGeometry = geometry
+            return
+        }
+        let chapterID = currentSegment?.id
+        let chapters = readerChapters
+        let prioritize = chapterID.map { selected in [selected] + orderedIDs.filter { $0 != selected } } ?? orderedIDs
+        let debounce = readerGeometry.map { $0.configuration != configuration } ?? false
+        paginationTask = Task {
+            if debounce {
+                do { try await Task.sleep(for: .milliseconds(120)) }
+                catch { return }
+            }
+            let pagination = Task.detached(priority: .userInitiated) { () -> [String: [PageContent]]? in
+                var pages: [String: [PageContent]] = [:]
+                for id in prioritize {
+                    guard !Task.isCancelled else { return nil }
+                    if let chapter = chapters[id] { pages[id] = geometry.pages(for: chapter) }
+                }
+                return pages
+            }
+            let result = await withTaskCancellationHandler {
+                await pagination.value
+            } onCancel: {
+                pagination.cancel()
+            }
+            guard !Task.isCancelled, let result else { return }
+            commitReaderPages(result, orderedIDs: orderedIDs, geometry: geometry, spread: spread)
+        }
     }
 
     func paginatedPages(for segment: TextSegment) -> [PageContent] {
-        guard let chapter = readerChapters[segment.id], let geometry = readerGeometry else { return [] }
-        return paginationCache.pages(forKey: segment.id) {
-            if chapter.isCover { return [PageContent(index: 0, paragraphs: [])] }
-            let openingHeight = chapter.opening.map { geometry.openingMetrics(for: $0).height } ?? 0
-            return paginateByMeasuredHeight(
-                paragraphs: chapter.paragraphs,
-                geometry: MeasuredPageGeometry(
-                    availableHeight: geometry.availableHeight,
-                    openingHeight: openingHeight,
-                    paragraphSpacing: geometry.typography.paragraphSpacing
-                ),
-                lineUnit: geometry.typography.lineUnit
-            ) { text, index, startsParagraph in
-                chapter.style(for: index, using: geometry.typography).measuredHeight(
-                    text, width: geometry.columnWidth, startsParagraph: startsParagraph,
-                    isChapterFirst: index == chapter.firstBodyParagraph
-                )
-            }
-        }
+        readerPages[segment.id] ?? []
     }
 
     private func currentScrollWord() -> Int? {
         if let scrollTargetWord { return scrollTargetWord }
         guard let segmentID = selectedSegmentID, let chapter = readerChapters[segmentID],
               let geometry = readerGeometry else { return scrollTargetWord }
+        if let retained = scrollPosition.retainedWord { return retained }
         if scrollPosition.segmentID == segmentID,
            let index = scrollPosition.paragraph, chapter.paragraphs.indices.contains(index) {
             let style = chapter.style(for: index, using: geometry.typography)
@@ -1364,7 +1398,7 @@ struct ReaderView: View {
                 offset: scrollPosition.offset, isChapterFirst: index == chapter.firstBodyParagraph
             )
         }
-        return 0
+        return stableReadingWord ?? currentPageFirstWord()
     }
 
     @ViewBuilder
@@ -2026,7 +2060,7 @@ struct ReaderView: View {
         #endif
         await loadSegments()
         guard !Task.isCancelled else { return }
-        rebuildReaderPages(keeping: nil)
+        updateReaderGeometry(slot: readerSlot, allowSpread: readerSlotAllowsSpread, force: true)
         audio.present(book: book, backgroundMode: backgroundAudioEnabled)
         await loadAlignmentIfPresent()
         guard !Task.isCancelled else { return }
@@ -2038,7 +2072,7 @@ struct ReaderView: View {
     }
 
     private func restoreProgressIfReady() {
-        guard readerDataLoaded, readerGeometry != nil, !didRestoreProgress, !segments.isEmpty else { return }
+        guard readerDataLoaded, !flatPageBoundaries.isEmpty, !didRestoreProgress else { return }
         restoreProgress()
         didRestoreProgress = true
     }
@@ -2049,17 +2083,25 @@ struct ReaderView: View {
         return anchor.word
     }
 
-    private func rebuildReaderPages(keeping anchor: Int?) {
-        guard readerGeometry != nil else { return }
-        paginationCache.invalidateAll()
+    private func commitReaderPages(
+        _ pages: [String: [PageContent]], orderedIDs: [String], geometry: ReaderGeometry, spread: Bool
+    ) {
+        let wasScroll = readerGeometry?.scroll == true
+        let anchor = wasScroll ? currentScrollWord() : (stableReadingWord ?? currentPageFirstWord())
+        if !wasScroll && geometry.scroll { scrollPosition.reset() }
+        readerGeometry = geometry
+        readerPages = pages
+        flatBoundariesUseSpread = spread
+        flatPageBoundaries = orderedIDs.map { ($0, pages[$0]?.count ?? 0) }
         paginationRevision &+= 1
-        flatPageBoundaries = segments.map { ($0.id, paginatedPages(for: $0).count) }
-        if let cover = leadingCoverSegment { flatPageBoundaries.insert((cover.id, 1), at: 0) }
-        if let anchor, let segment = currentSegment,
+        if didRestoreProgress, let anchor, let segment = currentSegment,
            let page = pageIndex(forWordIndex: anchor, in: segment) {
             readingAnchor = (segment.id, page, anchor)
             currentPageIndex = page
+            if geometry.scroll { scrollTargetWord = anchor }
+            saveReadingPosition(wordOverride: anchor)
         }
+        restoreProgressIfReady()
     }
 
     /// Total flat page count across every chapter at the current budget.
