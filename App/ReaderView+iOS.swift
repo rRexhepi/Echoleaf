@@ -289,15 +289,13 @@ extension ReaderView {
             .animation(.easeInOut(duration: 0.22), value: iosSidebarVisible)
             .ignoresSafeArea(.keyboard)
         }
-        #if targetEnvironment(macCatalyst)
-        .navigationTitle(book.title)
-        #else
+        #if !targetEnvironment(macCatalyst)
         .navigationTitle("")
         #endif
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $iosShowSettings) {
             #if targetEnvironment(macCatalyst)
-            MacSettingsSheet()
+            MacSettingsSheet(tipJar: tipJar)
             #else
             iosSettingsSheet
             #endif

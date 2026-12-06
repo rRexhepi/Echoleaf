@@ -23,6 +23,9 @@ struct ReaderView: View {
 
     @Environment(\.modelContext) var modelContext
     @Environment(\.colorScheme) var colorScheme
+    #if targetEnvironment(macCatalyst)
+    @Environment(TipJar.self) var tipJar
+    #endif
 
     @State var segments: [TextSegment] = []
     @State var selectedSegmentID: String?
@@ -263,7 +266,12 @@ struct ReaderView: View {
     private var readerEventLayer: some View {
         readerLayout
             .background(Theme.canvas)
+            #if targetEnvironment(macCatalyst)
+            // The iPad-style navigation bar sits below the native window title.
+            .navigationTitle(UIDevice.current.userInterfaceIdiom == .mac ? book.title : "")
+            #else
             .navigationTitle(book.title)
+            #endif
         .background {
             // Engine ticks `currentTime` at 30 Hz; isolating the read
             // here keeps it out of `ReaderView.body`, which would
