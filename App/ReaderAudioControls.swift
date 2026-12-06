@@ -3,37 +3,76 @@ import SwiftUI
 import InkAndEchoCore
 
 struct ReaderFloatingAudioControls: View {
-    @Environment(AudioCoordinator.self) private var audio
+    @ScaledMetric(relativeTo: .body) private var playSize: CGFloat = 34
 
     let bookID: UUID
     let palette: ReaderPalette
+    let isVisible: Bool
     let onExpand: () -> Void
 
     var body: some View {
-        let state = audio.engine.state
-        if audio.loadedBookID == bookID && (state == .playing || state == .paused) {
-            HStack(spacing: 3) {
-                ReaderTransport(bookID: bookID, palette: palette, playSize: 34, spacing: 0)
-                ReaderAudioScrubber(bookID: bookID, palette: palette, compact: true)
-                    .frame(width: 54)
-                Button(action: onExpand) {
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.muted)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+        HStack(spacing: 3) {
+            ReaderTransport(bookID: bookID, palette: palette, playSize: playSize, spacing: 0, compact: true)
+            Color.clear.frame(width: 54, height: 44)
+                .overlay {
+                    if isVisible {
+                        ReaderAudioScrubber(bookID: bookID, palette: palette, compact: true)
+                    }
                 }
-                .readerButtonStyle(ink: palette.ink)
-                .accessibilityLabel("Show audio controls")
-                .help("Show audio controls")
+            Button(action: onExpand) {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.muted)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            .padding(.horizontal, 4)
-            .frame(height: 50)
-            .background(palette.chrome, in: Capsule())
-            .overlay { Capsule().strokeBorder(palette.line, lineWidth: 1).allowsHitTesting(false) }
-            .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
-            .padding(.vertical, 6)
+            .readerButtonStyle(ink: palette.ink)
+            .accessibilityLabel("Show audio controls")
+            .help("Show audio controls")
         }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 3)
+        .background(palette.chrome, in: Capsule())
+        .overlay { Capsule().strokeBorder(palette.line, lineWidth: 1).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+        .padding(.vertical, 6)
+        .opacity(isVisible ? 1 : 0)
+        .allowsHitTesting(isVisible)
+        .accessibilityHidden(!isVisible)
+    }
+}
+
+struct ReaderSwitchToAudiobookBar: View {
+    @ScaledMetric(relativeTo: .subheadline) private var scaledTitleSize: CGFloat = 14
+
+    let palette: ReaderPalette
+    let loadedTitle: String
+    let immersive: Bool
+    let onSwitch: () -> Void
+
+    var body: some View {
+        Button(action: onSwitch) {
+            HStack(spacing: 10) {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(palette.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Play this audiobook")
+                        .font(.system(size: immersive ? scaledTitleSize : 14, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                    Text("“\(loadedTitle)” is playing")
+                        .font(.caption)
+                        .foregroundStyle(palette.muted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .readerAudioChrome(palette)
+            .contentShape(Rectangle())
+        }
+        .readerButtonStyle(ink: palette.ink)
     }
 }
 
@@ -75,7 +114,10 @@ struct ReaderAudioPanel: View {
     }
 
     private var transport: some View {
-        ReaderTransport(bookID: bookID, palette: palette, playSize: compact ? 34 : 52, spacing: compact ? 0 : 20)
+        ReaderTransport(
+            bookID: bookID, palette: palette, playSize: compact ? 34 : 52, spacing: compact ? 0 : 20,
+            compact: compact
+        )
     }
 
     private var scrubber: some View {
@@ -220,6 +262,7 @@ private struct ReaderTransport: View {
     let palette: ReaderPalette
     let playSize: CGFloat
     let spacing: CGFloat
+    let compact: Bool
 
     private var isPlaying: Bool { audio.engine.state == .playing }
 
@@ -262,7 +305,7 @@ private struct ReaderTransport: View {
             skipTapCount += 1
         } label: {
             Image(systemName: forward ? "goforward.15" : "gobackward.15")
-                .font(.system(size: playSize > 34 ? 23 : 18))
+                .font(.system(size: compact ? 18 : 23))
                 .foregroundStyle(palette.ink)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())

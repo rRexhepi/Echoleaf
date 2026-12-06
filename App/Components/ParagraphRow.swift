@@ -151,15 +151,7 @@ struct ParagraphRow: View {
     }
 
     private var wordRanges: [(Int, NSRange)] {
-        let source = text as NSString
-        var start = 0
-        return tokenizeWords(text).enumerated().map { index, word in
-            // Use the aligner's separator set, including zero-width spaces.
-            let search = NSRange(location: start, length: source.length - start)
-            let range = source.range(of: word, options: .literal, range: search)
-            start = NSMaxRange(range)
-            return (index, range)
-        }
+        Array(readerWordRanges(in: text).enumerated())
     }
 
     private func sentenceRange(_ activeWord: Int?, words: [(Int, NSRange)]) -> NSRange? {

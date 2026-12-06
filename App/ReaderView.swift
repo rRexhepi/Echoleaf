@@ -161,7 +161,7 @@ struct ReaderView: View {
     /// reads these, so writes — which arrive per touch-move event from the
     /// scroll-suspension gesture — must not invalidate the view tree.
     @State var followState = FollowState()
-    @State var activeScrollParagraph: Int?
+    @State private var scrollFollowTarget: ReaderScrollFollowTarget?
     @State private var scrollPosition = ReaderScrollPosition()
     @State private var scrollTargetWord: Int?
     @State private var scrollSaveTask: Task<Void, Never>?
@@ -202,6 +202,8 @@ struct ReaderView: View {
     @State var flatPageBoundaries: [(segmentID: String, count: Int)] = []
     @State var flatBoundariesUseSpread: Bool = false
     @State private var readerGeometry: ReaderGeometry?
+    @State var readerAudioClearance: CGFloat?
+    var attachedAudioClearance: CGFloat? { book.audiobookFileURL == nil ? 0 : readerAudioClearance }
     @State private var readerSlot: CGSize = .zero
     @State private var readerSlotAllowsSpread = false
     @State var paginationRevision = 0
@@ -293,7 +295,7 @@ struct ReaderView: View {
                 // the user moved elsewhere, so a pause at the (still
                 // narrating) armed sentence would read as broken playback.
                 currentPageIndex = 0
-                activeScrollParagraph = nil
+                scrollFollowTarget = nil
                 scrollTargetWord = nil
                 followState.suspendedUntil = Date().addingTimeInterval(4)
                 audio.disarmShadowing()
@@ -1157,6 +1159,13 @@ struct ReaderView: View {
                                             }
                                         }
                                         .overlay(alignment: .topLeading) {
+                                            if let target = scrollFollowTarget, target.segmentID == segment.id,
+                                               target.paragraph == index {
+                                                Color.clear.frame(width: 1, height: 1)
+                                                    .id("follow-line")
+                                                    .padding(.top, target.lineOffset)
+                                                    .allowsHitTesting(false)
+                                            }
                                             if let target = scrollTargetWord,
                                                chapter.paragraphIndex(for: target) == index {
                                                 Color.clear.frame(width: 1, height: 1)
@@ -1182,8 +1191,14 @@ struct ReaderView: View {
                         }
                     }
                 }
+                .contentMargins(.bottom, geometry.audioClearance, for: .scrollContent)
                 .coordinateSpace(name: "reader-scroll")
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    scrollPosition.viewportHeight = height
+                }
                 .onPreferenceChange(ReaderScrollRowsKey.self) { rows in
+                    guard selectedSegmentID == segment.id else { return }
+                    scrollPosition.rowFrames = rows
                     guard let visible = rows.filter({ $0.value.maxY > 0 }).min(by: { $0.key < $1.key }) else { return }
                     scrollPosition.update(
                         segmentID: segment.id, paragraph: visible.key, offset: max(0, -visible.value.minY),
@@ -1198,10 +1213,19 @@ struct ReaderView: View {
                         saveReadingPosition()
                     }
                 }
-                .onChange(of: activeScrollParagraph, initial: true) { _, paragraph in
-                    guard let paragraph, scrollTargetWord == nil else { return }
+                .task(id: scrollFollowTarget) {
+                    guard let target = scrollFollowTarget, target.segmentID == segment.id,
+                          scrollTargetWord == nil else { return }
+                    if scrollPosition.rowFrames[target.paragraph] == nil {
+                        // A lazy row must exist before ScrollViewReader can find its line.
+                        proxy.scrollTo(target.paragraph, anchor: .top)
+                        await Task.yield()
+                    }
+                    guard !Task.isCancelled else { return }
                     withAnimation(.easeInOut(duration: 0.35)) {
-                        proxy.scrollTo(paragraph, anchor: .center)
+                        let height = scrollPosition.viewportHeight
+                        let readableCenter = max(0, (height - geometry.audioClearance) / 2)
+                        proxy.scrollTo("follow-line", anchor: UnitPoint(x: 0.5, y: readableCenter / max(1, height)))
                     }
                 }
                 .task(id: "\(paginationRevision)-\(scrollTargetWord ?? -1)") {
@@ -1224,36 +1248,74 @@ struct ReaderView: View {
     func markReaderScrollInteraction() {
         followState.suspendedUntil = Date().addingTimeInterval(4)
         if scrollTargetWord != nil { scrollTargetWord = nil }
-        if activeScrollParagraph != nil { activeScrollParagraph = nil }
+        if scrollFollowTarget != nil { scrollFollowTarget = nil }
+    }
+
+    private func followScrollWord(_ word: Int, segment: TextSegment) {
+        guard let geometry = readerGeometry, let chapter = readerChapters[segment.id],
+              let index = chapter.paragraphIndex(for: word) else { return }
+        let row = scrollPosition.segmentID == segment.id ? scrollPosition.rowFrames[index] : nil
+        let readableHeight = max(1, scrollPosition.viewportHeight - geometry.audioClearance)
+        if let row, row.minY >= 0, row.maxY <= readableHeight { return }
+
+        // Most ticks land in a fully visible row. Measure only when it is
+        // clipped or offscreen, and keep the current paragraph's line map.
+        let key = ReaderScrollLineKey(segmentID: segment.id, paragraph: index, revision: paginationRevision)
+        if followState.scrollLines?.key != key {
+            let text = chapter.paragraphs[index]
+            let style = chapter.style(for: index, using: geometry.typography)
+            followState.scrollLines = ReaderScrollLines(
+                key: key, words: style.wordLineRects(
+                    in: text, width: geometry.columnWidth, isChapterFirst: index == chapter.firstBodyParagraph
+                ), sentences: ReadAlongText.sentenceWordRanges(in: text)
+            )
+        }
+        let localWord = word - chapter.paragraphStarts[index]
+        guard let lines = followState.scrollLines, lines.words.indices.contains(localWord) else { return }
+        var bounds = lines.words[localWord]
+        if rowHighlightMode(for: segment.id) == .sentence,
+           let sentence = lines.sentences.first(where: { ($0.start..<$0.end).contains(localWord) }),
+           lines.words.indices.contains(sentence.start), lines.words.indices.contains(sentence.end - 1) {
+            let sentenceBounds = lines.words[sentence.start].union(lines.words[sentence.end - 1])
+            if sentenceBounds.height <= readableHeight { bounds = sentenceBounds }
+        }
+        if let row, row.minY + bounds.minY >= 0, row.minY + bounds.maxY <= readableHeight { return }
+
+        scrollTargetWord = nil
+        let target = ReaderScrollFollowTarget(segmentID: segment.id, paragraph: index, lineOffset: bounds.midY)
+        if scrollFollowTarget != target { scrollFollowTarget = target }
     }
 
     @ViewBuilder
     func pageSurface(segment: TextSegment, page: PageContent, pageIndex: Int) -> some View {
         if let chapter = readerChapters[segment.id], let geometry = readerGeometry {
-            if chapter.isCover, let cover = readerCoverImage {
-                fittedReaderCover(cover)
-                    .padding(.horizontal, geometry.horizontalMargin)
-                    .padding(.vertical, geometry.verticalPadding)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    if pageIndex == 0 {
-                        chapterOpening(chapter, geometry: geometry)
-                    }
-                    VStack(alignment: .leading, spacing: geometry.typography.paragraphSpacing) {
-                        ForEach(page.paragraphs) { paragraph in
-                            readerParagraph(
-                                paragraph.text, index: paragraph.originalIndex,
-                                offset: paragraph.wordOffsetWithinParagraph, segment: segment,
-                                chapter: chapter, geometry: geometry
-                            )
+            Group {
+                if chapter.isCover, let cover = readerCoverImage {
+                    fittedReaderCover(cover)
+                        .padding(.horizontal, geometry.horizontalMargin)
+                        .padding(.vertical, geometry.verticalPadding)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if pageIndex == 0 {
+                            chapterOpening(chapter, geometry: geometry)
+                        }
+                        VStack(alignment: .leading, spacing: geometry.typography.paragraphSpacing) {
+                            ForEach(page.paragraphs) { paragraph in
+                                readerParagraph(
+                                    paragraph.text, index: paragraph.originalIndex,
+                                    offset: paragraph.wordOffsetWithinParagraph, segment: segment,
+                                    chapter: chapter, geometry: geometry
+                                )
+                            }
                         }
                     }
+                    .frame(width: geometry.columnWidth, alignment: .leading)
+                    .padding(.vertical, geometry.verticalPadding)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
-                .frame(width: geometry.columnWidth, alignment: .leading)
-                .padding(.vertical, geometry.verticalPadding)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
+            .padding(.bottom, geometry.audioClearance)
         }
     }
 
@@ -1346,15 +1408,17 @@ struct ReaderView: View {
         guard slot.width > 1, slot.height > 1 else { return }
         readerSlot = slot
         readerSlotAllowsSpread = allowSpread
+        guard let audioClearance = attachedAudioClearance else { return }
         paginationTask?.cancel()
         let scroll = readerPreferences.scroll
         let spread = !scroll && allowSpread && canUseReaderSpread(in: slot)
         let area = CGSize(width: slot.width / (spread ? 2 : 1), height: slot.height)
         let configuration = readerConfigurationKey
         guard force || readerPages.isEmpty || readerGeometry?.area != area || flatBoundariesUseSpread != spread
+                || readerGeometry?.audioClearance != audioClearance
                 || readerGeometry?.configuration != configuration else { return }
         let geometry = ReaderGeometry(
-            area: area, marginFraction: readerPreferences.margins.fraction,
+            area: area, audioClearance: audioClearance, marginFraction: readerPreferences.margins.fraction,
             typography: readerTypography, scroll: scroll, configuration: configuration
         )
         let orderedIDs = (leadingCoverSegment.map { [$0.id] } ?? []) + segments.map(\.id)
@@ -1706,7 +1770,7 @@ struct ReaderView: View {
     }
 
     /// Keep the narrated word on screen while audio plays. Paginated: snap the
-    /// curl to the page holding the active word. Scroll: center its paragraph.
+    /// curl to the page holding the active word. Scroll: keep its line visible.
     /// Gated so it never fights a manual turn, a drag, or a restore.
     func followNarration() {
         #if os(iOS)
@@ -1735,7 +1799,7 @@ struct ReaderView: View {
             } else {
                 selectedSegmentID = target.id
                 scrollTargetWord = nil
-                activeScrollParagraph = paragraphIndex(forWordIndex: aw.wordIndex, in: target)
+                followScrollWord(aw.wordIndex, segment: target)
             }
             return
         }
@@ -1755,12 +1819,8 @@ struct ReaderView: View {
             guard !visible.contains(targetGlobal) else { return }
             followState.drivenPage = targetPage
             currentPageIndex = targetPage
-        } else if let paraIdx = paragraphIndex(forWordIndex: aw.wordIndex, in: segment) {
-            if let anchor = scrollTargetWord {
-                guard paragraphIndex(forWordIndex: anchor, in: segment) != paraIdx else { return }
-                scrollTargetWord = nil
-            }
-            activeScrollParagraph = paraIdx
+        } else {
+            followScrollWord(aw.wordIndex, segment: segment)
         }
         #endif
     }
@@ -2112,7 +2172,7 @@ struct ReaderView: View {
             readingAnchor = (segment.id, page, anchor)
             currentPageIndex = page
             if geometry.scroll {
-                activeScrollParagraph = nil
+                scrollFollowTarget = nil
                 scrollTargetWord = anchor
                 followState.suspendedUntil = Date().addingTimeInterval(4)
             }
@@ -2771,6 +2831,25 @@ final class FollowState {
     /// The page the last follow-driven turn targeted; consumed by the
     /// `currentPageIndex` onChange so manual turns stay distinguishable.
     var drivenPage: Int?
+    var scrollLines: ReaderScrollLines?
+}
+
+struct ReaderScrollFollowTarget: Equatable {
+    let segmentID: String
+    let paragraph: Int
+    let lineOffset: CGFloat
+}
+
+struct ReaderScrollLineKey: Equatable {
+    let segmentID: String
+    let paragraph: Int
+    let revision: Int
+}
+
+struct ReaderScrollLines {
+    let key: ReaderScrollLineKey
+    let words: [CGRect]
+    let sentences: [(start: Int, end: Int)]
 }
 
 /// Word→paragraph and word→page lookup tables for one (chapter, budget),

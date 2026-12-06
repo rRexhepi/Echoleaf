@@ -49,6 +49,30 @@ import Testing
     #expect(pages.flatMap(\.paragraphs).flatMap { tokenizeWords($0.text) } == tokenizeWords(paragraph))
 }
 
+@Test func measuredReaderBottomClearanceMovesLinesWithoutDroppingWords() throws {
+    let words = (0..<120).map { "word\($0)" }
+    let paragraphs = [words.joined(separator: " ")]
+    func pages(height: CGFloat) -> [PageContent] {
+        paginateByMeasuredHeight(
+            paragraphs: paragraphs, geometry: MeasuredPageGeometry(availableHeight: height, paragraphSpacing: 0),
+            lineUnit: 10
+        ) { text, _, _ in
+            ceil(Double(tokenizeWords(text).count) / 5) * 10
+        }
+    }
+
+    let fullHeight = pages(height: 80)
+    let reducedHeight = pages(height: 60)
+    #expect(fullHeight[0].paragraphs[0].text == words.prefix(40).joined(separator: " "))
+    #expect(reducedHeight[0].paragraphs[0].text == words.prefix(30).joined(separator: " "))
+    #expect(reducedHeight.flatMap(\.paragraphs).flatMap { tokenizeWords($0.text) } == words)
+
+    let savedWord = fullHeight[2].firstWord(paragraphStarts: [0])
+    let starts = reducedHeight.map { $0.firstWord(paragraphStarts: [0]) }
+    let restoredPage = try #require(readerContainerIndex(for: savedWord, starts: starts))
+    #expect(reducedHeight[restoredPage].paragraphs.flatMap { tokenizeWords($0.text) }.contains(words[savedWord]))
+}
+
 @Test func cancelledReflowDiscardsPartialPages() {
     let paragraphs = Array(repeating: "A short paragraph.", count: 20)
     var measuredFragments = 0

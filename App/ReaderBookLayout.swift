@@ -104,6 +104,7 @@ struct ReaderChapter: Sendable {
 
 struct ReaderGeometry: Sendable {
     let area: CGSize
+    let audioClearance: CGFloat
     let marginFraction: CGFloat
     let typography: ReaderBodyStyle
     let scroll: Bool
@@ -114,7 +115,7 @@ struct ReaderGeometry: Sendable {
     var columnWidth: CGFloat {
         max(1, min(area.width - 2 * horizontalMargin, Self.averageCharacterWidth(in: typography.font) * 65))
     }
-    var availableHeight: CGFloat { max(1, area.height - 2 * verticalPadding - 4) }
+    var availableHeight: CGFloat { max(1, area.height - audioClearance - 2 * verticalPadding - 4) }
 
     static func averageCharacterWidth(in font: UIFont) -> CGFloat {
         let sample = "It was a large lovely garden, with soft green grass and flowers."
@@ -179,6 +180,8 @@ final class ReaderScrollPosition {
     @ObservationIgnored private(set) var segmentID: String?
     @ObservationIgnored private(set) var paragraph: Int?
     @ObservationIgnored private(set) var offset: CGFloat = 0
+    @ObservationIgnored var rowFrames: [Int: CGRect] = [:]
+    @ObservationIgnored var viewportHeight: CGFloat = 0
     var progressWord = 0
 
     func update(segmentID: String, paragraph: Int, offset: CGFloat, word: Int) {
@@ -192,6 +195,7 @@ final class ReaderScrollPosition {
         segmentID = nil
         paragraph = nil
         offset = 0
+        rowFrames = [:]
         progressWord = 0
     }
 }

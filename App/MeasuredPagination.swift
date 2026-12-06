@@ -121,20 +121,22 @@ struct ReaderBodyStyle: Sendable {
 
     func lineOffset(in text: String, width: CGFloat, word: Int, isChapterFirst: Bool) -> CGFloat {
         guard word > 0 else { return 0 }
-        let words = tokenizeWords(text)
-        guard words.indices.contains(word) else { return 0 }
-        var position = text.startIndex
-        for (index, token) in words.prefix(word + 1).enumerated() {
-            guard let range = text.range(of: token, range: position..<text.endIndex) else { return 0 }
-            position = range.upperBound
-            if index == word {
-                let layout = layout(for: text, width: width, startsParagraph: true, isChapterFirst: isChapterFirst)
-                let character = NSRange(range, in: text).location
-                let glyph = layout.manager.glyphIndexForCharacter(at: character)
-                return layout.manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
-            }
+        let ranges = readerWordRanges(in: text)
+        guard ranges.indices.contains(word) else { return 0 }
+        let layout = layout(for: text, width: width, startsParagraph: true, isChapterFirst: isChapterFirst)
+        let glyph = layout.manager.glyphIndexForCharacter(at: ranges[word].location)
+        return layout.manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
+    }
+
+    func wordLineRects(in text: String, width: CGFloat, isChapterFirst: Bool) -> [CGRect] {
+        let layout = layout(for: text, width: width, startsParagraph: true, isChapterFirst: isChapterFirst)
+        return readerWordRanges(in: text).map { range in
+            let glyphs = layout.manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return .zero }
+            let first = layout.manager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let last = layout.manager.lineFragmentRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)
+            return first.union(last)
         }
-        return 0
     }
 
     private func layout(
@@ -151,6 +153,18 @@ struct ReaderBodyStyle: Sendable {
         storage.addLayoutManager(manager)
         manager.ensureLayout(for: container)
         return (storage, manager, container, cap?.height ?? 0)
+    }
+}
+
+func readerWordRanges(in text: String) -> [NSRange] {
+    let source = text as NSString
+    var start = 0
+    return tokenizeWords(text).map { word in
+        // Use the aligner's separator set, including zero-width spaces.
+        let search = NSRange(location: start, length: source.length - start)
+        let range = source.range(of: word, options: .literal, range: search)
+        start = NSMaxRange(range)
+        return range
     }
 }
 

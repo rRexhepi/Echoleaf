@@ -12,8 +12,8 @@ extension ReaderView {
                 && (readerRunsOnMac || geometry.size.height < 520)
 
             VStack(spacing: 0) {
-                // Control visibility never feeds the unpadded page slot.
-                // Shown bars cover the page margins and may cover text.
+                // The full chrome remains an overlay. The attached-audio
+                // strip is measured independently of which controls are shown.
                 iosPageContent(allowSpread: readerRunsOnMac
                     || (readerUsesRail && geometry.size.width > geometry.size.height))
                     .overlay(alignment: .leading) {
@@ -29,17 +29,7 @@ extension ReaderView {
                         }
                     }
                     .overlay(alignment: .bottom) {
-                        VStack(spacing: 0) {
-                            if iosChromeHidden && audioIsThisBook && attachProgress == nil {
-                                ReaderFloatingAudioControls(
-                                    bookID: book.id,
-                                    palette: readerPalette,
-                                    onExpand: toggleReaderChrome
-                                )
-                            }
-                            readerNotices
-                            readerAudioFooter(canExpandRail: canExpandRail, compactPanel: compactPanel)
-                        }
+                        readerBottomOverlay(canExpandRail: canExpandRail, compactPanel: compactPanel)
                     }
                 ZStack {
                     Color.clear.frame(height: 44).allowsHitTesting(false)
@@ -113,7 +103,7 @@ extension ReaderView {
             let slot = CGSize(width: geometry.size.width.rounded(.down), height: geometry.size.height.rounded(.down))
             pageSlot
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .task(id: ReaderSlot(size: slot, allowSpread: allowSpread)) {
+                .task(id: ReaderSlot(size: slot, allowSpread: allowSpread, audioClearance: attachedAudioClearance)) {
                     #if targetEnvironment(macCatalyst)
                     if paginationRevision != 0 {
                         do { try await Task.sleep(for: .milliseconds(150)) }
@@ -434,6 +424,40 @@ extension ReaderView {
 
     private var readerChromeRule: some View { readerPalette.line.allowsHitTesting(false) }
 
+    private func readerBottomOverlay(canExpandRail: Bool, compactPanel: Bool) -> some View {
+        let showSwitch = iosChromeHidden && attachProgress == nil && showSwitchToAudioBar
+        let showFloating = iosChromeHidden && attachProgress == nil && audioIsThisBook
+            && (engine.state == .playing || engine.state == .paused)
+        return ZStack(alignment: .bottom) {
+            if book.audiobookFileURL != nil {
+                // Both controls keep their intrinsic height even when hidden.
+                // The taller one sets a single strip for this width and text size.
+                ZStack(alignment: .bottom) {
+                    ReaderFloatingAudioControls(
+                        bookID: book.id, palette: readerPalette, isVisible: showFloating, onExpand: toggleReaderChrome
+                    )
+                    switchToAudiobookBar(immersive: true)
+                        .opacity(showSwitch ? 1 : 0)
+                        .allowsHitTesting(showSwitch)
+                        .accessibilityHidden(!showSwitch)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.size.height.rounded(.up)
+                } action: { height in
+                    readerAudioClearance = height
+                }
+            }
+            VStack(spacing: 0) {
+                readerNotices
+                if !showSwitch {
+                    readerAudioFooter(canExpandRail: canExpandRail, compactPanel: compactPanel)
+                }
+            }
+            .padding(.bottom, showSwitch || showFloating ? (attachedAudioClearance ?? 0) : 0)
+        }
+    }
+
     @ViewBuilder
     private var readerNotices: some View {
         if let notice = syncBackupWorkingMessage ?? seekNotice {
@@ -450,7 +474,7 @@ extension ReaderView {
         if attachProgress != nil {
             attachAudiobookBar
         } else if showSwitchToAudioBar {
-            switchToAudiobookBar
+            switchToAudiobookBar(immersive: false)
         } else if let error = audioLoadErrorMessage {
             ReaderAudioLoadError(palette: readerPalette, message: error, onRetry: retryAudioLoad)
         } else if !iosChromeHidden {
@@ -477,32 +501,11 @@ extension ReaderView {
         }
     }
 
-    private var switchToAudiobookBar: some View {
-        Button {
-            activateThisBookAudio()
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "play.circle.fill")
-                    .font(.system(size: 22))
-                    .foregroundStyle(readerPalette.accent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Play this audiobook")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(readerPalette.ink)
-                    Text("“\(audio.loadedTitle)” is playing")
-                        .font(.caption)
-                        .foregroundStyle(readerPalette.muted)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .background(readerPalette.chrome)
-            .overlay(alignment: .top) { readerChromeRule.frame(height: 1) }
-            .contentShape(Rectangle())
-        }
-        .readerButtonStyle(ink: readerPalette.ink)
+    private func switchToAudiobookBar(immersive: Bool) -> some View {
+        ReaderSwitchToAudiobookBar(
+            palette: readerPalette, loadedTitle: audio.loadedTitle, immersive: immersive,
+            onSwitch: activateThisBookAudio
+        )
     }
 
     private var iosSettingsSheet: some View {
@@ -523,6 +526,7 @@ extension ReaderView {
 private struct ReaderSlot: Equatable {
     let size: CGSize
     let allowSpread: Bool
+    let audioClearance: CGFloat?
 }
 
 private struct ReaderTypographyToolbarStyle: ButtonStyle {
