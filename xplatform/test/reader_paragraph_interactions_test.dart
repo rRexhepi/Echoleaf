@@ -841,6 +841,7 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(find.text('Play from here'), findsOneWidget);
+          expect(find.bySemanticsLabel('Play from here'), findsOneWidget);
 
           await tester.sendKeyEvent(LogicalKeyboardKey.escape);
           await tester.pumpAndSettle();

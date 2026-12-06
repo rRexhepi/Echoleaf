@@ -3842,7 +3842,11 @@ class _MenuRow extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             child: Row(
               children: [
-                Expanded(child: Text(label, style: labelStyle)),
+                Expanded(
+                  child: ExcludeSemantics(
+                    child: Text(label, style: labelStyle),
+                  ),
+                ),
                 const SizedBox(width: 12),
                 Icon(icon, size: 18, color: iconColor),
               ],
