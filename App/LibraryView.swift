@@ -42,6 +42,7 @@ struct LibraryView: View {
     @AppStorage("inkandecho.demoBookID") private var demoBookID: String = ""
     #if targetEnvironment(macCatalyst)
     @Environment(MacFileOpenRouter.self) private var fileOpenRouter: MacFileOpenRouter?
+    @Environment(TipJar.self) private var tipJar
     @State private var dropIsTargeted = false
     @State private var processingFileOpen = false
     @State private var incomingAudiobook: IncomingAudiobook?
@@ -110,7 +111,7 @@ struct LibraryView: View {
             }
             .sheet(isPresented: $showSettings) {
                 #if targetEnvironment(macCatalyst)
-                MacSettingsSheet()
+                MacSettingsSheet(tipJar: tipJar)
                 #else
                 NavigationStack {
                     IOSSettingsView()
@@ -204,11 +205,12 @@ struct LibraryView: View {
                     #if targetEnvironment(macCatalyst)
                     MacLibraryReader(
                         book: book,
-                        incomingAudiobook: Binding(
-                            get: { canUseLibraryCommands ? incomingAudiobook : nil },
+                        incomingAudiobook: $incomingAudiobook,
+                        audiobookTargetID: $audiobookTargetID,
+                        libraryPresentationActive: Binding(
+                            get: { !canUseLibraryCommands },
                             set: { _ in }
                         ),
-                        audiobookTargetID: $audiobookTargetID,
                         onReceiveAudiobook: finishIncomingAudiobook
                     )
                     .id(book.id)
@@ -608,6 +610,7 @@ private struct MacLibraryReader: View {
     let book: Book
     @Binding var incomingAudiobook: IncomingAudiobook?
     @Binding var audiobookTargetID: UUID?
+    @Binding var libraryPresentationActive: Bool
     let onReceiveAudiobook: (IncomingAudiobook.ID) -> Void
     @Environment(AlignmentCoordinator.self) private var alignment
     @State private var confirmingAudio = false
@@ -638,7 +641,8 @@ private struct MacLibraryReader: View {
     }
 
     private var readyAudiobook: IncomingAudiobook? {
-        guard audiobookTargetID == book.id, alignment.canBeginBookFileOperation(for: book.id) else { return nil }
+        guard audiobookTargetID == book.id, !libraryPresentationActive,
+              alignment.canBeginBookFileOperation(for: book.id) else { return nil }
         return incomingAudiobook
     }
 
