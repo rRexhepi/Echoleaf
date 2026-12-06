@@ -610,7 +610,7 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
 
       String sliceTokens(int endTok) {
         if (startTok == 0 && endTok == totalTok) return rawText;
-        return rawText.substring(spans[startTok].start, spans[endTok - 1].end);
+        return rawText.substring(chunkCharOffset, spans[endTok - 1].end);
       }
 
       if (available <= 0) {

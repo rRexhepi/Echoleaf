@@ -351,6 +351,67 @@ void main() {
       expect(reconstructed, words);
     });
 
+    test('preserves leading U+200B separator in split head chunk so chunkCharOffset and word offsets stay exact', () {
+      const source =
+          '\u200BThe man walked down the road toward the old stone bridge today.';
+      final slices = splitSegmentParagraphsWithOffsets(source);
+      expect(slices.single.text, source);
+
+      final pages = paginateByMeasuredHeightWithOffsets(
+        paragraphs: slices,
+        geometry: const MeasuredPageGeometry(
+          firstRowWidth: 100,
+          bodyRowWidth: 100,
+          availableHeight: 40,
+          paragraphSpacing: 10,
+        ),
+        lineUnit: 20,
+        measure: fakeMeasure,
+      );
+
+      expect(pages.length, greaterThan(1));
+      final head = pages.first.items.single;
+      expect(head.chunkCharOffset, 0);
+      expect(head.text.startsWith('\u200B'), isTrue);
+      expect(head.startWordIndex, 0);
+      expect(head.chunkWordOffset, 0);
+
+      final expectedTokens = tokenizeWords(source);
+      var expectedWord = 0;
+      for (final p in pages) {
+        final item = p.items.single;
+        expect(
+          source.substring(
+            item.chunkCharOffset,
+            item.chunkCharOffset + item.text.length,
+          ),
+          item.text,
+        );
+        expect(item.startWordIndex, expectedWord);
+        expect(item.chunkWordOffset, expectedWord);
+        final chunkTokens = tokenizeWords(item.text);
+        expect(item.wordCount, chunkTokens.length);
+        expect(
+          chunkTokens,
+          expectedTokens.sublist(expectedWord, expectedWord + item.wordCount),
+        );
+        expectedWord += item.wordCount;
+      }
+      expect(expectedWord, expectedTokens.length);
+
+      // Selecting "man" on the head chunk aligns identically in chunk and
+      // source-paragraph coordinates.
+      final localStart = head.text.indexOf('man');
+      expect(localStart, 5);
+      expect(
+        source.substring(
+          head.chunkCharOffset + localStart,
+          head.chunkCharOffset + localStart + 3,
+        ),
+        'man',
+      );
+    });
+
     test('enforces 1.5-line orphan guard on non-empty pages', () {
       // availableHeight = 70, lineUnit = 20, minHeadHeight = 30 (1.5 lines).
       // First paragraph takes 2 lines (40 px). Spacing = 10 px -> 20 px left
