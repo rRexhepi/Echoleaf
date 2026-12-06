@@ -10,31 +10,27 @@ struct InkAndEchoApp: App {
     /// so backing out of a book mid-alignment doesn't cancel the work or
     /// hide its progress.
     @State private var alignment: AlignmentCoordinator
-    /// The single shared audio engine, owned for the whole session so
-    /// playback survives leaving a reader. Injected via environment; every
-    /// `ReaderView` and the library mini-player read this one instance.
-    @State private var audio: AudioCoordinator
+    /// Both the SwiftUI window and the CarPlay scene can launch first.
+    static let audio = AudioCoordinator()
     @State private var tipJar = TipJar()
     /// Drives the one-time "library was reset" notice. Set in `onAppear`
     /// from the static below, which `makeContainer()` fills only on the
     /// launch where recovery actually happened.
     @State private var showStoreRecoveryNotice = false
 
-    private let container: ModelContainer
+    static let container: ModelContainer = makeContainer()
+
     #if os(iOS) && !targetEnvironment(macCatalyst)
     private let watchConnectivity: PhoneWatchConnectivity
     #endif
 
     init() {
-        let container = Self.makeContainer()
-        let audio = AudioCoordinator()
         let alignment = AlignmentCoordinator()
-        self.container = container
-        _audio = State(initialValue: audio)
         _alignment = State(initialValue: alignment)
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        audio.startSavingPhonePlayback(in: container.mainContext)
-        watchConnectivity = PhoneWatchConnectivity(audio: audio, alignment: alignment, context: container.mainContext)
+        watchConnectivity = PhoneWatchConnectivity(
+            audio: Self.audio, alignment: alignment, context: Self.container.mainContext
+        )
         #endif
     }
 
@@ -51,7 +47,7 @@ struct InkAndEchoApp: App {
             MigrationGate {
                 LibraryView()
                     .environment(alignment as AlignmentCoordinator?)
-                    .environment(audio)
+                    .environment(Self.audio)
                     .environment(tipJar)
             }
             .onAppear {
@@ -68,7 +64,7 @@ struct InkAndEchoApp: App {
                 }
             }
         }
-        .modelContainer(container)
+        .modelContainer(Self.container)
     }
 
     /// The only place a ModelContainer is constructed. Versioned (V1 = as

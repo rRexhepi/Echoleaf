@@ -1,8 +1,7 @@
 import Foundation
-import InkAndEchoCore
-#if os(iOS) && !targetEnvironment(macCatalyst)
+import OSLog
 import SwiftData
-#endif
+import InkAndEchoCore
 
 /// When the sleep timer pauses playback.
 enum SleepTarget: Equatable {
@@ -37,35 +36,34 @@ struct ShadowedSentence: Equatable {
 @MainActor
 @Observable
 final class AudioCoordinator {
-    enum ResumePosition {
-        case savedPosition
-        case smartRewind
-        case beginning
-    }
-
     /// The one engine. Audio bars and the reader talk to it directly for
     /// transport; the coordinator owns load/switch and book identity.
     let engine = AudioEngine()
+    static let playbackRates = AudiobookControls.rates
+    static let sleepMinutes = AudiobookControls.sleepMinutes
 
     private(set) var loadedBookID: UUID?
     private(set) var loadedTitle: String = ""
     private(set) var loadedAuthor: String = ""
     private(set) var loadedCoverData: Data?
+    @ObservationIgnored private var progressBook: Book?
+    private static let logger = Logger(subsystem: "com.rexhep.InkAndEcho", category: "Playback")
 
     #if os(iOS) && !targetEnvironment(macCatalyst)
-    private(set) var loadedPhoneBook: Book?
-    private(set) var phoneAudioLoadID = UUID()
-    private(set) var isLoadingPhoneBook = false
-    private var phonePlaybackProgress: PhonePlaybackProgress?
-
-    func startSavingPhonePlayback(in context: ModelContext) {
-        phonePlaybackProgress = PhonePlaybackProgress(audio: self, context: context)
-    }
-
-    func savePhonePlaybackProgress() {
-        phonePlaybackProgress?.playbackChanged()
-    }
+    var isCarPlayConnected = false
+    private(set) var isCarPlayPlayback = false
+    private(set) var pendingCarPlayBookID: UUID?
+    private(set) var audioFileRevision = 0
     #endif
+
+    init() {
+        engine.onPlaybackProgress = { [weak self] in self?.savePlaybackProgress() }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        engine.configurePlaybackRateCommand(supportedRates: Self.playbackRates) { [weak self] rate in
+            self?.setPlaybackRate(rate)
+        }
+        #endif
+    }
 
     /// Why the most recent load failed, keyed to the book it failed for.
     /// A failed `switchTo`/`present` used to be silent — the bar just showed
@@ -80,6 +78,35 @@ final class AudioCoordinator {
 
     /// True once any book's audio is loaded — drives the library mini-player.
     var hasAudio: Bool { loadedBookID != nil }
+
+    func setPlaybackRate(_ rate: Float) {
+        engine.setRate(rate)
+        UserDefaults.standard.set(Double(engine.rate), forKey: AppSettings.playbackRateKey)
+        disarmShadowing()
+    }
+
+    func preservesCurrentBook(backgroundMode: Bool) -> Bool {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if isCarPlayConnected || (isCarPlayPlayback && engine.state == .playing) { return true }
+        #endif
+        return backgroundMode
+    }
+
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    func playFromCarPlay(book: Book, chapterStart: TimeInterval? = nil) throws -> Bool {
+        guard switchTo(book: book, resume: chapterStart == nil, smartRewind: true) else { return false }
+        disarmShadowing()
+        if let chapterStart { engine.seek(to: chapterStart) }
+        if engine.state != .playing { try engine.play() }
+        if !isCarPlayPlayback { pendingCarPlayBookID = book.id }
+        isCarPlayPlayback = true
+        return true
+    }
+
+    func finishCarPlayHandoff() {
+        pendingCarPlayBookID = nil
+    }
+    #endif
 
     // MARK: - Sleep timer
 
@@ -190,20 +217,18 @@ final class AudioCoordinator {
     ///
     /// Returns whether the engine now reflects `book`.
     @discardableResult
-    func present(book: Book, backgroundMode: Bool) async -> Bool {
+    func present(book: Book, backgroundMode: Bool) -> Bool {
         if loadedBookID == book.id { return true }
-        guard let url = book.resolvedAudiobookURL else { return false }
-        if backgroundMode && loadedBookID != nil { return false }
-        return await load(book: book, url: url, resume: .smartRewind)
+        if preservesCurrentBook(backgroundMode: backgroundMode) && hasAudio { return false }
+        return load(book: book, resume: true, smartRewind: true)
     }
 
     /// Explicit user switch: pressed play on a book whose audio isn't the one
     /// currently loaded (background mode). Replaces the current audio.
     @discardableResult
-    func switchTo(book: Book, resume: ResumePosition = .savedPosition) async -> Bool {
+    func switchTo(book: Book, resume: Bool = true, smartRewind: Bool = false) -> Bool {
         if loadedBookID == book.id { return true }
-        guard let url = book.resolvedAudiobookURL else { return false }
-        return await load(book: book, url: url, resume: resume)
+        return load(book: book, resume: resume, smartRewind: smartRewind)
     }
 
     /// Whether `book` is the one the engine is currently loaded with — the
@@ -216,30 +241,32 @@ final class AudioCoordinator {
         if let id, id != loadedBookID { return }
         cancelSleepTimer()
         disarmShadowing()
+        progressBook = nil
         engine.stop()
         loadedBookID = nil
         loadedTitle = ""
         loadedAuthor = ""
         loadedCoverData = nil
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        loadedPhoneBook = nil
+        isCarPlayPlayback = false
+        pendingCarPlayBookID = nil
+        audioFileRevision += 1
         #endif
     }
 
-    private func load(book: Book, url: URL, resume: ResumePosition) async -> Bool {
-        #if os(iOS) && !targetEnvironment(macCatalyst)
-        guard !isLoadingPhoneBook else { return false }
-        phonePlaybackProgress?.flush()
-        isLoadingPhoneBook = true
-        defer { isLoadingPhoneBook = false }
-        #endif
-        // A sleep target belongs to the book it was armed on — especially an
-        // audio-time (end-of-chapter) one, which is meaningless on another
-        // book's timeline. Same for an armed shadowing sentence.
-        cancelSleepTimer()
-        disarmShadowing()
+    private func load(book: Book, resume: Bool, smartRewind: Bool) -> Bool {
+        guard let url = book.resolvedAudiobookURL else { return false }
+        if engine.state == .playing { savePlaybackProgress() }
         do {
-            try await engine.load(url: url)
+            try engine.load(url: url)
+            // Only a successful load replaces the previous audiobook and its timer.
+            cancelSleepTimer()
+            disarmShadowing()
+            progressBook = nil
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            isCarPlayPlayback = false
+            pendingCarPlayBookID = nil
+            #endif
             loadFailureMessage = nil
             loadFailureBookID = nil
             // Re-apply the persisted playback rate: a fresh engine (app
@@ -248,20 +275,25 @@ final class AudioCoordinator {
             if storedRate > 0 {
                 engine.setRate(Float(storedRate))
             }
+            let progress = book.consolidatedProgress()
+            if resume, let progress, progress.currentAudioSeconds > 0 {
+                let rewind = smartRewind && Date.now.timeIntervalSince(progress.lastReadAt) >= AudioEngine.smartRewindAfter
+                    ? AudioEngine.smartRewindSeconds : 0
+                engine.seek(to: progress.currentAudioSeconds - rewind)
+            }
+            progressBook = book
             loadedBookID = book.id
             loadedTitle = book.title
             loadedAuthor = book.author
             loadedCoverData = book.coverImageData
-            #if os(iOS) && !targetEnvironment(macCatalyst)
-            loadedPhoneBook = book
-            phoneAudioLoadID = UUID()
-            phonePlaybackProgress?.restore(book, resume: resume)
-            #endif
             engine.setNowPlayingMetadata(
                 title: book.title,
                 artist: book.author,
                 artworkData: book.coverImageData
             )
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            audioFileRevision += 1
+            #endif
             return true
         } catch {
             // Leave whatever was previously loaded untouched on failure (the
@@ -271,5 +303,43 @@ final class AudioCoordinator {
             loadFailureBookID = book.id
             return false
         }
+    }
+
+    private func savePlaybackProgress() {
+        guard let book = progressBook, let context = book.modelContext else { return }
+        let progress: ReadingProgress
+        if let existing = book.progress {
+            progress = existing
+        } else {
+            progress = ReadingProgress(book: book)
+            context.insert(progress)
+            // SwiftData's inverse can lag behind insertion.
+            book.progress = progress
+        }
+        progress.currentAudioSeconds = engine.currentTime
+        progress.lastReadAt = .now
+        do {
+            try context.save()
+        } catch {
+            Self.logger.error("Could not save audiobook progress: \(error.localizedDescription)")
+        }
+    }
+}
+
+extension Book {
+    /// Old builds could insert multiple progress rows before SwiftData updated
+    /// the inverse. Resume from the newest row on either screen.
+    @MainActor
+    func consolidatedProgress() -> ReadingProgress? {
+        guard let context = modelContext else { return progress }
+        let bookID = id
+        let descriptor = FetchDescriptor<ReadingProgress>(
+            predicate: #Predicate<ReadingProgress> { $0.book?.id == bookID },
+            sortBy: [SortDescriptor(\.lastReadAt, order: .reverse)]
+        )
+        guard let rows = try? context.fetch(descriptor), let latest = rows.first else { return progress }
+        for extra in rows.dropFirst() { context.delete(extra) }
+        if progress != latest { progress = latest }
+        return latest
     }
 }

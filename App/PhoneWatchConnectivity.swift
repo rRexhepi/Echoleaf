@@ -54,7 +54,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         Task { @MainActor in
             let reply: WatchRemoteReply
             if let request {
-                reply = await respond(to: request)
+                reply = respond(to: request)
             } else {
                 reply = WatchRemoteReply(playback: nil, failure: .invalidCommand)
             }
@@ -62,14 +62,14 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         }
     }
 
-    private func respond(to request: WatchRemoteRequest) async -> WatchRemoteReply {
+    private func respond(to request: WatchRemoteRequest) -> WatchRemoteReply {
         var failure: WatchRemoteFailure?
         if let command = request.command {
             switch command {
             case .transport(let bookID, let action):
                 failure = transport(action, for: bookID)
             case .startBook(let bookID):
-                failure = await startBook(bookID)
+                failure = startBook(bookID)
             }
         }
         let playback = playbackState()
@@ -82,7 +82,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
     }
 
     private func transport(_ action: WatchTransport, for bookID: UUID) -> WatchRemoteFailure? {
-        guard !audio.isLoadingPhoneBook, audio.loadedBookID == bookID else { return .playbackChanged }
+        guard audio.loadedBookID == bookID else { return .playbackChanged }
         let engine = audio.engine
         switch action {
         case .play:
@@ -99,41 +99,41 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
             engine.seek(to: engine.currentTime + (action == .skipBack ? -distance : distance))
         case .rate(let rate):
             guard AudiobookControls.rates.contains(rate) else { return .invalidCommand }
-            audio.disarmShadowing()
-            engine.setRate(rate)
-            UserDefaults.standard.set(Double(rate), forKey: AppSettings.playbackRateKey)
+            audio.setPlaybackRate(rate)
         case .sleepMinutes(let minutes):
             guard AudiobookControls.sleepMinutes.contains(minutes) else { return .invalidCommand }
             audio.setSleepTimer(minutes: minutes)
         case .sleepEndOfChapter:
-            refreshTimeline(for: audio.loadedPhoneBook)
+            refreshTimeline(for: book(withID: bookID))
             guard let end = chapter()?.end, end > engine.currentTime + 1 else { return .chapterUnavailable }
             audio.setSleepTimer(untilAudioTime: end)
         case .cancelSleep:
             audio.cancelSleepTimer()
         }
-        audio.savePhonePlaybackProgress()
         return nil
     }
 
-    private func startBook(_ id: UUID) async -> WatchRemoteFailure? {
-        guard !audio.isLoadingPhoneBook, !alignment.hasBookFileOperation(for: id) else {
+    private func startBook(_ id: UUID) -> WatchRemoteFailure? {
+        guard !alignment.hasBookFileOperation(for: id),
+              let book = book(withID: id), book.resolvedAudiobookURL != nil else {
             return .bookUnavailable
         }
-        var descriptor = FetchDescriptor<Book>(predicate: #Predicate<Book> { $0.id == id })
-        descriptor.fetchLimit = 1
-        guard let book = try? context.fetch(descriptor).first, book.resolvedAudiobookURL != nil else {
-            return .bookUnavailable
-        }
-        guard await audio.switchTo(book: book, resume: .smartRewind) else { return .cannotPlay }
-        guard audio.loadedBookID == id else { return .playbackChanged }
+        guard audio.switchTo(book: book, smartRewind: true) else { return .cannotPlay }
         do {
             if audio.engine.state != .playing { try audio.engine.play() }
-            audio.savePhonePlaybackProgress()
             return nil
         } catch {
             return .cannotPlay
         }
+    }
+
+    private func book(withID id: UUID) -> Book? {
+        var descriptor = FetchDescriptor<Book>(predicate: #Predicate<Book> { $0.id == id })
+        descriptor.fetchLimit = 1
+        guard let book = try? context.fetch(descriptor).first, !book.isDeleted, book.modelContext != nil else {
+            return nil
+        }
+        return book
     }
 
     private func recentLibrary() throws -> [WatchBookSummary] {
@@ -148,8 +148,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
     }
 
     private func playbackState() -> WatchPlayback? {
-        guard !audio.isLoadingPhoneBook else { return nil }
-        let book = audio.loadedPhoneBook
+        let book = audio.loadedBookID.flatMap(book(withID:))
         refreshTimeline(for: book)
         refreshCover(from: audio.loadedCoverData)
         guard let book else { return nil }
@@ -186,7 +185,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         if let book, let audioURL = book.resolvedAudiobookURL {
             let map = book.resolvedAlignmentMapURL
             let modified = try? map?.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            source = .init(audioLoadID: audio.phoneAudioLoadID, audioURL: audioURL, ebookURL: book.resolvedEbookURL,
+            source = .init(audioFileRevision: audio.audioFileRevision, audioURL: audioURL, ebookURL: book.resolvedEbookURL,
                            alignmentURL: map, alignmentModifiedAt: modified)
         } else {
             source = nil

@@ -7,7 +7,7 @@ import InkAndEchoCore
 /// main actor. The watch uses the same dense-word clock as the reader.
 struct PhoneWatchTimeline: Sendable {
     struct Source: Equatable, Sendable {
-        let audioLoadID: UUID
+        let audioFileRevision: Int
         let audioURL: URL
         let ebookURL: URL?
         let alignmentURL: URL?

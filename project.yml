@@ -81,6 +81,12 @@ targets:
         UIRequiresFullScreen: true
         UIBackgroundModes:
           - audio
+        UIApplicationSceneManifest:
+          UISceneConfigurations:
+            CPTemplateApplicationSceneSessionRoleApplication:
+              - UISceneClassName: CPTemplateApplicationScene
+                UISceneConfigurationName: CarPlay
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlaySceneDelegate
         # App only uses Apple-provided TLS via URLSession; exempt under
         # the "uses only crypto built into the OS" clause. Declaring it
         # here so App Store Connect stops prompting on every upload.
@@ -166,6 +172,7 @@ targets:
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]: App/InkAndEchoCarPlay.entitlements
         DEVELOPMENT_TEAM: HA8444ZZH2
         ENABLE_PREVIEWS: YES
         GENERATE_INFOPLIST_FILE: NO

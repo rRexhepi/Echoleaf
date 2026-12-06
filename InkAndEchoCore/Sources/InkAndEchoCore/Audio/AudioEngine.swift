@@ -27,9 +27,10 @@ public final class AudioEngine {
 
     public static let minRate: Float = 0.5
     public static let maxRate: Float = 2.0
+    public static let skipInterval = TimeInterval(AudiobookControls.skipSeconds)
 
     /// Smart rewind: resuming after at least `smartRewindAfter` of pause
-    /// jumps back `smartRewindSeconds` for re-context. Public so the reader's
+    /// jumps back `smartRewindSeconds` for re-context. Public so the app's
     /// cross-launch variant (restore from `lastReadAt`) shares the contract.
     public static let smartRewindSeconds: TimeInterval = 8
     public static let smartRewindAfter: TimeInterval = 5 * 60
@@ -38,6 +39,11 @@ public final class AudioEngine {
     public private(set) var duration: TimeInterval = 0
     public private(set) var currentTime: TimeInterval = 0
     public private(set) var rate: Float = 1.0
+
+    /// Called on transport changes and periodically during playback, on the
+    /// main actor. Persistence can follow the engine with no visible reader.
+    @ObservationIgnored public var onPlaybackProgress: (() -> Void)?
+    private var lastProgressReport: TimeInterval = 0
 
     /// Wall-clock latency between the engine rendering a sample and the user
     /// actually hearing it through the output device. Includes the TimePitch
@@ -52,9 +58,6 @@ public final class AudioEngine {
     public var audibleTime: TimeInterval {
         max(0, currentTime - outputLatency * Double(rate))
     }
-
-    /// Changes when a new segment is scheduled, including a manual seek while paused.
-    public var playheadRevision: Int { scheduleGeneration }
 
     // `var`, not `let`: a media-services reset (mediaserverd crash) leaves the
     // whole graph dead and the only recovery is to discard and recreate every
@@ -363,19 +366,19 @@ public final class AudioEngine {
             }
             return .success
         }))
-        center.skipForwardCommand.preferredIntervals = [NSNumber(value: AudiobookControls.skipSeconds)]
+        center.skipForwardCommand.preferredIntervals = [NSNumber(value: Self.skipInterval)]
         commandTokens.append((center.skipForwardCommand, center.skipForwardCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.seek(to: self.currentTime + Double(AudiobookControls.skipSeconds))
+                self.seek(to: self.currentTime + Self.skipInterval)
             }
             return .success
         }))
-        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: AudiobookControls.skipSeconds)]
+        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: Self.skipInterval)]
         commandTokens.append((center.skipBackwardCommand, center.skipBackwardCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.seek(to: self.currentTime - Double(AudiobookControls.skipSeconds))
+                self.seek(to: self.currentTime - Self.skipInterval)
             }
             return .success
         }))
@@ -386,6 +389,22 @@ public final class AudioEngine {
             Task { @MainActor [weak self] in self?.seek(to: position) }
             return .success
         }))
+    }
+
+    public func configurePlaybackRateCommand(
+        supportedRates: [Float],
+        handler: @escaping @MainActor @Sendable (Float) -> Void
+    ) {
+        let command = MPRemoteCommandCenter.shared().changePlaybackRateCommand
+        command.supportedPlaybackRates = supportedRates.map { NSNumber(value: $0) }
+        command.isEnabled = true
+        let token = command.addTarget { @Sendable event in
+            guard let rate = (event as? MPChangePlaybackRateCommandEvent)?.playbackRate,
+                  supportedRates.contains(rate) else { return .commandFailed }
+            Task { @MainActor in handler(rate) }
+            return .success
+        }
+        commandTokens.append((command, token))
     }
 
     #if canImport(UIKit)
@@ -436,7 +455,7 @@ public final class AudioEngine {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
-    public func load(url: URL) async throws {
+    public func load(url: URL) throws {
         // Open-before-touch: construct the file before mutating ANY state,
         // and rethrow untouched. The old flow set `.loading`, and on failure
         // nulled the file and dropped to `.error` — killing whatever book was
@@ -445,13 +464,18 @@ public final class AudioEngine {
         // engine-level half of AudioCoordinator's "leave previous untouched
         // on failure" contract.
         let file = try AVAudioFile(forReading: url)
+        let duration = Double(file.length) / file.processingFormat.sampleRate
+        guard duration.isFinite, duration > 0 else {
+            throw AudiobookFileError.unreadable(url.lastPathComponent)
+        }
         // A fade belonging to the previous book must not mute the new one.
         cancelFade()
+        stopDisplayTimer()
         engine.mainMixerNode.outputVolume = 1
         state = .loading
         audioFile = file
         audioURL = url
-        duration = Double(file.length) / file.processingFormat.sampleRate
+        self.duration = duration
         currentTime = 0
         seekOffsetSeconds = 0
         baselineSampleTime = 0
@@ -494,12 +518,14 @@ public final class AudioEngine {
         state = .playing
         startDisplayTimer()
         updateNowPlayingPlayback()
+        reportPlaybackProgress()
     }
 
     public func pause() {
         cancelFade()
         guard state == .playing else { return }
         snapshotPosition()
+        currentTime = seekOffsetSeconds
         player.pause()
         // Restore AFTER the player is paused, so a fade's final quiet level
         // never pops back to full volume audibly.
@@ -508,6 +534,7 @@ public final class AudioEngine {
         pauseWallClock = .now
         stopDisplayTimer()
         updateNowPlayingPlayback()
+        reportPlaybackProgress()
     }
 
     /// Sleep-timer pause: ramp the mixer volume to zero over `seconds`, then
@@ -577,12 +604,15 @@ public final class AudioEngine {
             // position (scheduleSegment set it) and drop to paused.
             state = wasPlaying ? .paused : state
             stopDisplayTimer()
+            updateNowPlayingPlayback()
+            reportPlaybackProgress()
             return
         }
         if wasPlaying {
             try? play()
         } else {
             updateNowPlayingPlayback()
+            reportPlaybackProgress()
         }
     }
 
@@ -660,6 +690,7 @@ public final class AudioEngine {
         state = .paused
         stopDisplayTimer()
         updateNowPlayingPlayback()
+        reportPlaybackProgress()
     }
 
     private func startDisplayTimer() {
@@ -688,11 +719,19 @@ public final class AudioEngine {
     }
 
     private func tickCurrentTime() {
-        guard let nodeTime = player.lastRenderTime,
+        guard state == .playing, let nodeTime = player.lastRenderTime,
               let playerTime = player.playerTime(forNodeTime: nodeTime),
               playerTime.sampleRate > 0 else { return }
         let elapsed = Double(playerTime.sampleTime - baselineSampleTime) / playerTime.sampleRate
         currentTime = min(duration, seekOffsetSeconds + elapsed)
+        if ProcessInfo.processInfo.systemUptime - lastProgressReport >= 2 {
+            reportPlaybackProgress()
+        }
+    }
+
+    private func reportPlaybackProgress() {
+        lastProgressReport = ProcessInfo.processInfo.systemUptime
+        onPlaybackProgress?()
     }
 }
 
