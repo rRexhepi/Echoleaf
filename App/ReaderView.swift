@@ -257,7 +257,6 @@ struct ReaderView: View {
     /// the full chain in one expression exceeds the type-checker's budget.
     private var readerEventLayer: some View {
         readerLayout
-            .background(readerPalette.paper.ignoresSafeArea())
             .background { ReaderSystemAppearanceObserver { readerSystemScheme = $0 } }
             .navigationTitle(book.title)
         .background {

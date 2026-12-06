@@ -47,7 +47,15 @@ extension ReaderView {
                 }
             }
         }
-        .background(readerPalette.paper.ignoresSafeArea())
+        .background {
+            #if targetEnvironment(macCatalyst)
+            readerPalette.paper
+                .ignoresSafeArea(.container, edges: [.leading, .trailing, .bottom])
+                .background(Theme.canvas.ignoresSafeArea())
+            #else
+            readerPalette.paper.ignoresSafeArea()
+            #endif
+        }
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden()
         .ignoresSafeArea(.keyboard)

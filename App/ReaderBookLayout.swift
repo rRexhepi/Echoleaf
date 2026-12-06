@@ -152,6 +152,7 @@ struct ReaderGeometry: Sendable {
     /// reflow can run independently of the onscreen TextKit instances.
     func pages(for chapter: ReaderChapter) -> [PageContent] {
         if chapter.isCover { return [PageContent(index: 0, paragraphs: [])] }
+        let width = columnWidth
         let openingHeight = chapter.opening.map { openingMetrics(for: $0).height } ?? 0
         return paginateByMeasuredHeight(
             paragraphs: chapter.paragraphs,
@@ -162,7 +163,7 @@ struct ReaderGeometry: Sendable {
             lineUnit: typography.lineUnit
         ) { text, index, startsParagraph in
             let bodyHeight = chapter.style(for: index, using: typography).measuredHeight(
-                text, width: columnWidth, startsParagraph: startsParagraph, isChapterFirst: index == chapter.firstBodyParagraph
+                text, width: width, startsParagraph: startsParagraph, isChapterFirst: index == chapter.firstBodyParagraph
             )
             let bylineHeight = chapter.byline(after: index, fragment: text)
                 .map { headingHeight($0, role: .byline) } ?? 0
