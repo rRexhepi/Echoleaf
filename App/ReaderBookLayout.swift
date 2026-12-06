@@ -4,7 +4,7 @@ import InkAndEchoCore
 
 struct ReaderChapter: Sendable {
     struct Opening: Sendable {
-        let kicker: String
+        let kicker: String?
         let title: String?
         let byline: String?
     }
@@ -55,8 +55,11 @@ struct ReaderChapter: Sendable {
         self.isCover = hasCover && (presentation?.kind == .cover || explicitCover)
         self.frontMatter = presentation?.kind == .frontMatter || presentation?.kind == .cover || explicitCover
         let chapter = "Chapter \(number)"
-        let cleanedName = name.isEmpty || name == segment.id || name.lowercased().hasSuffix(".xhtml")
-            || name.lowercased().hasSuffix(".html") ? chapter : name
+        let cleanedName = name.isEmpty || name == segment.id || normalizedName.hasSuffix(".xhtml")
+            || normalizedName.hasSuffix(".html") ? chapter : name
+        let namedOpening = cleanedName == chapter
+            || ["chapter ", "part ", "book ", "prologue", "epilogue", "introduction", "interlude"]
+                .contains(where: normalizedName.hasPrefix)
         let leadingTitle = paragraphs.first?.caseInsensitiveCompare(cleanedName) == .orderedSame ? 0 : nil
         let next = leadingTitle == nil ? 0 : 1
         let hasAuthor = !author.isEmpty && author.lowercased() != "unknown"
@@ -68,8 +71,8 @@ struct ReaderChapter: Sendable {
         let needsByline = hasAuthor && leadingByline == nil && !self.frontMatter
         self.bylineAfterHeading = needsByline && leadingTitle != nil ? author : nil
         self.opening = self.frontMatter ? nil : Opening(
-            kicker: chapter.uppercased(),
-            title: leadingTitle == nil && cleanedName != chapter ? cleanedName : nil,
+            kicker: namedOpening ? nil : chapter.uppercased(),
+            title: leadingTitle == nil ? cleanedName : nil,
             byline: needsByline && leadingTitle == nil ? author : nil
         )
     }
@@ -120,18 +123,21 @@ struct ReaderGeometry: Sendable {
     struct OpeningMetrics {
         let top: CGFloat
         let bottom: CGFloat
+        let kickerHeight: CGFloat
         let titleHeight: CGFloat
         let bylineHeight: CGFloat
-        var height: CGFloat { top + bottom + 28 + titleHeight + bylineHeight }
+        var height: CGFloat { top + bottom + kickerHeight + titleHeight + bylineHeight }
     }
 
     func openingMetrics(for opening: ReaderChapter.Opening) -> OpeningMetrics {
         let titleHeight = opening.title.map { headingHeight($0, role: .title) } ?? 0
         let bylineHeight = opening.byline.map { headingHeight($0, role: .byline) } ?? 0
-        let spaceBeforeText = availableHeight - 28 - titleHeight - bylineHeight - typography.lineUnit * 3
+        let kickerHeight: CGFloat = opening.kicker == nil ? 0 : 28
+        let spaceBeforeText = availableHeight - kickerHeight - titleHeight - bylineHeight - typography.lineUnit * 3
         return OpeningMetrics(
             top: max(0, min(90, availableHeight * 0.13, spaceBeforeText - 18)),
             bottom: min(18, max(4, spaceBeforeText)),
+            kickerHeight: kickerHeight,
             titleHeight: titleHeight, bylineHeight: bylineHeight
         )
     }
@@ -170,11 +176,16 @@ final class ReaderScrollPosition {
     @ObservationIgnored private(set) var segmentID: String?
     @ObservationIgnored private(set) var paragraph: Int?
     @ObservationIgnored private(set) var offset: CGFloat = 0
-    @ObservationIgnored var retainedWord: Int?
+    @ObservationIgnored private var retained: (word: Int, paragraph: Int?, offset: CGFloat)?
     var progressWord = 0
 
+    var retainedWord: Int? {
+        get { retained?.word }
+        set { retained = newValue.map { ($0, paragraph, offset) } }
+    }
+
     func update(segmentID: String, paragraph: Int, offset: CGFloat, word: Int) {
-        if segmentID != self.segmentID || paragraph != self.paragraph || abs(offset - self.offset) >= 1 {
+        if let retained, segmentID != self.segmentID || paragraph != retained.paragraph || abs(offset - retained.offset) >= 1 {
             retainedWord = nil
         }
         self.segmentID = segmentID

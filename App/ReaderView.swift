@@ -517,6 +517,7 @@ struct ReaderView: View {
             commands.goToChapter = { showChapterPicker = true }
             commands.cyclePageTurn = switchPageTurnMode
             commands.openTypography = { showTypographyPopover = true }
+            commands.toggleControls = toggleReaderChrome
             if readerPreferences.size < 32 {
                 commands.increaseTextSize = { readerPreferences.size += 1 }
             }
@@ -1269,24 +1270,28 @@ struct ReaderView: View {
         if let opening = chapter.opening {
             let metrics = geometry.openingMetrics(for: opening)
             VStack(alignment: .leading, spacing: 0) {
-                Text(opening.kicker)
-                    .font(.system(size: 12, weight: .semibold))
-                    .tracking(2.4)
-                    .foregroundStyle(readerPalette.muted)
-                    .frame(height: 16)
-                    .padding(.bottom, 12)
+                if let kicker = opening.kicker {
+                    Text(kicker)
+                        .font(.system(size: 12, weight: .semibold))
+                        .tracking(2.4)
+                        .foregroundStyle(readerPalette.muted)
+                        .frame(height: 16)
+                        .padding(.bottom, 12)
+                }
                 if let title = opening.title {
                     Text(title)
                         .font(Font(geometry.typography.font(for: .title)))
                         .foregroundStyle(readerPalette.ink)
-                        .frame(height: metrics.titleHeight, alignment: .topLeading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: metrics.titleHeight, alignment: .topLeading)
                         .accessibilityAddTraits(.isHeader)
                 }
                 if let byline = opening.byline {
                     Text(byline)
                         .font(Font(geometry.typography.font(for: .byline)))
                         .foregroundStyle(readerPalette.muted)
-                        .frame(height: metrics.bylineHeight, alignment: .topLeading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: metrics.bylineHeight, alignment: .topLeading)
                 }
             }
             .padding(.top, metrics.top)
@@ -1305,7 +1310,8 @@ struct ReaderView: View {
                 Text(byline)
                     .font(Font(geometry.typography.font(for: .byline)))
                     .foregroundStyle(readerPalette.muted)
-                    .frame(height: geometry.headingHeight(byline, role: .byline), alignment: .topLeading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: geometry.headingHeight(byline, role: .byline), alignment: .topLeading)
             }
         }
     }
@@ -1343,7 +1349,7 @@ struct ReaderView: View {
         let spread = !scroll && allowSpread && canUseReaderSpread(in: slot)
         let area = CGSize(width: slot.width / (spread ? 2 : 1), height: slot.height)
         let configuration = readerConfigurationKey
-        guard force || readerGeometry?.area != area || flatBoundariesUseSpread != spread
+        guard force || readerPages.isEmpty || readerGeometry?.area != area || flatBoundariesUseSpread != spread
                 || readerGeometry?.configuration != configuration else { return }
         let geometry = ReaderGeometry(
             area: area, marginFraction: readerPreferences.margins.fraction,

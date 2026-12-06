@@ -25,6 +25,7 @@ struct InkAndEchoApp: App {
     #endif
 
     init() {
+        ReaderPreferences.migrateIfNeeded()
         let alignment = AlignmentCoordinator()
         _alignment = State(initialValue: alignment)
         #if os(iOS) && !targetEnvironment(macCatalyst)
