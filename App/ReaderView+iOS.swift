@@ -12,34 +12,50 @@ extension ReaderView {
                 && (readerRunsOnMac || geometry.size.height < 520)
 
             VStack(spacing: 0) {
-                if !iosChromeHidden {
-                    readerTitleBar(canExpandRail: canExpandRail)
-                }
-                HStack(spacing: 0) {
-                    if usesRail && !iosChromeHidden {
-                        readerRail(canExpand: canExpandRail)
+                // Control visibility never feeds the unpadded page slot.
+                // Shown bars cover the page margins and may cover text.
+                iosPageContent(allowSpread: readerRunsOnMac
+                    || (readerUsesRail && geometry.size.width > geometry.size.height))
+                    .overlay(alignment: .leading) {
+                        if usesRail && !iosChromeHidden {
+                            readerRail(canExpand: canExpandRail)
+                                .padding(.top, readerTitleBarHeight)
+                        }
                     }
-                    iosPageContent(allowSpread: readerRunsOnMac
-                        || (readerUsesRail && geometry.size.width > geometry.size.height))
-                }
-                if iosChromeHidden && audioIsThisBook && attachProgress == nil {
-                    ReaderFloatingAudioControls(
-                        bookID: book.id,
-                        palette: readerPalette,
-                        onExpand: toggleReaderChrome
-                    )
-                }
-                if !loadingSegments && loadError == nil && !segments.isEmpty {
+                    .overlay(alignment: .top) {
+                        if !iosChromeHidden {
+                            readerTitleBar(canExpandRail: canExpandRail)
+                                .accessibilitySortPriority(1)
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        VStack(spacing: 0) {
+                            if iosChromeHidden && audioIsThisBook && attachProgress == nil {
+                                ReaderFloatingAudioControls(
+                                    bookID: book.id,
+                                    palette: readerPalette,
+                                    onExpand: toggleReaderChrome
+                                )
+                            }
+                            readerNotices
+                            readerAudioFooter(canExpandRail: canExpandRail, compactPanel: compactPanel)
+                        }
+                    }
+                ZStack {
+                    Color.clear.frame(height: 44).allowsHitTesting(false)
                     readerProgressFooter
                 }
-                readerNotices
-                readerAudioFooter(canExpandRail: canExpandRail, compactPanel: compactPanel)
             }
         }
         .background(readerPalette.paper.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden()
         .ignoresSafeArea(.keyboard)
+        .onAppear {
+            if iosChromeHidden && (UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning) {
+                toggleReaderChrome()
+            }
+        }
         .sheet(isPresented: $iosShowSettings) {
             #if targetEnvironment(macCatalyst)
             MacSettingsSheet(tipJar: tipJar)
@@ -80,6 +96,8 @@ extension ReaderView {
         readerRunsOnMac || UIDevice.current.userInterfaceIdiom == .pad
     }
 
+    private var readerTitleBarHeight: CGFloat { 50 }
+
     /// Measure the unpadded slot. UIKit's child views change size during
     /// a curl and must never drive repagination.
     private func iosPageContent(allowSpread: Bool) -> some View {
@@ -111,6 +129,11 @@ extension ReaderView {
             let forward = press.key == .rightArrow || press.key == .downArrow || press.key == .pageDown
             return iosFlipController?(forward) == true ? .handled : .ignored
         }
+        .onKeyPress(.escape) { press in
+            guard !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
+            toggleReaderChrome()
+            return .handled
+        }
         #if !targetEnvironment(macCatalyst)
         .onKeyPress(.space, phases: [.down, .repeat]) { press in
             guard !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
@@ -126,6 +149,12 @@ extension ReaderView {
         .accessibilityLabel("Reading page")
         .accessibilityAction(named: Text(iosChromeHidden ? "Show reader controls" : "Hide reader controls")) {
             toggleReaderChrome()
+        }
+        .accessibilityAction(.escape) {
+            if !readerPresentationActive { toggleReaderChrome() }
+        }
+        .accessibilityAction(.magicTap) {
+            if !readerPresentationActive && canToggleReaderPlayback { audio.toggleReaderPlayback() }
         }
     }
 
@@ -171,7 +200,7 @@ extension ReaderView {
             totalPages: flatTotalPages,
             currentIndex: iosCurlBinding(identity: identity),
             useSpread: identity.useSpread,
-            paperColor: identity.paperColor,
+            paperColor: UIColor(readerPalette.paper),
             pageBuilder: { iosBuildPage(at: $0, identity: identity) },
             fillerBuilder: { AnyView(readerPaper(at: $0, useSpread: identity.useSpread)) },
             flipController: $iosFlipController,
@@ -197,7 +226,7 @@ extension ReaderView {
             readAlongMode: readAlongMode.rawValue,
             hasAlignment: alignmentMap != nil,
             alignmentFileRevision: displayedAlignmentFileRevision,
-            paperColor: UIColor(readerPalette.paper)
+            paletteKey: readerPaletteKey
         )
     }
 
@@ -287,9 +316,10 @@ extension ReaderView {
                 else { iosDismiss() }
             }
             Text(book.title)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(readerPalette.ink)
                 .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .frame(maxWidth: .infinity)
                 .accessibilityAddTraits(.isHeader)
             typographyButton
@@ -320,7 +350,7 @@ extension ReaderView {
             .accessibilityLabel("Reader options")
         }
         .padding(.horizontal, 10)
-        .frame(minHeight: 50)
+        .frame(height: readerTitleBarHeight)
         .background(readerPalette.chrome)
         .overlay(alignment: .bottom) { readerChromeRule.frame(height: 1) }
     }
@@ -504,7 +534,7 @@ private struct ReaderCurlIdentity: Hashable {
     let readAlongMode: String
     let hasAlignment: Bool
     let alignmentFileRevision: Int
-    let paperColor: UIColor
+    let paletteKey: String
 }
 
 extension View {

@@ -10,7 +10,8 @@ struct ReaderFloatingAudioControls: View {
     let onExpand: () -> Void
 
     var body: some View {
-        if audio.loadedBookID == bookID && audio.engine.state == .playing {
+        let state = audio.engine.state
+        if audio.loadedBookID == bookID && (state == .playing || state == .paused) {
             HStack(spacing: 3) {
                 ReaderTransport(bookID: bookID, palette: palette, playSize: 34, spacing: 0)
                 ReaderAudioScrubber(bookID: bookID, palette: palette, compact: true)
@@ -96,7 +97,7 @@ struct ReaderAudioPanel: View {
                 .readerButtonStyle(ink: palette.ink)
         }
         .menuStyle(.borderlessButton)
-        .font(.system(size: compact ? 12 : 13, weight: .medium))
+        .font((compact ? Font.caption : .footnote).weight(.medium))
     }
 
     private var rateMenu: some View {
@@ -172,7 +173,7 @@ struct ReaderAudioPanel: View {
             .padding(.horizontal, compact ? 7 : 11)
             .padding(.vertical, 7)
             .background(palette.line, in: Capsule())
-            .frame(minHeight: compact ? 32 : 40)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
     }
 
