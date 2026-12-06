@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -347,6 +348,27 @@ ReaderPalette resolveReaderPalette(ReaderTheme theme, Brightness brightness) {
           : ReaderPalette.paper;
   }
 }
+
+/// Whether a viewport with [platform] and [size] is compact (a phone running
+/// Android or iOS with `shortestSide < 600`).
+///
+/// Desktop windows (macOS, Windows, Linux) are never treated as compact even
+/// when resized shorter than 600 logical pixels.
+bool isCompactReaderViewport({
+  required TargetPlatform platform,
+  required Size size,
+}) {
+  final isMobilePlatform =
+      platform == TargetPlatform.android || platform == TargetPlatform.iOS;
+  return isMobilePlatform && size.shortestSide < 600;
+}
+
+/// Whether [context] represents a compact mobile reading viewport
+/// (`Theme.of(context).platform` is Android or iOS and `shortestSide < 600`).
+bool isCompactReaderContext(BuildContext context) => isCompactReaderViewport(
+  platform: Theme.of(context).platform,
+  size: MediaQuery.sizeOf(context),
+);
 
 /// User-configured reading typography, theme, and layout preferences.
 ///

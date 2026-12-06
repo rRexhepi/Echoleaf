@@ -63,14 +63,17 @@ class ReaderSettingsSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final brightness = Theme.of(context).brightness;
-    final compact = MediaQuery.sizeOf(context).shortestSide < 600;
+    final platformBrightness = MediaQuery.platformBrightnessOf(context);
+    final compact = isCompactReaderContext(context);
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     return ValueListenableBuilder<ReaderSettings>(
       valueListenable: _notifier,
       builder: (context, settings, _) {
-        final palette = resolveReaderPalette(settings.theme, brightness);
+        final palette = resolveReaderPalette(
+          settings.theme,
+          platformBrightness,
+        );
         final effectiveSize = settings.fontSize(compact: compact);
 
         return Align(
@@ -78,6 +81,7 @@ class ReaderSettingsSheet extends StatelessWidget {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 480),
             child: Material(
+              key: const ValueKey<String>('reader_settings_sheet_surface'),
               color: palette.background,
               elevation: 16,
               shadowColor: const Color.fromRGBO(0, 0, 0, 0.18),
@@ -121,6 +125,7 @@ class ReaderSettingsSheet extends StatelessWidget {
                         selected: settings.theme,
                         fontFamily: settings.font.family,
                         palette: palette,
+                        platformBrightness: platformBrightness,
                         onSelected: (theme) =>
                             _commit(settings.copyWith(theme: theme)),
                       ),
@@ -287,12 +292,14 @@ class _ThemeSwatchRow extends StatelessWidget {
   final ReaderTheme selected;
   final String fontFamily;
   final ReaderPalette palette;
+  final Brightness platformBrightness;
   final ValueChanged<ReaderTheme> onSelected;
 
   const _ThemeSwatchRow({
     required this.selected,
     required this.fontFamily,
     required this.palette,
+    required this.platformBrightness,
     required this.onSelected,
   });
 
@@ -317,6 +324,7 @@ class _ThemeSwatchRow extends StatelessWidget {
                     diameter: diameter,
                     fontFamily: fontFamily,
                     activePalette: palette,
+                    platformBrightness: platformBrightness,
                     onTap: () => onSelected(theme),
                   ),
                 ),
@@ -334,6 +342,7 @@ class _ThemeSwatch extends StatelessWidget {
   final double diameter;
   final String fontFamily;
   final ReaderPalette activePalette;
+  final Brightness platformBrightness;
   final VoidCallback onTap;
 
   const _ThemeSwatch({
@@ -342,95 +351,38 @@ class _ThemeSwatch extends StatelessWidget {
     required this.diameter,
     required this.fontFamily,
     required this.activePalette,
+    required this.platformBrightness,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    final isSystem = theme == ReaderTheme.system;
-    final preview = isSystem
-        ? ReaderPalette.paper
-        : resolveReaderPalette(theme, Brightness.light);
+    final preview = resolveReaderPalette(theme, platformBrightness);
 
-    final Widget circle;
-    if (isSystem) {
-      circle = ClipOval(
-        child: SizedBox(
-          width: diameter,
-          height: diameter,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Row(
-                children: [
-                  Expanded(child: ColoredBox(color: ReaderPalette.paper.background)),
-                  Expanded(child: ColoredBox(color: ReaderPalette.dark.background)),
-                ],
-              ),
-              Center(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'A',
-                      style: TextStyle(
-                        fontFamily: fontFamily,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w500,
-                        color: ReaderPalette.paper.ink,
-                      ),
-                    ),
-                    Text(
-                      'a',
-                      style: TextStyle(
-                        fontFamily: fontFamily,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w500,
-                        color: ReaderPalette.dark.ink,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: activePalette.isDark
-                        ? const Color.fromRGBO(255, 255, 255, 0.22)
-                        : const Color.fromRGBO(0, 0, 0, 0.14),
-                  ),
-                ),
-              ),
-            ],
-          ),
+    final circle = Container(
+      key: ValueKey<String>('reader_theme_swatch_${theme.name}'),
+      width: diameter,
+      height: diameter,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: preview.background,
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: activePalette.isDark
+              ? const Color.fromRGBO(255, 255, 255, 0.22)
+              : const Color.fromRGBO(0, 0, 0, 0.14),
         ),
-      );
-    } else {
-      circle = Container(
-        width: diameter,
-        height: diameter,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: preview.background,
-          shape: BoxShape.circle,
-          border: Border.all(
-            color: activePalette.isDark
-                ? const Color.fromRGBO(255, 255, 255, 0.22)
-                : const Color.fromRGBO(0, 0, 0, 0.14),
-          ),
+      ),
+      child: Text(
+        'Aa',
+        style: TextStyle(
+          fontFamily: fontFamily,
+          fontSize: 16,
+          fontWeight: FontWeight.w500,
+          color: preview.ink,
         ),
-        child: Text(
-          'Aa',
-          style: TextStyle(
-            fontFamily: fontFamily,
-            fontSize: 16,
-            fontWeight: FontWeight.w500,
-            color: preview.ink,
-          ),
-        ),
-      );
-    }
+      ),
+    );
 
     return Semantics(
       button: true,

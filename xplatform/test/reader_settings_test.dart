@@ -51,6 +51,44 @@ void main() {
       expect(tooLarge.fontSize(compact: false), 32.0);
     });
 
+    test('isCompactReaderViewport is true only for mobile platforms < 600', () {
+      expect(
+        isCompactReaderViewport(
+          platform: TargetPlatform.android,
+          size: const Size(390, 844),
+        ),
+        isTrue,
+      );
+      expect(
+        isCompactReaderViewport(
+          platform: TargetPlatform.iOS,
+          size: const Size(844, 390),
+        ),
+        isTrue,
+      );
+      expect(
+        isCompactReaderViewport(
+          platform: TargetPlatform.android,
+          size: const Size(800, 1280),
+        ),
+        isFalse,
+      );
+      for (final desktop in [
+        TargetPlatform.macOS,
+        TargetPlatform.windows,
+        TargetPlatform.linux,
+      ]) {
+        expect(
+          isCompactReaderViewport(
+            platform: desktop,
+            size: const Size(900, 500),
+          ),
+          isFalse,
+          reason: '$desktop short window should not be compact',
+        );
+      }
+    });
+
     test('ReaderMargins.fraction and ReaderFont.family match spec', () {
       expect(ReaderMargins.narrow.fraction, 0.06);
       expect(ReaderMargins.normal.fraction, 0.08);
@@ -387,7 +425,9 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildTheme(Brightness.light),
+          theme: buildTheme(Brightness.light).copyWith(
+            platform: TargetPlatform.android,
+          ),
           home: Scaffold(
             body: Builder(
               builder: (context) => Center(
@@ -471,20 +511,22 @@ void main() {
     });
 
     testWidgets(
-        'showReaderSettingsSheet shows 19 pt adaptive default on tablet/desktop width',
+        'showReaderSettingsSheet uses 19 pt on short desktop window (<600 height)',
         (tester) async {
       final previous = activeReaderSettings.value;
       addTearDown(() => activeReaderSettings.value = previous);
       activeReaderSettings.value = const ReaderSettings();
 
       SharedPreferences.setMockInitialValues({});
-      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.physicalSize = const Size(900, 500);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildTheme(Brightness.dark),
+          theme: buildTheme(Brightness.light).copyWith(
+            platform: TargetPlatform.windows,
+          ),
           home: Scaffold(
             body: Builder(
               builder: (context) => ElevatedButton(
@@ -512,6 +554,94 @@ void main() {
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.size, greaterThan(18.0));
       expect(loadReaderSettings(prefs).size, activeReaderSettings.value.size);
+    });
+
+    testWidgets(
+        'showReaderSettingsSheet resolves System theme and swatch from platform brightness, not app dark theme',
+        (tester) async {
+      final previous = activeReaderSettings.value;
+      addTearDown(() => activeReaderSettings.value = previous);
+      activeReaderSettings.value = const ReaderSettings(
+        theme: ReaderTheme.system,
+      );
+
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+      addTearDown(() {
+        tester.platformDispatcher.clearPlatformBrightnessTestValue();
+        tester.view.reset();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light).copyWith(
+            platform: TargetPlatform.android,
+          ),
+          darkTheme: buildTheme(Brightness.dark).copyWith(
+            platform: TargetPlatform.android,
+          ),
+          themeMode: ThemeMode.dark,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () => showReaderSettingsSheet(context),
+                child: const Text('Open Aa'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open Aa'));
+      await tester.pumpAndSettle();
+
+      final lightSurface = tester.widget<Material>(
+        find.byKey(const ValueKey<String>('reader_settings_sheet_surface')),
+      );
+      expect(lightSurface.color, ReaderPalette.paper.background);
+
+      final lightSystemSwatch = tester.widget<Container>(
+        find.byKey(const ValueKey<String>('reader_theme_swatch_system')),
+      );
+      final lightDecoration = lightSystemSwatch.decoration! as BoxDecoration;
+      expect(lightDecoration.color, ReaderPalette.paper.background);
+
+      // Flipping actual platform brightness to dark updates both sheet and
+      // System swatch even when the app theme stays light.
+      tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light).copyWith(
+            platform: TargetPlatform.android,
+          ),
+          darkTheme: buildTheme(Brightness.dark).copyWith(
+            platform: TargetPlatform.android,
+          ),
+          themeMode: ThemeMode.light,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () => showReaderSettingsSheet(context),
+                child: const Text('Open Aa'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final darkSurface = tester.widget<Material>(
+        find.byKey(const ValueKey<String>('reader_settings_sheet_surface')),
+      );
+      expect(darkSurface.color, ReaderPalette.dark.background);
+
+      final darkSystemSwatch = tester.widget<Container>(
+        find.byKey(const ValueKey<String>('reader_theme_swatch_system')),
+      );
+      final darkDecoration = darkSystemSwatch.decoration! as BoxDecoration;
+      expect(darkDecoration.color, ReaderPalette.dark.background);
     });
 
     testWidgets(
