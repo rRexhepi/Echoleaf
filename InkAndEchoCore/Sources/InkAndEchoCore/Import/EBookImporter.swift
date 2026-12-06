@@ -16,14 +16,24 @@ public struct ImportedBook: Sendable {
     /// Non-fatal import problems (unreadable spine entries, dangling spine
     /// refs). The import succeeded; these explain any missing chapters.
     public let warnings: [String]
+    /// Display metadata keyed by the original text segment IDs.
+    public let readerPresentation: [String: ReaderSectionPresentation]
+    /// Archive-relative image path for an explicit cover with no alignment segment.
+    public let readerCoverHref: String?
 
-    public init(title: String, author: String, coverImageData: Data?, segments: [TextSegment], totalPages: Int, warnings: [String] = []) {
+    public init(
+        title: String, author: String, coverImageData: Data?, segments: [TextSegment], totalPages: Int,
+        warnings: [String] = [], readerPresentation: [String: ReaderSectionPresentation] = [:],
+        readerCoverHref: String? = nil
+    ) {
         self.title = title
         self.author = author
         self.coverImageData = coverImageData
         self.segments = segments
         self.totalPages = totalPages
         self.warnings = warnings
+        self.readerPresentation = readerPresentation
+        self.readerCoverHref = readerCoverHref
     }
 }
 
@@ -51,10 +61,16 @@ public struct EPUBImporter: EBookImporter {
         // Stored as an ordered list (not deduped by href) so a single spine
         // file referenced by N fragments yields N chapter splits below.
         var tocEntries: [TOCEntry] = []
+        var landmarks: [ReaderLandmark] = []
         if let navHref = opf.navHref {
             let navPath = resolvePath(navHref, relativeTo: opfDir)
             if let xhtml = try? extractText(from: archive, path: navPath) {
                 tocEntries = parseNavTOC(xhtml: xhtml)
+                let navDir = (navPath as NSString).deletingLastPathComponent
+                landmarks = readerLandmarks(in: xhtml).map {
+                    let href = $0.href.isEmpty ? navPath : resolvePath($0.href, relativeTo: navDir)
+                    return ReaderLandmark(href: href, fragment: $0.fragment, kind: $0.kind)
+                }
             }
         }
         if tocEntries.isEmpty, let ncxHref = opf.ncxHref {
@@ -65,6 +81,8 @@ public struct EPUBImporter: EBookImporter {
         }
 
         var segments: [TextSegment] = []
+        var presentation: [String: ReaderSectionPresentation] = [:]
+        var readerCoverHref: String?
         var warnings: [String] = []
         for itemref in opf.spine {
             guard let item = opf.manifest[itemref] else {
@@ -76,13 +94,24 @@ public struct EPUBImporter: EBookImporter {
                 warnings.append("Unreadable spine entry: \(path)")
                 continue
             }
+            let references = landmarks.filter { $0.href == path } + opf.guide.filter { $0.href == item.href }
+            let readerDocument = EPUBReaderDocument(xhtml: xhtml, landmarks: references, language: opf.language)
+            let segmentCount = segments.count
             appendSpineSegments(
                 into: &segments,
                 itemref: itemref,
                 itemHref: item.href,
                 xhtml: xhtml,
                 tocEntries: tocEntries
-            )
+            ) { segment, range in
+                presentation[segment.id] = readerDocument.presentation(for: range, text: segment.text)
+            }
+            if segments.count == segmentCount, readerCoverHref == nil, let source = readerDocument.coverImage {
+                let href = resolvePath(source, relativeTo: (path as NSString).deletingLastPathComponent)
+                if findEntry(in: archive, path: href) != nil {
+                    readerCoverHref = href
+                }
+            }
         }
         guard !segments.isEmpty else {
             let detail = warnings.isEmpty
@@ -91,12 +120,20 @@ public struct EPUBImporter: EBookImporter {
             throw ImporterError.malformedEPUB(detail)
         }
 
-        let cover: Data? = {
+        let declaredCover: Data? = {
             guard let coverID = opf.coverID,
                   let item = opf.manifest[coverID] else { return nil }
             let path = resolvePath(item.href, relativeTo: opfDir)
             return try? extractData(from: archive, path: path)
         }()
+        if readerCoverHref == nil, let id = opf.explicitCoverID, let item = opf.manifest[id],
+           item.mediaType.hasPrefix("image/"), declaredCover != nil,
+           !presentation.values.contains(where: { $0.kind == .cover }) {
+            readerCoverHref = resolvePath(item.href, relativeTo: opfDir)
+        }
+        let cover = declaredCover ?? readerCoverHref.flatMap { href in
+            try? extractData(from: archive, path: href)
+        }
 
         return ImportedBook(
             title: opf.title,
@@ -104,7 +141,9 @@ public struct EPUBImporter: EBookImporter {
             coverImageData: cover,
             segments: segments,
             totalPages: 0,
-            warnings: warnings
+            warnings: warnings,
+            readerPresentation: presentation,
+            readerCoverHref: readerCoverHref
         )
     }
 }
@@ -206,6 +245,9 @@ private struct OPFData {
     let title: String
     let author: String
     let coverID: String?
+    let explicitCoverID: String?
+    let language: String?
+    let guide: [ReaderLandmark]
     let manifest: [String: ManifestItem]
     let spine: [String]
     let navHref: String?
@@ -239,6 +281,10 @@ private final class OPFDelegate: NSObject, XMLParserDelegate {
     private var title: String?
     private var author: String?
     private var coverID: String?
+    private var language: String?
+    private var guide: [ReaderLandmark] = []
+    private var insideGuide = false
+    private var insideMetadata = false
     private var manifest: [String: ManifestItem] = [:]
     private var spine: [String] = []
     private var ncxId: String?
@@ -249,6 +295,15 @@ private final class OPFDelegate: NSObject, XMLParserDelegate {
         currentElement = localName(of: elementName)
         buffer = ""
         switch currentElement {
+        case "metadata":
+            insideMetadata = true
+        case "guide":
+            insideGuide = true
+        case "reference" where insideGuide:
+            if let href = attrs["href"], let type = attrs["type"],
+               let landmark = ReaderLandmark(rawHref: href, kind: readerSectionKind(types: type)) {
+                guide.append(landmark)
+            }
         case "spine":
             ncxId = attrs["toc"]
         case "item":
@@ -287,6 +342,12 @@ private final class OPFDelegate: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
         let trimmed = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
         switch localName(of: elementName) {
+        case "metadata":
+            insideMetadata = false
+        case "guide":
+            insideGuide = false
+        case "language" where insideMetadata:
+            if language == nil { language = readerLanguageTag(trimmed) }
         case "title":
             if title == nil && !trimmed.isEmpty { title = trimmed }
         case "creator":
@@ -325,6 +386,9 @@ private final class OPFDelegate: NSObject, XMLParserDelegate {
             title: title,
             author: author ?? "Unknown",
             coverID: resolvedCoverID,
+            explicitCoverID: coverID,
+            language: language,
+            guide: guide,
             manifest: manifest,
             spine: spine,
             navHref: navHref,
@@ -581,8 +645,10 @@ private func appendSpineSegments(
     itemref: String,
     itemHref: String,
     xhtml: String,
-    tocEntries: [TOCEntry]
+    tocEntries: [TOCEntry],
+    recordPresentation: (TextSegment, NSRange) -> Void
 ) {
+    let nsXhtml = xhtml as NSString
     let splits = collectSplits(itemHref: itemHref, xhtml: xhtml, tocEntries: tocEntries)
     if splits.isEmpty {
         let plain = stripHTML(xhtml)
@@ -590,18 +656,24 @@ private func appendSpineSegments(
         let hrefKey = splitHref(itemHref).href
         let title = tocEntries.first(where: { $0.href == hrefKey && $0.fragment == nil })?.title
             ?? extractChapterTitle(from: xhtml)
-        segments.append(TextSegment(id: itemref, title: title, text: plain))
+        let segment = TextSegment(id: itemref, title: title, text: plain)
+        segments.append(segment)
+        recordPresentation(segment, NSRange(location: 0, length: nsXhtml.length))
         return
     }
 
-    appendPreamble(into: &segments, itemref: itemref, xhtml: xhtml, firstSplitOffset: splits[0].offset)
+    let preambleRange = NSRange(location: 0, length: splits[0].offset)
+    if let preamble = makePreamble(itemref: itemref, xhtml: nsXhtml, range: preambleRange) {
+        segments.append(preamble)
+        recordPresentation(preamble, preambleRange)
+    }
 
-    let nsXhtml = xhtml as NSString
     var pendingTitle: String?
     for i in 0..<splits.count {
         let start = splits[i].offset
         let end = i + 1 < splits.count ? splits[i + 1].offset : nsXhtml.length
-        let slice = nsXhtml.substring(with: NSRange(location: start, length: end - start))
+        let range = NSRange(location: start, length: end - start)
+        let slice = nsXhtml.substring(with: range)
         let plain = stripHTML(slice)
         guard !plain.isEmpty else { continue }
         // Pandoc nests sections: the parent slice contains only the
@@ -615,11 +687,13 @@ private func appendSpineSegments(
         let title = pendingTitle ?? splits[i].entry.title
         pendingTitle = nil
         let fragKey = splits[i].entry.fragment ?? "\(i)"
-        segments.append(TextSegment(
+        let segment = TextSegment(
             id: "\(itemref)_\(fragKey)",
             title: title,
             text: plain
-        ))
+        )
+        segments.append(segment)
+        recordPresentation(segment, range)
     }
     if let title = pendingTitle, let last = segments.last {
         segments[segments.count - 1] = TextSegment(
@@ -628,22 +702,16 @@ private func appendSpineSegments(
     }
 }
 
-private func appendPreamble(
-    into segments: inout [TextSegment],
-    itemref: String,
-    xhtml: String,
-    firstSplitOffset: Int
-) {
-    guard firstSplitOffset > 0 else { return }
-    let nsXhtml = xhtml as NSString
-    let preambleXhtml = nsXhtml.substring(with: NSRange(location: 0, length: firstSplitOffset))
+private func makePreamble(itemref: String, xhtml: NSString, range: NSRange) -> TextSegment? {
+    guard range.length > 0 else { return nil }
+    let preambleXhtml = xhtml.substring(with: range)
     let preamble = stripHTML(preambleXhtml)
-    guard preamble.count >= preambleMinChars else { return }
-    segments.append(TextSegment(
+    guard preamble.count >= preambleMinChars else { return nil }
+    return TextSegment(
         id: "\(itemref)_preamble",
         title: extractChapterTitle(from: preambleXhtml),
         text: preamble
-    ))
+    )
 }
 
 // MARK: - Chapter title extraction
