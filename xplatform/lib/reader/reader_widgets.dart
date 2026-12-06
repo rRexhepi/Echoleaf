@@ -1245,6 +1245,8 @@ class _PageView extends StatelessWidget {
     final colors = context.colors;
     final openingLayout =
         (pageIdx == 0 && opening.hasHeader) ? metrics.openingLayoutFor(opening) : null;
+    final openingNeedsScroll =
+        (openingLayout?.totalHeight ?? 0) > metrics.contentHeight;
 
     return ListenableBuilder(
       listenable: annotations,
@@ -1253,75 +1255,55 @@ class _PageView extends StatelessWidget {
           top: metrics.topPadding,
           bottom: metrics.bottomPadding,
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (openingLayout != null)
-              Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: metrics.horizontalPadding,
-                ),
-                child: _ChapterOpeningHeader(
-                  opening: opening,
-                  layout: openingLayout,
-                  metrics: metrics,
-                  palette: palette,
-                ),
-              ),
-            Expanded(
-              // Horizontal page padding lives inside the scroll view so
-              // margin bookmark icons and outset whole-paragraph highlights
-              // paint inside the viewport without shrinking ordinary text.
-              child: SingleChildScrollView(
-                physics: isMobile
-                    ? const NeverScrollableScrollPhysics()
-                    : const ClampingScrollPhysics(),
-                child: Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: metrics.horizontalPadding,
+        child: SingleChildScrollView(
+          physics: !isMobile || openingNeedsScroll
+              ? const ClampingScrollPhysics()
+              : const NeverScrollableScrollPhysics(),
+          // Horizontal padding stays inside the viewport, so margin bookmark
+          // icons can paint beside the text without narrowing it.
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: metrics.horizontalPadding),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (openingLayout != null)
+                  _ChapterOpeningHeader(
+                    opening: opening,
+                    layout: openingLayout,
+                    metrics: metrics,
+                    palette: palette,
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (var i = 0; i < page.items.length; i++)
-                        _buildReaderParagraphRow(
-                          item: page.items[i],
-                          segmentId: segmentId,
-                          opening: opening,
-                          metrics: metrics,
-                          palette: palette,
-                          colors: colors,
-                          annotations: annotations,
-                          segmentParagraphs: segmentParagraphs,
-                          readAlongController: readAlongController,
-                          onSelectionActiveChanged: onSelectionActiveChanged,
-                          isContinuationStart:
-                              i == 0 && page.startsContinuation,
-                          isContinuationEnd:
-                              i == page.items.length - 1 &&
-                                  page.endsContinuation,
-                          isLast: i == page.items.length - 1,
-                          onMenu: (globalPos) => onParagraphLongPress(
-                            i,
-                            page.items[i].text,
-                            globalPos,
-                          ),
-                          onTap: onBodyTap,
-                          onSelectionAction: (type, start, end, quote) =>
-                              onSelectionAction?.call(
-                            i,
-                            page.items[i].text,
-                            start,
-                            end,
-                            type,
-                          ),
+                for (var i = 0; i < page.items.length; i++)
+                  _buildReaderParagraphRow(
+                    item: page.items[i],
+                    segmentId: segmentId,
+                    opening: opening,
+                    metrics: metrics,
+                    palette: palette,
+                    colors: colors,
+                    annotations: annotations,
+                    segmentParagraphs: segmentParagraphs,
+                    readAlongController: readAlongController,
+                    onSelectionActiveChanged: onSelectionActiveChanged,
+                    isContinuationStart: i == 0 && page.startsContinuation,
+                    isContinuationEnd:
+                        i == page.items.length - 1 && page.endsContinuation,
+                    isLast: i == page.items.length - 1,
+                    onMenu: (globalPos) =>
+                        onParagraphLongPress(i, page.items[i].text, globalPos),
+                    onTap: onBodyTap,
+                    onSelectionAction: (type, start, end, quote) =>
+                        onSelectionAction?.call(
+                          i,
+                          page.items[i].text,
+                          start,
+                          end,
+                          type,
                         ),
-                    ],
                   ),
-                ),
-              ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

@@ -160,6 +160,7 @@ void main() {
     }
 
     expectAnchor();
+    final pageCountByTextSize = <double, int>{};
     for (final settings in [
       const ReaderSettings(theme: ReaderTheme.dark),
       const ReaderSettings(font: ReaderFont.sourceSerif),
@@ -180,7 +181,13 @@ void main() {
       await tester.pumpAndSettle();
       expectAnchor();
       expect(tester.takeException(), isNull);
+      final size = settings.size;
+      if (size != null) {
+        pageCountByTextSize[size] =
+            tester.widget<CurlPageView>(find.byType(CurlPageView)).pageCount;
+      }
     }
+    expect(pageCountByTextSize[32], greaterThan(pageCountByTextSize[14]!));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
