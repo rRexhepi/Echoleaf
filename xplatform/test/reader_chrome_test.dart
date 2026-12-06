@@ -755,4 +755,150 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets(
+    'desktop shows exactly one back control (in ReaderHeader, never duplicated in ReaderChapterRail) with and without rail',
+    (tester) async {
+      final storage = _InMemoryStorage();
+      addTearDown(storage.cleanUp);
+      final book = _makeBook(withAudio: true);
+      await storage.save(book);
+      final store = LibraryStore(storage: storage);
+      await store.load();
+      final player = _FakePlayer();
+      addTearDown(() {
+        store.dispose();
+        player.dispose();
+      });
+      addTearDown(tester.view.reset);
+
+      for (final entry in const [
+        (size: Size(1280, 800), expectRail: true),
+        (size: Size(1000, 800), expectRail: true),
+        (size: Size(600, 800), expectRail: true),
+        (size: Size(480, 800), expectRail: false),
+      ]) {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = entry.size;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('desktop-back-${entry.size.width}x${entry.size.height}'),
+            theme: buildTheme(Brightness.light),
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: Center(
+                  child: TextButton(
+                    onPressed: () => Navigator.of(ctx).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => ReaderScreen(
+                          store: store,
+                          book: book,
+                          player: player,
+                          initialAlignment: _makeAlignment(),
+                          pageTurnMode: PageTurnMode.none,
+                          wordsPerPageOverride: 100,
+                        ),
+                      ),
+                    ),
+                    child: const Text('Open book'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.tap(find.text('Open book'));
+        await tester.pumpAndSettle();
+
+        // Reveal reader bars (+ rail on desktop widths >= 520).
+        await _tapPageSurface(tester);
+        await tester.pump();
+
+        expect(find.byType(ReaderHeader), findsOneWidget);
+        expect(
+          find.byType(ReaderChapterRail),
+          entry.expectRail ? findsOneWidget : findsNothing,
+          reason: 'rail visibility at ${entry.size}',
+        );
+
+        // Exactly one back chevron and semantic Back control across the whole screen.
+        expect(
+          find.byIcon(CupertinoIcons.chevron_back),
+          findsOneWidget,
+          reason: 'only one back chevron at ${entry.size}',
+        );
+        expect(
+          find.bySemanticsLabel('Back to library'),
+          findsOneWidget,
+          reason: 'only one Back to library control at ${entry.size}',
+        );
+        expect(
+          find.descendant(
+            of: find.byType(ReaderHeader),
+            matching: find.byIcon(CupertinoIcons.chevron_back),
+          ),
+          findsOneWidget,
+        );
+
+        if (entry.expectRail) {
+          expect(
+            find.descendant(
+              of: find.byType(ReaderChapterRail),
+              matching: find.byIcon(CupertinoIcons.chevron_back),
+            ),
+            findsNothing,
+            reason: 'rail must not duplicate the title bar back chevron',
+          );
+          // Rail keeps its chapters, bookmarks, notes, and settings items.
+          expect(
+            find.descendant(
+              of: find.byType(ReaderChapterRail),
+              matching: find.byIcon(Icons.list),
+            ),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(
+              of: find.byType(ReaderChapterRail),
+              matching: find.byIcon(Icons.bookmark_outline),
+            ),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(
+              of: find.byType(ReaderChapterRail),
+              matching: find.byIcon(Icons.text_snippet_outlined),
+            ),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(
+              of: find.byType(ReaderChapterRail),
+              matching: find.byIcon(Icons.settings_outlined),
+            ),
+            findsOneWidget,
+          );
+
+          // Expanding the rail still leaves exactly one back chevron (in ReaderHeader).
+          await tester.tap(
+            find.descendant(
+              of: find.byType(ReaderChapterRail),
+              matching: find.byIcon(Icons.list),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.byIcon(CupertinoIcons.chevron_back), findsOneWidget);
+        }
+
+        // Tapping the single title-bar back arrow returns to the library screen.
+        await tester.tap(find.bySemanticsLabel('Back to library'));
+        await tester.pumpAndSettle();
+        expect(find.text('Open book'), findsOneWidget);
+        expect(find.byType(ReaderScreen), findsNothing);
+      }
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }
