@@ -85,7 +85,7 @@ final class AudioCoordinator {
 
     func preservesCurrentBook(backgroundMode: Bool) -> Bool {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        if isCarPlayConnected || isCarPlayPlayback { return true }
+        if isCarPlayConnected || (isCarPlayPlayback && engine.state == .playing) { return true }
         #endif
         return backgroundMode
     }

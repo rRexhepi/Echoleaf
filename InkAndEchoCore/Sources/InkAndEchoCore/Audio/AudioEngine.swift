@@ -715,7 +715,7 @@ public final class AudioEngine {
     }
 
     private func tickCurrentTime() {
-        guard let nodeTime = player.lastRenderTime,
+        guard state == .playing, let nodeTime = player.lastRenderTime,
               let playerTime = player.playerTime(forNodeTime: nodeTime),
               playerTime.sampleRate > 0 else { return }
         let elapsed = Double(playerTime.sampleTime - baselineSampleTime) / playerTime.sampleRate
