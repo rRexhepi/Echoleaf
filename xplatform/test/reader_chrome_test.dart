@@ -379,12 +379,66 @@ void main() {
         isTrue,
       );
 
+      // Pausing via the floating pill keeps the pill visible with Play in reach
+      // without rebuilding ReaderShell.
+      await tester.tap(find.bySemanticsLabel('Pause'));
+      await tester.pump();
+      expect(player.isPlaying, isFalse);
+      expect(
+        identical(tester.widget<ReaderShell>(find.byType(ReaderShell)), shellBefore),
+        isTrue,
+      );
+      expect(find.byTooltip('Show audio controls'), findsOneWidget);
+      expect(find.bySemanticsLabel('Play'), findsOneWidget);
+      expect(find.byIcon(Icons.play_arrow), findsOneWidget);
+
+      // Tapping Play on the preserved pill resumes playback cleanly.
+      await tester.tap(find.bySemanticsLabel('Play'));
+      await tester.pump();
+      expect(player.isPlaying, isTrue);
+      expect(find.bySemanticsLabel('Pause'), findsOneWidget);
+
+      // An external pause (not triggered from the pill) hides the pill.
+      player.setPlaying(false);
+      await tester.pump();
+      expect(find.byTooltip('Show audio controls'), findsNothing);
+
+      // Pause via the pill again, then expand to full bars: hiding full bars
+      // while still paused leaves the reader clean (pill stays hidden).
+      player.setPlaying(true);
+      await tester.pump();
+      await tester.tap(find.bySemanticsLabel('Pause'));
+      await tester.pump();
+      expect(find.bySemanticsLabel('Play'), findsOneWidget);
+
       // Expand chevron reveals full chrome and hides the floating pill.
       await tester.tap(find.byTooltip('Show audio controls'));
       await tester.pump();
 
       expect(find.byType(ReaderHeader), findsOneWidget);
       expect(find.byType(ReaderAudioBar), findsOneWidget);
+      expect(find.byTooltip('Show audio controls'), findsNothing);
+
+      await _tapPageSurface(tester);
+      expect(find.byType(ReaderHeader), findsNothing);
+      expect(find.byTooltip('Show audio controls'), findsNothing);
+
+      // Other-book playback (isActiveAudioBook: false) never renders the pill.
+      player.setPlaying(true);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: Scaffold(
+            body: ReaderFloatingAudioControl(
+              player: player,
+              palette: ReaderPalette.paper,
+              isActiveAudioBook: false,
+              onExpand: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
       expect(find.byTooltip('Show audio controls'), findsNothing);
 
       await tester.pumpWidget(const SizedBox.shrink());

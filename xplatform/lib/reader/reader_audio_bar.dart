@@ -72,11 +72,12 @@ class ReaderAudioBar extends StatelessWidget {
 }
 
 /// Floating playback pill shown over the page while reader chrome is hidden
-/// and this book's audiobook is actively playing.
+/// and this book's audiobook is actively playing (or paused directly from this
+/// pill until resumed or full bars are shown).
 ///
 /// Listens to [player] internally so playback position ticks never rebuild
 /// [ReaderScreen] or [ReaderShell].
-class ReaderFloatingAudioControl extends StatelessWidget {
+class ReaderFloatingAudioControl extends StatefulWidget {
   final InkAndEchoAudioPlayer player;
   final ReaderPalette palette;
   final bool isActiveAudioBook;
@@ -91,145 +92,219 @@ class ReaderFloatingAudioControl extends StatelessWidget {
   });
 
   @override
+  State<ReaderFloatingAudioControl> createState() =>
+      _ReaderFloatingAudioControlState();
+}
+
+class _ReaderFloatingAudioControlState
+    extends State<ReaderFloatingAudioControl> {
+  bool _pausedFromPill = false;
+  bool _observedPausedAfterPillTap = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.player.addListener(_onPlayerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant ReaderFloatingAudioControl oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.player != widget.player) {
+      oldWidget.player.removeListener(_onPlayerChanged);
+      widget.player.addListener(_onPlayerChanged);
+      _pausedFromPill = false;
+      _observedPausedAfterPillTap = false;
+    }
+    if (!widget.isActiveAudioBook && _pausedFromPill) {
+      _pausedFromPill = false;
+      _observedPausedAfterPillTap = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.player.removeListener(_onPlayerChanged);
+    super.dispose();
+  }
+
+  void _onPlayerChanged() {
+    if (!mounted) return;
+    if (!widget.isActiveAudioBook) {
+      if (_pausedFromPill) {
+        setState(() {
+          _pausedFromPill = false;
+          _observedPausedAfterPillTap = false;
+        });
+      }
+      return;
+    }
+    if (_pausedFromPill) {
+      if (!widget.player.isPlaying) {
+        _observedPausedAfterPillTap = true;
+      } else if (_observedPausedAfterPillTap) {
+        // Playback resumed externally (e.g. lock screen / headphones): stop
+        // pinning the pill on a future non-pill pause.
+        _pausedFromPill = false;
+        _observedPausedAfterPillTap = false;
+      }
+    }
+    setState(() {});
+  }
+
+  void _onTogglePlayFromPill() {
+    final player = widget.player;
+    if (!player.isReady) return;
+    if (player.isPlaying) {
+      setState(() {
+        _pausedFromPill = true;
+        _observedPausedAfterPillTap = false;
+      });
+    } else if (_pausedFromPill) {
+      setState(() {
+        _pausedFromPill = false;
+        _observedPausedAfterPillTap = false;
+      });
+    }
+    unawaited(player.togglePlay());
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: player,
-      builder: (context, _) {
-        if (!isActiveAudioBook || !player.isPlaying) {
+    final player = widget.player;
+    final palette = widget.palette;
+    if (!widget.isActiveAudioBook || (!player.isPlaying && !_pausedFromPill)) {
+      return const SizedBox.shrink();
+    }
+    final durMs = player.duration?.inMilliseconds ?? 0;
+    final progress = durMs > 0
+        ? (player.position.inMilliseconds / durMs).clamp(0.0, 1.0)
+        : 0.0;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxHeight < 64 || constraints.maxWidth < 120) {
           return const SizedBox.shrink();
         }
-        final durMs = player.duration?.inMilliseconds ?? 0;
-        final progress = durMs > 0
-            ? (player.position.inMilliseconds / durMs).clamp(0.0, 1.0)
-            : 0.0;
+        // Float cleanly above the 46 px global progress footer (mockup:
+        // bottom 52 px), clamping down only on very short viewports.
+        final bottomInset = math.min(
+          52.0,
+          math.max(6.0, constraints.maxHeight - 58.0),
+        );
+        final maxPillWidth = math.min(248.0, constraints.maxWidth - 24.0);
+        final iconInk = palette.ink.withValues(alpha: 0.85);
 
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            if (constraints.maxHeight < 64 || constraints.maxWidth < 120) {
-              return const SizedBox.shrink();
-            }
-            // Float cleanly above the 46 px global progress footer (mockup:
-            // bottom 52 px), clamping down only on very short viewports.
-            final bottomInset = math.min(
-              52.0,
-              math.max(6.0, constraints.maxHeight - 58.0),
-            );
-            final maxPillWidth = math.min(248.0, constraints.maxWidth - 24.0);
-            final iconInk = palette.ink.withValues(alpha: 0.85);
-
-            return Align(
-              alignment: Alignment.bottomCenter,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(12, 0, 12, bottomInset),
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {},
-                  child: Container(
+        return Align(
+          alignment: Alignment.bottomCenter,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(12, 0, 12, bottomInset),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {},
+              child: Container(
+                height: 50,
+                width: maxPillWidth,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                decoration: BoxDecoration(
+                  color: palette.chrome,
+                  borderRadius: BorderRadius.circular(25),
+                  border: Border.all(color: palette.line, width: 0.5),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(
+                        alpha: palette.isDark ? 0.42 : 0.16,
+                      ),
+                      blurRadius: 20,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: SizedBox(
+                    width: 232,
                     height: 50,
-                    width: maxPillWidth,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    decoration: BoxDecoration(
-                      color: palette.chrome,
-                      borderRadius: BorderRadius.circular(25),
-                      border: Border.all(color: palette.line, width: 0.5),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(
-                            alpha: palette.isDark ? 0.42 : 0.16,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        _FloatingSkipBtn(
+                          icon: CupertinoIcons.gobackward_15,
+                          tooltip: 'Back 15 seconds',
+                          color: iconInk,
+                          onTap: player.isReady
+                              ? () => player.skip(-kAudiobookSkipInterval)
+                              : null,
+                        ),
+                        _CirclePlayBtn(
+                          player: player,
+                          palette: palette,
+                          diameter: 34,
+                          iconSize: 20,
+                          onPressed: _onTogglePlayFromPill,
+                        ),
+                        _FloatingSkipBtn(
+                          icon: CupertinoIcons.goforward_15,
+                          tooltip: 'Forward 15 seconds',
+                          color: iconInk,
+                          onTap: player.isReady
+                              ? () => player.skip(kAudiobookSkipInterval)
+                              : null,
+                        ),
+                        Semantics(
+                          label: 'Audio progress',
+                          value: '${(progress * 100).round()}%',
+                          child: SizedBox(
+                            width: 54,
+                            height: 3,
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(2),
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  ColoredBox(color: palette.line),
+                                  FractionallySizedBox(
+                                    alignment: Alignment.centerLeft,
+                                    widthFactor: progress,
+                                    child: ColoredBox(color: palette.accent),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
-                          blurRadius: 20,
-                          offset: const Offset(0, 6),
+                        ),
+                        Semantics(
+                          button: true,
+                          label: 'Show audio controls',
+                          excludeSemantics: true,
+                          child: Tooltip(
+                            message: 'Show audio controls',
+                            child: Material(
+                              color: Colors.transparent,
+                              shape: const CircleBorder(),
+                              child: InkWell(
+                                customBorder: const CircleBorder(),
+                                onTap: widget.onExpand,
+                                child: SizedBox(
+                                  width: 30,
+                                  height: 30,
+                                  child: Icon(
+                                    Icons.keyboard_arrow_up_rounded,
+                                    size: 22,
+                                    color: palette.muted,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
                       ],
-                    ),
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: SizedBox(
-                        width: 232,
-                        height: 50,
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                          children: [
-                            _FloatingSkipBtn(
-                              icon: CupertinoIcons.gobackward_15,
-                              tooltip: 'Back 15 seconds',
-                              color: iconInk,
-                              onTap: player.isReady
-                                  ? () => player.skip(-kAudiobookSkipInterval)
-                                  : null,
-                            ),
-                            _CirclePlayBtn(
-                              player: player,
-                              palette: palette,
-                              diameter: 34,
-                              iconSize: 20,
-                            ),
-                            _FloatingSkipBtn(
-                              icon: CupertinoIcons.goforward_15,
-                              tooltip: 'Forward 15 seconds',
-                              color: iconInk,
-                              onTap: player.isReady
-                                  ? () => player.skip(kAudiobookSkipInterval)
-                                  : null,
-                            ),
-                            Semantics(
-                              label: 'Audio progress',
-                              value: '${(progress * 100).round()}%',
-                              child: SizedBox(
-                                width: 54,
-                                height: 3,
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(2),
-                                  child: Stack(
-                                    fit: StackFit.expand,
-                                    children: [
-                                      ColoredBox(color: palette.line),
-                                      FractionallySizedBox(
-                                        alignment: Alignment.centerLeft,
-                                        widthFactor: progress,
-                                        child: ColoredBox(
-                                          color: palette.accent,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                            Semantics(
-                              button: true,
-                              label: 'Show audio controls',
-                              excludeSemantics: true,
-                              child: Tooltip(
-                                message: 'Show audio controls',
-                                child: Material(
-                                  color: Colors.transparent,
-                                  shape: const CircleBorder(),
-                                  child: InkWell(
-                                    customBorder: const CircleBorder(),
-                                    onTap: onExpand,
-                                    child: SizedBox(
-                                      width: 30,
-                                      height: 30,
-                                      child: Icon(
-                                        Icons.keyboard_arrow_up_rounded,
-                                        size: 22,
-                                        color: palette.muted,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
                     ),
                   ),
                 ),
               ),
-            );
-          },
+            ),
+          ),
         );
       },
     );
@@ -739,12 +814,14 @@ class _CirclePlayBtn extends StatelessWidget {
   final ReaderPalette palette;
   final double diameter;
   final double iconSize;
+  final VoidCallback? onPressed;
 
   const _CirclePlayBtn({
     required this.player,
     required this.palette,
     required this.diameter,
     required this.iconSize,
+    this.onPressed,
   });
 
   @override
@@ -761,7 +838,7 @@ class _CirclePlayBtn extends StatelessWidget {
           shape: const CircleBorder(),
           child: InkWell(
             customBorder: const CircleBorder(),
-            onTap: player.isReady ? player.togglePlay : null,
+            onTap: player.isReady ? (onPressed ?? player.togglePlay) : null,
             child: SizedBox(
               width: diameter,
               height: diameter,

@@ -1545,13 +1545,11 @@ void main() {
         expect(player.isPlaying, isTrue);
         expect(player.activeReadAlongListeners, 0);
 
-        // Reader opens immersive (bars hidden); tap the middle of the page to
-        // reveal chrome and the switch-to-audiobook bar.
-        expect(find.text('Play this audiobook'), findsNothing);
-        await tester.tapAt(tester.getCenter(find.byType(ReaderScreen)));
-        await tester.pump();
-
-        // Switch-to-audiobook bar matches iOS ("Play this audiobook" / "“Book A” is playing").
+        // Reader opens immersive (header hidden), yet the compact switch-to-
+        // audiobook cue stays discoverable immediately without taking over Book
+        // A's playback or showing Book A's floating pill controls.
+        expect(find.byType(ReaderHeader), findsNothing);
+        expect(find.byTooltip('Show audio controls'), findsNothing);
         expect(find.text('Play this audiobook'), findsOneWidget);
         expect(find.text('“Playing Book A” is playing'), findsOneWidget);
 
@@ -1561,7 +1559,9 @@ void main() {
         final savedB = await memoryStorage.find('book_b');
         expect(savedB?.currentAudioSeconds, closeTo(33.0, 0.1));
 
-        // Tapping "Play this audiobook" switches playback to Book B (stays on Book B screen).
+        // Tapping "Play this audiobook" while immersive switches playback to
+        // Book B (stays on Book B screen, keeps top bars hidden, and surfaces
+        // Book B's floating playback pill).
         await tester.tap(find.text('Play this audiobook'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
@@ -1570,6 +1570,8 @@ void main() {
         expect(player.isPlaying, isTrue);
         expect(player.position, const Duration(seconds: 33));
         expect(find.text('Play this audiobook'), findsNothing);
+        expect(find.byType(ReaderHeader), findsNothing);
+        expect(find.byTooltip('Show audio controls'), findsOneWidget);
         // Book B's text is still on screen (no route takeover), and read-along is now active!
         expect(find.textContaining('Alpha beta gamma'), findsOneWidget);
         expect(player.activeReadAlongListeners, 1);

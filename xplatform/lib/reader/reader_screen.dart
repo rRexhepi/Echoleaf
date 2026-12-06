@@ -2252,7 +2252,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                               floatingAudio: showFloatingAudio
                                   ? _buildFloatingAudio(palette)
                                   : null,
-                              audioBar: showChrome
+                              audioBar: (showChrome || _showSwitchToAudioBar)
                                   ? _buildAudioBar(themedCtx, palette)
                                   : null,
                             ),
