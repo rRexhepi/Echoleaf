@@ -431,6 +431,18 @@ class MeasuredPageGeometry {
 /// Callback returning the rendered height of [text] laid out at [width].
 typedef MeasureTextHeight = double Function(String text, double width);
 
+/// Context-aware height measurement callback for
+/// [paginateByMeasuredHeightWithOffsets]. Receives the source
+/// [paragraphIndex] and UTF-16 [chunkCharOffset] so callers can apply exact
+/// first-line indents and chapter-opening drop caps identically to the
+/// renderer.
+typedef MeasureParagraphChunkHeight = double Function(
+  String text,
+  int paragraphIndex,
+  int chunkCharOffset,
+  double width,
+);
+
 /// Optional callback returning extra vertical height (e.g. an inline note box)
 /// rendered beneath [text] for source paragraph [paragraphIndex] starting at
 /// [chunkCharOffset] in the source paragraph at [width].
@@ -503,10 +515,19 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
   required List<SegmentParagraph> paragraphs,
   required MeasuredPageGeometry geometry,
   required double lineUnit,
-  required MeasureTextHeight measure,
+  MeasureTextHeight? measure,
+  MeasureParagraphChunkHeight? measureChunk,
   MeasureExtraRowHeight? extraHeight,
+  int startParagraphIndex = 0,
 }) {
-  if (paragraphs.isEmpty) return const [];
+  assert(
+    measure != null || measureChunk != null,
+    'Either measure or measureChunk must be provided.',
+  );
+  if (paragraphs.isEmpty || startParagraphIndex >= paragraphs.length) {
+    return const [];
+  }
+  final firstIdx = math.max(0, startParagraphIndex);
 
   final pages = <ReaderPage>[];
   final current = <PagedParagraph>[];
@@ -553,12 +574,14 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
     int chunkCharOffset,
     double width,
   ) {
-    final base = measure(text, width);
+    final base = measureChunk != null
+        ? measureChunk(text, pIdx, chunkCharOffset, width)
+        : measure!(text, width);
     if (extraHeight == null) return base;
     return base + extraHeight(text, pIdx, chunkCharOffset, width);
   }
 
-  for (var pIdx = 0; pIdx < paragraphs.length; pIdx++) {
+  for (var pIdx = firstIdx; pIdx < paragraphs.length; pIdx++) {
     final entry = paragraphs[pIdx];
     final rawText = entry.text;
     if (rawText.isEmpty) continue;

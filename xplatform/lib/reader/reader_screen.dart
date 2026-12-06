@@ -11,7 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../alignment/aligner.dart' show isWordSeparatorCodeUnit;
+import '../alignment/aligner.dart' show isWordSeparatorCodeUnit, tokenizeWords;
 import '../alignment/alignment_service.dart';
 import '../alignment/alignment_types.dart';
 import '../alignment/sync_backup.dart';
@@ -33,6 +33,7 @@ import 'curl_page_view.dart';
 import 'page_turn_mode.dart';
 import 'paginator.dart';
 import 'read_along_tracker.dart';
+import 'reader_layout.dart';
 import 'reader_settings.dart';
 import 'reader_settings_sheet.dart';
 
@@ -44,7 +45,6 @@ part 'reader_shell.dart';
 part 'reader_progress.dart';
 
 const _kHeaderHeight = 44.0;
-const _kPagePadding = EdgeInsets.fromLTRB(28, 14, 28, 12);
 const _kBodyFontSize = 17.0;
 const _kBodyLineHeight = 25.0 / 17.0;
 // Legacy fixed word-budget constants kept for migrating old `book.json`
@@ -61,34 +61,6 @@ const bool _kProfilePagination = bool.fromEnvironment(
   'ECHOLEAF_PROFILE_PAGINATION',
   defaultValue: false,
 );
-
-enum _SegmentKind { chapter, part, frontMatter }
-
-// Heading types that group chapters (Part / Book / Volume / Section).
-// Shown verbatim, never counted as a chapter.
-final RegExp _partPrefixRe =
-    RegExp(r'^(part|book|volume|section)\b', caseSensitive: false);
-
-// Anything that smells like front/back matter. Substring match so e.g.
-// "Author's Preface" or "Translator's Foreword" both hit.
-final RegExp _frontMatterRe = RegExp(
-  r'(preface|foreword|introduction|prologue|epilogue|afterword|interlude|'
-  r'dedication|acknowledg|contents|cover|title\s+page|copyright|notes|'
-  r'references|bibliography|glossary|index|appendix|about\s+the\s+(author|book)|'
-  r'frontispiece|half\s*title|colophon|errata)',
-  caseSensitive: false,
-);
-
-// Already-numbered titles (e.g. "Chapter 7") -- keep the wording, don't
-// re-prefix.
-final RegExp _chapterPrefixRe =
-    RegExp(r'^chapter\b', caseSensitive: false);
-
-_SegmentKind _classifySegmentTitle(String title) {
-  if (_partPrefixRe.hasMatch(title)) return _SegmentKind.part;
-  if (_frontMatterRe.hasMatch(title)) return _SegmentKind.frontMatter;
-  return _SegmentKind.chapter;
-}
 
 class ReaderScreen extends StatefulWidget {
   final LibraryStore store;
@@ -143,6 +115,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
   int _anchorWordIndex = 0;
   final PaginationCache _paginationCache = PaginationCache();
   final Map<String, List<SegmentParagraph>> _parsedParagraphsBySegment = {};
+  final Map<String, ChapterOpeningData> _chapterOpeningsBySegment = {};
+  final GlobalKey _pageAreaKey = GlobalKey();
+  Offset? _lastBodyPointerDown;
   final Map<String, String> _notesSignatureBySegment = {};
   final Map<String, String> _cachedNotesSigBySegment = {};
   int _cachedNotesRevision = -1;
@@ -356,6 +331,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         if (textChanged) {
           _paginationCache.invalidateAll();
           _parsedParagraphsBySegment.clear();
+          _chapterOpeningsBySegment.clear();
           _notesSignatureBySegment.clear();
           _cachedNotesSigBySegment.clear();
           _cachedNotesRevision = -1;
@@ -518,29 +494,23 @@ class _ReaderScreenState extends State<ReaderScreen> {
     super.dispose();
   }
 
-  // Chapter-bar label. Part/Book/Volume/Section headings, front/back
-  // matter, and titles already starting with "Chapter " all pass
-  // through unchanged. Anything else gets a "Chapter N · " prefix where
-  // N counts chapter-kind segments only (front matter and Parts don't
-  // bump the counter).
-  String _displayChapterLabel(int idx) {
-    final seg = _book.segments[idx];
-    final raw = seg.title?.trim();
-    if (raw == null || raw.isEmpty) return 'Section ${idx + 1}';
-
-    final kind = _classifySegmentTitle(raw);
-    if (kind != _SegmentKind.chapter) return raw;
-
-    if (_chapterPrefixRe.hasMatch(raw)) return raw;
-
-    var n = 0;
-    for (var i = 0; i <= idx; i++) {
-      final t = _book.segments[i].title?.trim() ?? '';
-      if (t.isEmpty) continue;
-      if (_classifySegmentTitle(t) == _SegmentKind.chapter) n++;
-    }
-    return 'Chapter $n · $raw';
+  ChapterOpeningData _chapterOpeningForSegment(int segIdx) {
+    final seg = _book.segments[segIdx];
+    return _chapterOpeningsBySegment.putIfAbsent(
+      seg.id,
+      () => resolveChapterOpening(
+        segments: _book.segments,
+        segmentIndex: segIdx,
+        paragraphs: _paragraphsForSegment(seg),
+        bookTitle: _book.title,
+        bookAuthor: _book.author,
+      ),
+    );
   }
+
+  // Sanitized chapter-bar label (never exposes filenames or literal "Cover").
+  String _displayChapterLabel(int idx) =>
+      _chapterOpeningForSegment(idx).headerLabel;
 
   int get _wordsPerPage => widget.wordsPerPageOverride ?? _kWordsPerPage;
 
@@ -660,26 +630,55 @@ class _ReaderScreenState extends State<ReaderScreen> {
     late final List<ReaderPage> out;
     try {
       final paragraphs = _paragraphsForSegment(seg);
-      final geometry = metrics.geometryForChapter(_displayChapterLabel(segIdx));
-      final pages = paginateByMeasuredHeightWithOffsets(
-        paragraphs: paragraphs,
-        geometry: geometry,
-        lineUnit: metrics.lineUnit,
-        measure: metrics.measureRowHeight,
-        extraHeight: notesSig.isEmpty
-            ? null
-            : (text, pIdx, chunkCharOffset, width) =>
-                metrics.measureNoteExtraHeight(
-                  _annotations,
-                  seg.id,
-                  pIdx,
-                  chunkCharOffset,
-                  text.length,
-                  paragraphs,
-                  width,
-                ),
-      );
-      out = pages.isEmpty ? const [ReaderPage.emptySection()] : pages;
+      final opening = _chapterOpeningForSegment(segIdx);
+      if (opening.isCover) {
+        final items = [
+          for (var pIdx = 0; pIdx < paragraphs.length; pIdx++)
+            PagedParagraph(
+              text: paragraphs[pIdx].text,
+              paragraphIndex: pIdx,
+              startWordIndex: paragraphs[pIdx].startWordIndex,
+              wordCount: tokenizeWords(paragraphs[pIdx].text).length,
+            ),
+        ];
+        out = [
+          items.isEmpty
+              ? const ReaderPage.emptySection()
+              : ReaderPage(items: List<PagedParagraph>.unmodifiable(items)),
+        ];
+      } else {
+        final geometry = metrics.geometryForChapter(opening);
+        final startIdx = opening.firstBodyParagraphIndex < paragraphs.length
+            ? opening.firstBodyParagraphIndex
+            : 0;
+        final pages = paginateByMeasuredHeightWithOffsets(
+          paragraphs: paragraphs,
+          geometry: geometry,
+          lineUnit: metrics.lineUnit,
+          startParagraphIndex: startIdx,
+          measureChunk: (text, pIdx, chunkCharOffset, width) =>
+              metrics.measureParagraphChunkHeight(
+            text,
+            pIdx,
+            chunkCharOffset,
+            width,
+            opening,
+          ),
+          extraHeight: notesSig.isEmpty
+              ? null
+              : (text, pIdx, chunkCharOffset, width) =>
+                  metrics.measureNoteExtraHeight(
+                    _annotations,
+                    seg.id,
+                    pIdx,
+                    chunkCharOffset,
+                    text.length,
+                    paragraphs,
+                    width,
+                  ),
+        );
+        out = pages.isEmpty ? const [ReaderPage.emptySection()] : pages;
+      }
     } finally {
       developer.Timeline.finishSync();
     }
@@ -1179,31 +1178,25 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _syncLayoutMetrics(
     BuildContext pageCtx,
     BoxConstraints constraints, {
-    required bool wantsSpread,
+    required Size screenSize,
+    required bool isMobilePlatform,
+    required bool compact,
+    required ReaderSettings settings,
   }) {
-    final spreadChanged = wantsSpread != _spreadMode;
-    if (!_useMeasuredPagination) {
-      if (spreadChanged) {
-        _spreadMode = wantsSpread;
-        final globalIdx = _totalPages == 0
-            ? 0
-            : _globalIndex(_segmentIndex, _pageInChapter);
-        _swapControllerToPage(wantsSpread ? (globalIdx & ~1) : globalIdx);
-      }
-      return;
-    }
-
     final inputs = _ReaderLayoutInputs.fromContext(
       context: pageCtx,
       viewportWidth: constraints.maxWidth,
       viewportHeight: constraints.maxHeight,
-      spread: wantsSpread,
+      screenSize: screenSize,
+      isMobilePlatform: isMobilePlatform,
+      compact: compact,
+      settings: settings,
     );
     final annotationsRev = _annotations.revision;
     final inputsChanged = _lastLayoutInputs != inputs;
     final annotationsChanged = _lastAnnotationsRevision != annotationsRev;
 
-    if (!spreadChanged && !inputsChanged && !annotationsChanged) return;
+    if (!inputsChanged && !annotationsChanged && _activeMetrics != null) return;
 
     _lastLayoutInputs = inputs;
     _lastAnnotationsRevision = annotationsRev;
@@ -1216,6 +1209,21 @@ class _ReaderScreenState extends State<ReaderScreen> {
     } else {
       metrics = _activeMetrics!;
       metricsChanged = false;
+    }
+
+    final wantsSpread = metrics.spread;
+    final spreadChanged = wantsSpread != _spreadMode;
+
+    if (!_useMeasuredPagination) {
+      _activeMetrics = metrics;
+      if (spreadChanged) {
+        _spreadMode = wantsSpread;
+        final globalIdx = _totalPages == 0
+            ? 0
+            : _globalIndex(_segmentIndex, _pageInChapter);
+        _swapControllerToPage(wantsSpread ? (globalIdx & ~1) : globalIdx);
+      }
+      return;
     }
 
     var notesChanged = false;
@@ -1258,8 +1266,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
 
     // Re-resolve the page holding `_anchorWordIndex` WITHOUT overwriting
-    // `_anchorWordIndex`, so repeated spread / scale / chrome round-trips stay
-    // pinned to the same word with zero drift.
+    // `_anchorWordIndex`, so repeated spread / scale / chrome / settings
+    // round-trips stay pinned to the same word with zero drift.
     final segPages = _ensureSegmentMeasured(_segmentIndex);
     _pageInChapter = pageIndexForWord(segPages, _anchorWordIndex)
         .clamp(0, segPages.length - 1);
@@ -2045,6 +2053,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final brightness = palette.isDark ? Brightness.dark : Brightness.light;
     final base = buildTheme(brightness);
     return base.copyWith(
+      platform: Theme.of(context).platform,
       scaffoldBackgroundColor: palette.background,
       canvasColor: palette.background,
       dividerColor: palette.line,
@@ -2108,11 +2117,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
               builder: (themedCtx) {
                 final colors = themedCtx.colors;
                 final size = MediaQuery.sizeOf(themedCtx);
-                // Two-page spread when the viewport is wide enough to fit two
-                // readable columns AND not extremely tall relative to its
-                // width. (Owned by layout worker.)
-                final wantsSpread =
-                    size.width >= 600 && (size.width / size.height) >= 0.8;
                 // Immersive by default on both mobile and desktop: page tap
                 // toggles the bars and desktop rail together.
                 final showChrome = _chromeShown;
@@ -2148,7 +2152,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                       colors: colors,
                                     )
                                   : null,
-                              pageView: _readerPageView(spread: wantsSpread),
+                              pageView: _readerPageView(),
                               floatingAudio: showFloatingAudio
                                   ? _buildFloatingAudio(palette)
                                   : null,
@@ -2312,36 +2316,192 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
-  /// Page surface used by both phone and tablet. `spread` controls
-  /// two-up vs one-up layout. Derives measured geometry synchronously inside
-  /// `LayoutBuilder` (after header, align banner, audio bar, and desktop rail)
-  /// BEFORE constructing `CurlPageView`, so Curl and its snapshot leaves always
-  /// see a consistent page list and controller anchor.
-  Widget _readerPageView({required bool spread}) {
+  void _handleBodyTap() {
+    if (_isFollowHeldByUi) return;
+    final pos = _lastBodyPointerDown;
+    final box = _pageAreaKey.currentContext?.findRenderObject() as RenderBox?;
+    if (pos != null && box != null && box.hasSize && box.size.width > 0) {
+      final local = box.globalToLocal(pos);
+      final edge = box.size.width * 0.25;
+      if (local.dx < edge) {
+        _flipBy(-1);
+        return;
+      }
+      if (local.dx > box.size.width - edge) {
+        _flipBy(1);
+        return;
+      }
+    }
+    _toggleReaderChrome();
+  }
+
+  /// Placeholder scroll-mode body reusing the shared cover, chapter-opening,
+  /// and paragraph-row helpers. Replaced with full multi-chapter smooth
+  /// follow scrolling when the scroll worker integrates.
+  Widget _readerScrollPlaceholder(
+    BuildContext pageCtx,
+    ReaderPalette palette,
+    _ReaderPageMetrics metrics,
+  ) {
+    if (_book.segments.isEmpty) {
+      return ColoredBox(color: palette.background);
+    }
+    final seg = _book.segments[_segmentIndex];
+    final opening = _chapterOpeningForSegment(_segmentIndex);
+    if (opening.isCover) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _toggleReaderChrome,
+        child: _ReaderCoverPage(
+          book: _book,
+          palette: palette,
+          metrics: metrics,
+        ),
+      );
+    }
+    final paragraphs = _paragraphsForSegment(seg);
+    final startIdx = opening.firstBodyParagraphIndex < paragraphs.length
+        ? opening.firstBodyParagraphIndex
+        : 0;
+    final openingLayout =
+        opening.hasHeader ? metrics.openingLayoutFor(opening) : null;
     final colors = context.colors;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _toggleReaderChrome,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          metrics.horizontalPadding,
+          metrics.topPadding,
+          metrics.horizontalPadding,
+          metrics.bottomPadding + 24,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (openingLayout != null)
+              _ChapterOpeningHeader(
+                opening: opening,
+                layout: openingLayout,
+                metrics: metrics,
+                palette: palette,
+              ),
+            for (var pIdx = startIdx; pIdx < paragraphs.length; pIdx++)
+              _buildReaderParagraphRow(
+                item: PagedParagraph(
+                  text: paragraphs[pIdx].text,
+                  paragraphIndex: pIdx,
+                  startWordIndex: paragraphs[pIdx].startWordIndex,
+                  wordCount: tokenizeWords(paragraphs[pIdx].text).length,
+                ),
+                segmentId: seg.id,
+                opening: opening,
+                metrics: metrics,
+                palette: palette,
+                colors: colors,
+                annotations: _annotations,
+                segmentParagraphs: paragraphs,
+                readAlongController: _readAlongController,
+                onSelectionActiveChanged: _onSelectionActiveChanged,
+                isContinuationStart: false,
+                isContinuationEnd: false,
+                isLast: pIdx == paragraphs.length - 1,
+                onMenu: (globalPos) => _onParagraphLongPress(
+                  _segmentIndex,
+                  0,
+                  pIdx,
+                  paragraphs[pIdx].text,
+                  globalPos,
+                ),
+                onTap: _toggleReaderChrome,
+                onSelectionAction: (type, start, end, quote) =>
+                    _onSelectionAction(
+                  _segmentIndex,
+                  0,
+                  pIdx,
+                  paragraphs[pIdx].text,
+                  start,
+                  end,
+                  type,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Page surface used by phone, tablet, and desktop. Computes post-rail
+  /// measured geometry and spread eligibility inside `LayoutBuilder` after
+  /// reserving `_kReaderProgressHeight` BEFORE constructing `CurlPageView`, so
+  /// Curl, snapshots, and the bottom progress footer always share one
+  /// consistent page list and word anchor.
+  Widget _readerPageView() {
+    final settings = activeReaderSettings.value;
+    final palette = resolveReaderPalette(
+      settings.theme,
+      MediaQuery.platformBrightnessOf(context),
+    );
     return LayoutBuilder(
       builder: (pageCtx, constraints) {
         if (constraints.maxWidth <= 0 || constraints.maxHeight <= 0) {
           return const SizedBox.shrink();
         }
-        _syncLayoutMetrics(pageCtx, constraints, wantsSpread: spread);
-        return CurlPageView(
-          key: ValueKey(spread ? 'reader-spread' : 'reader-single'),
-          controller: _pageController,
-          pageCount: _totalPages,
-          spread: spread,
-          pageTurnMode: widget.pageTurnMode,
-          swipeEnabled: widget.swipeToFlipEnabled,
-          pageInsets: _kPageInsets,
-          onPageChanged: _onPageChanged,
-          onMiddleTap: () => setState(() => _chromeShown = !_chromeShown),
-          onUserTurnInteraction: _onUserTurnInteraction,
-          pageBuilder: (leafCtx, idx) {
-            if (idx < 0 || idx >= _totalPages) {
-              return Container(color: colors.canvas);
-            }
-            return _buildFlatPage(leafCtx, idx);
-          },
+        final pageConstraints = BoxConstraints(
+          maxWidth: constraints.maxWidth,
+          maxHeight: math.max(
+            0.0,
+            constraints.maxHeight - _kReaderProgressHeight,
+          ),
+        );
+        final screenSize = MediaQuery.sizeOf(pageCtx);
+        final isMobilePlatform =
+            isMobileTargetPlatform(Theme.of(pageCtx).platform);
+        final compact = isCompactReaderContext(pageCtx);
+        _syncLayoutMetrics(
+          pageCtx,
+          pageConstraints,
+          screenSize: screenSize,
+          isMobilePlatform: isMobilePlatform,
+          compact: compact,
+          settings: settings,
+        );
+        final activeSpread = _spreadMode;
+        final Widget readingBody = settings.scroll && _activeMetrics != null
+            ? _readerScrollPlaceholder(pageCtx, palette, _activeMetrics!)
+            : Listener(
+                key: _pageAreaKey,
+                behavior: HitTestBehavior.translucent,
+                onPointerDown: (e) => _lastBodyPointerDown = e.position,
+                child: CurlPageView(
+                  key: ValueKey(
+                    activeSpread ? 'reader-spread' : 'reader-single',
+                  ),
+                  controller: _pageController,
+                  pageCount: _totalPages,
+                  spread: activeSpread,
+                  pageTurnMode: widget.pageTurnMode,
+                  swipeEnabled: widget.swipeToFlipEnabled,
+                  pageInsets: EdgeInsets.zero,
+                  onPageChanged: _onPageChanged,
+                  onMiddleTap: _toggleReaderChrome,
+                  onUserTurnInteraction: _onUserTurnInteraction,
+                  pageBuilder: (leafCtx, idx) {
+                    if (idx < 0 || idx >= _totalPages) {
+                      return ColoredBox(color: palette.background);
+                    }
+                    return _buildFlatPage(leafCtx, idx);
+                  },
+                ),
+              );
+        return ColoredBox(
+          color: palette.background,
+          child: Column(
+            children: [
+              Expanded(child: readingBody),
+              _buildReaderProgress(),
+            ],
+          ),
         );
       },
     );
@@ -2356,53 +2516,46 @@ class _ReaderScreenState extends State<ReaderScreen> {
         _activeSegmentPages[m.seg] ?? const [ReaderPage.emptySection()];
     final pageIdx = m.page.clamp(0, pages.length - 1);
     final page = pages[pageIdx];
-    final colors = context.colors;
-    // Page card chrome — same cue as iOS: rounded corners + hairline +
-    // drop shadow on a cooler canvas so the page reads as a real leaf
-    // rather than pasted onto the device. Outer padding is supplied by
-    // CurlPageView via `pageInsets` so the curl shader's container rect
-    // matches the visible card. In spread mode we drop the rounding on
-    // the spine-side corners so the two pages meet flush, like the
-    // facing pages of a real book.
+    final settings = activeReaderSettings.value;
+    final palette = resolveReaderPalette(
+      settings.theme,
+      MediaQuery.platformBrightnessOf(leafCtx),
+    );
+    final metrics = _activeMetrics;
+    if (metrics == null) {
+      return ColoredBox(color: palette.background);
+    }
     final side = LeafSideScope.of(leafCtx);
-    const outerRadius = Radius.circular(6);
-    final borderRadius = switch (side) {
-      LeafSide.single => const BorderRadius.all(outerRadius),
-      LeafSide.left => const BorderRadius.only(
-          topLeft: outerRadius, bottomLeft: outerRadius),
-      LeafSide.right => const BorderRadius.only(
-          topRight: outerRadius, bottomRight: outerRadius),
-    };
-    return Container(
-      decoration: BoxDecoration(
-        color: colors.canvas,
-        borderRadius: borderRadius,
-        border: Border.all(
-          color: colors.hairlineStrong,
-          width: _kCardBorderWidth,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.18),
-            blurRadius: 14,
-            offset: const Offset(0, 6),
+    final opening = _chapterOpeningForSegment(m.seg);
+
+    // Quiet full-bleed paper surface (no bordered/shadowed card). Spreads get
+    // a soft inset spine gutter along the inner edge of each facing leaf.
+    return ColoredBox(
+      color: palette.background,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          _PageView(
+            page: page,
+            pageIdx: pageIdx,
+            book: _book,
+            opening: opening,
+            metrics: metrics,
+            palette: palette,
+            annotations: _annotations,
+            segmentId: seg.id,
+            segmentParagraphs: _paragraphsForSegment(seg),
+            readAlongController: _readAlongController,
+            onSelectionActiveChanged: _onSelectionActiveChanged,
+            onParagraphLongPress: (pIdx, text, globalPos) =>
+                _onParagraphLongPress(m.seg, pageIdx, pIdx, text, globalPos),
+            onBodyTap: _handleBodyTap,
+            onSelectionAction: (pIdx, text, start, end, type) =>
+                _onSelectionAction(m.seg, pageIdx, pIdx, text, start, end, type),
           ),
+          if (side != LeafSide.single)
+            _SpreadSpineGutter(side: side, palette: palette),
         ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: _PageView(
-        page: page,
-        pageIdx: pageIdx,
-        chapterLabel: _displayChapterLabel(m.seg),
-        annotations: _annotations,
-        segmentId: seg.id,
-        segmentParagraphs: _paragraphsForSegment(seg),
-        readAlongController: _readAlongController,
-        onSelectionActiveChanged: _onSelectionActiveChanged,
-        onParagraphLongPress: (pIdx, text, globalPos) =>
-            _onParagraphLongPress(m.seg, pageIdx, pIdx, text, globalPos),
-        onSelectionAction: (pIdx, text, start, end, type) =>
-            _onSelectionAction(m.seg, pageIdx, pIdx, text, start, end, type),
       ),
     );
   }

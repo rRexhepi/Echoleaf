@@ -8,20 +8,13 @@ const _kReadAlongWordTintLight = Color.fromARGB(255, 250, 221, 138);
 const _kReadAlongWordTintDark = Color.fromARGB(255, 120, 100, 62);
 const _kReadAlongSentenceUnderline = Color.fromARGB(255, 199, 151, 63);
 
-// Shared page-card, row, kicker, footer, and note layout constants.
+// Shared page, row, and note layout constants.
 // Both `_ReaderPageMetrics` (measurement) and `_PageView`/`_ParagraphRow`
 // (rendering) read these constants so measured breaks match drawn heights.
-const _kPageInsets = EdgeInsets.fromLTRB(12, 12, 12, 8);
-const _kCardBorderWidth = 1.0;
 const _kParagraphSpacing = 14.0;
 const _kParagraphMenuWidth = 28.0;
 const _kParagraphMenuTopPadding = 2.0;
 const _kParagraphMenuIconSize = 18.0;
-const _kParagraphMenuMinHeight =
-    _kParagraphMenuTopPadding + _kParagraphMenuIconSize;
-const _kKickerBottomPadding = 18.0;
-const _kFooterTopPadding = 8.0;
-const _kFooterBottomPadding = 4.0;
 const _kNoteTopSpacing = 6.0;
 const _kNotePadding = EdgeInsets.fromLTRB(10, 6, 10, 8);
 const _kNoteBorderWidth = 2.0;
@@ -30,20 +23,6 @@ const _kLayoutRoundingGuard = 0.5;
 const _kBodyTextStyle = TextStyle(
   fontSize: _kBodyFontSize,
   height: _kBodyLineHeight,
-);
-const _kKickerTextStyle = TextStyle(
-  fontSize: 10,
-  fontWeight: FontWeight.w600,
-  letterSpacing: 1.5,
-);
-const _kFooterTextStyle = TextStyle(
-  fontSize: 10,
-  fontFamilyFallback: [
-    'JetBrains Mono',
-    'Cascadia Code',
-    'Roboto Mono',
-    'monospace',
-  ],
 );
 const _kNoteTextStyle = TextStyle(
   fontSize: 13,
@@ -295,11 +274,22 @@ _ResolvedChunkAnnotations _resolveAnnotationsForChunk(
 
 /// Cheap pre-measurement layout inputs compared before constructing
 /// `_ReaderPageMetrics` (avoiding TextPainter allocations and TextStyle merges
-/// on rebuilds that do not change geometry or typography).
+/// on rebuilds that do not change geometry or typography). Theme colors are
+/// intentionally excluded so theme switches never invalidate pagination cache.
 class _ReaderLayoutInputs {
   final int flooredWidth;
   final int flooredHeight;
-  final bool spread;
+  final int screenWidth;
+  final int screenHeight;
+  final bool isMobilePlatform;
+  final bool compact;
+  final ReaderFont font;
+  final double fontSize;
+  final double lineSpacing;
+  final ReaderMargins margins;
+  final bool justify;
+  final bool indent;
+  final bool dropCap;
   final TextStyle defaultTextStyle;
   final TextDirection textDirection;
   final TextScaler textScaler;
@@ -310,7 +300,17 @@ class _ReaderLayoutInputs {
   const _ReaderLayoutInputs({
     required this.flooredWidth,
     required this.flooredHeight,
-    required this.spread,
+    required this.screenWidth,
+    required this.screenHeight,
+    required this.isMobilePlatform,
+    required this.compact,
+    required this.font,
+    required this.fontSize,
+    required this.lineSpacing,
+    required this.margins,
+    required this.justify,
+    required this.indent,
+    required this.dropCap,
     required this.defaultTextStyle,
     required this.textDirection,
     required this.textScaler,
@@ -323,12 +323,25 @@ class _ReaderLayoutInputs {
     required BuildContext context,
     required double viewportWidth,
     required double viewportHeight,
-    required bool spread,
+    required Size screenSize,
+    required bool isMobilePlatform,
+    required bool compact,
+    required ReaderSettings settings,
   }) =>
       _ReaderLayoutInputs(
         flooredWidth: viewportWidth.floor(),
         flooredHeight: viewportHeight.floor(),
-        spread: spread,
+        screenWidth: screenSize.width.floor(),
+        screenHeight: screenSize.height.floor(),
+        isMobilePlatform: isMobilePlatform,
+        compact: compact,
+        font: settings.font,
+        fontSize: settings.fontSize(compact: compact),
+        lineSpacing: settings.lineSpacing,
+        margins: settings.margins,
+        justify: settings.justify,
+        indent: settings.indent,
+        dropCap: settings.dropCap,
         defaultTextStyle: DefaultTextStyle.of(context).style,
         textDirection: Directionality.of(context),
         textScaler: MediaQuery.textScalerOf(context),
@@ -342,7 +355,17 @@ class _ReaderLayoutInputs {
       other is _ReaderLayoutInputs &&
       other.flooredWidth == flooredWidth &&
       other.flooredHeight == flooredHeight &&
-      other.spread == spread &&
+      other.screenWidth == screenWidth &&
+      other.screenHeight == screenHeight &&
+      other.isMobilePlatform == isMobilePlatform &&
+      other.compact == compact &&
+      other.font == font &&
+      other.fontSize == fontSize &&
+      other.lineSpacing == lineSpacing &&
+      other.margins == margins &&
+      other.justify == justify &&
+      other.indent == indent &&
+      other.dropCap == dropCap &&
       other.defaultTextStyle == defaultTextStyle &&
       other.textDirection == textDirection &&
       other.textScaler == textScaler &&
@@ -354,7 +377,17 @@ class _ReaderLayoutInputs {
   int get hashCode => Object.hash(
         flooredWidth,
         flooredHeight,
-        spread,
+        screenWidth,
+        screenHeight,
+        isMobilePlatform,
+        compact,
+        font,
+        fontSize,
+        lineSpacing,
+        margins,
+        justify,
+        indent,
+        dropCap,
         defaultTextStyle,
         textDirection,
         textScaler,
@@ -365,22 +398,38 @@ class _ReaderLayoutInputs {
 }
 
 /// Immutable measured geometry + typography snapshot derived synchronously from
-/// the reader page area `LayoutBuilder` and ambient `BuildContext` BEFORE
-/// building `CurlPageView`. Floors viewport dimensions to whole logical pixels
-/// so sub-pixel jitter never misses cache or underestimates height.
+/// the post-rail reader page area `LayoutBuilder` (after reserving
+/// `_kReaderProgressHeight`) and ambient `BuildContext` BEFORE building
+/// `CurlPageView`. Floors viewport dimensions to whole logical pixels so
+/// sub-pixel jitter never misses cache or underestimates height.
 class _ReaderPageMetrics {
   final int viewportWidth;
   final int viewportHeight;
   final bool spread;
+  final bool compact;
+  final double leafWidth;
+  final double leafHeight;
+  final double horizontalPadding;
+  final double topPadding;
+  final double bottomPadding;
   final double contentWidth;
   final double contentHeight;
   final double rowBoxWidth;
-  final double footerHeight;
   final double availableHeight;
+  final double avgCharWidth;
   final double lineUnit;
+  final double paragraphSpacing;
+  final bool justify;
+  final bool indent;
+  final bool dropCap;
+  final TextStyle bodyStyle;
+  final TextStyle openingTitleStyle;
+  final TextStyle openingBylineStyle;
   final TextStyle effectiveBodyStyle;
   final TextStyle effectiveKickerStyle;
-  final TextStyle effectiveFooterStyle;
+  final TextStyle effectiveOpeningTitleStyle;
+  final TextStyle effectiveBylineStyle;
+  final TextStyle effectiveOrnamentStyle;
   final TextStyle effectiveNoteStyle;
   final TextDirection textDirection;
   final TextScaler textScaler;
@@ -392,15 +441,30 @@ class _ReaderPageMetrics {
     required this.viewportWidth,
     required this.viewportHeight,
     required this.spread,
+    required this.compact,
+    required this.leafWidth,
+    required this.leafHeight,
+    required this.horizontalPadding,
+    required this.topPadding,
+    required this.bottomPadding,
     required this.contentWidth,
     required this.contentHeight,
     required this.rowBoxWidth,
-    required this.footerHeight,
     required this.availableHeight,
+    required this.avgCharWidth,
     required this.lineUnit,
+    required this.paragraphSpacing,
+    required this.justify,
+    required this.indent,
+    required this.dropCap,
+    required this.bodyStyle,
+    required this.openingTitleStyle,
+    required this.openingBylineStyle,
     required this.effectiveBodyStyle,
     required this.effectiveKickerStyle,
-    required this.effectiveFooterStyle,
+    required this.effectiveOpeningTitleStyle,
+    required this.effectiveBylineStyle,
+    required this.effectiveOrnamentStyle,
     required this.effectiveNoteStyle,
     required this.textDirection,
     required this.textScaler,
@@ -413,19 +477,43 @@ class _ReaderPageMetrics {
     required BuildContext context,
     required _ReaderLayoutInputs inputs,
   }) {
+    final bodyStyle = readerBodyTextStyle(
+      fontFamily: inputs.font.family,
+      fontSize: inputs.fontSize,
+      lineSpacing: inputs.lineSpacing,
+    );
+    final openingTitleStyle = readerOpeningTitleTextStyle(
+      fontFamily: inputs.font.family,
+      bodyFontSize: inputs.fontSize,
+    );
+    final openingBylineStyle = readerOpeningBylineTextStyle(
+      fontFamily: inputs.font.family,
+      bodyFontSize: inputs.fontSize,
+    );
+
     final effectiveBodyStyle = _resolveEffectiveTextStyle(
       context,
-      _kBodyTextStyle,
+      bodyStyle,
       stripColor: true,
     );
     final effectiveKickerStyle = _resolveEffectiveTextStyle(
       context,
-      _kKickerTextStyle,
+      kChapterKickerTextStyle,
       stripColor: true,
     );
-    final effectiveFooterStyle = _resolveEffectiveTextStyle(
+    final effectiveOpeningTitleStyle = _resolveEffectiveTextStyle(
       context,
-      _kFooterTextStyle,
+      openingTitleStyle,
+      stripColor: true,
+    );
+    final effectiveBylineStyle = _resolveEffectiveTextStyle(
+      context,
+      openingBylineStyle,
+      stripColor: true,
+    );
+    final effectiveOrnamentStyle = _resolveEffectiveTextStyle(
+      context,
+      kChapterOrnamentTextStyle,
       stripColor: true,
     );
     final effectiveNoteStyle = _resolveEffectiveTextStyle(
@@ -436,37 +524,35 @@ class _ReaderPageMetrics {
 
     final vw = inputs.flooredWidth.toDouble();
     final vh = inputs.flooredHeight.toDouble();
-
-    // Match CurlPageView._effectivePageInsets + Container border + _kPagePadding.
-    final double cardWidth;
-    if (inputs.spread) {
-      final leafWidth = (vw / 2.0).floorToDouble();
-      cardWidth = math.min(
-        leafWidth - _kPageInsets.left,
-        leafWidth - _kPageInsets.right,
-      );
-    } else {
-      cardWidth = vw - _kPageInsets.horizontal;
-    }
-    final cardHeight = vh - _kPageInsets.vertical;
-    final innerCardWidth = math.max(0.0, cardWidth - 2.0 * _kCardBorderWidth);
-    final innerCardHeight = math.max(0.0, cardHeight - 2.0 * _kCardBorderWidth);
-    final contentWidth =
-        math.max(0.0, innerCardWidth - _kPagePadding.horizontal);
-    final contentHeight =
-        math.max(0.0, innerCardHeight - _kPagePadding.vertical);
-    final rowBoxWidth = math.max(0.0, contentWidth - _kParagraphMenuWidth);
-
-    final footerTp = TextPainter(
-      text: TextSpan(text: '9999', style: effectiveFooterStyle),
+    final avgCharWidth = measureAverageCharWidth(
+      style: effectiveBodyStyle,
       textDirection: inputs.textDirection,
       textScaler: inputs.textScaler,
       locale: inputs.locale,
       textHeightBehavior: inputs.textHeightBehavior,
-    )..layout(maxWidth: contentWidth);
-    final footerHeight =
-        _kFooterTopPadding + _kFooterBottomPadding + footerTp.height;
-    footerTp.dispose();
+    );
+
+    final spread = shouldUseSpread(
+      viewportWidth: vw,
+      viewportHeight: vh,
+      screenSize: Size(
+        inputs.screenWidth.toDouble(),
+        inputs.screenHeight.toDouble(),
+      ),
+      isMobilePlatform: inputs.isMobilePlatform,
+      marginFraction: inputs.margins.fraction,
+      avgCharWidth: avgCharWidth,
+      caretMargin: _CachedParagraphLayout._kRenderEditableCaretMargin,
+    );
+
+    final column = computePageColumnGeometry(
+      viewportWidth: vw,
+      viewportHeight: vh,
+      spread: spread,
+      marginFraction: inputs.margins.fraction,
+      avgCharWidth: avgCharWidth,
+      caretMargin: _CachedParagraphLayout._kRenderEditableCaretMargin,
+    );
 
     final lineTp = _CachedParagraphLayout.createTextPainter(
       text: 'Ag',
@@ -480,24 +566,46 @@ class _ReaderPageMetrics {
     final lineUnit = lineTp.height;
     lineTp.dispose();
 
+    // Global progress footer sits outside CurlPageView (already subtracted from
+    // `vh`), and per-paragraph `...` buttons are removed so paragraphs use the
+    // full column width.
     final availableHeight = math.max(
       0.0,
-      contentHeight - footerHeight - _kLayoutRoundingGuard,
+      column.contentHeight - _kLayoutRoundingGuard,
+    );
+    final paragraphSpacing = readerParagraphSpacing(
+      fontSize: inputs.fontSize,
+      indent: inputs.indent,
     );
 
     return _ReaderPageMetrics._(
       viewportWidth: inputs.flooredWidth,
       viewportHeight: inputs.flooredHeight,
-      spread: inputs.spread,
-      contentWidth: contentWidth,
-      contentHeight: contentHeight,
-      rowBoxWidth: rowBoxWidth,
-      footerHeight: footerHeight,
+      spread: spread,
+      compact: inputs.compact,
+      leafWidth: column.leafWidth,
+      leafHeight: column.leafHeight,
+      horizontalPadding: column.horizontalPadding,
+      topPadding: column.topPadding,
+      bottomPadding: column.bottomPadding,
+      contentWidth: column.contentWidth,
+      contentHeight: column.contentHeight,
+      rowBoxWidth: column.contentWidth,
       availableHeight: availableHeight,
+      avgCharWidth: avgCharWidth,
       lineUnit: lineUnit,
+      paragraphSpacing: paragraphSpacing,
+      justify: inputs.justify,
+      indent: inputs.indent,
+      dropCap: inputs.dropCap,
+      bodyStyle: bodyStyle,
+      openingTitleStyle: openingTitleStyle,
+      openingBylineStyle: openingBylineStyle,
       effectiveBodyStyle: effectiveBodyStyle,
       effectiveKickerStyle: effectiveKickerStyle,
-      effectiveFooterStyle: effectiveFooterStyle,
+      effectiveOpeningTitleStyle: effectiveOpeningTitleStyle,
+      effectiveBylineStyle: effectiveBylineStyle,
+      effectiveOrnamentStyle: effectiveOrnamentStyle,
       effectiveNoteStyle: effectiveNoteStyle,
       textDirection: inputs.textDirection,
       textScaler: inputs.textScaler,
@@ -507,40 +615,69 @@ class _ReaderPageMetrics {
     );
   }
 
-  /// Measures the chapter kicker at the exact [contentWidth] and returns the
-  /// remaining vertical room for page 0 of that chapter.
-  double firstPageAvailableHeightFor(String chapterLabel) {
-    final kickerTp = TextPainter(
-      text: TextSpan(
-        text: chapterLabel.toUpperCase(),
-        style: effectiveKickerStyle,
-      ),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      locale: locale,
-      textHeightBehavior: textHeightBehavior,
-    )..layout(maxWidth: contentWidth);
-    final kickerHeight = _kKickerBottomPadding + kickerTp.height;
-    kickerTp.dispose();
-    return math.max(0.0, availableHeight - kickerHeight);
+  /// Measures the chapter opening header at the exact [contentWidth] using the
+  /// identical styles rendered by `_ChapterOpeningHeader`.
+  ChapterOpeningLayout openingLayoutFor(ChapterOpeningData opening) =>
+      measureChapterOpening(
+        opening: opening,
+        contentWidth: contentWidth,
+        availableHeight: availableHeight,
+        lineUnit: lineUnit,
+        effectiveKickerStyle: effectiveKickerStyle,
+        effectiveTitleStyle: effectiveOpeningTitleStyle,
+        effectiveBylineStyle: effectiveBylineStyle,
+        effectiveOrnamentStyle: effectiveOrnamentStyle,
+        textDirection: textDirection,
+        textScaler: textScaler,
+        locale: locale,
+        textHeightBehavior: textHeightBehavior,
+      );
+
+  /// Returns the remaining vertical room for body paragraphs on page 0 below
+  /// the chapter opening.
+  double firstPageAvailableHeightFor(ChapterOpeningData opening) {
+    final layout = openingLayoutFor(opening);
+    return math.max(0.0, availableHeight - layout.totalHeight);
   }
 
-  MeasuredPageGeometry geometryForChapter(String chapterLabel) =>
+  MeasuredPageGeometry geometryForChapter(ChapterOpeningData opening) =>
       MeasuredPageGeometry(
         firstRowWidth: rowBoxWidth,
         bodyRowWidth: rowBoxWidth,
         availableHeight: availableHeight,
-        firstPageAvailableHeight: firstPageAvailableHeightFor(chapterLabel),
-        paragraphSpacing: _kParagraphSpacing,
+        firstPageAvailableHeight: firstPageAvailableHeightFor(opening),
+        paragraphSpacing: paragraphSpacing,
       );
 
-  /// Measures one unannotated `_ParagraphRow` at [boxWidth] using the exact
-  /// `_CachedParagraphLayout` TextPainter + `_kRenderEditableCaretMargin`
-  /// setup and the trailing `...` icon minimum height.
-  double measureRowHeight(String text, double boxWidth) {
-    final tp = _CachedParagraphLayout.createTextPainter(
-      text: text,
+  /// Measures one paragraph chunk at [boxWidth] using the shared
+  /// `_ParagraphTypography` transform and `_CachedParagraphLayout`
+  /// (`_kRenderEditableCaretMargin = 3.0`) so measured wrapping matches
+  /// `_ParagraphRow` identically.
+  double measureParagraphChunkHeight(
+    String text,
+    int paragraphIndex,
+    int chunkCharOffset,
+    double boxWidth,
+    ChapterOpeningData opening,
+  ) {
+    final flags = paragraphDisplayFlags(
+      paragraphIndex: paragraphIndex,
+      chunkCharOffset: chunkCharOffset,
+      opening: opening,
+      settingsIndent: indent,
+      settingsDropCap: dropCap,
+    );
+    final typography = _ParagraphTypography(
+      text,
       style: effectiveBodyStyle,
+      justify: justify,
+      indent: flags.indent,
+      dropCap: flags.dropCap,
+      dropCapColor: effectiveBodyStyle.color,
+    );
+    final tp = _CachedParagraphLayout.createTextPainter(
+      span: typography.span,
+      textAlign: typography.textAlign,
       textDirection: textDirection,
       textScaler: textScaler,
       locale: locale,
@@ -549,7 +686,7 @@ class _ReaderPageMetrics {
     );
     final height = tp.height;
     tp.dispose();
-    return math.max(height, _kParagraphMenuMinHeight);
+    return height;
   }
 
   /// Measures the extra vertical height of an inline note box rendered below
@@ -596,9 +733,20 @@ class _ReaderPageMetrics {
       other.viewportWidth == viewportWidth &&
       other.viewportHeight == viewportHeight &&
       other.spread == spread &&
+      other.horizontalPadding == horizontalPadding &&
+      other.topPadding == topPadding &&
+      other.bottomPadding == bottomPadding &&
+      other.contentWidth == contentWidth &&
+      other.availableHeight == availableHeight &&
+      other.paragraphSpacing == paragraphSpacing &&
+      other.justify == justify &&
+      other.indent == indent &&
+      other.dropCap == dropCap &&
       other.effectiveBodyStyle == effectiveBodyStyle &&
       other.effectiveKickerStyle == effectiveKickerStyle &&
-      other.effectiveFooterStyle == effectiveFooterStyle &&
+      other.effectiveOpeningTitleStyle == effectiveOpeningTitleStyle &&
+      other.effectiveBylineStyle == effectiveBylineStyle &&
+      other.effectiveOrnamentStyle == effectiveOrnamentStyle &&
       other.effectiveNoteStyle == effectiveNoteStyle &&
       other.textDirection == textDirection &&
       other.textScaler == textScaler &&
@@ -607,20 +755,31 @@ class _ReaderPageMetrics {
       other.boldText == boldText;
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
         viewportWidth,
         viewportHeight,
         spread,
+        horizontalPadding,
+        topPadding,
+        bottomPadding,
+        contentWidth,
+        availableHeight,
+        paragraphSpacing,
+        justify,
+        indent,
+        dropCap,
         effectiveBodyStyle,
         effectiveKickerStyle,
-        effectiveFooterStyle,
+        effectiveOpeningTitleStyle,
+        effectiveBylineStyle,
+        effectiveOrnamentStyle,
         effectiveNoteStyle,
         textDirection,
         textScaler,
         locale,
         textHeightBehavior,
         boldText,
-      );
+      ]);
 }
 
 typedef _ReadAlongRowKey = ({
@@ -777,10 +936,274 @@ class _ReadAlongHighlightController {
   }
 }
 
+/// Soft spine gutter painted on the inner edge of spread leaves so facing
+/// pages read like an open book on full-bleed paper without adding borders.
+class _SpreadSpineGutter extends StatelessWidget {
+  final LeafSide side;
+  final ReaderPalette palette;
+
+  const _SpreadSpineGutter({
+    required this.side,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (side == LeafSide.single) return const SizedBox.shrink();
+    final isLeft = side == LeafSide.left;
+    final shadowAlpha = palette.isDark ? 0.34 : 0.11;
+    final shadowColor = Colors.black.withValues(alpha: shadowAlpha);
+    return IgnorePointer(
+      child: Align(
+        alignment: isLeft ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          width: 22,
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: isLeft ? Alignment.centerRight : Alignment.centerLeft,
+              end: isLeft ? Alignment.centerLeft : Alignment.centerRight,
+              colors: [
+                shadowColor,
+                shadowColor.withValues(alpha: shadowAlpha * 0.35),
+                Colors.transparent,
+              ],
+              stops: const [0.0, 0.35, 1.0],
+            ),
+            border: Border(
+              right: isLeft
+                  ? BorderSide(color: palette.line, width: 0.5)
+                  : BorderSide.none,
+              left: !isLeft
+                  ? BorderSide(color: palette.line, width: 0.5)
+                  : BorderSide.none,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Reusable cover page surface for both paginated `_PageView` and scroll mode.
+/// Renders the book's cover image when available, or a dignified typographic
+/// cover when no image exists on disk — never the literal word `"Cover"`.
+class _ReaderCoverPage extends StatelessWidget {
+  final StoredBook book;
+  final ReaderPalette palette;
+  final _ReaderPageMetrics metrics;
+
+  const _ReaderCoverPage({
+    required this.book,
+    required this.palette,
+    required this.metrics,
+  });
+
+  Widget _buildTypographicFallback() {
+    final cleanAuthor = book.author.trim();
+    final hasAuthor = cleanAuthor.isNotEmpty &&
+        cleanAuthor.toLowerCase() != 'unknown' &&
+        cleanAuthor.toLowerCase() != 'unknown author';
+    return Center(
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: metrics.horizontalPadding,
+          vertical: metrics.topPadding,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              book.title,
+              textAlign: TextAlign.center,
+              style: metrics.openingTitleStyle.copyWith(color: palette.ink),
+            ),
+            if (hasAuthor) ...[
+              const SizedBox(height: kOpeningTitleBylineGap + 4),
+              Text(
+                cleanAuthor,
+                textAlign: TextAlign.center,
+                style: metrics.openingBylineStyle.copyWith(
+                  color: palette.muted,
+                ),
+              ),
+            ],
+            const SizedBox(height: kOpeningOrnamentTopGap),
+            Text(
+              kChapterOpeningOrnament,
+              textAlign: TextAlign.center,
+              style: kChapterOrnamentTextStyle.copyWith(color: palette.accent),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final coverPath = book.coverPath;
+    final coverFile = coverPath != null ? File(coverPath) : null;
+    if (coverFile == null || !coverFile.existsSync()) {
+      return _buildTypographicFallback();
+    }
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        metrics.horizontalPadding,
+        metrics.topPadding,
+        metrics.horizontalPadding,
+        metrics.bottomPadding + 8,
+      ),
+      child: Center(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: Image.file(
+            coverFile,
+            fit: BoxFit.contain,
+            semanticLabel: '${book.title} cover',
+            errorBuilder: (_, _, _) => _buildTypographicFallback(),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Reusable chapter opening header shared by `_PageView` (page 0) and scroll
+/// mode. Every text style and vertical gap matches `measureChapterOpening`
+/// identically so measured breaks never clip or under-fill.
+class _ChapterOpeningHeader extends StatelessWidget {
+  final ChapterOpeningData opening;
+  final ChapterOpeningLayout layout;
+  final _ReaderPageMetrics metrics;
+  final ReaderPalette palette;
+
+  const _ChapterOpeningHeader({
+    required this.opening,
+    required this.layout,
+    required this.metrics,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (!opening.hasHeader) return const SizedBox.shrink();
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(height: layout.topSpace),
+        if (opening.kicker != null) ...[
+          Text(
+            opening.kicker!,
+            textAlign: TextAlign.center,
+            style: kChapterKickerTextStyle.copyWith(color: palette.muted),
+          ),
+          if (opening.title != null)
+            const SizedBox(height: kOpeningKickerTitleGap),
+        ],
+        if (opening.title != null) ...[
+          Text(
+            opening.title!,
+            textAlign: TextAlign.center,
+            style: metrics.openingTitleStyle.copyWith(color: palette.ink),
+          ),
+          if (opening.byline != null)
+            const SizedBox(height: kOpeningTitleBylineGap),
+        ],
+        if (opening.byline != null)
+          Text(
+            opening.byline!,
+            textAlign: TextAlign.center,
+            style: metrics.openingBylineStyle.copyWith(color: palette.muted),
+          ),
+        if (opening.showOrnament) ...[
+          const SizedBox(height: kOpeningOrnamentTopGap),
+          Text(
+            kChapterOpeningOrnament,
+            textAlign: TextAlign.center,
+            style: kChapterOrnamentTextStyle.copyWith(color: palette.accent),
+          ),
+          const SizedBox(height: kOpeningOrnamentBottomGap),
+        ] else
+          const SizedBox(height: kOpeningPlainBottomGap),
+      ],
+    );
+  }
+}
+
+/// Reusable paragraph row builder shared by paginated `_PageView` and scroll
+/// mode so typography, indent, drop cap, spacing, and read-along/annotation
+/// coordinates stay identical across both reading modes.
+Widget _buildReaderParagraphRow({
+  required PagedParagraph item,
+  required String segmentId,
+  required ChapterOpeningData opening,
+  required _ReaderPageMetrics metrics,
+  required ReaderPalette palette,
+  required InkAndEchoColors colors,
+  required AnnotationStore annotations,
+  required List<SegmentParagraph> segmentParagraphs,
+  required _ReadAlongHighlightController? readAlongController,
+  required void Function(Object token, bool active)? onSelectionActiveChanged,
+  required bool isContinuationStart,
+  required bool isContinuationEnd,
+  required bool isLast,
+  required ValueChanged<Offset> onMenu,
+  VoidCallback? onTap,
+  required void Function(_ParaActionType type, int start, int end, String quote)?
+      onSelectionAction,
+}) {
+  final flags = paragraphDisplayFlags(
+    paragraphIndex: item.paragraphIndex,
+    chunkCharOffset: item.chunkCharOffset,
+    opening: opening,
+    settingsIndent: metrics.indent,
+    settingsDropCap: metrics.dropCap,
+  );
+  final resolved = _resolveAnnotationsForChunk(
+    annotations,
+    segmentId,
+    item.paragraphIndex,
+    item.chunkCharOffset,
+    item.text.length,
+    segmentParagraphs,
+  );
+  return _ParagraphRow(
+    key: ValueKey((
+      segmentId,
+      item.paragraphIndex,
+      item.chunkWordOffset,
+    )),
+    text: item.text,
+    segmentId: segmentId,
+    startWordIndex: item.startWordIndex,
+    wordCount: item.wordCount,
+    readAlongController: readAlongController,
+    onSelectionActiveChanged: onSelectionActiveChanged,
+    isContinuationStart: isContinuationStart,
+    isContinuationEnd: isContinuationEnd,
+    isLastOnPage: isLast,
+    resolvedAnnotations: resolved,
+    colors: colors,
+    bodyStyle: metrics.bodyStyle,
+    justify: metrics.justify,
+    indent: flags.indent,
+    dropCap: flags.dropCap,
+    paragraphSpacing: metrics.paragraphSpacing,
+    palette: palette,
+    onMenu: onMenu,
+    onTap: onTap,
+    onSelectionAction: onSelectionAction,
+  );
+}
+
 class _PageView extends StatelessWidget {
   final ReaderPage page;
   final int pageIdx;
-  final String chapterLabel;
+  final StoredBook book;
+  final ChapterOpeningData opening;
+  final _ReaderPageMetrics metrics;
+  final ReaderPalette palette;
   final AnnotationStore annotations;
   final String segmentId;
   final List<SegmentParagraph> segmentParagraphs;
@@ -788,48 +1211,61 @@ class _PageView extends StatelessWidget {
   final void Function(Object token, bool active)? onSelectionActiveChanged;
   final void Function(int pIndexInPage, String text, Offset globalPos)
       onParagraphLongPress;
+  final VoidCallback? onBodyTap;
   final void Function(int pIndexInPage, String text, int start, int end,
       _ParaActionType type)? onSelectionAction;
 
   const _PageView({
     required this.page,
     required this.pageIdx,
-    required this.chapterLabel,
+    required this.book,
+    required this.opening,
+    required this.metrics,
+    required this.palette,
     required this.annotations,
     required this.segmentId,
     required this.segmentParagraphs,
     this.readAlongController,
     this.onSelectionActiveChanged,
     required this.onParagraphLongPress,
+    this.onBodyTap,
     this.onSelectionAction,
   });
 
   @override
   Widget build(BuildContext context) {
+    if (opening.isCover && pageIdx == 0) {
+      return _ReaderCoverPage(
+        book: book,
+        palette: palette,
+        metrics: metrics,
+      );
+    }
+
     final colors = context.colors;
+    final openingLayout =
+        (pageIdx == 0 && opening.hasHeader) ? metrics.openingLayoutFor(opening) : null;
+
     return ListenableBuilder(
       listenable: annotations,
       builder: (_, _) => Padding(
         padding: EdgeInsets.only(
-          top: _kPagePadding.top,
-          bottom: _kPagePadding.bottom,
+          top: metrics.topPadding,
+          bottom: metrics.bottomPadding,
         ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Chapter kicker — uppercase muted, 1.5 letter-spacing, matches
-            // iOS `chapterHeader`. Only on the first page of a chapter.
-            if (pageIdx == 0)
+            if (openingLayout != null)
               Padding(
-                padding: EdgeInsets.fromLTRB(
-                  _kPagePadding.left,
-                  0,
-                  _kPagePadding.right,
-                  _kKickerBottomPadding,
+                padding: EdgeInsets.symmetric(
+                  horizontal: metrics.horizontalPadding,
                 ),
-                child: Text(
-                  chapterLabel.toUpperCase(),
-                  style: _kKickerTextStyle.copyWith(color: colors.inkMuted),
+                child: _ChapterOpeningHeader(
+                  opening: opening,
+                  layout: openingLayout,
+                  metrics: metrics,
+                  palette: palette,
                 ),
               ),
             Expanded(
@@ -841,24 +1277,22 @@ class _PageView extends StatelessWidget {
                     ? const NeverScrollableScrollPhysics()
                     : const ClampingScrollPhysics(),
                 child: Padding(
-                  padding: EdgeInsets.only(
-                    left: _kPagePadding.left,
-                    right: _kPagePadding.right,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: metrics.horizontalPadding,
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       for (var i = 0; i < page.items.length; i++)
-                        _ParagraphRow(
-                          key: ValueKey((
-                            segmentId,
-                            page.items[i].paragraphIndex,
-                            page.items[i].chunkWordOffset,
-                          )),
-                          text: page.items[i].text,
+                        _buildReaderParagraphRow(
+                          item: page.items[i],
                           segmentId: segmentId,
-                          startWordIndex: page.items[i].startWordIndex,
-                          wordCount: page.items[i].wordCount,
+                          opening: opening,
+                          metrics: metrics,
+                          palette: palette,
+                          colors: colors,
+                          annotations: annotations,
+                          segmentParagraphs: segmentParagraphs,
                           readAlongController: readAlongController,
                           onSelectionActiveChanged: onSelectionActiveChanged,
                           isContinuationStart:
@@ -866,52 +1300,30 @@ class _PageView extends StatelessWidget {
                           isContinuationEnd:
                               i == page.items.length - 1 &&
                                   page.endsContinuation,
-                          isLastOnPage: i == page.items.length - 1,
-                          resolvedAnnotations: _resolvedAnnotationsForItem(i),
-                          colors: colors,
+                          isLast: i == page.items.length - 1,
                           onMenu: (globalPos) => onParagraphLongPress(
-                              i, page.items[i].text, globalPos),
+                            i,
+                            page.items[i].text,
+                            globalPos,
+                          ),
+                          onTap: onBodyTap,
                           onSelectionAction: (type, start, end, quote) =>
                               onSelectionAction?.call(
-                                  i, page.items[i].text, start, end, type),
+                            i,
+                            page.items[i].text,
+                            start,
+                            end,
+                            type,
+                          ),
                         ),
                     ],
                   ),
                 ),
               ),
             ),
-            // In-card page number footer, mono, centered. Matches iOS
-            // `pageSurface` trailing `Text("\(pageIndex + 1)")`.
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                _kPagePadding.left,
-                _kFooterTopPadding,
-                _kPagePadding.right,
-                _kFooterBottomPadding,
-              ),
-              child: Center(
-                child: Text(
-                  '${pageIdx + 1}',
-                  style: _kFooterTextStyle.copyWith(color: colors.inkMuted),
-                ),
-              ),
-            ),
           ],
         ),
       ),
-    );
-  }
-
-  _ResolvedChunkAnnotations _resolvedAnnotationsForItem(int idx) {
-    if (idx >= page.items.length) return _ResolvedChunkAnnotations.empty;
-    final item = page.items[idx];
-    return _resolveAnnotationsForChunk(
-      annotations,
-      segmentId,
-      item.paragraphIndex,
-      item.chunkCharOffset,
-      item.text.length,
-      segmentParagraphs,
     );
   }
 }
@@ -928,7 +1340,14 @@ class _ParagraphRow extends StatelessWidget {
   final bool isLastOnPage;
   final _ResolvedChunkAnnotations resolvedAnnotations;
   final InkAndEchoColors colors;
+  final TextStyle? bodyStyle;
+  final bool justify;
+  final bool indent;
+  final bool dropCap;
+  final double paragraphSpacing;
+  final ReaderPalette? palette;
   final ValueChanged<Offset> onMenu;
+  final VoidCallback? onTap;
   final void Function(_ParaActionType type, int start, int end, String quote)?
       onSelectionAction;
 
@@ -945,7 +1364,14 @@ class _ParagraphRow extends StatelessWidget {
     required this.isLastOnPage,
     required this.resolvedAnnotations,
     required this.colors,
+    this.bodyStyle,
+    this.justify = false,
+    this.indent = false,
+    this.dropCap = false,
+    this.paragraphSpacing = _kParagraphSpacing,
+    this.palette,
     required this.onMenu,
+    this.onTap,
     this.onSelectionAction,
   });
 
@@ -956,8 +1382,11 @@ class _ParagraphRow extends StatelessWidget {
     final hasBookmark = resolvedAnnotations.hasBookmark;
     final note = resolvedAnnotations.note;
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final baseStyle = _kBodyTextStyle.copyWith(color: colors.ink);
+    final isDark =
+        palette?.isDark ?? (Theme.of(context).brightness == Brightness.dark);
+    final baseStyle = (bodyStyle ?? _kBodyTextStyle).copyWith(
+      color: palette?.ink ?? colors.ink,
+    );
 
     Widget paragraphText = _ReadAlongParagraphText(
       text: text,
@@ -1067,7 +1496,7 @@ class _ParagraphRow extends StatelessWidget {
     }
 
     return Padding(
-      padding: EdgeInsets.only(bottom: isLastOnPage ? 0 : _kParagraphSpacing),
+      padding: EdgeInsets.only(bottom: isLastOnPage ? 0 : paragraphSpacing),
       child: rowContent,
     );
   }
@@ -1122,13 +1551,41 @@ class _ParagraphRow extends StatelessWidget {
   }
 }
 
+/// Shared paragraph typography seam consumed by `_ReaderPageMetrics`
+/// (measurement) and `_ParagraphRow` (rendering). Full soft-hyphenation,
+/// indent, drop-cap, and UTF-16 source/display mapping are owned by the
+/// paragraph worker; this seam ensures identical API across branches.
+class _ParagraphTypography {
+  final String sourceText;
+  final TextStyle style;
+  final bool justify;
+  final bool indent;
+  final bool dropCap;
+  final Color? dropCapColor;
+
+  const _ParagraphTypography(
+    this.sourceText, {
+    required this.style,
+    required this.justify,
+    required this.indent,
+    required this.dropCap,
+    this.dropCapColor,
+  });
+
+  String get displayText => sourceText;
+
+  TextAlign get textAlign => justify ? TextAlign.justify : TextAlign.start;
+
+  TextSpan get span => TextSpan(text: sourceText, style: style);
+}
+
 /// Memoized `TextPainter` layout for one paragraph row so word/sentence ticks
 /// repaint without re-running paragraph text layout.
 class _CachedParagraphLayout {
   // Matches `RenderEditable._caretMargin` (`_kCaretGap` 1.0 + default
   // `SelectableText.cursorWidth` 2.0) so wrapped line boxes match the child
   // `SelectableText` identically.
-  static const _kRenderEditableCaretMargin = 3.0;
+  static const _kRenderEditableCaretMargin = kReaderEditableCaretMargin;
 
   static double editableMaxWidth(double boxWidth) =>
       boxWidth.isInfinite
@@ -1136,25 +1593,35 @@ class _CachedParagraphLayout {
           : math.max(0.0, boxWidth - _kRenderEditableCaretMargin);
 
   static TextPainter createTextPainter({
-    required String text,
-    required TextStyle style,
+    String? text,
+    TextStyle? style,
+    TextSpan? span,
+    TextAlign textAlign = TextAlign.start,
     required TextDirection textDirection,
     required TextScaler textScaler,
     required Locale? locale,
     required TextHeightBehavior? textHeightBehavior,
     required double boxWidth,
-  }) =>
-      TextPainter(
-        text: TextSpan(text: text, style: style),
-        textDirection: textDirection,
-        textScaler: textScaler,
-        locale: locale,
-        textHeightBehavior: textHeightBehavior,
-      )..layout(maxWidth: editableMaxWidth(boxWidth));
+  }) {
+    assert(
+      span != null || (text != null && style != null),
+      'Either span or text+style must be provided.',
+    );
+    return TextPainter(
+      text: span ?? TextSpan(text: text, style: style),
+      textAlign: textAlign,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+    )..layout(maxWidth: editableMaxWidth(boxWidth));
+  }
 
   TextPainter? _painter;
   String? _text;
   TextStyle? _style;
+  TextSpan? _span;
+  TextAlign? _textAlign;
   TextDirection? _direction;
   TextScaler? _scaler;
   Locale? _locale;
@@ -1162,8 +1629,10 @@ class _CachedParagraphLayout {
   double? _maxWidth;
 
   TextPainter layoutFor({
-    required String text,
-    required TextStyle style,
+    String? text,
+    TextStyle? style,
+    TextSpan? span,
+    TextAlign textAlign = TextAlign.start,
     required TextDirection textDirection,
     required TextScaler textScaler,
     required Locale? locale,
@@ -1175,6 +1644,8 @@ class _CachedParagraphLayout {
     if (existing != null &&
         _text == text &&
         _style == style &&
+        _span == span &&
+        _textAlign == textAlign &&
         _direction == textDirection &&
         _scaler == textScaler &&
         _locale == locale &&
@@ -1186,6 +1657,8 @@ class _CachedParagraphLayout {
     final tp = createTextPainter(
       text: text,
       style: style,
+      span: span,
+      textAlign: textAlign,
       textDirection: textDirection,
       textScaler: textScaler,
       locale: locale,
@@ -1195,6 +1668,8 @@ class _CachedParagraphLayout {
     _painter = tp;
     _text = text;
     _style = style;
+    _span = span;
+    _textAlign = textAlign;
     _direction = textDirection;
     _scaler = textScaler;
     _locale = locale;

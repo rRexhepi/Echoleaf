@@ -1,0 +1,802 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ink_and_echo/alignment/alignment_types.dart';
+import 'package:ink_and_echo/import/ebook_importer.dart';
+import 'package:ink_and_echo/reader/paginator.dart';
+import 'package:ink_and_echo/reader/reader_layout.dart';
+import 'package:ink_and_echo/reader/reader_settings.dart'
+    show isCompactReaderContext;
+
+void main() {
+  group('Spread comfort rule (45+ avg chars per column, phone stays single)', () {
+    // Realistic Literata 19 pt average glyph width (~0.47 * 19 = 8.93 px) and
+    // 18 pt (~8.46 px). Exact boundary tests also exercise TextPainter below.
+    const literata19Avg = 8.93;
+    const literata18Avg = 8.46;
+    const normalMargin = 0.08;
+    const wideMargin = 0.12;
+    const narrowMargin = 0.06;
+    const collapsedRailWidth = 65.0; // 64px rail + 1px divider
+    const expandedRailWidth = 281.0; // 280px sidebar + 1px divider
+    const progressBarHeight = 46.0;
+
+    test('phone portrait (412x915) and phone landscape (915x412) stay single', () {
+      expect(
+        shouldUseSpread(
+          viewportWidth: 412,
+          viewportHeight: 915 - progressBarHeight,
+          screenSize: const Size(412, 915),
+          isMobilePlatform: true,
+          marginFraction: normalMargin,
+          avgCharWidth: literata18Avg,
+        ),
+        isFalse,
+      );
+
+      // Even with narrow margins and tiny 14pt font, phone landscape MUST stay
+      // single-page (PLAN.md item 8 / Brief 21 item 8).
+      expect(
+        shouldUseSpread(
+          viewportWidth: 915,
+          viewportHeight: 412 - progressBarHeight,
+          screenSize: const Size(915, 412),
+          isMobilePlatform: true,
+          marginFraction: narrowMargin,
+          avgCharWidth: 6.5,
+        ),
+        isFalse,
+      );
+
+      // Large phone landscape (Pixel 9 Pro XL 997x448): shortestSide < 600.
+      expect(
+        shouldUseSpread(
+          viewportWidth: 997,
+          viewportHeight: 448 - progressBarHeight,
+          screenSize: const Size(997, 448),
+          isMobilePlatform: true,
+          marginFraction: normalMargin,
+          avgCharWidth: literata18Avg,
+        ),
+        isFalse,
+      );
+    });
+
+    test('representative tablet and desktop widths (1024x768, 1280x800, 1920x1080)', () {
+      // 1024x768 immersive (bars hidden): leaf=512, 8% margin=41 -> 427px / 8.93 = 47.8 chars >= 45.
+      expect(
+        shouldUseSpread(
+          viewportWidth: 1024,
+          viewportHeight: 768 - progressBarHeight,
+          screenSize: const Size(1024, 768),
+          isMobilePlatform: false,
+          marginFraction: normalMargin,
+          avgCharWidth: literata19Avg,
+        ),
+        isTrue,
+      );
+
+      // 1024x768 with expanded 281px sidebar rail: post-rail=743 -> leaf=371 -> single!
+      expect(
+        shouldUseSpread(
+          viewportWidth: 1024 - expandedRailWidth,
+          viewportHeight: 768 - progressBarHeight,
+          screenSize: const Size(1024, 768),
+          isMobilePlatform: false,
+          marginFraction: normalMargin,
+          avgCharWidth: literata19Avg,
+        ),
+        isFalse,
+      );
+
+      // 1280x800 immersive, collapsed rail, and expanded rail at default 19pt normal margins.
+      for (final postRailW in [
+        1280.0,
+        1280.0 - collapsedRailWidth,
+        1280.0 - expandedRailWidth,
+      ]) {
+        expect(
+          shouldUseSpread(
+            viewportWidth: postRailW,
+            viewportHeight: 800 - progressBarHeight,
+            screenSize: const Size(1280, 800),
+            isMobilePlatform: false,
+            marginFraction: normalMargin,
+            avgCharWidth: literata19Avg,
+          ),
+          isTrue,
+          reason: '1280x800 postRailW=$postRailW should spread at 19pt normal margins',
+        );
+      }
+
+      // 1280x800 with expanded rail + wide (12%) margins drops below 45 chars -> single!
+      expect(
+        shouldUseSpread(
+          viewportWidth: 1280 - expandedRailWidth,
+          viewportHeight: 800 - progressBarHeight,
+          screenSize: const Size(1280, 800),
+          isMobilePlatform: false,
+          marginFraction: wideMargin,
+          avgCharWidth: literata19Avg,
+        ),
+        isFalse,
+      );
+
+      // 1920x1080 spreads comfortably at 19pt, and drops to single at huge 32pt + 1.5x scale.
+      expect(
+        shouldUseSpread(
+          viewportWidth: 1920 - collapsedRailWidth,
+          viewportHeight: 1080 - progressBarHeight,
+          screenSize: const Size(1920, 1080),
+          isMobilePlatform: false,
+          marginFraction: normalMargin,
+          avgCharWidth: literata19Avg,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldUseSpread(
+          viewportWidth: 1920 - collapsedRailWidth,
+          viewportHeight: 1080 - progressBarHeight,
+          screenSize: const Size(1920, 1080),
+          isMobilePlatform: false,
+          marginFraction: wideMargin,
+          avgCharWidth: 22.0, // ~32pt * 1.5x accessibility scale
+        ),
+        isFalse,
+      );
+    });
+
+    test('short wide desktop window still spreads even when phone of like size stays single', () {
+      const shortWideSize = Size(1100, 420);
+      expect(
+        shouldUseSpread(
+          viewportWidth: 1100 - collapsedRailWidth,
+          viewportHeight: 420 - progressBarHeight - 80,
+          screenSize: shortWideSize,
+          isMobilePlatform: false,
+          marginFraction: normalMargin,
+          avgCharWidth: literata19Avg,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldUseSpread(
+          viewportWidth: 1100,
+          viewportHeight: 420 - progressBarHeight,
+          screenSize: shortWideSize,
+          isMobilePlatform: true,
+          marginFraction: normalMargin,
+          avgCharWidth: literata18Avg,
+        ),
+        isFalse,
+      );
+    });
+
+    test('tablet (1180x820) spreads at 19pt and drops to single when font size increases', () {
+      expect(
+        shouldUseSpread(
+          viewportWidth: 1180,
+          viewportHeight: 820 - progressBarHeight,
+          screenSize: const Size(1180, 820),
+          isMobilePlatform: true,
+          marginFraction: normalMargin,
+          avgCharWidth: literata19Avg,
+        ),
+        isTrue,
+      );
+
+      // Large font (~28pt -> ~13.1px avg char width): 493 / 13.1 = 37.6 chars < 45 -> single.
+      expect(
+        shouldUseSpread(
+          viewportWidth: 1180,
+          viewportHeight: 820 - progressBarHeight,
+          screenSize: const Size(1180, 820),
+          isMobilePlatform: true,
+          marginFraction: normalMargin,
+          avgCharWidth: 13.1,
+        ),
+        isFalse,
+      );
+    });
+
+    test('exact 45.0 character boundary flips spread cleanly', () {
+      // viewportWidth = 1000 -> leaf = 500, normal margin 8% = 40 each -> textW = 500 - 80 - 3 = 417.
+      const textWidth = 417.0;
+      const exactAvg = textWidth / kMinSpreadCharsPerColumn; // 45.0 chars
+      expect(
+        shouldUseSpread(
+          viewportWidth: 1000,
+          viewportHeight: 700,
+          screenSize: const Size(1000, 700),
+          isMobilePlatform: false,
+          marginFraction: normalMargin,
+          avgCharWidth: exactAvg,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldUseSpread(
+          viewportWidth: 1000,
+          viewportHeight: 700,
+          screenSize: const Size(1000, 700),
+          isMobilePlatform: false,
+          marginFraction: normalMargin,
+          avgCharWidth: exactAvg + 0.05, // < 45 chars
+        ),
+        isFalse,
+      );
+    });
+
+    testWidgets('isCompactReaderContext uses Theme platform so tests simulate phone vs desktop', (tester) async {
+      bool? compactResult;
+      Future<bool> probe(TargetPlatform platform, Size size) async {
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(size: size),
+            child: Theme(
+              data: ThemeData(platform: platform),
+              child: Builder(
+                builder: (ctx) {
+                  compactResult = isCompactReaderContext(ctx);
+                  return const SizedBox.shrink();
+                },
+              ),
+            ),
+          ),
+        );
+        return compactResult!;
+      }
+
+      // Android/iOS phones (portrait & landscape) are compact.
+      expect(await probe(TargetPlatform.android, const Size(412, 915)), isTrue);
+      expect(await probe(TargetPlatform.android, const Size(915, 412)), isTrue);
+      expect(await probe(TargetPlatform.iOS, const Size(390, 844)), isTrue);
+      // Android tablet (shortestSide >= 600) is NOT compact.
+      expect(await probe(TargetPlatform.android, const Size(1024, 768)), isFalse);
+      // Desktop platforms are NOT compact even when short/narrow.
+      expect(await probe(TargetPlatform.windows, const Size(915, 412)), isFalse);
+      expect(await probe(TargetPlatform.linux, const Size(500, 700)), isFalse);
+    });
+  });
+
+  group('Column geometry, margins, 65-char cap, and TextPainter metrics', () {
+    test('390px phone with normal 8% margins matches mockup 31px padding', () {
+      final geom = computePageColumnGeometry(
+        viewportWidth: 390,
+        viewportHeight: 798,
+        spread: false,
+        marginFraction: 0.08,
+        avgCharWidth: 8.5,
+      );
+      expect(geom.horizontalPadding, 31.0);
+      expect(geom.contentWidth, 390.0 - 62.0);
+      expect(geom.horizontalPadding * 2 + geom.contentWidth, lessThanOrEqualTo(geom.leafWidth));
+    });
+
+    test('wide single-page and 1920px spread cap line length at ~65 characters and center', () {
+      const avgChar = 9.0;
+      final wideSingle = computePageColumnGeometry(
+        viewportWidth: 1280,
+        viewportHeight: 754,
+        spread: false,
+        marginFraction: 0.08,
+        avgCharWidth: avgChar,
+      );
+      expect(wideSingle.estimatedCharsPerLine, closeTo(65.0, 0.5));
+      expect(wideSingle.horizontalPadding, greaterThan(1280 * 0.08));
+      expect(
+        wideSingle.horizontalPadding * 2 + wideSingle.contentWidth,
+        lessThanOrEqualTo(wideSingle.leafWidth),
+      );
+
+      final desktopSpread = computePageColumnGeometry(
+        viewportWidth: 1920,
+        viewportHeight: 1034,
+        spread: true,
+        marginFraction: 0.08,
+        avgCharWidth: avgChar,
+      );
+      expect(desktopSpread.leafWidth, 960.0);
+      expect(desktopSpread.estimatedCharsPerLine, closeTo(65.0, 0.5));
+      expect(
+        desktopSpread.horizontalPadding * 2 + desktopSpread.contentWidth,
+        lessThanOrEqualTo(desktopSpread.leafWidth),
+      );
+    });
+
+    testWidgets('measureAverageCharWidth scales monotonically with font size and textScaler', (tester) async {
+      final w14 = measureAverageCharWidth(
+        style: readerBodyTextStyle(fontFamily: 'Literata', fontSize: 14, lineSpacing: 1.5),
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+      );
+      final w18 = measureAverageCharWidth(
+        style: readerBodyTextStyle(fontFamily: 'Literata', fontSize: 18, lineSpacing: 1.5),
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+      );
+      final w18Scaled = measureAverageCharWidth(
+        style: readerBodyTextStyle(fontFamily: 'Literata', fontSize: 18, lineSpacing: 1.5),
+        textDirection: TextDirection.ltr,
+        textScaler: const TextScaler.linear(1.3),
+      );
+      final w32 = measureAverageCharWidth(
+        style: readerBodyTextStyle(fontFamily: 'Literata', fontSize: 32, lineSpacing: 1.5),
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+      );
+
+      expect(w14, greaterThan(0));
+      expect(w18, greaterThan(w14));
+      expect(w18Scaled, greaterThan(w18));
+      expect(w32, greaterThan(w18Scaled));
+    });
+  });
+
+  group('Chapter openings, covers, front matter, and filename sanitization', () {
+    test('detects filename-like segment titles while preserving human titles', () {
+      expect(
+        isFilenameLikeTitle('ToKillAMockingbird', bookTitle: 'To Kill a Mockingbird'),
+        isTrue,
+      );
+      expect(
+        isFilenameLikeTitle('TOKILLAMOCKINGBIRD', bookTitle: 'To Kill a Mockingbird'),
+        isTrue,
+      );
+      expect(isFilenameLikeTitle('ch01_split_000'), isTrue);
+      expect(isFilenameLikeTitle('OEBPS/Text/Section0001.xhtml'), isTrue);
+      expect(isFilenameLikeTitle('chapter_02.html'), isTrue);
+      expect(isFilenameLikeTitle('text001'), isTrue);
+
+      expect(isFilenameLikeTitle('The Selfish Giant', bookTitle: 'The Selfish Giant'), isFalse);
+      expect(isFilenameLikeTitle('Chapter 1'), isFalse);
+      expect(isFilenameLikeTitle('CHAPTER I'), isFalse);
+      expect(isFilenameLikeTitle('Loomings', bookTitle: 'Moby-Dick'), isFalse);
+      expect(isFilenameLikeTitle('McDonald'), isFalse);
+      expect(isFilenameLikeTitle('IV'), isFalse);
+      expect(isFilenameLikeTitle('Dracula', bookTitle: 'Dracula'), isFalse);
+    });
+
+    test('Windows To Kill a Mockingbird repro: cover image + copyright front matter + no filename kicker', () {
+      final segments = [
+        const TextSegment(id: 'cover', title: 'Cover', text: 'Cover'),
+        const TextSegment(
+          id: 'titlepage',
+          title: 'ToKillAMockingbird',
+          text: 'ToKillAMockingbird\n\n1960\n\nTO KILL A MOCKINGBIRD\n\n'
+              'by Harper Lee\n\nCopyright (C) 1960 by Harper Lee\n\n'
+              'Published by arrangement with the author.',
+        ),
+        const TextSegment(
+          id: 'ch01_split_000',
+          title: 'ToKillAMockingbird',
+          text: 'Chapter 1\n\nWhen he was nearly thirteen, my brother Jem got '
+              'his arm badly broken at the elbow.',
+        ),
+      ];
+
+      final coverOpening = resolveChapterOpening(
+        segments: segments,
+        segmentIndex: 0,
+        paragraphs: splitSegmentParagraphsWithOffsets(segments[0].text),
+        bookTitle: 'To Kill a Mockingbird',
+        bookAuthor: 'Harper Lee',
+      );
+      expect(coverOpening.kind, ReaderSegmentKind.cover);
+      expect(coverOpening.isCover, isTrue);
+      expect(coverOpening.headerLabel, 'To Kill a Mockingbird');
+      expect(coverOpening.headerLabel.toLowerCase(), isNot('cover'));
+
+      final copyrightOpening = resolveChapterOpening(
+        segments: segments,
+        segmentIndex: 1,
+        paragraphs: splitSegmentParagraphsWithOffsets(segments[1].text),
+        bookTitle: 'To Kill a Mockingbird',
+        bookAuthor: 'Harper Lee',
+      );
+      expect(copyrightOpening.kind, ReaderSegmentKind.frontMatter);
+      expect(copyrightOpening.hasHeader, isFalse);
+      expect(copyrightOpening.allowsDropCap, isFalse);
+      expect(copyrightOpening.skippedLeadingParagraphs, 0);
+      expect(copyrightOpening.headerLabel, 'To Kill a Mockingbird');
+      expect(copyrightOpening.headerLabel.toUpperCase(), isNot(contains('TOKILLAMOCKINGBIRD')));
+
+      final ch1Opening = resolveChapterOpening(
+        segments: segments,
+        segmentIndex: 2,
+        paragraphs: splitSegmentParagraphsWithOffsets(segments[2].text),
+        bookTitle: 'To Kill a Mockingbird',
+        bookAuthor: 'Harper Lee',
+      );
+      expect(ch1Opening.kind, ReaderSegmentKind.chapter);
+      expect(ch1Opening.chapterNumber, 1);
+      expect(ch1Opening.title, 'Chapter 1');
+      expect(ch1Opening.kicker, isNull);
+      expect(ch1Opening.byline, 'Harper Lee');
+      expect(ch1Opening.skippedLeadingParagraphs, 1); // avoids duplicating "Chapter 1"
+      expect(ch1Opening.headerLabel, 'Chapter 1');
+    });
+
+    test('cover heuristic never hides a real prose chapter misnamed Cover', () {
+      final prose = List.generate(40, (i) => 'word$i').join(' ');
+      final segments = [
+        TextSegment(id: 'seg0', title: 'Cover', text: prose),
+      ];
+      final opening = resolveChapterOpening(
+        segments: segments,
+        segmentIndex: 0,
+        paragraphs: splitSegmentParagraphsWithOffsets(prose),
+        bookTitle: 'Spy Novel',
+        bookAuthor: 'Author',
+      );
+      expect(opening.isCover, isFalse);
+    });
+
+    test('The Selfish Giant demo book opening strips duplicate title/byline while preserving exact word offsets', () async {
+      final epub = File('../App/DemoBook/demo-book.epub');
+      expect(epub.existsSync(), isTrue);
+      final book = await const EPUBImporter().importBook(epub);
+      final seg = book.segments.single;
+      final paragraphs = splitSegmentParagraphsWithOffsets(seg.text);
+
+      final opening = resolveChapterOpening(
+        segments: book.segments,
+        segmentIndex: 0,
+        paragraphs: paragraphs,
+        bookTitle: book.title,
+        bookAuthor: book.author,
+      );
+
+      expect(opening.kind, ReaderSegmentKind.chapter);
+      expect(opening.kicker, 'CHAPTER 1');
+      expect(opening.title, 'The Selfish Giant');
+      expect(opening.byline, 'Oscar Wilde');
+      expect(opening.showOrnament, isTrue);
+      expect(opening.skippedLeadingParagraphs, 2);
+      expect(opening.firstBodyParagraphIndex, 2);
+      expect(paragraphs[2].text, startsWith('Every afternoon'));
+
+      // Paginate starting at firstBodyParagraphIndex and verify exact original
+      // paragraphIndex & tokenizeWords startWordIndex are preserved!
+      final pages = paginateByMeasuredHeightWithOffsets(
+        paragraphs: paragraphs,
+        geometry: const MeasuredPageGeometry(
+          firstRowWidth: 320,
+          bodyRowWidth: 320,
+          availableHeight: 520,
+          firstPageAvailableHeight: 320,
+          paragraphSpacing: 0,
+        ),
+        lineUnit: 27,
+        startParagraphIndex: opening.firstBodyParagraphIndex,
+        measureChunk: (text, pIdx, chunkCharOffset, width) {
+          final lines = (text.length / 42).ceil().clamp(1, 100);
+          return lines * 27.0;
+        },
+      );
+
+      expect(pages, isNotEmpty);
+      final firstItem = pages.first.items.first;
+      expect(firstItem.paragraphIndex, 2);
+      expect(firstItem.startWordIndex, paragraphs[2].startWordIndex);
+      expect(firstItem.startWordIndex, 6); // words 0..5 are "The Selfish Giant by Oscar Wilde"
+      expect(firstItem.text, startsWith('Every afternoon'));
+
+      // Word anchor 0 (opening narration of title) still resolves cleanly to page 0!
+      expect(pageIndexForWord(pages, 0), 0);
+      expect(pageIndexForWord(pages, 6), 0);
+    });
+
+    test('splits Chapter N: Subtitle into kicker + title and only shows byline on chapter 1', () {
+      final segments = [
+        const TextSegment(
+          id: 'ch1',
+          title: 'Chapter 1: Loomings',
+          text: 'Call me Ishmael.\n\nSome years ago.',
+        ),
+        const TextSegment(
+          id: 'ch2',
+          title: 'Chapter 2: The Carpet-Bag',
+          text: 'I stuffed a shirt or two into my old carpet-bag.',
+        ),
+      ];
+
+      final ch1 = resolveChapterOpening(
+        segments: segments,
+        segmentIndex: 0,
+        paragraphs: splitSegmentParagraphsWithOffsets(segments[0].text),
+        bookTitle: 'Moby-Dick',
+        bookAuthor: 'Herman Melville',
+      );
+      expect(ch1.kicker, 'CHAPTER 1');
+      expect(ch1.title, 'Loomings');
+      expect(ch1.byline, 'Herman Melville');
+      expect(ch1.skippedLeadingParagraphs, 0);
+
+      final ch2 = resolveChapterOpening(
+        segments: segments,
+        segmentIndex: 1,
+        paragraphs: splitSegmentParagraphsWithOffsets(segments[1].text),
+        bookTitle: 'Moby-Dick',
+        bookAuthor: 'Herman Melville',
+      );
+      expect(ch2.kicker, 'CHAPTER 2');
+      expect(ch2.title, 'The Carpet-Bag');
+      expect(ch2.byline, isNull);
+    });
+
+    test('paragraphDisplayFlags handles indent, continuation, front matter, and optional drop cap', () {
+      const chapterOpening = ChapterOpeningData(
+        kind: ReaderSegmentKind.chapter,
+        chapterNumber: 1,
+        kicker: 'CHAPTER 1',
+        title: 'The Selfish Giant',
+        showOrnament: true,
+        skippedLeadingParagraphs: 2,
+        headerLabel: 'Chapter 1 · The Selfish Giant',
+      );
+      const frontMatterOpening = ChapterOpeningData(
+        kind: ReaderSegmentKind.frontMatter,
+        headerLabel: 'Preface',
+      );
+
+      // First body paragraph: never indented; dropCap only when setting is ON.
+      expect(
+        paragraphDisplayFlags(
+          paragraphIndex: 2,
+          chunkCharOffset: 0,
+          opening: chapterOpening,
+          settingsIndent: true,
+          settingsDropCap: false,
+        ),
+        (indent: false, dropCap: false),
+      );
+      expect(
+        paragraphDisplayFlags(
+          paragraphIndex: 2,
+          chunkCharOffset: 0,
+          opening: chapterOpening,
+          settingsIndent: true,
+          settingsDropCap: true,
+        ),
+        (indent: false, dropCap: true),
+      );
+
+      // Continuation chunk of any paragraph: never indented, never dropCap.
+      expect(
+        paragraphDisplayFlags(
+          paragraphIndex: 3,
+          chunkCharOffset: 42,
+          opening: chapterOpening,
+          settingsIndent: true,
+          settingsDropCap: true,
+        ),
+        (indent: false, dropCap: false),
+      );
+
+      // Subsequent fresh paragraph: indented iff settingsIndent is true.
+      expect(
+        paragraphDisplayFlags(
+          paragraphIndex: 3,
+          chunkCharOffset: 0,
+          opening: chapterOpening,
+          settingsIndent: true,
+          settingsDropCap: true,
+        ),
+        (indent: true, dropCap: false),
+      );
+      expect(
+        paragraphDisplayFlags(
+          paragraphIndex: 3,
+          chunkCharOffset: 0,
+          opening: chapterOpening,
+          settingsIndent: false,
+          settingsDropCap: true,
+        ),
+        (indent: false, dropCap: false),
+      );
+
+      // Front matter never receives a drop cap even when dropCap is enabled.
+      expect(
+        paragraphDisplayFlags(
+          paragraphIndex: 0,
+          chunkCharOffset: 0,
+          opening: frontMatterOpening,
+          settingsIndent: true,
+          settingsDropCap: true,
+        ),
+        (indent: false, dropCap: false),
+      );
+    });
+  });
+
+  group('Measured chapter opening and word-anchor reflow across typography settings', () {
+    testWidgets('measureChapterOpening compresses topSpace on short viewports and stays consistent', (tester) async {
+      const opening = ChapterOpeningData(
+        kind: ReaderSegmentKind.chapter,
+        chapterNumber: 1,
+        kicker: 'CHAPTER 1',
+        title: 'The Selfish Giant',
+        byline: 'Oscar Wilde',
+        showOrnament: true,
+        headerLabel: 'Chapter 1 · The Selfish Giant',
+      );
+      final titleStyle = readerOpeningTitleTextStyle(
+        fontFamily: 'Literata',
+        bodyFontSize: 18,
+      );
+      final bylineStyle = readerOpeningBylineTextStyle(
+        fontFamily: 'Literata',
+        bodyFontSize: 18,
+      );
+
+      final tall = measureChapterOpening(
+        opening: opening,
+        contentWidth: 340,
+        availableHeight: 780,
+        lineUnit: 27,
+        effectiveKickerStyle: kChapterKickerTextStyle,
+        effectiveTitleStyle: titleStyle,
+        effectiveBylineStyle: bylineStyle,
+        effectiveOrnamentStyle: kChapterOrnamentTextStyle,
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+      );
+      expect(tall.topSpace, kOpeningTopMax);
+      expect(tall.totalHeight, greaterThan(tall.topSpace));
+      expect(tall.totalHeight, lessThan(780 - 54));
+
+      final short = measureChapterOpening(
+        opening: opening,
+        contentWidth: 340,
+        availableHeight: 200,
+        lineUnit: 27,
+        effectiveKickerStyle: kChapterKickerTextStyle,
+        effectiveTitleStyle: titleStyle,
+        effectiveBylineStyle: bylineStyle,
+        effectiveOrnamentStyle: kChapterOrnamentTextStyle,
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+      );
+      expect(short.topSpace, kOpeningCompactTop);
+      expect(short.totalHeight, lessThan(tall.totalHeight));
+    });
+
+    testWidgets('re-paginating across size, line spacing, margins, and indent preserves exact word anchor', (tester) async {
+      final paragraphs = [
+        for (var p = 0; p < 16; p++)
+          SegmentParagraph(
+            text: List.generate(45, (w) => 'p${p}w$w').join(' '),
+            startWordIndex: p * 45,
+          ),
+      ];
+      const opening = ChapterOpeningData(
+        kind: ReaderSegmentKind.chapter,
+        chapterNumber: 1,
+        kicker: 'CHAPTER 1',
+        title: 'Reflow Check',
+        showOrnament: true,
+        headerLabel: 'Chapter 1 · Reflow Check',
+      );
+
+      List<ReaderPage> paginateFor({
+        required double fontSize,
+        required double lineSpacing,
+        required double marginFraction,
+        required bool indent,
+        required double viewportWidth,
+        required double viewportHeight,
+      }) {
+        final style = readerBodyTextStyle(
+          fontFamily: 'Literata',
+          fontSize: fontSize,
+          lineSpacing: lineSpacing,
+        );
+        final avgChar = measureAverageCharWidth(
+          style: style,
+          textDirection: TextDirection.ltr,
+          textScaler: TextScaler.noScaling,
+        );
+        final geom = computePageColumnGeometry(
+          viewportWidth: viewportWidth,
+          viewportHeight: viewportHeight,
+          spread: false,
+          marginFraction: marginFraction,
+          avgCharWidth: avgChar,
+        );
+        final lineTp = TextPainter(
+          text: TextSpan(text: 'Ag', style: style),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        final lineUnit = lineTp.height;
+        lineTp.dispose();
+
+        final openLayout = measureChapterOpening(
+          opening: opening,
+          contentWidth: geom.contentWidth,
+          availableHeight: geom.contentHeight,
+          lineUnit: lineUnit,
+          effectiveKickerStyle: kChapterKickerTextStyle,
+          effectiveTitleStyle: readerOpeningTitleTextStyle(
+            fontFamily: 'Literata',
+            bodyFontSize: fontSize,
+          ),
+          effectiveBylineStyle: readerOpeningBylineTextStyle(
+            fontFamily: 'Literata',
+            bodyFontSize: fontSize,
+          ),
+          effectiveOrnamentStyle: kChapterOrnamentTextStyle,
+          textDirection: TextDirection.ltr,
+          textScaler: TextScaler.noScaling,
+        );
+
+        return paginateByMeasuredHeightWithOffsets(
+          paragraphs: paragraphs,
+          geometry: MeasuredPageGeometry(
+            firstRowWidth: geom.contentWidth,
+            bodyRowWidth: geom.contentWidth,
+            availableHeight: geom.contentHeight - 0.5,
+            firstPageAvailableHeight:
+                (geom.contentHeight - 0.5 - openLayout.totalHeight)
+                    .clamp(0.0, double.infinity),
+            paragraphSpacing: readerParagraphSpacing(
+              fontSize: fontSize,
+              indent: indent,
+            ),
+          ),
+          lineUnit: lineUnit,
+          measureChunk: (text, pIdx, chunkCharOffset, width) {
+            final flags = paragraphDisplayFlags(
+              paragraphIndex: pIdx,
+              chunkCharOffset: chunkCharOffset,
+              opening: opening,
+              settingsIndent: indent,
+              settingsDropCap: false,
+            );
+            final display = flags.indent ? '\u00A0$text' : text;
+            final tp = TextPainter(
+              text: TextSpan(text: display, style: style),
+              textDirection: TextDirection.ltr,
+            )..layout(maxWidth: width - kReaderEditableCaretMargin);
+            final h = tp.height;
+            tp.dispose();
+            return h;
+          },
+        );
+      }
+
+      const anchorWord = 310; // Mid-chapter anchor.
+      final configs = [
+        (size: 18.0, line: 1.5, margin: 0.08, indent: true),
+        (size: 24.0, line: 1.7, margin: 0.12, indent: false),
+        (size: 14.0, line: 1.2, margin: 0.06, indent: true),
+        (size: 32.0, line: 2.0, margin: 0.08, indent: false),
+        (size: 18.0, line: 1.5, margin: 0.08, indent: true),
+      ];
+
+      int? firstPassPage;
+      for (var i = 0; i < configs.length; i++) {
+        final c = configs[i];
+        final pages = paginateFor(
+          fontSize: c.size,
+          lineSpacing: c.line,
+          marginFraction: c.margin,
+          indent: c.indent,
+          viewportWidth: 412,
+          viewportHeight: 869,
+        );
+        final pageIdx = pageIndexForWord(pages, anchorWord);
+        final page = pages[pageIdx];
+        expect(page.firstWordIndex, lessThanOrEqualTo(anchorWord));
+        expect(page.lastWordIndex, greaterThanOrEqualTo(anchorWord));
+        if (i == 0) {
+          firstPassPage = pageIdx;
+        } else if (i == configs.length - 1) {
+          expect(pageIdx, firstPassPage);
+        }
+      }
+    });
+  });
+}

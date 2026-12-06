@@ -1,0 +1,946 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import '../alignment/alignment_types.dart';
+import 'paginator.dart';
+
+/// Minimum average characters per column required to activate a two-page
+/// spread (after left rail, outer/inner margins, and editable caret margin).
+const double kMinSpreadCharsPerColumn = 45.0;
+
+/// Maximum target line length in average characters so wide desktop/tablet
+/// columns stay comfortable to read.
+const double kMaxCharsPerLine = 65.0;
+
+/// Minimum logical-pixel margin on each horizontal side of a page leaf.
+const double kMinHorizontalMargin = 16.0;
+
+/// Material compact shortest-side breakpoint: phones (portrait and landscape)
+/// have `shortestSide < 600` and stay single-page.
+const double kCompactShortestSideBreakpoint = 600.0;
+
+/// Minimum vertical reading viewport height required for a two-page spread.
+/// Phone landscape is excluded independently by [isCompactReaderScreen]; this
+/// floor only guards severely squashed desktop windows while still allowing
+/// short desktop windows to spread when both columns hold 45+ chars.
+const double kMinSpreadViewportHeight = 200.0;
+
+/// Matches `RenderEditable._caretMargin` (`_kCaretGap` 1.0 + cursor 2.0) so
+/// measured line wrapping matches `SelectableText` identically.
+const double kReaderEditableCaretMargin = 3.0;
+
+/// Representative English prose sample (~66 characters, realistic letter and
+/// space frequencies) used to measure average glyph advance width with
+/// [TextPainter] at the active reading style and [TextScaler].
+const String kMeasureSampleText =
+    'the quick brown fox jumps over the lazy dog and reads a quiet book';
+
+/// Serif fallback chain for reading fonts (Literata / Source Serif 4).
+const List<String> kBodySerifFallback = [
+  'Literata',
+  'Source Serif 4',
+  'Charter',
+  'Iowan Old Style',
+  'Georgia',
+  'serif',
+];
+
+/// Sans fallback chain for Atkinson Hyperlegible Next.
+const List<String> kBodySansFallback = [
+  'Atkinson Hyperlegible Next',
+  'Roboto',
+  'Segoe UI',
+  'Helvetica Neue',
+  'Arial',
+  'sans-serif',
+];
+
+/// Chapter opening vertical spacing constants shared by measurement and
+/// rendering so page 0 fits with zero vertical overflow.
+const double kOpeningTopFraction = 0.14;
+const double kOpeningTopMin = 24.0;
+const double kOpeningTopMax = 96.0;
+const double kOpeningCompactTop = 8.0;
+const double kOpeningKickerTitleGap = 12.0;
+const double kOpeningTitleBylineGap = 8.0;
+const double kOpeningOrnamentTopGap = 18.0;
+const double kOpeningOrnamentBottomGap = 22.0;
+const double kOpeningPlainBottomGap = 16.0;
+const String kChapterOpeningOrnament = '· · ·';
+
+/// UI-font tracked uppercase kicker style (`mockup.html` `.kick`).
+const TextStyle kChapterKickerTextStyle = TextStyle(
+  fontSize: 12,
+  fontWeight: FontWeight.w600,
+  letterSpacing: 2.64,
+  height: 1.25,
+);
+
+/// Accent ornament style (`mockup.html` `.orn`).
+const TextStyle kChapterOrnamentTextStyle = TextStyle(
+  fontSize: 18,
+  letterSpacing: 9.0,
+  height: 1.2,
+);
+
+/// Builds the reading body [TextStyle] for the chosen font, size, and line
+/// spacing. Always sets an explicit `fontFamily` fallback chain so Windows and
+/// Linux never fall back to an unintended system sans font when serif is active.
+TextStyle readerBodyTextStyle({
+  required String? fontFamily,
+  required double fontSize,
+  required double lineSpacing,
+  bool isSans = false,
+}) {
+  final sans = isSans ||
+      (fontFamily != null && fontFamily.toLowerCase().contains('atkinson'));
+  return TextStyle(
+    fontFamily: fontFamily,
+    fontFamilyFallback: sans ? kBodySansFallback : kBodySerifFallback,
+    fontSize: fontSize,
+    height: lineSpacing,
+  );
+}
+
+/// Builds the chapter opening display title [TextStyle] (`mockup.html` `.ttl`).
+TextStyle readerOpeningTitleTextStyle({
+  required String? fontFamily,
+  required double bodyFontSize,
+  bool isSans = false,
+}) {
+  final sans = isSans ||
+      (fontFamily != null && fontFamily.toLowerCase().contains('atkinson'));
+  return TextStyle(
+    fontFamily: fontFamily,
+    fontFamilyFallback: sans ? kBodySansFallback : kBodySerifFallback,
+    fontSize: (bodyFontSize * 1.75).clamp(24.0, 38.0),
+    fontWeight: FontWeight.w500,
+    height: 1.15,
+  );
+}
+
+/// Builds the chapter opening italic author byline [TextStyle]
+/// (`mockup.html` `.by`).
+TextStyle readerOpeningBylineTextStyle({
+  required String? fontFamily,
+  required double bodyFontSize,
+  bool isSans = false,
+}) {
+  final sans = isSans ||
+      (fontFamily != null && fontFamily.toLowerCase().contains('atkinson'));
+  return TextStyle(
+    fontFamily: fontFamily,
+    fontFamilyFallback: sans ? kBodySansFallback : kBodySerifFallback,
+    fontSize: (bodyFontSize * 0.94).clamp(14.0, 22.0),
+    fontStyle: FontStyle.italic,
+    height: 1.3,
+  );
+}
+
+/// Vertical gap between stacked paragraphs (`mockup.html`: `0` when book-style
+/// indents are on, `0.75em` when spaced paragraphs are on).
+double readerParagraphSpacing({
+  required double fontSize,
+  required bool indent,
+}) =>
+    indent ? 0.0 : (fontSize * 0.75);
+
+/// Measures the average single-character horizontal advance width for [style]
+/// under the active [textScaler], [locale], and [textDirection].
+double measureAverageCharWidth({
+  required TextStyle style,
+  required TextDirection textDirection,
+  required TextScaler textScaler,
+  Locale? locale,
+  TextHeightBehavior? textHeightBehavior,
+}) {
+  final tp = TextPainter(
+    text: TextSpan(text: kMeasureSampleText, style: style),
+    textDirection: textDirection,
+    textScaler: textScaler,
+    locale: locale,
+    textHeightBehavior: textHeightBehavior,
+  )..layout(maxWidth: double.infinity);
+  final width = tp.width;
+  tp.dispose();
+  if (width <= 0) {
+    final fallbackSize = style.fontSize ?? 18.0;
+    return textScaler.scale(fallbackSize) * 0.5;
+  }
+  return width / kMeasureSampleText.length;
+}
+
+/// Whether [platform] is a mobile OS (Android or iOS). Uses
+/// `Theme.of(context).platform` rather than `dart:io` `Platform` so widget
+/// tests can simulate phone, tablet, and desktop form factors faithfully.
+bool isMobileTargetPlatform(TargetPlatform platform) =>
+    platform == TargetPlatform.android || platform == TargetPlatform.iOS;
+
+/// Whether the host screen is a compact phone viewport (portrait or landscape).
+/// Keeps phone default font size at 18 pt across rotation and keeps phone
+/// landscape single-page.
+bool isCompactReaderScreen(
+  Size screenSize, {
+  required bool isMobilePlatform,
+}) =>
+    isMobilePlatform &&
+    screenSize.shortestSide < kCompactShortestSideBreakpoint;
+
+/// Decides whether the post-rail reading viewport should render a two-page
+/// spread.
+///
+/// Rules (PLAN.md item 8 / Brief 21 item 8):
+/// - Phone portrait and phone landscape (`isMobilePlatform && shortestSide < 600`)
+///   always stay single-page.
+/// - Otherwise, use a spread only when the viewport is tall enough and each
+///   actual column (half the post-rail viewport minus its horizontal margins
+///   and caret margin) holds at least [kMinSpreadCharsPerColumn] (45) average
+///   glyphs at the chosen typography and text scale.
+bool shouldUseSpread({
+  required double viewportWidth,
+  required double viewportHeight,
+  required Size screenSize,
+  required bool isMobilePlatform,
+  required double marginFraction,
+  required double avgCharWidth,
+  double caretMargin = kReaderEditableCaretMargin,
+}) {
+  if (isCompactReaderScreen(screenSize, isMobilePlatform: isMobilePlatform)) {
+    return false;
+  }
+  if (viewportWidth <= 0 || viewportHeight < kMinSpreadViewportHeight) {
+    return false;
+  }
+  if (avgCharWidth <= 0) return false;
+
+  final leafWidth = (viewportWidth / 2.0).floorToDouble();
+  final sideMargin = math.max(
+    kMinHorizontalMargin,
+    (leafWidth * marginFraction).roundToDouble(),
+  );
+  final textWidth = leafWidth - 2.0 * sideMargin - caretMargin;
+  if (textWidth <= 0) return false;
+
+  final charsPerColumn = textWidth / avgCharWidth;
+  return charsPerColumn + 1e-9 >= kMinSpreadCharsPerColumn;
+}
+
+/// Computed per-leaf padding and measured column bounds shared identically by
+/// `_ReaderPageMetrics`, `_PageView`, and scroll-mode layout.
+class PageColumnGeometry {
+  final bool spread;
+  final double leafWidth;
+  final double leafHeight;
+  final double horizontalPadding;
+  final double topPadding;
+  final double bottomPadding;
+  final double contentWidth;
+  final double contentHeight;
+  final double avgCharWidth;
+  final double estimatedCharsPerLine;
+
+  const PageColumnGeometry({
+    required this.spread,
+    required this.leafWidth,
+    required this.leafHeight,
+    required this.horizontalPadding,
+    required this.topPadding,
+    required this.bottomPadding,
+    required this.contentWidth,
+    required this.contentHeight,
+    required this.avgCharWidth,
+    required this.estimatedCharsPerLine,
+  });
+}
+
+/// Computes symmetric leaf padding and line-length-capped column bounds
+/// (~65 characters max) for a single page or one spread leaf.
+PageColumnGeometry computePageColumnGeometry({
+  required double viewportWidth,
+  required double viewportHeight,
+  required bool spread,
+  required double marginFraction,
+  required double avgCharWidth,
+  double caretMargin = kReaderEditableCaretMargin,
+}) {
+  final vw = math.max(0.0, viewportWidth.floorToDouble());
+  final vh = math.max(0.0, viewportHeight.floorToDouble());
+  final leafWidth = spread ? (vw / 2.0).floorToDouble() : vw;
+  final leafHeight = vh;
+
+  final minSideMargin = math.max(
+    kMinHorizontalMargin,
+    (leafWidth * marginFraction).roundToDouble(),
+  );
+  final unboundedWidth = math.max(0.0, leafWidth - 2.0 * minSideMargin);
+  final maxLineWidth = avgCharWidth > 0
+      ? (kMaxCharsPerLine * avgCharWidth + caretMargin)
+      : unboundedWidth;
+  final targetContentWidth = math.min(unboundedWidth, maxLineWidth);
+  final horizontalPadding = math.max(
+    minSideMargin,
+    ((leafWidth - targetContentWidth) / 2.0).floorToDouble(),
+  );
+  final contentWidth = math.max(0.0, leafWidth - 2.0 * horizontalPadding);
+
+  final topPadding = vh >= 650.0 ? 24.0 : 14.0;
+  final bottomPadding = vh >= 650.0 ? 12.0 : 8.0;
+  final contentHeight = math.max(0.0, leafHeight - topPadding - bottomPadding);
+
+  final editableWidth = math.max(0.0, contentWidth - caretMargin);
+  final estimatedChars =
+      avgCharWidth > 0 ? editableWidth / avgCharWidth : 0.0;
+
+  return PageColumnGeometry(
+    spread: spread,
+    leafWidth: leafWidth,
+    leafHeight: leafHeight,
+    horizontalPadding: horizontalPadding,
+    topPadding: topPadding,
+    bottomPadding: bottomPadding,
+    contentWidth: contentWidth,
+    contentHeight: contentHeight,
+    avgCharWidth: avgCharWidth,
+    estimatedCharsPerLine: estimatedChars,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Chapter openings, covers, front matter, and filename sanitization
+// ---------------------------------------------------------------------------
+
+enum ReaderSegmentKind { cover, frontMatter, part, chapter }
+
+final RegExp _kCoverTitleRe = RegExp(
+  r'^\s*(book\s+)?cover(\s+(page|image))?\s*$',
+  caseSensitive: false,
+);
+
+final RegExp _kCoverIdRe = RegExp(r'(^|[_\-/])cover($|[_\-.\d])', caseSensitive: false);
+
+final RegExp _kPartPrefixRe =
+    RegExp(r'^(part|book|volume|section)\b', caseSensitive: false);
+
+final RegExp _kFrontMatterTitleRe = RegExp(
+  r'(preface|foreword|introduction|prologue|epilogue|afterword|interlude|'
+  r'dedication|acknowledg|contents|cover|title\s+page|copyright|notes|'
+  r'references|bibliography|glossary|index|appendix|about\s+the\s+(author|book)|'
+  r'frontispiece|half\s*title|colophon|errata|also\s+by|praise\s+for|'
+  r'epigraph|imprint|publisher|cast\s+of\s+characters|dramatis\s+personae)',
+  caseSensitive: false,
+);
+
+final RegExp _kCopyrightBodyRe = RegExp(
+  r'(copyright\s*(\(c\)|©|\d{4})|©\s*\d{4}|all\s+rights\s+reserved|'
+  r'library\s+of\s+congress|isbn[\s:\-0-9x]+|published\s+by\s+arrangement)',
+  caseSensitive: false,
+);
+
+final RegExp _kChapterHeadingSplitRe = RegExp(
+  r'^(chapter\s+[0-9ivxlcdm]+(?:\s*\.\s*\d+)?)\s*(?:[:.\-–—·]+\s*(.+))?$',
+  caseSensitive: false,
+);
+
+final RegExp _kChapterWordPrefixRe = RegExp(
+  r'^(chapter\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|'
+  r'eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|'
+  r'nineteen|twenty(?:[\s\-][a-z]+)?|thirty(?:[\s\-][a-z]+)?))\s*'
+  r'(?:[:.\-–—·]+\s*(.+))?$',
+  caseSensitive: false,
+);
+
+final RegExp _kPartHeadingSplitRe = RegExp(
+  r'^((?:part|book|volume|section)\s+[0-9ivxlcdm]+)\s*(?:[:.\-–—·]+\s*(.+))?$',
+  caseSensitive: false,
+);
+
+final RegExp _kBareNumberRe = RegExp(
+  r'^(?:[0-9]{1,3}|[ivxlcdm]{1,7})$',
+  caseSensitive: false,
+);
+
+final RegExp _kFileExtensionRe = RegExp(
+  r'\.(x?html?|xml|txt|epub|opf|ncx|pdf|mobi|azw3?)$',
+  caseSensitive: false,
+);
+
+final RegExp _kGenericSpineIdRe = RegExp(
+  r'^(?:ch|chap|chapter|sec|section|item|doc|file|text|body|page|xhtml|html|'
+  r'split|calibre|index|part|book|id|p|s|c)[_\-]?\d+(?:[_\-][a-z0-9]+)*$',
+  caseSensitive: false,
+);
+
+final RegExp _kCamelCaseTransitionRe = RegExp(r'[a-z][A-Z]');
+final RegExp _kAlphaNumOnlyRe = RegExp(r'[^a-z0-9]');
+final RegExp _kWhitespaceRe = RegExp(r'\s+');
+final RegExp _kSentenceEndRe = RegExp(r'[.!?]["”’)\]]*$');
+
+String _normAlphaNum(String s) =>
+    s.toLowerCase().replaceAll(_kAlphaNumOnlyRe, '');
+
+/// Returns `true` when [raw] looks like an internal EPUB filename or spine ID
+/// (e.g. `"ToKillAMockingbird"`, `"TOKILLAMOCKINGBIRD"`, `"ch01_split_000"`,
+/// `"OEBPS/Text/Section0001.xhtml"`) rather than a human chapter title.
+bool isFilenameLikeTitle(String raw, {String? bookTitle}) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return true;
+  if (trimmed.contains('/') || trimmed.contains('\\')) return true;
+  if (_kFileExtensionRe.hasMatch(trimmed)) return true;
+
+  final hasSpaces = _kWhitespaceRe.hasMatch(trimmed);
+  if (!hasSpaces) {
+    if (trimmed.contains('_')) return true;
+    if (_kGenericSpineIdRe.hasMatch(trimmed)) return true;
+    if (_kCamelCaseTransitionRe.allMatches(trimmed).length >= 2) {
+      return true;
+    }
+    if (bookTitle != null) {
+      final cleanBook = bookTitle.trim();
+      if (_kWhitespaceRe.hasMatch(cleanBook)) {
+        final normRaw = _normAlphaNum(trimmed);
+        final normBook = _normAlphaNum(cleanBook);
+        if (normRaw.isNotEmpty && normRaw == normBook) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+bool _isCoverSegment({
+  required TextSegment segment,
+  required int segmentIndex,
+  required List<SegmentParagraph> paragraphs,
+}) {
+  if (segmentIndex > 2) return false;
+  final rawTitle = segment.title?.trim() ?? '';
+  final totalWords =
+      paragraphs.fold<int>(0, (acc, p) => acc + _approxWordCount(p.text));
+  if (totalWords > 25) return false;
+
+  if (_kCoverTitleRe.hasMatch(rawTitle)) return true;
+  if (_kCoverIdRe.hasMatch(segment.id)) {
+    // Only treat id-matched cover segments as cover when they hold no prose
+    // (empty, literal "Cover", or short title/cover text).
+    if (paragraphs.isEmpty) return true;
+    if (paragraphs.length == 1 && _kCoverTitleRe.hasMatch(paragraphs.first.text)) {
+      return true;
+    }
+    if (totalWords <= 12) return true;
+  }
+  if (paragraphs.length == 1 &&
+      _kCoverTitleRe.hasMatch(paragraphs.first.text) &&
+      (rawTitle.isEmpty || isFilenameLikeTitle(rawTitle))) {
+    return true;
+  }
+  return false;
+}
+
+bool _looksLikeCopyrightFrontMatter(
+  List<SegmentParagraph> paragraphs,
+  int segmentIndex,
+) {
+  if (segmentIndex > 4 || paragraphs.isEmpty) return false;
+  final totalWords =
+      paragraphs.fold<int>(0, (acc, p) => acc + _approxWordCount(p.text));
+  if (totalWords > 300) return false;
+  final sample = paragraphs.take(8).map((p) => p.text).join('\n');
+  return _kCopyrightBodyRe.hasMatch(sample);
+}
+
+int _approxWordCount(String text) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty) return 0;
+  return trimmed.split(_kWhitespaceRe).length;
+}
+
+ReaderSegmentKind _classifyBasicSegment(
+  TextSegment segment, {
+  required int segmentIndex,
+  required String bookTitle,
+  List<SegmentParagraph>? paragraphs,
+}) {
+  final rawTitle = segment.title?.trim() ?? '';
+  if (paragraphs != null &&
+      _isCoverSegment(
+        segment: segment,
+        segmentIndex: segmentIndex,
+        paragraphs: paragraphs,
+      )) {
+    return ReaderSegmentKind.cover;
+  }
+  if (paragraphs == null && segmentIndex <= 2) {
+    if (_kCoverTitleRe.hasMatch(rawTitle) ||
+        (_kCoverIdRe.hasMatch(segment.id) &&
+            segment.text.trim().length <= 120)) {
+      return ReaderSegmentKind.cover;
+    }
+  }
+  if (_kPartPrefixRe.hasMatch(rawTitle)) return ReaderSegmentKind.part;
+  if (_kFrontMatterTitleRe.hasMatch(rawTitle)) {
+    return ReaderSegmentKind.frontMatter;
+  }
+  if (paragraphs != null &&
+      _looksLikeCopyrightFrontMatter(paragraphs, segmentIndex)) {
+    return ReaderSegmentKind.frontMatter;
+  }
+  if (paragraphs == null &&
+      segmentIndex <= 4 &&
+      segment.text.length <= 1800 &&
+      _kCopyrightBodyRe.hasMatch(segment.text)) {
+    return ReaderSegmentKind.frontMatter;
+  }
+  return ReaderSegmentKind.chapter;
+}
+
+bool _looksLikeLeadingHeadingParagraph(String text, {required String bookTitle}) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty || trimmed.length > 80) return false;
+  if (isFilenameLikeTitle(trimmed, bookTitle: bookTitle)) return false;
+  if (_kSentenceEndRe.hasMatch(trimmed)) return false;
+  return _approxWordCount(trimmed) <= 12;
+}
+
+bool _matchesAuthorByline(String text, String bookAuthor) {
+  final cleanAuthor = bookAuthor.trim();
+  if (cleanAuthor.isEmpty ||
+      cleanAuthor.toLowerCase() == 'unknown' ||
+      cleanAuthor.toLowerCase() == 'unknown author') {
+    return false;
+  }
+  final normPara = _normAlphaNum(text);
+  final normAuthor = _normAlphaNum(cleanAuthor);
+  if (normAuthor.isEmpty) return false;
+  return normPara == normAuthor || normPara == 'by$normAuthor';
+}
+
+bool _isHeadingDuplicateOfOpening(
+  String paragraphText, {
+  required String? kicker,
+  required String? title,
+  required String? rawTitle,
+  required String bookTitle,
+}) {
+  final trimmed = paragraphText.trim();
+  if (trimmed.isEmpty || trimmed.length > 120) return false;
+  final normPara = _normAlphaNum(trimmed);
+  if (normPara.isEmpty) return false;
+
+  final candidates = <String>[
+    if (title != null) _normAlphaNum(title),
+    if (kicker != null) _normAlphaNum(kicker),
+    if (rawTitle != null && !isFilenameLikeTitle(rawTitle, bookTitle: bookTitle))
+      _normAlphaNum(rawTitle),
+    if (kicker != null && title != null) _normAlphaNum('$kicker $title'),
+  ];
+  for (final c in candidates) {
+    if (c.isNotEmpty && normPara == c) return true;
+  }
+  return false;
+}
+
+/// Resolved chapter/cover/front-matter opening metadata consumed identically by
+/// pagination measurement, `_PageView`, `ReaderHeader`, and scroll mode.
+class ChapterOpeningData {
+  final ReaderSegmentKind kind;
+
+  /// 1-based narrative chapter index (excluding covers, parts, and front
+  /// matter), or `null` when this segment is not a numbered chapter.
+  final int? chapterNumber;
+
+  /// Tracked uppercase kicker above the chapter title (e.g. `CHAPTER 1`), or
+  /// `null` when omitted. Never contains a raw filename.
+  final String? kicker;
+
+  /// Display title rendered in the reading typeface, or `null` when omitted.
+  final String? title;
+
+  /// Optional italic author byline shown on chapter 1 or when matched from a
+  /// suppressed leading `"by <Author>"` paragraph.
+  final String? byline;
+
+  /// Whether to render the centered `· · ·` accent ornament below the opening.
+  final bool showOrnament;
+
+  /// Number of leading duplicate heading/byline paragraphs suppressed from body
+  /// rendering because the chapter opening already displays them. Underlying
+  /// `SegmentParagraph` indices and word offsets are NEVER shifted.
+  final int skippedLeadingParagraphs;
+
+  /// Sanitized single-line label for top chrome / accessibility (never a
+  /// filename and never literal `"Cover"`).
+  final String headerLabel;
+
+  const ChapterOpeningData({
+    required this.kind,
+    this.chapterNumber,
+    this.kicker,
+    this.title,
+    this.byline,
+    this.showOrnament = false,
+    this.skippedLeadingParagraphs = 0,
+    required this.headerLabel,
+  });
+
+  bool get isCover => kind == ReaderSegmentKind.cover;
+
+  bool get hasHeader =>
+      !isCover &&
+      (kicker != null || title != null || byline != null || showOrnament);
+
+  /// Drop caps apply only to real narrative chapters (never covers, parts, or
+  /// front matter).
+  bool get allowsDropCap => kind == ReaderSegmentKind.chapter;
+
+  /// Index in `splitSegmentParagraphsWithOffsets(segment.text)` of the first
+  /// prose paragraph rendered below the opening.
+  int get firstBodyParagraphIndex => skippedLeadingParagraphs;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ChapterOpeningData &&
+      other.kind == kind &&
+      other.chapterNumber == chapterNumber &&
+      other.kicker == kicker &&
+      other.title == title &&
+      other.byline == byline &&
+      other.showOrnament == showOrnament &&
+      other.skippedLeadingParagraphs == skippedLeadingParagraphs &&
+      other.headerLabel == headerLabel;
+
+  @override
+  int get hashCode => Object.hash(
+        kind,
+        chapterNumber,
+        kicker,
+        title,
+        byline,
+        showOrnament,
+        skippedLeadingParagraphs,
+        headerLabel,
+      );
+}
+
+/// Resolves chapter opening presentation, cover/front-matter classification,
+/// filename sanitization, and duplicate heading suppression for
+/// `segments[segmentIndex]`.
+ChapterOpeningData resolveChapterOpening({
+  required List<TextSegment> segments,
+  required int segmentIndex,
+  required List<SegmentParagraph> paragraphs,
+  required String bookTitle,
+  required String bookAuthor,
+}) {
+  final seg = segments[segmentIndex];
+  final rawTitle = seg.title?.trim();
+  final cleanBookTitle = bookTitle.trim();
+  final cleanAuthor = bookAuthor.trim();
+  final validAuthor = cleanAuthor.isNotEmpty &&
+          cleanAuthor.toLowerCase() != 'unknown' &&
+          cleanAuthor.toLowerCase() != 'unknown author'
+      ? cleanAuthor
+      : null;
+
+  final kind = _classifyBasicSegment(
+    seg,
+    segmentIndex: segmentIndex,
+    bookTitle: cleanBookTitle,
+    paragraphs: paragraphs,
+  );
+
+  if (kind == ReaderSegmentKind.cover) {
+    return ChapterOpeningData(
+      kind: ReaderSegmentKind.cover,
+      title: cleanBookTitle.isNotEmpty ? cleanBookTitle : null,
+      byline: validAuthor,
+      headerLabel: cleanBookTitle.isNotEmpty ? cleanBookTitle : 'Book',
+    );
+  }
+
+  final sanitizedTitle = (rawTitle != null &&
+          rawTitle.isNotEmpty &&
+          !isFilenameLikeTitle(rawTitle, bookTitle: cleanBookTitle))
+      ? rawTitle
+      : null;
+
+  if (kind == ReaderSegmentKind.frontMatter) {
+    // Keep front matter as the publisher styled it: no decorative chapter
+    // opening, no drop cap, and no paragraph suppression.
+    return ChapterOpeningData(
+      kind: ReaderSegmentKind.frontMatter,
+      headerLabel: sanitizedTitle ??
+          (cleanBookTitle.isNotEmpty
+              ? cleanBookTitle
+              : 'Section ${segmentIndex + 1}'),
+    );
+  }
+
+  if (kind == ReaderSegmentKind.part) {
+    String? kicker;
+    String? title = sanitizedTitle;
+    if (sanitizedTitle != null) {
+      final split = _kPartHeadingSplitRe.firstMatch(sanitizedTitle);
+      if (split != null && split.group(2)?.trim().isNotEmpty == true) {
+        kicker = split.group(1)!.trim().toUpperCase();
+        title = split.group(2)!.trim();
+      }
+    }
+    var skip = 0;
+    if (paragraphs.length >= 2 &&
+        _isHeadingDuplicateOfOpening(
+          paragraphs[0].text,
+          kicker: kicker,
+          title: title,
+          rawTitle: rawTitle,
+          bookTitle: cleanBookTitle,
+        )) {
+      skip = 1;
+    }
+    final label = sanitizedTitle ?? 'Part';
+    return ChapterOpeningData(
+      kind: ReaderSegmentKind.part,
+      kicker: kicker,
+      title: title,
+      showOrnament: title != null || kicker != null,
+      skippedLeadingParagraphs: skip,
+      headerLabel: label,
+    );
+  }
+
+  // Narrative chapter: count chapter-kind segments up to and including this one.
+  var chapterNumber = 0;
+  for (var i = 0; i <= segmentIndex; i++) {
+    final k = i == segmentIndex
+        ? kind
+        : _classifyBasicSegment(
+            segments[i],
+            segmentIndex: i,
+            bookTitle: cleanBookTitle,
+          );
+    if (k == ReaderSegmentKind.chapter) chapterNumber++;
+  }
+
+  // If the segment title was missing or a filename, check if paragraph 0 is a
+  // real short chapter heading (with prose following it) before falling back
+  // to "Chapter N".
+  String? effectiveTitle = sanitizedTitle;
+  if (effectiveTitle == null &&
+      paragraphs.length >= 2 &&
+      _looksLikeLeadingHeadingParagraph(
+        paragraphs[0].text,
+        bookTitle: cleanBookTitle,
+      )) {
+    effectiveTitle = paragraphs[0].text.trim();
+  }
+
+  String? kicker;
+  String? title;
+  if (effectiveTitle == null) {
+    title = 'Chapter $chapterNumber';
+  } else {
+    final numMatch = _kChapterHeadingSplitRe.firstMatch(effectiveTitle) ??
+        _kChapterWordPrefixRe.firstMatch(effectiveTitle);
+    if (numMatch != null) {
+      final chapPrefix = numMatch.group(1)!.trim();
+      final subtitle = numMatch.group(2)?.trim();
+      if (subtitle != null && subtitle.isNotEmpty) {
+        kicker = chapPrefix.toUpperCase();
+        title = subtitle;
+      } else {
+        title = chapPrefix;
+      }
+    } else if (_kBareNumberRe.hasMatch(effectiveTitle)) {
+      title = 'Chapter $effectiveTitle';
+    } else {
+      kicker = 'CHAPTER $chapterNumber';
+      title = effectiveTitle;
+    }
+  }
+
+  // Avoid duplicating leading publisher title / kicker / author-byline
+  // paragraphs when prose follows them. Never strip all paragraphs.
+  var skip = 0;
+  var matchedByline = false;
+  while (skip < 3 && paragraphs.length > skip + 1) {
+    final pText = paragraphs[skip].text;
+    if (_isHeadingDuplicateOfOpening(
+      pText,
+      kicker: kicker,
+      title: title,
+      rawTitle: rawTitle,
+      bookTitle: cleanBookTitle,
+    )) {
+      skip++;
+      continue;
+    }
+    if (validAuthor != null && _matchesAuthorByline(pText, validAuthor)) {
+      matchedByline = true;
+      skip++;
+      continue;
+    }
+    break;
+  }
+
+  final byline = (chapterNumber == 1 || matchedByline) ? validAuthor : null;
+
+  final String headerLabel;
+  if (kicker != null) {
+    final prettyKicker =
+        '${kicker[0]}${kicker.substring(1).toLowerCase()}';
+    headerLabel = '$prettyKicker · $title';
+  } else {
+    headerLabel = title;
+  }
+
+  return ChapterOpeningData(
+    kind: ReaderSegmentKind.chapter,
+    chapterNumber: chapterNumber,
+    kicker: kicker,
+    title: title,
+    byline: byline,
+    showOrnament: true,
+    skippedLeadingParagraphs: skip,
+    headerLabel: headerLabel,
+  );
+}
+
+/// Shared rule deciding whether a paragraph chunk gets first-line book indent
+/// and/or a chapter-opening drop cap. Used identically by measurement and
+/// rendering (paginated and scroll).
+({bool indent, bool dropCap}) paragraphDisplayFlags({
+  required int paragraphIndex,
+  required int chunkCharOffset,
+  required ChapterOpeningData opening,
+  required bool settingsIndent,
+  required bool settingsDropCap,
+}) {
+  final isFreshParagraph = chunkCharOffset == 0;
+  if (!isFreshParagraph) {
+    return (indent: false, dropCap: false);
+  }
+  final isFirstBody = paragraphIndex == opening.firstBodyParagraphIndex;
+  if (isFirstBody) {
+    return (
+      indent: false,
+      dropCap: settingsDropCap && opening.allowsDropCap,
+    );
+  }
+  return (indent: settingsIndent, dropCap: false);
+}
+
+/// Measured vertical geometry of a chapter opening header on page 0.
+/// Passed directly to `_ChapterOpeningHeader` so rendered height matches
+/// pagination measurement identically.
+class ChapterOpeningLayout {
+  final double topSpace;
+  final double kickerHeight;
+  final double titleHeight;
+  final double bylineHeight;
+  final double ornamentHeight;
+  final double totalHeight;
+
+  const ChapterOpeningLayout({
+    required this.topSpace,
+    required this.kickerHeight,
+    required this.titleHeight,
+    required this.bylineHeight,
+    required this.ornamentHeight,
+    required this.totalHeight,
+  });
+
+  static const zero = ChapterOpeningLayout(
+    topSpace: 0,
+    kickerHeight: 0,
+    titleHeight: 0,
+    bylineHeight: 0,
+    ornamentHeight: 0,
+    totalHeight: 0,
+  );
+}
+
+/// Measures [opening] at [contentWidth] using the exact styles and
+/// `TextPainter` settings used to paint `_ChapterOpeningHeader`.
+ChapterOpeningLayout measureChapterOpening({
+  required ChapterOpeningData opening,
+  required double contentWidth,
+  required double availableHeight,
+  required double lineUnit,
+  required TextStyle effectiveKickerStyle,
+  required TextStyle effectiveTitleStyle,
+  required TextStyle effectiveBylineStyle,
+  required TextStyle effectiveOrnamentStyle,
+  required TextDirection textDirection,
+  required TextScaler textScaler,
+  Locale? locale,
+  TextHeightBehavior? textHeightBehavior,
+}) {
+  if (!opening.hasHeader || contentWidth <= 0) {
+    return ChapterOpeningLayout.zero;
+  }
+
+  double measureLine(String text, TextStyle style) {
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textAlign: TextAlign.center,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+    )..layout(maxWidth: contentWidth);
+    final h = tp.height;
+    tp.dispose();
+    return h;
+  }
+
+  final kickerH = opening.kicker != null
+      ? measureLine(opening.kicker!, effectiveKickerStyle)
+      : 0.0;
+  final titleH = opening.title != null
+      ? measureLine(opening.title!, effectiveTitleStyle)
+      : 0.0;
+  final bylineH = opening.byline != null
+      ? measureLine(opening.byline!, effectiveBylineStyle)
+      : 0.0;
+  final ornamentH = opening.showOrnament
+      ? measureLine(kChapterOpeningOrnament, effectiveOrnamentStyle)
+      : 0.0;
+
+  var bodyHeight = 0.0;
+  if (opening.kicker != null) {
+    bodyHeight += kickerH;
+    if (opening.title != null) bodyHeight += kOpeningKickerTitleGap;
+  }
+  if (opening.title != null) {
+    bodyHeight += titleH;
+    if (opening.byline != null) bodyHeight += kOpeningTitleBylineGap;
+  }
+  if (opening.byline != null) {
+    bodyHeight += bylineH;
+  }
+  if (opening.showOrnament) {
+    bodyHeight +=
+        kOpeningOrnamentTopGap + ornamentH + kOpeningOrnamentBottomGap;
+  } else {
+    bodyHeight += kOpeningPlainBottomGap;
+  }
+
+  var topSpace = (availableHeight * kOpeningTopFraction)
+      .clamp(kOpeningTopMin, kOpeningTopMax);
+  // On very short viewports or giant accessibility scales, compress top
+  // whitespace so at least ~2 lines of prose still fit below the opening.
+  final minProseRoom = 2.0 * lineUnit;
+  if (availableHeight - (topSpace + bodyHeight) < minProseRoom) {
+    topSpace = kOpeningCompactTop;
+  }
+
+  return ChapterOpeningLayout(
+    topSpace: topSpace,
+    kickerHeight: kickerH,
+    titleHeight: titleH,
+    bylineHeight: bylineH,
+    ornamentHeight: ornamentH,
+    totalHeight: topSpace + bodyHeight,
+  );
+}
