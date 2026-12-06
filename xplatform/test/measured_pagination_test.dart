@@ -163,8 +163,13 @@ String _visiblePageText(WidgetTester tester) => tester
     .map((w) => w.textSpan!.toPlainText())
     .join(' ');
 
+Finder _pageScrollViews() => find.descendant(
+  of: find.byType(CurlPageView),
+  matching: find.byType(SingleChildScrollView),
+);
+
 double _singlePageMaxScrollExtent(WidgetTester tester) {
-  final scrollFinder = find.byType(SingleChildScrollView);
+  final scrollFinder = _pageScrollViews();
   expect(scrollFinder, findsOneWidget);
   // `.first` selects the outer `SingleChildScrollView`'s own `Scrollable`
   // rather than nested `EditableText` scrollables inside `SelectableText`.
@@ -178,7 +183,7 @@ double _singlePageMaxScrollExtent(WidgetTester tester) {
 
 ({double viewportHeight, double contentHeight, double maxScrollExtent})
     _measureSinglePageFill(WidgetTester tester) {
-  final scrollFinder = find.byType(SingleChildScrollView);
+  final scrollFinder = _pageScrollViews();
   expect(scrollFinder, findsOneWidget);
   final viewportHeight = tester.getSize(scrollFinder).height;
   final columnFinder = find
@@ -545,7 +550,7 @@ void main() {
         await tester.longPress(find.byType(SelectableText).first);
         await tester.pumpAndSettle();
         expect(find.text('Remove bookmark'), findsOneWidget);
-        await tester.tapAt(const Offset(5, 5));
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
 
         // L3: dynamically adding a new multi-line note immediately triggers
@@ -1502,7 +1507,7 @@ void main() {
               text: c == 3
                   ? _buildProseChapter(
                       paragraphCount: 2,
-                      wordsPerParagraph: 14,
+                      wordsPerParagraph: 50,
                       prefix: 'ev3_',
                     )
                   : _buildProseChapter(
@@ -1519,13 +1524,15 @@ void main() {
           segments: evenSegs,
           addedAt: DateTime.utc(2026),
           currentSegmentIndex: 4,
-          currentWordIndex: 70,
+          currentWordIndex: 230,
         );
         final evenPaginated = <String>[];
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pumpWidget(
           MaterialApp(
-            theme: buildTheme(Brightness.light),
+            theme: buildTheme(Brightness.light).copyWith(
+              platform: TargetPlatform.windows,
+            ),
             home: MediaQuery(
               data: const MediaQueryData(size: spreadSize),
               child: ReaderScreen(
@@ -1570,7 +1577,7 @@ void main() {
         // Turn back once -> lands on e3's last page on right leaf.
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
         await tester.pump();
-        expect(_visiblePageText(tester), contains('ev3_p1w13'));
+        expect(_visiblePageText(tester), contains('ev3_p1w49'));
 
         await tester.pumpWidget(const SizedBox.shrink());
       },
