@@ -302,6 +302,10 @@ class _ReaderScrollState {
   final _ScrollParagraphRegistry paragraphRegistry = _ScrollParagraphRegistry();
   final _ScrollLineMeasurer lineMeasurer = _ScrollLineMeasurer();
   final Map<String, _ScrollSegmentData> segmentDataCache = {};
+  final PaginationCache pageProgressCache = PaginationCache();
+  final ValueNotifier<int> progressRevision = ValueNotifier<int>(0);
+  int _lastReportedSegment = -1;
+  int _lastReportedWord = -1;
 
   int sessionId = 0;
   Key centerSliverKey = const ValueKey<int>(0);
@@ -371,8 +375,29 @@ class _ReaderScrollState {
     });
   }
 
+  void recordReportedProgress({
+    required int segmentIndex,
+    required int wordIndex,
+  }) {
+    _lastReportedSegment = segmentIndex;
+    _lastReportedWord = wordIndex;
+  }
+
+  void notifyProgressChanged({
+    required int segmentIndex,
+    required int wordIndex,
+  }) {
+    if (_lastReportedSegment == segmentIndex && _lastReportedWord == wordIndex) {
+      return;
+    }
+    _lastReportedSegment = segmentIndex;
+    _lastReportedWord = wordIndex;
+    progressRevision.value++;
+  }
+
   void invalidateSegments() {
     segmentDataCache.clear();
+    pageProgressCache.invalidateAll();
     lineMeasurer.clear();
     needsControllerReanchor = true;
   }
@@ -382,6 +407,8 @@ class _ReaderScrollState {
     paragraphRegistry.clear();
     lineMeasurer.clear();
     segmentDataCache.clear();
+    pageProgressCache.invalidateAll();
+    progressRevision.dispose();
     controller.dispose();
   }
 }
@@ -525,6 +552,131 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     );
   }
 
+  ChapterOpeningLayout _scrollOpeningLayoutFor(
+    ChapterOpeningData opening,
+    _ReaderPageMetrics metrics,
+    double contentWidth,
+  ) {
+    if (!opening.hasHeader) return ChapterOpeningLayout.zero;
+    if (!metrics.spread) return metrics.openingLayoutFor(opening);
+    return measureChapterOpening(
+      opening: opening,
+      contentWidth: contentWidth,
+      availableHeight: metrics.availableHeight,
+      lineUnit: metrics.lineUnit,
+      effectiveKickerStyle: metrics.effectiveKickerStyle,
+      effectiveTitleStyle: metrics.effectiveOpeningTitleStyle,
+      effectiveBylineStyle: metrics.effectiveBylineStyle,
+      effectiveOrnamentStyle: metrics.effectiveOrnamentStyle,
+      textDirection: metrics.textDirection,
+      textScaler: metrics.textScaler,
+      locale: metrics.locale,
+      textHeightBehavior: metrics.textHeightBehavior,
+    );
+  }
+
+  /// Lazily resolves `(page, pages)` for the current chapter and exact
+  /// `_anchorWordIndex` using measured single-column pagination matching the
+  /// active scroll viewport. Called ONLY when the progress footer is in
+  /// `Page X of Y` mode; never paginates other chapters or runs in the default
+  /// reading-time footer mode.
+  ({int page, int pages}) _resolveScrollPageProgress() {
+    if (_book.segments.isEmpty) return (page: 1, pages: 1);
+    final segIdx = _segmentIndex.clamp(0, _book.segments.length - 1);
+    if (!_useMeasuredPagination) {
+      final pages = _pagesForSegmentAt(segIdx);
+      final pageIdx = pageIndexForWord(pages, _anchorWordIndex)
+          .clamp(0, pages.length - 1);
+      return (page: pageIdx + 1, pages: pages.length);
+    }
+
+    final metrics = _scrollState.activeMetrics ?? _activeMetrics;
+    if (metrics == null) return (page: 1, pages: 1);
+
+    final seg = _book.segments[segIdx];
+    final opening = _chapterOpeningForSegment(segIdx);
+    if (opening.isCover) return (page: 1, pages: 1);
+
+    final column = _resolveScrollColumn(metrics);
+    final notesSig = _notesSignatureForSegment(seg.id);
+    final cacheKey = notesSig.isEmpty ? seg.id : '${seg.id}\u0001$notesSig';
+
+    final PaginationCache cache;
+    final Object geoKey;
+    if (!metrics.spread) {
+      cache = _paginationCache;
+      geoKey = metrics;
+    } else {
+      cache = _scrollState.pageProgressCache;
+      geoKey = (
+        metrics,
+        column.contentWidth.round(),
+        metrics.availableHeight.round(),
+      );
+    }
+
+    var pages = cache.get(geoKey, cacheKey);
+    if (pages == null) {
+      widget.onSegmentPaginated?.call(seg.id);
+      final paragraphs = _paragraphsForSegment(seg);
+      final startIdx = opening.firstBodyParagraphIndex < paragraphs.length
+          ? opening.firstBodyParagraphIndex
+          : 0;
+      final MeasuredPageGeometry geometry;
+      if (!metrics.spread) {
+        geometry = metrics.geometryForChapter(opening);
+      } else {
+        final openingLayout = _scrollOpeningLayoutFor(
+          opening,
+          metrics,
+          column.contentWidth,
+        );
+        geometry = MeasuredPageGeometry(
+          firstRowWidth: column.contentWidth,
+          bodyRowWidth: column.contentWidth,
+          availableHeight: metrics.availableHeight,
+          firstPageAvailableHeight: math.max(
+            0.0,
+            metrics.availableHeight - openingLayout.totalHeight,
+          ),
+          paragraphSpacing: metrics.paragraphSpacing,
+        );
+      }
+      final measured = paginateByMeasuredHeightWithOffsets(
+        paragraphs: paragraphs,
+        geometry: geometry,
+        lineUnit: metrics.lineUnit,
+        startParagraphIndex: startIdx,
+        measureChunk: (text, pIdx, chunkCharOffset, width) =>
+            metrics.measureParagraphChunkHeight(
+          text,
+          pIdx,
+          chunkCharOffset,
+          width,
+          opening,
+        ),
+        extraHeight: notesSig.isEmpty
+            ? null
+            : (text, pIdx, chunkCharOffset, width) =>
+                metrics.measureNoteExtraHeight(
+                  _annotations,
+                  seg.id,
+                  pIdx,
+                  chunkCharOffset,
+                  text.length,
+                  paragraphs,
+                  width,
+                ),
+      );
+      pages = measured.isEmpty ? const [ReaderPage.emptySection()] : measured;
+      cache.put(geoKey, cacheKey, pages);
+    }
+
+    final pageIdx = pageIndexForWord(pages, _anchorWordIndex)
+        .clamp(0, pages.length - 1);
+    return (page: pageIdx + 1, pages: pages.length);
+  }
+
   // -------------------------------------------------------------------------
   // Main scroll surface (called from `_readerPageView` next to `CurlPageView`)
   // -------------------------------------------------------------------------
@@ -550,6 +702,10 @@ extension _ReaderScreenScroll on _ReaderScreenState {
 
     final segIdx = _segmentIndex.clamp(0, _book.segments.length - 1);
     final segData = _scrollDataForSegment(segIdx);
+    _scrollState.recordReportedProgress(
+      segmentIndex: segIdx,
+      wordIndex: _anchorWordIndex,
+    );
 
     if (_scrollState.configuredSegmentIndex != segIdx ||
         _scrollState.needsControllerReanchor ||
@@ -667,7 +823,12 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     );
     final desiredY = viewportHeight * alignFraction;
     final centerIdx = segData.bodyBaseIndex + bodyIdx;
-    final rawOffset = line.top - desiredY;
+    // When there is no chapter opening (`bodyBaseIndex == 0`), item 0 includes
+    // `metrics.topPadding` above paragraph 0's text, so include that top inset
+    // when positioning mid-paragraph 0.
+    final topInset =
+        (!segData.hasOpening && bodyIdx == 0) ? metrics.topPadding : 0.0;
+    final rawOffset = topInset + line.top - desiredY;
     final initialOffset = centerIdx == 0 ? math.max(0.0, rawOffset) : rawOffset;
     return (centerItemIndex: centerIdx, initialScrollOffset: initialOffset);
   }
@@ -724,8 +885,15 @@ extension _ReaderScreenScroll on _ReaderScreenState {
   }) {
     final seg = _book.segments[segIdx];
     final rawParagraphs = _paragraphsForSegment(seg);
-    final openingLayout =
-        segData.hasOpening ? metrics.openingLayoutFor(segData.opening) : null;
+    final openingLayout = segData.hasOpening
+        ? _scrollOpeningLayoutFor(
+            segData.opening,
+            metrics,
+            _scrollState.columnContentWidth > 0
+                ? _scrollState.columnContentWidth
+                : metrics.contentWidth,
+          )
+        : null;
     final totalItems = segData.linearItemCount;
     final centerIdx = _scrollState.centerItemIndex.clamp(0, totalItems - 1);
     final leadingCount = centerIdx;
@@ -791,13 +959,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         onSelectionAction: (type, start, end, quote, color) =>
             _onSelectionAction(segIdx, item, start, end, type, color: color),
       );
-      if (linearIdx == 0 && openingLayout == null) {
-        row = Padding(
-          padding: EdgeInsets.only(top: metrics.topPadding),
-          child: row,
-        );
-      }
-      return _ScrollParagraphSlot(
+      Widget slot = _ScrollParagraphSlot(
         key: ValueKey((segData.segmentId, 'slot', entry.paragraphIndex)),
         bodyIdx: bodyIdx,
         registry: _scrollState.paragraphRegistry,
@@ -806,6 +968,16 @@ extension _ReaderScreenScroll on _ReaderScreenState {
           child: row,
         ),
       );
+      if (linearIdx == 0 && openingLayout == null) {
+        // Place `topPadding` outside `_ScrollParagraphSlot` so mounted bounds
+        // for paragraph 0 align with the top of its text (zero `topPadding`
+        // offset error in anchor tracking and follow).
+        slot = Padding(
+          padding: EdgeInsets.only(top: metrics.topPadding),
+          child: slot,
+        );
+      }
+      return slot;
     }
 
     final scrollView = CustomScrollView(
@@ -941,16 +1113,15 @@ extension _ReaderScreenScroll on _ReaderScreenState {
       _scrollState.postFrameAnchorScheduled = false;
       if (!mounted || !_scrollMode) return;
       if (_scrollState.isProgrammaticScroll) return;
-      final prevAnchor = _anchorWordIndex;
       _updateScrollAnchorFromViewport();
       if (_scrollState.userScrollPendingPersist &&
           !_scrollState.isUserDragging) {
         _scrollState.userScrollPendingPersist = false;
         _persistProgress();
-        if (_anchorWordIndex != prevAnchor) {
-          // Refresh the progress footer with the settled word anchor.
-          _setScrollState(() {});
-        }
+        _scrollState.notifyProgressChanged(
+          segmentIndex: _segmentIndex,
+          wordIndex: _anchorWordIndex,
+        );
       }
     });
   }
@@ -1022,6 +1193,10 @@ extension _ReaderScreenScroll on _ReaderScreenState {
 
     final segIdx = _segmentIndex.clamp(0, _book.segments.length - 1);
     final segData = _scrollDataForSegment(segIdx);
+    _scrollState.recordReportedProgress(
+      segmentIndex: segIdx,
+      wordIndex: _anchorWordIndex,
+    );
     if (segData.isCover || segData.bodyParagraphs.isEmpty) {
       _anchorWordIndex = 0;
       return;
@@ -1321,6 +1496,10 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     _scrollState.followTargetOffset = targetOffset;
     _scrollState.followTargetLine = lineKey;
     _anchorWordIndex = highlight.wordIndex;
+    _scrollState.notifyProgressChanged(
+      segmentIndex: _segmentIndex,
+      wordIndex: _anchorWordIndex,
+    );
 
     unawaited(
       controller

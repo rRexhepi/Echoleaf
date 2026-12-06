@@ -461,19 +461,24 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Widget _buildReaderProgress() {
     if (_book.segments.isEmpty) return const SizedBox.shrink();
     final settings = activeReaderSettings.value;
-    return _ReaderProgressFooter(
-      segments: _book.segments,
-      alignment: _alignment,
-      segmentIndex: _segmentIndex,
-      wordIndex: _anchorWordIndex,
-      chapterPage: _pageInChapter + 1,
-      chapterPages: _activeSegmentPages[_segmentIndex]?.length ?? 1,
-      palette: resolveReaderPalette(
-        settings.theme,
-        MediaQuery.platformBrightnessOf(context),
+    final palette = resolveReaderPalette(
+      settings.theme,
+      MediaQuery.platformBrightnessOf(context),
+    );
+    return ValueListenableBuilder<int>(
+      valueListenable: _scrollState.progressRevision,
+      builder: (_, _, _) => _ReaderProgressFooter(
+        segments: _book.segments,
+        alignment: _alignment,
+        segmentIndex: _segmentIndex,
+        wordIndex: _anchorWordIndex,
+        chapterPage: _pageInChapter + 1,
+        chapterPages: _activeSegmentPages[_segmentIndex]?.length ?? 1,
+        resolvePageProgress: _scrollMode ? _resolveScrollPageProgress : null,
+        palette: palette,
+        margin: settings.margins.fraction,
+        player: _isActiveAudioBook ? _player : null,
       ),
-      margin: settings.margins.fraction,
-      player: _isActiveAudioBook ? _player : null,
     );
   }
 

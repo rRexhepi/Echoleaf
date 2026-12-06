@@ -11,6 +11,7 @@ class _ReaderProgressFooter extends StatefulWidget {
     required this.wordIndex,
     required this.chapterPage,
     required this.chapterPages,
+    this.resolvePageProgress,
     required this.palette,
     required this.margin,
     required this.player,
@@ -22,6 +23,7 @@ class _ReaderProgressFooter extends StatefulWidget {
   final int wordIndex;
   final int chapterPage;
   final int chapterPages;
+  final ({int page, int pages}) Function()? resolvePageProgress;
   final ReaderPalette palette;
   final double margin;
   final InkAndEchoAudioPlayer? player;
@@ -75,8 +77,11 @@ class _ReaderProgressFooterState extends State<_ReaderProgressFooter> {
     final totalWords = _wordOffsets.last;
     final fraction = totalWords == 0 ? 0.0 : (startWord + word) / totalWords;
     final percent = (fraction * 100).round();
+    final resolvedPages = _showPage ? widget.resolvePageProgress?.call() : null;
+    final chapterPage = resolvedPages?.page ?? widget.chapterPage;
+    final chapterPages = resolvedPages?.pages ?? widget.chapterPages;
     final label = _showPage
-        ? 'Page ${widget.chapterPage} of ${widget.chapterPages}'
+        ? 'Page $chapterPage of $chapterPages'
         : '${_minutesLeft(bounds, word, wordCount)} min left in chapter';
     final colors = widget.palette;
 

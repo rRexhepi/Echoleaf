@@ -1095,4 +1095,330 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets(
+    'scroll progress footer lazily computes Page X of Y for single-column viewport, tracks beyond page 1, and preserves mode across toggle and resize',
+    (tester) async {
+      final storage = _TempLibraryStorage();
+      final store = _TrackingLibraryStore(storage: storage);
+      final player = _FakeAudioPlayer();
+      final paginatedSegments = <String>[];
+      addTearDown(() async {
+        await player.dispose();
+        store.dispose();
+        storage.cleanup();
+      });
+
+      final ch1Text = [
+        for (var i = 0; i < 36; i++)
+          'ChapOne_$i ${List<String>.generate(14, (w) => 'w${i}_$w').join(' ')}.',
+      ].join('\n\n');
+      final ch2Text = [
+        for (var i = 0; i < 16; i++)
+          'ChapTwo_$i ${List<String>.generate(14, (w) => 't${i}_$w').join(' ')}.',
+      ].join('\n\n');
+
+      final segments = [
+        TextSegment(id: 'chap_0', title: 'Chapter 1: First', text: ch1Text),
+        TextSegment(id: 'chap_1', title: 'Chapter 2: Second', text: ch2Text),
+        for (var c = 2; c < 20; c++)
+          TextSegment(
+            id: 'chap_$c',
+            title: 'Chapter ${c + 1}',
+            text: 'Unvisited chapter ${c + 1} prose content.',
+          ),
+      ];
+
+      final book = StoredBook(
+        id: 'scroll-progress-book',
+        title: 'Progress Novel',
+        author: 'Progress Author',
+        segments: segments,
+        addedAt: DateTime.utc(2026),
+      );
+
+      activeReaderSettings.value = const ReaderSettings(scroll: true);
+
+      tester.view.physicalSize = const Size(420, 700);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store,
+            book: book,
+            pageTurnMode: PageTurnMode.none,
+            readAlongMode: ReadAlongMode.sentence,
+            player: player,
+            onSegmentPaginated: paginatedSegments.add,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Default footer mode shows reading time and paginates ZERO chapters.
+      final timeFooter = find.textContaining('min left in chapter');
+      expect(timeFooter, findsOneWidget);
+      expect(paginatedSegments, isEmpty);
+
+      // Tap footer to cycle to Page X of Y: lazily measures ONLY chapter 0.
+      await tester.tap(timeFooter);
+      await tester.pumpAndSettle();
+
+      final pageLabelRe = RegExp(r'^Page (\d+) of (\d+)$');
+      ({int page, int total}) readPageFooter() {
+        final matchFinder = find.byWidgetPredicate(
+          (w) => w is Text && w.data != null && pageLabelRe.hasMatch(w.data!),
+        );
+        expect(matchFinder, findsOneWidget);
+        final m = pageLabelRe.firstMatch(tester.widget<Text>(matchFinder).data!)!;
+        return (page: int.parse(m.group(1)!), total: int.parse(m.group(2)!));
+      }
+
+      final initial = readPageFooter();
+      expect(initial.page, 1);
+      expect(initial.total, greaterThan(2));
+      expect(paginatedSegments, ['chap_0']);
+
+      // Scroll down well beyond page 1 in scroll mode: Page X advances past 1
+      // using the cached chapter pagination (zero extra paginations).
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -1400));
+      await tester.pumpAndSettle();
+
+      final afterScroll = readPageFooter();
+      expect(afterScroll.page, greaterThan(1));
+      expect(afterScroll.total, initial.total);
+      expect(paginatedSegments, ['chap_0']);
+
+      // Toggle Scroll -> Pages: footer mode (`Page X of Y`) is preserved and
+      // matches the exact same page X of Y on this single-column viewport.
+      activeReaderSettings.value =
+          activeReaderSettings.value.copyWith(scroll: false);
+      await tester.pumpAndSettle();
+      expect(find.byType(CurlPageView), findsOneWidget);
+
+      final inPages = readPageFooter();
+      expect(inPages.page, afterScroll.page);
+      expect(inPages.total, afterScroll.total);
+
+      // Toggle Pages -> Scroll: footer stays in `Page X of Y` mode with same X/Y.
+      activeReaderSettings.value =
+          activeReaderSettings.value.copyWith(scroll: true);
+      await tester.pumpAndSettle();
+      expect(find.byType(CustomScrollView), findsOneWidget);
+      final backInScroll = readPageFooter();
+      expect(backInScroll.page, afterScroll.page);
+      expect(backInScroll.total, afterScroll.total);
+
+      // Resize viewport (shorter height) while in scroll mode: footer preserves
+      // `Page X of Y` mode and refreshes total page count for the new viewport.
+      tester.view.physicalSize = const Size(420, 480);
+      await tester.pumpAndSettle();
+      final afterShorterResize = readPageFooter();
+      expect(afterShorterResize.total, greaterThan(initial.total));
+      expect(afterShorterResize.page, greaterThan(1));
+
+      // Resize to a wide spread-eligible desktop viewport (1280x800): scroll
+      // mode remains single-column and lazily measures ONLY chapter 0 under
+      // single-column geometry without touching chapters 2..19.
+      tester.view.physicalSize = const Size(1280, 800);
+      await tester.pumpAndSettle();
+      final atDesktop = readPageFooter();
+      expect(atDesktop.page, greaterThanOrEqualTo(1));
+      expect(atDesktop.total, greaterThan(1));
+      expect(atDesktop.total, lessThan(afterShorterResize.total));
+      expect(paginatedSegments.every((id) => id == 'chap_0' || id == 'chap_1'), isTrue);
+
+      // Navigate to Chapter 2 via keyboard / next chapter: footer preserves
+      // `Page X of Y` mode and updates to Chapter 2's page 1 of Y2.
+      activeReaderSettings.value =
+          activeReaderSettings.value.copyWith(scroll: true);
+      await tester.pumpAndSettle();
+      // Scroll to bottom and press Next chapter button.
+      final nextBtn = find.byKey(const ValueKey('scroll-next-chapter'));
+      for (var i = 0; i < 20; i++) {
+        if (nextBtn.evaluate().isNotEmpty) break;
+        await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+        await tester.pumpAndSettle();
+      }
+      expect(nextBtn, findsOneWidget);
+      await tester.tap(nextBtn);
+      await tester.pumpAndSettle();
+
+      final inChap2 = readPageFooter();
+      expect(inChap2.page, 1);
+      expect(inChap2.total, greaterThan(1));
+      expect(paginatedSegments.contains('chap_1'), isTrue);
+      expect(paginatedSegments.contains('chap_2'), isFalse);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'scroll follow refreshes Page X of Y footer beyond page 1 without eagerly paginating unvisited chapters',
+    (tester) async {
+      final storage = _TempLibraryStorage();
+      final store = _TrackingLibraryStore(storage: storage);
+      final player = _FakeAudioPlayer();
+      final now = DateTime.utc(2026, 1, 1, 12);
+      final fixture = _makeLongMultiChapterBook(ch1Paragraphs: 28, ch2Paragraphs: 8);
+      final paginatedSegments = <String>[];
+      addTearDown(() async {
+        await player.dispose();
+        store.dispose();
+        storage.cleanup();
+      });
+
+      activeReaderSettings.value = const ReaderSettings(scroll: true);
+
+      tester.view.physicalSize = const Size(420, 680);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store,
+            book: fixture.book,
+            pageTurnMode: PageTurnMode.slide,
+            readAlongMode: ReadAlongMode.sentence,
+            player: player,
+            initialAlignment: fixture.alignment,
+            clock: () => now,
+            onSegmentPaginated: paginatedSegments.add,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Switch footer to Page X of Y.
+      await tester.tap(find.textContaining('min left in chapter'));
+      await tester.pumpAndSettle();
+      expect(paginatedSegments, ['ch1']);
+
+      final pageLabelRe = RegExp(r'^Page (\d+) of (\d+)$');
+      ({int page, int total}) readPageFooter() {
+        final matchFinder = find.byWidgetPredicate(
+          (w) => w is Text && w.data != null && pageLabelRe.hasMatch(w.data!),
+        );
+        expect(matchFinder, findsOneWidget);
+        final m = pageLabelRe.firstMatch(tester.widget<Text>(matchFinder).data!)!;
+        return (page: int.parse(m.group(1)!), total: int.parse(m.group(2)!));
+      }
+
+      final start = readPageFooter();
+      expect(start.page, 1);
+      expect(start.total, greaterThan(2));
+
+      // Narrate paragraph 0 (comfort band) -> stays on Page 1, no extra pagination.
+      player.emitNarration(playing: true, seconds: 0.5);
+      await tester.pump();
+      expect(readPageFooter().page, 1);
+      expect(paginatedSegments, ['ch1']);
+
+      // Advance narration down to paragraph 12 -> smooth/lazy follow updates
+      // footer beyond page 1 using cached chapter pages.
+      player.emitPositionTick(120.5);
+      await tester.pumpAndSettle();
+      final afterFollow = readPageFooter();
+      expect(afterFollow.page, greaterThan(1));
+      expect(afterFollow.total, start.total);
+      expect(paginatedSegments, ['ch1']);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'front matter first paragraph without chapter opening aligns mid-paragraph anchor without topPadding offset drift',
+    (tester) async {
+      final storage = _TempLibraryStorage();
+      final store = _TrackingLibraryStore(storage: storage);
+      final player = _FakeAudioPlayer();
+      addTearDown(() async {
+        await player.dispose();
+        store.dispose();
+        storage.cleanup();
+      });
+
+      // Single very long paragraph in a front-matter segment (`Preface` ->
+      // `opening.hasHeader == false`) spanning multiple pages so page 1 begins
+      // mid-paragraph 0.
+      final longSinglePara = List<String>.generate(
+        260,
+        (i) => 'frontword$i',
+      ).join(' ');
+      final book = StoredBook(
+        id: 'front-matter-top-padding',
+        title: 'Front Matter Book',
+        author: 'Test Author',
+        segments: [
+          TextSegment(id: 'preface', title: 'Preface', text: longSinglePara),
+        ],
+        addedAt: DateTime.utc(2026),
+      );
+
+      activeReaderSettings.value = const ReaderSettings(scroll: false);
+
+      tester.view.physicalSize = const Size(420, 680);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store,
+            book: book,
+            pageTurnMode: PageTurnMode.none,
+            readAlongMode: ReadAlongMode.sentence,
+            player: player,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Advance to page 1 (which starts mid-paragraph 0 at word W > 0).
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      final midParaWord = store.lastWordIndex!;
+      expect(midParaWord, greaterThan(10));
+
+      // Switch Pages -> Scroll: item 0 has `topPadding` above paragraph 0, so
+      // `initialScrollOffset` must include `topPadding` and place paragraph 0's
+      // target line directly at the viewport top (not shifted down by topPadding).
+      activeReaderSettings.value =
+          activeReaderSettings.value.copyWith(scroll: true);
+      await tester.pumpAndSettle();
+
+      final scrollViewFinder = find.byType(CustomScrollView);
+      final controller =
+          tester.widget<CustomScrollView>(scrollViewFinder).controller!;
+      final viewportTop = tester.getTopLeft(scrollViewFinder).dy;
+      final textTop = tester.getTopLeft(find.byType(SelectableText).first).dy;
+      final textTopInViewport = textTop - viewportTop;
+
+      // Because `initialScrollOffset = topPadding + line.top`, the paragraph's
+      // rendered `SelectableText` top must sit at `-line.top`, which is strictly
+      // closer to 0 than `-controller.offset` by `topPadding` (14..24px).
+      final impliedTopPadding = controller.offset - (-textTopInViewport);
+      expect(impliedTopPadding, greaterThanOrEqualTo(14.0));
+      expect(impliedTopPadding, lessThanOrEqualTo(24.0));
+
+      // A tiny 1px manual drag & release must preserve the exact anchored word
+      // (without drifting by a line due to uncompensated `topPadding`).
+      await tester.drag(scrollViewFinder, const Offset(0, -1));
+      await tester.pumpAndSettle();
+      expect((store.lastWordIndex! - midParaWord).abs(), lessThanOrEqualTo(1));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }
