@@ -52,7 +52,7 @@ extension ReaderView {
         .navigationBarBackButtonHidden()
         .ignoresSafeArea(.keyboard)
         .onAppear {
-            if iosChromeHidden && (UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning) {
+            if iosChromeHidden && UIAccessibility.isSwitchControlRunning {
                 toggleReaderChrome()
             }
         }
@@ -129,7 +129,7 @@ extension ReaderView {
             let forward = press.key == .rightArrow || press.key == .downArrow || press.key == .pageDown
             return iosFlipController?(forward) == true ? .handled : .ignored
         }
-        .onKeyPress(.escape) { press in
+        .onKeyPress(keys: [.escape]) { press in
             guard !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
             toggleReaderChrome()
             return .handled
