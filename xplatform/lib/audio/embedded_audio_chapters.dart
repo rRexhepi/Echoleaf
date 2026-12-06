@@ -6,11 +6,21 @@ import 'dart:typed_data';
 /// Reads embedded chapter markers from an MP4/M4B container using bounded,
 /// seekable file reads (skipping `mdat` payloads and non-chapter track tables).
 ///
-/// Supports QuickTime / 3GPP chapter tracks (`tref`/`chap` -> `text`/`tx3g`,
-/// with `stts`, `stsz`, `stsc`, `stco`/`co64`, and `elst`) and Nero `chpl`
-/// (`moov`/`udta`/`chpl`, versions 0 and 1). When both are present, a valid
-/// QuickTime chapter track takes precedence to match Apple `CarPlayChapters`.
-/// Returns an empty list for unrecognized, missing, or malformed files.
+/// Supports:
+/// - QuickTime / 3GPP chapter tracks (`tref`/`chap` -> `text`, `sbtl`, or
+///   `subt` handler with `text`/`tx3g` sample entries, using `stts`, `stsz`,
+///   `stsc`, `stco`/`co64`, and `elst`).
+/// - Nero chapter lists (`moov`/`udta`/`chpl`, versions 0 and 1).
+///
+/// When both are present, a valid QuickTime chapter track takes precedence to
+/// match Apple `CarPlayChapters`. Returns an empty list for unrecognized,
+/// missing, or malformed files.
+///
+/// Intentional bounds: at most [_maxBoxes] boxes are walked, at most
+/// [_maxChapters] chapters are extracted, sample tables and `chpl` payloads
+/// are capped at [_maxTableBytes] / [_maxChplBytes], and individual chapter
+/// text payloads are capped at [_maxTitleBytes]. Upper-bound filtering against
+/// audio duration is intentionally left to the caller/loader.
 Future<List<({String title, double startSeconds})>> readEmbeddedAudioChapters(
   File file,
 ) async {
@@ -21,16 +31,29 @@ Future<List<({String title, double startSeconds})>> readEmbeddedAudioChapters(
 
     raf = await file.open(mode: FileMode.read);
     final firstBox = await _readBoxHeader(raf, 0, fileLength);
-    if (firstBox == null || !_topLevelBoxTypes.contains(firstBox.type)) {
+    if (firstBox == null) return const [];
+
+    var offset = 0;
+    _BoxSpan? prefetchedBox;
+    if (_topLevelBoxTypes.contains(firstBox.type)) {
+      prefetchedBox = firstBox;
+    } else if (firstBox.type == 'uuid' && firstBox.payloadLength >= 16) {
+      // Allow a standards-valid leading UUID box (16-byte usertype) only when
+      // immediately followed by a recognized top-level ISO-BMFF box.
+      final nextBox = await _readBoxHeader(raf, firstBox.end, fileLength);
+      if (nextBox == null || !_topLevelBoxTypes.contains(nextBox.type)) {
+        return const [];
+      }
+      offset = firstBox.end;
+      prefetchedBox = nextBox;
+    } else {
       return const [];
     }
 
     final budget = _BoxBudget();
-    var offset = 0;
     while (offset + 8 <= fileLength && budget.consume()) {
-      final box = offset == 0
-          ? firstBox
-          : await _readBoxHeader(raf, offset, fileLength);
+      final box = prefetchedBox ?? await _readBoxHeader(raf, offset, fileLength);
+      prefetchedBox = null;
       if (box == null) break;
 
       if (box.type == 'moov') {
@@ -68,11 +91,11 @@ const _topLevelBoxTypes = {
   'styp',
   'pnot',
 };
-const _textHandlerTypes = {'text', 'sbtl'};
+const _textHandlerTypes = {'text', 'sbtl', 'subt'};
 const _textSampleEntryTypes = {'text', 'tx3g'};
 
+/// Intentional traversal and allocation bounds for untrusted/large containers.
 const int _maxBoxes = 1024;
-const int _maxDepth = 10;
 const int _maxChapters = 2000;
 const int _maxChplBytes = 256 * 1024;
 const int _maxTableBytes = 128 * 1024;
@@ -81,7 +104,12 @@ const int _maxInt64 = 0x7FFFFFFFFFFFFFFF;
 
 class _BoxBudget {
   int visited = 0;
-  bool consume() => visited < _maxBoxes && ++visited <= _maxBoxes;
+
+  bool consume() {
+    if (visited >= _maxBoxes) return false;
+    visited++;
+    return true;
+  }
 }
 
 class _BoxSpan {
@@ -125,12 +153,12 @@ Future<List<({String title, double startSeconds})>> _parseMoov(
   final referencedChapterIds = <int>[];
   final seenRefIds = <int>{};
 
-  await _walkChildren(raf, moov.payloadStart, moov.end, 1, budget, (box) async {
+  await _walkChildren(raf, moov.payloadStart, moov.end, budget, (box) async {
     switch (box.type) {
       case 'mvhd':
         movieTimescale = await _readV01Uint32(raf, box) ?? 0;
       case 'udta':
-        await _walkChildren(raf, box.payloadStart, box.end, 2, budget, (c) async {
+        await _walkChildren(raf, box.payloadStart, box.end, budget, (c) async {
           if (c.type == 'chpl') chplSpan ??= c;
         });
       case 'trak':
@@ -165,12 +193,12 @@ Future<_TrackInfo> _scanTrack(
   _BoxBudget budget,
 ) async {
   final info = _TrackInfo();
-  await _walkChildren(raf, trak.payloadStart, trak.end, 2, budget, (box) async {
+  await _walkChildren(raf, trak.payloadStart, trak.end, budget, (box) async {
     switch (box.type) {
       case 'tkhd':
         info.trackId = await _readV01Uint32(raf, box);
       case 'tref':
-        await _walkChildren(raf, box.payloadStart, box.end, 3, budget, (ref) async {
+        await _walkChildren(raf, box.payloadStart, box.end, budget, (ref) async {
           if (ref.type != 'chap') return;
           final data = await _readExact(
             raf,
@@ -183,11 +211,11 @@ Future<_TrackInfo> _scanTrack(
           }
         });
       case 'edts':
-        await _walkChildren(raf, box.payloadStart, box.end, 3, budget, (c) async {
+        await _walkChildren(raf, box.payloadStart, box.end, budget, (c) async {
           if (c.type == 'elst') info.elst ??= c;
         });
       case 'mdia':
-        await _walkChildren(raf, box.payloadStart, box.end, 3, budget, (m) async {
+        await _walkChildren(raf, box.payloadStart, box.end, budget, (m) async {
           switch (m.type) {
             case 'mdhd':
               info.mediaTimescale = await _readV01Uint32(raf, m) ?? 0;
@@ -197,9 +225,9 @@ Future<_TrackInfo> _scanTrack(
                 if (h.length >= 12) info.handlerType = _fourCC(h, 8);
               }
             case 'minf':
-              await _walkChildren(raf, m.payloadStart, m.end, 4, budget, (c) async {
+              await _walkChildren(raf, m.payloadStart, m.end, budget, (c) async {
                 if (c.type != 'stbl') return;
-                await _walkChildren(raf, c.payloadStart, c.end, 5, budget, (s) async {
+                await _walkChildren(raf, c.payloadStart, c.end, budget, (s) async {
                   switch (s.type) {
                     case 'stsd':
                       info.sampleEntryTypes.addAll(
@@ -315,7 +343,9 @@ Future<List<({String title, double startSeconds})>> _parseQuickTimeChapterTrack(
     }
   }
 
-  return validSamples > 0 ? _normalizeChapters(candidates) : const [];
+  return validSamples > 0
+      ? _normalizeChapters(candidates, carryActiveBeforeZero: editOffset < 0)
+      : const [];
 }
 
 Future<List<({String title, double startSeconds})>> _parseNeroChpl(
@@ -340,14 +370,8 @@ Future<List<({String title, double startSeconds})>> _parseNeroChpl(
     cursor = 5;
   } else if (version == 1) {
     if (bytes.length < 9) return const [];
-    // Version 1 has 5 bytes before entries: FFmpeg writes 4 reserved bytes +
-    // uint8 count, while GPAC/MP4Box/Tone writes 1 reserved byte + uint32 count.
-    final count32 = view.getUint32(5, Endian.big);
-    chapterCount = (bytes[4] == 0 &&
-            count32 <= _maxChapters &&
-            count32 <= (bytes.length - 9) ~/ 9)
-        ? count32
-        : bytes[8];
+    // Version 1 reserves 4 bytes after version/flags before the uint8 count.
+    chapterCount = bytes[8];
     cursor = 9;
   } else {
     return const [];
@@ -374,16 +398,36 @@ Future<List<({String title, double startSeconds})>> _parseNeroChpl(
 }
 
 List<({String title, double startSeconds})> _normalizeChapters(
-  List<({String title, double startSeconds})> raw,
-) {
+  List<({String title, double startSeconds})> raw, {
+  bool carryActiveBeforeZero = false,
+}) {
   final valid = <({int index, String title, double startSeconds})>[];
+  ({int index, String title, double startSeconds})? latestBeforeZero;
+  var hasZero = false;
+
   for (var i = 0; i < raw.length; i++) {
     final c = raw[i];
-    if (!c.startSeconds.isFinite || c.startSeconds < 0) continue;
+    if (!c.startSeconds.isFinite) continue;
+    if (c.startSeconds < 0) {
+      if (carryActiveBeforeZero &&
+          (latestBeforeZero == null ||
+              c.startSeconds >= latestBeforeZero.startSeconds)) {
+        latestBeforeZero = (index: i, title: c.title, startSeconds: c.startSeconds);
+      }
+      continue;
+    }
+    final start = c.startSeconds == 0 ? 0.0 : c.startSeconds;
+    if (start == 0.0) hasZero = true;
+    valid.add((index: i, title: c.title, startSeconds: start));
+  }
+
+  // When an elst media_time trim shifts earlier chapters below 0 s, keep the
+  // latest chapter in effect at playback time 0 unless one already starts at 0.
+  if (carryActiveBeforeZero && !hasZero && latestBeforeZero != null) {
     valid.add((
-      index: i,
-      title: c.title,
-      startSeconds: c.startSeconds == 0 ? 0.0 : c.startSeconds,
+      index: latestBeforeZero.index,
+      title: latestBeforeZero.title,
+      startSeconds: 0.0,
     ));
   }
   if (valid.isEmpty) return const [];
@@ -616,11 +660,9 @@ Future<void> _walkChildren(
   RandomAccessFile raf,
   int start,
   int end,
-  int depth,
   _BoxBudget budget,
   Future<void> Function(_BoxSpan box) onBox,
 ) async {
-  if (depth > _maxDepth) return;
   var offset = start;
   while (offset + 8 <= end && budget.consume()) {
     final box = await _readBoxHeader(raf, offset, end);

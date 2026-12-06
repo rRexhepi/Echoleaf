@@ -77,26 +77,6 @@ void main() {
       expect(chapters[0], (title: 'Chapitre 1: Résumé', startSeconds: 0.0));
       expect(chapters[1], (title: 'Second', startSeconds: 60.0));
     });
-
-    test('parses version 1 chpl with >255 chapters (GPAC/MP4Box 32-bit count)', () async {
-      final entries = List.generate(
-        260,
-        (i) => (i * 100000000, utf8.encode('Ch ${i + 1}')),
-      );
-      final chpl = _buildNeroChplV1Gpac(entries);
-      final file = writeFixture(
-        'nero_260.m4b',
-        _concat([
-          _ftypBox(),
-          _box('moov', _box('udta', chpl)),
-        ]),
-      );
-
-      final chapters = await readEmbeddedAudioChapters(file);
-      expect(chapters, hasLength(260));
-      expect(chapters.first, (title: 'Ch 1', startSeconds: 0.0));
-      expect(chapters.last, (title: 'Ch 260', startSeconds: 2590.0));
-    });
   });
 
   group('QuickTime and 3GPP chapter text tracks', () {
@@ -158,6 +138,27 @@ void main() {
       expect(chapters[2], (title: 'Gamma', startSeconds: 60.0));
     });
 
+    test('parses tref-linked tx3g chapter track under subt handler', () async {
+      final samples = [
+        _qtTextSample(utf8.encode('Book I')),
+        _qtTextSample(utf8.encode('Book II')),
+      ];
+      final bytes = _buildQuickTimeChapterM4b(
+        samples: samples,
+        sttsEntries: [(2, 45000)],
+        mediaTimescale: 1000,
+        handlerType: 'subt',
+        sampleEntryType: 'tx3g',
+      );
+      final file = writeFixture('qt_subt_tx3g.m4b', bytes);
+
+      final chapters = await readEmbeddedAudioChapters(file);
+      expect(chapters, [
+        (title: 'Book I', startSeconds: 0.0),
+        (title: 'Book II', startSeconds: 45.0),
+      ]);
+    });
+
     test('skips non-text artwork chapter track referenced ahead of text chapter track in tref/chap', () async {
       final samples = [
         _qtTextSample(utf8.encode('Chapter One')),
@@ -202,6 +203,96 @@ void main() {
       expect(chapters[0].startSeconds, closeTo(12.5, 1e-6));
       expect(chapters[1].title, 'Chapter 1');
       expect(chapters[1].startSeconds, closeTo(72.5, 1e-6));
+    });
+
+    test('keeps active chapter at playback time 0 after elst media_time trim without duplicate zero bins', () async {
+      final samples = [
+        _qtTextSample(utf8.encode('Intro')),
+        _qtTextSample(utf8.encode('Part I')),
+        _qtTextSample(utf8.encode('Part II')),
+      ];
+
+      // Mid-chapter trim: chapters at 0s, 30s, 90s shifted by -45s ->
+      // -45s (dropped), -15s (active at 0s -> clamped to 0.0s), 45s.
+      final midTrim = writeFixture(
+        'qt_elst_mid_trim.m4b',
+        _buildQuickTimeChapterM4b(
+          samples: samples,
+          sttsEntries: [
+            (1, 30000),
+            (1, 60000),
+            (1, 60000),
+          ],
+          mediaTimescale: 1000,
+          handlerType: 'text',
+          sampleEntryType: 'text',
+          mediaTimeTrim: 45000,
+        ),
+      );
+      expect(await readEmbeddedAudioChapters(midTrim), [
+        (title: 'Part I', startSeconds: 0.0),
+        (title: 'Part II', startSeconds: 45.0),
+      ]);
+
+      // Exact boundary trim: chapters at 0s, 30s, 90s shifted by -30s ->
+      // -30s (superseded by Part I at 0.0s), 0.0s, 60.0s (no duplicate 0 bin).
+      final exactTrim = writeFixture(
+        'qt_elst_exact_trim.m4b',
+        _buildQuickTimeChapterM4b(
+          samples: samples,
+          sttsEntries: [
+            (1, 30000),
+            (1, 60000),
+            (1, 60000),
+          ],
+          mediaTimescale: 1000,
+          handlerType: 'text',
+          sampleEntryType: 'text',
+          mediaTimeTrim: 30000,
+        ),
+      );
+      expect(await readEmbeddedAudioChapters(exactTrim), [
+        (title: 'Part I', startSeconds: 0.0),
+        (title: 'Part II', startSeconds: 60.0),
+      ]);
+    });
+
+    test('accepts standards-valid leading uuid box and rejects malformed leading uuid inputs', () async {
+      final validUuid = _box('uuid', Uint8List(20)); // 16-byte usertype + 4-byte payload
+      final chpl = _buildNeroChplV1([
+        (0, utf8.encode('First')),
+        (300000000, utf8.encode('Second')),
+      ]);
+      final validFile = writeFixture(
+        'leading_uuid_valid.m4b',
+        _concat([
+          validUuid,
+          _ftypBox(),
+          _box('moov', _box('udta', chpl)),
+        ]),
+      );
+      expect(await readEmbeddedAudioChapters(validFile), [
+        (title: 'First', startSeconds: 0.0),
+        (title: 'Second', startSeconds: 30.0),
+      ]);
+
+      // Too short for 16-byte usertype UUID.
+      final shortUuidFile = writeFixture(
+        'leading_uuid_short.m4b',
+        _concat([
+          _box('uuid', Uint8List(8)),
+          _ftypBox(),
+          _box('moov', _box('udta', chpl)),
+        ]),
+      );
+      expect(await readEmbeddedAudioChapters(shortUuidFile), isEmpty);
+
+      // Valid UUID header followed by non-ISO-BMFF garbage.
+      final garbageAfterUuid = writeFixture(
+        'leading_uuid_garbage.bin',
+        _concat([validUuid, Uint8List.fromList(ascii.encode('NOT_MP4_DATA!!!!'))]),
+      );
+      expect(await readEmbeddedAudioChapters(garbageAfterUuid), isEmpty);
     });
 
     test('seeks past a multi-megabyte 64-bit mdat to moov at EOF and resolves co64 offsets', () async {
@@ -637,6 +728,28 @@ Uint8List _elstEmptyDelayBox({
   return _box('elst', body.buffer.asUint8List());
 }
 
+Uint8List _elstTrimBox({
+  required int mediaTime,
+  required int mediaDuration,
+  bool version1 = false,
+}) {
+  if (version1) {
+    final body = ByteData(8 + 20);
+    body.setUint8(0, 1);
+    body.setUint32(4, 1, Endian.big);
+    body.setUint64(8, mediaDuration, Endian.big);
+    body.setInt64(16, mediaTime, Endian.big);
+    body.setInt16(24, 1, Endian.big);
+    return _box('elst', body.buffer.asUint8List());
+  }
+  final body = ByteData(8 + 12);
+  body.setUint32(4, 1, Endian.big);
+  body.setUint32(8, mediaDuration, Endian.big);
+  body.setInt32(12, mediaTime, Endian.big);
+  body.setInt16(16, 1, Endian.big);
+  return _box('elst', body.buffer.asUint8List());
+}
+
 Uint8List _qtTextSample(Uint8List textBytes, {Uint8List? trailingModifier}) {
   final lenHeader = Uint8List.fromList([
     (textBytes.length >> 8) & 0xFF,
@@ -686,20 +799,6 @@ Uint8List _buildNeroChplV1(List<(int start100ns, List<int> titleBytes)> items) {
   return _box('chpl', builder.takeBytes());
 }
 
-Uint8List _buildNeroChplV1Gpac(
-  List<(int start100ns, List<int> titleBytes)> items,
-) {
-  final builder = BytesBuilder();
-  builder.add([1, 0, 0, 0, 0]); // version 1, flags, 1 reserved byte
-  builder.add(_u32List([items.length])); // 32-bit chapter count
-  for (final (start, title) in items) {
-    builder.add(_u64(start));
-    builder.addByte(title.length);
-    builder.add(title);
-  }
-  return _box('chpl', builder.takeBytes());
-}
-
 Uint8List _buildQuickTimeChapterM4b({
   required List<Uint8List> samples,
   required List<(int, int)> sttsEntries,
@@ -711,6 +810,7 @@ Uint8List _buildQuickTimeChapterM4b({
   bool useCo64 = false,
   bool useVersion1Boxes = false,
   int? emptyEditDuration,
+  int? mediaTimeTrim,
   bool includeTrefChap = true,
   bool includeLeadingArtworkChapTrack = false,
   bool moovAfterMdat = false,
@@ -785,6 +885,15 @@ Uint8List _buildQuickTimeChapterM4b({
           'edts',
           _elstEmptyDelayBox(
             emptySegmentDuration: emptyEditDuration,
+            mediaDuration: 600000,
+            version1: useVersion1Boxes,
+          ),
+        )
+      else if (mediaTimeTrim != null)
+        _box(
+          'edts',
+          _elstTrimBox(
+            mediaTime: mediaTimeTrim,
             mediaDuration: 600000,
             version1: useVersion1Boxes,
           ),
