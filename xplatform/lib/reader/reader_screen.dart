@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart' show ValueListenable, visibleForTesting
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../alignment/aligner.dart' show isWordSeparatorCodeUnit;
 import '../alignment/alignment_service.dart';
@@ -19,6 +20,7 @@ import '../annotations/annotation_types.dart';
 import '../audio/audio_coordinator.dart';
 import '../audio/audio_player.dart';
 import '../formats/supported_formats.dart';
+import '../main.dart' show activeReadAlongMode, saveReadAlongMode;
 import '../persistence/library_storage.dart';
 import '../platform/form_factor.dart';
 import '../state/library_store.dart';
@@ -32,6 +34,7 @@ import 'page_turn_mode.dart';
 import 'paginator.dart';
 import 'read_along_tracker.dart';
 import 'reader_settings.dart';
+import 'reader_settings_sheet.dart';
 
 part 'reader_widgets.dart';
 part 'reader_header.dart';
@@ -208,7 +211,38 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // LibraryStore owns the job; we just hold the local subscription.
   StreamSubscription<AlignStage>? _alignSub;
   Timer? _progressTimer;
-  bool _chromeShown = true;
+  bool _chromeShown = false;
+  ReadAlongMode? _readAlongModeOverride;
+
+  ReadAlongMode get _effectiveReadAlongMode =>
+      _readAlongModeOverride ?? widget.readAlongMode;
+
+  void _toggleReaderChrome() {
+    setState(() => _chromeShown = !_chromeShown);
+  }
+
+  void _setReadAlongMode(ReadAlongMode mode) {
+    if (_effectiveReadAlongMode == mode) return;
+    setState(() => _readAlongModeOverride = mode);
+    activeReadAlongMode.value = mode;
+    unawaited(_persistReadAlongMode(mode));
+    _syncReadAlongStream();
+    _syncReadAlong(allowFollow: false);
+    if (_isActiveAudioBook &&
+        _player.isPlaying &&
+        _effectiveReadAlongMode != ReadAlongMode.off) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncReadAlong(allowFollow: true);
+      });
+    }
+  }
+
+  Future<void> _persistReadAlongMode(ReadAlongMode mode) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await saveReadAlongMode(prefs, mode);
+    } catch (_) {}
+  }
 
   // Desktop rail state — same model as iOS `iosSidebarVisible` / `sidebarTab`.
   bool _railExpanded = false;
@@ -297,11 +331,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void didUpdateWidget(covariant ReaderScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.readAlongMode != oldWidget.readAlongMode) {
+      _readAlongModeOverride = null;
       _syncReadAlongStream();
       _syncReadAlong(allowFollow: false);
       if (_isActiveAudioBook &&
           _player.isPlaying &&
-          widget.readAlongMode != ReadAlongMode.off) {
+          _effectiveReadAlongMode != ReadAlongMode.off) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _syncReadAlong(allowFollow: true);
         });
@@ -822,7 +857,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _isActiveAudioBook &&
       _player.isPlaying &&
       _tracker != null &&
-      widget.readAlongMode != ReadAlongMode.off;
+      _effectiveReadAlongMode != ReadAlongMode.off;
 
   void _syncReadAlongStream() {
     if (_shouldStreamReadAlong) {
@@ -858,7 +893,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   void _syncReadAlong({Duration? position, required bool allowFollow}) {
     final tracker = _tracker;
-    final mode = widget.readAlongMode;
+    final mode = _effectiveReadAlongMode;
     if (!_isActiveAudioBook || tracker == null || mode == ReadAlongMode.off) {
       _readAlongController.update(null, ReadAlongMode.off);
       return;
@@ -940,7 +975,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _maybeFollowHighlight(ReadAlongHighlight highlight) {
     if (!_isActiveAudioBook ||
         !_player.isPlaying ||
-        widget.readAlongMode == ReadAlongMode.off) {
+        _effectiveReadAlongMode == ReadAlongMode.off) {
       return;
     }
     if (_useMeasuredPagination && _activeMetrics == null) {
@@ -1544,44 +1579,68 @@ class _ReaderScreenState extends State<ReaderScreen> {
     await _player.play();
   }
 
-  void _showChapters() => showReaderChapterSheet(
-        context: context,
+  void _showChapters([BuildContext? ctx]) => showReaderChapterSheet(
+        context: ctx ?? context,
         book: _book,
         annotations: _annotations,
         currentSegmentIndex: _segmentIndex,
         onPickChapter: _goToSegment,
       );
 
-  void _showOverflowMenu() {
+  void _openContents(BuildContext themedCtx) {
+    final width = MediaQuery.sizeOf(themedCtx).width;
+    if (!isMobile && width >= 520) {
+      if (_railExpanded && _railTab == ReaderSidebarTab.chapters) {
+        _setRailExpanded(false);
+      } else {
+        _setRailTabAndExpand(ReaderSidebarTab.chapters);
+      }
+      return;
+    }
+    _showChapters(themedCtx);
+  }
+
+  void _showOverflowMenu([BuildContext? ctx, ReaderPalette? palette]) {
+    final modalCtx = ctx ?? context;
+    final activePalette =
+        palette ??
+        resolveReaderPalette(
+          activeReaderSettings.value.theme,
+          MediaQuery.platformBrightnessOf(context),
+        );
     showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: context.colors.canvas,
+      context: modalCtx,
+      backgroundColor: activePalette.background,
       builder: (sheet) {
-        final colors = sheet.colors;
+        final ink = activePalette.ink;
+        final inkSoft = activePalette.ink.withValues(alpha: 0.8);
+        final muted = activePalette.muted;
+        final accent = activePalette.accent;
         return SafeArea(
           child: ListView(
             shrinkWrap: true,
             children: [
               ListTile(
-                leading: Icon(Icons.bookmarks_outlined, color: colors.inkSoft),
-                title: Text('All annotations',
-                    style: TextStyle(color: colors.ink)),
-                trailing: Text('${_annotations.items.length}',
-                    style: TextStyle(color: colors.inkMuted)),
+                leading: Icon(Icons.bookmarks_outlined, color: inkSoft),
+                title: Text('All annotations', style: TextStyle(color: ink)),
+                trailing: Text(
+                  '${_annotations.items.length}',
+                  style: TextStyle(color: muted),
+                ),
                 onTap: () {
                   Navigator.of(sheet).pop();
-                  _showAnnotations();
+                  _showAnnotations(modalCtx);
                 },
               ),
               ListTile(
-                leading: Icon(Icons.headphones_outlined, color: colors.inkSoft),
+                leading: Icon(Icons.headphones_outlined, color: inkSoft),
                 title: Text(
                   _book.audioPath == null
                       ? 'Attach audiobook'
                       : _showSwitchToAudioBar
                       ? 'Play this audiobook'
                       : 'Audio controls',
-                  style: TextStyle(color: colors.ink),
+                  style: TextStyle(color: ink),
                 ),
                 onTap: () {
                   Navigator.of(sheet).pop();
@@ -1590,7 +1649,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   } else if (_showSwitchToAudioBar) {
                     unawaited(_activateThisBookAudio());
                   } else {
-                    _showAudioSheet();
+                    _showAudioSheet(modalCtx, activePalette);
                   }
                 },
               ),
@@ -1598,16 +1657,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   (_alignment == null || !_alignedWithFast || _isFastSetting))
                 ListTile(
                   leading: Icon(
-                    _alignment == null
-                        ? Icons.auto_awesome
-                        : Icons.refresh,
-                    color: colors.accent,
+                    _alignment == null ? Icons.auto_awesome : Icons.refresh,
+                    color: accent,
                   ),
                   title: Text(
                     _alignment == null
                         ? 'Align audio with text'
                         : 'Re-align audio with text',
-                    style: TextStyle(color: colors.accent),
+                    style: TextStyle(color: accent),
                   ),
                   onTap: _audioActionsBusy
                       ? null
@@ -1622,19 +1679,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 ListTile(
                   leading: Icon(
                     _isFastSetting ? Icons.auto_awesome : Icons.refresh,
-                    color: colors.accent,
+                    color: accent,
                   ),
                   title: Text(
                     'Re-align with Standard',
-                    style: TextStyle(color: colors.accent),
+                    style: TextStyle(color: accent),
                   ),
                   subtitle: Text(
                     _isFastSetting
                         ? (_alignedWithFast
-                            ? 'Currently aligned with Fast. Keeps Fast as your default.'
-                            : 'More accurate. Keeps Fast as your default.')
+                              ? 'Currently aligned with Fast. Keeps Fast as your default.'
+                              : 'More accurate. Keeps Fast as your default.')
                         : 'Currently aligned with Fast.',
-                    style: TextStyle(color: colors.inkMuted),
+                    style: TextStyle(color: muted),
                   ),
                   onTap: _audioActionsBusy
                       ? null
@@ -1645,8 +1702,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 ),
               if (_book.audioPath != null && _alignment != null)
                 ListTile(
-                  leading: Icon(Icons.ios_share, color: colors.inkSoft),
-                  title: const Text('Export sync backup'),
+                  leading: Icon(Icons.ios_share, color: inkSoft),
+                  title: Text(
+                    'Export sync backup',
+                    style: TextStyle(color: ink),
+                  ),
                   onTap: _audioActionsBusy
                       ? null
                       : () {
@@ -1656,11 +1716,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 ),
               if (_book.audioPath != null)
                 ListTile(
-                  leading: Icon(
-                    Icons.file_open_outlined,
-                    color: colors.inkSoft,
+                  leading: Icon(Icons.file_open_outlined, color: inkSoft),
+                  title: Text(
+                    'Import sync backup',
+                    style: TextStyle(color: ink),
                   ),
-                  title: const Text('Import sync backup'),
                   onTap: _audioActionsBusy
                       ? null
                       : () {
@@ -1670,10 +1730,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 ),
               if (_book.audioPath != null)
                 ListTile(
-                  leading: Icon(Icons.swap_horiz, color: colors.inkSoft),
+                  leading: Icon(Icons.swap_horiz, color: inkSoft),
                   title: Text(
                     'Replace audiobook…',
-                    style: TextStyle(color: colors.ink),
+                    style: TextStyle(color: ink),
                   ),
                   onTap: _audioActionsBusy
                       ? null
@@ -1689,9 +1749,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
-  void _showAudioSheet() {
+  void _showAudioSheet([BuildContext? ctx, ReaderPalette? palette]) {
+    final modalCtx = ctx ?? context;
     showModalBottomSheet<void>(
-      context: context,
+      context: modalCtx,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (sheet) => AudioSheet(
@@ -1699,6 +1760,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         book: _book,
         hasAlignment: _alignment != null,
         isAligning: _aligning,
+        palette: palette,
         onAlign: () {
           Navigator.of(sheet).pop();
           _runAlign();
@@ -1707,9 +1769,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
-  void _showAnnotations() {
+  void _showAnnotations([BuildContext? ctx]) {
     showModalBottomSheet<void>(
-      context: context,
+      context: ctx ?? context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (sheet) => _AnnotationsSheet(
@@ -1979,71 +2041,173 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return KeyEventResult.ignored;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    final size = MediaQuery.sizeOf(context);
-    // Two-page spread when the viewport is wide enough to fit two
-    // readable columns AND not extremely tall relative to its width.
-    // 600 dp is Material's compact / medium boundary; the 0.8 aspect
-    // floor lets near-square viewports (Pixel 10 Pro Fold inner display
-    // is ~852×883 dp open) qualify even when they're nominally portrait,
-    // while still keeping phones (typical aspect ≥ 2.0:1) on single.
-    // Toggling rebuilds the PageView controller so granular page math
-    // swaps in lockstep.
-    final wantsSpread =
-        size.width >= 600 && (size.width / size.height) >= 0.8;
-    // Mobile collapses chrome on tap to give the page maximum room.
-    // Desktop keeps it visible since the window already has plenty.
-    final showChrome = !isMobile || _chromeShown;
-
-    return Focus(
-      autofocus: true,
-      onKeyEvent: _handleReaderKey,
-      child: Scaffold(
-        backgroundColor: colors.canvasCool,
-        body: ListenableBuilder(
-          listenable: _annotations,
-          builder: (_, _) => Stack(
-            children: [
-              SafeArea(
-                child: ReaderShell(
-                  rail: isMobile ? null : _buildRail(),
-                  header: showChrome ? _buildHeader() : null,
-                  alignBanner: _aligning && _alignStage != null
-                      ? _AlignBanner(stage: _alignStage!, colors: colors)
-                      : null,
-                  pageView: _readerPageView(spread: wantsSpread),
-                  audioBar: showChrome ? _buildAudioBar() : null,
-                ),
-              ),
-              if (_showAlignFullscreen && _alignStage != null)
-                Positioned.fill(
-                  child: _AlignmentFullscreen(
-                    book: _book,
-                    stage: _alignStage!,
-                    colors: colors,
-                    onContinueInBackground: () =>
-                        setState(() => _showAlignFullscreen = false),
-                  ),
-                ),
-            ],
-          ),
+  ThemeData _buildReaderTheme(ReaderPalette palette) {
+    final brightness = palette.isDark ? Brightness.dark : Brightness.light;
+    final base = buildTheme(brightness);
+    return base.copyWith(
+      scaffoldBackgroundColor: palette.background,
+      canvasColor: palette.background,
+      dividerColor: palette.line,
+      colorScheme: base.colorScheme.copyWith(
+        brightness: brightness,
+        primary: palette.accent,
+        onPrimary: palette.background,
+        surface: palette.background,
+        onSurface: palette.ink,
+        surfaceTint: palette.background,
+      ),
+      iconTheme: IconThemeData(color: palette.ink),
+      popupMenuTheme: PopupMenuThemeData(
+        color: palette.background,
+        surfaceTintColor: Colors.transparent,
+        textStyle: TextStyle(color: palette.ink),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: palette.line),
         ),
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: palette.background,
+        surfaceTintColor: Colors.transparent,
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: palette.background,
+        surfaceTintColor: Colors.transparent,
       ),
     );
   }
 
-  Widget _buildHeader() => ReaderHeader(
-        title: _displayChapterLabel(_segmentIndex),
-        onBack: () => Navigator.of(context).pop(),
-        onChapters: _showChapters,
-        onOverflow: _showOverflowMenu,
-      );
+  @override
+  Widget build(BuildContext context) {
+    final platformBrightness = MediaQuery.platformBrightnessOf(context);
+    return ValueListenableBuilder<ReaderSettings>(
+      valueListenable: activeReaderSettings,
+      builder: (context, readerSettings, _) {
+        final palette = resolveReaderPalette(
+          readerSettings.theme,
+          platformBrightness,
+        );
+        final readerTheme = _buildReaderTheme(palette);
+        final overlayStyle =
+            (palette.isDark
+                    ? SystemUiOverlayStyle.light
+                    : SystemUiOverlayStyle.dark)
+                .copyWith(
+                  statusBarColor: Colors.transparent,
+                  systemNavigationBarColor: palette.background,
+                  systemNavigationBarIconBrightness: palette.isDark
+                      ? Brightness.light
+                      : Brightness.dark,
+                );
 
-  Widget _buildAudioBar() => ReaderAudioBar(
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: overlayStyle,
+          child: Theme(
+            data: readerTheme,
+            child: Builder(
+              builder: (themedCtx) {
+                final colors = themedCtx.colors;
+                final size = MediaQuery.sizeOf(themedCtx);
+                // Two-page spread when the viewport is wide enough to fit two
+                // readable columns AND not extremely tall relative to its
+                // width. (Owned by layout worker.)
+                final wantsSpread =
+                    size.width >= 600 && (size.width / size.height) >= 0.8;
+                // Immersive by default on both mobile and desktop: page tap
+                // toggles the bars and desktop rail together.
+                final showChrome = _chromeShown;
+                final showDesktopRail =
+                    !isMobile && showChrome && size.width >= 520;
+                final showFloatingAudio =
+                    !showChrome &&
+                    _book.audioPath != null &&
+                    !_showSwitchToAudioBar;
+
+                return Focus(
+                  autofocus: true,
+                  onKeyEvent: _handleReaderKey,
+                  child: Scaffold(
+                    backgroundColor: palette.background,
+                    resizeToAvoidBottomInset: false,
+                    body: ListenableBuilder(
+                      listenable: _annotations,
+                      builder: (_, _) => Stack(
+                        children: [
+                          SafeArea(
+                            child: ReaderShell(
+                              dividerColor: palette.line,
+                              rail: showDesktopRail
+                                  ? _buildRail(themedCtx, palette)
+                                  : null,
+                              header: showChrome
+                                  ? _buildHeader(themedCtx, palette)
+                                  : null,
+                              alignBanner: _aligning && _alignStage != null
+                                  ? _AlignBanner(
+                                      stage: _alignStage!,
+                                      colors: colors,
+                                    )
+                                  : null,
+                              pageView: _readerPageView(spread: wantsSpread),
+                              floatingAudio: showFloatingAudio
+                                  ? _buildFloatingAudio(palette)
+                                  : null,
+                              audioBar: showChrome
+                                  ? _buildAudioBar(themedCtx, palette)
+                                  : null,
+                            ),
+                          ),
+                          if (_showAlignFullscreen && _alignStage != null)
+                            Positioned.fill(
+                              child: _AlignmentFullscreen(
+                                book: _book,
+                                stage: _alignStage!,
+                                colors: colors,
+                                onContinueInBackground: () => setState(
+                                  () => _showAlignFullscreen = false,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildHeader(BuildContext themedCtx, ReaderPalette palette) {
+    final title = _book.title.trim().isNotEmpty
+        ? _book.title.trim()
+        : _displayChapterLabel(_segmentIndex);
+    return ReaderHeader(
+      title: title,
+      palette: palette,
+      onBack: () => Navigator.of(themedCtx).pop(),
+      // Pass outer `context` so ReaderTheme.system inside the Aa sheet
+      // resolves against the true app/platform brightness rather than our
+      // local reader Theme override.
+      onReaderSettings: () => unawaited(showReaderSettingsSheet(context)),
+      onChapters: () => _openContents(themedCtx),
+      onOverflow: () => _showOverflowMenu(themedCtx, palette),
+    );
+  }
+
+  Widget _buildAudioBar(BuildContext themedCtx, ReaderPalette palette) =>
+      ReaderAudioBar(
         player: _player,
         book: _book,
+        palette: palette,
+        chapterLabel: _book.segments.isEmpty
+            ? ''
+            : _displayChapterLabel(_segmentIndex),
+        readAlongMode: _effectiveReadAlongMode,
+        onReadAlongModeChanged: _setReadAlongMode,
         hasAlignment: _alignment != null,
         isAligning: _aligning,
         showSwitchToAudioBar: _showSwitchToAudioBar,
@@ -2052,11 +2216,21 @@ class _ReaderScreenState extends State<ReaderScreen> {
         onSwitchToThisBook: () => unawaited(_activateThisBookAudio()),
         onAttach: _attachAudio,
         onAlign: _runAlign,
-        onReplaceAudio: _attachAudio,
-        onShowSheet: _showAudioSheet,
+        onChapters: () => _openContents(themedCtx),
       );
 
-  Widget _buildRail() => ReaderChapterRail(
+  Widget _buildFloatingAudio(ReaderPalette palette) =>
+      ReaderFloatingAudioControl(
+        player: _player,
+        palette: palette,
+        isActiveAudioBook: _isActiveAudioBook,
+        onExpand: () {
+          if (!_chromeShown) _toggleReaderChrome();
+        },
+      );
+
+  Widget _buildRail(BuildContext themedCtx, ReaderPalette palette) =>
+      ReaderChapterRail(
         book: _book,
         annotations: _annotations,
         currentSegmentIndex: _segmentIndex,
@@ -2071,42 +2245,60 @@ class _ReaderScreenState extends State<ReaderScreen> {
           final i = _book.segments.indexWhere((s) => s.id == a.segmentId);
           if (i >= 0) _goToSegment(i);
         },
-        onSettings: _openSettingsSheet,
-        onBackToLibrary: () => Navigator.of(context).pop(),
+        onSettings: () => _openSettingsSheet(themedCtx, palette),
+        onBackToLibrary: () => Navigator.of(themedCtx).pop(),
       );
 
-
-  void _openSettingsSheet() {
+  void _openSettingsSheet([BuildContext? ctx, ReaderPalette? palette]) {
+    final modalCtx = ctx ?? context;
+    final activePalette =
+        palette ??
+        resolveReaderPalette(
+          activeReaderSettings.value.theme,
+          MediaQuery.platformBrightnessOf(context),
+        );
     showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: context.colors.canvas,
+      context: modalCtx,
+      backgroundColor: activePalette.background,
       isScrollControlled: true,
       builder: (sheet) {
-        final colors = sheet.colors;
+        final ink = activePalette.ink;
+        final inkSoft = activePalette.ink.withValues(alpha: 0.8);
+        final accent = activePalette.accent;
         return SafeArea(
           child: ListView(
             shrinkWrap: true,
             children: [
               ListTile(
-                leading: Icon(Icons.bookmarks_outlined, color: colors.inkSoft),
-                title: Text('All annotations',
-                    style: TextStyle(color: colors.ink)),
+                leading: Icon(Icons.text_fields, color: accent),
+                title: Text(
+                  'Reading settings (Aa)',
+                  style: TextStyle(color: ink),
+                ),
                 onTap: () {
                   Navigator.of(sheet).pop();
-                  _showAnnotations();
+                  unawaited(showReaderSettingsSheet(context));
+                },
+              ),
+              ListTile(
+                leading: Icon(Icons.bookmarks_outlined, color: inkSoft),
+                title: Text('All annotations', style: TextStyle(color: ink)),
+                onTap: () {
+                  Navigator.of(sheet).pop();
+                  _showAnnotations(modalCtx);
                 },
               ),
               if (_book.audioPath != null)
                 ListTile(
                   leading: Icon(
                     _alignment == null ? Icons.auto_awesome : Icons.refresh,
-                    color: colors.accent,
+                    color: accent,
                   ),
                   title: Text(
                     _alignment == null
                         ? 'Align audio with text'
                         : 'Re-align audio with text',
-                    style: TextStyle(color: colors.accent),
+                    style: TextStyle(color: accent),
                   ),
                   onTap: () {
                     Navigator.of(sheet).pop();

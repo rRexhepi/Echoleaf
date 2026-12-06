@@ -4,14 +4,18 @@ import 'package:flutter/material.dart';
 import '../audio/audio_player.dart';
 import '../persistence/library_storage.dart';
 import '../theme.dart';
+import 'reader_settings.dart';
 
-/// Full-controls audio sheet that the compact bar expands into.
+/// Full-controls audio modal sheet (still reachable from the reader overflow
+/// menu). Applies an explicit [ReaderPalette] when supplied so Paper, White,
+/// Sepia, Dark, and Black reader themes stay visually consistent.
 class AudioSheet extends StatelessWidget {
   final InkAndEchoAudioPlayer player;
   final StoredBook book;
   final bool hasAlignment;
   final bool isAligning;
   final VoidCallback onAlign;
+  final ReaderPalette? palette;
 
   const AudioSheet({
     super.key,
@@ -20,11 +24,21 @@ class AudioSheet extends StatelessWidget {
     required this.hasAlignment,
     required this.isAligning,
     required this.onAlign,
+    this.palette,
   });
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final bg = palette?.background ?? colors.canvas;
+    final ink = palette?.ink ?? colors.ink;
+    final inkSoft = palette?.ink.withValues(alpha: 0.85) ?? colors.inkSoft;
+    final muted = palette?.muted ?? colors.inkMuted;
+    final accent = palette?.accent ?? colors.accent;
+    final onAccent = palette?.background ?? colors.onAccent;
+    final line = palette?.line ?? colors.hairline;
+    final chipBg = palette?.line ?? colors.canvasCool;
+
     return DraggableScrollableSheet(
       initialChildSize: 0.55,
       minChildSize: 0.40,
@@ -32,9 +46,8 @@ class AudioSheet extends StatelessWidget {
       expand: false,
       builder: (_, scroll) => Container(
         decoration: BoxDecoration(
-          color: colors.canvas,
-          borderRadius:
-              const BorderRadius.vertical(top: Radius.circular(16)),
+          color: bg,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
         ),
         child: ListenableBuilder(
           listenable: player,
@@ -52,54 +65,54 @@ class AudioSheet extends StatelessWidget {
                     width: 36,
                     height: 4,
                     decoration: BoxDecoration(
-                      color: colors.hairlineStrong,
+                      color: line,
                       borderRadius: BorderRadius.circular(2),
                     ),
                   ),
                   const SizedBox(height: 18),
-                  Text(book.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          color: colors.ink,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600)),
+                  Text(
+                    book.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: ink,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   const SizedBox(height: 2),
-                  Text(book.author,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          color: colors.inkMuted, fontSize: 12)),
+                  Text(
+                    book.author,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: muted, fontSize: 12),
+                  ),
                   const SizedBox(height: 22),
-                  // Scrubber
                   SliderTheme(
                     data: SliderTheme.of(context).copyWith(
-                      activeTrackColor: colors.accent,
-                      inactiveTrackColor: colors.hairlineStrong,
-                      thumbColor: colors.accent,
-                      overlayColor:
-                          colors.accent.withValues(alpha: 0.18),
-                      trackHeight: 3,
+                      activeTrackColor: accent,
+                      inactiveTrackColor: line,
+                      thumbColor: accent,
+                      overlayColor: accent.withValues(alpha: 0.18),
+                      trackHeight: 4,
                     ),
                     child: Slider(
                       min: 0,
                       max: maxMs.toDouble(),
-                      value: pos.inMilliseconds
-                          .clamp(0, maxMs)
-                          .toDouble(),
-                      onChanged: (v) =>
-                          player.seekSeconds(v / 1000.0),
+                      value: pos.inMilliseconds.clamp(0, maxMs).toDouble(),
+                      onChanged: (v) => player.seekSeconds(v / 1000.0),
                     ),
                   ),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 6),
                     child: Row(
-                      mainAxisAlignment:
-                          MainAxisAlignment.spaceBetween,
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(formatDuration(pos), style: _mono(colors.inkMuted)),
-                        Text('-${formatDuration(dur - pos > Duration.zero ? dur - pos : Duration.zero)}',
-                            style: _mono(colors.inkMuted)),
+                        Text(formatDuration(pos), style: _mono(muted)),
+                        Text(
+                          '-${formatDuration(dur - pos > Duration.zero ? dur - pos : Duration.zero)}',
+                          style: _mono(muted),
+                        ),
                       ],
                     ),
                   ),
@@ -111,34 +124,54 @@ class AudioSheet extends StatelessWidget {
                         icon: CupertinoIcons.gobackward_15,
                         size: 26,
                         onTap: player.isReady
-                            ? () => player.skip(
-                                const Duration(seconds: -15))
+                            ? () => player.skip(-kAudiobookSkipInterval)
                             : null,
-                        colors: colors,
+                        iconColor: inkSoft,
                       ),
-                      _BigPlayBtn(player: player, colors: colors),
+                      _BigPlayBtn(
+                        player: player,
+                        accent: accent,
+                        onAccent: onAccent,
+                      ),
                       _CircleControl(
                         icon: CupertinoIcons.goforward_15,
                         size: 26,
                         onTap: player.isReady
-                            ? () => player.skip(
-                                const Duration(seconds: 15))
+                            ? () => player.skip(kAudiobookSkipInterval)
                             : null,
-                        colors: colors,
+                        iconColor: inkSoft,
                       ),
                     ],
                   ),
                   const SizedBox(height: 22),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
                     children: [
-                      _RatePill(player: player, colors: colors),
-                      _SleepPill(player: player, colors: colors),
+                      _RatePill(
+                        player: player,
+                        bg: bg,
+                        chipBg: chipBg,
+                        ink: ink,
+                        accent: accent,
+                        line: line,
+                      ),
+                      _SleepPill(
+                        player: player,
+                        bg: bg,
+                        chipBg: chipBg,
+                        ink: ink,
+                        accent: accent,
+                        line: line,
+                      ),
                       _AlignPill(
                         hasAlignment: hasAlignment,
                         isAligning: isAligning,
                         onTap: onAlign,
-                        colors: colors,
+                        chipBg: chipBg,
+                        accent: accent,
+                        onAccent: onAccent,
                       ),
                     ],
                   ),
@@ -153,28 +186,22 @@ class AudioSheet extends StatelessWidget {
   }
 
   static TextStyle _mono(Color c) => TextStyle(
-        color: c,
-        fontSize: 11,
-        fontFeatures: const [FontFeature.tabularFigures()],
-        fontFamilyFallback: const [
-          'JetBrains Mono',
-          'Cascadia Code',
-          'Roboto Mono',
-          'monospace',
-        ],
-      );
+    color: c,
+    fontSize: 12,
+    fontFeatures: const [FontFeature.tabularFigures()],
+  );
 }
 
 class _CircleControl extends StatelessWidget {
   final IconData icon;
   final double size;
   final VoidCallback? onTap;
-  final InkAndEchoColors colors;
+  final Color iconColor;
   const _CircleControl({
     required this.icon,
     required this.size,
     required this.onTap,
-    required this.colors,
+    required this.iconColor,
   });
 
   @override
@@ -189,7 +216,7 @@ class _CircleControl extends StatelessWidget {
           width: 52,
           height: 52,
           alignment: Alignment.center,
-          child: Icon(icon, size: size, color: colors.inkSoft),
+          child: Icon(icon, size: size, color: iconColor),
         ),
       ),
     );
@@ -198,24 +225,29 @@ class _CircleControl extends StatelessWidget {
 
 class _BigPlayBtn extends StatelessWidget {
   final InkAndEchoAudioPlayer player;
-  final InkAndEchoColors colors;
-  const _BigPlayBtn({required this.player, required this.colors});
+  final Color accent;
+  final Color onAccent;
+  const _BigPlayBtn({
+    required this.player,
+    required this.accent,
+    required this.onAccent,
+  });
 
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: colors.accent,
+      color: accent,
       shape: const CircleBorder(),
       child: InkWell(
         customBorder: const CircleBorder(),
         onTap: player.isReady ? player.togglePlay : null,
         child: SizedBox(
-          width: 64,
-          height: 64,
+          width: 60,
+          height: 60,
           child: Icon(
             player.isPlaying ? Icons.pause : Icons.play_arrow,
-            color: colors.onAccent,
-            size: 32,
+            color: onAccent,
+            size: 30,
           ),
         ),
       ),
@@ -225,33 +257,48 @@ class _BigPlayBtn extends StatelessWidget {
 
 class _RatePill extends StatelessWidget {
   final InkAndEchoAudioPlayer player;
-  final InkAndEchoColors colors;
-  const _RatePill({required this.player, required this.colors});
+  final Color bg;
+  final Color chipBg;
+  final Color ink;
+  final Color accent;
+  final Color line;
+  const _RatePill({
+    required this.player,
+    required this.bg,
+    required this.chipBg,
+    required this.ink,
+    required this.accent,
+    required this.line,
+  });
 
   @override
   Widget build(BuildContext context) {
-    const rates = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
     return PopupMenuButton<double>(
       tooltip: 'Playback rate',
+      color: bg,
       onSelected: player.setRate,
       itemBuilder: (_) => [
-        for (final r in rates)
+        for (final r in kAudiobookPlaybackRates)
           PopupMenuItem(
             value: r,
             child: Text(
-              '${r.toStringAsFixed(r == r.toInt() ? 1 : 2)}x',
+              formatPlaybackRate(r),
               style: TextStyle(
-                color: r == player.rate ? colors.accent : colors.ink,
-                fontWeight:
-                    r == player.rate ? FontWeight.w600 : FontWeight.w400,
+                color: r == player.rate ? accent : ink,
+                fontWeight: r == player.rate
+                    ? FontWeight.w600
+                    : FontWeight.w400,
               ),
             ),
           ),
       ],
       child: _Pill(
-        text: '${player.rate.toStringAsFixed(player.rate == player.rate.toInt() ? 1 : 2)}x',
+        text: formatPlaybackRate(player.rate),
         icon: Icons.speed,
-        colors: colors,
+        chipBg: chipBg,
+        ink: ink,
+        accent: accent,
+        line: line,
       ),
     );
   }
@@ -259,14 +306,22 @@ class _RatePill extends StatelessWidget {
 
 class _SleepPill extends StatelessWidget {
   final InkAndEchoAudioPlayer player;
-  final InkAndEchoColors colors;
-  const _SleepPill({required this.player, required this.colors});
+  final Color bg;
+  final Color chipBg;
+  final Color ink;
+  final Color accent;
+  final Color line;
+  const _SleepPill({
+    required this.player,
+    required this.bg,
+    required this.chipBg,
+    required this.ink,
+    required this.accent,
+    required this.line,
+  });
 
   @override
   Widget build(BuildContext context) {
-    // Presets match the iOS audio bar. Reverse parity gap vs iOS: no
-    // "End of chapter" target (needs alignment anchors) and the pause cuts
-    // instead of fading out (just_audio exposes setVolume; ramp not built).
     const options = <(String, Duration?)>[
       ('Off', null),
       ('15 min', Duration(minutes: 15)),
@@ -278,19 +333,26 @@ class _SleepPill extends StatelessWidget {
     final label = left == null
         ? 'Sleep'
         : (left.inSeconds >= 60
-            ? '${(left.inSeconds / 60).ceil()}m'
-            : '${left.inSeconds}s');
+              ? '${(left.inSeconds / 60).ceil()}m'
+              : '${left.inSeconds}s');
     return PopupMenuButton<Duration?>(
       tooltip: 'Sleep timer',
+      color: bg,
       onSelected: player.setSleepTimer,
       itemBuilder: (_) => [
         for (final (l, d) in options)
-          PopupMenuItem(value: d, child: Text(l)),
+          PopupMenuItem(
+            value: d,
+            child: Text(l, style: TextStyle(color: ink)),
+          ),
       ],
       child: _Pill(
         text: label,
         icon: Icons.bedtime_outlined,
-        colors: colors,
+        chipBg: chipBg,
+        ink: ink,
+        accent: accent,
+        line: line,
         active: player.hasSleepTimer,
       ),
     );
@@ -301,25 +363,28 @@ class _AlignPill extends StatelessWidget {
   final bool hasAlignment;
   final bool isAligning;
   final VoidCallback onTap;
-  final InkAndEchoColors colors;
+  final Color chipBg;
+  final Color accent;
+  final Color onAccent;
   const _AlignPill({
     required this.hasAlignment,
     required this.isAligning,
     required this.onTap,
-    required this.colors,
+    required this.chipBg,
+    required this.accent,
+    required this.onAccent,
   });
 
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: hasAlignment ? colors.canvasCool : colors.accent,
+      color: hasAlignment ? chipBg : accent,
       borderRadius: BorderRadius.circular(999),
       child: InkWell(
         borderRadius: BorderRadius.circular(999),
         onTap: isAligning ? null : onTap,
         child: Container(
-          padding:
-              const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -330,20 +395,21 @@ class _AlignPill extends StatelessWidget {
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
                     valueColor: AlwaysStoppedAnimation(
-                        hasAlignment ? colors.accent : colors.onAccent),
+                      hasAlignment ? accent : onAccent,
+                    ),
                   ),
                 )
               else
                 Icon(
                   hasAlignment ? Icons.refresh : Icons.auto_awesome,
                   size: 14,
-                  color: hasAlignment ? colors.accent : colors.onAccent,
+                  color: hasAlignment ? accent : onAccent,
                 ),
               const SizedBox(width: 6),
               Text(
                 hasAlignment ? 'Re-align' : 'Align',
                 style: TextStyle(
-                  color: hasAlignment ? colors.accent : colors.onAccent,
+                  color: hasAlignment ? accent : onAccent,
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                 ),
@@ -359,35 +425,44 @@ class _AlignPill extends StatelessWidget {
 class _Pill extends StatelessWidget {
   final String text;
   final IconData icon;
-  final InkAndEchoColors colors;
+  final Color chipBg;
+  final Color ink;
+  final Color accent;
+  final Color line;
   final bool active;
   const _Pill({
     required this.text,
     required this.icon,
-    required this.colors,
+    required this.chipBg,
+    required this.ink,
+    required this.accent,
+    required this.line,
     this.active = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    final fg = active ? colors.accent : colors.inkSoft;
+    final fg = active ? accent : ink;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: active ? colors.accent.withValues(alpha: 0.18) : colors.canvasCool,
+        color: active ? accent.withValues(alpha: 0.16) : chipBg,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: active ? colors.accent : colors.hairline),
+        border: Border.all(color: active ? accent : line),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(icon, size: 14, color: fg),
           const SizedBox(width: 6),
-          Text(text,
-              style: TextStyle(
-                  color: fg,
-                  fontSize: 13,
-                  fontFeatures: const [FontFeature.tabularFigures()])),
+          Text(
+            text,
+            style: TextStyle(
+              color: fg,
+              fontSize: 13,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
         ],
       ),
     );

@@ -1,0 +1,606 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/cupertino.dart' show CupertinoIcons;
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:just_audio/just_audio.dart' as ja;
+import 'package:ink_and_echo/alignment/alignment_types.dart';
+import 'package:ink_and_echo/audio/audio_player.dart';
+import 'package:ink_and_echo/main.dart' show activeReadAlongMode;
+import 'package:ink_and_echo/persistence/library_storage.dart';
+import 'package:ink_and_echo/reader/curl_page_view.dart';
+import 'package:ink_and_echo/reader/page_turn_mode.dart';
+import 'package:ink_and_echo/reader/read_along_tracker.dart';
+import 'package:ink_and_echo/reader/reader_screen.dart';
+import 'package:ink_and_echo/reader/reader_settings.dart';
+import 'package:ink_and_echo/reader/reader_settings_sheet.dart';
+import 'package:ink_and_echo/state/library_store.dart';
+import 'package:ink_and_echo/theme.dart';
+
+class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
+  bool _ready = true;
+  bool _playing = false;
+  Duration _position = const Duration(minutes: 4, seconds: 38);
+  final Duration _duration = const Duration(minutes: 14, seconds: 10);
+  double _rate = 1.0;
+  String? _currentPath;
+  Duration? _sleepRemaining;
+  bool _hasSleepTimer = false;
+  final List<Duration> skips = [];
+
+  @override
+  bool get isReady => _ready;
+  @override
+  bool get isPlaying => _playing;
+  @override
+  ja.ProcessingState get processingState => ja.ProcessingState.ready;
+  @override
+  Duration get position => _position;
+  @override
+  Duration get bufferedPosition => _position;
+  @override
+  Duration? get duration => _duration;
+  @override
+  double get rate => _rate;
+  @override
+  String? get currentPath => _currentPath;
+  @override
+  Duration? get sleepRemaining => _sleepRemaining;
+  @override
+  bool get hasSleepTimer => _hasSleepTimer;
+
+  void setPlaying(bool v) {
+    _playing = v;
+    notifyListeners();
+  }
+
+  void setPosition(Duration d) {
+    _position = d;
+    notifyListeners();
+  }
+
+  @override
+  Stream<Duration> createReadAlongPositionStream({
+    Duration period = const Duration(milliseconds: 40),
+  }) => const Stream<Duration>.empty();
+
+  @override
+  Future<void> initSession() async {}
+
+  @override
+  Future<void> loadFile(
+    String path, {
+    String? bookId,
+    String? title,
+    String? author,
+  }) async {
+    _currentPath = path;
+    _ready = true;
+    notifyListeners();
+  }
+
+  @override
+  Duration? readyDurationFor(String? path) =>
+      (_ready && path != null && path == _currentPath) ? _duration : null;
+
+  @override
+  Future<void> play() async {
+    _playing = true;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> pause() async {
+    _playing = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> togglePlay() => _playing ? pause() : play();
+
+  @override
+  Future<void> seekSeconds(double seconds) async {
+    final maxMs = _duration.inMilliseconds;
+    _position = Duration(
+      milliseconds: (seconds * 1000).round().clamp(0, maxMs),
+    );
+    notifyListeners();
+  }
+
+  @override
+  Future<void> skip(Duration delta) async {
+    skips.add(delta);
+    await seekSeconds((_position + delta).inMilliseconds / 1000.0);
+  }
+
+  @override
+  Future<void> setRate(double rate) async {
+    _rate = rate;
+    notifyListeners();
+  }
+
+  @override
+  void setSleepTimer(Duration? duration) {
+    _sleepRemaining = duration;
+    _hasSleepTimer = duration != null;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> stop() async {
+    _playing = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> dispose() async {
+    super.dispose();
+  }
+}
+
+class _InMemoryStorage extends LibraryStorage {
+  final Map<String, StoredBook> _books = {};
+  final Directory _tempDir = Directory.systemTemp.createTempSync(
+    'echoleaf_chrome_test_',
+  );
+
+  void cleanUp() {
+    if (_tempDir.existsSync()) {
+      _tempDir.deleteSync(recursive: true);
+    }
+  }
+
+  @override
+  Future<List<StoredBook>> loadAll() async => _books.values.toList();
+
+  @override
+  Future<StoredBook?> find(String id) async => _books[id];
+
+  @override
+  Future<Directory> bookDir(String id) async {
+    final dir = Directory('${_tempDir.path}/$id');
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    return dir;
+  }
+
+  @override
+  Future<void> save(StoredBook book) async {
+    _books[book.id] = book;
+  }
+
+  @override
+  Future<void> delete(String id) async {
+    _books.remove(id);
+  }
+}
+
+StoredBook _makeBook({
+  String id = 'selfish-giant',
+  bool withAudio = true,
+}) => StoredBook(
+  id: id,
+  title: 'The Selfish Giant',
+  author: 'Oscar Wilde',
+  segments: const [
+    TextSegment(
+      id: 'ch1',
+      title: 'Chapter 1',
+      text:
+          'Every afternoon, as they were coming from school, the children used '
+          'to go and play in the Giant’s garden.\n\n'
+          'It was a large lovely garden, with soft green grass.',
+    ),
+    TextSegment(
+      id: 'ch2',
+      title: 'Chapter 2',
+      text: 'One day the Giant came back from visiting the Cornish ogre.',
+    ),
+  ],
+  audioPath: withAudio ? '/virtual/selfish-giant/demo.m4b' : null,
+  addedAt: DateTime.utc(2026, 12, 1),
+);
+
+AlignmentMap _makeAlignment() => AlignmentMap(
+  createdAt: DateTime.utc(2026, 12, 1),
+  modelIdentifier: 'base.en',
+  words: const [
+    WordAnchor(
+      segmentId: 'ch1',
+      wordIndex: 0,
+      startSeconds: 0.0,
+      endSeconds: 1.0,
+      confidence: 0.95,
+    ),
+  ],
+  sentences: const [
+    SentenceAnchor(
+      segmentId: 'ch1',
+      sentenceIndex: 0,
+      startSeconds: 0.0,
+      endSeconds: 5.0,
+    ),
+  ],
+);
+
+void main() {
+  tearDown(() {
+    activeReaderSettings.value = const ReaderSettings();
+    activeReadAlongMode.value = ReadAlongMode.sentence;
+  });
+
+  testWidgets(
+    'immersive by default; middle tap toggles header, rail, and audio panel while preserving pageView state',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1100, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final storage = _InMemoryStorage();
+      addTearDown(storage.cleanUp);
+      final book = _makeBook(withAudio: true);
+      await storage.save(book);
+      final store = LibraryStore(storage: storage);
+      await store.load();
+      final player = _FakePlayer();
+      addTearDown(() {
+        store.dispose();
+        player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store,
+            book: book,
+            player: player,
+            initialAlignment: _makeAlignment(),
+            pageTurnMode: PageTurnMode.none,
+            wordsPerPageOverride: 100,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Bars and desktop rail are hidden on open.
+      expect(find.byType(ReaderHeader), findsNothing);
+      expect(find.byType(ReaderAudioBar), findsNothing);
+      expect(find.byType(ReaderChapterRail), findsNothing);
+
+      final pageStateBefore = tester.state(find.byType(CurlPageView));
+
+      // Tap middle of page to reveal bars + desktop rail.
+      await tester.tapAt(tester.getCenter(find.byType(ReaderScreen)));
+      await tester.pump();
+
+      expect(find.byType(ReaderHeader), findsOneWidget);
+      expect(find.byType(ReaderAudioBar), findsOneWidget);
+      expect(find.byType(ReaderChapterRail), findsOneWidget);
+      expect(find.text('The Selfish Giant'), findsOneWidget);
+      expect(find.text('Aa'), findsOneWidget);
+      expect(find.text('1×'), findsOneWidget);
+      expect(find.text('Sleep'), findsOneWidget);
+      expect(find.text('Sentence'), findsOneWidget);
+      expect(find.text('Chapters'), findsOneWidget);
+
+      // Persistent pageView slot must preserve CurlPageView State when chrome/rail mount.
+      final pageStateShown = tester.state(find.byType(CurlPageView));
+      expect(identical(pageStateBefore, pageStateShown), isTrue);
+
+      // Tap middle again to hide bars + desktop rail.
+      await tester.tapAt(tester.getCenter(find.byType(CurlPageView)));
+      await tester.pump();
+
+      expect(find.byType(ReaderHeader), findsNothing);
+      expect(find.byType(ReaderAudioBar), findsNothing);
+      expect(find.byType(ReaderChapterRail), findsNothing);
+      expect(
+        identical(pageStateBefore, tester.state(find.byType(CurlPageView))),
+        isTrue,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'floating audio control appears only while playing with bars hidden, stays out of ReaderShell rebuilds, and expands to full bars',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(412, 915));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final storage = _InMemoryStorage();
+      addTearDown(storage.cleanUp);
+      final book = _makeBook(withAudio: true);
+      await storage.save(book);
+      final store = LibraryStore(storage: storage);
+      await store.load();
+      final player = _FakePlayer();
+      addTearDown(() {
+        store.dispose();
+        player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store,
+            book: book,
+            player: player,
+            initialAlignment: _makeAlignment(),
+            pageTurnMode: PageTurnMode.none,
+            wordsPerPageOverride: 100,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Paused + bars hidden -> no floating controls rendered.
+      expect(find.byTooltip('Show audio controls'), findsNothing);
+      expect(find.byIcon(CupertinoIcons.gobackward_15), findsNothing);
+
+      final shellBefore = tester.widget<ReaderShell>(find.byType(ReaderShell));
+
+      // Start playback -> floating pill appears without rebuilding ReaderShell.
+      player.setPlaying(true);
+      await tester.pump();
+
+      expect(
+        identical(tester.widget<ReaderShell>(find.byType(ReaderShell)), shellBefore),
+        isTrue,
+      );
+      expect(find.byTooltip('Show audio controls'), findsOneWidget);
+      expect(find.byIcon(CupertinoIcons.gobackward_15), findsOneWidget);
+      expect(find.byIcon(CupertinoIcons.goforward_15), findsOneWidget);
+      expect(find.byIcon(Icons.pause), findsOneWidget);
+
+      // Forward 15s works directly from the floating pill.
+      await tester.tap(find.byIcon(CupertinoIcons.goforward_15));
+      await tester.pump();
+      expect(player.skips, [const Duration(seconds: 15)]);
+
+      // Position tick does not rebuild ReaderShell.
+      player.setPosition(const Duration(minutes: 6));
+      await tester.pump();
+      expect(
+        identical(tester.widget<ReaderShell>(find.byType(ReaderShell)), shellBefore),
+        isTrue,
+      );
+
+      // Expand chevron reveals full chrome and hides the floating pill.
+      await tester.tap(find.byTooltip('Show audio controls'));
+      await tester.pump();
+
+      expect(find.byType(ReaderHeader), findsOneWidget);
+      expect(find.byType(ReaderAudioBar), findsOneWidget);
+      expect(find.byTooltip('Show audio controls'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'Aa header button opens ReaderSettingsSheet, theme changes update ReaderPalette live, and overflow preserves existing actions',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final storage = _InMemoryStorage();
+      addTearDown(storage.cleanUp);
+      final book = _makeBook(withAudio: true);
+      await storage.save(book);
+      final store = LibraryStore(storage: storage);
+      await store.load();
+      final player = _FakePlayer();
+      addTearDown(() {
+        store.dispose();
+        player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store,
+            book: book,
+            player: player,
+            initialAlignment: _makeAlignment(),
+            pageTurnMode: PageTurnMode.none,
+            wordsPerPageOverride: 100,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Default theme is Paper (#F4EFE6).
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+        ReaderPalette.paper.background,
+      );
+
+      // Reveal chrome.
+      await tester.tapAt(tester.getCenter(find.byType(ReaderScreen)));
+      await tester.pump();
+
+      // Switch to Dark theme via activeReaderSettings -> Scaffold and Header update live.
+      activeReaderSettings.value = activeReaderSettings.value.copyWith(
+        theme: ReaderTheme.dark,
+      );
+      await tester.pump();
+
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+        ReaderPalette.dark.background,
+      );
+      expect(
+        tester.widget<ReaderHeader>(find.byType(ReaderHeader)).palette,
+        ReaderPalette.dark,
+      );
+
+      // Tap Aa -> opens ReaderSettingsSheet.
+      await tester.tap(find.byTooltip('Reading settings'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderSettingsSheet), findsOneWidget);
+
+      // Dismiss Aa sheet.
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      // Tap overflow -> preserves existing annotations, audio, align, backup, replace actions.
+      await tester.tap(find.byTooltip('More options'));
+      await tester.pumpAndSettle();
+      expect(find.text('All annotations'), findsOneWidget);
+      expect(find.text('Audio controls'), findsOneWidget);
+      expect(find.text('Re-align audio with text'), findsOneWidget);
+      expect(find.text('Export sync backup'), findsOneWidget);
+      expect(find.text('Import sync backup'), findsOneWidget);
+      expect(find.text('Replace audiobook…'), findsOneWidget);
+
+      // Dismiss overflow menu cleanly.
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      // Change Read-Along mode from full audio panel chip (Sentence -> Word).
+      await tester.tap(find.text('Sentence'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Word'));
+      await tester.pumpAndSettle();
+      expect(find.text('Word'), findsOneWidget);
+      expect(activeReadAlongMode.value, ReadAlongMode.word);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'full audio panel shows Attach prompt when no audio, and Align chip when unaligned',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(412, 915));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final storage = _InMemoryStorage();
+      addTearDown(storage.cleanUp);
+      final noAudioBook = _makeBook(withAudio: false);
+      await storage.save(noAudioBook);
+      final store = LibraryStore(storage: storage);
+      await store.load();
+      final player = _FakePlayer();
+      addTearDown(() {
+        store.dispose();
+        player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store,
+            book: noAudioBook,
+            player: player,
+            pageTurnMode: PageTurnMode.none,
+            wordsPerPageOverride: 100,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tapAt(tester.getCenter(find.byType(ReaderScreen)));
+      await tester.pump();
+      expect(find.text('No audiobook attached'), findsOneWidget);
+      expect(find.text('Attach…'), findsOneWidget);
+
+      // Unaligned book with audio shows Align chip.
+      final unalignedBook = _makeBook(
+        id: 'selfish-giant-unaligned',
+        withAudio: true,
+      );
+      await storage.save(unalignedBook);
+      await store.load();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            key: const ValueKey('unaligned'),
+            store: store,
+            book: unalignedBook,
+            player: player,
+            pageTurnMode: PageTurnMode.none,
+            wordsPerPageOverride: 100,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.byType(ReaderScreen)));
+      await tester.pump();
+      expect(find.text('Align'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'short landscape and small windows render chrome and floating controls without overflow',
+    (tester) async {
+      final storage = _InMemoryStorage();
+      addTearDown(storage.cleanUp);
+      final book = _makeBook(withAudio: true);
+      await storage.save(book);
+      final store = LibraryStore(storage: storage);
+      await store.load();
+      final player = _FakePlayer();
+      player.setPlaying(true);
+      addTearDown(() {
+        store.dispose();
+        player.dispose();
+      });
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      for (final size in const [
+        Size(844, 360),
+        Size(667, 320),
+        Size(340, 260),
+        Size(480, 300),
+      ]) {
+        await tester.binding.setSurfaceSize(size);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: ReaderScreen(
+              key: ValueKey('win-${size.width}x${size.height}'),
+              store: store,
+              book: book,
+              player: player,
+              initialAlignment: _makeAlignment(),
+              pageTurnMode: PageTurnMode.none,
+              wordsPerPageOverride: 100,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'floating pill must not overflow at $size',
+        );
+
+        // Scaffold avoids shrinking chrome when a modal keyboard opens.
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold)).resizeToAvoidBottomInset,
+          isFalse,
+        );
+
+        // Toggle chrome on and verify full audio panel + header do not overflow.
+        await tester.tapAt(tester.getCenter(find.byType(ReaderScreen)));
+        await tester.pump();
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'shown chrome must not overflow at $size',
+        );
+      }
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+}

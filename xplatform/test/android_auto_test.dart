@@ -1545,6 +1545,12 @@ void main() {
         expect(player.isPlaying, isTrue);
         expect(player.activeReadAlongListeners, 0);
 
+        // Reader opens immersive (bars hidden); tap the middle of the page to
+        // reveal chrome and the switch-to-audiobook bar.
+        expect(find.text('Play this audiobook'), findsNothing);
+        await tester.tapAt(tester.getCenter(find.byType(ReaderScreen)));
+        await tester.pump();
+
         // Switch-to-audiobook bar matches iOS ("Play this audiobook" / "“Book A” is playing").
         expect(find.text('Play this audiobook'), findsOneWidget);
         expect(find.text('“Playing Book A” is playing'), findsOneWidget);
