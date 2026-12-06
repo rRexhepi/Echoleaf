@@ -83,18 +83,20 @@ targets:
         # here so App Store Connect stops prompting on every upload.
         ITSAppUsesNonExemptEncryption: false
         NSHumanReadableCopyright: "Copyright © 2026 Rexhep Rexhepi"
-        # Register as an opener for ebook + audiobook file types so
-        # "Open in…" from Files / Mail / Safari surfaces Echoleaf.
+        # Advertise imports to Files on iOS and Launch Services on Mac.
         CFBundleDocumentTypes:
           - CFBundleTypeName: EPUB Book
+            CFBundleTypeRole: Viewer
             LSHandlerRank: Default
             LSItemContentTypes:
               - org.idpf.epub-container
           - CFBundleTypeName: PDF
+            CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
             LSItemContentTypes:
               - com.adobe.pdf
           - CFBundleTypeName: Audiobook
+            CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
             LSItemContentTypes:
               # .m4b — the app's headline audiobook format; without its UTI
@@ -107,11 +109,13 @@ targets:
               - com.microsoft.waveform-audio
               - public.aac-audio
               - org.xiph.flac
+              - public.mpeg-4
               - public.aiff-audio
               - public.aifc-audio
               - com.apple.coreaudio-format
               - org.xiph.ogg-audio
           - CFBundleTypeName: MOBI Book
+            CFBundleTypeRole: Viewer
             LSHandlerRank: Default
             LSItemContentTypes:
               - com.rexhep.inkandecho.mobi
