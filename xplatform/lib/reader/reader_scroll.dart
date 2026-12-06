@@ -648,6 +648,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
             metrics.availableHeight - openingLayout.totalHeight,
           ),
           paragraphSpacing: metrics.paragraphSpacingFor(opening),
+          spacingAfterParagraph: metrics.spacingAfterParagraphFor(opening),
         );
       }
       final measured = paginateByMeasuredHeightWithOffsets(

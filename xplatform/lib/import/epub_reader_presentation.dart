@@ -328,8 +328,7 @@ class _ReaderLandmark {
   }
 }
 
-const Set<String> _kFrontMatterLandmarkTokens = {
-  'frontmatter',
+const Set<String> _kSpecificFrontBackMatterTokens = {
   'titlepage',
   'title-page',
   'halftitlepage',
@@ -341,35 +340,65 @@ const Set<String> _kFrontMatterLandmarkTokens = {
   'acknowledgments',
   'acknowledgements',
   'toc',
-};
-
-const Set<String> _kBodyLandmarkTokens = {
-  'bodymatter',
-  'backmatter',
-  'text',
-  'chapter',
-  'part',
   'prologue',
   'epilogue',
+  'afterword',
   'appendix',
+  'colophon',
+  'glossary',
+  'index',
+  'bibliography',
+  'endnotes',
+  'imprint',
+  'errata',
+};
+
+const Set<String> _kSpecificBodyTokens = {
+  'chapter',
+  'part',
+};
+
+const Set<String> _kContainerFrontBackMatterTokens = {
+  'frontmatter',
+  'backmatter',
+};
+
+const Set<String> _kContainerBodyTokens = {
+  'bodymatter',
+  'text',
 };
 
 final RegExp _kWsRe = RegExp(r'\s+');
 
 /// Maps EPUB `epub:type`, OPF `<guide>` `type`, or stripped DPUB-ARIA `role`
-/// tokens into a [ReaderSectionKind], matching Apple's `readerSectionKind`.
+/// tokens into a [ReaderSectionKind]. Specific front/back-matter tokens
+/// (including `prologue`, `epilogue`, `appendix`, `colophon`, etc.) and
+/// container `frontmatter`/`backmatter` resolve to
+/// [ReaderSectionKind.frontMatter] so their explicit publisher markup is
+/// extracted, while specific `chapter`/`part` declarations (including inside
+/// a `backmatter` wrapper) stay [ReaderSectionKind.body].
 ReaderSectionKind? readerSectionKindFromTypes(String types) {
   final trimmed = types.trim().toLowerCase();
   if (trimmed.isEmpty) return null;
   final tokens = trimmed.split(_kWsRe).toSet();
   if (tokens.contains('cover')) return ReaderSectionKind.cover;
   for (final t in tokens) {
-    if (_kFrontMatterLandmarkTokens.contains(t)) {
+    if (_kSpecificFrontBackMatterTokens.contains(t)) {
       return ReaderSectionKind.frontMatter;
     }
   }
   for (final t in tokens) {
-    if (_kBodyLandmarkTokens.contains(t)) {
+    if (_kSpecificBodyTokens.contains(t)) {
+      return ReaderSectionKind.body;
+    }
+  }
+  for (final t in tokens) {
+    if (_kContainerFrontBackMatterTokens.contains(t)) {
+      return ReaderSectionKind.frontMatter;
+    }
+  }
+  for (final t in tokens) {
+    if (_kContainerBodyTokens.contains(t)) {
       return ReaderSectionKind.body;
     }
   }

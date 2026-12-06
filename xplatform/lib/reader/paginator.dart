@@ -419,12 +419,19 @@ class MeasuredPageGeometry {
   /// Vertical gap between stacked paragraphs on the same page.
   final double paragraphSpacing;
 
+  /// Optional per-paragraph override returning the vertical gap placed after
+  /// source [previousParagraphIndex] when another row follows it on the same
+  /// page. Defaults to [paragraphSpacing] when omitted; never applied after
+  /// the last row on a page.
+  final double Function(int previousParagraphIndex)? spacingAfterParagraph;
+
   const MeasuredPageGeometry({
     required this.firstRowWidth,
     required this.bodyRowWidth,
     required this.availableHeight,
     double? firstPageAvailableHeight,
     required this.paragraphSpacing,
+    this.spacingAfterParagraph,
   }) : firstPageAvailableHeight = firstPageAvailableHeight ?? availableHeight;
 }
 
@@ -592,7 +599,10 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
     if (spans.isEmpty) {
       var firstOnPage = current.isEmpty;
       var width = firstOnPage ? geometry.firstRowWidth : geometry.bodyRowWidth;
-      var spacing = firstOnPage ? 0.0 : geometry.paragraphSpacing;
+      var spacing = firstOnPage
+          ? 0.0
+          : (geometry.spacingAfterParagraph?.call(current.last.paragraphIndex) ??
+              geometry.paragraphSpacing);
       final pageHeight = pages.isEmpty
           ? geometry.firstPageAvailableHeight
           : geometry.availableHeight;
@@ -623,7 +633,10 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
     while (startTok < totalTok) {
       final firstOnPage = current.isEmpty;
       final width = firstOnPage ? geometry.firstRowWidth : geometry.bodyRowWidth;
-      final spacing = firstOnPage ? 0.0 : geometry.paragraphSpacing;
+      final spacing = firstOnPage
+          ? 0.0
+          : (geometry.spacingAfterParagraph?.call(current.last.paragraphIndex) ??
+              geometry.paragraphSpacing);
       final pageHeight = pages.isEmpty
           ? geometry.firstPageAvailableHeight
           : geometry.availableHeight;

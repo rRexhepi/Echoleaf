@@ -147,6 +147,33 @@ double readerParagraphSpacing({
 }) =>
     indent ? 0.0 : (fontSize * 0.75);
 
+/// Vertical gap placed below source [paragraphIndex] when another row follows
+/// it on the same page.
+///
+/// Structured front/back-matter blocks always use unindented spacing
+/// (`0.75em`). Narrative front/back-matter sections (`Prologue`, `Epilogue`,
+/// `Interlude`, `Preface`, etc.) retain [baseSpacing] after ordinary prose
+/// paragraphs, and add a small consistent gap (`0.5em`) after explicitly
+/// publisher-styled paragraphs (headings, centered blocks, italic epigraphs,
+/// `<br>` blocks) when book-style indents set [baseSpacing] to `0`.
+double readerParagraphSpacingAfter({
+  required ChapterOpeningData opening,
+  required int paragraphIndex,
+  required double fontSize,
+  required double baseSpacing,
+}) {
+  if (opening.usesStructuredFrontMatterLayout) {
+    return readerParagraphSpacing(fontSize: fontSize, indent: false);
+  }
+  if (opening.kind == ReaderSegmentKind.frontMatter && baseSpacing <= 0.0) {
+    final presentation = opening.presentationForParagraph(paragraphIndex);
+    if (presentation != null && !presentation.isEmpty) {
+      return fontSize * 0.5;
+    }
+  }
+  return baseSpacing;
+}
+
 /// Measures the average single-character horizontal advance width for [style]
 /// under the active [textScaler], [locale], and [textDirection].
 double measureAverageCharWidth({
@@ -334,11 +361,22 @@ const String _kNumberWordsPattern =
     r'first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|'
     r'eleventh|twelfth|twentieth|thirtieth)';
 
-/// Subtitle separator after a chapter/part number token. Requires whitespace
-/// next to `.` or ASCII `-` so decimal tokens (`Vol. 1.2`) and hyphenated
-/// number words (`Part Twenty-One`) are never split mid-token.
-const String _kHeadingSubtitleSepPattern =
-    r'(?:(?:\s*[:–—·]+\s*)|(?:\s*\.\s+)|(?:\s+-\s*)|(?:\s*-\s+))';
+/// Part-specific subtitle separator after a whole number token. Accepts
+/// classic compound book separators (`Part I.—Title`, `Part I. Title`,
+/// `Vol. 1.2.—Finale`, `Part Twenty-One: The Reckoning`) while requiring
+/// whitespace next to a bare ASCII `-` and whitespace or punctuation after `.`
+/// so compound number words (`Part Twenty-One`), decimals (`Vol. 1.2`),
+/// malformed decimals (`Vol. 1.2.3`, `Vol. 1.2a`), and invalid hyphenated
+/// tokens (`Part Twenty-Foo`, `Part IV-A`) never split mid-token.
+const String _kPartSubtitleSepPattern =
+    r'(?:(?:\s*(?:[:–—·]+|\.(?:\s+|[:\-–—·]+))[\s:.\-–—·]*)|(?:\s+-\s*)|(?:\s*-\s+))';
+
+/// Word-numbered chapter subtitle separator: preserves legacy `.` and `.—`
+/// separators (`Chapter One.Title`, `Chapter One.—Dawn`) while requiring
+/// whitespace around bare ASCII `-` so `Chapter Twenty-One` and
+/// `Chapter Twenty-Foo` never split mid-token.
+const String _kChapterWordSubtitleSepPattern =
+    r'(?:(?:\s*(?:[:–—·]+|\.(?![0-9]))[\s:.\-–—·]*)|(?:\s+-\s*)|(?:\s*-\s+))';
 
 final RegExp _kPartKeywordPrefixRe = RegExp(
   r'^(part|book|volume|vol\.|section)\s+(?:(the)\s+)?(.+)$',
@@ -347,7 +385,7 @@ final RegExp _kPartKeywordPrefixRe = RegExp(
 
 final RegExp _kArabicPartTokenRe = RegExp(
   r'^([0-9]{1,3}(?:\.[0-9]{1,3})?)(?:\.|(?:'
-  '$_kHeadingSubtitleSepPattern'
+  '$_kPartSubtitleSepPattern'
   r'(.+)))?$',
 );
 
@@ -355,7 +393,7 @@ final RegExp _kNumberWordPartTokenRe = RegExp(
   r'^('
   '$_kNumberWordsPattern'
   r')(?:\.|(?:'
-  '$_kHeadingSubtitleSepPattern'
+  '$_kPartSubtitleSepPattern'
   r'(.+)))?$',
   caseSensitive: false,
 );
@@ -365,7 +403,7 @@ final RegExp _kNumberWordPartTokenRe = RegExp(
 /// `Civil`, `Dim`, `Lid`, `Did`, and invalid strings like `IIII`.
 final RegExp _kRomanPartTokenRe = RegExp(
   r'^((?=.)C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))(?:\.|(?:'
-  '$_kHeadingSubtitleSepPattern'
+  '$_kPartSubtitleSepPattern'
   r'(.+)))?$',
 );
 
@@ -464,9 +502,7 @@ final RegExp _kCopyrightBodyRe = RegExp(
 );
 
 final RegExp _kChapterHeadingSplitRe = RegExp(
-  r'^(chapter\s+[0-9ivxlcdm]+(?:\s*\.\s*\d+)?)(?:\.|(?:'
-  '$_kHeadingSubtitleSepPattern'
-  r'(.+)))?$',
+  r'^(chapter\s+[0-9ivxlcdm]+(?:\s*\.\s*\d+)?)(?:\.|(?:\s*(?:[:\-–—·]+|\.(?![0-9]))[\s:.\-–—·]*(.+)))?$',
   caseSensitive: false,
 );
 
@@ -474,7 +510,7 @@ final RegExp _kChapterWordPrefixRe = RegExp(
   r'^(chapter\s+'
   '$_kNumberWordsPattern'
   r')(?:\.|(?:'
-  '$_kHeadingSubtitleSepPattern'
+  '$_kChapterWordSubtitleSepPattern'
   r'(.+)))?$',
   caseSensitive: false,
 );

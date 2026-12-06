@@ -1386,11 +1386,44 @@ void main() {
 
       // Malformed/non-number hyphenated or multi-dot titles preserve full title
       // as chapters instead of splitting mid-token.
-      for (final preserved in const ['Part Twenty-Foo', 'Vol. 1.2.3', 'Part IV-A']) {
+      for (final preserved in const [
+        'Part Twenty-Foo',
+        'Vol. 1.2.3',
+        'Vol. 1.2a',
+        'Part IV-A',
+        'Chapter 1.2.3',
+        'Chapter Twenty-Foo',
+      ]) {
         final o = openTitle(preserved);
         expect(o.kind, ReaderSegmentKind.chapter, reason: preserved);
         expect(o.title, preserved, reason: preserved);
       }
+
+      // Legacy chapter separators and compound part separators work cleanly.
+      final chapRomanDash = openTitle('CHAPTER I.—The Period');
+      expect(chapRomanDash.kind, ReaderSegmentKind.chapter);
+      expect(chapRomanDash.kicker, 'CHAPTER I');
+      expect(chapRomanDash.title, 'The Period');
+
+      final chapTightDot = openTitle('Chapter 5.Title');
+      expect(chapTightDot.kind, ReaderSegmentKind.chapter);
+      expect(chapTightDot.kicker, 'CHAPTER 5');
+      expect(chapTightDot.title, 'Title');
+
+      final chapWordTightDot = openTitle('Chapter One.Title');
+      expect(chapWordTightDot.kind, ReaderSegmentKind.chapter);
+      expect(chapWordTightDot.kicker, 'CHAPTER ONE');
+      expect(chapWordTightDot.title, 'Title');
+
+      final partRomanDash = openTitle('Part I.—Title');
+      expect(partRomanDash.kind, ReaderSegmentKind.part);
+      expect(partRomanDash.kicker, 'PART I');
+      expect(partRomanDash.title, 'Title');
+
+      final volDecimalDash = openTitle('Vol. 1.2.—Finale');
+      expect(volDecimalDash.kind, ReaderSegmentKind.part);
+      expect(volDecimalDash.kicker, 'VOL. 1.2');
+      expect(volDecimalDash.title, 'Finale');
 
       // Chapter headings with compound words or decimals also avoid mid-token splits.
       final ch21 = openTitle('Chapter Twenty-One');
@@ -1402,6 +1435,125 @@ void main() {
       expect(ch21Sub.kind, ReaderSegmentKind.chapter);
       expect(ch21Sub.kicker, 'CHAPTER TWENTY-ONE');
       expect(ch21Sub.title, 'Dawn');
+
+      final ch21Dash = openTitle('Chapter Twenty-One.—Dawn');
+      expect(ch21Dash.kind, ReaderSegmentKind.chapter);
+      expect(ch21Dash.kicker, 'CHAPTER TWENTY-ONE');
+      expect(ch21Dash.title, 'Dawn');
+    });
+
+    test('narrative front-matter adds consistent gap after styled paragraphs under book indent with paginator parity', () {
+      const prologueSeg = TextSegment(
+        id: 'p0',
+        title: 'Prologue',
+        text: 'Prologue\n\nA centered epigraph.\n\nFirst prose.\n\nSecond prose.',
+      );
+      final paragraphs = splitSegmentParagraphsWithOffsets(prologueSeg.text);
+      final opening = resolveChapterOpening(
+        segments: const [prologueSeg],
+        segmentIndex: 0,
+        paragraphs: paragraphs,
+        bookTitle: 'Sea Chronicles',
+        bookAuthor: 'Jane Author',
+        readerPresentation: const {
+          'p0': ReaderSectionPresentation(
+            kind: ReaderSectionKind.frontMatter,
+            hasDeclaredKind: true,
+            paragraphs: {
+              0: ReaderParagraphPresentation(isHeading: true, isCentered: true),
+              1: ReaderParagraphPresentation(isItalic: true, isCentered: true),
+            },
+          ),
+        },
+      );
+
+      // Book-indent mode (`baseSpacing: 0.0`): styled rows 0 and 1 get 0.5em
+      // (9.0 px at 18pt), ordinary prose rows 2 and 3 keep 0.0.
+      expect(
+        readerParagraphSpacingAfter(
+          opening: opening,
+          paragraphIndex: 0,
+          fontSize: 18.0,
+          baseSpacing: 0.0,
+        ),
+        9.0,
+      );
+      expect(
+        readerParagraphSpacingAfter(
+          opening: opening,
+          paragraphIndex: 1,
+          fontSize: 18.0,
+          baseSpacing: 0.0,
+        ),
+        9.0,
+      );
+      expect(
+        readerParagraphSpacingAfter(
+          opening: opening,
+          paragraphIndex: 2,
+          fontSize: 18.0,
+          baseSpacing: 0.0,
+        ),
+        0.0,
+      );
+      // Spaced mode (`baseSpacing: 13.5`) stays uniform across all rows.
+      expect(
+        readerParagraphSpacingAfter(
+          opening: opening,
+          paragraphIndex: 0,
+          fontSize: 18.0,
+          baseSpacing: 13.5,
+        ),
+        13.5,
+      );
+
+      // Measured pagination parity: each row is 20px tall; page height 48px
+      // cannot fit row 0 (20) + styled gap (9) + row 1 (20) = 49 > 48, so row 1
+      // moves to page 2 (and no trailing gap is charged after row 0 as last on page 1).
+      // Whereas at 49px it fits row 0 + 9 + row 1 exactly, and at 40px page 2
+      // fits ordinary prose row 2 (20) + 0 + row 3 (20) = 40 without extra gap.
+      final tightPages = paginateByMeasuredHeightWithOffsets(
+        paragraphs: paragraphs,
+        geometry: MeasuredPageGeometry(
+          firstRowWidth: 300,
+          bodyRowWidth: 300,
+          availableHeight: 48.0,
+          paragraphSpacing: 0.0,
+          spacingAfterParagraph: (prevIdx) => readerParagraphSpacingAfter(
+            opening: opening,
+            paragraphIndex: prevIdx,
+            fontSize: 18.0,
+            baseSpacing: 0.0,
+          ),
+        ),
+        lineUnit: 20.0,
+        measureChunk: (_, _, _, _) => 20.0,
+      );
+      expect(tightPages.length, 3);
+      expect(tightPages[0].items.map((e) => e.paragraphIndex), [0]);
+      expect(tightPages[1].items.map((e) => e.paragraphIndex), [1]);
+      expect(tightPages[2].items.map((e) => e.paragraphIndex), [2, 3]);
+
+      final exactPages = paginateByMeasuredHeightWithOffsets(
+        paragraphs: paragraphs,
+        geometry: MeasuredPageGeometry(
+          firstRowWidth: 300,
+          bodyRowWidth: 300,
+          availableHeight: 49.0,
+          paragraphSpacing: 0.0,
+          spacingAfterParagraph: (prevIdx) => readerParagraphSpacingAfter(
+            opening: opening,
+            paragraphIndex: prevIdx,
+            fontSize: 18.0,
+            baseSpacing: 0.0,
+          ),
+        ),
+        lineUnit: 20.0,
+        measureChunk: (_, _, _, _) => 20.0,
+      );
+      expect(exactPages.length, 2);
+      expect(exactPages[0].items.map((e) => e.paragraphIndex), [0, 1]);
+      expect(exactPages[1].items.map((e) => e.paragraphIndex), [2, 3]);
     });
 
     test('readerPresentationHasEffectiveChanges skips generic body-only scans with no effective diff', () {

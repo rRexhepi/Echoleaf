@@ -639,13 +639,35 @@ class _ReaderPageMetrics {
     return math.max(0.0, availableHeight - layout.totalHeight);
   }
 
-  double paragraphSpacingFor(ChapterOpeningData opening) =>
-      opening.usesStructuredFrontMatterLayout
-          ? readerParagraphSpacing(
-              fontSize: bodyStyle.fontSize ?? 18.0,
-              indent: false,
-            )
-          : paragraphSpacing;
+  double paragraphSpacingFor(
+    ChapterOpeningData opening, {
+    int? paragraphIndex,
+  }) {
+    final fontSize = bodyStyle.fontSize ?? 18.0;
+    if (paragraphIndex != null) {
+      return readerParagraphSpacingAfter(
+        opening: opening,
+        paragraphIndex: paragraphIndex,
+        fontSize: fontSize,
+        baseSpacing: paragraphSpacing,
+      );
+    }
+    return opening.usesStructuredFrontMatterLayout
+        ? readerParagraphSpacing(fontSize: fontSize, indent: false)
+        : paragraphSpacing;
+  }
+
+  double Function(int previousParagraphIndex)? spacingAfterParagraphFor(
+    ChapterOpeningData opening,
+  ) {
+    if (opening.usesStructuredFrontMatterLayout ||
+        opening.kind != ReaderSegmentKind.frontMatter ||
+        opening.paragraphPresentations.isEmpty ||
+        paragraphSpacing > 0.0) {
+      return null;
+    }
+    return (prevIdx) => paragraphSpacingFor(opening, paragraphIndex: prevIdx);
+  }
 
   MeasuredPageGeometry geometryForChapter(ChapterOpeningData opening) =>
       MeasuredPageGeometry(
@@ -654,6 +676,7 @@ class _ReaderPageMetrics {
         availableHeight: availableHeight,
         firstPageAvailableHeight: firstPageAvailableHeightFor(opening),
         paragraphSpacing: paragraphSpacingFor(opening),
+        spacingAfterParagraph: spacingAfterParagraphFor(opening),
       );
 
   /// Measures one paragraph chunk at [boxWidth] using the shared
@@ -1224,7 +1247,10 @@ Widget _buildReaderParagraphRow({
     justify: effectiveJustify,
     indent: flags.indent,
     dropCap: flags.dropCap,
-    paragraphSpacing: metrics.paragraphSpacingFor(opening),
+    paragraphSpacing: metrics.paragraphSpacingFor(
+      opening,
+      paragraphIndex: item.paragraphIndex,
+    ),
     palette: palette,
     presentation: presentation,
     chunkCharOffset: item.chunkCharOffset,

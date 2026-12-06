@@ -973,24 +973,139 @@ void main() {
       }
     });
 
-    testWidgets('narrative prologue retains Aa justify and indent while keeping publisher heading and chapter-only drop caps', (tester) async {
+    test('extracts publisher hints for explicit prologue, epilogue, appendix, and backmatter while child chapter stays body', () {
+      final epubBytes = _buildTestEpub(
+        files: {
+          'Text/prologue.xhtml': '''<html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+            <section epub:type="prologue">
+              <h2 style="text-align: center">Prologue</h2>
+              <p style="text-align: center; font-style: italic">Before the first bell<br/>in winter</p>
+              <p>Rain fell steadily against the narrow windowpanes.</p>
+            </section>
+          </body></html>''',
+          'Text/epilogue.xhtml': '''<html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+            <section epub:type="epilogue">
+              <h2>Epilogue</h2>
+              <p><em>Years later the harbor fell quiet.</em></p>
+            </section>
+          </body></html>''',
+          'Text/appendix.xhtml': '''<html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+            <section epub:type="appendix">
+              <h2>Appendix</h2>
+              <p align="center">1899–1904</p>
+            </section>
+          </body></html>''',
+          'Text/colophon.xhtml': '''<html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+            <section epub:type="backmatter">
+              <h2 style="text-align: center">Colophon</h2>
+              <p style="text-align: center; font-style: italic">Set in Literata<br/>Bound in cloth</p>
+            </section>
+          </body></html>''',
+          'Text/wrapped_chapter.xhtml': '''<html xmlns:epub="http://www.idpf.org/2007/ops"><body epub:type="backmatter">
+            <section epub:type="chapter">
+              <h1>Bonus Chapter</h1>
+              <p>The lantern flickered once across the stone corridor.</p>
+            </section>
+          </body></html>''',
+        },
+        spineHrefs: [
+          'Text/prologue.xhtml',
+          'Text/epilogue.xhtml',
+          'Text/appendix.xhtml',
+          'Text/colophon.xhtml',
+          'Text/wrapped_chapter.xhtml',
+        ],
+      );
+
+      final pres = extractEpubReaderPresentationFromBytes(epubBytes);
+
+      expect(
+        pres['s0'],
+        const ReaderSectionPresentation(
+          kind: ReaderSectionKind.frontMatter,
+          hasDeclaredKind: true,
+          language: 'en-GB',
+          paragraphs: {
+            0: ReaderParagraphPresentation(isHeading: true, isCentered: true),
+            1: ReaderParagraphPresentation(
+              isItalic: true,
+              isCentered: true,
+              lineBreakOffsets: [21],
+            ),
+          },
+        ),
+      );
+      expect(
+        pres['s1'],
+        const ReaderSectionPresentation(
+          kind: ReaderSectionKind.frontMatter,
+          hasDeclaredKind: true,
+          language: 'en-GB',
+          paragraphs: {
+            0: ReaderParagraphPresentation(isHeading: true),
+            1: ReaderParagraphPresentation(isItalic: true),
+          },
+        ),
+      );
+      expect(
+        pres['s2'],
+        const ReaderSectionPresentation(
+          kind: ReaderSectionKind.frontMatter,
+          hasDeclaredKind: true,
+          language: 'en-GB',
+          paragraphs: {
+            0: ReaderParagraphPresentation(isHeading: true),
+            1: ReaderParagraphPresentation(isCentered: true),
+          },
+        ),
+      );
+      expect(
+        pres['s3'],
+        const ReaderSectionPresentation(
+          kind: ReaderSectionKind.frontMatter,
+          hasDeclaredKind: true,
+          language: 'en-GB',
+          paragraphs: {
+            0: ReaderParagraphPresentation(isHeading: true, isCentered: true),
+            1: ReaderParagraphPresentation(
+              isItalic: true,
+              isCentered: true,
+              lineBreakOffsets: [15],
+            ),
+          },
+        ),
+      );
+      // More-specific child chapter inside a backmatter wrapper stays body.
+      expect(
+        pres['s4'],
+        const ReaderSectionPresentation(
+          kind: ReaderSectionKind.body,
+          hasDeclaredKind: true,
+          language: 'en-GB',
+          paragraphs: {},
+        ),
+      );
+    });
+
+    testWidgets('declared prologue and backmatter colophon preserve publisher markup and styled-row indent gaps in paginated and scroll modes', (tester) async {
       const phoneSize = Size(412, 915);
       await tester.binding.setSurfaceSize(phoneSize);
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
       final epubBytes = _buildTestEpub(
         files: {
-          'Text/prologue.xhtml': '''<html><body>
-            <section epub:type="frontmatter">
-              <h2>Prologue</h2>
+          'Text/prologue.xhtml': '''<html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+            <section epub:type="prologue">
+              <h2 style="text-align: center">Prologue</h2>
+              <p style="text-align: center; font-style: italic">Before the first bell<br/>in winter</p>
               <p>Rain fell steadily against the narrow windowpanes of the old house through the long evening.</p>
               <p>Nobody spoke until the clock on the mantle struck twelve and the embers sank low in the grate.</p>
             </section>
           </body></html>''',
-          'Text/colophon.xhtml': '''<html><body>
+          'Text/colophon.xhtml': '''<html xmlns:epub="http://www.idpf.org/2007/ops"><body>
             <section epub:type="backmatter">
-              <h2>Colophon</h2>
-              <p>Typeset in Literata and bound in cloth.</p>
+              <h2 style="text-align: center">Colophon</h2>
+              <p style="text-align: center; font-style: italic">Typeset in Literata<br/>Bound in cloth.</p>
             </section>
           </body></html>''',
         },
@@ -1043,30 +1158,112 @@ void main() {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
       await tester.pumpAndSettle();
 
-      final selectables =
-          tester.widgetList<SelectableText>(find.byType(SelectableText)).toList();
-      expect(selectables.length, 3);
+      void assertPrologueRendering() {
+        final selectables =
+            tester.widgetList<SelectableText>(find.byType(SelectableText)).toList();
+        expect(selectables.length, 4);
 
-      // Paragraph 0: publisher heading keeps 1.5x scale (27pt), not justified, no indent.
-      expect(selectables[0].textSpan!.toPlainText(), 'Prologue');
-      expect(selectables[0].style!.fontSize, 27.0);
-      expect(selectables[0].textAlign, TextAlign.start);
+        // Paragraph 0: explicit centered heading (27pt, not justified, no indent).
+        expect(selectables[0].textSpan!.toPlainText(), 'Prologue');
+        expect(selectables[0].style!.fontSize, 27.0);
+        expect(selectables[0].textAlign, TextAlign.center);
 
-      // Paragraph 1: ordinary paragraph immediately after heading retains Aa
-      // justify, omits first-line indent, and has no drop cap (drop caps stay
-      // tied to chapter openings).
-      expect(selectables[1].textAlign, TextAlign.justify);
-      expect(selectables[1].textSpan!.toPlainText().startsWith('\u00A0'), isFalse);
-      final p1Children = selectables[1].textSpan!.children ?? const [];
-      expect(
-        p1Children.any((s) => s is TextSpan && (s.style?.fontSize ?? 0) > 30),
-        isFalse,
+        // Paragraph 1: explicit centered italic epigraph with `<br/>` preserved.
+        expect(
+          selectables[1].textSpan!.toPlainText(),
+          'Before the first bell\nin winter',
+        );
+        expect(selectables[1].textAlign, TextAlign.center);
+        expect(selectables[1].style!.fontStyle, FontStyle.italic);
+
+        // Paragraph 2 & 3: ordinary unstyled prose retain Aa justify + indent
+        // and keep drop caps off (drop caps stay tied to chapter openings).
+        expect(selectables[2].textAlign, TextAlign.justify);
+        expect(selectables[2].textSpan!.toPlainText().startsWith('\u00A0'), isTrue);
+        final p2Children = selectables[2].textSpan!.children ?? const [];
+        expect(
+          p2Children.any((s) => s is TextSpan && (s.style?.fontSize ?? 0) > 30),
+          isFalse,
+        );
+        expect(selectables[3].textAlign, TextAlign.justify);
+        expect(selectables[3].textSpan!.toPlainText().startsWith('\u00A0'), isTrue);
+
+        // Check actual visual gaps between rows: 9.0px (0.5em) after styled
+        // rows 0 & 1, 0.0px between ordinary prose rows 2 & 3.
+        final rects = [
+          for (var i = 0; i < 4; i++)
+            tester.getRect(find.byType(SelectableText).at(i)),
+        ];
+        expect(rects[1].top - rects[0].bottom, closeTo(9.0, 0.5));
+        expect(rects[2].top - rects[1].bottom, closeTo(9.0, 0.5));
+        expect(rects[3].top - rects[2].bottom, closeTo(0.0, 0.5));
+
+        // Verify the last row on the page/segment carries zero trailing bottom padding.
+        final lastSelectable = find.byType(SelectableText).at(3);
+        final lastRowPadding = tester.widget<Padding>(
+          find
+              .ancestor(of: lastSelectable, matching: find.byType(Padding))
+              .first,
+        );
+        expect((lastRowPadding.padding as EdgeInsets).bottom, 0.0);
+      }
+
+      // Paginated mode: zero vertical overflow + exact spacing parity.
+      assertPrologueRendering();
+      final scrollFinder = find.byType(SingleChildScrollView);
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(of: scrollFinder, matching: find.byType(Scrollable)).first,
       );
+      expect(scrollable.position.maxScrollExtent, 0.0);
 
-      // Paragraph 2: ordinary subsequent paragraph retains Aa justify and
-      // first-line indent (`\u00A0`), with no drop cap.
-      expect(selectables[2].textAlign, TextAlign.justify);
-      expect(selectables[2].textSpan!.toPlainText().startsWith('\u00A0'), isTrue);
+      // Scroll mode: identical prologue styling and styled-row spacing parity.
+      activeReaderSettings.value = activeReaderSettings.value.copyWith(scroll: true);
+      await tester.pumpAndSettle();
+      assertPrologueRendering();
+
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      // Now open directly on the declared backmatter colophon segment: verifies
+      // centered heading + centered italic `<br>` survive without a CHAPTER kicker.
+      final colophonBook = await tester.runAsync(() async {
+        final updated = book.copyWith(currentSegmentIndex: 1);
+        await store.storage.save(updated);
+        await store.load();
+        return store.books.single;
+      });
+      activeReaderSettings.value = activeReaderSettings.value.copyWith(scroll: false);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light).copyWith(
+            platform: TargetPlatform.android,
+          ),
+          home: MediaQuery(
+            data: const MediaQueryData(size: phoneSize),
+            child: ReaderScreen(
+              store: store,
+              book: colophonBook!,
+              player: player,
+              pageTurnMode: PageTurnMode.none,
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
+      await tester.pumpAndSettle();
+
+      final colSelectables =
+          tester.widgetList<SelectableText>(find.byType(SelectableText)).toList();
+      expect(colSelectables.length, 2);
+      expect(colSelectables[0].textSpan!.toPlainText(), 'Colophon');
+      expect(colSelectables[0].style!.fontSize, 27.0);
+      expect(colSelectables[0].textAlign, TextAlign.center);
+      expect(
+        colSelectables[1].textSpan!.toPlainText(),
+        'Typeset in Literata\nBound in cloth.',
+      );
+      expect(colSelectables[1].textAlign, TextAlign.center);
+      expect(colSelectables[1].style!.fontStyle, FontStyle.italic);
+      expect(find.textContaining('CHAPTER'), findsNothing);
 
       await tester.pumpWidget(const SizedBox.shrink());
     });
