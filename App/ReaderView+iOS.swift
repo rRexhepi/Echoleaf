@@ -134,11 +134,14 @@ extension ReaderView {
             applyCatalystPageArea(area, useSpread: spread)
         }
         #else
-        content.onKeyPress(.space, phases: .down) { press in
-            guard !readerPresentationActive, canToggleReaderPlayback,
-                  isUnmodifiedReaderKey(press) else { return .ignored }
-            audio.toggleReaderPlayback()
-            return .handled
+        content.onKeyPress(.space, phases: [.down, .repeat]) { press in
+            guard !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
+            if canToggleReaderPlayback {
+                if press.phase == .down { audio.toggleReaderPlayback() }
+                return .handled
+            }
+            guard paginated else { return .ignored }
+            return iosFlipController?(true) == true ? .handled : .ignored
         }
         .task(id: "\(segments.count)-\(useSpread)-\(pageAreaKey)") {
             recomputeFlatPageBoundaries(useSpread: useSpread)
@@ -289,7 +292,9 @@ extension ReaderView {
             .animation(.easeInOut(duration: 0.22), value: iosSidebarVisible)
             .ignoresSafeArea(.keyboard)
         }
-        #if !targetEnvironment(macCatalyst)
+        #if targetEnvironment(macCatalyst)
+        .navigationTitle(book.title)
+        #else
         .navigationTitle("")
         #endif
         .navigationBarTitleDisplayMode(.inline)

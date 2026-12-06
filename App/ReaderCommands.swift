@@ -24,9 +24,18 @@ private struct ReaderCommandsKey: FocusedValueKey {
     typealias Value = ReaderCommands
 }
 
+private struct ReaderModalActiveKey: FocusedValueKey {
+    typealias Value = Bool
+}
+
 extension FocusedValues {
     var readerCommands: ReaderCommands? {
         get { self[ReaderCommandsKey.self] }
         set { self[ReaderCommandsKey.self] = newValue }
+    }
+
+    var readerModalActive: Bool? {
+        get { self[ReaderModalActiveKey.self] }
+        set { self[ReaderModalActiveKey.self] = newValue }
     }
 }

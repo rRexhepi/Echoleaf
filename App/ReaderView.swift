@@ -8,31 +8,20 @@ import UIKit
 
 struct ReaderView: View {
     let book: Book
-    let incomingAudiobook: IncomingAudiobook?
-    let onReceiveAudiobook: (IncomingAudiobook.ID) -> Void
-
-    init(
-        book: Book,
-        incomingAudiobook: IncomingAudiobook? = nil,
-        onReceiveAudiobook: @escaping (IncomingAudiobook.ID) -> Void = { _ in }
-    ) {
-        self.book = book
-        self.incomingAudiobook = incomingAudiobook
-        self.onReceiveAudiobook = onReceiveAudiobook
-    }
 
     @Environment(\.modelContext) var modelContext
     @Environment(\.colorScheme) var colorScheme
+    @Environment(\.libraryPresentationActive) private var libraryPresentationActive
     #if targetEnvironment(macCatalyst)
     @Environment(TipJar.self) var tipJar
+    @Environment(MacAudiobookHandoff.self) private var audiobookHandoff: MacAudiobookHandoff?
+    @State private var finishedLoadingBookID: UUID?
     #endif
 
     @State var segments: [TextSegment] = []
     @State var selectedSegmentID: String?
     @State var loadingSegments = true
     @State var loadError: String?
-    @State private var didFinishLoadingReader = false
-    @State private var receivedAudiobookIDs: Set<IncomingAudiobook.ID> = []
 
     /// The shared, app-owned engine (lives in `AudioCoordinator`). The
     /// computed `engine` below keeps every existing `engine.foo` call working
@@ -225,18 +214,24 @@ struct ReaderView: View {
     @State var paginationCache = PaginationCache()
 
     var body: some View {
+        let reader = applySyncBackupPanels(to: applyAlertsAndSheets(to: readerEventLayer))
+            .focusedSceneValue(\.readerModalActive, readerHasModal)
         #if targetEnvironment(macCatalyst)
-        applySyncBackupPanels(to: applyAlertsAndSheets(to: readerEventLayer))
+        reader
             .focusedSceneValue(\.readerCommands, readerCommands)
             .sheet(isPresented: $showChapterPicker) { chapterPickerSheet }
             .sheet(isPresented: $showSleepTimer) { sleepTimerSheet }
         #else
-        applySyncBackupPanels(to: applyAlertsAndSheets(to: readerEventLayer))
+        reader
         #endif
     }
 
     /// A modal owns its keyboard shortcuts while it is presented.
     var readerPresentationActive: Bool {
+        libraryPresentationActive || readerHasModal
+    }
+
+    private var readerHasModal: Bool {
         if showAudioImporter || pendingAudioParts != nil || attachError != nil
             || alignPromptMessage != nil || showRealignConfirmation || alignmentError != nil
             || persistError != nil || noteAnchor != nil || noteEditingExisting != nil
@@ -266,12 +261,7 @@ struct ReaderView: View {
     private var readerEventLayer: some View {
         readerLayout
             .background(Theme.canvas)
-            #if targetEnvironment(macCatalyst)
-            // The iPad-style navigation bar sits below the native window title.
-            .navigationTitle(UIDevice.current.userInterfaceIdiom == .mac ? book.title : "")
-            #else
             .navigationTitle(book.title)
-            #endif
         .background {
             // Engine ticks `currentTime` at 30 Hz; isolating the read
             // here keeps it out of `ReaderView.body`, which would
@@ -378,12 +368,11 @@ struct ReaderView: View {
         .task(id: book.id) {
             await loadEverything()
         }
-        .onChange(of: incomingAudiobook?.id, initial: true) { _, _ in
-            receiveIncomingAudiobook()
+        #if targetEnvironment(macCatalyst)
+        .onChange(of: readyIncomingAudiobook?.id, initial: true) { _, id in
+            if let id { receiveIncomingAudiobook(id: id) }
         }
-        .onChange(of: didFinishLoadingReader && !readerPresentationActive) { _, _ in
-            receiveIncomingAudiobook()
-        }
+        #endif
         .fileImporter(
             isPresented: $showAudioImporter,
             allowedContentTypes: audioContentTypes,
@@ -2196,7 +2185,9 @@ struct ReaderView: View {
     // MARK: - Loading
 
     func loadEverything() async {
-        didFinishLoadingReader = false
+        #if targetEnvironment(macCatalyst)
+        finishedLoadingBookID = nil
+        #endif
         await loadSegments()
         // Boundaries are computed immediately after segments land, BEFORE the
         // audio-load suspension point. The old tail-call position ran after
@@ -2213,7 +2204,9 @@ struct ReaderView: View {
         await loadAudioIfPresent()
         await loadAlignmentIfPresent()
         restoreProgress()
-        didFinishLoadingReader = true
+        #if targetEnvironment(macCatalyst)
+        if !Task.isCancelled { finishedLoadingBookID = book.id }
+        #endif
     }
 
     #if targetEnvironment(macCatalyst)
@@ -2608,9 +2601,17 @@ struct ReaderView: View {
             + AudiobookFormat.supportedExtensions.compactMap { UTType(filenameExtension: $0) }
     }
 
-    private func receiveIncomingAudiobook() {
-        guard didFinishLoadingReader, !readerPresentationActive, let incomingAudiobook,
-              receivedAudiobookIDs.insert(incomingAudiobook.id).inserted else { return }
+    #if targetEnvironment(macCatalyst)
+    private var readyIncomingAudiobook: IncomingAudiobook? {
+        guard let audiobookHandoff, audiobookHandoff.targetID == book.id,
+              let request = audiobookHandoff.request, finishedLoadingBookID == book.id,
+              !readerPresentationActive, alignment.canBeginBookFileOperation(for: book.id) else { return nil }
+        return request
+    }
+
+    private func receiveIncomingAudiobook(id: IncomingAudiobook.ID) {
+        guard let audiobookHandoff, let incomingAudiobook = readyIncomingAudiobook,
+              incomingAudiobook.id == id else { return }
         if loadError != nil || segments.isEmpty {
             attachError = "Open a readable book before attaching an audiobook."
         } else if incomingAudiobook.urls.isEmpty {
@@ -2618,8 +2619,9 @@ struct ReaderView: View {
         } else {
             attachAudio(incomingAudiobook.urls, retaining: incomingAudiobook)
         }
-        onReceiveAudiobook(incomingAudiobook.id)
+        audiobookHandoff.consume(id: id)
     }
+    #endif
 
     func handleAudioPicked(_ result: Result<[URL], Error>) {
         switch result {

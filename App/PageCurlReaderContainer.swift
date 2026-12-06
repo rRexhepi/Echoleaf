@@ -109,8 +109,12 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         let target = useSpread ? (safe / 2) * 2 : safe
         guard let firstShown = visible.first, firstShown != target else { return }
         let direction: UIPageViewController.NavigationDirection = target > firstShown ? .forward : .reverse
+        #if targetEnvironment(macCatalyst)
         let completion = animated ? context.coordinator.beginProgrammaticTurn() : nil
         setControllers(on: pvc, animated: animated, direction: direction, override: target, completion: completion)
+        #else
+        setControllers(on: pvc, animated: animated, direction: direction, override: target)
+        #endif
     }
 
     private func setControllers(
@@ -167,7 +171,9 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         /// One-shot — consumed by the next `updateUIViewController` so
         /// chapter picks and progress restore still snap.
         private var pendingAnimatedFlip = false
+        #if targetEnvironment(macCatalyst)
         private var isProgrammaticTurnInFlight = false
+        #endif
         /// True from `willTransitionTo` until `didFinishAnimating` — i.e.
         /// while a gesture-driven curl owns the page controller. Binding
         /// reconciliation must not call `setViewControllers` in that window.
@@ -201,8 +207,10 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
 
         @discardableResult
         func flipPage(forward: Bool) -> Bool {
-            guard isActive, !isUserTransitioning, !pendingAnimatedFlip,
-                  !isProgrammaticTurnInFlight else { return false }
+            guard isActive, !isUserTransitioning else { return false }
+            #if targetEnvironment(macCatalyst)
+            guard !pendingAnimatedFlip, !isProgrammaticTurnInFlight else { return false }
+            #endif
             // Spread mode steps by two from the normalized LEFT index — a ±1
             // step lands on the odd half of the same visible pair, which the
             // reconciler normalizes straight back: every other key press or
@@ -227,11 +235,13 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
             return v
         }
 
+        #if targetEnvironment(macCatalyst)
         func beginProgrammaticTurn() -> (Bool) -> Void {
             // A held arrow key can repeat while UIKit still owns the curl.
             isProgrammaticTurnInFlight = true
             return { [weak self] _ in self?.isProgrammaticTurnInFlight = false }
         }
+        #endif
 
         func pageViewController(
             _ pageViewController: UIPageViewController,
