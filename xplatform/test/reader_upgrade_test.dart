@@ -5,7 +5,6 @@ import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
@@ -16,31 +15,14 @@ import 'package:ink_and_echo/reader/reader_settings.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
 
+import 'reader_test_fonts.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory directory;
   late LibraryStore store;
 
-  setUpAll(() async {
-    final manifest =
-        jsonDecode(await rootBundle.loadString('FontManifest.json')) as List;
-    final bodyFamilies = {for (final font in ReaderFont.values) font.family};
-    for (final entry in manifest.cast<Map<String, dynamic>>()) {
-      final family = entry['family'] as String;
-      if (!bodyFamilies.contains(family)) continue;
-      final loader = FontLoader(family);
-      for (final font in entry['fonts'] as List) {
-        loader.addFont(rootBundle.load(font['asset'] as String));
-      }
-      await loader.load();
-      bodyFamilies.remove(family);
-    }
-    expect(
-      bodyFamilies,
-      isEmpty,
-      reason: 'Every reading font must be bundled.',
-    );
-  });
+  setUpAll(loadReaderTestFonts);
 
   setUp(() {
     directory = Directory.systemTemp.createTempSync('echoleaf_reader_upgrade_');
@@ -56,6 +38,7 @@ void main() {
   Future<void> openReader(
     WidgetTester tester, {
     required Size viewport,
+    TargetPlatform platform = TargetPlatform.android,
     ReaderSettings settings = const ReaderSettings(),
     int wordIndex = 0,
     StoredBook? book,
@@ -71,7 +54,7 @@ void main() {
       RepaintBoundary(
         key: screenshot,
         child: MaterialApp(
-          theme: buildTheme(Brightness.light),
+          theme: buildTheme(Brightness.light).copyWith(platform: platform),
           home: ReaderScreen(
             store: store,
             book: book ?? _bookAt(wordIndex),
@@ -100,6 +83,9 @@ void main() {
           await openReader(
             tester,
             viewport: entry.value,
+            platform: entry.key.contains('desktop')
+                ? TargetPlatform.windows
+                : TargetPlatform.android,
             settings: ReaderSettings(theme: theme),
             screenshot: screenshot,
           );
@@ -198,6 +184,22 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('phone landscape stays single-page at the smallest text size', (
+    tester,
+  ) async {
+    await openReader(
+      tester,
+      viewport: const Size(915, 412),
+      settings: const ReaderSettings(size: 14),
+    );
+    expect(
+      tester.widget<CurlPageView>(find.byType(CurlPageView)).spread,
+      isFalse,
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('the footer cycles between time left and chapter page', (
     tester,
   ) async {
@@ -284,7 +286,11 @@ void main() {
   testWidgets('hover reveals paragraph actions and right-click opens them', (
     tester,
   ) async {
-    await openReader(tester, viewport: viewports['desktop']!);
+    await openReader(
+      tester,
+      viewport: viewports['desktop']!,
+      platform: TargetPlatform.linux,
+    );
     final actionButton = find.byTooltip('Paragraph actions');
     expect(actionButton, findsNothing);
 

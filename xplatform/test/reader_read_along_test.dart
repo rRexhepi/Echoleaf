@@ -15,12 +15,15 @@ import 'package:ink_and_echo/reader/curl_page_view.dart';
 import 'package:ink_and_echo/reader/page_turn_mode.dart';
 import 'package:ink_and_echo/reader/read_along_tracker.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
+import 'package:ink_and_echo/reader/reader_settings.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
 
-const _kAmberUnderline = Color.fromARGB(255, 199, 151, 63);
-const _kWordTintLight = Color.fromARGB(255, 250, 221, 138);
-const _kWordTintDark = Color.fromARGB(255, 120, 100, 62);
+import 'reader_test_fonts.dart';
+
+const _kAmberUnderline = Color(0xFFA67626);
+const _kWordTintLight = Color(0xFFEBD39C);
+const _kWordTintDark = Color(0xFF5A4622);
 
 class _FakeAudioPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   bool _ready = true;
@@ -310,6 +313,8 @@ List<({ReadAlongLayerPainter word, ReadAlongLayerPainter sentence})>
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(loadReaderTestFonts);
   late Directory tempDir;
   late _CountingLibraryStore store;
   late _FakeAudioPlayer player;
@@ -321,6 +326,7 @@ void main() {
   });
 
   tearDown(() async {
+    activeReaderSettings.value = const ReaderSettings();
     await player.dispose();
     if (tempDir.existsSync()) {
       tempDir.deleteSync(recursive: true);
@@ -351,7 +357,7 @@ void main() {
       );
 
   testWidgets(
-      'default readAlongMode is sentence and paints Apple amber underline',
+      'default readAlongMode is sentence and paints the Paper underline',
       (tester) async {
     final segments = const [
       TextSegment(
@@ -392,7 +398,7 @@ void main() {
   });
 
   testWidgets(
-      'word mode paints Apple light/dark word tint and off mode clears highlight',
+      'word mode paints Paper and Dark word tints and off mode clears highlight',
       (tester) async {
     final segments = const [
       TextSegment(
@@ -428,6 +434,7 @@ void main() {
     expect(p.sentence.activeHighlightedText, isNull);
 
     // Dark theme word mode.
+    activeReaderSettings.value = const ReaderSettings(theme: ReaderTheme.dark);
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
         store: store,

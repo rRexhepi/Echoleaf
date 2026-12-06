@@ -21,6 +21,8 @@ import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
 
+import 'reader_test_fonts.dart';
+
 class _FakeAudioPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   bool _playing = false;
   Duration _position = Duration.zero;
@@ -192,6 +194,8 @@ double _singlePageMaxScrollExtent(WidgetTester tester) {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(loadReaderTestFonts);
   late Directory tempDir;
   late LibraryStore store;
   late _FakeAudioPlayer player;
