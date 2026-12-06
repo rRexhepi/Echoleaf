@@ -388,7 +388,7 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
             } catch {
                 downloads.errorMessage = "Echoleaf couldn’t save the cancellation from iPhone."
             }
-        case .installResult:
+        case .installResult, .removed:
             break
         }
     }

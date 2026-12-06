@@ -19,6 +19,7 @@ final class WatchDownloads {
         var receipts: [UUID: Receipt] = [:]
         var generations: [UUID: UInt64] = [:]
         var removedThrough: [UUID: UInt64] = [:]
+        var pendingRemovals: [WatchDownloadMetadata]?
     }
 
     struct Incoming: Sendable {
@@ -81,9 +82,19 @@ final class WatchDownloads {
             listening = try WatchListeningLedger(fileURL: root.appending(path: "Positions.json"))
             transferLedger = try WatchTransferLedger(fileURL: root.appending(path: "Transfers.json"))
             for event in receiver.events {
-                if case .cancel = event { try transferLedger.apply(event) }
+                switch event {
+                case .cancel, .removed: try transferLedger.apply(event)
+                default: break
+                }
             }
             try WatchDownloadPackage.cleanInterruptedInstalls(in: installedRoot)
+            for removal in receiver.pendingRemovals ?? [] {
+                do {
+                    try finishRemoval(removal)
+                } catch {
+                    errorMessage = "Echoleaf couldn’t finish removing a download. Reopen the app to retry."
+                }
+            }
             try restoreDownloads()
             storageReady = true
             let files = try FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil)
@@ -167,7 +178,8 @@ final class WatchDownloads {
                     !incoming.contains(where: { $0.metadata.transferID == snapshot.id }) {
                     try transferLedger.update(WatchTransferSnapshot(
                         id: snapshot.id, generation: snapshot.generation, audio: snapshot.audio,
-                        book: snapshot.book, phase: .failed, progress: snapshot.progress
+                        book: snapshot.book, phase: .failed, progress: snapshot.progress,
+                        problem: snapshot.audio == nil ? nil : .transferInterrupted
                     ))
                 }
             }
@@ -233,21 +245,49 @@ final class WatchDownloads {
     }
 
     func remove(_ download: WatchInstalledDownload) {
-        let manifest = download.manifest
-        guard storageReady else { return }
+        let metadata = download.manifest.metadata
+        guard storageReady, books.contains(where: { $0.manifest.metadata == metadata }) else { return }
         do {
+            // Keep the exact removal intent across a restart between deletion and outbox save.
             var next = receiver
-            next.removedThrough[manifest.book.id] = max(next.removedThrough[manifest.book.id] ?? 0, manifest.generation)
-            try save(next)
-            willRemove?(download)
-            books.removeAll { $0.manifest.transferID == manifest.transferID }
-            // A previously superseded directory can remain after an interrupted replacement.
-            for stored in try WatchDownloadPackage.installed(in: installedRoot) where
-                stored.manifest.book.id == manifest.book.id && stored.manifest.generation <= manifest.generation {
-                try WatchDownloadPackage.remove(stored)
+            let pending = next.pendingRemovals ?? []
+            if !pending.contains(metadata) {
+                next.pendingRemovals = pending + [metadata]
+                try save(next)
             }
+            willRemove?(download)
+            try finishRemoval(metadata)
         } catch {
-            errorMessage = "Echoleaf couldn’t remove all of this download’s files."
+            errorMessage = "Echoleaf couldn’t finish removing this download. Reopen the app to retry."
+        }
+    }
+
+    private func finishRemoval(_ metadata: WatchDownloadMetadata) throws {
+        let directory = installedRoot.appending(path: metadata.transferID.uuidString, directoryHint: .isDirectory)
+        do {
+            try FileManager.default.removeItem(at: directory)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            // A previous attempt may already have removed the directory.
+        }
+        books.removeAll { $0.manifest.metadata == metadata }
+        let bookID = metadata.audio.bookID
+        let event = WatchOfflineEvent.removed(audio: metadata.audio, transferID: metadata.transferID)
+        var next = receiver
+        next.removedThrough[bookID] = max(next.removedThrough[bookID] ?? 0, metadata.generation)
+        next.pendingRemovals?.removeAll { $0 == metadata }
+        next.events.removeAll {
+            if case .installResult(let audio, let id, _) = $0 { return audio == metadata.audio && id == metadata.transferID }
+            return false
+        }
+        if !next.events.contains(event) { next.events.append(event) }
+        try save(next)
+        _ = try? transferLedger.apply(event)
+        eventsReady?()
+        // A superseded copy may remain after an interrupted replacement.
+        if let installed = try? WatchDownloadPackage.installed(in: installedRoot) {
+            for stored in installed where stored.manifest.book.id == bookID && stored.manifest.generation < metadata.generation {
+                try? WatchDownloadPackage.remove(stored)
+            }
         }
     }
 
@@ -347,6 +387,7 @@ final class WatchDownloads {
         for download in all.sorted(by: { $0.manifest.generation > $1.manifest.generation }) {
             let manifest = download.manifest
             let bookID = manifest.book.id
+            if isPendingRemoval(manifest.metadata) { continue }
             if books.contains(where: { $0.manifest.book.id == bookID }) ||
                 manifest.generation <= (receiver.removedThrough[bookID] ?? 0) {
                 try? WatchDownloadPackage.remove(download)
@@ -391,18 +432,31 @@ final class WatchDownloads {
     private func localResult(for metadata: WatchDownloadMetadata) -> WatchInstallResult? {
         let bookID = metadata.audio.bookID
         let transferID = metadata.transferID
+        if transferLedger.isCancelled(bookID: bookID, transferID: transferID, sourceDigest: metadata.audio.sourceDigest) ||
+            metadata.generation < generation(for: bookID) ||
+            metadata.generation <= (receiver.removedThrough[bookID] ?? 0) || isPendingRemoval(metadata) {
+            return .cancelled
+        }
+        if let snapshot = transferLedger.snapshot(for: bookID), snapshot.id == transferID {
+            guard snapshot.generation == metadata.generation, snapshot.audio == nil || snapshot.audio == metadata.audio else {
+                return .failed
+            }
+            if snapshot.phase == .removed || snapshot.phase == .sourceChanged { return .cancelled }
+            if snapshot.phase == .failed {
+                guard snapshot.problem == .transferInterrupted, snapshot.audio == metadata.audio else { return .failed }
+                // Only a local install receipt can settle an ambiguous transport failure.
+            }
+        }
         if let receipt = receiver.receipts[transferID] {
             return receipt.matches(metadata) ? receipt.result : .failed
         }
-        if transferLedger.isCancelled(bookID: bookID, transferID: transferID, sourceDigest: metadata.audio.sourceDigest) ||
-            metadata.generation < generation(for: bookID) ||
-            metadata.generation <= (receiver.removedThrough[bookID] ?? 0) {
-            return .cancelled
-        }
-        if let snapshot = transferLedger.snapshot(for: bookID), snapshot.id == transferID, snapshot.phase == .failed {
-            return .failed
-        }
         return nil
+    }
+
+    private func isPendingRemoval(_ metadata: WatchDownloadMetadata) -> Bool {
+        receiver.pendingRemovals?.contains {
+            $0.audio.bookID == metadata.audio.bookID && metadata.generation <= $0.generation
+        } == true
     }
 
     private func finish(_ file: Incoming, result: WatchInstallResult) {
@@ -426,6 +480,13 @@ final class WatchDownloads {
 
     private func complete(_ metadata: WatchDownloadMetadata, result: WatchInstallResult) throws {
         let event = WatchOfflineEvent.installResult(audio: metadata.audio, transferID: metadata.transferID, result: result)
+        if let snapshot = transferLedger.snapshot(for: metadata.audio.bookID), snapshot.id == metadata.transferID,
+           snapshot.generation != metadata.generation || (snapshot.audio != nil && snapshot.audio != metadata.audio) {
+            return
+        }
+        if metadata.generation <= (receiver.removedThrough[metadata.audio.bookID] ?? 0) || isPendingRemoval(metadata) {
+            return
+        }
         if let receipt = receiver.receipts[metadata.transferID], !receipt.matches(metadata) {
             try queue(event)
             eventsReady?()

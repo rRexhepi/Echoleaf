@@ -106,8 +106,8 @@ private struct WatchRemoteView: View {
                 switch remote.status {
                 case .connecting: ProgressView("Connecting to iPhone…")
                 case .disconnected:
-                    WatchMessage(title: "iPhone Out of Reach", icon: "iphone.slash",
-                                 detail: "Open Library to play a download on Apple Watch.")
+                    WatchMessage(title: "Can’t Reach iPhone", icon: "iphone.slash",
+                                 detail: "Play a download from Library.")
                 case .incompatible:
                     WatchMessage(title: "Update Echoleaf", icon: "arrow.down.circle",
                                  detail: "Update Echoleaf on your iPhone and Apple Watch to reconnect.")
@@ -178,7 +178,9 @@ private struct WatchRemoteView: View {
 
     @ViewBuilder
     private var transferSection: some View {
-        let transfers = remote.downloads.transfers.filter { !$0.phase.isTerminal || $0.phase == .failed }
+        let transfers = remote.downloads.transfers.filter {
+            !$0.phase.isTerminal || $0.phase == .failed || $0.phase == .sourceChanged
+        }
         let preparing = (remote.library ?? []).filter { remote.preparing[$0.id] != nil }
         if !transfers.isEmpty || !preparing.isEmpty {
             Section("Transfers") {
@@ -194,12 +196,19 @@ private struct WatchRemoteView: View {
                 ForEach(transfers) { transfer in
                     VStack(alignment: .leading, spacing: 5) {
                         Text(transfer.book.title).lineLimit(2)
-                        if transfer.phase == .failed {
-                            Text("Download failed").font(.caption2).foregroundStyle(.secondary)
-                            Button("Try Again") { remote.sendToWatch(transfer.book) }
-                                .disabled(remote.controlsDisabled || remote.preparing[transfer.book.id] != nil)
-                                .font(.caption2)
-                        } else {
+                        switch transfer.phase {
+                        case .failed:
+                            if transfer.problem == .openIPhone {
+                                Text("Open Echoleaf on iPhone to retry.")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            } else {
+                                Text("Download failed").font(.caption2).foregroundStyle(.secondary)
+                                retryDownload(transfer.book, title: "Try Again")
+                            }
+                        case .sourceChanged:
+                            Text("Audiobook changed on iPhone.").font(.caption2).foregroundStyle(.secondary)
+                            retryDownload(transfer.book, title: "Send Updated Copy")
+                        case .preparing, .transferring, .installing:
                             TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                                 let progress = remote.downloads.installProgress(for: transfer)
                                 ProgressView(value: progress) {
@@ -207,11 +216,19 @@ private struct WatchRemoteView: View {
                                 }
                             }
                             cancelButton(bookID: transfer.book.id, transferID: transfer.id, digest: transfer.audio?.sourceDigest)
+                        case .installed, .cancelled, .removed:
+                            EmptyView()
                         }
                     }
                 }
             }
         }
+    }
+
+    private func retryDownload(_ book: WatchBookSummary, title: String) -> some View {
+        Button(title) { remote.sendToWatch(book) }
+            .disabled(remote.controlsDisabled || remote.preparing[book.id] != nil)
+            .font(.caption2)
     }
 
     private func cancelButton(bookID: UUID, transferID: UUID, digest: String?) -> some View {
@@ -272,6 +289,8 @@ private struct WatchRemoteView: View {
         case .installed: "Downloaded"
         case .failed: "Download failed"
         case .cancelled: "Cancelled"
+        case .removed: "Removed"
+        case .sourceChanged: "Audiobook changed"
         }
     }
 }
@@ -526,8 +545,8 @@ private struct WatchMessage: View {
     var body: some View {
         VStack(spacing: 6) {
             Image(systemName: icon).font(.title3).foregroundStyle(watchAccent).accessibilityHidden(true)
-            Text(title).font(.headline)
-            Text(detail).font(.footnote).foregroundStyle(.secondary)
+            Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
+            Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, 7)
