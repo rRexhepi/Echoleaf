@@ -159,6 +159,10 @@ final class WatchDownloads {
         do {
             for snapshot in snapshots {
                 guard snapshot.generation >= generation(for: snapshot.book.id) else { continue }
+                // The Watch can verify an owned package after an ambiguous sender error.
+                if snapshot.id == activeInstall, snapshot.phase == .failed, snapshot.problem == .transferInterrupted {
+                    continue
+                }
                 if snapshot.generation > transferLedger.generation(for: snapshot.book.id) {
                     try transferLedger.begin(snapshot)
                 } else {
