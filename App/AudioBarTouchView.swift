@@ -31,9 +31,6 @@ struct AudioBarTouchView: View {
     /// popping the reader and fires from the lock screen.
     @Environment(AudioCoordinator.self) private var audio
 
-    private let rates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
-    private let sleepMinutes = [15, 30, 45, 60]
-
     /// Value-change triggers for `.sensoryFeedback`. Local counters (not
     /// `engine.rate`/`currentTime`) so only the bar the user actually tapped
     /// buzzes — the expanded sheet overlays the compact bar, and both watch
@@ -89,15 +86,15 @@ struct AudioBarTouchView: View {
                 // without expanding the sheet. Tight spacing (buttons keep
                 // their 44 pt targets) leaves ~180 pt of scrubber at 375 pt.
                 HStack(spacing: 2) {
-                    skipButton(seconds: -15, symbol: "gobackward.15")
-                    skipButton(seconds: 15, symbol: "goforward.15")
+                    skipButton(seconds: -AudioEngine.skipInterval, symbol: "gobackward.15")
+                    skipButton(seconds: AudioEngine.skipInterval, symbol: "goforward.15")
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
                 if !compact {
                     HStack(spacing: 8) {
-                        skipButton(seconds: -15, symbol: "gobackward.15")
-                        skipButton(seconds: 15, symbol: "goforward.15")
+                        skipButton(seconds: -AudioEngine.skipInterval, symbol: "gobackward.15")
+                        skipButton(seconds: AudioEngine.skipInterval, symbol: "goforward.15")
                         Spacer(minLength: 0)
                     }
                 }
@@ -261,13 +258,9 @@ struct AudioBarTouchView: View {
 
     private var rateMenu: some View {
         Menu {
-            ForEach(rates, id: \.self) { rate in
+            ForEach(AudioCoordinator.playbackRates, id: \.self) { rate in
                 Button {
-                    engine.setRate(rate)
-                    UserDefaults.standard.set(Double(rate), forKey: AppSettings.playbackRateKey)
-                    // A deliberate rate pick ends a shadowing session — the
-                    // user is steering playback themselves now.
-                    audio.disarmShadowing()
+                    audio.setPlaybackRate(rate)
                     rateTapCount += 1
                 } label: {
                     HStack {
@@ -302,7 +295,7 @@ struct AudioBarTouchView: View {
                     }
                 }
             }
-            ForEach(sleepMinutes, id: \.self) { minutes in
+            ForEach(AudioCoordinator.sleepMinutes, id: \.self) { minutes in
                 Button("\(minutes) min") {
                     audio.setSleepTimer(minutes: minutes)
                 }
