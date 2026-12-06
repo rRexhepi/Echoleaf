@@ -69,11 +69,6 @@ extension InkAndEchoThemeExt on BuildContext {
   }
 }
 
-/// Body type prefers Charter / Iowan Old Style / Georgia (the same fall-back
-/// chain the design handoff calls for on non-Apple platforms). On Android
-/// none of those ship by default, so we land on the system serif.
-const _bodySerifFallback = ['Charter', 'Iowan Old Style', 'Georgia', 'serif'];
-
 ThemeData buildTheme(Brightness brightness) {
   final c = brightness == Brightness.dark
       ? InkAndEchoColors.dark
@@ -100,7 +95,6 @@ ThemeData buildTheme(Brightness brightness) {
       centerTitle: true,
       titleTextStyle: TextStyle(
         color: c.ink,
-        fontFamilyFallback: _bodySerifFallback,
         fontSize: 17,
         fontWeight: FontWeight.w500,
       ),
@@ -108,7 +102,6 @@ ThemeData buildTheme(Brightness brightness) {
     textTheme: base.textTheme.apply(
       bodyColor: c.ink,
       displayColor: c.ink,
-      fontFamilyFallback: _bodySerifFallback,
     ),
     dividerColor: c.hairline,
     iconTheme: IconThemeData(color: c.inkSoft),

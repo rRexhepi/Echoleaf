@@ -453,15 +453,46 @@ void main() {
       expect(find.text('Atkinson'), findsOneWidget);
       expect(find.text('18 pt'), findsOneWidget);
 
-      // Font cards preview their own bundled families; chrome keeps UI font.
+      // Font cards and swatch/size previews use bundled reading faces; chrome
+      // keeps the system UI font with no serif fallback.
       final literataText = tester.widget<Text>(find.text('Literata'));
       final sourceSerifText = tester.widget<Text>(find.text('Source Serif'));
       final atkinsonText = tester.widget<Text>(find.text('Atkinson'));
       final themeHeading = tester.widget<Text>(find.text('THEME'));
+      final paperLabel = tester.widget<Text>(find.text('Paper'));
+      final narrowLabel = tester.widget<Text>(find.text('Narrow'));
+      final swatchPreview = tester.widget<Text>(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey<String>('reader_theme_swatch_paper')),
+              matching: find.text('Aa'),
+            )
+            .first,
+      );
       expect(literataText.style?.fontFamily, 'Literata');
+      expect(literataText.style?.fontFamilyFallback, ReaderFont.literata.fallbackFamilies);
       expect(sourceSerifText.style?.fontFamily, 'Source Serif 4');
+      expect(sourceSerifText.style?.fontFamilyFallback, ReaderFont.sourceSerif.fallbackFamilies);
       expect(atkinsonText.style?.fontFamily, 'Atkinson Hyperlegible Next');
+      expect(atkinsonText.style?.fontFamilyFallback, ReaderFont.atkinson.fallbackFamilies);
+      expect(swatchPreview.style?.fontFamily, 'Literata');
+      expect(swatchPreview.style?.fontFamilyFallback, ReaderFont.literata.fallbackFamilies);
       expect(themeHeading.style?.fontFamily, isNull);
+      expect(themeHeading.style?.fontFamilyFallback, isNull);
+      expect(paperLabel.style?.fontFamily, isNull);
+      expect(paperLabel.style?.fontFamilyFallback, isNull);
+      expect(narrowLabel.style?.fontFamily, isNull);
+      expect(narrowLabel.style?.fontFamilyFallback, isNull);
+
+      // Default 1.0x mockup keeps Line spacing and Margins side-by-side.
+      final spacingRect = tester.getRect(
+        find.byKey(const ValueKey<String>('reader_line_spacing_section')),
+      );
+      final marginsRect = tester.getRect(
+        find.byKey(const ValueKey<String>('reader_margins_section')),
+      );
+      expect(marginsRect.top, closeTo(spacingRect.top, 1.0));
+      expect(marginsRect.left, greaterThan(spacingRect.right));
 
       // Change theme -> Sepia.
       await tester.tap(find.text('Sepia'));
@@ -663,6 +694,104 @@ void main() {
 
       expect(activeReaderSettings.value, const ReaderSettings());
       expect(activeReaderSettings.value.theme, ReaderTheme.paper);
+    });
+
+    test('buildTheme keeps system UI font without legacy serif fallback', () {
+      for (final brightness in Brightness.values) {
+        final theme = buildTheme(brightness);
+        expect(theme.appBarTheme.titleTextStyle?.fontFamily, isNull);
+        expect(theme.appBarTheme.titleTextStyle?.fontFamilyFallback, isNull);
+        expect(theme.textTheme.bodyMedium?.fontFamilyFallback, isNull);
+        expect(theme.textTheme.bodyLarge?.fontFamilyFallback, isNull);
+        expect(theme.textTheme.titleMedium?.fontFamilyFallback, isNull);
+        expect(theme.textTheme.labelLarge?.fontFamilyFallback, isNull);
+      }
+    });
+
+    testWidgets(
+        'showReaderSettingsSheet scales and stacks segmented rows at large accessibility text sizes without FittedBox',
+        (tester) async {
+      final previous = activeReaderSettings.value;
+      addTearDown(() => activeReaderSettings.value = previous);
+      activeReaderSettings.value = const ReaderSettings(
+        font: ReaderFont.atkinson,
+      );
+
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      for (final scale in [2.0, 2.5]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.dark).copyWith(
+              platform: TargetPlatform.android,
+            ),
+            home: MediaQuery(
+              data: MediaQueryData(
+                size: const Size(390, 844),
+                textScaler: TextScaler.linear(scale),
+              ),
+              child: const Scaffold(
+                body: ReaderSettingsSheet(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull, reason: 'scale=$scale');
+        expect(find.byType(FittedBox), findsNothing, reason: 'scale=$scale');
+
+        final spacingRect = tester.getRect(
+          find.byKey(const ValueKey<String>('reader_line_spacing_section')),
+        );
+        final marginsRect = tester.getRect(
+          find.byKey(const ValueKey<String>('reader_margins_section')),
+        );
+        expect(
+          marginsRect.top,
+          greaterThan(spacingRect.bottom - 1),
+          reason: 'Line spacing and Margins should stack at scale=$scale',
+        );
+
+        // Selected reading face still previews inside Aa swatch and size buttons.
+        final swatchPreview = tester.widget<Text>(
+          find
+              .descendant(
+                of: find.byKey(
+                  const ValueKey<String>('reader_theme_swatch_paper'),
+                ),
+                matching: find.text('Aa'),
+              )
+              .first,
+        );
+        expect(swatchPreview.style?.fontFamily, 'Atkinson Hyperlegible Next');
+        expect(
+          swatchPreview.style?.fontFamilyFallback,
+          ReaderFont.atkinson.fallbackFamilies,
+        );
+
+        // Segment height grows past the 34 px default minimum instead of shrinking.
+        final narrowHeight = tester.getSize(find.text('Narrow')).height;
+        expect(
+          narrowHeight,
+          greaterThan(22.0),
+          reason: 'Margins label should render at scaled size at scale=$scale',
+        );
+      }
+
+      // Segmented controls remain interactive at 2.5x text scale.
+      await tester.ensureVisible(find.text('1.7'));
+      await tester.tap(find.text('1.7'));
+      await tester.pumpAndSettle();
+      expect(activeReaderSettings.value.lineSpacing, 1.7);
+
+      await tester.ensureVisible(find.text('Wide'));
+      await tester.tap(find.text('Wide'));
+      await tester.pumpAndSettle();
+      expect(activeReaderSettings.value.margins, ReaderMargins.wide);
     });
   });
 }

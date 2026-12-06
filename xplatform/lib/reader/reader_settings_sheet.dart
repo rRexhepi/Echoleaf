@@ -124,6 +124,7 @@ class ReaderSettingsSheet extends StatelessWidget {
                       _ThemeSwatchRow(
                         selected: settings.theme,
                         fontFamily: settings.font.family,
+                        fontFamilyFallback: settings.font.fallbackFamilies,
                         palette: palette,
                         platformBrightness: platformBrightness,
                         onSelected: (theme) =>
@@ -144,6 +145,7 @@ class ReaderSettingsSheet extends StatelessWidget {
                       _SizeControl(
                         size: effectiveSize,
                         fontFamily: settings.font.family,
+                        fontFamilyFallback: settings.font.fallbackFamilies,
                         palette: palette,
                         onPreviewChanged: (nextSize) =>
                             _preview(settings.copyWith(size: nextSize)),
@@ -154,7 +156,12 @@ class ReaderSettingsSheet extends StatelessWidget {
                       ),
                       LayoutBuilder(
                         builder: (context, constraints) {
+                          final textScale =
+                              MediaQuery.textScalerOf(context).scale(13) / 13.0;
                           final lineSpacingSection = Column(
+                            key: const ValueKey<String>(
+                              'reader_line_spacing_section',
+                            ),
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               _SectionHeading(
@@ -173,6 +180,9 @@ class ReaderSettingsSheet extends StatelessWidget {
                             ],
                           );
                           final marginsSection = Column(
+                            key: const ValueKey<String>(
+                              'reader_margins_section',
+                            ),
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               _SectionHeading('Margins', palette: palette),
@@ -186,7 +196,8 @@ class ReaderSettingsSheet extends StatelessWidget {
                               ),
                             ],
                           );
-                          if (constraints.maxWidth < 310) {
+                          if (constraints.maxWidth <
+                              310 * textScale.clamp(1.0, 2.5)) {
                             return Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [lineSpacingSection, marginsSection],
@@ -263,17 +274,22 @@ class _SectionHeading extends StatelessWidget {
       padding: EdgeInsets.only(top: topMargin, bottom: 8),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
         children: [
-          Text(
-            label.toUpperCase(),
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.72,
-              color: palette.muted,
+          Flexible(
+            child: Text(
+              label.toUpperCase(),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.72,
+                color: palette.muted,
+              ),
             ),
           ),
-          if (trailing != null)
+          if (trailing != null) ...[
+            const SizedBox(width: 8),
             Text(
               trailing!,
               style: TextStyle(
@@ -282,6 +298,7 @@ class _SectionHeading extends StatelessWidget {
                 color: palette.muted,
               ),
             ),
+          ],
         ],
       ),
     );
@@ -291,6 +308,7 @@ class _SectionHeading extends StatelessWidget {
 class _ThemeSwatchRow extends StatelessWidget {
   final ReaderTheme selected;
   final String fontFamily;
+  final List<String> fontFamilyFallback;
   final ReaderPalette palette;
   final Brightness platformBrightness;
   final ValueChanged<ReaderTheme> onSelected;
@@ -298,6 +316,7 @@ class _ThemeSwatchRow extends StatelessWidget {
   const _ThemeSwatchRow({
     required this.selected,
     required this.fontFamily,
+    required this.fontFamilyFallback,
     required this.palette,
     required this.platformBrightness,
     required this.onSelected,
@@ -305,12 +324,41 @@ class _ThemeSwatchRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scaledLabelSize = MediaQuery.textScalerOf(context).scale(11);
     return LayoutBuilder(
       builder: (context, constraints) {
         final count = ReaderTheme.values.length;
         // Each swatch adds 2 * (2.5 padding + 2.5 border) = 10 px for the
         // selection ring around the inner circle.
         const ringOverhead = 10.0;
+        final useWrap = scaledLabelSize > 14.0 || constraints.maxWidth < 290;
+        if (useWrap) {
+          final columns = constraints.maxWidth < 240 ? 2 : 3;
+          final itemWidth = (constraints.maxWidth - (columns - 1) * 8) / columns;
+          const diameter = 46.0;
+          return Wrap(
+            spacing: 8,
+            runSpacing: 12,
+            children: [
+              for (final theme in ReaderTheme.values)
+                SizedBox(
+                  width: itemWidth,
+                  child: Center(
+                    child: _ThemeSwatch(
+                      theme: theme,
+                      selected: theme == selected,
+                      diameter: diameter,
+                      fontFamily: fontFamily,
+                      fontFamilyFallback: fontFamilyFallback,
+                      activePalette: palette,
+                      platformBrightness: platformBrightness,
+                      onTap: () => onSelected(theme),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        }
         final slotWidth = constraints.maxWidth / count;
         final diameter = (slotWidth - ringOverhead - 4.0).clamp(32.0, 48.0);
         return Row(
@@ -323,6 +371,7 @@ class _ThemeSwatchRow extends StatelessWidget {
                     selected: theme == selected,
                     diameter: diameter,
                     fontFamily: fontFamily,
+                    fontFamilyFallback: fontFamilyFallback,
                     activePalette: palette,
                     platformBrightness: platformBrightness,
                     onTap: () => onSelected(theme),
@@ -341,6 +390,7 @@ class _ThemeSwatch extends StatelessWidget {
   final bool selected;
   final double diameter;
   final String fontFamily;
+  final List<String> fontFamilyFallback;
   final ReaderPalette activePalette;
   final Brightness platformBrightness;
   final VoidCallback onTap;
@@ -350,6 +400,7 @@ class _ThemeSwatch extends StatelessWidget {
     required this.selected,
     required this.diameter,
     required this.fontFamily,
+    required this.fontFamilyFallback,
     required this.activePalette,
     required this.platformBrightness,
     required this.onTap,
@@ -375,8 +426,10 @@ class _ThemeSwatch extends StatelessWidget {
       ),
       child: Text(
         'Aa',
+        textScaler: TextScaler.noScaling,
         style: TextStyle(
           fontFamily: fontFamily,
+          fontFamilyFallback: fontFamilyFallback,
           fontSize: 16,
           fontWeight: FontWeight.w500,
           color: preview.ink,
@@ -407,16 +460,13 @@ class _ThemeSwatch extends StatelessWidget {
               child: circle,
             ),
             const SizedBox(height: 4),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                theme.label,
-                maxLines: 1,
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                  color: selected ? activePalette.ink : activePalette.muted,
-                ),
+            Text(
+              theme.label,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                color: selected ? activePalette.ink : activePalette.muted,
               ),
             ),
           ],
@@ -439,6 +489,23 @@ class _FontGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scaledTitle = MediaQuery.textScalerOf(context).scale(17);
+    if (scaledTitle > 25.5) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < ReaderFont.values.length; i++) ...[
+            if (i > 0) const SizedBox(height: 8),
+            _FontCard(
+              font: ReaderFont.values[i],
+              selected: selected == ReaderFont.values[i],
+              palette: palette,
+              onTap: () => onSelected(ReaderFont.values[i]),
+            ),
+          ],
+        ],
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -518,7 +585,7 @@ class _FontCard extends StatelessWidget {
               children: [
                 Text(
                   font.label,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontFamily: font.family,
@@ -530,7 +597,7 @@ class _FontCard extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   font.subtitle,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 11,
@@ -549,6 +616,7 @@ class _FontCard extends StatelessWidget {
 class _SizeControl extends StatelessWidget {
   final double size;
   final String fontFamily;
+  final List<String> fontFamilyFallback;
   final ReaderPalette palette;
   final ValueChanged<double> onPreviewChanged;
   final ValueChanged<double> onCommitted;
@@ -556,6 +624,7 @@ class _SizeControl extends StatelessWidget {
   const _SizeControl({
     required this.size,
     required this.fontFamily,
+    required this.fontFamilyFallback,
     required this.palette,
     required this.onPreviewChanged,
     required this.onCommitted,
@@ -586,8 +655,10 @@ class _SizeControl extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
               child: Text(
                 'A',
+                textScaler: TextScaler.noScaling,
                 style: TextStyle(
                   fontFamily: fontFamily,
+                  fontFamilyFallback: fontFamilyFallback,
                   fontSize: 15,
                   color: canDecrease ? palette.ink : palette.muted,
                 ),
@@ -643,8 +714,10 @@ class _SizeControl extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
               child: Text(
                 'A',
+                textScaler: TextScaler.noScaling,
                 style: TextStyle(
                   fontFamily: fontFamily,
+                  fontFamilyFallback: fontFamilyFallback,
                   fontSize: 24,
                   color: canIncrease ? palette.ink : palette.muted,
                 ),
@@ -672,30 +745,81 @@ class _SegmentedRow<T> extends StatelessWidget {
     required this.onSelected,
   });
 
+  double _maxLabelWidth(BuildContext context) {
+    final textScaler = MediaQuery.textScalerOf(context);
+    final textDirection = Directionality.of(context);
+    final baseStyle = DefaultTextStyle.of(context).style.copyWith(
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+    );
+    var maxWidth = 0.0;
+    for (final value in values) {
+      final painter = TextPainter(
+        text: TextSpan(text: labelOf(value), style: baseStyle),
+        textDirection: textDirection,
+        textScaler: textScaler,
+        maxLines: 1,
+      )..layout();
+      if (painter.width > maxWidth) {
+        maxWidth = painter.width;
+      }
+      painter.dispose();
+    }
+    return maxWidth;
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: palette.line),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Row(
-        children: [
-          for (var i = 0; i < values.length; i++) ...[
-            if (i > 0)
-              Container(width: 1, height: 34, color: palette.line),
-            Expanded(
-              child: _SegmentItem(
-                label: labelOf(values[i]),
-                selected: values[i] == selected,
-                palette: palette,
-                onTap: () => onSelected(values[i]),
-              ),
-            ),
-          ],
-        ],
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Subtract the 2 px outer border and 1 px dividers between segments.
+        final innerWidth =
+            (constraints.maxWidth - 2 - (values.length - 1)).clamp(0.0, double.infinity);
+        final slotInnerWidth = (innerWidth / values.length) - 8.0;
+        final stackVertically = _maxLabelWidth(context) > slotInnerWidth;
+
+        return Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: palette.line),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: stackVertically
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < values.length; i++) ...[
+                      if (i > 0) Container(height: 1, color: palette.line),
+                      _SegmentItem(
+                        label: labelOf(values[i]),
+                        selected: values[i] == selected,
+                        palette: palette,
+                        onTap: () => onSelected(values[i]),
+                      ),
+                    ],
+                  ],
+                )
+              : IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var i = 0; i < values.length; i++) ...[
+                        if (i > 0) Container(width: 1, color: palette.line),
+                        Expanded(
+                          child: _SegmentItem(
+                            label: labelOf(values[i]),
+                            selected: values[i] == selected,
+                            palette: palette,
+                            onTap: () => onSelected(values[i]),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+        );
+      },
     );
   }
 }
@@ -724,21 +848,18 @@ class _SegmentItem extends StatelessWidget {
         color: selected ? palette.line : Colors.transparent,
         child: InkWell(
           onTap: onTap,
-          child: SizedBox(
-            height: 34,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 34),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
               child: Center(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                      color: palette.ink,
-                    ),
+                child: Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                    color: palette.ink,
                   ),
                 ),
               ),
