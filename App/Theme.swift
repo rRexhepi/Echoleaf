@@ -37,15 +37,77 @@ enum Theme {
     static let accent         = adaptive(light: (139,  90,  43), dark: (201, 154, 106))
     static let onAccent       = adaptive(light: (251, 247, 238), dark: ( 27,  24,  21))
 
-    static let highlightWordSoft = adaptive(light: (250, 221, 138), dark: (120, 100,  62))
-
-    /// DESIGN.md `highlight-sentence` (#C7973F) — the quiet amber underline
-    /// on the sentence being narrated.
-    static let highlightSentence = adaptive(light: (199, 151,  63), dark: (199, 151,  63))
-
     /// DESIGN.md `semantic-warning` (#C7973F) — same hue as annot-amber.
     static let warning        = adaptive(light: (199, 151,  63), dark: (199, 151,  63))
 }
+
+#if canImport(UIKit)
+/// The reading surface and its controls share the same resolved theme.
+struct ReaderPalette {
+    let paper: Color
+    let ink: Color
+    let muted: Color
+    let accent: Color
+    let chrome: Color
+    let line: Color
+    let onAccent: Color
+    let wordTint: UIColor
+    let wordInk: UIColor?
+    let sentenceUnderline: UIColor
+
+    init(theme: ReaderTheme, scheme: ColorScheme) {
+        let resolved = theme == .system ? (scheme == .dark ? ReaderTheme.dark : .paper) : theme
+        switch resolved {
+        case .paper, .system:
+            self.init(paper: 0xF4EFE6, ink: 0x1F1A14, muted: 0x6B6253, accent: 0x8B5A2B,
+                      chrome: 0xF4EFE6, chromeOpacity: 0.94, line: 0x1F1A14, lineOpacity: 0.12,
+                      word: 0xEBD39C, underline: 0xA67626)
+        case .white:
+            self.init(paper: 0xFFFFFF, ink: 0x1A1A1A, muted: 0x5F5F5F, accent: 0x8B5A2B,
+                      chrome: 0xFFFFFF, chromeOpacity: 0.94, line: 0x000000, lineOpacity: 0.10,
+                      word: 0xF1E2BF, underline: 0x9E6E20)
+        case .sepia:
+            self.init(paper: 0xEADCC8, ink: 0x2B2118, muted: 0x5E4F40, accent: 0x7A4B22,
+                      chrome: 0xEADCC8, chromeOpacity: 0.95, line: 0x2B2118, lineOpacity: 0.14,
+                      word: 0xDCC08F, underline: 0x8C5E18)
+        case .dark:
+            self.init(paper: 0x141210, ink: 0xE6DFD5, muted: 0xA09689, accent: 0xD4A15A,
+                      chrome: 0x1C1916, chromeOpacity: 0.95, line: 0xE6DFD5, lineOpacity: 0.14,
+                      word: 0x5A4622, wordInk: 0xFFFDF8, underline: 0xE0B05B)
+        case .black:
+            self.init(paper: 0x000000, ink: 0xDCD5CA, muted: 0x8E867B, accent: 0xD4A15A,
+                      chrome: 0x12100E, chromeOpacity: 0.96, line: 0xDCD5CA, lineOpacity: 0.14,
+                      word: 0x4A3A1C, wordInk: 0xFFFDF8, underline: 0xE0B05B)
+        }
+    }
+
+    private init(
+        paper: UInt32, ink: UInt32, muted: UInt32, accent: UInt32,
+        chrome: UInt32, chromeOpacity: CGFloat, line: UInt32, lineOpacity: CGFloat,
+        word: UInt32, wordInk: UInt32? = nil, underline: UInt32
+    ) {
+        self.paper = Color(uiColor: Self.uiColor(paper))
+        self.ink = Color(uiColor: Self.uiColor(ink))
+        self.muted = Color(uiColor: Self.uiColor(muted))
+        self.accent = Color(uiColor: Self.uiColor(accent))
+        self.chrome = Color(uiColor: Self.uiColor(chrome, opacity: chromeOpacity))
+        self.line = Color(uiColor: Self.uiColor(line, opacity: lineOpacity))
+        self.onAccent = self.paper
+        self.wordTint = Self.uiColor(word)
+        self.wordInk = wordInk.map { Self.uiColor($0) }
+        self.sentenceUnderline = Self.uiColor(underline)
+    }
+
+    private static func uiColor(_ rgb: UInt32, opacity: CGFloat = 1) -> UIColor {
+        UIColor(
+            red: CGFloat((rgb >> 16) & 0xFF) / 255,
+            green: CGFloat((rgb >> 8) & 0xFF) / 255,
+            blue: CGFloat(rgb & 0xFF) / 255,
+            alpha: opacity
+        )
+    }
+}
+#endif
 
 private func adaptive(light: (Int, Int, Int), dark: (Int, Int, Int)) -> Color {
     // Prefer UIKit when available — that covers iOS, iPadOS, AND Mac
