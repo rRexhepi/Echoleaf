@@ -241,11 +241,7 @@ struct LibraryView: View {
                 .navigationTitle("Library")
                 .navigationBarTitleDisplayMode(libraryTitleDisplayMode)
                 .navigationDestination(item: $selectedBook) { book in
-                    #if targetEnvironment(macCatalyst)
-                    ReaderView(book: book)
-                    #else
                     ReaderView(book: book).id(book.id)
-                    #endif
                 }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
