@@ -180,7 +180,8 @@ final class ReaderScrollPosition {
     @ObservationIgnored private(set) var segmentID: String?
     @ObservationIgnored private(set) var paragraph: Int?
     @ObservationIgnored private(set) var offset: CGFloat = 0
-    @ObservationIgnored var rowFrames: [Int: CGRect] = [:]
+    @ObservationIgnored private var rowSegmentID: String?
+    @ObservationIgnored private var rowFrames: [Int: CGRect] = [:]
     @ObservationIgnored var viewportHeight: CGFloat = 0
     var progressWord = 0
 
@@ -191,10 +192,21 @@ final class ReaderScrollPosition {
         self.progressWord = word
     }
 
+    func updateRows(_ frames: [Int: CGRect], segmentID: String) {
+        rowSegmentID = segmentID
+        rowFrames = frames
+    }
+
+    func rowFrame(paragraph: Int, segmentID: String) -> CGRect? {
+        guard rowSegmentID == segmentID else { return nil }
+        return rowFrames[paragraph]
+    }
+
     func reset() {
         segmentID = nil
         paragraph = nil
         offset = 0
+        rowSegmentID = nil
         rowFrames = [:]
         progressWord = 0
     }

@@ -426,35 +426,18 @@ extension ReaderView {
 
     private func readerBottomOverlay(canExpandRail: Bool, compactPanel: Bool) -> some View {
         let showSwitch = iosChromeHidden && attachProgress == nil && showSwitchToAudioBar
-        let showFloating = iosChromeHidden && attachProgress == nil && audioIsThisBook
-            && (engine.state == .playing || engine.state == .paused)
-        return ZStack(alignment: .bottom) {
-            if book.audiobookFileURL != nil {
-                // Both controls keep their intrinsic height even when hidden.
-                // The taller one sets a single strip for this width and text size.
-                ZStack(alignment: .bottom) {
-                    ReaderFloatingAudioControls(
-                        bookID: book.id, palette: readerPalette, isVisible: showFloating, onExpand: toggleReaderChrome
-                    )
-                    switchToAudiobookBar(immersive: true)
-                        .opacity(showSwitch ? 1 : 0)
-                        .allowsHitTesting(showSwitch)
-                        .accessibilityHidden(!showSwitch)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: CGFloat.self) { geometry in
-                    geometry.size.height.rounded(.up)
-                } action: { height in
-                    readerAudioClearance = height
-                }
-            }
+        return ReaderBottomOverlay(
+            bookID: book.id, palette: readerPalette, hasAttachedAudio: book.audiobookFileURL != nil,
+            canShowFloating: iosChromeHidden && attachProgress == nil && audioIsThisBook,
+            showSwitch: showSwitch, audioClearance: $readerAudioClearance,
+            onExpand: toggleReaderChrome, onSwitch: activateThisBookAudio
+        ) {
             VStack(spacing: 0) {
                 readerNotices
                 if !showSwitch {
                     readerAudioFooter(canExpandRail: canExpandRail, compactPanel: compactPanel)
                 }
             }
-            .padding(.bottom, showSwitch || showFloating ? (attachedAudioClearance ?? 0) : 0)
         }
     }
 
@@ -519,6 +502,49 @@ extension ReaderView {
                             .keyboardShortcut(.cancelAction)
                     }
                 }
+        }
+    }
+}
+
+private struct ReaderBottomOverlay<Chrome: View>: View {
+    @Environment(AudioCoordinator.self) private var audio
+
+    let bookID: UUID
+    let palette: ReaderPalette
+    let hasAttachedAudio: Bool
+    let canShowFloating: Bool
+    let showSwitch: Bool
+    @Binding var audioClearance: CGFloat?
+    let onExpand: () -> Void
+    let onSwitch: () -> Void
+    @ViewBuilder let chrome: () -> Chrome
+
+    var body: some View {
+        let showFloating = canShowFloating && (audio.engine.state == .playing || audio.engine.state == .paused)
+        ZStack(alignment: .bottom) {
+            if hasAttachedAudio {
+                // Both controls keep their intrinsic height even when hidden.
+                // The taller one sets a single strip for this width and text size.
+                ZStack(alignment: .bottom) {
+                    ReaderFloatingAudioControls(
+                        bookID: bookID, palette: palette, isVisible: showFloating, onExpand: onExpand
+                    )
+                    ReaderSwitchToAudiobookBar(
+                        palette: palette, loadedTitle: audio.loadedTitle, immersive: true, onSwitch: onSwitch
+                    )
+                    .opacity(showSwitch ? 1 : 0)
+                    .allowsHitTesting(showSwitch)
+                    .accessibilityHidden(!showSwitch)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.size.height.rounded(.up)
+                } action: { height in
+                    audioClearance = height
+                }
+            }
+            chrome()
+                .padding(.bottom, showSwitch || showFloating ? (audioClearance ?? 0) : 0)
         }
     }
 }

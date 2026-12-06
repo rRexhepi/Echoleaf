@@ -1162,9 +1162,20 @@ struct ReaderView: View {
                                             if let target = scrollFollowTarget, target.segmentID == segment.id,
                                                target.paragraph == index {
                                                 Color.clear.frame(width: 1, height: 1)
-                                                    .id("follow-line")
+                                                    .id(target)
                                                     .padding(.top, target.lineOffset)
                                                     .allowsHitTesting(false)
+                                                    .task(id: target) {
+                                                        // The marker now exists even when the row was originally lazy.
+                                                        await Task.yield()
+                                                        guard !Task.isCancelled, scrollFollowTarget == target,
+                                                              scrollTargetWord == nil else { return }
+                                                        let height = scrollPosition.viewportHeight
+                                                        let center = max(0, (height - geometry.audioClearance) / 2)
+                                                        withAnimation(.easeInOut(duration: 0.35)) {
+                                                            proxy.scrollTo(target, anchor: UnitPoint(x: 0.5, y: center / max(1, height)))
+                                                        }
+                                                    }
                                             }
                                             if let target = scrollTargetWord,
                                                chapter.paragraphIndex(for: target) == index {
@@ -1197,8 +1208,8 @@ struct ReaderView: View {
                     scrollPosition.viewportHeight = height
                 }
                 .onPreferenceChange(ReaderScrollRowsKey.self) { rows in
-                    guard selectedSegmentID == segment.id else { return }
-                    scrollPosition.rowFrames = rows
+                    guard currentSegment?.id == segment.id else { return }
+                    scrollPosition.updateRows(rows, segmentID: segment.id)
                     guard let visible = rows.filter({ $0.value.maxY > 0 }).min(by: { $0.key < $1.key }) else { return }
                     scrollPosition.update(
                         segmentID: segment.id, paragraph: visible.key, offset: max(0, -visible.value.minY),
@@ -1215,18 +1226,10 @@ struct ReaderView: View {
                 }
                 .task(id: scrollFollowTarget) {
                     guard let target = scrollFollowTarget, target.segmentID == segment.id,
-                          scrollTargetWord == nil else { return }
-                    if scrollPosition.rowFrames[target.paragraph] == nil {
-                        // A lazy row must exist before ScrollViewReader can find its line.
-                        proxy.scrollTo(target.paragraph, anchor: .top)
-                        await Task.yield()
-                    }
-                    guard !Task.isCancelled else { return }
-                    withAnimation(.easeInOut(duration: 0.35)) {
-                        let height = scrollPosition.viewportHeight
-                        let readableCenter = max(0, (height - geometry.audioClearance) / 2)
-                        proxy.scrollTo("follow-line", anchor: UnitPoint(x: 0.5, y: readableCenter / max(1, height)))
-                    }
+                          scrollTargetWord == nil,
+                          scrollPosition.rowFrame(paragraph: target.paragraph, segmentID: segment.id) == nil else { return }
+                    // Materialize the lazy row. The marker handles positioning once mounted.
+                    proxy.scrollTo(target.paragraph, anchor: .top)
                 }
                 .task(id: "\(paginationRevision)-\(scrollTargetWord ?? -1)") {
                     guard !Task.isCancelled, let target = scrollTargetWord else { return }
@@ -1254,7 +1257,7 @@ struct ReaderView: View {
     private func followScrollWord(_ word: Int, segment: TextSegment) {
         guard let geometry = readerGeometry, let chapter = readerChapters[segment.id],
               let index = chapter.paragraphIndex(for: word) else { return }
-        let row = scrollPosition.segmentID == segment.id ? scrollPosition.rowFrames[index] : nil
+        let row = scrollPosition.rowFrame(paragraph: index, segmentID: segment.id)
         let readableHeight = max(1, scrollPosition.viewportHeight - geometry.audioClearance)
         if let row, row.minY >= 0, row.maxY <= readableHeight { return }
 
@@ -2834,7 +2837,7 @@ final class FollowState {
     var scrollLines: ReaderScrollLines?
 }
 
-struct ReaderScrollFollowTarget: Equatable {
+struct ReaderScrollFollowTarget: Hashable {
     let segmentID: String
     let paragraph: Int
     let lineOffset: CGFloat

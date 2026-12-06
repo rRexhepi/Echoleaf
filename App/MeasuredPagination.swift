@@ -159,13 +159,16 @@ struct ReaderBodyStyle: Sendable {
 func readerWordRanges(in text: String) -> [NSRange] {
     let source = text as NSString
     var start = 0
-    return tokenizeWords(text).map { word in
+    var ranges: [NSRange] = []
+    for word in tokenizeWords(text) {
         // Use the aligner's separator set, including zero-width spaces.
         let search = NSRange(location: start, length: source.length - start)
         let range = source.range(of: word, options: .literal, range: search)
+        guard range.location != NSNotFound else { break }
         start = NSMaxRange(range)
-        return range
+        ranges.append(range)
     }
+    return ranges
 }
 
 struct ReaderScrollRowsKey: PreferenceKey {

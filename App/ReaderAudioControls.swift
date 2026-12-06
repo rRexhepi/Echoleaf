@@ -60,6 +60,7 @@ struct ReaderSwitchToAudiobookBar: View {
                     Text("Play this audiobook")
                         .font(.system(size: immersive ? scaledTitleSize : 14, weight: .semibold))
                         .foregroundStyle(palette.ink)
+                        .lineLimit(immersive ? 1 : nil)
                     Text("“\(loadedTitle)” is playing")
                         .font(.caption)
                         .foregroundStyle(palette.muted)
@@ -73,6 +74,8 @@ struct ReaderSwitchToAudiobookBar: View {
             .contentShape(Rectangle())
         }
         .readerButtonStyle(ink: palette.ink)
+        .accessibilityLabel("Play this audiobook")
+        .accessibilityValue("“\(loadedTitle)” is playing")
     }
 }
 
