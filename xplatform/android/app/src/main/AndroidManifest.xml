@@ -17,6 +17,7 @@
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
+        <!-- Media clients read the exact cover URI sent in a media description. -->
         <provider
             android:name=".AudiobookCoverProvider"
             android:authorities="${applicationId}.covers"

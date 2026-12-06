@@ -3,11 +3,11 @@ package com.rexhep.inkandecho
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.database.Cursor
+import android.database.MatrixCursor
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Binder
 import android.os.ParcelFileDescriptor
-import android.os.Process
+import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -31,19 +31,13 @@ class AudiobookCoverProvider : ContentProvider() {
 
     private fun coverFile(uri: Uri): File? {
         val app = context ?: return null
-        val uid = Binder.getCallingUid()
-        if (uid != Process.myUid() && uid != Process.SYSTEM_UID &&
-            callingPackage != "com.google.android.projection.gearhead"
-        ) {
-            throw SecurityException("Audiobook covers are available to Android Auto")
-        }
-
         // LibraryStorage writes imported covers at files/Books/<bookId>/cover.
+        // Resolve the private root first: Android may expose it through /data/user/0.
         val id = uri.pathSegments.singleOrNull() ?: return null
         if (!bookIdPattern.matches(id)) return null
-        val file = File(app.filesDir, "Books/$id/cover")
         return try {
-            file.takeIf { it.canonicalFile == it.absoluteFile && it.isFile }
+            val file = File(app.filesDir.canonicalFile, "Books/$id/cover")
+            file.takeIf { it.canonicalFile == it && it.isFile }
         } catch (_: IOException) {
             null
         }
@@ -55,7 +49,19 @@ class AudiobookCoverProvider : ContentProvider() {
         selection: String?,
         selectionArgs: Array<out String>?,
         sortOrder: String?,
-    ): Cursor? = null
+    ): Cursor {
+        val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        val cursor = MatrixCursor(columns)
+        val file = coverFile(uri) ?: return cursor
+        cursor.addRow(columns.map { column ->
+            when (column) {
+                OpenableColumns.DISPLAY_NAME -> file.name
+                OpenableColumns.SIZE -> file.length()
+                else -> null
+            }
+        })
+        return cursor
+    }
 
     override fun insert(uri: Uri, values: ContentValues?): Uri? =
         throw UnsupportedOperationException()
