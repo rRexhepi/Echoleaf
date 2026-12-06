@@ -4,6 +4,7 @@ import InkAndEchoCore
 
 struct CarPlayChapters: Equatable, Sendable {
     let bookID: UUID
+    let audioFileRevision: Int
     let audioURL: URL
     let ebookURL: URL?
     let alignmentURL: URL?
@@ -55,8 +56,10 @@ struct CarPlayChapters: Equatable, Sendable {
         let reliable = words.filter { $0.confidence >= Float(AlignmentMap.roughMatchThreshold) }
         let opening = Array((reliable.isEmpty ? words : reliable).sorted { $0.wordIndex < $1.wordIndex }.prefix(3))
         guard let first = opening.first else { return nil }
-        guard opening.count == 3 else { return first.startSeconds }
+        guard opening.count >= 2 else { return first.startSeconds }
         let second = opening[1]
+        if first.startSeconds > second.startSeconds { return second.startSeconds }
+        guard opening.count == 3 else { return first.startSeconds }
         let third = opening[2]
         let secondsPerWord = (third.startSeconds - second.startSeconds) / Double(max(1, third.wordIndex - second.wordIndex))
         let expectedGap = secondsPerWord * Double(max(1, second.wordIndex - first.wordIndex))

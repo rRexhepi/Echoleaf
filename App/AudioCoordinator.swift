@@ -53,6 +53,7 @@ final class AudioCoordinator {
     var isCarPlayConnected = false
     private(set) var isCarPlayPlayback = false
     private(set) var pendingCarPlayBookID: UUID?
+    private(set) var audioFileRevision = 0
     #endif
 
     init() {
@@ -249,6 +250,7 @@ final class AudioCoordinator {
         #if os(iOS) && !targetEnvironment(macCatalyst)
         isCarPlayPlayback = false
         pendingCarPlayBookID = nil
+        audioFileRevision += 1
         #endif
     }
 
@@ -289,6 +291,9 @@ final class AudioCoordinator {
                 artist: book.author,
                 artworkData: book.coverImageData
             )
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            audioFileRevision += 1
+            #endif
             return true
         } catch {
             // Leave whatever was previously loaded untouched on failure (the

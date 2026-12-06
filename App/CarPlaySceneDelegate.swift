@@ -27,7 +27,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var recentRows: [BookRow] = []
     private var bookPages: [CPListTemplate: Int] = [:]
     private var interface: CPInterfaceController?
-    private var observedBookID: UUID?
+    private var observedAudioFileRevision = 0
     private var observedPlayingBookID: UUID?
     private var sleepButton: CPNowPlayingImageButton?
     private var chapterSource: CarPlayChapters?
@@ -42,7 +42,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         connectionID = connection
         interface = interfaceController
         audio.isCarPlayConnected = true
-        observedBookID = audio.loadedBookID
+        observedAudioFileRevision = audio.audioFileRevision
         observedPlayingBookID = playingBookID
         covers.countLimit = CPListTemplate.maximumItemCount
         recent.tabImage = UIImage(systemName: "clock")
@@ -97,15 +97,15 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     private func observePlayback(_ connection: UUID) {
         withObservationTracking {
-            _ = audio.loadedBookID
+            _ = audio.audioFileRevision
             _ = audio.engine.state
             _ = audio.sleepTarget
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.connectionID == connection, self.interface != nil else { return }
                 self.observePlayback(connection)
-                if self.observedBookID != self.audio.loadedBookID {
-                    self.observedBookID = self.audio.loadedBookID
+                if self.observedAudioFileRevision != self.audio.audioFileRevision {
+                    self.observedAudioFileRevision = self.audio.audioFileRevision
                     self.refreshChapters()
                     self.configureNowPlaying()
                 }
@@ -246,7 +246,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private func refreshChapters(force: Bool = false) {
         let source: CarPlayChapters? = audio.loadedBookID.flatMap { id in
             guard let book = book(withID: id), let url = book.resolvedAudiobookURL else { return nil }
-            return CarPlayChapters(bookID: id, audioURL: url, ebookURL: book.resolvedEbookURL,
+            return CarPlayChapters(bookID: id, audioFileRevision: audio.audioFileRevision,
+                                   audioURL: url, ebookURL: book.resolvedEbookURL,
                                    alignmentURL: book.resolvedAlignmentMapURL, duration: audio.engine.duration)
         }
         guard force || source != chapterSource else { return }
@@ -271,7 +272,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     private func updateChapterList(_ list: CPListTemplate) {
         list.emptyViewTitleVariants = [audio.hasAudio ? "No chapters available" : "Choose an audiobook first"]
-        guard let id = chapterSource?.bookID else {
+        guard let source = chapterSource else {
             list.updateSections([])
             return
         }
@@ -281,8 +282,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             let row = CPListItem(text: chapter.title, detailText: elapsed.formatted(.time(pattern: pattern)))
             row.handler = { [weak self] _, complete in
                 defer { complete() }
-                guard self?.audio.loadedBookID == id else { return }
-                self?.play(bookID: id, chapterStart: chapter.startSeconds)
+                guard self?.audio.audioFileRevision == source.audioFileRevision else { return }
+                self?.play(bookID: source.bookID, chapterStart: chapter.startSeconds)
             }
             return row
         }
@@ -328,7 +329,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     private func skipChapter(forward: Bool) {
-        guard chapterSource?.bookID == audio.loadedBookID else { return }
+        guard chapterSource?.audioFileRevision == audio.audioFileRevision else { return }
         let position = audio.engine.currentTime
         let chapter = forward ? chapters.first { $0.startSeconds > position + 0.05 }
             : chapters.last { $0.startSeconds <= position - 3 } ?? chapters.first
@@ -339,7 +340,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     private var chapterEnd: TimeInterval? {
         let position = audio.engine.currentTime
-        guard chapterSource?.bookID == audio.loadedBookID, !chapters.isEmpty else { return nil }
+        guard chapterSource?.audioFileRevision == audio.audioFileRevision, !chapters.isEmpty else { return nil }
         return chapters.dropFirst().first { $0.startSeconds > position }?.startSeconds ?? audio.engine.duration
     }
 

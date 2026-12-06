@@ -28,6 +28,8 @@ struct LibraryView: View {
     @Environment(AudioCoordinator.self) private var audio
     #if os(iOS) && !targetEnvironment(macCatalyst)
     @Environment(\.scenePhase) private var scenePhase
+    @State private var didRestoreInitialBook = false
+    @State private var didEnterBackground = false
     #endif
     @Query private var books: [Book]
     @AppStorage("inkandecho.librarySort") private var librarySortRaw: String = LibrarySort.lastRead.rawValue
@@ -52,7 +54,12 @@ struct LibraryView: View {
             }
             #if os(iOS) && !targetEnvironment(macCatalyst)
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active { restoreCarPlayBookIfNeeded() }
+                if phase == .background {
+                    didEnterBackground = true
+                } else if phase == .active, didEnterBackground {
+                    didEnterBackground = false
+                    restoreCarPlayBookIfNeeded()
+                }
             }
             #endif
             .onChange(of: selectedBook) { _, newValue in
@@ -369,6 +376,8 @@ struct LibraryView: View {
 
     private func restoreLastBookIfNeeded() {
         #if os(iOS) && !targetEnvironment(macCatalyst)
+        guard !didRestoreInitialBook else { return }
+        didRestoreInitialBook = true
         if restoreCarPlayBookIfNeeded() { return }
         #endif
         guard selectedBook == nil,
