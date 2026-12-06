@@ -319,15 +319,53 @@ final RegExp _kCoverTitleRe = RegExp(
 
 final RegExp _kCoverIdRe = RegExp(r'(^|[_\-/])cover($|[_\-.\d])', caseSensitive: false);
 
-final RegExp _kPartPrefixRe =
-    RegExp(r'^(part|book|volume|section)\b', caseSensitive: false);
+const String _kNumberWordsPattern =
+    r'(?:one|two|three|four|five|six|seven|eight|nine|ten|'
+    r'eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|'
+    r'nineteen|twenty(?:[\s\-][a-z]+)?|thirty(?:[\s\-][a-z]+)?|'
+    r'first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|'
+    r'eleventh|twelfth)';
 
+/// Structural part/book/volume/section headings requiring a numeral or ordinal
+/// token (e.g. `Part I`, `Book 2: The Return`, `Book the First`, `Volume II`),
+/// so chapter titles like `Book of Shadows` or `Part of the Plan` stay chapters.
+final RegExp _kPartHeadingRe = RegExp(
+  r'^((?:part|book|volume|vol\.|section)\s+'
+  r'(?:the\s+)?'
+  r'(?:[0-9]{1,3}(?:\.[0-9]{1,3})?|[ivxlcdm]{1,7}|'
+  '$_kNumberWordsPattern'
+  r'))(?:\.|(?:\s*[:.\-–—·]+\s*(.+)))?$',
+  caseSensitive: false,
+);
+
+/// Anchored publisher front/back-matter headings. Never matches arbitrary
+/// substrings inside prose chapter titles (e.g. `The Discovery`, `Recovery`,
+/// `Notes from Underground`, `Index of Fear`, `Discontents`).
 final RegExp _kFrontMatterTitleRe = RegExp(
-  r'(preface|foreword|introduction|prologue|epilogue|afterword|interlude|'
-  r'dedication|acknowledg|contents|cover|title\s+page|copyright|notes|'
-  r'references|bibliography|glossary|index|appendix|about\s+the\s+(author|book)|'
-  r'frontispiece|half\s*title|colophon|errata|also\s+by|praise\s+for|'
-  r'epigraph|imprint|publisher|cast\s+of\s+characters|dramatis\s+personae)',
+  r'^\s*(?:'
+  r"(?:(?:author|translator|editor|publisher)['’]s\s+|general\s+|brief\s+|historical\s+)?preface(?:\s+to\s+the\s+[\w\s\-'’]+edition)?|"
+  r"(?:(?:author|translator|editor|publisher)['’]s\s+)?foreword(?:\s+by\s+[\w\s.\-'’]+)?|"
+  r"(?:(?:author|translator|editor|publisher)['’]s\s+|general\s+|brief\s+|historical\s+)?introduction(?:\s+by\s+[\w\s.\-'’]+)?|"
+  r"prologue|epilogue|afterword(?:\s+by\s+[\w\s.\-'’]+)?|interlude|"
+  r'dedication|acknowledgm?ents?|'
+  r'(?:table\s+of\s+)?contents|'
+  r'(?:(?:book|front|back)\s+)?cover(?:\s+(?:page|image))?|'
+  r'(?:half[\s\-]*)?title\s+page|half[\s\-]*title|'
+  r'copyright(?:\s+(?:page|notice|information))?|'
+  r"(?:(?:end|foot|editorial|explanatory|textual|chapter|(?:author|translator|editor|publisher)['’]s)\s+)?notes?|"
+  r'endnotes|footnotes|'
+  r'references|(?:selected\s+)?bibliography|further\s+reading|works\s+cited|'
+  r'glossary|'
+  r'(?:(?:general|subject|name|author)\s+)?index|'
+  r'appendices|appendix(?:\s+[a-z0-9ivxlcdm]+)?(?:\s*[:.\-–—·].*)?|'
+  r'about\s+the\s+(?:author|book|translator|editor|publisher)|'
+  r'frontispiece|colophon|errata|imprint|'
+  r'also\s+by\s+\S.*|praise\s+for\s+\S.*|'
+  r'epigraph|'
+  r"publisher['’]s\s+(?:note|blurb|foreword|preface|imprint)|"
+  r'cast\s+of\s+characters|dramatis\s+personae|'
+  r'list\s+of\s+(?:characters|illustrations|maps|figures|tables|plates)'
+  r')\s*$',
   caseSensitive: false,
 );
 
@@ -338,20 +376,14 @@ final RegExp _kCopyrightBodyRe = RegExp(
 );
 
 final RegExp _kChapterHeadingSplitRe = RegExp(
-  r'^(chapter\s+[0-9ivxlcdm]+(?:\s*\.\s*\d+)?)\s*(?:[:.\-–—·]+\s*(.+))?$',
+  r'^(chapter\s+[0-9ivxlcdm]+(?:\s*\.\s*\d+)?)(?:\.|(?:\s*[:.\-–—·]+\s*(.+)))?$',
   caseSensitive: false,
 );
 
 final RegExp _kChapterWordPrefixRe = RegExp(
-  r'^(chapter\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|'
-  r'eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|'
-  r'nineteen|twenty(?:[\s\-][a-z]+)?|thirty(?:[\s\-][a-z]+)?))\s*'
-  r'(?:[:.\-–—·]+\s*(.+))?$',
-  caseSensitive: false,
-);
-
-final RegExp _kPartHeadingSplitRe = RegExp(
-  r'^((?:part|book|volume|section)\s+[0-9ivxlcdm]+)\s*(?:[:.\-–—·]+\s*(.+))?$',
+  r'^(chapter\s+'
+  '$_kNumberWordsPattern'
+  r')(?:\.|(?:\s*[:.\-–—·]+\s*(.+)))?$',
   caseSensitive: false,
 );
 
@@ -478,7 +510,7 @@ ReaderSegmentKind _classifyBasicSegment(
       return ReaderSegmentKind.cover;
     }
   }
-  if (_kPartPrefixRe.hasMatch(rawTitle)) return ReaderSegmentKind.part;
+  if (_kPartHeadingRe.hasMatch(rawTitle)) return ReaderSegmentKind.part;
   if (_kFrontMatterTitleRe.hasMatch(rawTitle)) {
     return ReaderSegmentKind.frontMatter;
   }
@@ -495,15 +527,28 @@ ReaderSegmentKind _classifyBasicSegment(
   return ReaderSegmentKind.chapter;
 }
 
-bool _looksLikeLeadingHeadingParagraph(String text, {required String bookTitle}) {
+/// Returns `true` only when [text] is an unmistakable explicit chapter heading
+/// line (e.g. `Chapter 1`, `CHAPTER IV`, `Chapter One: Loomings`) rather than
+/// an arbitrary short opening prose line, epigraph, dateline, or ornament.
+bool _isUnmistakableChapterHeadingParagraph(String text) {
   final trimmed = text.trim();
   if (trimmed.isEmpty || trimmed.length > 80) return false;
-  if (isFilenameLikeTitle(trimmed, bookTitle: bookTitle)) return false;
-  if (_kSentenceEndRe.hasMatch(trimmed)) return false;
-  return _approxWordCount(trimmed) <= 12;
+  if (_approxWordCount(trimmed) > 12) return false;
+  final match = _kChapterHeadingSplitRe.firstMatch(trimmed) ??
+      _kChapterWordPrefixRe.firstMatch(trimmed);
+  if (match == null) return false;
+  final subtitle = match.group(2)?.trim();
+  if (subtitle != null && subtitle.isNotEmpty && _kSentenceEndRe.hasMatch(subtitle)) {
+    return false;
+  }
+  return true;
 }
 
-bool _matchesAuthorByline(String text, String bookAuthor) {
+bool _matchesAuthorByline(
+  String text,
+  String bookAuthor, {
+  required bool allowBareAuthor,
+}) {
   final cleanAuthor = bookAuthor.trim();
   if (cleanAuthor.isEmpty ||
       cleanAuthor.toLowerCase() == 'unknown' ||
@@ -513,7 +558,8 @@ bool _matchesAuthorByline(String text, String bookAuthor) {
   final normPara = _normAlphaNum(text);
   final normAuthor = _normAlphaNum(cleanAuthor);
   if (normAuthor.isEmpty) return false;
-  return normPara == normAuthor || normPara == 'by$normAuthor';
+  if (normPara == 'by$normAuthor') return true;
+  return allowBareAuthor && normPara == normAuthor;
 }
 
 bool _isHeadingDuplicateOfOpening(
@@ -681,7 +727,7 @@ ChapterOpeningData resolveChapterOpening({
     String? kicker;
     String? title = sanitizedTitle;
     if (sanitizedTitle != null) {
-      final split = _kPartHeadingSplitRe.firstMatch(sanitizedTitle);
+      final split = _kPartHeadingRe.firstMatch(sanitizedTitle);
       if (split != null && split.group(2)?.trim().isNotEmpty == true) {
         kicker = split.group(1)!.trim().toUpperCase();
         title = split.group(2)!.trim();
@@ -722,16 +768,16 @@ ChapterOpeningData resolveChapterOpening({
     if (k == ReaderSegmentKind.chapter) chapterNumber++;
   }
 
-  // If the segment title was missing or a filename, check if paragraph 0 is a
-  // real short chapter heading (with prose following it) before falling back
-  // to "Chapter N".
+  // When segment metadata is missing or a filename, only adopt paragraph 0 if
+  // it is an unmistakable explicit chapter heading (e.g. `Chapter 1`,
+  // `Chapter I: Title`). Never promote arbitrary short prose, epigraphs,
+  // datelines, or ornaments into headings that would be hidden from body text
+  // and read-along highlighting.
   String? effectiveTitle = sanitizedTitle;
-  if (effectiveTitle == null &&
+  final inferredHeadingFromBody = effectiveTitle == null &&
       paragraphs.length >= 2 &&
-      _looksLikeLeadingHeadingParagraph(
-        paragraphs[0].text,
-        bookTitle: cleanBookTitle,
-      )) {
+      _isUnmistakableChapterHeadingParagraph(paragraphs[0].text);
+  if (inferredHeadingFromBody) {
     effectiveTitle = paragraphs[0].text.trim();
   }
 
@@ -759,28 +805,39 @@ ChapterOpeningData resolveChapterOpening({
     }
   }
 
-  // Avoid duplicating leading publisher title / kicker / author-byline
-  // paragraphs when prose follows them. Never strip all paragraphs.
+  // Avoid duplicating explicit leading publisher title / heading / byline
+  // paragraphs when prose follows them. Only suppress paragraphs matching
+  // reliable metadata or an unmistakable leading chapter heading — never strip
+  // arbitrary first paragraphs, epigraphs, ornaments, or all body text.
   var skip = 0;
   var matchedByline = false;
-  while (skip < 3 && paragraphs.length > skip + 1) {
-    final pText = paragraphs[skip].text;
-    if (_isHeadingDuplicateOfOpening(
-      pText,
-      kicker: kicker,
-      title: title,
-      rawTitle: rawTitle,
-      bookTitle: cleanBookTitle,
-    )) {
-      skip++;
-      continue;
+  final canSuppressLeadingHeading =
+      sanitizedTitle != null || inferredHeadingFromBody;
+  if (canSuppressLeadingHeading) {
+    while (skip < 3 && paragraphs.length > skip + 1) {
+      final pText = paragraphs[skip].text;
+      if (_isHeadingDuplicateOfOpening(
+        pText,
+        kicker: kicker,
+        title: title,
+        rawTitle: rawTitle,
+        bookTitle: cleanBookTitle,
+      )) {
+        skip++;
+        continue;
+      }
+      if (validAuthor != null &&
+          _matchesAuthorByline(
+            pText,
+            validAuthor,
+            allowBareAuthor: chapterNumber == 1 && skip > 0,
+          )) {
+        matchedByline = true;
+        skip++;
+        continue;
+      }
+      break;
     }
-    if (validAuthor != null && _matchesAuthorByline(pText, validAuthor)) {
-      matchedByline = true;
-      skip++;
-      continue;
-    }
-    break;
   }
 
   final byline = (chapterNumber == 1 || matchedByline) ? validAuthor : null;

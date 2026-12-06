@@ -527,6 +527,242 @@ void main() {
       expect(ch2.byline, isNull);
     });
 
+    test('does not misclassify narrative titles containing front-matter or part substrings', () {
+      final chapterTitles = [
+        'The Discovery',
+        'Recovery',
+        'Notes from Underground',
+        'Index of Fear',
+        'Discontents',
+        'Book of Shadows',
+        'Book of the Dead',
+        'Part of the Plan',
+        'Section of the Wall',
+        'The Publisher',
+      ];
+      final segments = [
+        for (var i = 0; i < chapterTitles.length; i++)
+          TextSegment(
+            id: 'ch$i',
+            title: chapterTitles[i],
+            text: 'First prose paragraph of ${chapterTitles[i]}.\n\nSecond paragraph.',
+          ),
+      ];
+
+      for (var i = 0; i < segments.length; i++) {
+        final paragraphs = splitSegmentParagraphsWithOffsets(segments[i].text);
+        final opening = resolveChapterOpening(
+          segments: segments,
+          segmentIndex: i,
+          paragraphs: paragraphs,
+          bookTitle: 'Anthology',
+          bookAuthor: 'Author',
+        );
+        expect(
+          opening.kind,
+          ReaderSegmentKind.chapter,
+          reason: '"${chapterTitles[i]}" must stay a chapter, not ${opening.kind}',
+        );
+        expect(opening.chapterNumber, i + 1);
+        expect(opening.title, chapterTitles[i]);
+        expect(opening.kicker, 'CHAPTER ${i + 1}');
+        expect(opening.skippedLeadingParagraphs, 0);
+        expect(opening.firstBodyParagraphIndex, 0);
+      }
+    });
+
+    test('still classifies genuine anchored publisher front-matter and numbered part headings', () {
+      final frontMatterTitles = [
+        'Preface',
+        "Author's Preface",
+        "Translator's Foreword",
+        'Introduction',
+        'Prologue',
+        'Epilogue',
+        'Afterword',
+        'Dedication',
+        'Acknowledgments',
+        'Table of Contents',
+        'Contents',
+        'Title Page',
+        'Half Title',
+        'Copyright',
+        'Notes',
+        'Endnotes',
+        "Translator's Note",
+        'Bibliography',
+        'Glossary',
+        'Index',
+        'Appendix A: Chronology',
+        'About the Author',
+        'Also by Harper Lee',
+        'Praise for Dune',
+        'Colophon',
+        'Cast of Characters',
+      ];
+      for (final title in frontMatterTitles) {
+        final seg = TextSegment(id: 'fm', title: title, text: 'Some front matter text.');
+        final opening = resolveChapterOpening(
+          segments: [seg],
+          segmentIndex: 0,
+          paragraphs: splitSegmentParagraphsWithOffsets(seg.text),
+          bookTitle: 'Test Book',
+          bookAuthor: 'Author',
+        );
+        expect(
+          opening.kind,
+          ReaderSegmentKind.frontMatter,
+          reason: '"$title" should be classified as frontMatter',
+        );
+        expect(opening.skippedLeadingParagraphs, 0);
+      }
+
+      final partTitles = [
+        ('Part I', null, 'Part I'),
+        ('Part 2: The Crossing', 'PART 2', 'The Crossing'),
+        ('Part One — Winter', 'PART ONE', 'Winter'),
+        ('Book I', null, 'Book I'),
+        ('Book the First: Recalled to Life', 'BOOK THE FIRST', 'Recalled to Life'),
+        ('Volume II', null, 'Volume II'),
+        ('Section 3', null, 'Section 3'),
+      ];
+      for (final (rawTitle, expectedKicker, expectedTitle) in partTitles) {
+        final seg = TextSegment(
+          id: 'part',
+          title: rawTitle,
+          text: '$rawTitle\n\nPart opener text.',
+        );
+        final opening = resolveChapterOpening(
+          segments: [seg],
+          segmentIndex: 0,
+          paragraphs: splitSegmentParagraphsWithOffsets(seg.text),
+          bookTitle: 'Test Book',
+          bookAuthor: 'Author',
+        );
+        expect(opening.kind, ReaderSegmentKind.part, reason: '"$rawTitle" should be a part');
+        expect(opening.kicker, expectedKicker);
+        expect(opening.title, expectedTitle);
+      }
+    });
+
+    test('never promotes or hides arbitrary short first prose, epigraphs, datelines, or ornaments when metadata is missing or filename-like', () {
+      final cases = [
+        (
+          label: 'epigraph without period',
+          firstLine: 'All hope abandon, ye who enter here',
+          secondLine: 'He stepped across the threshold and looked around.',
+        ),
+        (
+          label: 'dateline',
+          firstLine: 'London, October 1886',
+          secondLine: 'Fog pressed against the tall narrow panes.',
+        ),
+        (
+          label: 'ornament',
+          firstLine: '* * *',
+          secondLine: 'The bells rang twice across the river.',
+        ),
+        (
+          label: 'short unpunctuated prose line',
+          firstLine: 'Call me Ishmael',
+          secondLine: 'Some years ago, having little or no money in my purse.',
+        ),
+        (
+          label: 'prose sentence starting with chapter prefix and colon',
+          firstLine: 'Chapter 1: He closed the door.',
+          secondLine: 'Nobody spoke for a full minute.',
+        ),
+      ];
+
+      for (final c in cases) {
+        final seg = TextSegment(
+          id: 'ch01_split_000',
+          title: 'ToKillAMockingbird',
+          text: '${c.firstLine}\n\n${c.secondLine}',
+        );
+        final paragraphs = splitSegmentParagraphsWithOffsets(seg.text);
+        final opening = resolveChapterOpening(
+          segments: [seg],
+          segmentIndex: 0,
+          paragraphs: paragraphs,
+          bookTitle: 'To Kill a Mockingbird',
+          bookAuthor: 'Harper Lee',
+        );
+
+        expect(opening.kind, ReaderSegmentKind.chapter, reason: c.label);
+        expect(opening.title, 'Chapter 1', reason: c.label);
+        expect(opening.kicker, isNull, reason: c.label);
+        expect(opening.skippedLeadingParagraphs, 0, reason: c.label);
+        expect(opening.firstBodyParagraphIndex, 0, reason: c.label);
+
+        // Paginating from firstBodyParagraphIndex keeps paragraph 0 and word 0
+        // intact so read-along highlighting still finds every word.
+        final pages = paginateByMeasuredHeightWithOffsets(
+          paragraphs: paragraphs,
+          geometry: const MeasuredPageGeometry(
+            firstRowWidth: 320,
+            bodyRowWidth: 320,
+            availableHeight: 500,
+            firstPageAvailableHeight: 360,
+            paragraphSpacing: 0,
+          ),
+          lineUnit: 27,
+          startParagraphIndex: opening.firstBodyParagraphIndex,
+          measureChunk: (text, pIdx, chunkCharOffset, width) => 27.0,
+        );
+        expect(pages, isNotEmpty, reason: c.label);
+        expect(pages.first.items.first.paragraphIndex, 0, reason: c.label);
+        expect(pages.first.items.first.startWordIndex, 0, reason: c.label);
+        expect(pages.first.items.first.text, c.firstLine, reason: c.label);
+        expect(pages.first.items[1].paragraphIndex, 1, reason: c.label);
+        expect(
+          pages.first.items[1].startWordIndex,
+          paragraphs[1].startWordIndex,
+          reason: c.label,
+        );
+      }
+    });
+
+    test('still recognizes unmistakable explicit chapter heading when metadata is filename-like and preserves body offsets', () {
+      const seg = TextSegment(
+        id: 'ch02_split_000',
+        title: 'ch02_split_000.xhtml',
+        text: 'Chapter II: The Storm\n\nRain hammered the iron roof all night.',
+      );
+      final paragraphs = splitSegmentParagraphsWithOffsets(seg.text);
+      final opening = resolveChapterOpening(
+        segments: const [seg],
+        segmentIndex: 0,
+        paragraphs: paragraphs,
+        bookTitle: 'Harbor Tale',
+        bookAuthor: 'Author',
+      );
+
+      expect(opening.kind, ReaderSegmentKind.chapter);
+      expect(opening.kicker, 'CHAPTER II');
+      expect(opening.title, 'The Storm');
+      expect(opening.skippedLeadingParagraphs, 1);
+      expect(opening.firstBodyParagraphIndex, 1);
+
+      final pages = paginateByMeasuredHeightWithOffsets(
+        paragraphs: paragraphs,
+        geometry: const MeasuredPageGeometry(
+          firstRowWidth: 320,
+          bodyRowWidth: 320,
+          availableHeight: 500,
+          firstPageAvailableHeight: 360,
+          paragraphSpacing: 0,
+        ),
+        lineUnit: 27,
+        startParagraphIndex: opening.firstBodyParagraphIndex,
+        measureChunk: (text, pIdx, chunkCharOffset, width) => 27.0,
+      );
+      expect(pages.first.items.single.paragraphIndex, 1);
+      expect(pages.first.items.single.startWordIndex, paragraphs[1].startWordIndex);
+      expect(pages.first.items.single.startWordIndex, 4);
+      expect(pages.first.items.single.text, 'Rain hammered the iron roof all night.');
+    });
+
     test('paragraphDisplayFlags handles indent, continuation, front matter, and optional drop cap', () {
       const chapterOpening = ChapterOpeningData(
         kind: ReaderSegmentKind.chapter,
