@@ -465,6 +465,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
+  ({int page, int pages}) _resolvePaginatedPageProgress() {
+    if (_book.segments.isEmpty) return (page: 1, pages: 1);
+    final segIdx = _segmentIndex.clamp(0, _book.segments.length - 1);
+    return (
+      page: _pageInChapter + 1,
+      pages: _activeSegmentPages[segIdx]?.length ?? 1,
+    );
+  }
+
   Widget _buildReaderProgress() {
     if (_book.segments.isEmpty) return const SizedBox.shrink();
     final settings = activeReaderSettings.value;
@@ -481,7 +490,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
         wordIndex: _anchorWordIndex,
         chapterPage: _pageInChapter + 1,
         chapterPages: _activeSegmentPages[_segmentIndex]?.length ?? 1,
-        resolvePageProgress: _scrollMode ? _resolveScrollPageProgress : null,
+        resolvePageProgress: _scrollMode
+            ? _resolveScrollPageProgress
+            : _resolvePaginatedPageProgress,
         palette: palette,
         margin: settings.margins.fraction,
         player: _isActiveAudioBook ? _player : null,
@@ -1315,6 +1326,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _syncLayoutMetrics(
     BuildContext pageCtx,
     BoxConstraints constraints, {
+    double bottomReservedInset = 0.0,
     required Size screenSize,
     required bool isMobilePlatform,
     required bool compact,
@@ -1328,6 +1340,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       context: pageCtx,
       viewportWidth: constraints.maxWidth,
       viewportHeight: constraints.maxHeight,
+      bottomReservedInset: bottomReservedInset,
       screenSize: screenSize,
       isMobilePlatform: isMobilePlatform,
       compact: compact,
@@ -1434,6 +1447,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (settings.scroll) {
       _needsPageSyncFromScroll = true;
       _flushSegmentOffsets();
+      if (metricsChanged) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _scrollState.progressRevision.value++;
+          if (_scrollMode &&
+              _isActiveAudioBook &&
+              _player.isPlaying &&
+              _effectiveReadAlongMode != ReadAlongMode.off) {
+            _syncReadAlong(allowFollow: true);
+          }
+        });
+      }
       return;
     }
 
@@ -1442,6 +1467,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       return;
     }
 
+    final prevPageInChapter = _pageInChapter;
+    final prevChapterPages = _activeSegmentPages[_segmentIndex]?.length;
     // Re-resolve the page holding `_anchorWordIndex` WITHOUT overwriting
     // `_anchorWordIndex`, so repeated spread / scale / chrome / settings
     // round-trips stay pinned to the same word with zero drift.
@@ -1465,10 +1492,27 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _pageController.resetToPageSilently(targetAnchor);
     }
 
+    final pageCountChanged =
+        prevPageInChapter != _pageInChapter ||
+        prevChapterPages != segPages.length;
+    final shouldFollowActive =
+        (wasUninitialized && _deferredFollowAfterLayout) ||
+        (metricsChanged &&
+            _isActiveAudioBook &&
+            _player.isPlaying &&
+            _effectiveReadAlongMode != ReadAlongMode.off);
     if (wasUninitialized && _deferredFollowAfterLayout) {
       _deferredFollowAfterLayout = false;
+    }
+    if (pageCountChanged || shouldFollowActive) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _syncReadAlong(allowFollow: true);
+        if (!mounted) return;
+        if (pageCountChanged) {
+          _scrollState.progressRevision.value++;
+        }
+        if (shouldFollowActive) {
+          _syncReadAlong(allowFollow: true);
+        }
       });
     }
   }
@@ -2314,10 +2358,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 final showChrome = _chromeShown;
                 final showDesktopRail =
                     !isMobile && showChrome && size.width >= 520;
-                final showFloatingAudio =
-                    !showChrome &&
-                    _book.audioPath != null &&
-                    !_showSwitchToAudioBar;
+                final hasFloatingAudioSlot =
+                    !showChrome && _book.audioPath != null;
 
                 return Focus(
                   autofocus: true,
@@ -2345,10 +2387,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                     )
                                   : null,
                               pageView: _readerPageView(),
-                              floatingAudio: showFloatingAudio
-                                  ? _buildFloatingAudio(palette)
+                              progressFooter: _buildReaderProgress(),
+                              floatingAudio: hasFloatingAudioSlot
+                                  ? (_showSwitchToAudioBar
+                                      ? _buildFloatingSwitchAudio(palette)
+                                      : _buildFloatingAudio(palette))
                                   : null,
-                              audioBar: (showChrome || _showSwitchToAudioBar)
+                              floatingAudioReservation: hasFloatingAudioSlot
+                                  ? _ReaderFloatingAudioReservation(
+                                      includeSwitchBar: _coordinator != null,
+                                    )
+                                  : null,
+                              audioBar: showChrome
                                   ? _buildAudioBar(themedCtx, palette)
                                   : null,
                             ),
@@ -2423,6 +2473,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
         onExpand: () {
           if (!_chromeShown) _toggleReaderChrome();
         },
+      );
+
+  Widget _buildFloatingSwitchAudio(ReaderPalette palette) =>
+      _FloatingSwitchToAudiobookBar(
+        activeBookTitle: _coordinator?.loadedTitle ?? '',
+        activeBookPlaying: _coordinator?.player.isPlaying ?? false,
+        onTap: () => unawaited(_activateThisBookAudio()),
+        palette: palette,
       );
 
   Widget _buildRail(BuildContext themedCtx, ReaderPalette palette) =>
@@ -2528,10 +2586,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   /// Page surface used by phone, tablet, and desktop. Computes post-rail
-  /// measured geometry and spread eligibility inside `LayoutBuilder` after
-  /// reserving `_kReaderProgressHeight` BEFORE constructing `CurlPageView`, so
-  /// Curl, snapshots, scroll mode, and the bottom progress footer always share
-  /// one consistent geometry and word anchor.
+  /// measured geometry and spread eligibility inside `LayoutBuilder` using the
+  /// constraints and reserved bottom strip inset delivered by [ReaderShell]
+  /// BEFORE constructing `CurlPageView`, so Curl, snapshots, scroll mode, and
+  /// the bottom progress footer always share one consistent geometry and word
+  /// anchor.
   Widget _readerPageView() {
     final settings = activeReaderSettings.value;
     final palette = resolveReaderPalette(
@@ -2543,20 +2602,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
         if (constraints.maxWidth <= 0 || constraints.maxHeight <= 0) {
           return const SizedBox.shrink();
         }
-        final pageConstraints = BoxConstraints(
-          maxWidth: constraints.maxWidth,
-          maxHeight: math.max(
-            0.0,
-            constraints.maxHeight - _kReaderProgressHeight,
-          ),
-        );
+        final bottomReservedInset = constraints is ReaderPageSlotConstraints
+            ? constraints.bottomReservedInset
+            : 0.0;
         final screenSize = MediaQuery.sizeOf(pageCtx);
         final isMobilePlatform =
             isMobileTargetPlatform(Theme.of(pageCtx).platform);
         final compact = isCompactReaderContext(pageCtx);
         _syncLayoutMetrics(
           pageCtx,
-          pageConstraints,
+          constraints,
+          bottomReservedInset: bottomReservedInset,
           screenSize: screenSize,
           isMobilePlatform: isMobilePlatform,
           compact: compact,
@@ -2592,12 +2648,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               );
         return ColoredBox(
           color: palette.background,
-          child: Column(
-            children: [
-              Expanded(child: readingBody),
-              _buildReaderProgress(),
-            ],
-          ),
+          child: readingBody,
         );
       },
     );

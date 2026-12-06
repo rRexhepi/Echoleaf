@@ -71,9 +71,189 @@ class ReaderAudioBar extends StatelessWidget {
   }
 }
 
-/// Floating playback pill shown over the page while reader chrome is hidden
-/// and this book's audiobook is actively playing (or paused directly from this
-/// pill until resumed or full bars are shown).
+const _kFloatingAudioTopGap = 8.0;
+const _kFloatingAudioBottomGap = 6.0;
+const _kFloatingAudioHorizontalMargin = 12.0;
+const _kFloatingAudioMinViewportHeight = 64.0;
+const _kFloatingAudioMinViewportWidth = 120.0;
+const _kFloatingSwitchVerticalPadding = 7.0;
+const _kFloatingSwitchTitleSubtitleGap = 1.0;
+const _kFloatingSwitchBorderWidth = 0.5;
+const _kSwitchBarTitleStyle = TextStyle(
+  fontSize: 14,
+  height: 1.25,
+  fontWeight: FontWeight.w600,
+);
+const _kSwitchBarSubtitleStyle = TextStyle(fontSize: 12, height: 1.25);
+const _kSwitchBarTitleStrut = StrutStyle(
+  fontSize: 14,
+  height: 1.25,
+  forceStrutHeight: true,
+);
+const _kSwitchBarSubtitleStrut = StrutStyle(
+  fontSize: 12,
+  height: 1.25,
+  forceStrutHeight: true,
+);
+
+double _floatingAudioScale(BuildContext context) {
+  final scaled = MediaQuery.textScalerOf(context).scale(16.0);
+  if (!scaled.isFinite || scaled <= 0) return 1.0;
+  return (scaled / 16.0).clamp(1.0, 1.75);
+}
+
+class _FloatingAudioPillMetrics {
+  final double scale;
+  final double pillHeight;
+  final double pillWidth;
+  final double innerWidth;
+  final double playDiameter;
+  final double playIconSize;
+  final double skipButtonSize;
+  final double skipIconSize;
+  final double scrubberWidth;
+  final double scrubberHeight;
+  final double expandButtonSize;
+  final double expandIconSize;
+
+  const _FloatingAudioPillMetrics({
+    required this.scale,
+    required this.pillHeight,
+    required this.pillWidth,
+    required this.innerWidth,
+    required this.playDiameter,
+    required this.playIconSize,
+    required this.skipButtonSize,
+    required this.skipIconSize,
+    required this.scrubberWidth,
+    required this.scrubberHeight,
+    required this.expandButtonSize,
+    required this.expandIconSize,
+  });
+
+  double get totalHeight =>
+      pillHeight + _kFloatingAudioTopGap + _kFloatingAudioBottomGap;
+
+  static _FloatingAudioPillMetrics? resolve(
+    BuildContext context, {
+    required double maxWidth,
+    required double maxHeight,
+  }) {
+    if (maxHeight < _kFloatingAudioMinViewportHeight ||
+        maxWidth < _kFloatingAudioMinViewportWidth) {
+      return null;
+    }
+    final scale = _floatingAudioScale(context);
+    final availablePillHeight = math.max(
+      36.0,
+      maxHeight - _kFloatingAudioTopGap - _kFloatingAudioBottomGap,
+    );
+    final pillHeight = math.min(
+      (50.0 * scale).roundToDouble(),
+      availablePillHeight,
+    );
+    final pillWidth = math.min(
+      (248.0 * scale).roundToDouble(),
+      math.max(0.0, maxWidth - 2.0 * _kFloatingAudioHorizontalMargin),
+    );
+    return _FloatingAudioPillMetrics(
+      scale: scale,
+      pillHeight: pillHeight,
+      pillWidth: pillWidth,
+      innerWidth: (232.0 * scale).roundToDouble(),
+      playDiameter: (34.0 * scale).roundToDouble(),
+      playIconSize: (20.0 * scale).roundToDouble(),
+      skipButtonSize: (32.0 * scale).roundToDouble(),
+      skipIconSize: (20.0 * scale).roundToDouble(),
+      scrubberWidth: (54.0 * scale).roundToDouble(),
+      scrubberHeight: (3.0 * scale).clamp(3.0, 5.0),
+      expandButtonSize: (30.0 * scale).roundToDouble(),
+      expandIconSize: (22.0 * scale).roundToDouble(),
+    );
+  }
+}
+
+double _measureSingleLineTextHeight(
+  BuildContext context,
+  TextStyle style,
+  StrutStyle strutStyle,
+) {
+  var effective = DefaultTextStyle.of(context).style.merge(style);
+  if (MediaQuery.boldTextOf(context)) {
+    effective = effective.merge(const TextStyle(fontWeight: FontWeight.bold));
+  }
+  final tp = TextPainter(
+    text: TextSpan(text: 'Ag', style: effective),
+    strutStyle: strutStyle,
+    maxLines: 1,
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+    locale: Localizations.maybeLocaleOf(context),
+    textHeightBehavior: DefaultTextHeightBehavior.maybeOf(context),
+  )..layout(maxWidth: double.infinity);
+  final height = tp.height;
+  tp.dispose();
+  return height;
+}
+
+/// Measures the stable reserved bottom strip height for attached-audio books
+/// at the active system text scale and viewport dimensions without painting or
+/// exposing semantics/test widgets.
+class _ReaderFloatingAudioReservation extends StatelessWidget {
+  final bool includeSwitchBar;
+
+  const _ReaderFloatingAudioReservation({required this.includeSwitchBar});
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final pill = _FloatingAudioPillMetrics.resolve(
+          context,
+          maxWidth: constraints.maxWidth,
+          maxHeight: constraints.maxHeight,
+        );
+        if (pill == null) return const SizedBox.shrink();
+
+        var reservedHeight = pill.totalHeight;
+        if (includeSwitchBar) {
+          final titleH = _measureSingleLineTextHeight(
+            context,
+            _kSwitchBarTitleStyle,
+            _kSwitchBarTitleStrut,
+          );
+          final subtitleH = _measureSingleLineTextHeight(
+            context,
+            _kSwitchBarSubtitleStyle,
+            _kSwitchBarSubtitleStrut,
+          );
+          final iconSize = (24.0 * pill.scale).roundToDouble();
+          final contentH = math.max(
+            iconSize,
+            titleH + _kFloatingSwitchTitleSubtitleGap + subtitleH,
+          );
+          final cardH = math.max(
+            pill.pillHeight,
+            (contentH +
+                    2.0 * _kFloatingSwitchVerticalPadding +
+                    2.0 * _kFloatingSwitchBorderWidth)
+                .ceilToDouble(),
+          );
+          final switchTotalH = math.min(
+            constraints.maxHeight,
+            cardH + _kFloatingAudioTopGap + _kFloatingAudioBottomGap,
+          );
+          reservedHeight = math.max(reservedHeight, switchTotalH);
+        }
+        return SizedBox(width: 0, height: reservedHeight);
+      },
+    );
+  }
+}
+
+/// Floating playback pill shown in [ReaderShell]'s bottom reserved strip while
+/// reader chrome is hidden and this book's audiobook is actively playing (or
+/// paused directly from this pill until resumed or full bars are shown).
 ///
 /// Listens to [player] internally so playback position ticks never rebuild
 /// [ReaderScreen] or [ReaderShell].
@@ -183,123 +363,130 @@ class _ReaderFloatingAudioControlState
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.maxHeight < 64 || constraints.maxWidth < 120) {
+        final metrics = _FloatingAudioPillMetrics.resolve(
+          context,
+          maxWidth: constraints.maxWidth,
+          maxHeight: constraints.maxHeight,
+        );
+        if (metrics == null) {
           return const SizedBox.shrink();
         }
-        // Float cleanly above the 46 px global progress footer (mockup:
-        // bottom 52 px), clamping down only on very short viewports.
-        final bottomInset = math.min(
-          52.0,
-          math.max(6.0, constraints.maxHeight - 58.0),
-        );
-        final maxPillWidth = math.min(248.0, constraints.maxWidth - 24.0);
         final iconInk = palette.ink.withValues(alpha: 0.85);
 
-        return Align(
-          alignment: Alignment.bottomCenter,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(12, 0, 12, bottomInset),
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {},
-              child: Container(
-                height: 50,
-                width: maxPillWidth,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                decoration: BoxDecoration(
-                  color: palette.chrome,
-                  borderRadius: BorderRadius.circular(25),
-                  border: Border.all(color: palette.line, width: 0.5),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(
-                        alpha: palette.isDark ? 0.42 : 0.16,
-                      ),
-                      blurRadius: 20,
-                      offset: const Offset(0, 6),
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(
+            _kFloatingAudioHorizontalMargin,
+            _kFloatingAudioTopGap,
+            _kFloatingAudioHorizontalMargin,
+            _kFloatingAudioBottomGap,
+          ),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {},
+            child: Container(
+              key: const ValueKey<String>('reader-floating-audio-pill'),
+              height: metrics.pillHeight,
+              width: metrics.pillWidth,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              decoration: BoxDecoration(
+                color: palette.chrome,
+                borderRadius: BorderRadius.circular(metrics.pillHeight / 2.0),
+                border: Border.all(color: palette.line, width: 0.5),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(
+                      alpha: palette.isDark ? 0.42 : 0.16,
                     ),
-                  ],
-                ),
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: SizedBox(
-                    width: 232,
-                    height: 50,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        _FloatingSkipBtn(
-                          icon: CupertinoIcons.gobackward_15,
-                          tooltip: 'Back 15 seconds',
-                          color: iconInk,
-                          onTap: player.isReady
-                              ? () => player.skip(-kAudiobookSkipInterval)
-                              : null,
-                        ),
-                        _CirclePlayBtn(
-                          player: player,
-                          palette: palette,
-                          diameter: 34,
-                          iconSize: 20,
-                          onPressed: _onTogglePlayFromPill,
-                        ),
-                        _FloatingSkipBtn(
-                          icon: CupertinoIcons.goforward_15,
-                          tooltip: 'Forward 15 seconds',
-                          color: iconInk,
-                          onTap: player.isReady
-                              ? () => player.skip(kAudiobookSkipInterval)
-                              : null,
-                        ),
-                        Semantics(
-                          label: 'Audio progress',
-                          value: '${(progress * 100).round()}%',
-                          child: SizedBox(
-                            width: 54,
-                            height: 3,
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(2),
-                              child: Stack(
-                                fit: StackFit.expand,
-                                children: [
-                                  ColoredBox(color: palette.line),
-                                  FractionallySizedBox(
-                                    alignment: Alignment.centerLeft,
-                                    widthFactor: progress,
-                                    child: ColoredBox(color: palette.accent),
-                                  ),
-                                ],
-                              ),
+                    blurRadius: 20,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: SizedBox(
+                  width: metrics.innerWidth,
+                  height: metrics.pillHeight,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      _FloatingSkipBtn(
+                        icon: CupertinoIcons.gobackward_15,
+                        tooltip: 'Back 15 seconds',
+                        color: iconInk,
+                        buttonSize: metrics.skipButtonSize,
+                        iconSize: metrics.skipIconSize,
+                        onTap: player.isReady
+                            ? () => player.skip(-kAudiobookSkipInterval)
+                            : null,
+                      ),
+                      _CirclePlayBtn(
+                        player: player,
+                        palette: palette,
+                        diameter: metrics.playDiameter,
+                        iconSize: metrics.playIconSize,
+                        onPressed: _onTogglePlayFromPill,
+                      ),
+                      _FloatingSkipBtn(
+                        icon: CupertinoIcons.goforward_15,
+                        tooltip: 'Forward 15 seconds',
+                        color: iconInk,
+                        buttonSize: metrics.skipButtonSize,
+                        iconSize: metrics.skipIconSize,
+                        onTap: player.isReady
+                            ? () => player.skip(kAudiobookSkipInterval)
+                            : null,
+                      ),
+                      Semantics(
+                        label: 'Audio progress',
+                        value: '${(progress * 100).round()}%',
+                        child: SizedBox(
+                          width: metrics.scrubberWidth,
+                          height: metrics.scrubberHeight,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(
+                              metrics.scrubberHeight / 2.0,
+                            ),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                ColoredBox(color: palette.line),
+                                FractionallySizedBox(
+                                  alignment: Alignment.centerLeft,
+                                  widthFactor: progress,
+                                  child: ColoredBox(color: palette.accent),
+                                ),
+                              ],
                             ),
                           ),
                         ),
-                        Semantics(
-                          button: true,
-                          label: 'Show audio controls',
-                          excludeSemantics: true,
-                          child: Tooltip(
-                            message: 'Show audio controls',
-                            child: Material(
-                              color: Colors.transparent,
-                              shape: const CircleBorder(),
-                              child: InkWell(
-                                customBorder: const CircleBorder(),
-                                onTap: widget.onExpand,
-                                child: SizedBox(
-                                  width: 30,
-                                  height: 30,
-                                  child: Icon(
-                                    Icons.keyboard_arrow_up_rounded,
-                                    size: 22,
-                                    color: palette.muted,
-                                  ),
+                      ),
+                      Semantics(
+                        button: true,
+                        label: 'Show audio controls',
+                        excludeSemantics: true,
+                        child: Tooltip(
+                          message: 'Show audio controls',
+                          child: Material(
+                            color: Colors.transparent,
+                            shape: const CircleBorder(),
+                            child: InkWell(
+                              customBorder: const CircleBorder(),
+                              onTap: widget.onExpand,
+                              child: SizedBox(
+                                width: metrics.expandButtonSize,
+                                height: metrics.expandButtonSize,
+                                child: Icon(
+                                  Icons.keyboard_arrow_up_rounded,
+                                  size: metrics.expandIconSize,
+                                  color: palette.muted,
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -315,12 +502,16 @@ class _FloatingSkipBtn extends StatelessWidget {
   final IconData icon;
   final String tooltip;
   final Color color;
+  final double buttonSize;
+  final double iconSize;
   final VoidCallback? onTap;
 
   const _FloatingSkipBtn({
     required this.icon,
     required this.tooltip,
     required this.color,
+    this.buttonSize = 32,
+    this.iconSize = 20,
     required this.onTap,
   });
 
@@ -339,13 +530,161 @@ class _FloatingSkipBtn extends StatelessWidget {
             customBorder: const CircleBorder(),
             onTap: onTap,
             child: SizedBox(
-              width: 32,
-              height: 32,
-              child: Icon(icon, size: 20, color: color),
+              width: buttonSize,
+              height: buttonSize,
+              child: Icon(icon, size: iconSize, color: color),
             ),
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Floating book-switch bar rendered inside [ReaderShell]'s reserved floating
+/// audio strip while reader chrome is hidden and another audiobook owns the
+/// shared player. Shares the same reserved strip as [ReaderFloatingAudioControl]
+/// so switching playback onto this book never reflows the page.
+class _FloatingSwitchToAudiobookBar extends StatelessWidget {
+  final String activeBookTitle;
+  final bool activeBookPlaying;
+  final VoidCallback? onTap;
+  final ReaderPalette palette;
+
+  const _FloatingSwitchToAudiobookBar({
+    required this.activeBookTitle,
+    required this.activeBookPlaying,
+    required this.onTap,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final subtitle = activeBookTitle.isNotEmpty
+        ? '“$activeBookTitle” is ${activeBookPlaying ? 'playing' : 'paused'}'
+        : (activeBookPlaying
+              ? 'Another audiobook is playing'
+              : 'Another audiobook is paused');
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final pill = _FloatingAudioPillMetrics.resolve(
+          context,
+          maxWidth: constraints.maxWidth,
+          maxHeight: constraints.maxHeight,
+        );
+        if (pill == null) return const SizedBox.shrink();
+
+        final maxCardWidth = math.min(
+          420.0,
+          math.max(0.0, constraints.maxWidth - 2.0 * _kFloatingAudioHorizontalMargin),
+        );
+        final maxCardHeight = math.max(
+          pill.pillHeight,
+          constraints.maxHeight -
+              _kFloatingAudioTopGap -
+              _kFloatingAudioBottomGap,
+        );
+        final radius = BorderRadius.circular(pill.pillHeight / 2.0);
+        final iconSize = (24.0 * pill.scale).roundToDouble();
+
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(
+            _kFloatingAudioHorizontalMargin,
+            _kFloatingAudioTopGap,
+            _kFloatingAudioHorizontalMargin,
+            _kFloatingAudioBottomGap,
+          ),
+          child: Semantics(
+            button: true,
+            label: 'Play this audiobook',
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: maxCardWidth,
+                minHeight: pill.pillHeight,
+                maxHeight: maxCardHeight,
+              ),
+              child: DecoratedBox(
+                key: const ValueKey<String>('reader-floating-switch-bar'),
+                decoration: BoxDecoration(
+                  color: palette.chrome,
+                  borderRadius: radius,
+                  border: Border.all(
+                    color: palette.line,
+                    width: _kFloatingSwitchBorderWidth,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(
+                        alpha: palette.isDark ? 0.42 : 0.16,
+                      ),
+                      blurRadius: 20,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: Material(
+                  color: Colors.transparent,
+                  borderRadius: radius,
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    borderRadius: radius,
+                    onTap: onTap,
+                    child: SingleChildScrollView(
+                      physics: const ClampingScrollPhysics(),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: _kFloatingSwitchVerticalPadding,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.play_circle_filled,
+                              size: iconSize,
+                              color: palette.accent,
+                            ),
+                            const SizedBox(width: 10),
+                            Flexible(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'Play this audiobook',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    strutStyle: _kSwitchBarTitleStrut,
+                                    style: _kSwitchBarTitleStyle.copyWith(
+                                      color: palette.ink,
+                                    ),
+                                  ),
+                                  const SizedBox(
+                                    height: _kFloatingSwitchTitleSubtitleGap,
+                                  ),
+                                  Text(
+                                    subtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    strutStyle: _kSwitchBarSubtitleStrut,
+                                    style: _kSwitchBarSubtitleStyle.copyWith(
+                                      color: palette.muted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

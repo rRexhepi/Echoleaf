@@ -291,6 +291,7 @@ PageColumnGeometry computePageColumnGeometry({
   required double marginFraction,
   required double avgCharWidth,
   double caretMargin = kReaderEditableCaretMargin,
+  double bottomReservedInset = 0.0,
 }) {
   final vw = math.max(0.0, viewportWidth.floorToDouble());
   final vh = math.max(0.0, viewportHeight.floorToDouble());
@@ -314,7 +315,13 @@ PageColumnGeometry computePageColumnGeometry({
 
   final topPadding = vh >= 650.0 ? 24.0 : 14.0;
   final bottomPadding = vh >= 650.0 ? 12.0 : 8.0;
-  final contentHeight = math.max(0.0, leafHeight - topPadding - bottomPadding);
+  final reserved = bottomReservedInset.isFinite && bottomReservedInset > 0
+      ? bottomReservedInset
+      : 0.0;
+  final contentHeight = math.max(
+    0.0,
+    leafHeight - topPadding - bottomPadding - reserved,
+  );
 
   final editableWidth = math.max(0.0, contentWidth - caretMargin);
   final estimatedChars =

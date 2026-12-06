@@ -85,14 +85,15 @@ class _ReaderProgressFooterState extends State<_ReaderProgressFooter> {
         : '${_minutesLeft(bounds, word, wordCount)} min left in chapter';
     final colors = widget.palette;
 
-    return SizedBox(
-      height: _kReaderProgressHeight,
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: _kReaderProgressHeight),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final inset = constraints.maxWidth * widget.margin;
           return Padding(
-            padding: EdgeInsets.symmetric(horizontal: inset),
+            padding: EdgeInsets.symmetric(horizontal: inset, vertical: 6),
             child: Center(
+              heightFactor: 1.0,
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 1440),
                 child: Semantics(
