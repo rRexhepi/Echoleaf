@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../alignment/aligner.dart' show isWordSeparatorCodeUnit;
 import '../alignment/alignment_service.dart';
 import '../alignment/alignment_types.dart';
 import '../alignment/sync_backup.dart';
@@ -30,12 +31,14 @@ import 'curl_page_view.dart';
 import 'page_turn_mode.dart';
 import 'paginator.dart';
 import 'read_along_tracker.dart';
+import 'reader_settings.dart';
 
 part 'reader_widgets.dart';
 part 'reader_header.dart';
 part 'reader_audio_bar.dart';
 part 'reader_chapter_nav.dart';
 part 'reader_shell.dart';
+part 'reader_progress.dart';
 
 const _kHeaderHeight = 44.0;
 const _kPagePadding = EdgeInsets.fromLTRB(28, 14, 28, 12);
@@ -411,6 +414,25 @@ class _ReaderScreenState extends State<ReaderScreen> {
       audioSeconds: shouldSaveAudio
           ? _player.position.inMilliseconds / 1000.0
           : null,
+    );
+  }
+
+  Widget _buildReaderProgress() {
+    if (_book.segments.isEmpty) return const SizedBox.shrink();
+    final settings = activeReaderSettings.value;
+    return _ReaderProgressFooter(
+      segments: _book.segments,
+      alignment: _alignment,
+      segmentIndex: _segmentIndex,
+      wordIndex: _anchorWordIndex,
+      chapterPage: _pageInChapter + 1,
+      chapterPages: _activeSegmentPages[_segmentIndex]?.length ?? 1,
+      palette: resolveReaderPalette(
+        settings.theme,
+        MediaQuery.platformBrightnessOf(context),
+      ),
+      margin: settings.margins.fraction,
+      player: _isActiveAudioBook ? _player : null,
     );
   }
 

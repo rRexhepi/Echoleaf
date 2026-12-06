@@ -621,17 +621,10 @@ void main() {
     await tester.pump();
     expect(find.textContaining('One two three four.'), findsOneWidget);
 
-    // Open the paragraph `...` menu (descendant of CurlPageView, not header).
-    await tester.tap(
-      find
-          .descendant(
-            of: find.byType(CurlPageView),
-            matching: find.byIcon(Icons.more_horiz),
-          )
-          .first,
-    );
+    // Long-press the paragraph to open its action menu.
+    await tester.longPress(find.byType(SelectableText).first);
     await tester.pumpAndSettle();
-    expect(find.text('Play audiobook from here'), findsOneWidget);
+    expect(find.text('Play from here'), findsOneWidget);
 
     // Audio advances onto page 2 while menu is open -> must NOT flip page!
     player.emitReadAlongTick(const Duration(milliseconds: 5200));
@@ -735,14 +728,7 @@ void main() {
       _paragraphPainters(tester)[0].sentence.activeHighlightedText,
       'Long tail alpha beta.',
     );
-    await tester.tap(
-      find
-          .descendant(
-            of: find.byType(CurlPageView),
-            matching: find.byIcon(Icons.more_horiz),
-          )
-          .first,
-    );
+    await tester.longPress(find.byType(SelectableText).first);
     await tester.pumpAndSettle();
     expect(find.text('Remove highlight'), findsOneWidget);
     await tester.tapAt(const Offset(5, 5));
@@ -926,16 +912,9 @@ void main() {
 
     // Simulate a backend whose position lags briefly after seekSeconds().
     player.deferSeekPositionUpdate = true;
-    await tester.tap(
-      find
-          .descendant(
-            of: find.byType(CurlPageView),
-            matching: find.byIcon(Icons.more_horiz),
-          )
-          .first,
-    );
+    await tester.longPress(find.byType(SelectableText).first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Play audiobook from here'));
+    await tester.tap(find.text('Play from here'));
     await tester.pumpAndSettle();
     expect(player.lastRequestedSeekSeconds, closeTo(5.0, 0.01));
 

@@ -543,15 +543,8 @@ void main() {
           reason: 'annotated page 0 must not clip ordinary text',
         );
 
-        // Existing `...` menu semantics for paragraph 0 still find the bookmark.
-        await tester.tap(
-          find
-              .descendant(
-                of: find.byType(CurlPageView),
-                matching: find.byIcon(Icons.more_horiz),
-              )
-              .first,
-        );
+        // The action menu for paragraph 0 still finds the bookmark.
+        await tester.longPress(find.byType(SelectableText).first);
         await tester.pumpAndSettle();
         expect(find.text('Remove bookmark'), findsOneWidget);
         await tester.tapAt(const Offset(5, 5));
@@ -1382,16 +1375,9 @@ void main() {
         await tester.pump();
         await verifyAcrossAllPages('portrait 1.3');
 
-        // Tap `...` on a continuation chunk -> existing menu still exposes the
+        // Long-press a continuation chunk to expose the
         // source paragraph's bookmark for removal!
-        await tester.tap(
-          find
-              .descendant(
-                of: find.byType(CurlPageView),
-                matching: find.byIcon(Icons.more_horiz),
-              )
-              .first,
-        );
+        await tester.longPress(find.byType(SelectableText).first);
         await tester.pumpAndSettle();
         expect(find.text('Remove bookmark'), findsOneWidget);
         await tester.tapAt(const Offset(5, 5));
