@@ -192,6 +192,10 @@ void main() {
       'Chapter 1',
       'Chapter 2',
     ]);
+    // Segment 0 matches the real import shape: single-word generic "Cover"
+    // placeholder in stored text, rendered as cover artwork with zero text.
+    expect(parsed.segments.first.text.trim(), 'Cover');
+    expect(parsed.segments[1].text, contains('Northlight Press'));
   });
 
   for (final scenario in const [
@@ -282,6 +286,14 @@ void main() {
           find.textContaining(scenario.expectedSnippet),
           findsWidgets,
         );
+        if (scenario.seg == 0) {
+          expect(find.bySemanticsLabel('Harbor Lanterns cover'), findsOneWidget);
+          expect(
+            find.text('Cover'),
+            findsNothing,
+            reason: 'Cover leaf must render artwork with zero literal "Cover" text',
+          );
+        }
         if (scenario.seg < 4) {
           expect(
             find.textContaining('harbor bell rang twice'),
@@ -340,6 +352,10 @@ void main() {
           find.textContaining(scenario.expectedSnippet),
           findsWidgets,
         );
+        if (scenario.seg == 0) {
+          expect(find.bySemanticsLabel('Harbor Lanterns cover'), findsOneWidget);
+          expect(find.text('Cover'), findsNothing);
+        }
 
         // Reflow from spread to single page keeps right-hand front-matter
         // anchors (Title Page / Dedication) pinned to their exact section.
@@ -421,10 +437,99 @@ void main() {
   );
 
   testWidgets(
-    'desktop exit request awaits pending progress flush before allowing app exit',
+    'PageTurnMode.curl desktop spread preserves cover-only opening across exit and reopen',
     (tester) async {
-      await tester.binding.setSurfaceSize(const Size(1280, 800));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1280, 800);
+      addTearDown(tester.view.reset);
+
+      final seeded = await tester.runAsync(
+        () => _seedSyntheticBook(segmentIndex: 0, pageInChapter: 0, wordIndex: 0),
+      );
+      addTearDown(() => _cleanUpTempRoot(seeded!.root));
+
+      final store1 = LibraryStore(storage: seeded!.storage);
+      await tester.runAsync(store1.load);
+      final player1 = _SilentStubPlayer();
+      addTearDown(() {
+        store1.dispose();
+        player1.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store1,
+            book: store1.books.single,
+            player: player1,
+            pageTurnMode: PageTurnMode.curl,
+          ),
+        ),
+      );
+      await tester.pump();
+      await _settlePresentationScan(tester);
+
+      final curl1 = tester.widget<CurlPageView>(find.byType(CurlPageView));
+      expect(curl1.pageTurnMode, PageTurnMode.curl);
+      expect(curl1.spread, isTrue);
+      expect(curl1.controller.page, 0);
+      expect(find.bySemanticsLabel('Harbor Lanterns cover'), findsOneWidget);
+      expect(find.text('Cover'), findsNothing);
+      expect(find.textContaining('Northlight Press'), findsWidgets);
+
+      final exitResponse = await tester.runAsync(
+        () => tester.binding.handleRequestAppExit(),
+      );
+      expect(exitResponse, ui.AppExitResponse.exit);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+
+      final store2 = LibraryStore(storage: LibraryStorage(root: seeded.root));
+      await tester.runAsync(store2.load);
+      final player2 = _SilentStubPlayer();
+      addTearDown(() {
+        store2.dispose();
+        player2.dispose();
+      });
+
+      final saved = store2.books.single;
+      expect(saved.currentSegmentIndex, 0);
+      expect(saved.currentPageInChapter, 0);
+      expect(saved.currentWordIndex, 0);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store2,
+            book: saved,
+            player: player2,
+            pageTurnMode: PageTurnMode.curl,
+          ),
+        ),
+      );
+      await tester.pump();
+      await _settlePresentationScan(tester);
+
+      final curl2 = tester.widget<CurlPageView>(find.byType(CurlPageView));
+      expect(curl2.pageTurnMode, PageTurnMode.curl);
+      expect(curl2.spread, isTrue);
+      expect(curl2.controller.page, 0);
+      expect(find.bySemanticsLabel('Harbor Lanterns cover'), findsOneWidget);
+      expect(find.text('Cover'), findsNothing);
+      expect(find.textContaining('Northlight Press'), findsWidgets);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'desktop exit request awaits pending changed-anchor flush and writes updated disk snapshot',
+    (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1280, 800);
+      addTearDown(tester.view.reset);
 
       late _DelayedSaveStorage delayedStorage;
       final seeded = await tester.runAsync(
@@ -462,11 +567,14 @@ void main() {
       await tester.pump();
       await _settlePresentationScan(tester);
 
-      final savesBeforeExit = delayedStorage.saveCalls;
+      final savesBeforeNav = delayedStorage.saveCalls;
       final gate = Completer<void>();
       delayedStorage.saveGate = gate;
 
-      // Simulate desktop OS window close requesting app exit.
+      // Navigate to a new chapter (seg 4, Chapter 1), leaving its atomic write
+      // in flight behind `gate`, then immediately request desktop exit.
+      await pickReaderChapter(tester, 4);
+
       ui.AppExitResponse? response;
       final exitFuture = tester.binding.handleRequestAppExit().then((res) {
         response = res;
@@ -476,18 +584,110 @@ void main() {
 
       expect(
         delayedStorage.saveCalls,
-        greaterThan(savesBeforeExit),
-        reason: 'onExitRequested must trigger a progress flush to disk',
+        greaterThan(savesBeforeNav),
+        reason: 'chapter jump + onExitRequested must flush progress to disk',
       );
       expect(
         response,
         isNull,
         reason:
-            'onExitRequested must wait for the atomic save before returning exit',
+            'onExitRequested must wait for the serialized atomic save before returning exit',
       );
 
       gate.complete();
       for (var i = 0; i < 12 && response == null; i++) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+      }
+      await tester.pump();
+      expect(response, ui.AppExitResponse.exit);
+      expect(await exitFuture, ui.AppExitResponse.exit);
+
+      final onDisk = await tester.runAsync(
+        () => LibraryStorage(root: seeded!.root).find(seeded.book.id),
+      );
+      expect(onDisk?.currentSegmentIndex, 4);
+      expect(onDisk?.currentPageInChapter, 0);
+      // Chapter 1 suppresses the duplicate "Chapter 1" heading (2 words), so
+      // page 0's first body paragraph starts at word index 2.
+      expect(onDisk?.currentWordIndex, 2);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'background lifecycle cascade (inactive -> hidden -> paused) writes once via onHide',
+    (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1280, 800);
+      addTearDown(tester.view.reset);
+
+      late _DelayedSaveStorage countingStorage;
+      final seeded = await tester.runAsync(
+        () => _seedSyntheticBook(
+          segmentIndex: 0,
+          pageInChapter: 0,
+          wordIndex: 0,
+          makeStorage: (root) {
+            countingStorage = _DelayedSaveStorage(root: root);
+            return countingStorage;
+          },
+        ),
+      );
+      addTearDown(() => _cleanUpTempRoot(seeded!.root));
+
+      final store = LibraryStore(storage: countingStorage);
+      await tester.runAsync(store.load);
+      final player = _SilentStubPlayer();
+      addTearDown(() {
+        store.dispose();
+        player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store,
+            book: store.books.single,
+            player: player,
+            pageTurnMode: PageTurnMode.none,
+          ),
+        ),
+      );
+      await tester.pump();
+      await _settlePresentationScan(tester);
+
+      final savesBeforeLifecycle = countingStorage.saveCalls;
+      final gate = Completer<void>();
+      countingStorage.saveGate = gate;
+
+      // Simulate a full desktop/mobile background cascade.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+
+      expect(
+        countingStorage.saveCalls,
+        savesBeforeLifecycle + 1,
+        reason: 'Only onHide should persist during inactive -> hidden -> paused',
+      );
+
+      // A subsequent desktop exit request awaits the serialized write queue.
+      ui.AppExitResponse? response;
+      final exitFuture = tester.binding.handleRequestAppExit().then((res) {
+        response = res;
+        return res;
+      });
+      await tester.pump();
+      expect(response, isNull);
+
+      gate.complete();
+      for (var i = 0; i < 16 && response == null; i++) {
         await tester.pump();
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)),

@@ -326,11 +326,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     _progressTimer =
         Timer.periodic(const Duration(seconds: 2), (_) => _persistProgress());
+    // Flutter synthesizes `hidden` before `paused` on mobile and desktop, so
+    // `onHide` covers backgrounding with a single write while `onExitRequested`
+    // awaits `LibraryStore`'s serialized write queue before desktop exit.
     _lifecycleListener = AppLifecycleListener(
-      onInactive: () => unawaited(_persistProgress()),
       onHide: () => unawaited(_persistProgress()),
-      onPause: () => unawaited(_persistProgress()),
-      onDetach: () => unawaited(_persistProgress()),
       onExitRequested: () async {
         try {
           await _persistProgress();

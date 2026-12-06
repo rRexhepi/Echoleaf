@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -210,6 +211,8 @@ void main() {
         (label: 'spread-1280', surface: Size(1280, 800), scroll: false),
         (label: 'scroll-1280', surface: Size(1280, 800), scroll: true),
         (label: 'narrow-desktop-900', surface: Size(900, 800), scroll: false),
+        (label: 'narrow-500-page', surface: Size(500, 800), scroll: false),
+        (label: 'narrow-500-scroll', surface: Size(500, 800), scroll: true),
       ];
 
       var checkedParagraphs = 0;
@@ -219,9 +222,8 @@ void main() {
         for (final font in ReaderFont.values) {
           for (final fontSize in sizes) {
             for (final margins in ReaderMargins.values) {
-              // Skip redundant 19pt checks on narrow-desktop to keep suite snappy
-              // while always covering 14pt and 32pt everywhere and 19pt on 1280.
-              if (mode.label == 'narrow-desktop-900' && fontSize == 19.0) {
+              // Always cover 14pt and 32pt everywhere, and 19pt on 1280 spread/scroll.
+              if (!mode.label.endsWith('-1280') && fontSize == 19.0) {
                 continue;
               }
               activeReaderSettings.value = ReaderSettings(
@@ -259,15 +261,16 @@ void main() {
                     'expected body paragraphs for ${mode.label} ${font.name} $fontSize ${margins.name}',
               );
 
-              // Pick paragraphs to probe: on spreads, pick one on the left leaf
-              // AND one on the right leaf so both gutter and outer margins are verified.
+              // Pick paragraphs whose top is visible inside the reading surface
+              // (handles tall 32pt wide-margin paragraphs in narrow scroll too).
+              // On spreads, pick one on the left leaf AND one on the right leaf.
               final count = selectables.evaluate().length;
               final midX = mode.surface.width / 2.0;
               int? leftIdx;
               int? rightIdx;
               for (var i = 0; i < count; i++) {
                 final rect = tester.getRect(selectables.at(i));
-                if (rect.top < 0 || rect.bottom > mode.surface.height - 60) {
+                if (rect.top < 0 || rect.top > mode.surface.height - 96) {
                   continue;
                 }
                 if (rect.height < 16) continue;
@@ -296,7 +299,11 @@ void main() {
                 final lineRects = _textLineGlobalRects(tester, targetFinder);
                 expect(lineRects, isNotEmpty);
 
-                await mouse.moveTo(textRect.center);
+                final hoverY = math.min(
+                  textRect.center.dy,
+                  math.max(textRect.top + 8.0, mode.surface.height - 100.0),
+                );
+                await mouse.moveTo(Offset(textRect.center.dx, hoverY));
                 await tester.pump();
 
                 final buttonFinder = find.byTooltip('Paragraph actions');
@@ -483,6 +490,140 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Highlight'), findsNothing);
 
+      // 3. Shift+F10 on a focused paragraph opens the paragraph menu directly.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.f10);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      expect(find.text('Highlight'), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('Highlight'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'PageTurnMode.curl spread keeps left-gutter and right-margin hover ⋯ non-overlapping, clickable, and keyboard reachable',
+    (tester) async {
+      addTearDown(tester.view.reset);
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1280, 800);
+
+      activeReaderSettings.value = const ReaderSettings(
+        font: ReaderFont.sourceSerif,
+        size: 19.0,
+        margins: ReaderMargins.normal,
+        justify: true,
+        indent: true,
+        scroll: false,
+      );
+
+      final storage = _InMemoryStorage();
+      addTearDown(storage.cleanUp);
+      final book = _makeDenseBook();
+      await storage.save(book);
+      final store = LibraryStore(storage: storage);
+      await store.load();
+      final player = _StubPlayer();
+      addTearDown(() {
+        store.dispose();
+        player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store,
+            book: book,
+            player: player,
+            pageTurnMode: PageTurnMode.curl,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      final curl = tester.widget<CurlPageView>(find.byType(CurlPageView));
+      expect(curl.pageTurnMode, PageTurnMode.curl);
+      expect(curl.spread, isTrue);
+
+      final selectables = find.byType(SelectableText);
+      Finder? leftPagePara;
+      Finder? rightPagePara;
+      for (var i = 0; i < selectables.evaluate().length; i++) {
+        final f = selectables.at(i);
+        final rect = tester.getRect(f);
+        if (rect.top < 0 || rect.top > 700 || rect.height < 16) continue;
+        if (rect.center.dx < 640) {
+          leftPagePara ??= f;
+        } else {
+          rightPagePara ??= f;
+        }
+      }
+      expect(leftPagePara, isNotNull);
+      expect(rightPagePara, isNotNull);
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+
+      final buttonFinder = find.byTooltip('Paragraph actions');
+      for (final entry in [
+        (label: 'left-gutter', finder: leftPagePara!, maxRight: 640.0),
+        (label: 'right-outer', finder: rightPagePara!, maxRight: 1280.0),
+      ]) {
+        final textRect = tester.getRect(entry.finder);
+        final lineRects = _textLineGlobalRects(tester, entry.finder);
+        await mouse.moveTo(textRect.center);
+        await tester.pump();
+        expect(buttonFinder, findsOneWidget, reason: entry.label);
+        final buttonRect = tester.getRect(buttonFinder);
+        expect(buttonRect.left, greaterThanOrEqualTo(textRect.right));
+        expect(buttonRect.right, lessThanOrEqualTo(entry.maxRight + 0.5));
+        for (final lineRect in lineRects) {
+          expect(buttonRect.overlaps(lineRect), isFalse, reason: entry.label);
+        }
+
+        // Move across the gap into the gutter/outer margin and click ⋯.
+        await mouse.moveTo(buttonRect.center);
+        await tester.pump();
+        await tester.tapAt(buttonRect.center);
+        await tester.pumpAndSettle();
+        expect(find.text('Highlight'), findsOneWidget, reason: entry.label);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.text('Highlight'), findsNothing);
+      }
+
+      await mouse.moveTo(const Offset(1, 1));
+      await tester.pump();
+      expect(buttonFinder, findsNothing);
+
+      // Keyboard reachability in curl mode: Tab reveals ⋯, Shift+F10 opens menu.
+      FocusManager.instance.highlightStrategy =
+          FocusHighlightStrategy.alwaysTraditional;
+      addTearDown(() {
+        FocusManager.instance.highlightStrategy =
+            FocusHighlightStrategy.automatic;
+      });
+      for (var step = 0; step < 6 && buttonFinder.evaluate().isEmpty; step++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+      }
+      expect(buttonFinder, findsOneWidget);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.f10);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      expect(find.text('Highlight'), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
