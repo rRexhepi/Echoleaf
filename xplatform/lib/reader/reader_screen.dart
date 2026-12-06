@@ -561,24 +561,29 @@ class _ReaderScreenState extends State<ReaderScreen> {
       return;
     }
 
-    // Only invalidate layout if any loaded presentation actually supplies an
-    // explicit section-kind landmark or paragraph styling for a segment that
-    // resolves as front matter.
-    var hasEffectiveHints = false;
-    for (var i = 0; i < _book.segments.length; i++) {
-      final pres = loaded[_book.segments[i].id];
-      if (pres == null) continue;
-      if (pres.hasDeclaredKind) {
-        hasEffectiveHints = true;
-        break;
-      }
-      if (pres.paragraphs.isNotEmpty &&
-          _chapterOpeningForSegment(i).kind == ReaderSegmentKind.frontMatter) {
-        hasEffectiveHints = true;
-        break;
-      }
-    }
-    if (!hasEffectiveHints) return;
+    // Avoid post-open repagination when the scanned EPUB produces no effective
+    // classification change (e.g. generic `bodymatter`/`chapter` declarations
+    // identical to the current kind) and no front-matter paragraph hints.
+    final hasEffectiveChanges = readerPresentationHasEffectiveChanges(
+      segments: _book.segments,
+      bookTitle: _book.title,
+      current: _readerPresentation,
+      candidate: loaded,
+      parsedParagraphsAt: (i) {
+        final seg = _book.segments[i];
+        final cached = _parsedParagraphsBySegment[seg.id];
+        if (cached != null) return cached;
+        if (i <= 4 && seg.text.length <= 2400) {
+          final cand = loaded[seg.id];
+          if (cand != null &&
+              (cand.hasDeclaredKind || cand.paragraphs.isNotEmpty)) {
+            return splitSegmentParagraphsWithOffsets(seg.text);
+          }
+        }
+        return null;
+      },
+    );
+    if (!hasEffectiveChanges) return;
 
     setState(() {
       _readerPresentation = loaded;

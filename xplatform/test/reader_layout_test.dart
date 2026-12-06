@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/import/ebook_importer.dart';
+import 'package:ink_and_echo/import/epub_reader_presentation.dart';
 import 'package:ink_and_echo/reader/paginator.dart';
 import 'package:ink_and_echo/reader/reader_layout.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart'
@@ -1048,6 +1049,422 @@ void main() {
           expect(pageIdx, firstPassPage);
         }
       }
+    });
+  });
+
+  group('Front/back-matter classification, narrative layout, and part tokens', () {
+    test('declared EPUB body/backmatter does not turn structural titles into chapters or inflate numbering', () {
+      final segments = [
+        const TextSegment(
+          id: 's0',
+          title: 'Cover',
+          text: 'Cover',
+        ),
+        const TextSegment(
+          id: 's1',
+          title: 'For Friends',
+          text: 'To everyone who helped.',
+        ),
+        const TextSegment(
+          id: 's2',
+          title: 'Prologue: The Storm',
+          text: 'Rain battered the glass.\n\nNobody moved from the hearth.',
+        ),
+        const TextSegment(
+          id: 's3',
+          title: 'A Quiet Morning',
+          text: 'The kettle whistled softly in the kitchen.\n\nDaylight broke.',
+        ),
+        const TextSegment(
+          id: 's4',
+          title: 'The Departure',
+          text: 'Bags stood lined up by the porch door.\n\nThe train left at nine.',
+        ),
+        const TextSegment(id: 's5', title: 'Epilogue', text: 'Ten years later they returned.\n\nThe garden had grown wild.'),
+        const TextSegment(id: 's6', title: 'Colophon', text: 'Set in Literata and printed in London.'),
+        const TextSegment(id: 's7', title: 'Endnotes', text: '1. See archival letter dated May 1902.'),
+        const TextSegment(id: 's8', title: 'Appendix A: Timeline', text: '1899: Arrival at the coast.'),
+        const TextSegment(id: 's9', title: 'Glossary', text: 'Aft: toward the stern of a vessel.'),
+        const TextSegment(id: 's10', title: 'Index', text: 'Albatross, 14, 29.'),
+        const TextSegment(id: 's11', title: 'Back Matter', text: 'Additional archival material.'),
+      ];
+
+      // Explicit cover & frontMatter preserved; generic bodymatter/backmatter
+      // declarations on structural titles must NOT promote them to chapters.
+      final presentation = <String, ReaderSectionPresentation>{
+        's0': const ReaderSectionPresentation(
+          kind: ReaderSectionKind.cover,
+          hasDeclaredKind: true,
+        ),
+        's1': const ReaderSectionPresentation(
+          kind: ReaderSectionKind.frontMatter,
+          hasDeclaredKind: true,
+        ),
+        for (var i = 2; i < segments.length; i++)
+          segments[i].id: const ReaderSectionPresentation(
+            kind: ReaderSectionKind.body,
+            hasDeclaredKind: true,
+          ),
+      };
+
+      ChapterOpeningData open(int i) => resolveChapterOpening(
+            segments: segments,
+            segmentIndex: i,
+            paragraphs: splitSegmentParagraphsWithOffsets(segments[i].text),
+            bookTitle: 'Sea Chronicles',
+            bookAuthor: 'Jane Author',
+            readerPresentation: presentation,
+          );
+
+      expect(open(0).kind, ReaderSegmentKind.cover);
+      expect(open(1).kind, ReaderSegmentKind.frontMatter);
+      expect(open(1).usesStructuredFrontMatterLayout, isTrue);
+
+      // Prologue stays frontMatter (no CHAPTER kicker, no drop cap, narrative layout).
+      final prologue = open(2);
+      expect(prologue.kind, ReaderSegmentKind.frontMatter);
+      expect(prologue.hasHeader, isFalse);
+      expect(prologue.allowsDropCap, isFalse);
+      expect(prologue.usesStructuredFrontMatterLayout, isFalse);
+
+      // Real chapters keep exact 1-based numbering (not inflated by Prologue/backmatter).
+      final ch1 = open(3);
+      expect(ch1.kind, ReaderSegmentKind.chapter);
+      expect(ch1.chapterNumber, 1);
+      expect(ch1.kicker, 'CHAPTER 1');
+      expect(ch1.allowsDropCap, isTrue);
+
+      final ch2 = open(4);
+      expect(ch2.kind, ReaderSegmentKind.chapter);
+      expect(ch2.chapterNumber, 2);
+      expect(ch2.kicker, 'CHAPTER 2');
+
+      // Epilogue + backmatter structural sections never become chapters.
+      final epilogue = open(5);
+      expect(epilogue.kind, ReaderSegmentKind.frontMatter);
+      expect(epilogue.hasHeader, isFalse);
+      expect(epilogue.allowsDropCap, isFalse);
+      expect(epilogue.usesStructuredFrontMatterLayout, isFalse);
+
+      for (var i = 6; i < segments.length; i++) {
+        final back = open(i);
+        expect(back.kind, ReaderSegmentKind.frontMatter, reason: segments[i].title);
+        expect(back.kicker, isNull, reason: segments[i].title);
+        expect(back.hasHeader, isFalse, reason: segments[i].title);
+        expect(back.allowsDropCap, isFalse, reason: segments[i].title);
+        expect(back.usesStructuredFrontMatterLayout, isTrue, reason: segments[i].title);
+      }
+
+      // Explicit body declaration still protects a real chapter titled "Cover".
+      const proseCover = TextSegment(
+        id: 'c0',
+        title: 'Cover',
+        text: 'He ducked behind the stone wall for cover as the wind howled.',
+      );
+      final coverChapter = resolveChapterOpening(
+        segments: const [proseCover],
+        segmentIndex: 0,
+        paragraphs: splitSegmentParagraphsWithOffsets(proseCover.text),
+        bookTitle: 'Sea Chronicles',
+        bookAuthor: 'Jane Author',
+        readerPresentation: const {
+          'c0': ReaderSectionPresentation(
+            kind: ReaderSectionKind.body,
+            hasDeclaredKind: true,
+          ),
+        },
+      );
+      expect(coverChapter.kind, ReaderSegmentKind.chapter);
+      expect(coverChapter.chapterNumber, 1);
+    });
+
+    test('narrative prologues/epilogues/interludes retain Aa justify and indent on ordinary paragraphs while keeping publisher styles and chapter-only drop caps', () {
+      const prologueSeg = TextSegment(
+        id: 'p0',
+        title: 'Prologue: The Storm',
+        text: 'Prologue: The Storm\n\n'
+            'A short epigraph\n\n'
+            'First ordinary paragraph after the heading.\n\n'
+            'Second ordinary paragraph should indent and justify.',
+      );
+      final opening = resolveChapterOpening(
+        segments: const [prologueSeg],
+        segmentIndex: 0,
+        paragraphs: splitSegmentParagraphsWithOffsets(prologueSeg.text),
+        bookTitle: 'Sea Chronicles',
+        bookAuthor: 'Jane Author',
+        readerPresentation: const {
+          'p0': ReaderSectionPresentation(
+            kind: ReaderSectionKind.frontMatter,
+            hasDeclaredKind: true,
+            paragraphs: {
+              0: ReaderParagraphPresentation(isHeading: true, isCentered: true),
+              1: ReaderParagraphPresentation(isItalic: true, isCentered: true),
+            },
+          ),
+        },
+      );
+
+      expect(opening.kind, ReaderSegmentKind.frontMatter);
+      expect(opening.usesStructuredFrontMatterLayout, isFalse);
+      expect(opening.allowsDropCap, isFalse);
+
+      // Paragraph 0 (heading) & 1 (centered italic epigraph): no indent, no justify, no drop cap.
+      expect(
+        paragraphDisplayFlags(
+          paragraphIndex: 0,
+          chunkCharOffset: 0,
+          opening: opening,
+          settingsIndent: true,
+          settingsDropCap: true,
+        ),
+        (indent: false, dropCap: false),
+      );
+      expect(opening.shouldJustifyParagraph(0, settingsJustify: true), isFalse);
+      expect(
+        paragraphDisplayFlags(
+          paragraphIndex: 1,
+          chunkCharOffset: 0,
+          opening: opening,
+          settingsIndent: true,
+          settingsDropCap: true,
+        ),
+        (indent: false, dropCap: false),
+      );
+      expect(opening.shouldJustifyParagraph(1, settingsJustify: true), isFalse);
+
+      // Ordinary prose paragraphs 2 & 3 retain Aa justify and indent, with dropCap false.
+      expect(
+        paragraphDisplayFlags(
+          paragraphIndex: 2,
+          chunkCharOffset: 0,
+          opening: opening,
+          settingsIndent: true,
+          settingsDropCap: true,
+        ),
+        (indent: true, dropCap: false),
+      );
+      expect(opening.shouldJustifyParagraph(2, settingsJustify: true), isTrue);
+      expect(
+        paragraphDisplayFlags(
+          paragraphIndex: 3,
+          chunkCharOffset: 0,
+          opening: opening,
+          settingsIndent: true,
+          settingsDropCap: true,
+        ),
+        (indent: true, dropCap: false),
+      );
+      expect(opening.shouldJustifyParagraph(3, settingsJustify: true), isTrue);
+
+      // Plain prologue with heading directly followed by first prose paragraph:
+      // first prose paragraph right after a heading omits first-line indent,
+      // subsequent ordinary paragraphs indent, and neither gets a drop cap.
+      const plainPrologue = TextSegment(
+        id: 'p1',
+        title: 'Interlude',
+        text: 'Interlude\n\nOpening paragraph of interlude.\n\nSecond paragraph of interlude.',
+      );
+      final interludeOpening = resolveChapterOpening(
+        segments: const [plainPrologue],
+        segmentIndex: 0,
+        paragraphs: splitSegmentParagraphsWithOffsets(plainPrologue.text),
+        bookTitle: 'Sea Chronicles',
+        bookAuthor: 'Jane Author',
+        readerPresentation: const {
+          'p1': ReaderSectionPresentation(
+            kind: ReaderSectionKind.frontMatter,
+            hasDeclaredKind: true,
+            paragraphs: {
+              0: ReaderParagraphPresentation(isHeading: true),
+            },
+          ),
+        },
+      );
+      expect(
+        paragraphDisplayFlags(
+          paragraphIndex: 1,
+          chunkCharOffset: 0,
+          opening: interludeOpening,
+          settingsIndent: true,
+          settingsDropCap: true,
+        ),
+        (indent: false, dropCap: false),
+      );
+      expect(
+        paragraphDisplayFlags(
+          paragraphIndex: 2,
+          chunkCharOffset: 0,
+          opening: interludeOpening,
+          settingsIndent: true,
+          settingsDropCap: true,
+        ),
+        (indent: true, dropCap: false),
+      );
+      expect(interludeOpening.shouldJustifyParagraph(1, settingsJustify: true), isTrue);
+      expect(interludeOpening.shouldJustifyParagraph(2, settingsJustify: true), isTrue);
+
+      // Short structural dedication keeps structured layout (no indent, no justify).
+      const dedication = TextSegment(
+        id: 'd0',
+        title: 'Dedication',
+        text: 'For the quiet reader.\n\nLondon, 1901.',
+      );
+      final dedOpening = resolveChapterOpening(
+        segments: const [dedication],
+        segmentIndex: 0,
+        paragraphs: splitSegmentParagraphsWithOffsets(dedication.text),
+        bookTitle: 'Sea Chronicles',
+        bookAuthor: 'Jane Author',
+      );
+      expect(dedOpening.usesStructuredFrontMatterLayout, isTrue);
+      expect(
+        paragraphDisplayFlags(
+          paragraphIndex: 1,
+          chunkCharOffset: 0,
+          opening: dedOpening,
+          settingsIndent: true,
+          settingsDropCap: true,
+        ),
+        (indent: false, dropCap: false),
+      );
+      expect(dedOpening.shouldJustifyParagraph(1, settingsJustify: true), isFalse);
+    });
+
+    test('parses compound number words and decimal tokens cleanly without mid-token splits', () {
+      ChapterOpeningData openTitle(String title) {
+        final seg = TextSegment(
+          id: 's0',
+          title: title,
+          text: '$title\n\nBody paragraph text follows here.',
+        );
+        return resolveChapterOpening(
+          segments: [seg],
+          segmentIndex: 0,
+          paragraphs: splitSegmentParagraphsWithOffsets(seg.text),
+          bookTitle: 'Novel',
+          bookAuthor: 'Author',
+        );
+      }
+
+      // Compound number words stay intact as whole tokens.
+      final p21 = openTitle('Part Twenty-One');
+      expect(p21.kind, ReaderSegmentKind.part);
+      expect(p21.kicker, isNull);
+      expect(p21.title, 'Part Twenty-One');
+
+      final p21Space = openTitle('Part Twenty One');
+      expect(p21Space.kind, ReaderSegmentKind.part);
+      expect(p21Space.kicker, isNull);
+      expect(p21Space.title, 'Part Twenty One');
+
+      final p21Sub = openTitle('Part Twenty-One: The Reckoning');
+      expect(p21Sub.kind, ReaderSegmentKind.part);
+      expect(p21Sub.kicker, 'PART TWENTY-ONE');
+      expect(p21Sub.title, 'The Reckoning');
+
+      final p21Ord = openTitle('Part Twenty-First — Finale');
+      expect(p21Ord.kind, ReaderSegmentKind.part);
+      expect(p21Ord.kicker, 'PART TWENTY-FIRST');
+      expect(p21Ord.title, 'Finale');
+
+      // Decimal volume/section tokens stay intact as whole tokens.
+      final vol12 = openTitle('Vol. 1.2');
+      expect(vol12.kind, ReaderSegmentKind.part);
+      expect(vol12.kicker, isNull);
+      expect(vol12.title, 'Vol. 1.2');
+
+      final vol12Sub = openTitle('Vol. 1.2: Finale');
+      expect(vol12Sub.kind, ReaderSegmentKind.part);
+      expect(vol12Sub.kicker, 'VOL. 1.2');
+      expect(vol12Sub.title, 'Finale');
+
+      final sec23 = openTitle('Section 2.3. Overview');
+      expect(sec23.kind, ReaderSegmentKind.part);
+      expect(sec23.kicker, 'SECTION 2.3');
+      expect(sec23.title, 'Overview');
+
+      // Malformed/non-number hyphenated or multi-dot titles preserve full title
+      // as chapters instead of splitting mid-token.
+      for (final preserved in const ['Part Twenty-Foo', 'Vol. 1.2.3', 'Part IV-A']) {
+        final o = openTitle(preserved);
+        expect(o.kind, ReaderSegmentKind.chapter, reason: preserved);
+        expect(o.title, preserved, reason: preserved);
+      }
+
+      // Chapter headings with compound words or decimals also avoid mid-token splits.
+      final ch21 = openTitle('Chapter Twenty-One');
+      expect(ch21.kind, ReaderSegmentKind.chapter);
+      expect(ch21.kicker, isNull);
+      expect(ch21.title, 'Chapter Twenty-One');
+
+      final ch21Sub = openTitle('Chapter Twenty-One: Dawn');
+      expect(ch21Sub.kind, ReaderSegmentKind.chapter);
+      expect(ch21Sub.kicker, 'CHAPTER TWENTY-ONE');
+      expect(ch21Sub.title, 'Dawn');
+    });
+
+    test('readerPresentationHasEffectiveChanges skips generic body-only scans with no effective diff', () {
+      const segments = [
+        TextSegment(id: 's0', title: 'Chapter 1', text: 'Chapter 1\n\nLong opening prose.'),
+        TextSegment(id: 's1', title: 'Colophon', text: 'Colophon\n\nPrinted in London.'),
+      ];
+
+      // Generic declared body/backmatter matching existing kinds with no
+      // front-matter paragraph hints -> no repagination needed.
+      expect(
+        readerPresentationHasEffectiveChanges(
+          segments: segments,
+          bookTitle: 'Test Book',
+          current: const {},
+          candidate: const {
+            's0': ReaderSectionPresentation(
+              kind: ReaderSectionKind.body,
+              hasDeclaredKind: true,
+            ),
+            's1': ReaderSectionPresentation(
+              kind: ReaderSectionKind.body,
+              hasDeclaredKind: true,
+            ),
+          },
+        ),
+        isFalse,
+      );
+
+      // Adding front-matter paragraph hints on Colophon IS an effective change.
+      expect(
+        readerPresentationHasEffectiveChanges(
+          segments: segments,
+          bookTitle: 'Test Book',
+          current: const {},
+          candidate: const {
+            's1': ReaderSectionPresentation(
+              kind: ReaderSectionKind.frontMatter,
+              hasDeclaredKind: true,
+              paragraphs: {0: ReaderParagraphPresentation(isHeading: true)},
+            ),
+          },
+        ),
+        isTrue,
+      );
+
+      // Changing a segment's resolved kind IS an effective change.
+      expect(
+        readerPresentationHasEffectiveChanges(
+          segments: const [
+            TextSegment(id: 's0', title: 'For You', text: 'Dedicated to friends.'),
+          ],
+          bookTitle: 'Test Book',
+          current: const {},
+          candidate: const {
+            's0': ReaderSectionPresentation(
+              kind: ReaderSectionKind.frontMatter,
+              hasDeclaredKind: true,
+            ),
+          },
+        ),
+        isTrue,
+      );
     });
   });
 }

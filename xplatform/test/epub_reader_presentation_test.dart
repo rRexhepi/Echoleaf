@@ -938,5 +938,137 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
     });
+
+    test('matches sorted <br> offsets accurately across many interleaved blocks', () {
+      final buf = StringBuffer('<html><body><section epub:type="frontmatter">');
+      for (var i = 0; i < 12; i++) {
+        if (i % 3 == 0) {
+          buf.writeln('<p>Plain paragraph number $i without breaks.</p>');
+        } else if (i % 3 == 1) {
+          buf.writeln('<p>Block $i first<br/>Block $i second</p>');
+        } else {
+          buf.writeln('<p>Verse $i one<br/>Verse $i two<br/>Verse $i three</p>');
+        }
+      }
+      buf.writeln('</section></body></html>');
+
+      final epubBytes = _buildTestEpub(
+        files: {'Text/front.xhtml': buf.toString()},
+        spineHrefs: ['Text/front.xhtml'],
+      );
+
+      final pres = extractEpubReaderPresentationFromBytes(epubBytes)['s0']!;
+      expect(pres.kind, ReaderSectionKind.frontMatter);
+      for (var i = 0; i < 12; i++) {
+        if (i % 3 == 0) {
+          expect(pres.paragraphs.containsKey(i), isFalse);
+        } else if (i % 3 == 1) {
+          final firstLen = 'Block $i first'.length;
+          expect(pres.paragraphs[i]?.lineBreakOffsets, [firstLen]);
+        } else {
+          final firstLen = 'Verse $i one'.length;
+          final secondEnd = firstLen + 1 + 'Verse $i two'.length;
+          expect(pres.paragraphs[i]?.lineBreakOffsets, [firstLen, secondEnd]);
+        }
+      }
+    });
+
+    testWidgets('narrative prologue retains Aa justify and indent while keeping publisher heading and chapter-only drop caps', (tester) async {
+      const phoneSize = Size(412, 915);
+      await tester.binding.setSurfaceSize(phoneSize);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final epubBytes = _buildTestEpub(
+        files: {
+          'Text/prologue.xhtml': '''<html><body>
+            <section epub:type="frontmatter">
+              <h2>Prologue</h2>
+              <p>Rain fell steadily against the narrow windowpanes of the old house through the long evening.</p>
+              <p>Nobody spoke until the clock on the mantle struck twelve and the embers sank low in the grate.</p>
+            </section>
+          </body></html>''',
+          'Text/colophon.xhtml': '''<html><body>
+            <section epub:type="backmatter">
+              <h2>Colophon</h2>
+              <p>Typeset in Literata and bound in cloth.</p>
+            </section>
+          </body></html>''',
+        },
+        spineHrefs: ['Text/prologue.xhtml', 'Text/colophon.xhtml'],
+      );
+
+      final book = await tester.runAsync(() async {
+        final tmpEpub = File('${tempDir.path}/narrative.epub')
+          ..writeAsBytesSync(epubBytes);
+        final imported = await const EPUBImporter().importBook(tmpEpub);
+        final stored = StoredBook(
+          id: 'narrative-prologue-book',
+          title: imported.title,
+          author: imported.author,
+          segments: imported.segments,
+          addedAt: DateTime.utc(2026),
+          currentSegmentIndex: 0,
+        );
+        await store.storage.save(stored);
+        final dir = await store.storage.bookDir(stored.id);
+        File('${dir.path}/book.epub').writeAsBytesSync(epubBytes);
+        await store.load();
+        return store.books.single;
+      });
+
+      activeReaderSettings.value = const ReaderSettings(
+        size: 18.0,
+        justify: true,
+        indent: true,
+        dropCap: true,
+        scroll: false,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light).copyWith(
+            platform: TargetPlatform.android,
+          ),
+          home: MediaQuery(
+            data: const MediaQueryData(size: phoneSize),
+            child: ReaderScreen(
+              store: store,
+              book: book!,
+              player: player,
+              pageTurnMode: PageTurnMode.none,
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
+      await tester.pumpAndSettle();
+
+      final selectables =
+          tester.widgetList<SelectableText>(find.byType(SelectableText)).toList();
+      expect(selectables.length, 3);
+
+      // Paragraph 0: publisher heading keeps 1.5x scale (27pt), not justified, no indent.
+      expect(selectables[0].textSpan!.toPlainText(), 'Prologue');
+      expect(selectables[0].style!.fontSize, 27.0);
+      expect(selectables[0].textAlign, TextAlign.start);
+
+      // Paragraph 1: ordinary paragraph immediately after heading retains Aa
+      // justify, omits first-line indent, and has no drop cap (drop caps stay
+      // tied to chapter openings).
+      expect(selectables[1].textAlign, TextAlign.justify);
+      expect(selectables[1].textSpan!.toPlainText().startsWith('\u00A0'), isFalse);
+      final p1Children = selectables[1].textSpan!.children ?? const [];
+      expect(
+        p1Children.any((s) => s is TextSpan && (s.style?.fontSize ?? 0) > 30),
+        isFalse,
+      );
+
+      // Paragraph 2: ordinary subsequent paragraph retains Aa justify and
+      // first-line indent (`\u00A0`), with no drop cap.
+      expect(selectables[2].textAlign, TextAlign.justify);
+      expect(selectables[2].textSpan!.toPlainText().startsWith('\u00A0'), isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   });
 }

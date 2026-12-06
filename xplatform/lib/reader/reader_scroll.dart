@@ -110,8 +110,10 @@ class _ScrollLineMeasurer {
       settingsDropCap: metrics.dropCap,
     );
     final presentation = opening.presentationForParagraph(paragraphIndex);
-    final effectiveJustify =
-        opening.kind == ReaderSegmentKind.frontMatter ? false : metrics.justify;
+    final effectiveJustify = opening.shouldJustifyParagraph(
+      paragraphIndex,
+      settingsJustify: metrics.justify,
+    );
     final widthKey = (boxWidth * 2).round();
     final key = (
       segmentId,

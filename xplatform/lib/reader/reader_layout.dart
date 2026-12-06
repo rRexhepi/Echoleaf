@@ -320,68 +320,121 @@ final RegExp _kCoverTitleRe = RegExp(
 
 final RegExp _kCoverIdRe = RegExp(r'(^|[_\-/])cover($|[_\-.\d])', caseSensitive: false);
 
+const String _kUnitNumberWordsPattern =
+    r'(?:one|two|three|four|five|six|seven|eight|nine|'
+    r'first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)';
+
 const String _kNumberWordsPattern =
     r'(?:one|two|three|four|five|six|seven|eight|nine|ten|'
     r'eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|'
-    r'nineteen|twenty(?:[\s\-][a-z]+)?|thirty(?:[\s\-][a-z]+)?|'
+    r'nineteen|'
+    r'(?:twenty|thirty)(?:[\s\-]'
+    '$_kUnitNumberWordsPattern'
+    r')?|'
     r'first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|'
-    r'eleventh|twelfth)';
+    r'eleventh|twelfth|twentieth|thirtieth)';
 
-final RegExp _kArabicPartNumberRe = RegExp(r'^[0-9]{1,3}(?:\.[0-9]{1,3})?$');
+/// Subtitle separator after a chapter/part number token. Requires whitespace
+/// next to `.` or ASCII `-` so decimal tokens (`Vol. 1.2`) and hyphenated
+/// number words (`Part Twenty-One`) are never split mid-token.
+const String _kHeadingSubtitleSepPattern =
+    r'(?:(?:\s*[:–—·]+\s*)|(?:\s*\.\s+)|(?:\s+-\s*)|(?:\s*-\s+))';
 
-final RegExp _kNumberWordExactRe = RegExp(
-  '^$_kNumberWordsPattern\$',
+final RegExp _kPartKeywordPrefixRe = RegExp(
+  r'^(part|book|volume|vol\.|section)\s+(?:(the)\s+)?(.+)$',
+  caseSensitive: false,
+);
+
+final RegExp _kArabicPartTokenRe = RegExp(
+  r'^([0-9]{1,3}(?:\.[0-9]{1,3})?)(?:\.|(?:'
+  '$_kHeadingSubtitleSepPattern'
+  r'(.+)))?$',
+);
+
+final RegExp _kNumberWordPartTokenRe = RegExp(
+  r'^('
+  '$_kNumberWordsPattern'
+  r')(?:\.|(?:'
+  '$_kHeadingSubtitleSepPattern'
+  r'(.+)))?$',
   caseSensitive: false,
 );
 
 /// Structurally valid uppercase Roman numerals `I`..`CCCXCIX` (1..399).
 /// Rejects real English words composed of Roman letters such as `Mid`, `Mix`,
 /// `Civil`, `Dim`, `Lid`, `Did`, and invalid strings like `IIII`.
-final RegExp _kStrictUppercaseRomanRe = RegExp(
-  r'^(?=.)C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$',
-);
-
-final RegExp _kPartCandidateRe = RegExp(
-  r'^(part|book|volume|vol\.|section)\s+(?:(the)\s+)?([^\s:.\-–—·]+)(?:\.|(?:\s*[:.\-–—·]+\s*(.+)))?$',
-  caseSensitive: false,
+final RegExp _kRomanPartTokenRe = RegExp(
+  r'^((?=.)C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))(?:\.|(?:'
+  '$_kHeadingSubtitleSepPattern'
+  r'(.+)))?$',
 );
 
 /// Parses a structural part/book/volume/section heading requiring a valid
-/// Arabic number, number/ordinal word, or structurally valid uppercase Roman
-/// numeral (e.g. `Part I`, `Book 2: The Return`, `Book the First`, `Volume II`).
-/// Rejects prose/narrative chapter titles such as `Book of Shadows`,
-/// `Section Mid`, `Part Mix`, `Book Civil`, and `Volume Dim`.
+/// whole Arabic/decimal number, number/ordinal word (including compound
+/// `Twenty-One`), or structurally valid uppercase Roman numeral (e.g.
+/// `Part I`, `Book 2: The Return`, `Vol. 1.2`, `Part Twenty-One`,
+/// `Book the First`). Rejects prose/narrative titles such as `Book of Shadows`,
+/// `Section Mid`, `Part Mix`, `Book Civil`, `Volume Dim`, `Vol. 1.2.3`, and
+/// `Part Twenty-Foo`.
 ({String prefix, String? subtitle})? _parsePartHeading(String raw) {
-  final match = _kPartCandidateRe.firstMatch(raw.trim());
-  if (match == null) return null;
-  final keyword = match.group(1)!;
-  final theWord = match.group(2);
-  final token = match.group(3)!;
-  final validToken = _kArabicPartNumberRe.hasMatch(token) ||
-      _kNumberWordExactRe.hasMatch(token) ||
-      (theWord == null && _kStrictUppercaseRomanRe.hasMatch(token));
-  if (!validToken) return null;
+  final head = _kPartKeywordPrefixRe.firstMatch(raw.trim());
+  if (head == null) return null;
+  final keyword = head.group(1)!;
+  final theWord = head.group(2);
+  final rest = head.group(3)!.trim();
+  if (rest.isEmpty) return null;
+
+  final RegExpMatch? tokenMatch;
+  if (theWord != null) {
+    tokenMatch = _kNumberWordPartTokenRe.firstMatch(rest);
+  } else {
+    tokenMatch = _kArabicPartTokenRe.firstMatch(rest) ??
+        _kNumberWordPartTokenRe.firstMatch(rest) ??
+        _kRomanPartTokenRe.firstMatch(rest);
+  }
+  if (tokenMatch == null) return null;
+
+  final token = tokenMatch.group(1)!;
   final prefix =
       theWord != null ? '$keyword $theWord $token' : '$keyword $token';
-  final subtitle = match.group(4)?.trim();
+  final subtitle = tokenMatch.group(2)?.trim();
   return (
     prefix: prefix,
     subtitle: (subtitle != null && subtitle.isNotEmpty) ? subtitle : null,
   );
 }
 
+/// Shared narrative front/back-matter title fragments reused by both
+/// `_kNarrativeFrontMatterTitleRe` and `_kFrontMatterTitleRe` so the two rules
+/// stay in sync.
+const String _kNarrativeFrontMatterTitlePattern =
+    r"(?:(?:author|translator|editor|publisher)['’]s\s+|general\s+|brief\s+|historical\s+)?preface(?:\s+to\s+the\s+[\w\s\-'’]+edition|\s*[:.\-–—·]+\s*\S.*)?|"
+    r"(?:(?:author|translator|editor|publisher)['’]s\s+)?foreword(?:\s+by\s+[\w\s.\-'’]+|\s*[:.\-–—·]+\s*\S.*)?|"
+    r"(?:(?:author|translator|editor|publisher)['’]s\s+|general\s+|brief\s+|historical\s+)?introduction(?:\s+by\s+[\w\s.\-'’]+|\s*[:.\-–—·]+\s*\S.*)?|"
+    r"(?:prologue|epilogue|interlude|postscript)(?:\s*[:.\-–—·]+\s*\S.*)?|"
+    r"afterword(?:\s+by\s+[\w\s.\-'’]+|\s*[:.\-–—·]+\s*\S.*)?";
+
+/// Anchored narrative front/back-matter prose headings (`Prologue`, `Epilogue`,
+/// `Interlude`, `Preface`, `Foreword`, `Introduction`, `Afterword`,
+/// `Postscript`). Ordinary paragraphs in these sections retain the user's Aa
+/// justify, indent, and paragraph spacing settings while drop caps stay tied
+/// to narrative chapter openings.
+final RegExp _kNarrativeFrontMatterTitleRe = RegExp(
+  r'^\s*(?:'
+  '$_kNarrativeFrontMatterTitlePattern'
+  r')\s*$',
+  caseSensitive: false,
+);
+
 /// Anchored publisher front/back-matter headings. Supports explicit separator
 /// subtitles on `prologue`/`epilogue`/`preface`/`introduction`/`afterword`/
-/// `interlude` (e.g. `Prologue: The Storm`) while never matching arbitrary
-/// substrings inside prose chapter titles (`The Discovery`, `Recovery`,
-/// `Notes from Underground`, `Index of Fear`, `Discontents`).
+/// `interlude`/`postscript` (e.g. `Prologue: The Storm`) while never matching
+/// arbitrary substrings inside prose chapter titles (`The Discovery`,
+/// `Recovery`, `Notes from Underground`, `Index of Fear`, `Discontents`).
 final RegExp _kFrontMatterTitleRe = RegExp(
   r'^\s*(?:'
-  r"(?:(?:author|translator|editor|publisher)['’]s\s+|general\s+|brief\s+|historical\s+)?preface(?:\s+to\s+the\s+[\w\s\-'’]+edition|\s*[:.\-–—·]+\s*\S.*)?|"
-  r"(?:(?:author|translator|editor|publisher)['’]s\s+)?foreword(?:\s+by\s+[\w\s.\-'’]+|\s*[:.\-–—·]+\s*\S.*)?|"
-  r"(?:(?:author|translator|editor|publisher)['’]s\s+|general\s+|brief\s+|historical\s+)?introduction(?:\s+by\s+[\w\s.\-'’]+|\s*[:.\-–—·]+\s*\S.*)?|"
-  r"(?:prologue|epilogue|interlude)(?:\s*[:.\-–—·]+\s*\S.*)?|"
-  r"afterword(?:\s+by\s+[\w\s.\-'’]+|\s*[:.\-–—·]+\s*\S.*)?|"
+  '$_kNarrativeFrontMatterTitlePattern|'
+  r'(?:front|back)\s*matter|'
   r'dedication|acknowledgm?ents?|'
   r'(?:table\s+of\s+)?contents|'
   r'(?:(?:book|front|back)\s+)?cover(?:\s+(?:page|image))?|'
@@ -411,14 +464,18 @@ final RegExp _kCopyrightBodyRe = RegExp(
 );
 
 final RegExp _kChapterHeadingSplitRe = RegExp(
-  r'^(chapter\s+[0-9ivxlcdm]+(?:\s*\.\s*\d+)?)(?:\.|(?:\s*[:.\-–—·]+\s*(.+)))?$',
+  r'^(chapter\s+[0-9ivxlcdm]+(?:\s*\.\s*\d+)?)(?:\.|(?:'
+  '$_kHeadingSubtitleSepPattern'
+  r'(.+)))?$',
   caseSensitive: false,
 );
 
 final RegExp _kChapterWordPrefixRe = RegExp(
   r'^(chapter\s+'
   '$_kNumberWordsPattern'
-  r')(?:\.|(?:\s*[:.\-–—·]+\s*(.+)))?$',
+  r')(?:\.|(?:'
+  '$_kHeadingSubtitleSepPattern'
+  r'(.+)))?$',
   caseSensitive: false,
 );
 
@@ -540,7 +597,27 @@ ReaderSegmentKind _classifyBasicSegment(
     } else if (sectionPresentation.kind == ReaderSectionKind.frontMatter) {
       return ReaderSegmentKind.frontMatter;
     } else if (sectionPresentation.kind == ReaderSectionKind.body) {
+      // Explicit EPUB body/backmatter declarations must not override part
+      // headings or strong structural front/back-matter titles (Colophon,
+      // Endnotes, Appendix, Glossary, Index, Prologue, Epilogue, Afterword,
+      // etc.) into numbered narrative chapters with kickers and drop caps.
+      // Only bypass bare cover heuristics so real body text isn't swallowed
+      // as a cover page.
       if (_parsePartHeading(rawTitle) != null) return ReaderSegmentKind.part;
+      if (_kFrontMatterTitleRe.hasMatch(rawTitle) &&
+          !_kCoverTitleRe.hasMatch(rawTitle)) {
+        return ReaderSegmentKind.frontMatter;
+      }
+      if (paragraphs != null &&
+          _looksLikeCopyrightFrontMatter(paragraphs, segmentIndex)) {
+        return ReaderSegmentKind.frontMatter;
+      }
+      if (paragraphs == null &&
+          segmentIndex <= 4 &&
+          segment.text.length <= 1800 &&
+          _kCopyrightBodyRe.hasMatch(segment.text)) {
+        return ReaderSegmentKind.frontMatter;
+      }
       return ReaderSegmentKind.chapter;
     }
   }
@@ -672,6 +749,16 @@ class ChapterOpeningData {
   /// original 0-based paragraph index in `splitSegmentParagraphsWithOffsets`.
   final Map<int, ReaderParagraphPresentation> paragraphPresentations;
 
+  /// True for structural front/back-matter blocks (title page, copyright,
+  /// dedication, epigraph, colophon, table of contents, notes, appendix,
+  /// glossary, index, etc.) that disable book indent/justification and use
+  /// unindented spacing. False for narrative front/back-matter prose sections
+  /// (`Prologue`, `Epilogue`, `Interlude`, `Preface`, `Foreword`,
+  /// `Introduction`, `Afterword`, `Postscript`), whose ordinary paragraphs
+  /// retain Aa justify, indent, and paragraph spacing while individual
+  /// publisher-formatted paragraphs keep their presentation.
+  final bool usesStructuredFrontMatterLayout;
+
   const ChapterOpeningData({
     required this.kind,
     this.chapterNumber,
@@ -682,6 +769,7 @@ class ChapterOpeningData {
     this.skippedLeadingParagraphs = 0,
     required this.headerLabel,
     this.paragraphPresentations = const {},
+    this.usesStructuredFrontMatterLayout = false,
   });
 
   bool get isCover => kind == ReaderSegmentKind.cover;
@@ -702,6 +790,21 @@ class ChapterOpeningData {
   /// when unavailable or not front matter.
   ReaderParagraphPresentation? presentationForParagraph(int paragraphIndex) =>
       paragraphPresentations[paragraphIndex];
+
+  /// Whether source [paragraphIndex] should apply full justification when Aa
+  /// Justify is enabled. Disabled for structured front-matter blocks and for
+  /// paragraphs carrying explicit publisher styling hints (heading, centered,
+  /// italic block, or `<br>` line breaks).
+  bool shouldJustifyParagraph(
+    int paragraphIndex, {
+    required bool settingsJustify,
+  }) {
+    if (!settingsJustify) return false;
+    if (usesStructuredFrontMatterLayout) return false;
+    final presentation = presentationForParagraph(paragraphIndex);
+    if (presentation != null && !presentation.isEmpty) return false;
+    return true;
+  }
 
   static bool _mapsEqual(
     Map<int, ReaderParagraphPresentation> a,
@@ -726,6 +829,8 @@ class ChapterOpeningData {
       other.showOrnament == showOrnament &&
       other.skippedLeadingParagraphs == skippedLeadingParagraphs &&
       other.headerLabel == headerLabel &&
+      other.usesStructuredFrontMatterLayout ==
+          usesStructuredFrontMatterLayout &&
       _mapsEqual(other.paragraphPresentations, paragraphPresentations);
 
   @override
@@ -738,11 +843,56 @@ class ChapterOpeningData {
         showOrnament,
         skippedLeadingParagraphs,
         headerLabel,
+        usesStructuredFrontMatterLayout,
         Object.hashAllUnordered(
           paragraphPresentations.entries
               .map((e) => Object.hash(e.key, e.value)),
         ),
       );
+}
+
+/// Returns `true` if replacing [current] with [candidate] changes any
+/// segment's resolved `ReaderSegmentKind` or changes front-matter
+/// `paragraphPresentations`. Used to skip post-open repagination when an EPUB
+/// scan only yields generic `bodymatter`/`chapter` declarations identical to
+/// the existing classification with no effective hints.
+bool readerPresentationHasEffectiveChanges({
+  required List<TextSegment> segments,
+  required String bookTitle,
+  required Map<String, ReaderSectionPresentation> current,
+  required Map<String, ReaderSectionPresentation> candidate,
+  List<SegmentParagraph>? Function(int segmentIndex)? parsedParagraphsAt,
+}) {
+  final cleanBookTitle = bookTitle.trim();
+  for (var i = 0; i < segments.length; i++) {
+    final seg = segments[i];
+    final curPres = current[seg.id];
+    final candPres = candidate[seg.id];
+    if (curPres == candPres) continue;
+
+    final paragraphs = parsedParagraphsAt?.call(i);
+    final oldKind = _classifyBasicSegment(
+      seg,
+      segmentIndex: i,
+      bookTitle: cleanBookTitle,
+      paragraphs: paragraphs,
+      sectionPresentation: curPres,
+    );
+    final newKind = _classifyBasicSegment(
+      seg,
+      segmentIndex: i,
+      bookTitle: cleanBookTitle,
+      paragraphs: paragraphs,
+      sectionPresentation: candPres,
+    );
+    if (oldKind != newKind) return true;
+    if (newKind == ReaderSegmentKind.frontMatter) {
+      final oldParas = curPres?.paragraphs ?? const {};
+      final newParas = candPres?.paragraphs ?? const {};
+      if (!ChapterOpeningData._mapsEqual(oldParas, newParas)) return true;
+    }
+  }
+  return false;
 }
 
 /// Resolves chapter opening presentation, cover/front-matter classification,
@@ -791,9 +941,15 @@ ChapterOpeningData resolveChapterOpening({
       : null;
 
   if (kind == ReaderSegmentKind.frontMatter) {
-    // Keep front matter as the publisher styled it: no decorative chapter
-    // opening, no drop cap, and no paragraph suppression; apply any best-effort
-    // local EPUB paragraph styling hints (heading, italic, centered, <br>).
+    // Keep front/back matter without a synthetic chapter opening, drop cap,
+    // or paragraph suppression; apply any best-effort local EPUB paragraph
+    // styling hints (heading, italic, centered, <br>). Narrative prose
+    // sections (Prologue, Epilogue, Interlude, Preface, Foreword,
+    // Introduction, Afterword, Postscript) retain Aa justify/indent/spacing
+    // on ordinary paragraphs, while structural title/copyright/dedication/
+    // colophon/notes blocks use unindented structured layout.
+    final isNarrativeProse =
+        rawTitle != null && _kNarrativeFrontMatterTitleRe.hasMatch(rawTitle);
     return ChapterOpeningData(
       kind: ReaderSegmentKind.frontMatter,
       headerLabel: sanitizedTitle ??
@@ -801,6 +957,7 @@ ChapterOpeningData resolveChapterOpening({
               ? cleanBookTitle
               : 'Section ${segmentIndex + 1}'),
       paragraphPresentations: sectionPresentation?.paragraphs ?? const {},
+      usesStructuredFrontMatterLayout: !isNarrativeProse,
     );
   }
 
@@ -955,11 +1112,15 @@ ChapterOpeningData resolveChapterOpening({
   required bool settingsIndent,
   required bool settingsDropCap,
 }) {
-  if (opening.kind == ReaderSegmentKind.frontMatter) {
+  if (opening.usesStructuredFrontMatterLayout) {
     return (indent: false, dropCap: false);
   }
   final isFreshParagraph = chunkCharOffset == 0;
   if (!isFreshParagraph) {
+    return (indent: false, dropCap: false);
+  }
+  final presentation = opening.presentationForParagraph(paragraphIndex);
+  if (presentation != null && !presentation.isEmpty) {
     return (indent: false, dropCap: false);
   }
   final isFirstBody = paragraphIndex == opening.firstBodyParagraphIndex;
@@ -968,6 +1129,12 @@ ChapterOpeningData resolveChapterOpening({
       indent: false,
       dropCap: settingsDropCap && opening.allowsDropCap,
     );
+  }
+  if (opening.kind == ReaderSegmentKind.frontMatter &&
+      paragraphIndex > 0 &&
+      (opening.presentationForParagraph(paragraphIndex - 1)?.isHeading ??
+          false)) {
+    return (indent: false, dropCap: false);
   }
   return (indent: settingsIndent, dropCap: false);
 }

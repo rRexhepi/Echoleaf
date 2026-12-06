@@ -640,7 +640,7 @@ class _ReaderPageMetrics {
   }
 
   double paragraphSpacingFor(ChapterOpeningData opening) =>
-      opening.kind == ReaderSegmentKind.frontMatter
+      opening.usesStructuredFrontMatterLayout
           ? readerParagraphSpacing(
               fontSize: bodyStyle.fontSize ?? 18.0,
               indent: false,
@@ -675,8 +675,10 @@ class _ReaderPageMetrics {
       settingsDropCap: dropCap,
     );
     final presentation = opening.presentationForParagraph(paragraphIndex);
-    final effectiveJustify =
-        opening.kind == ReaderSegmentKind.frontMatter ? false : justify;
+    final effectiveJustify = opening.shouldJustifyParagraph(
+      paragraphIndex,
+      settingsJustify: justify,
+    );
     final typography = _ParagraphTypography(
       text,
       style: effectiveBodyStyle,
@@ -1197,8 +1199,10 @@ Widget _buildReaderParagraphRow({
     segmentParagraphs,
   );
   final presentation = opening.presentationForParagraph(item.paragraphIndex);
-  final effectiveJustify =
-      opening.kind == ReaderSegmentKind.frontMatter ? false : metrics.justify;
+  final effectiveJustify = opening.shouldJustifyParagraph(
+    item.paragraphIndex,
+    settingsJustify: metrics.justify,
+  );
   return _ParagraphRow(
     key: ValueKey((
       segmentId,

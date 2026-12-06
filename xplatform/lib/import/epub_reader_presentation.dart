@@ -670,6 +670,30 @@ class _EPUBReaderDocument {
     return out;
   }
 
+  List<_SpanRange> _breaksIn(int rangeStart, int rangeEnd) {
+    if (_breaks.isEmpty) return const [];
+    var lo = 0;
+    var hi = _breaks.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (_breaks[mid].start < rangeStart) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo >= _breaks.length || _breaks[lo].start >= rangeEnd) {
+      return const [];
+    }
+    final out = <_SpanRange>[];
+    for (var i = lo; i < _breaks.length; i++) {
+      final br = _breaks[i];
+      if (br.start >= rangeEnd) break;
+      if (br.end <= rangeEnd) out.add(br);
+    }
+    return out;
+  }
+
   Map<int, ReaderParagraphPresentation> _paragraphPresentation(
     int rangeStart,
     int rangeEnd,
@@ -697,10 +721,7 @@ class _EPUBReaderDocument {
       final heading = sourceRuns.every((r) => r.context.isHeading);
       final italic = sourceRuns.every((r) => r.context.isItalic);
       final centered = sourceRuns.every((r) => r.context.isCentered);
-      final innerBreaks = <_SpanRange>[
-        for (final br in _breaks)
-          if (br.start >= candStart && br.end <= candEnd) br,
-      ];
+      final innerBreaks = _breaksIn(candStart, candEnd);
       if (!(heading || italic || centered || innerBreaks.isNotEmpty)) {
         continue;
       }
