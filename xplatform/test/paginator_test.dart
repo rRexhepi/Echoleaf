@@ -483,9 +483,10 @@ void main() {
         ),
         lineUnit: 20,
         measure: fakeMeasure,
-        // Paragraph 0 carries a 50 px note -> row 0 takes 70 px total, leaving
-        // no room for paragraph 1 (10 + 20 = 30 px > 10 px left).
-        extraHeight: (text, pIdx, width) => pIdx == 0 ? 50.0 : 0.0,
+        // Paragraph 0 carries a 50 px note on its head chunk -> row 0 takes
+        // 70 px total, leaving no room for paragraph 1 (10 + 20 = 30 px > 10).
+        extraHeight: (text, pIdx, chunkCharOffset, width) =>
+            (pIdx == 0 && chunkCharOffset == 0) ? 50.0 : 0.0,
       );
 
       expect(pages.length, 2);
@@ -636,7 +637,7 @@ void main() {
       expect(cache.get('scaled', 'ch1'), same(pC));
       expect(cache.get('landscape', 'ch1'), isNull);
 
-      cache.invalidateSegment('ch1');
+      cache.invalidateAll();
       expect(cache.get('portrait', 'ch1'), isNull);
     });
   });

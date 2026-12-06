@@ -139,12 +139,17 @@ class PagedParagraph {
   /// 0-based word offset of this chunk within its source paragraph.
   final int chunkWordOffset;
 
+  /// 0-based UTF-16 code-unit offset of [text] within its normalized source
+  /// paragraph (`splitSegmentParagraphsWithOffsets(segment.text)[paragraphIndex].text`).
+  final int chunkCharOffset;
+
   const PagedParagraph({
     required this.text,
     required this.paragraphIndex,
     required this.startWordIndex,
     required this.wordCount,
     this.chunkWordOffset = 0,
+    this.chunkCharOffset = 0,
   });
 
   /// Inclusive segment-local index of the last word in [text], or
@@ -252,6 +257,7 @@ class Paginator {
       var remainingTokens = tokenizeWords(remaining).length;
       var segmentWordOffset = entry.startWordIndex;
       var chunkWordOffset = 0;
+      var chunkCharOffset = 0;
       while (true) {
         if (currentBudgetWords + remainingBudgetWords <= wordsPerPage) {
           current.add(PagedParagraph(
@@ -260,6 +266,7 @@ class Paginator {
             startWordIndex: segmentWordOffset,
             wordCount: remainingTokens,
             chunkWordOffset: chunkWordOffset,
+            chunkCharOffset: chunkCharOffset,
           ));
           currentBudgetWords += remainingBudgetWords;
           break;
@@ -281,6 +288,7 @@ class Paginator {
               startWordIndex: segmentWordOffset,
               wordCount: remainingTokens,
               chunkWordOffset: chunkWordOffset,
+              chunkCharOffset: chunkCharOffset,
             ));
             currentBudgetWords += remainingBudgetWords;
             break;
@@ -288,7 +296,8 @@ class Paginator {
           flush(endsContinuation: false);
           continue;
         }
-        final (head, tail, headBudgetWords, gapDroppedTokens) = split;
+        final (head, tail, headBudgetWords, gapDroppedTokens, tailLocalOffset) =
+            split;
         final headTokens = tokenizeWords(head).length;
         current.add(PagedParagraph(
           text: head,
@@ -296,9 +305,11 @@ class Paginator {
           startWordIndex: segmentWordOffset,
           wordCount: headTokens,
           chunkWordOffset: chunkWordOffset,
+          chunkCharOffset: chunkCharOffset,
         ));
         segmentWordOffset += headTokens + gapDroppedTokens;
         chunkWordOffset += headTokens + gapDroppedTokens;
+        chunkCharOffset += tailLocalOffset;
         remainingBudgetWords -= headBudgetWords;
         remainingTokens -= headTokens + gapDroppedTokens;
         flush(endsContinuation: true);
@@ -334,8 +345,8 @@ bool _isDartWhitespace(int cu) =>
 /// Split `p` so that `head` ends at a sentence boundary and contains at
 /// most `maxWords` budget words. Scans incrementally from the left and stops
 /// once `maxWords` is exceeded (O(maxWords) instead of O(p.length)).
-(String head, String tail, int headBudgetWords, int gapDroppedTokens)?
-    _splitOnSentence(
+(String head, String tail, int headBudgetWords, int gapDroppedTokens,
+    int tailLocalOffset)? _splitOnSentence(
   String p, {
   required int maxWords,
 }) {
@@ -380,8 +391,9 @@ bool _isDartWhitespace(int cu) =>
   final head = rawHead.trim();
   final tail = rawTail.trim();
   if (head.isEmpty || tail.isEmpty) return null;
+  final leadingTrimmed = _kLeadingWhitespaceRe.firstMatch(rawTail)?.group(0)?.length ?? 0;
   final gapDropped = _leadingDroppedTokens(rawTail);
-  return (head, tail, bestBudgetWords, gapDropped);
+  return (head, tail, bestBudgetWords, gapDropped, bestEnd + leadingTrimmed);
 }
 
 bool _isWs(String ch) =>
@@ -420,10 +432,12 @@ class MeasuredPageGeometry {
 typedef MeasureTextHeight = double Function(String text, double width);
 
 /// Optional callback returning extra vertical height (e.g. an inline note box)
-/// rendered beneath [text] for source paragraph [paragraphIndex] at [width].
+/// rendered beneath [text] for source paragraph [paragraphIndex] starting at
+/// [chunkCharOffset] in the source paragraph at [width].
 typedef MeasureExtraRowHeight = double Function(
   String text,
   int paragraphIndex,
+  int chunkCharOffset,
   double width,
 );
 
@@ -518,6 +532,7 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
     required int startWordIndex,
     required int wordCount,
     required int chunkWordOffset,
+    required int chunkCharOffset,
     required double height,
     required double spacing,
   }) {
@@ -527,14 +542,20 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
       startWordIndex: startWordIndex,
       wordCount: wordCount,
       chunkWordOffset: chunkWordOffset,
+      chunkCharOffset: chunkCharOffset,
     ));
     used += spacing + height;
   }
 
-  double measureItem(String text, int pIdx, double width) {
+  double measureItem(
+    String text,
+    int pIdx,
+    int chunkCharOffset,
+    double width,
+  ) {
     final base = measure(text, width);
     if (extraHeight == null) return base;
-    return base + extraHeight(text, pIdx, width);
+    return base + extraHeight(text, pIdx, chunkCharOffset, width);
   }
 
   for (var pIdx = 0; pIdx < paragraphs.length; pIdx++) {
@@ -552,13 +573,13 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
       final pageHeight = pages.isEmpty
           ? geometry.firstPageAvailableHeight
           : geometry.availableHeight;
-      var h = measureItem(rawText, pIdx, width);
+      var h = measureItem(rawText, pIdx, 0, width);
       if (!firstOnPage && used + spacing + h > pageHeight) {
         flush(endsContinuation: false);
         firstOnPage = true;
         width = geometry.firstRowWidth;
         spacing = 0.0;
-        h = measureItem(rawText, pIdx, width);
+        h = measureItem(rawText, pIdx, 0, width);
       }
       place(
         paragraphIndex: pIdx,
@@ -566,6 +587,7 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
         startWordIndex: entry.startWordIndex,
         wordCount: 0,
         chunkWordOffset: 0,
+        chunkCharOffset: 0,
         height: h,
         spacing: spacing,
       );
@@ -584,6 +606,7 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
           : geometry.availableHeight;
       final available = pageHeight - used - spacing;
       final remaining = totalTok - startTok;
+      final chunkCharOffset = startTok == 0 ? 0 : spans[startTok].start;
 
       String sliceTokens(int endTok) {
         if (startTok == 0 && endTok == totalTok) return rawText;
@@ -596,13 +619,14 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
           continue;
         }
         final headText = sliceTokens(startTok + 1);
-        final h = measureItem(headText, pIdx, width);
+        final h = measureItem(headText, pIdx, chunkCharOffset, width);
         place(
           paragraphIndex: pIdx,
           text: headText,
           startWordIndex: entry.startWordIndex + startTok,
           wordCount: 1,
           chunkWordOffset: startTok,
+          chunkCharOffset: chunkCharOffset,
           height: h,
           spacing: spacing,
         );
@@ -625,7 +649,8 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
       var fitsAll = false;
 
       if (remaining <= initialStep) {
-        final fullHeight = measureItem(sliceTokens(totalTok), pIdx, width);
+        final fullHeight =
+            measureItem(sliceTokens(totalTok), pIdx, chunkCharOffset, width);
         if (fullHeight <= available) {
           fitsAll = true;
           best = remaining;
@@ -637,7 +662,12 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
         var step = initialStep;
         while (true) {
           final probe = math.min(remaining, step);
-          final h = measureItem(sliceTokens(startTok + probe), pIdx, width);
+          final h = measureItem(
+            sliceTokens(startTok + probe),
+            pIdx,
+            chunkCharOffset,
+            width,
+          );
           if (h <= available) {
             best = probe;
             bestHeight = h;
@@ -661,6 +691,7 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
           startWordIndex: entry.startWordIndex + startTok,
           wordCount: remaining,
           chunkWordOffset: startTok,
+          chunkCharOffset: chunkCharOffset,
           height: bestHeight,
           spacing: spacing,
         );
@@ -678,7 +709,12 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
 
       while (lo <= hi) {
         final mid = (lo + hi) >> 1;
-        final h = measureItem(sliceTokens(startTok + mid), pIdx, width);
+        final h = measureItem(
+          sliceTokens(startTok + mid),
+          pIdx,
+          chunkCharOffset,
+          width,
+        );
         if (h <= available) {
           best = mid;
           bestHeight = h;
@@ -700,6 +736,7 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
           startWordIndex: entry.startWordIndex + startTok,
           wordCount: headWords,
           chunkWordOffset: startTok,
+          chunkCharOffset: chunkCharOffset,
           height: headHeight,
           spacing: spacing,
         );
@@ -710,14 +747,16 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
       } else {
         final k = math.max(headWords, 1);
         final headText = sliceTokens(startTok + k);
-        final h =
-            k == headWords ? headHeight : measureItem(headText, pIdx, width);
+        final h = k == headWords
+            ? headHeight
+            : measureItem(headText, pIdx, chunkCharOffset, width);
         place(
           paragraphIndex: pIdx,
           text: headText,
           startWordIndex: entry.startWordIndex + startTok,
           wordCount: k,
           chunkWordOffset: startTok,
+          chunkCharOffset: chunkCharOffset,
           height: h,
           spacing: spacing,
         );
@@ -753,12 +792,6 @@ class PaginationCache {
     bucket[segmentKey] = pages;
     while (_byGeometry.length > maxGeometries) {
       _byGeometry.remove(_byGeometry.keys.first);
-    }
-  }
-
-  void invalidateSegment(String segmentKey) {
-    for (final bucket in _byGeometry.values) {
-      bucket.remove(segmentKey);
     }
   }
 

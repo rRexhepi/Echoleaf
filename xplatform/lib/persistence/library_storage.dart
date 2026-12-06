@@ -50,6 +50,7 @@ class StoredBook {
     int? currentSegmentIndex,
     int? currentPageInChapter,
     int? currentWordIndex,
+    bool clearCurrentWordIndex = false,
     double? currentAudioSeconds,
   }) =>
       StoredBook(
@@ -65,7 +66,9 @@ class StoredBook {
         currentSegmentIndex: currentSegmentIndex ?? this.currentSegmentIndex,
         currentPageInChapter:
             currentPageInChapter ?? this.currentPageInChapter,
-        currentWordIndex: currentWordIndex ?? this.currentWordIndex,
+        currentWordIndex: clearCurrentWordIndex
+            ? null
+            : (currentWordIndex ?? this.currentWordIndex),
         currentAudioSeconds: currentAudioSeconds ?? this.currentAudioSeconds,
       );
 

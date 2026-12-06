@@ -135,10 +135,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
   final PaginationCache _paginationCache = PaginationCache();
   final Map<String, List<SegmentParagraph>> _parsedParagraphsBySegment = {};
   final Map<String, String> _notesSignatureBySegment = {};
+  final Map<String, String> _cachedNotesSigBySegment = {};
+  int _cachedNotesRevision = -1;
+  int _lastAnnotationsRevision = -1;
+  _ReaderLayoutInputs? _lastLayoutInputs;
   _ReaderPageMetrics? _activeMetrics;
   // Bounded-window measured pages per segment under `_activeMetrics` (null =
-  // unmeasured placeholder occupying 1 slot in `_segPageOffsets`).
+  // unmeasured placeholder occupying `_placeholderPageCounts[i]` slots).
   List<List<ReaderPage>?> _activeSegmentPages = [];
+  List<int> _placeholderPageCounts = [];
+  List<int> _appliedSegmentCounts = [];
+  bool _offsetsDirty = true;
   // Cumulative page offset per segment so chapter jumps and global↔(seg,page)
   // lookups stay O(1) / O(log N) without eagerly paginating the whole novel.
   final List<int> _segPageOffsets = [];
@@ -207,8 +214,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       0,
       _book.segments.isEmpty ? 0 : _book.segments.length - 1,
     );
-    _activeSegmentPages =
-        List<List<ReaderPage>?>.filled(_book.segments.length, null);
+    _resetSegmentState();
 
     if (_useMeasuredPagination) {
       // Resolve the saved word anchor immediately (converting legacy page
@@ -216,7 +222,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       // absent), then defer actual TextPainter pagination to the page-area
       // `LayoutBuilder` where real constraints and TextScaler are known.
       _anchorWordIndex = _resolveInitialWordAnchor();
-      _rebuildSegmentOffsets();
+      _flushSegmentOffsets();
       _pageController = CurlPageController(initialPage: 0);
     } else {
       _rebuildLegacyAllSegments();
@@ -280,15 +286,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
           _paginationCache.invalidateAll();
           _parsedParagraphsBySegment.clear();
           _notesSignatureBySegment.clear();
-          _activeSegmentPages =
-              List<List<ReaderPage>?>.filled(_book.segments.length, null);
+          _cachedNotesSigBySegment.clear();
+          _cachedNotesRevision = -1;
+          _resetSegmentState();
           _segmentIndex = _book.segments.isEmpty
               ? 0
               : _segmentIndex.clamp(0, _book.segments.length - 1);
           if (_book.segments.isEmpty) {
             _pageInChapter = 0;
             _anchorWordIndex = 0;
-            _rebuildSegmentOffsets();
+            _flushSegmentOffsets();
           } else if (!_useMeasuredPagination) {
             _rebuildLegacyAllSegments();
             _pageInChapter = _pageInChapter.clamp(
@@ -303,19 +310,22 @@ class _ReaderScreenState extends State<ReaderScreen> {
             final pages = _ensureSegmentMeasured(_segmentIndex);
             _pageInChapter = pageIndexForWord(pages, _anchorWordIndex)
                 .clamp(0, pages.length - 1);
-            _ensureWindowAround(_segmentIndex, _pageInChapter);
-            _rebuildSegmentOffsets();
+            _ensureWindowAround(
+              _segmentIndex,
+              _pageInChapter,
+              preserveSpreadParity: false,
+            );
           } else {
-            _rebuildSegmentOffsets();
+            _flushSegmentOffsets();
+          }
+          if (_totalPages > 0) {
+            final page = _globalIndex(_segmentIndex, _pageInChapter);
+            _pageController.resetToPageSilently(_spreadMode ? page & ~1 : page);
           }
         }
       });
-      if (textChanged && _totalPages > 0) {
-        final page = _globalIndex(_segmentIndex, _pageInChapter);
-        _pageController.jumpToPage(_spreadMode ? page & ~1 : page);
-        if (_alignment != null) {
-          _rebuildTracker(allowFollow: true);
-        }
+      if (textChanged && _totalPages > 0 && _alignment != null) {
+        _rebuildTracker(allowFollow: true);
       }
     }
     final opened = _book;
@@ -418,6 +428,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return 0;
   }
 
+  void _resetSegmentState() {
+    final n = _book.segments.length;
+    _activeSegmentPages = List<List<ReaderPage>?>.filled(n, null);
+    _placeholderPageCounts = List<int>.filled(n, 1);
+    _appliedSegmentCounts = List<int>.filled(n, 0);
+    _offsetsDirty = true;
+  }
+
   List<SegmentParagraph> _paragraphsForSegment(TextSegment seg) =>
       _parsedParagraphsBySegment.putIfAbsent(
         seg.id,
@@ -425,27 +443,46 @@ class _ReaderScreenState extends State<ReaderScreen> {
       );
 
   String _notesSignatureForSegment(String segmentId) {
-    final segMarks = _annotations.forSegment(segmentId);
-    if (segMarks.isEmpty) return '';
-    StringBuffer? buf;
-    for (final a in segMarks) {
-      if (a.kind != AnnotationKind.note || a.note == null || a.note!.isEmpty) {
-        continue;
-      }
-      buf ??= StringBuffer();
-      buf
-        ..write(a.id)
-        ..write(':')
-        ..write(a.quoteStart ?? -1)
-        ..write('..')
-        ..write(a.quoteEnd ?? -1)
-        ..write(':')
-        ..write(a.quote.length)
-        ..write(':')
-        ..write(a.note)
-        ..write('\u0000');
+    final rev = _annotations.revision;
+    if (_cachedNotesRevision != rev) {
+      _cachedNotesSigBySegment.clear();
+      _cachedNotesRevision = rev;
     }
-    return buf?.toString() ?? '';
+    return _cachedNotesSigBySegment.putIfAbsent(segmentId, () {
+      final segMarks = _annotations.forSegment(segmentId);
+      if (segMarks.isEmpty) return '';
+      StringBuffer? buf;
+      for (final a in segMarks) {
+        if (a.kind != AnnotationKind.note ||
+            a.note == null ||
+            a.note!.isEmpty) {
+          continue;
+        }
+        buf ??= StringBuffer();
+        buf
+          ..write(a.id)
+          ..write(':')
+          ..write(a.paragraphIndex)
+          ..write(':')
+          ..write(a.quoteStart ?? -1)
+          ..write('..')
+          ..write(a.quoteEnd ?? -1)
+          ..write(':')
+          ..write(a.quote.length)
+          ..write(':')
+          ..write(a.note)
+          ..write('\u0000');
+      }
+      return buf?.toString() ?? '';
+    });
+  }
+
+  void _setActiveSegmentPages(int segIdx, List<ReaderPage> pages) {
+    _activeSegmentPages[segIdx] = pages;
+    if (segIdx >= _appliedSegmentCounts.length ||
+        pages.length != _appliedSegmentCounts[segIdx]) {
+      _offsetsDirty = true;
+    }
   }
 
   List<ReaderPage> _ensureSegmentMeasured(int segIdx) {
@@ -456,7 +493,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       final pages = Paginator(wordsPerPage: _wordsPerPage)
           .paginateWithOffsets(_paragraphsForSegment(seg));
       final out = pages.isEmpty ? const [ReaderPage.emptySection()] : pages;
-      _activeSegmentPages[segIdx] = out;
+      _setActiveSegmentPages(segIdx, out);
       return out;
     }
 
@@ -473,7 +510,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final cacheKey = notesSig.isEmpty ? seg.id : '${seg.id}\u0001$notesSig';
     final cached = _paginationCache.get(metrics, cacheKey);
     if (cached != null) {
-      _activeSegmentPages[segIdx] = cached;
+      _setActiveSegmentPages(segIdx, cached);
       _notesSignatureBySegment[seg.id] = notesSig;
       return cached;
     }
@@ -499,8 +536,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
         measure: metrics.measureRowHeight,
         extraHeight: notesSig.isEmpty
             ? null
-            : (text, _, width) =>
-                metrics.measureNoteExtraHeight(_annotations, seg.id, text, width),
+            : (text, pIdx, chunkCharOffset, width) =>
+                metrics.measureNoteExtraHeight(
+                  _annotations,
+                  seg.id,
+                  pIdx,
+                  chunkCharOffset,
+                  text.length,
+                  paragraphs,
+                  width,
+                ),
       );
       out = pages.isEmpty ? const [ReaderPage.emptySection()] : pages;
     } finally {
@@ -522,7 +567,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
 
     _paginationCache.put(metrics, cacheKey, out);
-    _activeSegmentPages[segIdx] = out;
+    _setActiveSegmentPages(segIdx, out);
     _notesSignatureBySegment[seg.id] = notesSig;
     return out;
   }
@@ -530,87 +575,124 @@ class _ReaderScreenState extends State<ReaderScreen> {
   List<ReaderPage> _pagesForSegmentAt(int segIdx) =>
       _ensureSegmentMeasured(segIdx);
 
-  List<ReaderPage> _pagesForSegment(TextSegment seg) {
-    final idx = _segmentIndexById[seg.id] ??
-        _book.segments.indexWhere((s) => s.id == seg.id);
-    if (idx < 0) return const [ReaderPage.emptySection()];
-    return _ensureSegmentMeasured(idx);
-  }
-
   void _rebuildLegacyAllSegments() {
     for (var i = 0; i < _book.segments.length; i++) {
       _ensureSegmentMeasured(i);
     }
-    _rebuildSegmentOffsets();
+    _flushSegmentOffsets();
   }
 
-  void _rebuildSegmentOffsets() {
+  /// Rebuilds `_segPageOffsets` and `_totalPages` whenever any segment's page
+  /// count (or placeholder count) changed since the last flush. Returns `true`
+  /// iff any offset or `_totalPages` changed.
+  bool _flushSegmentOffsets() {
+    final n = _book.segments.length;
+    if (!_offsetsDirty && _segPageOffsets.length == n) {
+      return false;
+    }
+    var changed = _segPageOffsets.length != n;
     _segPageOffsets.clear();
     _segmentIndexById.clear();
+    if (_appliedSegmentCounts.length != n) {
+      _appliedSegmentCounts = List<int>.filled(n, 0);
+      changed = true;
+    }
+    if (_placeholderPageCounts.length != n) {
+      _placeholderPageCounts = List<int>.filled(n, 1);
+      changed = true;
+    }
     var offset = 0;
-    for (var i = 0; i < _book.segments.length; i++) {
+    for (var i = 0; i < n; i++) {
       _segPageOffsets.add(offset);
       _segmentIndexById[_book.segments[i].id] = i;
-      offset += _activeSegmentPages[i]?.length ?? 1;
+      final count = _activeSegmentPages[i]?.length ?? _placeholderPageCounts[i];
+      if (_appliedSegmentCounts[i] != count) {
+        _appliedSegmentCounts[i] = count;
+        changed = true;
+      }
+      offset += count;
     }
     _totalPages = offset;
-  }
-
-  bool _measureSegmentAndCheckOffsetShift(int segIdx) {
-    final prevCount = _activeSegmentPages[segIdx]?.length ?? 1;
-    final pages = _ensureSegmentMeasured(segIdx);
-    if (pages.length != prevCount) {
-      _rebuildSegmentOffsets();
-      return true;
-    }
-    return false;
+    _offsetsDirty = false;
+    return changed;
   }
 
   /// Ensures [segIdx] and enough neighboring chapters behind (≥2 pages) and
   /// ahead (≥3 pages) are measured so single/spread turns and Curl snapshots
   /// always see real pages without eagerly paginating the whole novel.
+  ///
+  /// When [preserveSpreadParity] is `true` in spread mode, any odd page-count
+  /// shift before [parityAnchorSeg] (defaulting to [segIdx]) is absorbed by
+  /// flipping the placeholder count (`1 <-> 2`) of the nearest earlier
+  /// unmeasured segment so the currently displayed spread pair never snaps or
+  /// skips a page mid-session.
+  ///
   /// Returns `true` if any segment page count (and thus `_segPageOffsets` or
   /// `_totalPages`) changed.
-  bool _ensureWindowAround(int segIdx, int pageInSeg) {
+  bool _ensureWindowAround(
+    int segIdx,
+    int pageInSeg, {
+    bool preserveSpreadParity = false,
+    int? parityAnchorSeg,
+  }) {
     if (_book.segments.isEmpty) return false;
     if (_useMeasuredPagination && _activeMetrics == null) return false;
-    var offsetsChanged = false;
 
-    void measureSegment(int idx) {
-      final prevCount = _activeSegmentPages[idx]?.length ?? 1;
-      final pages = _ensureSegmentMeasured(idx);
-      if (pages.length != prevCount) {
-        offsetsChanged = true;
-      }
-    }
+    final anchorSeg = parityAnchorSeg ?? segIdx;
+    final int? oldAnchorOffset =
+        (preserveSpreadParity &&
+                _spreadMode &&
+                anchorSeg >= 0 &&
+                anchorSeg < _segPageOffsets.length)
+            ? _segPageOffsets[anchorSeg]
+            : null;
 
-    measureSegment(segIdx);
-    final segPages = _activeSegmentPages[segIdx]!;
+    final segPages = _ensureSegmentMeasured(segIdx);
     final clampedPage = pageInSeg.clamp(0, segPages.length - 1);
 
     var pagesBehind = clampedPage;
     var prevSeg = segIdx - 1;
     while (pagesBehind < 2 && prevSeg >= 0) {
-      measureSegment(prevSeg);
-      pagesBehind += _activeSegmentPages[prevSeg]!.length;
+      pagesBehind += _ensureSegmentMeasured(prevSeg).length;
       prevSeg--;
+    }
+    // In spread mode when opening/jumping to segment 1, also measure segment 0
+    // upfront so there is no unmeasured segment 0 left to flip parity later.
+    if (_spreadMode &&
+        !preserveSpreadParity &&
+        segIdx == 1 &&
+        _activeSegmentPages[0] == null) {
+      _ensureSegmentMeasured(0);
     }
 
     var pagesAhead = (segPages.length - 1) - clampedPage;
     var nextSeg = segIdx + 1;
     while (pagesAhead < 3 && nextSeg < _book.segments.length) {
-      measureSegment(nextSeg);
-      pagesAhead += _activeSegmentPages[nextSeg]!.length;
+      pagesAhead += _ensureSegmentMeasured(nextSeg).length;
       nextSeg++;
     }
 
-    if (offsetsChanged || _segPageOffsets.length != _book.segments.length) {
-      _rebuildSegmentOffsets();
+    var offsetsChanged = _flushSegmentOffsets();
+
+    if (oldAnchorOffset != null && offsetsChanged) {
+      final newAnchorOffset = _segPageOffsets[anchorSeg];
+      if ((newAnchorOffset - oldAnchorOffset).isOdd) {
+        for (var u = anchorSeg - 1; u >= 0; u--) {
+          if (_activeSegmentPages[u] == null) {
+            _placeholderPageCounts[u] = _placeholderPageCounts[u] == 1 ? 2 : 1;
+            _offsetsDirty = true;
+            _flushSegmentOffsets();
+            break;
+          }
+        }
+      }
     }
+
     return offsetsChanged;
   }
 
   ({int seg, int page}) _locationForGlobalPage(int globalIdx) {
+    _flushSegmentOffsets();
     var lo = 0;
     var hi = _segPageOffsets.length - 1;
     var seg = 0;
@@ -626,7 +708,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return (seg: seg, page: globalIdx - _segPageOffsets[seg]);
   }
 
-  int _globalIndex(int seg, int page) => _segPageOffsets[seg] + page;
+  int _globalIndex(int seg, int page) {
+    _flushSegmentOffsets();
+    return _segPageOffsets[seg] + page;
+  }
 
   void _rebuildTracker({required bool allowFollow}) {
     final map = _alignment;
@@ -771,13 +856,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final oldAnchor = _displayedPageAnchor();
     final oldLoc = _locationForGlobalPage(oldAnchor);
 
-    final segChanged = _measureSegmentAndCheckOffsetShift(targetSegIdx);
-    final targetPages = _activeSegmentPages[targetSegIdx]!;
+    final targetPages = _ensureSegmentMeasured(targetSegIdx);
     final targetPageInSeg =
         pageIndexForWordOrNull(targetPages, highlight.wordIndex);
-    if (targetPageInSeg == null) return;
-    final windowChanged = _ensureWindowAround(targetSegIdx, targetPageInSeg);
-    final offsetsChanged = segChanged || windowChanged;
+    if (targetPageInSeg == null) {
+      _flushSegmentOffsets();
+      return;
+    }
+    final offsetsChanged = _ensureWindowAround(
+      targetSegIdx,
+      targetPageInSeg,
+      preserveSpreadParity: true,
+      parityAnchorSeg: oldLoc.seg,
+    );
 
     final currentGlobal = _globalIndex(oldLoc.seg, oldLoc.page);
     final currentAnchor = _spreadMode ? (currentGlobal & ~1) : currentGlobal;
@@ -808,45 +899,43 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (targetAnchor == currentAnchor) return;
     if (_pendingFollowTurn?.page == targetAnchor) return;
 
-    if (_pageController.hasClients) {
-      if (offsetsChanged) {
-        final gen = ++_followTurnGen;
-        _pendingFollowTurn = (page: targetAnchor, gen: gen);
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || _followTurnGen != gen) return;
-          if (_pageController.isUserInteracting || _isFollowHeldByUi) {
-            if (_pendingFollowTurn?.gen == gen) _pendingFollowTurn = null;
-            return;
-          }
-          unawaited(
-            _pageController.animateToPage(targetAnchor).whenComplete(() {
-              if (_pendingFollowTurn?.gen == gen) {
-                _pendingFollowTurn = null;
-              }
-            }),
-          );
-        });
-      } else {
-        final previousFollowPage = _pendingFollowTurn?.page;
-        final gen = ++_followTurnGen;
-        _pendingFollowTurn = (page: targetAnchor, gen: gen);
-        _supersededFollowCommitPage = previousFollowPage;
-        late final Future<void> turn;
-        try {
-          turn = _pageController.animateToPage(targetAnchor);
-        } finally {
-          _supersededFollowCommitPage = null;
-        }
-        unawaited(
-          turn.whenComplete(() {
-            if (_pendingFollowTurn?.gen == gen) {
-              _pendingFollowTurn = null;
-            }
-          }),
-        );
-      }
-    } else {
+    if (!_pageController.hasClients) {
       _jumpToGlobalPage(targetAnchor, fromFollow: true);
+      return;
+    }
+
+    final previousFollowPage = offsetsChanged ? null : _pendingFollowTurn?.page;
+    final gen = ++_followTurnGen;
+    _pendingFollowTurn = (page: targetAnchor, gen: gen);
+
+    void dispatchFollowTurn() {
+      _supersededFollowCommitPage = previousFollowPage;
+      late final Future<void> turn;
+      try {
+        turn = _pageController.animateToPage(targetAnchor);
+      } finally {
+        _supersededFollowCommitPage = null;
+      }
+      unawaited(
+        turn.whenComplete(() {
+          if (_pendingFollowTurn?.gen == gen) {
+            _pendingFollowTurn = null;
+          }
+        }),
+      );
+    }
+
+    if (offsetsChanged) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _followTurnGen != gen) return;
+        if (_pageController.isUserInteracting || _isFollowHeldByUi) {
+          if (_pendingFollowTurn?.gen == gen) _pendingFollowTurn = null;
+          return;
+        }
+        dispatchFollowTurn();
+      });
+    } else {
+      dispatchFollowTurn();
     }
   }
 
@@ -855,7 +944,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final m = _locationForGlobalPage(targetAnchor);
     final pages = _ensureSegmentMeasured(m.seg);
     final pageInSeg = m.page.clamp(0, pages.length - 1);
-    _ensureWindowAround(m.seg, pageInSeg);
+    _ensureWindowAround(m.seg, pageInSeg, preserveSpreadParity: false);
     final resolvedGlobal = _globalIndex(m.seg, pageInSeg);
     final resolvedAnchor =
         _spreadMode ? (resolvedGlobal & ~1) : resolvedGlobal;
@@ -868,12 +957,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _segmentIndex = m.seg;
       _pageInChapter = pageInSeg;
       _anchorWordIndex = pages[pageInSeg].firstWordIndex ?? 0;
-    });
-    if (_pageController.hasClients) {
-      _pageController.jumpToPage(resolvedAnchor);
-    } else {
       _pageController.resetToPageSilently(resolvedAnchor);
-    }
+    });
     // Follow jumps (including live scrubber drags while playing) rely on the
     // 2 s progress timer and dispose() to avoid hammering disk per tick.
     if (!fromFollow) {
@@ -894,7 +979,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     final pages = _ensureSegmentMeasured(i);
     final targetPage = toLastPage ? pages.length - 1 : 0;
-    _ensureWindowAround(i, targetPage);
+    _ensureWindowAround(i, targetPage, preserveSpreadParity: false);
     final globalIdx = _globalIndex(i, targetPage);
     final targetAnchor = _spreadMode ? (globalIdx & ~1) : globalIdx;
     setState(() {
@@ -920,7 +1005,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final m = _locationForGlobalPage(idx);
     final pages = _ensureSegmentMeasured(m.seg);
     final pageInSeg = m.page.clamp(0, pages.length - 1);
-    final offsetsChanged = _ensureWindowAround(m.seg, pageInSeg);
+    final offsetsChanged = _ensureWindowAround(
+      m.seg,
+      pageInSeg,
+      preserveSpreadParity: true,
+    );
     final newGlobal = _globalIndex(m.seg, pageInSeg);
     final newAnchor = _spreadMode ? (newGlobal & ~1) : newGlobal;
     setState(() {
@@ -969,16 +1058,33 @@ class _ReaderScreenState extends State<ReaderScreen> {
       return;
     }
 
-    final metrics = _ReaderPageMetrics.fromContext(
+    final inputs = _ReaderLayoutInputs.fromContext(
       context: pageCtx,
       viewportWidth: constraints.maxWidth,
       viewportHeight: constraints.maxHeight,
       spread: wantsSpread,
     );
-    final metricsChanged = _activeMetrics != metrics;
+    final annotationsRev = _annotations.revision;
+    final inputsChanged = _lastLayoutInputs != inputs;
+    final annotationsChanged = _lastAnnotationsRevision != annotationsRev;
+
+    if (!spreadChanged && !inputsChanged && !annotationsChanged) return;
+
+    _lastLayoutInputs = inputs;
+    _lastAnnotationsRevision = annotationsRev;
+
+    final _ReaderPageMetrics metrics;
+    final bool metricsChanged;
+    if (inputsChanged || _activeMetrics == null) {
+      metrics = _ReaderPageMetrics.fromInputs(context: pageCtx, inputs: inputs);
+      metricsChanged = _activeMetrics != metrics;
+    } else {
+      metrics = _activeMetrics!;
+      metricsChanged = false;
+    }
 
     var notesChanged = false;
-    if (!metricsChanged && _book.segments.isNotEmpty) {
+    if (!metricsChanged && annotationsChanged && _book.segments.isNotEmpty) {
       for (var i = 0; i < _activeSegmentPages.length; i++) {
         if (_activeSegmentPages[i] == null) continue;
         final segId = _book.segments[i].id;
@@ -997,8 +1103,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _activeMetrics = metrics;
 
     if (metricsChanged) {
-      _activeSegmentPages =
-          List<List<ReaderPage>?>.filled(_book.segments.length, null);
+      _resetSegmentState();
       _notesSignatureBySegment.clear();
     } else if (notesChanged) {
       for (var i = 0; i < _activeSegmentPages.length; i++) {
@@ -1007,12 +1112,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
         if (_notesSignatureBySegment[segId] !=
             _notesSignatureForSegment(segId)) {
           _activeSegmentPages[i] = null;
+          _offsetsDirty = true;
         }
       }
     }
 
     if (_book.segments.isEmpty) {
-      _rebuildSegmentOffsets();
+      _flushSegmentOffsets();
       return;
     }
 
@@ -1022,8 +1128,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final segPages = _ensureSegmentMeasured(_segmentIndex);
     _pageInChapter = pageIndexForWord(segPages, _anchorWordIndex)
         .clamp(0, segPages.length - 1);
-    _ensureWindowAround(_segmentIndex, _pageInChapter);
-    _rebuildSegmentOffsets();
+    _ensureWindowAround(
+      _segmentIndex,
+      _pageInChapter,
+      preserveSpreadParity: false,
+    );
 
     final targetGlobal = _globalIndex(_segmentIndex, _pageInChapter);
     final targetAnchor = wantsSpread ? (targetGlobal & ~1) : targetGlobal;
@@ -1486,38 +1595,34 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
-  // Map (chapter pageIdx, paragraph idx within page) -> absolute
-  // paragraph index in the segment, accounting for continuation flags
-  // so annotations survive re-pagination at different page sizes.
-  // Preserve legacy paragraph-index keys (including continuation pages) so
-  // existing saved annotations stay addressable in the `...` menu. Read-along
-  // word offsets use `PagedParagraph.startWordIndex` directly and do not
-  // depend on this index.
-  int _absoluteParagraphIndex(
-      TextSegment segment, int pageIdxInChapter, int pIndexInPage) {
-    final pages = _pagesForSegment(segment);
-    var idx = 0;
-    for (var i = 0; i < pageIdxInChapter; i++) {
-      idx += pages[i].items.length;
-      if (pages[i].endsContinuation) idx -= 1;
+  PagedParagraph? _pagedItemAt(
+    int segIdx,
+    int pageIdxInChapter,
+    int pIndexInPage,
+  ) {
+    final pages = _activeSegmentPages[segIdx];
+    if (pages == null ||
+        pageIdxInChapter < 0 ||
+        pageIdxInChapter >= pages.length) {
+      return null;
     }
-    idx += pIndexInPage;
-    if (pages[pageIdxInChapter].startsContinuation) idx -= 1;
-    return idx;
+    final items = pages[pageIdxInChapter].items;
+    if (pIndexInPage < 0 || pIndexInPage >= items.length) return null;
+    return items[pIndexInPage];
   }
-
-  int _paragraphStartWordIndex(
-      TextSegment segment, int pageIdxInChapter, int pIndexInPage) =>
-      _pagesForSegment(segment)[pageIdxInChapter]
-          .items[pIndexInPage]
-          .startWordIndex;
 
   Future<void> _onParagraphLongPress(int segIdx, int pageIdxInChapter,
       int pIndexInPage, String text, Offset globalPos) async {
     final segment = _book.segments[segIdx];
     final segId = segment.id;
-    final absoluteIdx =
-        _absoluteParagraphIndex(segment, pageIdxInChapter, pIndexInPage);
+    final item = _pagedItemAt(segIdx, pageIdxInChapter, pIndexInPage);
+    if (item == null) return;
+    final paragraphs = _paragraphsForSegment(segment);
+    final sourceParagraphIndex = item.paragraphIndex;
+    final sourceParagraphText =
+        (sourceParagraphIndex >= 0 && sourceParagraphIndex < paragraphs.length)
+            ? paragraphs[sourceParagraphIndex].text
+            : text;
 
     _ParaAction? action;
     _paragraphMenuOpen = true;
@@ -1526,7 +1631,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
         context: context,
         anchor: globalPos,
         hasAlignment: _alignment != null,
-        existing: _annotations.forParagraph(segId, absoluteIdx),
+        existing: _annotationsForChunkMenu(
+          _annotations,
+          segId,
+          sourceParagraphIndex,
+          item.chunkCharOffset,
+          item.text.length,
+          paragraphs,
+        ),
       );
     } finally {
       _paragraphMenuOpen = false;
@@ -1540,19 +1652,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
         await _annotations.add(Annotation(
           id: id,
           segmentId: segId,
-          paragraphIndex: absoluteIdx,
+          paragraphIndex: sourceParagraphIndex,
           kind: AnnotationKind.highlight,
           color: action.color!,
-          quote: text,
+          quote: sourceParagraphText,
           createdAt: DateTime.now().toUtc(),
         ));
       case _ParaActionType.bookmark:
         await _annotations.add(Annotation(
           id: id,
           segmentId: segId,
-          paragraphIndex: absoluteIdx,
+          paragraphIndex: sourceParagraphIndex,
           kind: AnnotationKind.bookmark,
-          quote: text,
+          quote: sourceParagraphText,
           createdAt: DateTime.now().toUtc(),
         ));
       case _ParaActionType.note:
@@ -1568,19 +1680,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
           await _annotations.add(Annotation(
             id: id,
             segmentId: segId,
-            paragraphIndex: absoluteIdx,
+            paragraphIndex: sourceParagraphIndex,
             kind: AnnotationKind.note,
             color: HighlightColor.amber,
-            quote: text,
+            quote: sourceParagraphText,
             note: note,
             createdAt: DateTime.now().toUtc(),
           ));
         }
       case _ParaActionType.play:
-        await _seekToParagraph(
-          segment,
-          _paragraphStartWordIndex(segment, pageIdxInChapter, pIndexInPage),
-        );
+        await _seekToParagraph(segment, item.startWordIndex);
       case _ParaActionType.playNeedsAlign:
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1606,9 +1715,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   // Called from the in-text selection toolbar (Highlight / Note).
-  // start / end are char offsets inside paragraphText. We translate
-  // the per-page paragraph index to the absolute one using the same
-  // continuation-aware walk as _onParagraphLongPress.
+  // start / end are chunk-local char offsets inside paragraphText. Convert to
+  // source-paragraph coordinates so selections survive re-pagination across
+  // geometry, spread, chrome, and text-scale changes.
   Future<void> _onSelectionAction(
     int segIdx,
     int pageIdxInChapter,
@@ -1621,8 +1730,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (start >= end) return;
     final segment = _book.segments[segIdx];
     final segId = segment.id;
-    final absoluteIdx =
-        _absoluteParagraphIndex(segment, pageIdxInChapter, pIndexInPage);
+    final item = _pagedItemAt(segIdx, pageIdxInChapter, pIndexInPage);
+    if (item == null) return;
+    final sourceParagraphIndex = item.paragraphIndex;
+    final paraStart = item.chunkCharOffset + start;
+    final paraEnd = item.chunkCharOffset + end;
     final quote = paragraphText.substring(start, end);
     final id = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
 
@@ -1631,12 +1743,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
         await _annotations.add(Annotation(
           id: id,
           segmentId: segId,
-          paragraphIndex: absoluteIdx,
+          paragraphIndex: sourceParagraphIndex,
           kind: AnnotationKind.highlight,
           color: widget.defaultHighlightColor,
           quote: quote,
-          quoteStart: start,
-          quoteEnd: end,
+          quoteStart: paraStart,
+          quoteEnd: paraEnd,
           createdAt: DateTime.now().toUtc(),
         ));
       case _ParaActionType.note:
@@ -1652,12 +1764,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
           await _annotations.add(Annotation(
             id: id,
             segmentId: segId,
-            paragraphIndex: absoluteIdx,
+            paragraphIndex: sourceParagraphIndex,
             kind: AnnotationKind.note,
             color: widget.defaultHighlightColor,
             quote: quote,
-            quoteStart: start,
-            quoteEnd: end,
+            quoteStart: paraStart,
+            quoteEnd: paraEnd,
             note: note,
             createdAt: DateTime.now().toUtc(),
           ));
@@ -1913,7 +2025,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Widget _buildFlatPage(BuildContext leafCtx, int idx) {
     final m = _locationForGlobalPage(idx);
     final seg = _book.segments[m.seg];
-    final pages = _pagesForSegmentAt(m.seg);
+    // Read-only lookup: `_ensureWindowAround` guarantees all visible, reveal,
+    // and snapshot leaves are already measured before CurlPageView builds.
+    final pages =
+        _activeSegmentPages[m.seg] ?? const [ReaderPage.emptySection()];
     final pageIdx = m.page.clamp(0, pages.length - 1);
     final page = pages[pageIdx];
     final colors = context.colors;
@@ -1956,6 +2071,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         chapterLabel: _displayChapterLabel(m.seg),
         annotations: _annotations,
         segmentId: seg.id,
+        segmentParagraphs: _paragraphsForSegment(seg),
         readAlongController: _readAlongController,
         onSelectionActiveChanged: _onSelectionActiveChanged,
         onParagraphLongPress: (pIdx, text, globalPos) =>

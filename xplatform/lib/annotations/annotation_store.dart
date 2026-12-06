@@ -14,10 +14,12 @@ class AnnotationStore extends ChangeNotifier {
   final StoredBook book;
   final List<Annotation> _items = [];
   bool _loaded = false;
+  int _revision = 0;
 
   AnnotationStore({required this.storage, required this.book});
 
   bool get isLoaded => _loaded;
+  int get revision => _revision;
   List<Annotation> get items => List.unmodifiable(_items);
 
   List<Annotation> forSegment(String segmentId) =>
@@ -37,6 +39,7 @@ class AnnotationStore extends ChangeNotifier {
     final f = await _file();
     if (!f.existsSync()) {
       _loaded = true;
+      _revision++;
       notifyListeners();
       return;
     }
@@ -49,6 +52,7 @@ class AnnotationStore extends ChangeNotifier {
       // Corrupt store — start fresh rather than refusing to open the book.
     }
     _loaded = true;
+    _revision++;
     notifyListeners();
   }
 
@@ -61,6 +65,7 @@ class AnnotationStore extends ChangeNotifier {
 
   Future<Annotation> add(Annotation a) async {
     _items.add(a);
+    _revision++;
     notifyListeners();
     await _save();
     return a;
@@ -68,6 +73,7 @@ class AnnotationStore extends ChangeNotifier {
 
   Future<void> remove(String id) async {
     _items.removeWhere((a) => a.id == id);
+    _revision++;
     notifyListeners();
     await _save();
   }
@@ -76,6 +82,7 @@ class AnnotationStore extends ChangeNotifier {
     final i = _items.indexWhere((a) => a.id == id);
     if (i < 0) return;
     _items[i] = _items[i].copyWith(note: text);
+    _revision++;
     notifyListeners();
     await _save();
   }
@@ -84,6 +91,7 @@ class AnnotationStore extends ChangeNotifier {
     final i = _items.indexWhere((a) => a.id == id);
     if (i < 0) return;
     _items[i] = _items[i].copyWith(color: color);
+    _revision++;
     notifyListeners();
     await _save();
   }

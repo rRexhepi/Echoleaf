@@ -1195,12 +1195,17 @@ class LibraryStore extends ChangeNotifier {
   }) async {
     await _updateBook(
       book,
-      (latest) => latest.copyWith(
-        currentSegmentIndex: segmentIndex,
-        currentPageInChapter: pageInChapter,
-        currentWordIndex: wordIndex,
-        currentAudioSeconds: audioSeconds,
-      ),
+      (latest) {
+        final segmentChanged =
+            segmentIndex != null && segmentIndex != latest.currentSegmentIndex;
+        return latest.copyWith(
+          currentSegmentIndex: segmentIndex,
+          currentPageInChapter: pageInChapter,
+          currentWordIndex: wordIndex,
+          clearCurrentWordIndex: segmentChanged && wordIndex == null,
+          currentAudioSeconds: audioSeconds,
+        );
+      },
       notify: false,
     );
   }

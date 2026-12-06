@@ -247,6 +247,20 @@ void main() {
       final rawMap = jsonDecode(rawFile.readAsStringSync()) as Map<String, dynamic>;
       expect(rawMap['currentWordIndex'], 2740);
       expect(rawMap['currentPageInChapter'], 11);
+
+      // L4: changing segmentIndex without wordIndex clears stale word anchor;
+      // updating audioSeconds on the same segment preserves it.
+      await store.updateProgress(store.books.single, audioSeconds: 50.0);
+      expect((await store.storage.find('legacy-1'))?.currentWordIndex, 2740);
+
+      await store.updateProgress(
+        store.books.single,
+        segmentIndex: 1,
+        pageInChapter: 0,
+      );
+      final afterSegJump = await store.storage.find('legacy-1');
+      expect(afterSegJump?.currentSegmentIndex, 1);
+      expect(afterSegJump?.currentWordIndex, isNull);
     });
   });
 
@@ -531,6 +545,116 @@ void main() {
         expect(find.text('Remove bookmark'), findsOneWidget);
         await tester.tapAt(const Offset(5, 5));
         await tester.pumpAndSettle();
+
+        // L3: dynamically adding a new multi-line note immediately triggers
+        // re-pagination without clipping ordinary text.
+        if (railFinder.evaluate().isNotEmpty) {
+          final readerAnnotations =
+              tester.widget<ReaderChapterRail>(railFinder).annotations;
+          await tester.runAsync(
+            () => readerAnnotations.add(Annotation(
+              id: 'note-dyn',
+              segmentId: 'ch1',
+              paragraphIndex: 2,
+              kind: AnnotationKind.note,
+              color: HighlightColor.amber,
+              quote: paragraphs[2],
+              note:
+                  'Dynamically added multi-line note that must immediately reflow the page without clipping.',
+              createdAt: DateTime.utc(2026),
+            )),
+          );
+          await tester.pump();
+          expect(
+            _measureSinglePageFill(tester).maxScrollExtent,
+            0.0,
+            reason: 'dynamic note addition must not clip ordinary text',
+          );
+        }
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'spread mode fills both left and right leaves within 2 lines with zero overflow',
+      (tester) async {
+        const spreadSize = Size(997, 448);
+        await tester.binding.setSurfaceSize(spreadSize);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final chapterText = _buildProseChapter(
+          paragraphCount: 22,
+          wordsPerParagraph: 70,
+          prefix: 'sp',
+        );
+        final book = StoredBook(
+          id: 'spread-fit',
+          title: 'Spread Fit Book',
+          author: 'Author',
+          segments: [
+            TextSegment(
+              id: 'ch1',
+              title: 'Spread Chapter One With Wrapping Title',
+              text: chapterText,
+            ),
+          ],
+          addedAt: DateTime.utc(2026),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: MediaQuery(
+              data: const MediaQueryData(size: spreadSize),
+              child: ReaderScreen(
+                store: store,
+                book: book,
+                player: player,
+                pageTurnMode: PageTurnMode.none,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final curl = tester.widget<CurlPageView>(find.byType(CurlPageView));
+        expect(curl.spread, isTrue);
+        expect(curl.pageCount, greaterThanOrEqualTo(4));
+
+        // Verify both leaves on spread 0 and spread 1 fill with zero overflow.
+        for (var s = 0; s < 2; s++) {
+          if (s > 0) {
+            await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+            await tester.pump();
+          }
+          final scrollFinders = find.byType(SingleChildScrollView);
+          expect(scrollFinders, findsNWidgets(2));
+          for (var leaf = 0; leaf < 2; leaf++) {
+            final sf = scrollFinders.at(leaf);
+            final viewportH = tester.getSize(sf).height;
+            final colH = tester
+                .getSize(
+                  find.descendant(of: sf, matching: find.byType(Column)).first,
+                )
+                .height;
+            final scrollable = tester.state<ScrollableState>(
+              find.descendant(of: sf, matching: find.byType(Scrollable)).first,
+            );
+            expect(
+              scrollable.position.maxScrollExtent,
+              0.0,
+              reason: 'spread $s leaf $leaf overflowed',
+            );
+            expect(
+              viewportH - colH,
+              lessThanOrEqualTo(64.0),
+              reason:
+                  'spread $s leaf $leaf under-filled: viewport=$viewportH content=$colH',
+            );
+          }
+        }
 
         await tester.pumpWidget(const SizedBox.shrink());
       },
@@ -985,6 +1109,554 @@ void main() {
             );
           }
         }
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'H1: far chapter jump to segment 0 and backward jump to unmeasured segment keep offsets fresh and all pages turnable',
+      (tester) async {
+        const size = Size(448, 997);
+        await tester.binding.setSurfaceSize(size);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        // 22 chapters; segment 0 and segment 11 each span 4+ pages.
+        final segments = [
+          for (var c = 0; c < 22; c++)
+            TextSegment(
+              id: 'ch$c',
+              title: 'Chapter ${c + 1}',
+              text: _buildProseChapter(
+                paragraphCount: 16,
+                wordsPerParagraph: 70,
+                prefix: 'h1c${c}_',
+              ),
+            ),
+        ];
+        final book = StoredBook(
+          id: 'h1-offsets',
+          title: 'H1 Regression',
+          author: 'Author',
+          segments: segments,
+          addedAt: DateTime.utc(2026),
+          currentSegmentIndex: 20,
+          currentWordIndex: 0,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: MediaQuery(
+              data: const MediaQueryData(size: size),
+              child: ReaderScreen(
+                store: store,
+                book: book,
+                player: player,
+                pageTurnMode: PageTurnMode.none,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(_visiblePageText(tester), contains('h1c20_p0w0'));
+
+        // Repro B: jump to segment 0 (4+ pages; nothing behind, ahead satisfied
+        // inside segment 0) and turn forward through EVERY page of segment 0
+        // before landing on segment 1.
+        final rail = tester.widget<ReaderChapterRail>(
+          find.byType(ReaderChapterRail),
+        );
+        rail.onPickChapter(0);
+        await tester.pump();
+        expect(_visiblePageText(tester), contains('h1c0_p0w0'));
+
+        var seg0PagesVisited = 1;
+        while (seg0PagesVisited < 20) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+          await tester.pump();
+          final txt = _visiblePageText(tester);
+          if (txt.contains('h1c1_p0w0')) break;
+          expect(txt, contains('h1c0_'));
+          seg0PagesVisited++;
+        }
+        expect(
+          seg0PagesVisited,
+          greaterThanOrEqualTo(4),
+          reason: 'all pages of segment 0 must be reachable after jump from ch20',
+        );
+
+        // Far forward jump to unmeasured segment 15 (4+ pages) and verify all
+        // its pages are turnable too.
+        tester
+            .widget<ReaderChapterRail>(find.byType(ReaderChapterRail))
+            .onPickChapter(15);
+        await tester.pump();
+        expect(_visiblePageText(tester), contains('h1c15_p0w0'));
+
+        var seg15PagesVisited = 1;
+        while (seg15PagesVisited < 20) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+          await tester.pump();
+          final txt = _visiblePageText(tester);
+          if (txt.contains('h1c16_p0w0')) break;
+          expect(txt, contains('h1c15_'));
+          seg15PagesVisited++;
+        }
+        expect(seg15PagesVisited, greaterThanOrEqualTo(4));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'H2: continuation-chunk range/whole annotations and legacy chunk-relative ranges survive spread and scale changes',
+      (tester) async {
+        const portraitSize = Size(448, 997);
+        const landscapeSize = Size(997, 448);
+
+        // Single huge paragraph guaranteed to split across multiple pages.
+        final hugePara = List.generate(
+          420,
+          (w) => 'tok${w.toString().padLeft(3, '0')}',
+        ).join(' ');
+        final book = StoredBook(
+          id: 'h2-annot',
+          title: 'H2 Annotations',
+          author: 'Author',
+          segments: [
+            TextSegment(id: 'ch1', title: 'Chapter 1', text: hugePara),
+          ],
+          addedAt: DateTime.utc(2026),
+        );
+
+        // Pre-populate a legacy chunk-relative range highlight whose quote
+        // lives deep in the paragraph (with stale chunk-local offsets 0..13)
+        // plus a paragraph-relative range highlight on a later token pair.
+        const legacyQuote = 'tok210 tok211';
+        const paraQuote = 'tok150 tok151';
+        final paraStart = hugePara.indexOf(paraQuote);
+        await tester.runAsync(() async {
+          final annotations = AnnotationStore(storage: store.storage, book: book);
+          await annotations.add(Annotation(
+            id: 'legacy-tail-range',
+            segmentId: 'ch1',
+            paragraphIndex: 0,
+            kind: AnnotationKind.highlight,
+            color: HighlightColor.sage,
+            quote: legacyQuote,
+            quoteStart: 0,
+            quoteEnd: legacyQuote.length,
+            createdAt: DateTime.utc(2026),
+          ));
+          await annotations.add(Annotation(
+            id: 'para-rel-range',
+            segmentId: 'ch1',
+            paragraphIndex: 0,
+            kind: AnnotationKind.highlight,
+            color: HighlightColor.rose,
+            quote: paraQuote,
+            quoteStart: paraStart,
+            quoteEnd: paraStart + paraQuote.length,
+            createdAt: DateTime.utc(2026),
+          ));
+          await annotations.add(Annotation(
+            id: 'whole-bm',
+            segmentId: 'ch1',
+            paragraphIndex: 0,
+            kind: AnnotationKind.bookmark,
+            quote: hugePara,
+            createdAt: DateTime.utc(2026),
+          ));
+        });
+
+        var currentSize = portraitSize;
+        var currentScale = 1.0;
+        late StateSetter setHostState;
+        await tester.binding.setSurfaceSize(portraitSize);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          StatefulBuilder(
+            builder: (_, setState) {
+              setHostState = setState;
+              return MaterialApp(
+                theme: buildTheme(Brightness.light),
+                home: MediaQuery(
+                  data: MediaQueryData(
+                    size: currentSize,
+                    textScaler: TextScaler.linear(currentScale),
+                  ),
+                  child: ReaderScreen(
+                    store: store,
+                    book: book,
+                    player: player,
+                    pageTurnMode: PageTurnMode.none,
+                  ),
+                ),
+              );
+            },
+          ),
+        );
+        await tester.pump();
+        final readerAnnotations = tester
+            .widget<ReaderChapterRail>(find.byType(ReaderChapterRail))
+            .annotations;
+        await tester.runAsync(() => readerAnnotations.load());
+        await tester.pump();
+
+        bool hasHighlightedQuote(String quote, Color fill) {
+          for (final st in tester.widgetList<SelectableText>(
+            find.byType(SelectableText),
+          )) {
+            final spans = <TextSpan>[];
+            void walk(InlineSpan s) {
+              if (s is TextSpan) {
+                if (s.text != null && s.text!.isNotEmpty) spans.add(s);
+                s.children?.forEach(walk);
+              }
+            }
+
+            walk(st.textSpan!);
+            final highlighted = spans
+                .where((s) => s.style?.backgroundColor == fill)
+                .map((s) => s.text!)
+                .join();
+            if (highlighted.contains(quote) ||
+                (highlighted.isNotEmpty && quote.contains(highlighted))) {
+              return true;
+            }
+          }
+          return false;
+        }
+
+        Future<void> verifyAcrossAllPages(String label) async {
+          final curl = tester.widget<CurlPageView>(find.byType(CurlPageView));
+          final step = curl.spread ? 2 : 1;
+          var foundLegacy = false;
+          var foundParaRel = false;
+          // Jump to start then sweep pages.
+          curl.controller.jumpToPage(0);
+          await tester.pump();
+          for (var p = 0; p < curl.pageCount; p += step) {
+            if (p > 0) {
+              await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+              await tester.pump();
+            }
+            if (hasHighlightedQuote(legacyQuote, HighlightColor.sage.fill)) {
+              foundLegacy = true;
+            }
+            if (hasHighlightedQuote(paraQuote, HighlightColor.rose.fill)) {
+              foundParaRel = true;
+            }
+          }
+          expect(foundLegacy, isTrue, reason: 'legacy tail range lost in $label');
+          expect(foundParaRel, isTrue, reason: 'para-rel range lost in $label');
+        }
+
+        await verifyAcrossAllPages('portrait 1.0');
+
+        // Rotate to landscape spread -> both highlights must still render.
+        await tester.binding.setSurfaceSize(landscapeSize);
+        setHostState(() => currentSize = landscapeSize);
+        await tester.pump();
+        await verifyAcrossAllPages('landscape spread 1.0');
+
+        // Scale to 1.3 in portrait -> both highlights must still render.
+        await tester.binding.setSurfaceSize(portraitSize);
+        setHostState(() {
+          currentSize = portraitSize;
+          currentScale = 1.3;
+        });
+        await tester.pump();
+        await verifyAcrossAllPages('portrait 1.3');
+
+        // Tap `...` on a continuation chunk -> existing menu still exposes the
+        // source paragraph's bookmark for removal!
+        await tester.tap(
+          find
+              .descendant(
+                of: find.byType(CurlPageView),
+                matching: find.byIcon(Icons.more_horiz),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Remove bookmark'), findsOneWidget);
+        await tester.tapAt(const Offset(5, 5));
+        await tester.pumpAndSettle();
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'M1: backward spread turn across unmeasured even-page chapter preserves spread pairing without snapping or skipping pages',
+      (tester) async {
+        const spreadSize = Size(997, 448);
+        await tester.binding.setSurfaceSize(spreadSize);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        // Build chapters where ch11 has an EVEN number of pages in spread mode
+        // and ch12 has 6+ pages so we can resume deep in ch12 and walk back.
+        final segments = [
+          for (var c = 0; c < 14; c++)
+            TextSegment(
+              id: 'ch$c',
+              title: 'Chapter ${c + 1}',
+              text: _buildProseChapter(
+                paragraphCount: c == 11 ? 8 : 14,
+                wordsPerParagraph: 45,
+                prefix: 'm1c${c}_',
+              ),
+            ),
+        ];
+
+        // Resume deep enough in ch12 (page >= 4) so ch11 starts unmeasured.
+        final book = StoredBook(
+          id: 'm1-spread',
+          title: 'M1 Spread',
+          author: 'Author',
+          segments: segments,
+          addedAt: DateTime.utc(2026),
+          currentSegmentIndex: 12,
+          currentWordIndex: 80,
+        );
+
+        final paginated = <String>[];
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: MediaQuery(
+              data: const MediaQueryData(size: spreadSize),
+              child: ReaderScreen(
+                store: store,
+                book: book,
+                player: player,
+                pageTurnMode: PageTurnMode.none,
+                onSegmentPaginated: paginated.add,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(paginated, isNot(contains('ch11')));
+
+        // Walk backward spread-by-spread until ch12 page 0 is visible.
+        String prevSpreadText = _visiblePageText(tester);
+        var reachedCh12Start = false;
+        for (var step = 0; step < 30; step++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+          await tester.pump();
+          final txt = _visiblePageText(tester);
+          expect(txt, isNot(prevSpreadText));
+          prevSpreadText = txt;
+          if (txt.contains('m1c12_p0w0')) {
+            reachedCh12Start = true;
+            break;
+          }
+        }
+        expect(reachedCh12Start, isTrue);
+        // Ch11 was measured when landing on ch12 start; both leaves of the
+        // spread [ch12 p0, ch12 p1] must stay intact (ch12 p0 on left, ch12 p1
+        // on right, NOT snapped to [ch11 last, ch12 p0])!
+        expect(paginated, contains('ch11'));
+        final leftAndRight = tester
+            .widgetList<SingleChildScrollView>(
+              find.byType(SingleChildScrollView),
+            )
+            .toList();
+        expect(leftAndRight.length, 2);
+        final leftText = tester
+            .widgetList<SelectableText>(
+              find.descendant(
+                of: find.byType(SingleChildScrollView).at(0),
+                matching: find.byType(SelectableText),
+              ),
+            )
+            .map((w) => w.textSpan!.toPlainText())
+            .join(' ');
+        final rightText = tester
+            .widgetList<SelectableText>(
+              find.descendant(
+                of: find.byType(SingleChildScrollView).at(1),
+                matching: find.byType(SelectableText),
+              ),
+            )
+            .map((w) => w.textSpan!.toPlainText())
+            .join(' ');
+        expect(leftText, contains('m1c12_p0w0'));
+        expect(rightText, contains('m1c12_'));
+
+        // Turning backward once more lands cleanly on ch11's final page on the
+        // right leaf (no skipped page).
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        final ch11Right = tester
+            .widgetList<SelectableText>(
+              find.descendant(
+                of: find.byType(SingleChildScrollView).at(1),
+                matching: find.byType(SelectableText),
+              ),
+            )
+            .map((w) => w.textSpan!.toPlainText())
+            .join(' ');
+        expect(ch11Right, contains('m1c11_p7w44'));
+
+        // Turning forward returns cleanly to [ch12 p0, ch12 p1].
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(_visiblePageText(tester), contains('m1c12_p0w0'));
+
+        // Also test an explicitly even-page previous chapter (2 pages: 2
+        // short paragraphs that don't fit on 1 spread leaf -> 2 pages = odd +1
+        // shift from 1-page placeholder) to guarantee parity absorption runs.
+        final evenSegs = [
+          for (var c = 0; c < 6; c++)
+            TextSegment(
+              id: 'e$c',
+              title: 'Chapter ${c + 1}',
+              text: c == 3
+                  ? _buildProseChapter(
+                      paragraphCount: 2,
+                      wordsPerParagraph: 14,
+                      prefix: 'ev3_',
+                    )
+                  : _buildProseChapter(
+                      paragraphCount: 10,
+                      wordsPerParagraph: 30,
+                      prefix: 'ev${c}_',
+                    ),
+            ),
+        ];
+        final evenBook = StoredBook(
+          id: 'm1-even',
+          title: 'M1 Even',
+          author: 'Author',
+          segments: evenSegs,
+          addedAt: DateTime.utc(2026),
+          currentSegmentIndex: 4,
+          currentWordIndex: 70,
+        );
+        final evenPaginated = <String>[];
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: MediaQuery(
+              data: const MediaQueryData(size: spreadSize),
+              child: ReaderScreen(
+                key: const ValueKey('m1-even'),
+                store: store,
+                book: evenBook,
+                player: player,
+                pageTurnMode: PageTurnMode.none,
+                onSegmentPaginated: evenPaginated.add,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(evenPaginated, isNot(contains('e3')));
+        for (var step = 0; step < 30; step++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+          await tester.pump();
+          if (_visiblePageText(tester).contains('ev4_p0w0')) break;
+        }
+        expect(evenPaginated, contains('e3'));
+        final e4Left = tester
+            .widgetList<SelectableText>(
+              find.descendant(
+                of: find.byType(SingleChildScrollView).at(0),
+                matching: find.byType(SelectableText),
+              ),
+            )
+            .map((w) => w.textSpan!.toPlainText())
+            .join(' ');
+        final e4Right = tester
+            .widgetList<SelectableText>(
+              find.descendant(
+                of: find.byType(SingleChildScrollView).at(1),
+                matching: find.byType(SelectableText),
+              ),
+            )
+            .map((w) => w.textSpan!.toPlainText())
+            .join(' ');
+        expect(e4Left, contains('ev4_p0w0'));
+        expect(e4Right, contains('ev4_'));
+        // Turn back once -> lands on e3's last page on right leaf.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(_visiblePageText(tester), contains('ev3_p1w13'));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'M2: sub-pixel viewport changes do not trigger re-pagination or evict cache',
+      (tester) async {
+        final book = StoredBook(
+          id: 'm2-subpixel',
+          title: 'Subpixel Book',
+          author: 'Author',
+          segments: [
+            TextSegment(
+              id: 'ch1',
+              title: 'Chapter 1',
+              text: _buildProseChapter(
+                paragraphCount: 10,
+                wordsPerParagraph: 50,
+                prefix: 'm2',
+              ),
+            ),
+          ],
+          addedAt: DateTime.utc(2026),
+        );
+
+        final paginated = <String>[];
+        var currentSize = const Size(448.1, 997.2);
+        late StateSetter setHostState;
+        await tester.binding.setSurfaceSize(const Size(449, 998));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          StatefulBuilder(
+            builder: (_, setState) {
+              setHostState = setState;
+              return MaterialApp(
+                theme: buildTheme(Brightness.light),
+                home: Center(
+                  child: SizedBox(
+                    width: currentSize.width,
+                    height: currentSize.height,
+                    child: ReaderScreen(
+                      store: store,
+                      book: book,
+                      player: player,
+                      pageTurnMode: PageTurnMode.none,
+                      onSegmentPaginated: paginated.add,
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        );
+        await tester.pump();
+        expect(paginated.length, 1);
+
+        // Sub-pixel jitter within the same floored logical pixel bucket
+        // (448 x 997) must produce zero additional pagination calls.
+        for (final sz in const [
+          Size(448.3, 997.4),
+          Size(448.7, 997.9),
+          Size(448.95, 997.05),
+        ]) {
+          setHostState(() => currentSize = sz);
+          await tester.pump();
+        }
+        expect(paginated.length, 1);
 
         await tester.pumpWidget(const SizedBox.shrink());
       },

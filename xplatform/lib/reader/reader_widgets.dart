@@ -68,39 +68,309 @@ TextStyle _resolveEffectiveTextStyle(
   return style;
 }
 
-/// Shared fingerprint match between [annotations] in [segmentId] and a rendered
-/// [paragraphText] chunk. Used by both `_PageView` (rendering marks) and
-/// `_ReaderPageMetrics` (measuring inline note boxes) so layout never drifts.
-List<Annotation> _marksForParagraphChunk(
+/// Chunk-local range highlight projected from paragraph-relative coordinates.
+typedef _ResolvedRangeHighlight = ({
+  int start,
+  int end,
+  HighlightColor color,
+});
+
+/// Resolved annotation display state for one rendered paragraph chunk.
+class _ResolvedChunkAnnotations {
+  final Annotation? wholeHighlight;
+  final List<_ResolvedRangeHighlight> rangeHighlights;
+  final bool hasBookmark;
+  final Annotation? note;
+
+  const _ResolvedChunkAnnotations({
+    this.wholeHighlight,
+    this.rangeHighlights = const [],
+    this.hasBookmark = false,
+    this.note,
+  });
+
+  static const empty = _ResolvedChunkAnnotations();
+}
+
+bool _annotationPrefixMatch(String a, String b) {
+  final n = math.min(math.min(a.length, b.length), 40);
+  if (n == 0) return false;
+  return a.substring(0, n) == b.substring(0, n);
+}
+
+bool _matchesRangeDirect(Annotation a, String paragraphText) {
+  final start = a.quoteStart;
+  final end = a.quoteEnd;
+  if (start == null || end == null) return false;
+  return start >= 0 &&
+      end <= paragraphText.length &&
+      start < end &&
+      paragraphText.substring(start, end) == a.quote;
+}
+
+bool _matchesWholeDirect(Annotation a, String paragraphText) {
+  if (a.quote.isEmpty || paragraphText.isEmpty) return false;
+  return a.quote == paragraphText ||
+      _annotationPrefixMatch(a.quote, paragraphText) ||
+      paragraphText.contains(a.quote);
+}
+
+/// Resolves a range annotation [a] to paragraph-relative `[start, end)` inside
+/// `allParagraphs[paragraphIndex]`, or `null` if it does not belong there.
+///
+/// New annotations store paragraph-relative offsets and match directly. Older
+/// v0.2.0 chunk-relative ranges recover when `a.quote` has an unambiguous hit.
+({int start, int end})? _resolveRangeSpanInParagraph(
+  Annotation a,
+  int paragraphIndex,
+  List<SegmentParagraph> allParagraphs,
+) {
+  if (!a.isRange || paragraphIndex < 0 || paragraphIndex >= allParagraphs.length) {
+    return null;
+  }
+  final paraText = allParagraphs[paragraphIndex].text;
+  if (a.paragraphIndex == paragraphIndex && _matchesRangeDirect(a, paraText)) {
+    return (start: a.quoteStart!, end: a.quoteEnd!);
+  }
+  // If `a` already matches its recorded owner paragraph directly, do not steal
+  // it onto a different paragraph.
+  if (a.paragraphIndex >= 0 &&
+      a.paragraphIndex < allParagraphs.length &&
+      _matchesRangeDirect(a, allParagraphs[a.paragraphIndex].text)) {
+    return null;
+  }
+  // Legacy chunk-relative range recovery: require a unique occurrence inside
+  // `paraText`, and either matching `paragraphIndex` or a unique paragraph hit
+  // across the segment.
+  if (a.quote.isEmpty) return null;
+  final first = paraText.indexOf(a.quote);
+  if (first < 0) return null;
+  if (paraText.indexOf(a.quote, first + 1) >= 0) return null;
+
+  if (a.paragraphIndex == paragraphIndex) {
+    return (start: first, end: first + a.quote.length);
+  }
+  for (var i = 0; i < allParagraphs.length; i++) {
+    if (i == paragraphIndex) continue;
+    if (allParagraphs[i].text.contains(a.quote)) return null;
+  }
+  return (start: first, end: first + a.quote.length);
+}
+
+/// Whether whole-paragraph annotation [a] belongs to
+/// `allParagraphs[paragraphIndex]`.
+bool _wholeAnnotationBelongsToParagraph(
+  Annotation a,
+  int paragraphIndex,
+  List<SegmentParagraph> allParagraphs,
+) {
+  if (a.isRange || paragraphIndex < 0 || paragraphIndex >= allParagraphs.length) {
+    return false;
+  }
+  final paraText = allParagraphs[paragraphIndex].text;
+  if (a.paragraphIndex == paragraphIndex && _matchesWholeDirect(a, paraText)) {
+    return true;
+  }
+  if (a.paragraphIndex >= 0 &&
+      a.paragraphIndex < allParagraphs.length &&
+      _matchesWholeDirect(a, allParagraphs[a.paragraphIndex].text)) {
+    return false;
+  }
+  if (!_matchesWholeDirect(a, paraText)) return false;
+  // Legacy tail-chunk / off-by-one paragraph index recovery: require a unique
+  // matching paragraph in the segment.
+  for (var i = 0; i < allParagraphs.length; i++) {
+    if (i == paragraphIndex) continue;
+    if (_matchesWholeDirect(a, allParagraphs[i].text)) return false;
+  }
+  return true;
+}
+
+/// Annotations addressable from the `...` menu on a rendered chunk of source
+/// paragraph [paragraphIndex]: includes all whole-paragraph marks for that
+/// paragraph plus any range marks whose resolved paragraph span overlaps
+/// `[chunkCharOffset, chunkCharOffset + chunkLength)`.
+List<Annotation> _annotationsForChunkMenu(
   AnnotationStore annotations,
   String segmentId,
-  String paragraphText,
+  int paragraphIndex,
+  int chunkCharOffset,
+  int chunkLength,
+  List<SegmentParagraph> allParagraphs,
 ) {
   final segMarks = annotations.forSegment(segmentId);
-  if (segMarks.isEmpty) return const [];
-  return segMarks.where((a) {
+  if (segMarks.isEmpty ||
+      paragraphIndex < 0 ||
+      paragraphIndex >= allParagraphs.length) {
+    return const [];
+  }
+  final chunkEnd = chunkCharOffset + chunkLength;
+  final out = <Annotation>[];
+  for (final a in segMarks) {
     if (a.isRange) {
-      final start = a.quoteStart!;
-      final end = a.quoteEnd!;
-      return start >= 0 &&
-          end <= paragraphText.length &&
-          paragraphText.substring(start, end) == a.quote;
+      final span =
+          _resolveRangeSpanInParagraph(a, paragraphIndex, allParagraphs);
+      if (span != null && span.start < chunkEnd && span.end > chunkCharOffset) {
+        out.add(a);
+      }
+    } else if (_wholeAnnotationBelongsToParagraph(
+        a, paragraphIndex, allParagraphs)) {
+      out.add(a);
     }
-    final n = paragraphText.length < 40 ? paragraphText.length : 40;
-    if (n == 0) return false;
-    if (a.quote.startsWith(paragraphText.substring(0, n))) return true;
-    final m = a.quote.length < 40 ? a.quote.length : 40;
-    if (m == 0) return false;
-    return paragraphText.startsWith(a.quote.substring(0, m));
-  }).toList();
+  }
+  return out;
+}
+
+/// Projects paragraph-level annotations onto a rendered chunk starting at
+/// [chunkCharOffset] with length [chunkLength]. Shared by both `_PageView`
+/// (rendering) and `_ReaderPageMetrics` (inline note height measurement).
+_ResolvedChunkAnnotations _resolveAnnotationsForChunk(
+  AnnotationStore annotations,
+  String segmentId,
+  int paragraphIndex,
+  int chunkCharOffset,
+  int chunkLength,
+  List<SegmentParagraph> allParagraphs,
+) {
+  final segMarks = annotations.forSegment(segmentId);
+  if (segMarks.isEmpty ||
+      paragraphIndex < 0 ||
+      paragraphIndex >= allParagraphs.length) {
+    return _ResolvedChunkAnnotations.empty;
+  }
+  final isHeadChunk = chunkCharOffset == 0;
+  final chunkEnd = chunkCharOffset + chunkLength;
+
+  Annotation? wholeHighlight;
+  final rangeHighlights = <_ResolvedRangeHighlight>[];
+  var hasBookmark = false;
+  Annotation? note;
+
+  for (final a in segMarks) {
+    if (a.isRange) {
+      final span = _resolveRangeSpanInParagraph(a, paragraphIndex, allParagraphs);
+      if (span == null) continue;
+      if (a.kind == AnnotationKind.highlight) {
+        final localStart = math.max(span.start, chunkCharOffset) - chunkCharOffset;
+        final localEnd = math.min(span.end, chunkEnd) - chunkCharOffset;
+        if (localStart < localEnd) {
+          rangeHighlights.add((
+            start: localStart,
+            end: localEnd,
+            color: a.color,
+          ));
+        }
+      } else if (a.kind == AnnotationKind.note &&
+          a.note?.isNotEmpty == true &&
+          note == null) {
+        // Render a range note once, beneath the chunk containing its start.
+        if (span.start >= chunkCharOffset && span.start < chunkEnd) {
+          note = a;
+        }
+      }
+    } else {
+      if (!_wholeAnnotationBelongsToParagraph(a, paragraphIndex, allParagraphs)) {
+        continue;
+      }
+      if (a.kind == AnnotationKind.highlight) {
+        wholeHighlight ??= a;
+      } else if (a.kind == AnnotationKind.bookmark && isHeadChunk) {
+        hasBookmark = true;
+      } else if (a.kind == AnnotationKind.note &&
+          a.note?.isNotEmpty == true &&
+          isHeadChunk &&
+          note == null) {
+        note = a;
+      }
+    }
+  }
+
+  return _ResolvedChunkAnnotations(
+    wholeHighlight: wholeHighlight,
+    rangeHighlights: rangeHighlights,
+    hasBookmark: hasBookmark,
+    note: note,
+  );
+}
+
+/// Cheap pre-measurement layout inputs compared before constructing
+/// `_ReaderPageMetrics` (avoiding TextPainter allocations and TextStyle merges
+/// on rebuilds that do not change geometry or typography).
+class _ReaderLayoutInputs {
+  final int flooredWidth;
+  final int flooredHeight;
+  final bool spread;
+  final TextStyle defaultTextStyle;
+  final TextDirection textDirection;
+  final TextScaler textScaler;
+  final Locale? locale;
+  final TextHeightBehavior? textHeightBehavior;
+  final bool boldText;
+
+  const _ReaderLayoutInputs({
+    required this.flooredWidth,
+    required this.flooredHeight,
+    required this.spread,
+    required this.defaultTextStyle,
+    required this.textDirection,
+    required this.textScaler,
+    required this.locale,
+    required this.textHeightBehavior,
+    required this.boldText,
+  });
+
+  factory _ReaderLayoutInputs.fromContext({
+    required BuildContext context,
+    required double viewportWidth,
+    required double viewportHeight,
+    required bool spread,
+  }) =>
+      _ReaderLayoutInputs(
+        flooredWidth: viewportWidth.floor(),
+        flooredHeight: viewportHeight.floor(),
+        spread: spread,
+        defaultTextStyle: DefaultTextStyle.of(context).style,
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        locale: Localizations.maybeLocaleOf(context),
+        textHeightBehavior: DefaultTextHeightBehavior.maybeOf(context),
+        boldText: MediaQuery.boldTextOf(context),
+      );
+
+  @override
+  bool operator ==(Object other) =>
+      other is _ReaderLayoutInputs &&
+      other.flooredWidth == flooredWidth &&
+      other.flooredHeight == flooredHeight &&
+      other.spread == spread &&
+      other.defaultTextStyle == defaultTextStyle &&
+      other.textDirection == textDirection &&
+      other.textScaler == textScaler &&
+      other.locale == locale &&
+      other.textHeightBehavior == textHeightBehavior &&
+      other.boldText == boldText;
+
+  @override
+  int get hashCode => Object.hash(
+        flooredWidth,
+        flooredHeight,
+        spread,
+        defaultTextStyle,
+        textDirection,
+        textScaler,
+        locale,
+        textHeightBehavior,
+        boldText,
+      );
 }
 
 /// Immutable measured geometry + typography snapshot derived synchronously from
 /// the reader page area `LayoutBuilder` and ambient `BuildContext` BEFORE
-/// building `CurlPageView`. Serves as both the measurer and the cache key.
+/// building `CurlPageView`. Floors viewport dimensions to whole logical pixels
+/// so sub-pixel jitter never misses cache or underestimates height.
 class _ReaderPageMetrics {
-  final double viewportWidth;
-  final double viewportHeight;
+  final int viewportWidth;
+  final int viewportHeight;
   final bool spread;
   final double contentWidth;
   final double contentHeight;
@@ -139,18 +409,10 @@ class _ReaderPageMetrics {
     required this.boldText,
   });
 
-  factory _ReaderPageMetrics.fromContext({
+  factory _ReaderPageMetrics.fromInputs({
     required BuildContext context,
-    required double viewportWidth,
-    required double viewportHeight,
-    required bool spread,
+    required _ReaderLayoutInputs inputs,
   }) {
-    final textDirection = Directionality.of(context);
-    final textScaler = MediaQuery.textScalerOf(context);
-    final locale = Localizations.maybeLocaleOf(context);
-    final textHeightBehavior = DefaultTextHeightBehavior.maybeOf(context);
-    final boldText = MediaQuery.boldTextOf(context);
-
     final effectiveBodyStyle = _resolveEffectiveTextStyle(
       context,
       _kBodyTextStyle,
@@ -172,18 +434,21 @@ class _ReaderPageMetrics {
       stripColor: true,
     );
 
+    final vw = inputs.flooredWidth.toDouble();
+    final vh = inputs.flooredHeight.toDouble();
+
     // Match CurlPageView._effectivePageInsets + Container border + _kPagePadding.
     final double cardWidth;
-    if (spread) {
-      final leafWidth = viewportWidth / 2.0;
+    if (inputs.spread) {
+      final leafWidth = (vw / 2.0).floorToDouble();
       cardWidth = math.min(
         leafWidth - _kPageInsets.left,
         leafWidth - _kPageInsets.right,
       );
     } else {
-      cardWidth = viewportWidth - _kPageInsets.horizontal;
+      cardWidth = vw - _kPageInsets.horizontal;
     }
-    final cardHeight = viewportHeight - _kPageInsets.vertical;
+    final cardHeight = vh - _kPageInsets.vertical;
     final innerCardWidth = math.max(0.0, cardWidth - 2.0 * _kCardBorderWidth);
     final innerCardHeight = math.max(0.0, cardHeight - 2.0 * _kCardBorderWidth);
     final contentWidth =
@@ -194,10 +459,10 @@ class _ReaderPageMetrics {
 
     final footerTp = TextPainter(
       text: TextSpan(text: '9999', style: effectiveFooterStyle),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      locale: locale,
-      textHeightBehavior: textHeightBehavior,
+      textDirection: inputs.textDirection,
+      textScaler: inputs.textScaler,
+      locale: inputs.locale,
+      textHeightBehavior: inputs.textHeightBehavior,
     )..layout(maxWidth: contentWidth);
     final footerHeight =
         _kFooterTopPadding + _kFooterBottomPadding + footerTp.height;
@@ -206,10 +471,10 @@ class _ReaderPageMetrics {
     final lineTp = _CachedParagraphLayout.createTextPainter(
       text: 'Ag',
       style: effectiveBodyStyle,
-      textDirection: textDirection,
-      textScaler: textScaler,
-      locale: locale,
-      textHeightBehavior: textHeightBehavior,
+      textDirection: inputs.textDirection,
+      textScaler: inputs.textScaler,
+      locale: inputs.locale,
+      textHeightBehavior: inputs.textHeightBehavior,
       boxWidth: double.infinity,
     );
     final lineUnit = lineTp.height;
@@ -221,9 +486,9 @@ class _ReaderPageMetrics {
     );
 
     return _ReaderPageMetrics._(
-      viewportWidth: viewportWidth,
-      viewportHeight: viewportHeight,
-      spread: spread,
+      viewportWidth: inputs.flooredWidth,
+      viewportHeight: inputs.flooredHeight,
+      spread: inputs.spread,
       contentWidth: contentWidth,
       contentHeight: contentHeight,
       rowBoxWidth: rowBoxWidth,
@@ -234,11 +499,11 @@ class _ReaderPageMetrics {
       effectiveKickerStyle: effectiveKickerStyle,
       effectiveFooterStyle: effectiveFooterStyle,
       effectiveNoteStyle: effectiveNoteStyle,
-      textDirection: textDirection,
-      textScaler: textScaler,
-      locale: locale,
-      textHeightBehavior: textHeightBehavior,
-      boldText: boldText,
+      textDirection: inputs.textDirection,
+      textScaler: inputs.textScaler,
+      locale: inputs.locale,
+      textHeightBehavior: inputs.textHeightBehavior,
+      boldText: inputs.boldText,
     );
   }
 
@@ -288,18 +553,26 @@ class _ReaderPageMetrics {
   }
 
   /// Measures the extra vertical height of an inline note box rendered below
-  /// a paragraph chunk, or `0.0` if no note matches [chunkText].
+  /// a paragraph chunk using the exact same paragraph-coordinate resolution as
+  /// `_PageView`, or `0.0` if no note renders on that chunk.
   double measureNoteExtraHeight(
     AnnotationStore annotations,
     String segmentId,
-    String chunkText,
+    int paragraphIndex,
+    int chunkCharOffset,
+    int chunkLength,
+    List<SegmentParagraph> allParagraphs,
     double boxWidth,
   ) {
-    final marks = _marksForParagraphChunk(annotations, segmentId, chunkText);
-    if (marks.isEmpty) return 0.0;
-    final note = marks
-        .where((a) => a.kind == AnnotationKind.note && a.note?.isNotEmpty == true)
-        .firstOrNull;
+    final resolved = _resolveAnnotationsForChunk(
+      annotations,
+      segmentId,
+      paragraphIndex,
+      chunkCharOffset,
+      chunkLength,
+      allParagraphs,
+    );
+    final note = resolved.note;
     if (note == null) return 0.0;
     final noteMaxWidth = math.max(
       0.0,
@@ -510,6 +783,7 @@ class _PageView extends StatelessWidget {
   final String chapterLabel;
   final AnnotationStore annotations;
   final String segmentId;
+  final List<SegmentParagraph> segmentParagraphs;
   final _ReadAlongHighlightController? readAlongController;
   final void Function(Object token, bool active)? onSelectionActiveChanged;
   final void Function(int pIndexInPage, String text, Offset globalPos)
@@ -523,6 +797,7 @@ class _PageView extends StatelessWidget {
     required this.chapterLabel,
     required this.annotations,
     required this.segmentId,
+    required this.segmentParagraphs,
     this.readAlongController,
     this.onSelectionActiveChanged,
     required this.onParagraphLongPress,
@@ -592,7 +867,7 @@ class _PageView extends StatelessWidget {
                               i == page.items.length - 1 &&
                                   page.endsContinuation,
                           isLastOnPage: i == page.items.length - 1,
-                          marks: _marksForParagraphInPage(i),
+                          resolvedAnnotations: _resolvedAnnotationsForItem(i),
                           colors: colors,
                           onMenu: (globalPos) => onParagraphLongPress(
                               i, page.items[i].text, globalPos),
@@ -627,9 +902,17 @@ class _PageView extends StatelessWidget {
     );
   }
 
-  List<Annotation> _marksForParagraphInPage(int idx) {
-    if (idx >= page.items.length) return const [];
-    return _marksForParagraphChunk(annotations, segmentId, page.items[idx].text);
+  _ResolvedChunkAnnotations _resolvedAnnotationsForItem(int idx) {
+    if (idx >= page.items.length) return _ResolvedChunkAnnotations.empty;
+    final item = page.items[idx];
+    return _resolveAnnotationsForChunk(
+      annotations,
+      segmentId,
+      item.paragraphIndex,
+      item.chunkCharOffset,
+      item.text.length,
+      segmentParagraphs,
+    );
   }
 }
 
@@ -643,7 +926,7 @@ class _ParagraphRow extends StatelessWidget {
   final bool isContinuationStart;
   final bool isContinuationEnd;
   final bool isLastOnPage;
-  final List<Annotation> marks;
+  final _ResolvedChunkAnnotations resolvedAnnotations;
   final InkAndEchoColors colors;
   final ValueChanged<Offset> onMenu;
   final void Function(_ParaActionType type, int start, int end, String quote)?
@@ -660,7 +943,7 @@ class _ParagraphRow extends StatelessWidget {
     required this.isContinuationStart,
     required this.isContinuationEnd,
     required this.isLastOnPage,
-    required this.marks,
+    required this.resolvedAnnotations,
     required this.colors,
     required this.onMenu,
     this.onSelectionAction,
@@ -668,17 +951,10 @@ class _ParagraphRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final wholeHighlight = marks
-        .where((a) => a.kind == AnnotationKind.highlight && !a.isRange)
-        .firstOrNull;
-    final rangeHighlights = marks
-        .where((a) => a.kind == AnnotationKind.highlight && a.isRange)
-        .toList();
-    final hasBookmark =
-        marks.any((a) => a.kind == AnnotationKind.bookmark);
-    final note = marks
-        .where((a) => a.kind == AnnotationKind.note && a.note?.isNotEmpty == true)
-        .firstOrNull;
+    final wholeHighlight = resolvedAnnotations.wholeHighlight;
+    final rangeHighlights = resolvedAnnotations.rangeHighlights;
+    final hasBookmark = resolvedAnnotations.hasBookmark;
+    final note = resolvedAnnotations.note;
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final baseStyle = _kBodyTextStyle.copyWith(color: colors.ink);
@@ -1138,7 +1414,7 @@ class _ReadAlongParagraphText extends StatefulWidget {
   final int wordCount;
   final _ReadAlongHighlightController? readAlongController;
   final void Function(Object token, bool active)? onSelectionActiveChanged;
-  final List<Annotation> rangeHighlights;
+  final List<_ResolvedRangeHighlight> rangeHighlights;
   final TextStyle baseStyle;
   final bool isDark;
   final Widget Function(
@@ -1293,16 +1569,13 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
     final rangeHighlightSpans = widget.rangeHighlights.isEmpty
         ? const <({int start, int end})>[]
         : List<({int start, int end})>.unmodifiable([
-            for (final a in widget.rangeHighlights)
-              if (a.quoteStart != null && a.quoteEnd != null)
-                if (math.max(0, math.min(a.quoteEnd!, widget.text.length)) >
-                    math.max(0, math.min(a.quoteStart!, widget.text.length)))
-                  (
-                    start: math.max(
-                        0, math.min(a.quoteStart!, widget.text.length)),
-                    end: math.max(
-                        0, math.min(a.quoteEnd!, widget.text.length)),
-                  ),
+            for (final r in widget.rangeHighlights)
+              if (math.max(0, math.min(r.end, widget.text.length)) >
+                  math.max(0, math.min(r.start, widget.text.length)))
+                (
+                  start: math.max(0, math.min(r.start, widget.text.length)),
+                  end: math.max(0, math.min(r.end, widget.text.length)),
+                ),
           ]);
 
     return RepaintBoundary(
@@ -1344,7 +1617,7 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
 // bounds offsets are clamped.
 List<TextSpan> _composeSpans(
   String text,
-  List<Annotation> rangeHighlights,
+  List<_ResolvedRangeHighlight> rangeHighlights,
   TextStyle baseStyle,
 ) {
   if (rangeHighlights.isEmpty) {
@@ -1352,8 +1625,8 @@ List<TextSpan> _composeSpans(
   }
   final ranges = rangeHighlights
       .map((a) {
-        final s = math.max(0, math.min(a.quoteStart!, text.length));
-        final e = math.max(0, math.min(a.quoteEnd!, text.length));
+        final s = math.max(0, math.min(a.start, text.length));
+        final e = math.max(0, math.min(a.end, text.length));
         return (start: s, end: e, color: a.color.fill);
       })
       .where((r) => r.start < r.end)
