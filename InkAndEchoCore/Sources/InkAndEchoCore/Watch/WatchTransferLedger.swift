@@ -57,6 +57,11 @@ public struct WatchTransferSnapshot: Codable, Equatable, Identifiable, Sendable 
         Self(id: id, generation: generation, audio: audio, book: book, phase: phase, progress: progress, problem: problem)
     }
 
+    fileprivate var installedMetadata: WatchDownloadMetadata? {
+        guard phase == .installed, let audio else { return nil }
+        return WatchDownloadMetadata(transferID: id, audio: audio, generation: generation)
+    }
+
     fileprivate func canAdvance(to next: Self) -> Bool {
         if phase == .failed && next.phase == .failed {
             return problem == nil && next.problem != nil
@@ -78,7 +83,7 @@ public struct WatchTransferSnapshot: Codable, Equatable, Identifiable, Sendable 
     }
 }
 
-/// Serializes each book's transfer generations, terminal results, and cancellation tombstones.
+/// Stores each book's latest transfer, installed copy, and cancellation tombstones.
 public struct WatchTransferLedger: Sendable {
     private struct Cancellation: Codable, Sendable {
         let bookID: UUID
@@ -95,6 +100,39 @@ public struct WatchTransferLedger: Sendable {
         var latest: [UUID: WatchTransferSnapshot] = [:]
         var seen: Set<UUID> = []
         var cancelled: [UUID: Cancellation] = [:]
+        var installed: [UUID: WatchDownloadMetadata] = [:]
+
+        enum CodingKeys: String, CodingKey { case latest, seen, cancelled, installed }
+
+        init() {}
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            latest = try values.decode([UUID: WatchTransferSnapshot].self, forKey: .latest)
+            seen = try values.decode(Set<UUID>.self, forKey: .seen)
+            cancelled = try values.decode([UUID: Cancellation].self, forKey: .cancelled)
+            installed = try values.decodeIfPresent([UUID: WatchDownloadMetadata].self, forKey: .installed)
+                ?? latest.compactMapValues(\.installedMetadata)
+        }
+
+        mutating func record(_ snapshot: WatchTransferSnapshot) {
+            let bookID = snapshot.book.id
+            latest[bookID] = snapshot
+            if let metadata = snapshot.installedMetadata {
+                installed[bookID] = metadata
+            } else if snapshot.phase == .sourceChanged {
+                installed[bookID] = nil
+            } else if snapshot.phase == .removed, let audio = snapshot.audio {
+                removeInstalled(audio: audio, transferID: snapshot.id)
+            }
+        }
+
+        @discardableResult
+        mutating func removeInstalled(audio: WatchAudioIdentity, transferID: UUID) -> Bool {
+            guard let copy = installed[audio.bookID], copy.transferID == transferID, copy.audio == audio else { return false }
+            installed[audio.bookID] = nil
+            return true
+        }
     }
 
     private let fileURL: URL?
@@ -112,6 +150,10 @@ public struct WatchTransferLedger: Sendable {
 
     public var snapshots: [WatchTransferSnapshot] {
         state.latest.values.sorted { $0.book.id.uuidString < $1.book.id.uuidString }
+    }
+
+    public var installedAudio: Set<WatchAudioIdentity> {
+        Set(state.installed.values.map(\.audio))
     }
 
     public func snapshot(for bookID: UUID) -> WatchTransferSnapshot? {
@@ -141,7 +183,7 @@ public struct WatchTransferLedger: Sendable {
               !isCancelled(bookID: bookID, transferID: snapshot.id, sourceDigest: snapshot.audio?.sourceDigest)
                 else { return false }
         var next = state
-        next.latest[bookID] = snapshot
+        next.record(snapshot)
         next.seen.insert(snapshot.id)
         noteCancellation(of: snapshot, in: &next)
         try save(next)
@@ -158,8 +200,25 @@ public struct WatchTransferLedger: Sendable {
                                             problem: snapshot.problem)
         guard nextSnapshot != current else { return false }
         var next = state
-        next.latest[snapshot.book.id] = nextSnapshot
+        next.record(nextSnapshot)
         noteCancellation(of: nextSnapshot, in: &next)
+        try save(next)
+        return true
+    }
+
+    @discardableResult
+    public mutating func sourceChanged(for bookID: UUID) throws -> Bool {
+        var next = state
+        let retiredCopy = next.installed.removeValue(forKey: bookID) != nil
+        if let current = snapshot(for: bookID) {
+            let changed = current.updated(phase: .sourceChanged, progress: current.progress)
+            if current.canAdvance(to: changed) {
+                next.record(changed)
+                try save(next)
+                return true
+            }
+        }
+        guard retiredCopy else { return false }
         try save(next)
         return true
     }
@@ -179,8 +238,12 @@ public struct WatchTransferLedger: Sendable {
             }
             return try update(current.updated(phase: phase, progress: current.progress))
         case .removed(let audio, let id):
-            guard let current = snapshot(for: audio.bookID), current.id == id, current.audio == audio else { return false }
-            return try update(current.updated(phase: .removed, progress: current.progress))
+            if let current = snapshot(for: audio.bookID), current.id == id, current.audio == audio,
+               try update(current.updated(phase: .removed, progress: current.progress)) { return true }
+            var next = state
+            guard next.removeInstalled(audio: audio, transferID: id) else { return false }
+            try save(next)
+            return true
         case .cancel(let bookID, let id, let digest):
             return try cancel(bookID: bookID, transferID: id, sourceDigest: digest)
         case .checkpoint, .acknowledgement:

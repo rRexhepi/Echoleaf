@@ -81,6 +81,8 @@ final class PhoneWatchTransfers {
         snapshots.first { $0.book.id == bookID }
     }
 
+    var installedAudio: Set<WatchAudioIdentity> { ledger?.installedAudio ?? [] }
+
     func sendFromPhone(_ book: Book) {
         failureMessage = nil
         presentedBook = Self.summary(book)
@@ -102,15 +104,15 @@ final class PhoneWatchTransfers {
     }
 
     func attachmentChanged(for bookID: UUID) {
-        guard let snapshot = snapshot(for: bookID) else { return }
-        if snapshot.phase == .installed || snapshot.phase == .installing || snapshot.problem == .transferInterrupted {
-            do {
-                try update(snapshot, phase: .sourceChanged, progress: snapshot.progress)
-                if let audio = snapshot.audio { Self.cancelQueuedCheckpoints(for: audio) }
-            } catch {
-                failureMessage = message(for: error)
+        do {
+            if try ledger?.sourceChanged(for: bookID) == true {
+                reloadSnapshots()
+                cancelQueuedCheckpointsWithoutInstalledCopy()
             }
-        } else if isActive(snapshot.phase) {
+        } catch {
+            failureMessage = message(for: error)
+        }
+        if let snapshot = snapshot(for: bookID), isActive(snapshot.phase) {
             _ = cancel(bookID: bookID, transferID: snapshot.id, digest: snapshot.audio?.sourceDigest)
         }
     }
@@ -349,10 +351,7 @@ final class PhoneWatchTransfers {
                 }
                 for transfer in outstanding[snapshot.id] ?? [] { transfer.cancel() }
                 removeOutgoingIfUnused(snapshot.id)
-            case .removed, .sourceChanged:
-                if let audio = snapshot.audio { Self.cancelQueuedCheckpoints(for: audio) }
-                removeOutgoingIfUnused(snapshot.id)
-            case .installed, .failed:
+            case .installed, .failed, .removed, .sourceChanged:
                 removeOutgoingIfUnused(snapshot.id)
             }
         }
@@ -360,6 +359,7 @@ final class PhoneWatchTransfers {
         removeOrphanDirectories(keeping: Set(outstanding.keys).union(preparations.keys).union(transferring))
         persistCancels()
         flushCancellations()
+        cancelQueuedCheckpointsWithoutInstalledCopy()
         if !transferring.isEmpty || !outstanding.isEmpty { startMonitoring() }
         #endif
     }
@@ -389,16 +389,17 @@ final class PhoneWatchTransfers {
                 if try ledger?.apply(event) == true {
                     if result == .failed { failureMessage = "Apple Watch couldn’t install the audiobook. Check its available storage and try again." }
                     reloadSnapshots()
+                    if result == .installed { cancelQueuedCheckpointsWithoutInstalledCopy() }
                 }
                 removeOutgoingIfUnused(transferID)
             } catch {
                 failureMessage = message(for: error)
             }
-        case .removed(let audio, let transferID):
+        case .removed(_, let transferID):
             do {
                 guard try ledger?.apply(event) == true else { return }
                 reloadSnapshots()
-                Self.cancelQueuedCheckpoints(for: audio)
+                cancelQueuedCheckpointsWithoutInstalledCopy()
                 removeOutgoingIfUnused(transferID)
             } catch {
                 failureMessage = message(for: error)
@@ -440,13 +441,14 @@ final class PhoneWatchTransfers {
         #endif
     }
 
-    private static func cancelQueuedCheckpoints(for audio: WatchAudioIdentity) {
+    private func cancelQueuedCheckpointsWithoutInstalledCopy() {
         #if !targetEnvironment(simulator)
-        guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
+        guard let ledger, WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
+        let installed = ledger.installedAudio
         for transfer in WCSession.default.outstandingUserInfoTransfers {
             guard let data = transfer.userInfo[WatchOfflineEvent.userInfoKey] as? Data,
                   case .checkpoint(let position) = try? WatchRemoteProtocol.decode(WatchOfflineEvent.self, from: data),
-                  position.audio == audio else { continue }
+                  !installed.contains(position.audio) else { continue }
             transfer.cancel()
         }
         #endif

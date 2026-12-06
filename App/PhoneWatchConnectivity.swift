@@ -206,9 +206,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         // Local fixture installs have no phone-side WatchConnectivity receipt.
         return listening.pendingPositions
         #else
-        let installed = Set(transfers.snapshots.compactMap {
-            ($0.phase == .installed || $0.phase == .installing) ? $0.audio : nil
-        })
+        let installed = transfers.installedAudio
         return listening.pendingPositions.filter { installed.contains($0.audio) }
         #endif
     }

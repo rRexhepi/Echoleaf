@@ -194,6 +194,90 @@ struct WatchOfflineTransferTests {
         #expect(ledger.snapshot(for: book.id)?.phase == .removed)
     }
 
+    @Test func installedCopySurvivesPreparingFailedAndCancelledResends() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("transfers.json")
+        var ledger = try WatchTransferLedger(fileURL: file)
+        let original = UUID()
+        let retry = UUID()
+        #expect(try ledger.begin(snapshot(original, 1, audio, .installing)))
+        #expect(try ledger.apply(.installResult(audio: audio, transferID: original, result: .installed)))
+        #expect(try ledger.begin(snapshot(retry, 2, nil, .preparing)))
+        #expect(ledger.installedAudio == [audio])
+        #expect(try ledger.update(snapshot(retry, 2, otherAudio, .failed)))
+        ledger = try WatchTransferLedger(fileURL: file)
+        #expect(ledger.installedAudio == [audio])
+
+        let third = UUID()
+        #expect(try ledger.begin(snapshot(third, 3, otherAudio, .transferring)))
+        #expect(try ledger.apply(.cancel(bookID: book.id, transferID: third)))
+        #expect(ledger.installedAudio == [audio])
+    }
+
+    @Test func exactRemovalDuringResendKeepsNewJobAndRejectsOldReceipt() throws {
+        var ledger = WatchTransferLedger()
+        let original = UUID()
+        let retry = UUID()
+        #expect(try ledger.begin(snapshot(original, 1, audio, .installed)))
+        let newJob = snapshot(retry, 2, audio, .transferring)
+        #expect(try ledger.begin(newJob))
+        #expect(try !ledger.apply(.removed(audio: otherAudio, transferID: original)))
+        #expect(try ledger.apply(.removed(audio: audio, transferID: original)))
+        #expect(ledger.snapshot(for: book.id) == newJob)
+        #expect(try !ledger.apply(.installResult(audio: audio, transferID: original, result: .installed)))
+        #expect(ledger.installedAudio.isEmpty)
+        #expect(try ledger.apply(.installResult(audio: audio, transferID: retry, result: .installed)))
+        #expect(try !ledger.apply(.removed(audio: audio, transferID: original)))
+        #expect(ledger.installedAudio == [audio])
+    }
+
+    @Test func replacementRetiresInstalledCopyEvenWhenLatestSendFailed() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("transfers.json")
+        var ledger = try WatchTransferLedger(fileURL: file)
+        let original = UUID()
+        #expect(try ledger.begin(snapshot(original, 1, audio, .installed)))
+        let failed = snapshot(UUID(), 2, audio, .failed)
+        #expect(try ledger.begin(failed))
+        #expect(try ledger.sourceChanged(for: book.id))
+        ledger = try WatchTransferLedger(fileURL: file)
+        #expect(ledger.snapshot(for: book.id) == failed)
+        #expect(ledger.installedAudio.isEmpty)
+
+        let replacement = UUID()
+        #expect(try ledger.begin(snapshot(replacement, 3, otherAudio, .installed)))
+        #expect(try !ledger.apply(.removed(audio: audio, transferID: original)))
+        #expect(ledger.installedAudio == [otherAudio])
+        #expect(try ledger.sourceChanged(for: book.id))
+        #expect(ledger.snapshot(for: book.id)?.phase == .sourceChanged)
+        #expect(ledger.installedAudio.isEmpty)
+    }
+
+    @Test func legacyInstalledSnapshotSeedsInstalledCopyOnFirstOpen() throws {
+        struct LegacyLedger: Encodable {
+            let latest: [UUID: WatchTransferSnapshot]
+            let seen: Set<UUID>
+            let cancelled: [UUID: String] = [:]
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("transfers.json")
+        let original = UUID()
+        let legacy = LegacyLedger(latest: [book.id: snapshot(original, 1, audio, .installed)], seen: [original])
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try JSONEncoder().encode(legacy).write(to: file)
+
+        var ledger = try WatchTransferLedger(fileURL: file)
+        #expect(ledger.installedAudio == [audio])
+        #expect(try ledger.begin(snapshot(UUID(), 2, nil, .preparing)))
+        ledger = try WatchTransferLedger(fileURL: file)
+        #expect(ledger.installedAudio == [audio])
+        #expect(try ledger.apply(.removed(audio: audio, transferID: original)))
+        #expect(ledger.installedAudio.isEmpty)
+    }
+
     private func snapshot(
         _ id: UUID, _ generation: UInt64, _ audio: WatchAudioIdentity?, _ phase: WatchTransferPhase,
         _ progress: Double = 0, problem: WatchTransferProblem? = nil
