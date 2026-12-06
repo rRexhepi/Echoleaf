@@ -14,6 +14,13 @@
         android:label="Echoleaf"
         android:name=".InkAndEchoApplication"
         android:icon="@mipmap/ic_launcher">
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+        <provider
+            android:name=".AudiobookCoverProvider"
+            android:authorities="${applicationId}.covers"
+            android:exported="true" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
