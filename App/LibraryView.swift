@@ -26,6 +26,11 @@ struct LibraryView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(AlignmentCoordinator.self) private var alignment
     @Environment(AudioCoordinator.self) private var audio
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var didRestoreInitialBook = false
+    @State private var didEnterBackground = false
+    #endif
     @Query private var books: [Book]
     @AppStorage("inkandecho.librarySort") private var librarySortRaw: String = LibrarySort.lastRead.rawValue
     @State private var selectedBook: Book?
@@ -43,7 +48,6 @@ struct LibraryView: View {
     #if targetEnvironment(macCatalyst)
     @Environment(MacFileOpenRouter.self) private var fileOpenRouter: MacFileOpenRouter?
     @Environment(TipJar.self) private var tipJar
-    @FocusedValue(\.readerModalActive) private var readerModalActive
     @State private var dropIsTargeted = false
     @State private var processingFileOpen = false
     @State private var audiobookHandoff = MacAudiobookHandoff()
@@ -57,6 +61,16 @@ struct LibraryView: View {
             .onAppear {
                 restoreLastBookIfNeeded()
             }
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background {
+                    didEnterBackground = true
+                } else if phase == .active, didEnterBackground {
+                    didEnterBackground = false
+                    restoreCarPlayBookIfNeeded()
+                }
+            }
+            #endif
             .onChange(of: selectedBook) { _, newValue in
                 if let book = newValue {
                     lastOpenedBookID = book.id.uuidString
@@ -227,7 +241,11 @@ struct LibraryView: View {
                 .navigationTitle("Library")
                 .navigationBarTitleDisplayMode(libraryTitleDisplayMode)
                 .navigationDestination(item: $selectedBook) { book in
+                    #if targetEnvironment(macCatalyst)
                     ReaderView(book: book)
+                    #else
+                    ReaderView(book: book).id(book.id)
+                    #endif
                 }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -449,7 +467,7 @@ struct LibraryView: View {
 
     #if targetEnvironment(macCatalyst)
     private var canProcessMacFileOpen: Bool {
-        canUseLibraryCommands && readerModalActive != true
+        canUseLibraryCommands && !audiobookHandoff.readerHasModal(for: selectedBook?.id)
             && !importing && !processingFileOpen && audiobookHandoff.pending == nil
     }
 
@@ -504,7 +522,7 @@ struct LibraryView: View {
     }
 
     private var confirmableAudiobookID: UUID? {
-        guard canUseLibraryCommands, readerModalActive != true, !processingFileOpen,
+        guard canUseLibraryCommands, !audiobookHandoff.readerHasModal(for: selectedBook?.id), !processingFileOpen,
               audiobookHandoff.request == nil, let book = selectedBook,
               audiobookHandoff.targetID == book.id,
               alignment.canBeginBookFileOperation(for: book.id) else { return nil }
@@ -616,12 +634,28 @@ struct LibraryView: View {
     }
 
     private func restoreLastBookIfNeeded() {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        guard !didRestoreInitialBook else { return }
+        didRestoreInitialBook = true
+        if restoreCarPlayBookIfNeeded() { return }
+        #endif
         guard selectedBook == nil,
               !lastOpenedBookID.isEmpty,
               let uuid = UUID(uuidString: lastOpenedBookID),
               let match = books.first(where: { $0.id == uuid }) else { return }
         selectedBook = match
     }
+
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    @discardableResult
+    private func restoreCarPlayBookIfNeeded() -> Bool {
+        guard let id = audio.pendingCarPlayBookID,
+              let book = books.first(where: { $0.id == id }) else { return false }
+        selectedBook = book
+        audio.finishCarPlayHandoff()
+        return true
+    }
+    #endif
 }
 
 #if targetEnvironment(macCatalyst)

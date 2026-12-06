@@ -18,6 +18,7 @@
 		3FB202EB9CF0EF8F707C1464 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74FAB22F0AFFEAA72274161E /* OnboardingView.swift */; };
 		442D73EC2B72D3363369F952 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 172CE85348873DECD40D1E55 /* PrivacyInfo.xcprivacy */; };
 		5E96FA23A911C3C6CCA1BA9E /* AudioCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D6E262A776A2E4ACE1BCF0 /* AudioCoordinator.swift */; };
+		61A21CB47905B76C6460534A /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14329D86D5C34C7CAD4F8039 /* CarPlaySceneDelegate.swift */; };
 		6AE2A904C9FF79AA215105FC /* ParagraphRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D66AA5105FAB49C6890973B /* ParagraphRow.swift */; };
 		7692D7E86E62D225F5AC52B2 /* AnnotationsListSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D6D732825890C6C364C9CCC /* AnnotationsListSheet.swift */; };
 		879B357CC8C9D0EB9E7E077E /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A9DFB6DC24420D6E9F7D75B /* LibraryView.swift */; };
@@ -34,6 +35,7 @@
 		BFB6A144972C371474711E8F /* MacFileOpenRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C23F6EE04C1596093E0F95F /* MacFileOpenRouter.swift */; };
 		CC2E506910303348B442C6FE /* MeasuredPagination.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4543139BB7F992AF866A8F8 /* MeasuredPagination.swift */; };
 		D041ECEF9633D7127E1F5650 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F34FE67BFB0A6FB7ED30611D /* SettingsView.swift */; };
+		D1E3C36C2E1C91B53447078A /* CarPlayChapters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D2D4F1F12A316D387D576FF /* CarPlayChapters.swift */; };
 		DB3CBCD10172648995A3958C /* MacSettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 030246E765C720B97E84D6F9 /* MacSettingsSheet.swift */; };
 		E2E3653DDE4DE2A61136804E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F3A872832608CF8CDE642DBB /* Assets.xcassets */; };
 		E30334F8FAF90446B2260AD8 /* AlignmentService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFF009345723E68F5306F679 /* AlignmentService.swift */; };
@@ -49,7 +51,9 @@
 		030246E765C720B97E84D6F9 /* MacSettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacSettingsSheet.swift; sourceTree = "<group>"; };
 		03A1AB50F8D3B4289C8EAEE6 /* PlatformImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformImage.swift; sourceTree = "<group>"; };
 		049AF84F0138AE25610DBC30 /* demo-book.m4b */ = {isa = PBXFileReference; path = "demo-book.m4b"; sourceTree = "<group>"; };
+		0D2D4F1F12A316D387D576FF /* CarPlayChapters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlayChapters.swift; sourceTree = "<group>"; };
 		12A7C200EA73136ABF2B9E9F /* BookFileResolution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookFileResolution.swift; sourceTree = "<group>"; };
+		14329D86D5C34C7CAD4F8039 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
 		1572B6E8AB476A5B2527608D /* AlignmentCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlignmentCoordinator.swift; sourceTree = "<group>"; };
 		172CE85348873DECD40D1E55 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		1BFE9F67B0C207905F6272B5 /* MacWindowChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacWindowChrome.swift; sourceTree = "<group>"; };
@@ -76,6 +80,7 @@
 		A0D6E262A776A2E4ACE1BCF0 /* AudioCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioCoordinator.swift; sourceTree = "<group>"; };
 		AA3F84C246400BD4A5B153EE /* HighlightableTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HighlightableTextView.swift; sourceTree = "<group>"; };
 		AFF009345723E68F5306F679 /* AlignmentService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlignmentService.swift; sourceTree = "<group>"; };
+		B8E646D13633AD0006FB1286 /* InkAndEchoCarPlay.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = InkAndEchoCarPlay.entitlements; sourceTree = "<group>"; };
 		C1B14FAA2C38A4DB3FA4FCBA /* InkAndEchoCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = InkAndEchoCore; path = InkAndEchoCore; sourceTree = SOURCE_ROOT; };
 		C4D405BF62C960DE1626F07F /* InkAndEcho.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = InkAndEcho.entitlements; sourceTree = "<group>"; };
 		C999311600A16689F34C89C8 /* demo-alignment.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "demo-alignment.json"; sourceTree = "<group>"; };
@@ -134,10 +139,13 @@
 				6375515AC3F41DBA03C0DA29 /* AudioBarTouchView.swift */,
 				A0D6E262A776A2E4ACE1BCF0 /* AudioCoordinator.swift */,
 				12A7C200EA73136ABF2B9E9F /* BookFileResolution.swift */,
+				0D2D4F1F12A316D387D576FF /* CarPlayChapters.swift */,
+				14329D86D5C34C7CAD4F8039 /* CarPlaySceneDelegate.swift */,
 				9402BA1F7677CF7925C21474 /* ImportService.swift */,
 				418FCE68125418C6205A2B9B /* InfoiOS.plist */,
 				C4D405BF62C960DE1626F07F /* InkAndEcho.entitlements */,
 				D89DD8DB05E63EF2FDDC850B /* InkAndEchoApp.swift */,
+				B8E646D13633AD0006FB1286 /* InkAndEchoCarPlay.entitlements */,
 				1F5D4B917F5D57FF422B3738 /* LibraryCommands.swift */,
 				6A9DFB6DC24420D6E9F7D75B /* LibraryView.swift */,
 				763C24A478C8FABD8E272675 /* MacCommands.swift */,
@@ -267,6 +275,8 @@
 				13B13199ABFD53ED945DD0E3 /* AudioBarTouchView.swift in Sources */,
 				5E96FA23A911C3C6CCA1BA9E /* AudioCoordinator.swift in Sources */,
 				2B0EF7294502444D7C850769 /* BookFileResolution.swift in Sources */,
+				D1E3C36C2E1C91B53447078A /* CarPlayChapters.swift in Sources */,
+				61A21CB47905B76C6460534A /* CarPlaySceneDelegate.swift in Sources */,
 				3819950BC9147A812B831006 /* HighlightableTextView.swift in Sources */,
 				BC5CFA84EFBFD6AFC91B790E /* ImportService.swift in Sources */,
 				BF209211B8694C667CF3BE58 /* InkAndEchoApp.swift in Sources */,
@@ -301,6 +311,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIconIOS;
 				CODE_SIGN_ENTITLEMENTS = App/InkAndEcho.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = App/InkAndEchoCarPlay.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 15;
@@ -457,6 +468,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIconIOS;
 				CODE_SIGN_ENTITLEMENTS = App/InkAndEcho.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = App/InkAndEchoCarPlay.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 15;

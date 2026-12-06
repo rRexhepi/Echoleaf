@@ -196,7 +196,7 @@ struct AlignmentService {
         return map
     }
 
-    nonisolated private static func decodeAlignmentMap(at url: URL) throws -> AlignmentMap {
+    nonisolated static func decodeAlignmentMap(at url: URL) throws -> AlignmentMap {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try decoder.decode(AlignmentMap.self, from: Data(contentsOf: url, options: .mappedIfSafe))

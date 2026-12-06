@@ -150,7 +150,7 @@ struct ReaderView: View {
     /// scroll-suspension gesture — must not invalidate the view tree.
     @State var followState = FollowState()
     @State var activeScrollParagraph: Int?
-    @State var lastProgressSaveAt: Date?
+    @State private var didRestoreProgress = false
 
     /// Pre-filtered + pre-sorted anchors per segment. Built once when the
     /// alignment map loads (or changes) and looked up by segment ID in
@@ -270,7 +270,6 @@ struct ReaderView: View {
             // during playback).
             AudioTimeWatcher(engine: engine) {
                 refreshActiveWord()
-                saveProgressIfNeeded()
             }
         }
         .onChange(of: selectedSegmentID) { _, _ in
@@ -300,7 +299,7 @@ struct ReaderView: View {
                 audio.disarmShadowing()
             }
             refreshActiveWord()
-            saveProgressIfNeeded(force: true)
+            saveReadingPosition()
         }
         .onChange(of: currentPageIndex) { _, newValue in
             #if targetEnvironment(macCatalyst)
@@ -309,7 +308,7 @@ struct ReaderView: View {
                 // A resize moved the same word to a different page. Keep the
                 // saved anchor without treating this as a manual page turn.
                 followState.drivenPage = nil
-                saveProgressIfNeeded(force: true)
+                saveReadingPosition()
                 return
             }
             catalystReadingAnchor = nil
@@ -324,7 +323,7 @@ struct ReaderView: View {
                 // narration-follow briefly so we don't yank them back.
                 followState.suspendedUntil = Date().addingTimeInterval(4)
             }
-            saveProgressIfNeeded(force: true)
+            saveReadingPosition()
         }
         .onChange(of: alignment.lastFinishedBookID) { _, finished in
             // Coordinator just finished a job for THIS book — reload the
@@ -360,7 +359,10 @@ struct ReaderView: View {
             Task { await applyAlignmentMap(partial) }
         }
         .onDisappear {
-            saveProgressIfNeeded(force: true)
+            saveReadingPosition()
+            #if targetEnvironment(macCatalyst)
+            audiobookHandoff?.setReaderModal(false, for: book.id)
+            #endif
             // The engine is shared and app-owned now: leave playback running
             // so it continues in the library (the mini-player + lock screen
             // drive it). No pause-on-pop.
@@ -369,6 +371,9 @@ struct ReaderView: View {
             await loadEverything()
         }
         #if targetEnvironment(macCatalyst)
+        .onChange(of: readerHasModal, initial: true) { _, active in
+            audiobookHandoff?.setReaderModal(active, for: book.id)
+        }
         .onChange(of: readyIncomingAudiobook?.id, initial: true) { _, id in
             if let id { receiveIncomingAudiobook(id: id) }
         }
@@ -564,11 +569,11 @@ struct ReaderView: View {
             }
             commands.skipBack = { audio.skipReaderPlayback(seconds: -15) }
             commands.skipForward = { audio.skipReaderPlayback(seconds: 15) }
-            if let rate = AudioCoordinator.readerPlaybackRates.first(where: { $0 > engine.rate }) {
-                commands.faster = { audio.setReaderPlaybackRate(rate) }
+            if let rate = AudioCoordinator.playbackRates.first(where: { $0 > engine.rate }) {
+                commands.faster = { audio.setPlaybackRate(rate) }
             }
-            if let rate = AudioCoordinator.readerPlaybackRates.last(where: { $0 < engine.rate }) {
-                commands.slower = { audio.setReaderPlaybackRate(rate) }
+            if let rate = AudioCoordinator.playbackRates.last(where: { $0 < engine.rate }) {
+                commands.slower = { audio.setPlaybackRate(rate) }
             }
             commands.sleepTimer = { showSleepTimer = true }
             if alignmentMap != nil { commands.cycleReadAlong = cycleReadAlongMode }
@@ -2189,23 +2194,22 @@ struct ReaderView: View {
         finishedLoadingBookID = nil
         #endif
         await loadSegments()
-        // Boundaries are computed immediately after segments land, BEFORE the
-        // audio-load suspension point. The old tail-call position ran after
-        // `engine.load` resumed, by which time `iosPageContent`'s `.task` had
-        // already recomputed with the real spread mode — and the tail call
-        // (default `useSpread: false`) clobbered it, paginating iPad/Catalyst
-        // landscape spreads at the single-page word budget (clipped pages).
-        // In this order, the view-side task always runs after and wins.
+        // Seed the boundaries before alignment loading can suspend. A later
+        // recompute could overwrite the spread layout already measured by
+        // the view's pagination task.
         #if targetEnvironment(macCatalyst)
         recomputeFlatPageBoundaries(useSpread: flatBoundariesUseSpread)
         #else
         recomputeFlatPageBoundaries()
         #endif
-        await loadAudioIfPresent()
+        guard !Task.isCancelled else { return }
+        audio.present(book: book, backgroundMode: backgroundAudioEnabled)
         await loadAlignmentIfPresent()
+        guard !Task.isCancelled else { return }
         restoreProgress()
+        didRestoreProgress = true
         #if targetEnvironment(macCatalyst)
-        if !Task.isCancelled { finishedLoadingBookID = book.id }
+        finishedLoadingBookID = book.id
         #endif
     }
 
@@ -2340,14 +2344,26 @@ struct ReaderView: View {
     // MARK: - Reading progress
 
     func restoreProgress() {
-        consolidateProgressRowsIfNeeded()
-        if let progress = book.progress,
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if audioIsThisBook, audio.isCarPlayPlayback, readAlongMode != .off,
+           let word = activeWordTracker.current,
+           let segment = segments.first(where: { $0.id == word.segmentId }) {
+            let page = pageIndex(forWordIndex: word.wordIndex, in: segment) ?? 0
+            isRestoringProgress = selectedSegmentID != segment.id
+            followState.drivenPage = page
+            selectedSegmentID = segment.id
+            currentPageIndex = page
+            if !paginated { activeScrollParagraph = paragraphIndex(forWordIndex: word.wordIndex, in: segment) }
+            return
+        }
+        #endif
+        if let progress = book.consolidatedProgress(),
            !progress.currentCFI.isEmpty,
            let segment = segments.first(where: { $0.id == progress.currentCFI }) {
             // Suppress the chapter-change page reset for this one assignment
             // so the saved page index survives. The flag clears on the next
             // selectedSegmentID change handler.
-            isRestoringProgress = true
+            isRestoringProgress = selectedSegmentID != progress.currentCFI
             selectedSegmentID = progress.currentCFI
             // Prefer the word anchor: a raw page index is only meaningful at
             // the budget it was saved under, so restoring it after an
@@ -2362,57 +2378,13 @@ struct ReaderView: View {
             } else {
                 currentPageIndex = max(0, progress.currentPageIndex)
             }
-            // Only move the audio playhead if the engine is actually loaded
-            // with THIS book — in background mode it may be mid-playback on
-            // another book, and seeking it to our saved position would hijack
-            // that. A book freshly loaded by `present` starts at 0, so this
-            // restores its position; a book already playing keeps its place.
-            if progress.currentAudioSeconds > 0, audioIsThisBook, engine.state != .playing {
-                // Cross-launch smart rewind: the engine's in-memory pause
-                // marker doesn't survive a relaunch, so derive the same
-                // contract from `lastReadAt`. This seek also clears the
-                // engine marker, so a stale in-session pause can't stack a
-                // second rewind on top when play is pressed.
-                let awayFor = Date.now.timeIntervalSince(progress.lastReadAt)
-                let rewind = awayFor >= AudioEngine.smartRewindAfter
-                    ? AudioEngine.smartRewindSeconds : 0
-                engine.seek(to: max(0, progress.currentAudioSeconds - rewind))
-            }
         } else if selectedSegmentID == nil {
             selectedSegmentID = segments.first?.id
         }
     }
 
-    /// Earlier builds had a SwiftData inverse-relationship lag bug that
-    /// caused every `saveProgressIfNeeded` call to insert a NEW
-    /// `ReadingProgress` row instead of updating the existing one, because
-    /// `book.progress` stayed nil. The store can therefore contain many
-    /// rows for the same book, and `book.progress` returns one of them
-    /// non-deterministically — usually the oldest, which is what made
-    /// "remember my page" appear broken. On every book open, fetch every
-    /// `ReadingProgress` for this book, keep the most recently written, and
-    /// drop the rest.
-    private func consolidateProgressRowsIfNeeded() {
-        let bookID = book.id
-        let descriptor = FetchDescriptor<ReadingProgress>(
-            predicate: #Predicate<ReadingProgress> { $0.book?.id == bookID },
-            sortBy: [SortDescriptor(\.lastReadAt, order: .reverse)]
-        )
-        guard let rows = try? modelContext.fetch(descriptor), rows.count > 1 else {
-            return
-        }
-        let keep = rows.first!
-        for extra in rows.dropFirst() {
-            modelContext.delete(extra)
-        }
-        book.progress = keep
-        saveOrReport()
-    }
-
-    func saveProgressIfNeeded(force: Bool = false) {
-        guard let segmentID = selectedSegmentID else { return }
-        let interval = lastProgressSaveAt.map { Date.now.timeIntervalSince($0) } ?? .infinity
-        guard force || interval >= 2.0 else { return }
+    private func saveReadingPosition() {
+        guard didRestoreProgress, let segmentID = selectedSegmentID else { return }
 
         let progress: ReadingProgress
         if let existing = book.progress {
@@ -2421,7 +2393,6 @@ struct ReaderView: View {
             let new = ReadingProgress(
                 book: book,
                 currentCFI: segmentID,
-                currentAudioSeconds: audioIsThisBook ? engine.currentTime : 0,
                 currentPageIndex: currentPageIndex,
                 lastReadAt: .now
             )
@@ -2435,11 +2406,6 @@ struct ReaderView: View {
         }
 
         progress.currentCFI = segmentID
-        // Only record the audio playhead when the engine is on this book —
-        // in background mode it may be narrating a different one.
-        if audioIsThisBook {
-            progress.currentAudioSeconds = engine.currentTime
-        }
         progress.currentPageIndex = currentPageIndex
         // Budget-independent anchor (see ReadingProgress.firstWordIndex).
         #if targetEnvironment(macCatalyst)
@@ -2454,33 +2420,21 @@ struct ReaderView: View {
         }
         progress.lastReadAt = .now
         saveOrReport()
-        lastProgressSaveAt = .now
-    }
-
-    func loadAudioIfPresent() async {
-        // The shared engine may already be playing this book (returned to it)
-        // or a different one (background mode). The coordinator decides
-        // whether to load/switch; it owns now-playing metadata too.
-        await audio.present(book: book, backgroundMode: backgroundAudioEnabled)
     }
 
     /// Background mode, another book playing, user wants THIS book now: switch
     /// the shared engine to it, resume at its saved position, and play.
     func activateThisBookAudio() {
-        Task { @MainActor in
-            guard await audio.switchTo(book: book) else { return }
-            if let secs = book.progress?.currentAudioSeconds, secs > 0 {
-                engine.seek(to: secs)
-            }
-            try? engine.play()
-        }
+        guard audio.switchTo(book: book) else { return }
+        try? engine.play()
     }
 
     /// Whether to offer "play this audiobook" instead of live transport: only
     /// in background mode, when this book has audio but the shared engine is
     /// currently loaded with a different book.
     var showSwitchToAudioBar: Bool {
-        book.audiobookFileURL != nil && backgroundAudioEnabled && !audioIsThisBook && audio.hasAudio
+        book.audiobookFileURL != nil && !audioIsThisBook && audio.hasAudio
+            && audio.preservesCurrentBook(backgroundMode: backgroundAudioEnabled)
     }
 
     /// Message for the audio bar when THIS book's audio is unplayable: the
@@ -2496,9 +2450,7 @@ struct ReaderView: View {
     /// load (the failed book never became `loadedBookID`, so it won't no-op)
     /// and clears the recorded failure on success.
     func retryAudioLoad() {
-        Task { @MainActor in
-            await audio.switchTo(book: book)
-        }
+        audio.switchTo(book: book)
     }
 
     func loadAlignmentIfPresent(clearIfMissing: Bool = true) async {
@@ -2684,7 +2636,7 @@ struct ReaderView: View {
                 // engine to drop and reload it (a plain present() would
                 // no-op since the bookID is unchanged).
                 audio.unload(ifBookID: book.id)
-                await audio.switchTo(book: book)
+                audio.switchTo(book: book, resume: false)
                 promptAlignAfterAttach()
             } catch is CancellationError {
                 // Preparation stopped before the new attachment was installed.

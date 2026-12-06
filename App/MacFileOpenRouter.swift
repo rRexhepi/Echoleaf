@@ -36,8 +36,22 @@ final class MacAudiobookHandoff {
     private(set) var pending: IncomingAudiobook?
     private(set) var targetID: UUID?
     private var confirmed = false
+    private var readerModalBookID: UUID?
 
     var request: IncomingAudiobook? { confirmed ? pending : nil }
+
+    func readerHasModal(for bookID: UUID?) -> Bool {
+        guard let bookID else { return false }
+        return readerModalBookID == bookID
+    }
+
+    func setReaderModal(_ active: Bool, for bookID: UUID) {
+        if active {
+            readerModalBookID = bookID
+        } else if readerModalBookID == bookID {
+            readerModalBookID = nil
+        }
+    }
 
     func stage(_ audiobook: IncomingAudiobook, targetID: UUID?) {
         pending = audiobook

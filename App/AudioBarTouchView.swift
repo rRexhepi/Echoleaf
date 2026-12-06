@@ -111,15 +111,15 @@ struct AudioBarTouchView: View {
                 // without expanding the sheet. Tight spacing (buttons keep
                 // their 44 pt targets) leaves ~180 pt of scrubber at 375 pt.
                 HStack(spacing: 2) {
-                    skipButton(seconds: -15, symbol: "gobackward.15")
-                    skipButton(seconds: 15, symbol: "goforward.15")
+                    skipButton(seconds: -AudioEngine.skipInterval, symbol: "gobackward.15")
+                    skipButton(seconds: AudioEngine.skipInterval, symbol: "goforward.15")
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
                 if !compact {
                     HStack(spacing: 8) {
-                        skipButton(seconds: -15, symbol: "gobackward.15")
-                        skipButton(seconds: 15, symbol: "goforward.15")
+                        skipButton(seconds: -AudioEngine.skipInterval, symbol: "gobackward.15")
+                        skipButton(seconds: AudioEngine.skipInterval, symbol: "goforward.15")
                         Spacer(minLength: 0)
                     }
                 }
@@ -285,9 +285,9 @@ struct AudioBarTouchView: View {
 
     private var rateMenu: some View {
         Menu {
-            ForEach(AudioCoordinator.readerPlaybackRates, id: \.self) { rate in
+            ForEach(AudioCoordinator.playbackRates, id: \.self) { rate in
                 Button {
-                    audio.setReaderPlaybackRate(rate)
+                    audio.setPlaybackRate(rate)
                     rateTapCount += 1
                 } label: {
                     HStack {
@@ -345,8 +345,6 @@ struct AudioBarTouchView: View {
 }
 
 extension AudioCoordinator {
-    static let readerPlaybackRates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
-
     func toggleReaderPlayback() {
         if engine.state == .playing {
             engine.pause()
@@ -358,12 +356,6 @@ extension AudioCoordinator {
     func skipReaderPlayback(seconds: TimeInterval) {
         let target = max(0, min(engine.duration, engine.currentTime + seconds))
         engine.seek(to: target)
-    }
-
-    func setReaderPlaybackRate(_ rate: Float) {
-        engine.setRate(rate)
-        UserDefaults.standard.set(Double(rate), forKey: AppSettings.playbackRateKey)
-        disarmShadowing()
     }
 }
 
@@ -386,7 +378,7 @@ struct ReaderSleepTimerActions: View {
                 }
             }
         }
-        ForEach([15, 30, 45, 60], id: \.self) { minutes in
+        ForEach(AudioCoordinator.sleepMinutes, id: \.self) { minutes in
             Button("\(minutes) min") {
                 audio.setSleepTimer(minutes: minutes)
                 onPick()
