@@ -4,13 +4,41 @@ import 'dart:io' show Platform;
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart' as ja;
-import 'package:just_audio_background/just_audio_background.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Same key as the Apple build's `AppSettings.playbackRateKey`.
 const _kRatePref = 'inkandecho.playbackRate';
 
+/// Playback speed presets shared by the phone UI and Android Auto speed action.
+const kAudiobookPlaybackRates = <double>[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+
+/// Standard skip-back / skip-forward interval shared by reader and car controls.
+const kAudiobookSkipInterval = Duration(seconds: 15);
+
+/// Short standard sleep presets cycled by Android Auto's one-tap sleep action.
+const kAndroidAutoSleepPresets = <Duration>[
+  Duration(minutes: 15),
+  Duration(minutes: 30),
+  Duration(minutes: 60),
+];
+
 bool get _isMobile => Platform.isAndroid || Platform.isIOS;
+
+/// Formats a playback speed like `1.0x`, `1.25x`, `1.5x`, `2.0x`.
+String formatPlaybackRate(double rate) {
+  if (rate == rate.roundToDouble()) return '${rate.toStringAsFixed(1)}x';
+  final formatted = rate.toStringAsFixed(2);
+  return '${formatted.endsWith('0') ? formatted.substring(0, formatted.length - 1) : formatted}x';
+}
+
+/// Returns the next rate preset strictly greater than [currentRate], wrapping
+/// back to the slowest preset after the fastest.
+double nextPlaybackRate(double currentRate) {
+  for (final rate in kAudiobookPlaybackRates) {
+    if (rate > currentRate + 0.001) return rate;
+  }
+  return kAudiobookPlaybackRates.first;
+}
 
 /// `h:mm:ss` when ≥ 1 h, `mm:ss` otherwise.
 String formatDuration(Duration d) {
@@ -47,21 +75,35 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
   String? _currentPath;
   bool _ready = false;
   bool _disposed = false;
+  bool _sessionInitialized = false;
   int _loadGeneration = 0;
   double _rate = 1.0;
   Timer? _sleepTimer;
   Duration? _sleepRemaining;
   StreamSubscription<Duration>? _positionSub;
+  StreamSubscription<Duration?>? _durationSub;
   StreamSubscription<ja.PlayerState>? _stateSub;
 
   InkAndEchoAudioPlayer() {
-    _stateSub = _player.playerStateStream.listen((_) => notifyListeners());
-    _positionSub = _player.positionStream.listen((_) => notifyListeners());
+    _stateSub = _player.playerStateStream.listen((_) {
+      if (!_disposed) notifyListeners();
+    });
+    _positionSub = _player.positionStream.listen((_) {
+      if (!_disposed) notifyListeners();
+    });
+    _durationSub = _player.durationStream.listen((_) {
+      if (!_disposed) notifyListeners();
+    });
   }
 
   bool get isReady => _ready;
-  bool get isPlaying => _player.playing;
+  bool get isPlaying =>
+      _player.playing &&
+      _player.processingState != ja.ProcessingState.completed &&
+      _player.processingState != ja.ProcessingState.idle;
+  ja.ProcessingState get processingState => _player.processingState;
   Duration get position => _player.position;
+  Duration get bufferedPosition => _player.bufferedPosition;
   Duration? get duration => _player.duration;
   double get rate => _rate;
   String? get currentPath => _currentPath;
@@ -82,15 +124,18 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
       );
 
   Future<void> initSession() async {
-    if (!_isMobile) return; // audio_session is mobile-only
-    final session = await AudioSession.instance;
-    await session.configure(const AudioSessionConfiguration.speech());
+    if (!_isMobile || _sessionInitialized) return; // audio_session is mobile-only
+    try {
+      final session = await AudioSession.instance;
+      await session.configure(const AudioSessionConfiguration.speech());
+      _sessionInitialized = true;
+    } catch (_) {
+      // Session plugin can be unavailable in headless tests.
+    }
   }
 
-  /// Load a local audio file. `bookId`/`title`/`author` populate the
-  /// background-playback MediaItem so the lock-screen / notification shade
-  /// shows the book metadata. Falls back to a path-only source if the
-  /// background plugin isn't initialised (tests, web, etc).
+  /// Load a local audio file. Metadata and media-session publishing on mobile
+  /// are handled directly by `EcholeafAudioHandler` via `audio_service`.
   Future<void> loadFile(
     String path, {
     String? bookId,
@@ -103,19 +148,11 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
     if (!_disposed) notifyListeners();
     try {
       try {
-        final source = _isMobile
-            ? ja.AudioSource.uri(
-                Uri.file(path),
-                tag: MediaItem(
-                  id: bookId ?? path,
-                  title: title ?? 'Audiobook',
-                  artist: author,
-                ),
-              )
-            : ja.AudioSource.uri(Uri.file(path));
-        await _player.setAudioSource(source);
+        await _player.setAudioSource(ja.AudioSource.uri(Uri.file(path)));
+      } on ja.PlayerInterruptedException {
+        return;
       } catch (_) {
-        // background plugin not initialised — degrade to plain file source
+        if (_disposed || generation != _loadGeneration) return;
         await _player.setFilePath(path);
       }
       if (_disposed || generation != _loadGeneration) return;
@@ -149,11 +186,35 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
     return (current != null && current > Duration.zero) ? current : null;
   }
 
-  Future<void> play() => _player.play();
+  Future<void> play() async {
+    if (_player.processingState == ja.ProcessingState.completed) {
+      await _player.seek(Duration.zero);
+    }
+    // `just_audio`'s play() future completes only when playback pauses, stops,
+    // or reaches EOF. Dispatch it without awaiting the whole run so media
+    // session callbacks and UI actions return promptly.
+    unawaited(
+      _player.play().catchError((Object e, StackTrace st) {
+        debugPrint('just_audio play error: $e\n$st');
+      }),
+    );
+  }
+
   Future<void> pause() => _player.pause();
 
+  Future<void> stop() async {
+    _loadGeneration++;
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepRemaining = null;
+    _ready = false;
+    _currentPath = null;
+    await _player.stop();
+    if (!_disposed) notifyListeners();
+  }
+
   Future<void> togglePlay() async {
-    if (_player.playing) {
+    if (isPlaying) {
       await pause();
     } else {
       await play();
@@ -180,7 +241,7 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
   Future<void> setRate(double rate) async {
     _rate = rate;
     await _player.setSpeed(rate);
-    notifyListeners();
+    if (!_disposed) notifyListeners();
     try {
       await (await SharedPreferences.getInstance())
           .setDouble(_kRatePref, rate);
@@ -196,7 +257,7 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
     if (duration == null || duration <= Duration.zero) {
       _sleepTimer = null;
       _sleepRemaining = null;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
       return;
     }
     final endsAt = DateTime.now().add(duration);
@@ -211,9 +272,9 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
       } else {
         _sleepRemaining = left;
       }
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     });
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   @override
@@ -221,6 +282,7 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
     _disposed = true;
     _sleepTimer?.cancel();
     await _positionSub?.cancel();
+    await _durationSub?.cancel();
     await _stateSub?.cancel();
     await _player.dispose();
     super.dispose();

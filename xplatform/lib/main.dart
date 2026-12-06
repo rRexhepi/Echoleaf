@@ -1,12 +1,14 @@
+import 'dart:async' show unawaited;
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
-import 'package:just_audio_background/just_audio_background.dart';
-import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'annotations/annotation_types.dart';
+import 'audio/audio_coordinator.dart';
+import 'audio/echoleaf_audio_handler.dart';
+import 'audio/embedded_audio_chapters.dart';
 import 'library/library_screen.dart';
 import 'onboarding/onboarding_screen.dart';
 import 'reader/page_turn_mode.dart';
@@ -60,17 +62,20 @@ Future<void> saveTranscriptionModel(
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  if (Platform.isAndroid || Platform.isIOS) {
-    try {
-      await JustAudioBackground.init(
-        androidNotificationChannelId: 'com.rexhep.inkandecho.audio',
-        androidNotificationChannelName: 'Audiobook playback',
-        androidNotificationOngoing: true,
-      );
-    } catch (_) {}
-  } else {
-    // Windows / Linux / macOS — route just_audio through libmpv.
-    JustAudioMediaKit.ensureInitialized();
+  final store = LibraryStore();
+  final audio = await initPlatformAudio(
+    store: store,
+    readEmbeddedChapters: readEmbeddedAudioChapters,
+  );
+  final handler = audio.handler;
+  if (handler != null) {
+    // Notify any cold-start Android Auto / MediaBrowser client that subscribed
+    // before AudioService.init configured Dart callbacks, then notify again
+    // once the library store finishes bootstrapping from disk.
+    unawaited(handler.notifyStartupReady());
+    unawaited(
+      store.ensureLoaded().then((_) => handler.notifyStartupReady()),
+    );
   }
   if (Platform.isAndroid) {
     // Bridges the transcription service isolate's sendDataToMain calls
@@ -78,20 +83,26 @@ Future<void> main() async {
     // events get dropped and the UI never advances past "Preparing…".
     FlutterForegroundTask.initCommunicationPort();
   }
-  runApp(const InkAndEchoApp());
+  runApp(
+    InkAndEchoApp(store: store, audioCoordinator: audio.coordinator),
+  );
 }
 
 enum AppThemeChoice { system, light, dark }
 
 class InkAndEchoApp extends StatefulWidget {
-  const InkAndEchoApp({super.key});
+  final LibraryStore? store;
+  final AudioCoordinator? audioCoordinator;
+
+  const InkAndEchoApp({super.key, this.store, this.audioCoordinator});
 
   @override
   State<InkAndEchoApp> createState() => _InkAndEchoAppState();
 }
 
 class _InkAndEchoAppState extends State<InkAndEchoApp> {
-  final _store = LibraryStore();
+  late final LibraryStore _store;
+  late final bool _ownsStore;
   AppThemeChoice _theme = AppThemeChoice.system;
   bool _bootstrapped = false;
   bool _onboarded = true;
@@ -107,6 +118,8 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
   @override
   void initState() {
     super.initState();
+    _ownsStore = widget.store == null;
+    _store = widget.store ?? LibraryStore();
     _bootstrap();
   }
 
@@ -138,11 +151,12 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     activeTranscriptionPerformance.value = _transcriptionPerformance;
     _transcriptionModel = loadTranscriptionModel(prefs);
     _store.setTranscriptionModel(_transcriptionModel);
+    if (!mounted) return;
     setState(() {
       _theme = choice;
       _bootstrapped = true;
     });
-    await _store.load();
+    await _store.ensureLoaded();
   }
 
   Future<void> setTheme(AppThemeChoice choice) async {
@@ -215,7 +229,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
 
   @override
   void dispose() {
-    _store.dispose();
+    if (_ownsStore) _store.dispose();
     super.dispose();
   }
 
@@ -247,6 +261,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
           ? OnboardingScreen(onDone: _completeOnboarding)
           : _Boot(
               store: _store,
+              audioCoordinator: widget.audioCoordinator,
               lastBookId: _lastBookId,
               currentTheme: _theme,
               onThemeChanged: setTheme,
@@ -270,6 +285,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
 
 class _Boot extends StatefulWidget {
   final LibraryStore store;
+  final AudioCoordinator? audioCoordinator;
   final String? lastBookId;
   final AppThemeChoice currentTheme;
   final ValueChanged<AppThemeChoice> onThemeChanged;
@@ -290,6 +306,7 @@ class _Boot extends StatefulWidget {
 
   const _Boot({
     required this.store,
+    this.audioCoordinator,
     required this.lastBookId,
     required this.currentTheme,
     required this.onThemeChanged,
@@ -337,6 +354,7 @@ class _BootState extends State<_Boot> {
                   builder: (_) => ReaderScreen(
                     store: widget.store,
                     book: book,
+                    audioCoordinator: widget.audioCoordinator,
                     pageTurnMode: widget.pageTurnMode,
                     defaultHighlightColor: widget.defaultHighlightColor,
                     swipeToFlipEnabled: widget.swipeToFlipEnabled,
@@ -350,6 +368,7 @@ class _BootState extends State<_Boot> {
         }
         return LibraryScreen(
           store: widget.store,
+          audioCoordinator: widget.audioCoordinator,
           currentTheme: widget.currentTheme,
           onThemeChanged: widget.onThemeChanged,
           pageTurnMode: widget.pageTurnMode,

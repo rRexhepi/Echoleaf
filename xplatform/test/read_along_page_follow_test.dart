@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_shaders/flutter_shaders.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:just_audio/just_audio.dart' as ja;
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/audio/audio_player.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
@@ -85,7 +86,13 @@ class _FakeAudioPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   bool get isPlaying => _playing;
 
   @override
+  ja.ProcessingState get processingState => ja.ProcessingState.ready;
+
+  @override
   Duration get position => _position;
+
+  @override
+  Duration get bufferedPosition => _position;
 
   @override
   Duration? get duration => _duration;
@@ -129,6 +136,12 @@ class _FakeAudioPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
 
   @override
   Future<void> pause() async {
+    _playing = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> stop() async {
     _playing = false;
     notifyListeners();
   }

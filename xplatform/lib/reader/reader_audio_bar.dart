@@ -8,6 +8,10 @@ class ReaderAudioBar extends StatelessWidget {
   final StoredBook book;
   final bool hasAlignment;
   final bool isAligning;
+  final bool showSwitchToAudioBar;
+  final String? activeBookTitle;
+  final bool activeBookPlaying;
+  final VoidCallback? onSwitchToThisBook;
   final VoidCallback onAttach;
   final VoidCallback onAlign;
   final VoidCallback onReplaceAudio;
@@ -19,6 +23,10 @@ class ReaderAudioBar extends StatelessWidget {
     required this.book,
     required this.hasAlignment,
     required this.isAligning,
+    this.showSwitchToAudioBar = false,
+    this.activeBookTitle,
+    this.activeBookPlaying = false,
+    this.onSwitchToThisBook,
     required this.onAttach,
     required this.onAlign,
     required this.onReplaceAudio,
@@ -28,6 +36,14 @@ class ReaderAudioBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    if (showSwitchToAudioBar && book.audioPath != null) {
+      return _SwitchToAudiobookBar(
+        activeBookTitle: activeBookTitle ?? '',
+        activeBookPlaying: activeBookPlaying,
+        onTap: onSwitchToThisBook,
+        colors: colors,
+      );
+    }
     if (isMobile) {
       if (book.audioPath == null) {
         return _AttachAudiobookBar(onTap: onAttach, colors: colors);
@@ -48,6 +64,73 @@ class ReaderAudioBar extends StatelessWidget {
       onAlign: onAlign,
       onReplaceAudio: onReplaceAudio,
       colors: colors,
+    );
+  }
+}
+
+/// Matches Apple `ReaderView.switchToAudiobookBar`: another audiobook owns
+/// the shared player, so offer a single tap to switch playback onto THIS book
+/// without leaving this reader or interrupting the other book until tapped.
+class _SwitchToAudiobookBar extends StatelessWidget {
+  final String activeBookTitle;
+  final bool activeBookPlaying;
+  final VoidCallback? onTap;
+  final InkAndEchoColors colors;
+
+  const _SwitchToAudiobookBar({
+    required this.activeBookTitle,
+    required this.activeBookPlaying,
+    required this.onTap,
+    required this.colors,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final subtitle = activeBookTitle.isNotEmpty
+        ? '“$activeBookTitle” is ${activeBookPlaying ? 'playing' : 'paused'}'
+        : (activeBookPlaying
+              ? 'Another audiobook is playing'
+              : 'Another audiobook is paused');
+    return Material(
+      color: colors.canvasCool,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          decoration: BoxDecoration(
+            border: Border(top: BorderSide(color: colors.hairline)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.play_circle_filled, size: 24, color: colors.ink),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Play this audiobook',
+                      style: TextStyle(
+                        color: colors.ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: colors.inkMuted, fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

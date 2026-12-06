@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../annotations/annotation_types.dart';
+import '../audio/audio_coordinator.dart';
 import '../formats/supported_formats.dart';
 import '../main.dart' show AppThemeChoice, activeReadAlongMode;
 import '../persistence/library_storage.dart';
@@ -23,6 +24,7 @@ import 'library_widgets.dart';
 
 class LibraryScreen extends StatefulWidget {
   final LibraryStore store;
+  final AudioCoordinator? audioCoordinator;
   final AppThemeChoice currentTheme;
   final ValueChanged<AppThemeChoice> onThemeChanged;
   final PageTurnMode pageTurnMode;
@@ -43,6 +45,7 @@ class LibraryScreen extends StatefulWidget {
   const LibraryScreen({
     super.key,
     required this.store,
+    this.audioCoordinator,
     required this.currentTheme,
     required this.onThemeChanged,
     required this.pageTurnMode,
@@ -68,7 +71,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   void initState() {
     super.initState();
-    if (!widget.store.isLoaded) widget.store.load();
+    if (!widget.store.isLoaded) widget.store.ensureLoaded();
   }
 
   Future<void> _pickAndImport() async {
@@ -113,6 +116,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         builder: (_) => ReaderScreen(
           store: widget.store,
           book: book,
+          audioCoordinator: widget.audioCoordinator,
           pageTurnMode: widget.pageTurnMode,
           defaultHighlightColor: widget.defaultHighlightColor,
           swipeToFlipEnabled: widget.swipeToFlipEnabled,

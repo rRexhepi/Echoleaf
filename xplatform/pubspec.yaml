@@ -50,7 +50,9 @@ dependencies:
   # `ffmpeg_kit_flutter_new*`, but its published x86_64 .aar crashes at
   # JNI_OnLoad on modern Android emulators and any Android 15+ device,
   # and the minimal fork hasn't been republished with the fix.
-  just_audio_background: ^0.0.1-beta.17
+  audio_service: ^0.18.18
+  audio_service_platform_interface: ^0.1.3
+  rxdart: ^0.28.0
   # Desktop backend for just_audio. On Windows/Linux (and macOS), routes
   # just_audio playback through libmpv via media_kit. On Android/iOS this
   # package is a no-op — just_audio's native backends keep handling things.

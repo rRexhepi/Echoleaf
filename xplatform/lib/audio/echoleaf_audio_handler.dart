@@ -1,0 +1,903 @@
+import 'dart:async';
+import 'dart:io' show File, FileSystemEntityType, FileSystemException, Platform;
+
+import 'package:audio_service/audio_service.dart';
+import 'package:audio_service_platform_interface/audio_service_platform_interface.dart';
+import 'package:flutter/foundation.dart';
+import 'package:just_audio/just_audio.dart' as ja;
+import 'package:just_audio_media_kit/just_audio_media_kit.dart';
+import 'package:rxdart/rxdart.dart';
+
+import '../persistence/library_storage.dart';
+import '../state/library_store.dart';
+import 'audio_coordinator.dart';
+import 'audio_player.dart';
+import 'audiobook_chapters.dart';
+
+/// Stable browse folder IDs exposed to Android Auto and media browsers.
+const kBrowseContinueListeningId = 'continue_listening';
+const kBrowseLibraryId = 'library';
+const kBrowseChaptersId = 'chapters';
+
+/// Custom MediaSession action names for Android Auto one-tap controls.
+const kActionCycleSpeed = 'com.rexhep.inkandecho.action.CYCLE_SPEED';
+const kActionCycleSleep = 'com.rexhep.inkandecho.action.CYCLE_SLEEP';
+
+/// Native Android drawable resource references owned by `xplatform/android`.
+const kCarIconRewind = 'drawable/ic_car_rewind';
+const kCarIconForward = 'drawable/ic_car_forward';
+const kCarIconSpeed = 'drawable/ic_car_speed';
+const kCarIconSleep = 'drawable/ic_car_sleep';
+const kCarIconSleepActive = 'drawable/ic_car_sleep_active';
+
+/// Notification channel and icon matching the pre-existing Android channel.
+const kAndroidAudioNotificationChannelId = 'com.rexhep.inkandecho.audio';
+const kAndroidAudioNotificationChannelName = 'Audiobook playback';
+const kAndroidAudioNotificationIcon = 'mipmap/ic_launcher';
+
+const _kCoverAuthority = 'com.rexhep.inkandecho.covers';
+final _kSafeCoverBookId = RegExp(r'^[A-Za-z0-9_-]+$');
+
+String bookMediaId(String bookId) => 'book:$bookId';
+String chapterMediaId(String bookId, int index) => 'chapter:$bookId:$index';
+
+/// Parses `'book:<bookId>'` into `<bookId>`, or returns `null`.
+String? parseBookMediaId(String mediaId) {
+  if (!mediaId.startsWith('book:')) return null;
+  final id = mediaId.substring('book:'.length);
+  return id.isEmpty ? null : id;
+}
+
+/// Parses `'chapter:<bookId>:<index>'` into `(bookId, index)`, or `null`.
+({String bookId, int index})? parseChapterMediaId(String mediaId) {
+  if (!mediaId.startsWith('chapter:')) return null;
+  final rest = mediaId.substring('chapter:'.length);
+  final sep = rest.lastIndexOf(':');
+  if (sep <= 0 || sep >= rest.length - 1) return null;
+  final bookId = rest.substring(0, sep);
+  final index = int.tryParse(rest.substring(sep + 1));
+  if (bookId.isEmpty || index == null || index < 0) return null;
+  return (bookId: bookId, index: index);
+}
+
+/// Formats the sleep custom action label shown on Android Auto.
+String formatSleepActionLabel(Duration? remaining) {
+  if (remaining == null || remaining <= Duration.zero) return 'Sleep: Off';
+  if (remaining.inSeconds >= 60) {
+    return 'Sleep: ${(remaining.inSeconds / 60).ceil()}m';
+  }
+  return 'Sleep: ${remaining.inSeconds}s';
+}
+
+/// Builds a versioned `content://com.rexhep.inkandecho.covers/<bookId>?v=<ms>`
+/// URI for an existing cover file on Android, returning `null` on non-Android
+/// platforms, missing files, invalid IDs, or concurrent file removal.
+Uri? coverArtUriForBook(StoredBook book, {required bool isAndroid}) {
+  if (!isAndroid) return null;
+  final path = book.coverPath;
+  if (path == null || path.isEmpty) return null;
+  if (!_kSafeCoverBookId.hasMatch(book.id)) return null;
+  try {
+    final stat = File(path).statSync();
+    if (stat.type != FileSystemEntityType.file) return null;
+    final version = stat.modified.toUtc().millisecondsSinceEpoch;
+    return Uri(
+      scheme: 'content',
+      host: _kCoverAuthority,
+      pathSegments: [book.id],
+      queryParameters: {'v': '$version'},
+    );
+  } on FileSystemException {
+    return null;
+  }
+}
+
+/// Returns true only on mobile platforms where `audio_service` is active.
+/// Windows, Linux, and macOS stay on `JustAudioMediaKit` and never touch
+/// `audio_service`.
+bool shouldUseAudioService({bool? isAndroid, bool? isIOS}) =>
+    (isAndroid ?? Platform.isAndroid) || (isIOS ?? Platform.isIOS);
+
+/// Standard `AudioServiceConfig` preserving Echoleaf's notification channel,
+/// icon, ongoing/background behavior, 15s skip intervals, cover downscaling,
+/// and Android Auto browse list hints.
+AudioServiceConfig buildAudioServiceConfig() => const AudioServiceConfig(
+  androidNotificationChannelId: kAndroidAudioNotificationChannelId,
+  androidNotificationChannelName: kAndroidAudioNotificationChannelName,
+  androidNotificationIcon: kAndroidAudioNotificationIcon,
+  androidNotificationOngoing: true,
+  androidStopForegroundOnPause: true,
+  androidResumeOnClick: true,
+  androidNotificationClickStartsActivity: true,
+  artDownscaleWidth: 512,
+  artDownscaleHeight: 512,
+  fastForwardInterval: kAudiobookSkipInterval,
+  rewindInterval: kAudiobookSkipInterval,
+  androidBrowsableRootExtras: {
+    AndroidContentStyle.supportedKey: true,
+    AndroidContentStyle.browsableHintKey: AndroidContentStyle.listItemHintValue,
+    AndroidContentStyle.playableHintKey: AndroidContentStyle.listItemHintValue,
+  },
+);
+
+/// Initializes platform audio in `main()`:
+/// - Android / iOS: creates one app-lifetime [AudioCoordinator] and registers
+///   [EcholeafAudioHandler] with `AudioService.init` promptly so cold-start
+///   Android Auto browse requests succeed without `MainActivity`.
+/// - Windows / Linux / macOS: initializes `JustAudioMediaKit` and returns
+///   `null`, never invoking `AudioService`.
+Future<({AudioCoordinator? coordinator, EcholeafAudioHandler? handler})>
+initPlatformAudio({
+  required LibraryStore store,
+  bool? isAndroid,
+  bool? isIOS,
+  Future<EcholeafAudioHandler> Function(AudioCoordinator coordinator)?
+  initService,
+  VoidCallback? initDesktopMediaKit,
+  EmbeddedAudioChaptersReader? readEmbeddedChapters,
+}) async {
+  final android = isAndroid ?? Platform.isAndroid;
+  final ios = isIOS ?? Platform.isIOS;
+  if (!shouldUseAudioService(isAndroid: android, isIOS: ios)) {
+    (initDesktopMediaKit ?? JustAudioMediaKit.ensureInitialized)();
+    return (coordinator: null, handler: null);
+  }
+
+  final coordinator = AudioCoordinator(
+    store: store,
+    chapterLoader: readEmbeddedChapters == null
+        ? AudiobookChapterLoader(storage: store.storage)
+        : AudiobookChapterLoader(
+            storage: store.storage,
+            readEmbedded: readEmbeddedChapters,
+          ),
+  );
+  EcholeafAudioHandler? handler;
+  try {
+    if (initService != null) {
+      handler = await initService(coordinator);
+    } else {
+      handler = await AudioService.init<EcholeafAudioHandler>(
+        builder: () => EcholeafAudioHandler(
+          coordinator: coordinator,
+          isAndroid: android,
+        ),
+        config: buildAudioServiceConfig(),
+      );
+    }
+  } catch (e, st) {
+    debugPrint('AudioService.init failed: $e\n$st');
+  }
+  return (coordinator: coordinator, handler: handler);
+}
+
+typedef NotifyPlatformChildrenChanged = Future<void> Function(String parentId);
+
+/// `audio_service` handler backing Android Auto's browse tree, Now Playing
+/// controls, lock-screen metadata, notification controls, and Bluetooth
+/// headset buttons.
+class EcholeafAudioHandler extends BaseAudioHandler {
+  final AudioCoordinator coordinator;
+  final bool _isAndroid;
+  final Duration skipInterval;
+  final NotifyPlatformChildrenChanged _notifyPlatformChildrenChanged;
+
+  final Map<String, BehaviorSubject<Map<String, dynamic>>> _childrenSubjects =
+      {};
+
+  String? _lastMediaItemKey;
+  String? _lastStateKey;
+  int _lastObservedOwnershipRevision = -1;
+  String? _cachedCoverBookId;
+  String? _cachedCoverPath;
+  Uri? _cachedCoverUri;
+  String? _lastLibrarySig;
+  String? _lastRecentSig;
+  String? _lastChaptersSig;
+  bool _disposed = false;
+
+  EcholeafAudioHandler({
+    required this.coordinator,
+    bool? isAndroid,
+    this.skipInterval = kAudiobookSkipInterval,
+    NotifyPlatformChildrenChanged? onNotifyChildrenChanged,
+  }) : _isAndroid = isAndroid ?? Platform.isAndroid,
+       _notifyPlatformChildrenChanged =
+           onNotifyChildrenChanged ?? _defaultNotifyPlatformChildrenChanged {
+    coordinator.addListener(_onCoordinatorChanged);
+    coordinator.store.addListener(_onStoreChanged);
+    _lastObservedOwnershipRevision = coordinator.ownershipRevision;
+    _syncMetadata();
+    _syncPlaybackState(force: true);
+    _captureBrowseSignatures();
+  }
+
+  static Future<void> _defaultNotifyPlatformChildrenChanged(
+    String parentId,
+  ) async {
+    try {
+      await AudioServicePlatform.instance.notifyChildrenChanged(
+        NotifyChildrenChangedRequest(
+          parentMediaId: parentId,
+          options: const <String, dynamic>{},
+        ),
+      );
+    } catch (_) {
+      // Service may not be bound in headless unit tests or during teardown.
+    }
+  }
+
+  /// Notifies Android Auto / MediaBrowser clients subscribed during cold start
+  /// (when native `AudioService.onLoadChildren` returned empty before Dart
+  /// configured its handler) to reload root, recent, and collection folders.
+  Future<void> notifyStartupReady() async {
+    if (_disposed) return;
+    _captureBrowseSignatures();
+    await _notifyParents(const [
+      AudioService.browsableRootId,
+      AudioService.recentRootId,
+      kBrowseContinueListeningId,
+      kBrowseLibraryId,
+      kBrowseChaptersId,
+    ]);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Browse Tree
+  // ---------------------------------------------------------------------------
+
+  @override
+  ValueStream<Map<String, dynamic>> subscribeToChildren(String parentMediaId) {
+    return _childrenSubjects.putIfAbsent(
+      parentMediaId,
+      () => BehaviorSubject<Map<String, dynamic>>(),
+    );
+  }
+
+  @override
+  Future<List<MediaItem>> getChildren(
+    String parentMediaId, [
+    Map<String, dynamic>? options,
+  ]) async {
+    coordinator.markMediaSessionActive();
+    await coordinator.store.ensureLoaded();
+
+    switch (parentMediaId) {
+      case AudioService.browsableRootId:
+        return _rootFolders();
+      case AudioService.recentRootId:
+      case kBrowseContinueListeningId:
+        return [
+          for (final book in coordinator.continueListeningBooks())
+            _bookMediaItem(book),
+        ];
+      case kBrowseLibraryId:
+        return [
+          for (final book in coordinator.playableLibraryBooks())
+            _bookMediaItem(book),
+        ];
+      case kBrowseChaptersId:
+        return _chapterMediaItemsForCurrentBook();
+      default:
+        return const [];
+    }
+  }
+
+  @override
+  Future<MediaItem?> getMediaItem(String mediaId) async {
+    await coordinator.store.ensureLoaded();
+
+    for (final folder in _rootFolders()) {
+      if (folder.id == mediaId) return folder;
+    }
+
+    final bookId = parseBookMediaId(mediaId);
+    if (bookId != null) {
+      final book = coordinator.store.bookById(bookId);
+      if (book == null || !coordinator.hasExistingAudioFile(book)) return null;
+      return _bookMediaItem(book);
+    }
+
+    final chapterRef = parseChapterMediaId(mediaId);
+    if (chapterRef != null) {
+      final book = coordinator.store.bookById(chapterRef.bookId);
+      if (book == null || !coordinator.hasExistingAudioFile(book)) return null;
+      final chapters = await coordinator.loadChaptersForBook(book);
+      if (chapterRef.index < 0 || chapterRef.index >= chapters.length) {
+        return null;
+      }
+      return _chapterMediaItem(
+        book,
+        chapters[chapterRef.index],
+        chapterRef.index,
+      );
+    }
+
+    return null;
+  }
+
+  @override
+  Future<List<MediaItem>> search(
+    String query, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    coordinator.markMediaSessionActive();
+    await coordinator.store.ensureLoaded();
+
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) {
+      final recent = coordinator.continueListeningBooks();
+      final fallback = recent.isNotEmpty
+          ? recent
+          : coordinator.playableLibraryBooks();
+      return [for (final book in fallback) _bookMediaItem(book)];
+    }
+
+    final playable = coordinator.playableLibraryBooks();
+    final titleMatches = <StoredBook>[];
+    final authorMatches = <StoredBook>[];
+    for (final book in playable) {
+      if (book.title.toLowerCase().contains(q)) {
+        titleMatches.add(book);
+      } else if (book.author.toLowerCase().contains(q)) {
+        authorMatches.add(book);
+      }
+    }
+    return [
+      for (final book in [...titleMatches, ...authorMatches])
+        _bookMediaItem(book),
+    ];
+  }
+
+  List<MediaItem> _rootFolders() => const [
+    MediaItem(
+      id: kBrowseContinueListeningId,
+      title: 'Continue Listening',
+      playable: false,
+    ),
+    MediaItem(id: kBrowseLibraryId, title: 'Library', playable: false),
+    MediaItem(id: kBrowseChaptersId, title: 'Chapters', playable: false),
+  ];
+
+  StoredBook? _bookForChaptersFolder() {
+    final loaded = coordinator.loadedBook;
+    if (loaded != null && coordinator.hasExistingAudioFile(loaded)) {
+      return loaded;
+    }
+    final recent = coordinator.continueListeningBooks();
+    return recent.isNotEmpty ? recent.first : null;
+  }
+
+  Future<List<MediaItem>> _chapterMediaItemsForCurrentBook() async {
+    final book = _bookForChaptersFolder();
+    if (book == null) return const [];
+    final chapters = await coordinator.loadChaptersForBook(book);
+    return [
+      for (var i = 0; i < chapters.length; i++)
+        _chapterMediaItem(book, chapters[i], i),
+    ];
+  }
+
+  MediaItem _bookMediaItem(StoredBook book) {
+    final author = book.author.trim();
+    return MediaItem(
+      id: bookMediaId(book.id),
+      title: book.title,
+      artist: author.isEmpty ? null : author,
+      displayTitle: book.title,
+      displaySubtitle: author.isEmpty ? null : author,
+      artUri: coverArtUriForBook(book, isAndroid: _isAndroid),
+      playable: true,
+      extras: {'bookId': book.id},
+    );
+  }
+
+  MediaItem _chapterMediaItem(
+    StoredBook book,
+    AudiobookChapter chapter,
+    int index,
+  ) {
+    final elapsed = formatDuration(
+      Duration(milliseconds: (chapter.startSeconds * 1000).round()),
+    );
+    return MediaItem(
+      id: chapterMediaId(book.id, index),
+      title: chapter.title,
+      album: book.title,
+      artist: book.author.trim().isEmpty ? null : book.author.trim(),
+      displayTitle: chapter.title,
+      displaySubtitle: elapsed,
+      artUri: coverArtUriForBook(book, isAndroid: _isAndroid),
+      playable: true,
+      extras: {
+        'bookId': book.id,
+        'chapterIndex': index,
+        'startSeconds': chapter.startSeconds,
+      },
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Playback & Transport Controls
+  // ---------------------------------------------------------------------------
+
+  @override
+  Future<void> prepareFromMediaId(
+    String mediaId, [
+    Map<String, dynamic>? extras,
+  ]) => _openMediaId(mediaId, autoPlay: false);
+
+  @override
+  Future<void> playFromMediaId(
+    String mediaId, [
+    Map<String, dynamic>? extras,
+  ]) => _openMediaId(mediaId, autoPlay: true);
+
+  @override
+  Future<void> playFromSearch(
+    String query, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    coordinator.markMediaSessionActive();
+    await coordinator.store.ensureLoaded();
+    if (query.trim().isEmpty) {
+      await play();
+      return;
+    }
+    final hits = await search(query, extras);
+    if (hits.isNotEmpty) {
+      await playFromMediaId(hits.first.id);
+    }
+  }
+
+  Future<void> _openMediaId(String mediaId, {required bool autoPlay}) async {
+    coordinator.markMediaSessionActive();
+    await coordinator.store.ensureLoaded();
+
+    final bookId = parseBookMediaId(mediaId);
+    if (bookId != null) {
+      final book = coordinator.store.bookById(bookId);
+      if (book == null || !coordinator.hasExistingAudioFile(book)) {
+        _emitPlaybackError('Audiobook file missing');
+        return;
+      }
+      final ok = await coordinator.switchToBook(
+        book,
+        autoPlay: autoPlay,
+        fromMediaSession: true,
+      );
+      if (!ok) {
+        _emitPlaybackError('Could not open audiobook');
+      } else {
+        _syncMetadata();
+        _syncPlaybackState(force: true);
+      }
+      return;
+    }
+
+    final chapterRef = parseChapterMediaId(mediaId);
+    if (chapterRef != null) {
+      final book = coordinator.store.bookById(chapterRef.bookId);
+      if (book == null || !coordinator.hasExistingAudioFile(book)) {
+        _emitPlaybackError('Audiobook file missing');
+        return;
+      }
+      final chapters = await coordinator.loadChaptersForBook(book);
+      if (chapterRef.index < 0 || chapterRef.index >= chapters.length) {
+        _emitPlaybackError('Chapter unavailable');
+        return;
+      }
+      final target = chapters[chapterRef.index];
+      final ok = await coordinator.switchToBook(
+        book,
+        startSeconds: target.startSeconds,
+        autoPlay: autoPlay,
+        fromMediaSession: true,
+      );
+      if (!ok) {
+        _emitPlaybackError('Could not open audiobook');
+      } else {
+        _syncMetadata();
+        _syncPlaybackState(force: true);
+      }
+      return;
+    }
+
+    _emitPlaybackError('Audiobook unavailable');
+  }
+
+  @override
+  Future<void> play() async {
+    coordinator.markMediaSessionActive();
+    if (coordinator.hasAudio) {
+      await coordinator.play();
+      _syncPlaybackState(force: true);
+      return;
+    }
+    await coordinator.store.ensureLoaded();
+    final recent = coordinator.continueListeningBooks();
+    if (recent.isEmpty) return;
+    final ok = await coordinator.switchToBook(
+      recent.first,
+      autoPlay: true,
+      fromMediaSession: true,
+    );
+    if (!ok) {
+      _emitPlaybackError('Audiobook file missing');
+    } else {
+      _syncMetadata();
+      _syncPlaybackState(force: true);
+    }
+  }
+
+  @override
+  Future<void> pause() async {
+    await coordinator.pause();
+    _syncPlaybackState(force: true);
+  }
+
+  @override
+  Future<void> stop() async {
+    await coordinator.unload();
+    _lastMediaItemKey = null;
+    _lastStateKey = null;
+    playbackState.add(
+      PlaybackState(
+        processingState: AudioProcessingState.idle,
+        playing: false,
+      ),
+    );
+  }
+
+  @override
+  Future<void> seek(Duration position) async {
+    await coordinator.seekSeconds(position.inMilliseconds / 1000.0);
+    _syncMetadata();
+    _syncPlaybackState(force: true);
+  }
+
+  @override
+  Future<void> fastForward() async {
+    await coordinator.skip(skipInterval);
+    _syncMetadata();
+    _syncPlaybackState(force: true);
+  }
+
+  @override
+  Future<void> rewind() async {
+    await coordinator.skip(-skipInterval);
+    _syncMetadata();
+    _syncPlaybackState(force: true);
+  }
+
+  @override
+  Future<void> skipToNext() async {
+    if (await coordinator.skipToNextChapter()) {
+      _syncMetadata();
+      _syncPlaybackState(force: true);
+    }
+  }
+
+  @override
+  Future<void> skipToPrevious() async {
+    if (await coordinator.skipToPreviousChapter()) {
+      _syncMetadata();
+      _syncPlaybackState(force: true);
+    }
+  }
+
+  @override
+  Future<void> setSpeed(double speed) async {
+    await coordinator.setRate(speed);
+    _syncPlaybackState(force: true);
+  }
+
+  @override
+  Future<dynamic> customAction(
+    String name, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    switch (name) {
+      case kActionCycleSpeed:
+        final next = await coordinator.cyclePlaybackRate();
+        _syncPlaybackState(force: true);
+        return next;
+      case kActionCycleSleep:
+        final next = coordinator.cycleSleepTimer();
+        _syncPlaybackState(force: true);
+        return next?.inSeconds;
+      default:
+        return null;
+    }
+  }
+
+  @override
+  Future<void> onTaskRemoved() async {
+    if (!coordinator.player.isPlaying) {
+      await stop();
+    }
+  }
+
+  @override
+  Future<void> onNotificationDeleted() => stop();
+
+  // ---------------------------------------------------------------------------
+  // Metadata & PlaybackState Publishing
+  // ---------------------------------------------------------------------------
+
+  void _onCoordinatorChanged() {
+    if (_disposed) return;
+    final ownershipChanged =
+        coordinator.ownershipRevision != _lastObservedOwnershipRevision;
+    if (ownershipChanged) {
+      _lastObservedOwnershipRevision = coordinator.ownershipRevision;
+    }
+    _syncMetadata(refreshCoverStat: ownershipChanged);
+    _syncPlaybackState(force: false);
+    if (ownershipChanged) {
+      _notifyChangedBrowseParents(includeLibrary: false);
+    }
+  }
+
+  void _onStoreChanged() {
+    if (_disposed) return;
+    _invalidateCoverCache();
+    _syncMetadata(refreshCoverStat: true);
+    _notifyChangedBrowseParents(includeLibrary: true);
+  }
+
+  void _invalidateCoverCache() {
+    _cachedCoverBookId = null;
+    _cachedCoverPath = null;
+    _cachedCoverUri = null;
+  }
+
+  Uri? _coverArtUriForLoadedBook(StoredBook book, {required bool refresh}) {
+    if (!refresh &&
+        _cachedCoverBookId == book.id &&
+        _cachedCoverPath == book.coverPath) {
+      return _cachedCoverUri;
+    }
+    final uri = coverArtUriForBook(book, isAndroid: _isAndroid);
+    _cachedCoverBookId = book.id;
+    _cachedCoverPath = book.coverPath;
+    _cachedCoverUri = uri;
+    return uri;
+  }
+
+  void _syncMetadata({bool refreshCoverStat = false}) {
+    final book = coordinator.loadedBook;
+    if (book == null) return;
+    final chapter = coordinator.currentChapter();
+    final author = book.author.trim();
+    final duration = coordinator.player.duration;
+    final artUri = _coverArtUriForLoadedBook(book, refresh: refreshCoverStat);
+
+    // Never place ebook text in metadata — only title, author, chapter title.
+    final key =
+        '${book.id}|${book.title}|$author|${chapter?.title ?? ''}|'
+        '${duration?.inMilliseconds ?? -1}|${artUri?.toString() ?? ''}';
+    if (key == _lastMediaItemKey) return;
+    _lastMediaItemKey = key;
+
+    mediaItem.add(
+      MediaItem(
+        id: bookMediaId(book.id),
+        title: book.title,
+        artist: author.isEmpty ? null : author,
+        album: chapter?.title,
+        displayTitle: book.title,
+        displaySubtitle: author.isEmpty ? chapter?.title : author,
+        displayDescription: author.isEmpty ? null : chapter?.title,
+        duration: duration,
+        artUri: artUri,
+        playable: true,
+        extras: {
+          'bookId': book.id,
+          if (chapter != null) 'chapterTitle': chapter.title,
+        },
+      ),
+    );
+  }
+
+  void _syncPlaybackState({required bool force}) {
+    final player = coordinator.player;
+    final hasAudio = coordinator.hasAudio;
+    final processing = _mapProcessingState(player, hasAudio: hasAudio);
+    if (processing == AudioProcessingState.idle && !hasAudio) {
+      final key = 'idle';
+      if (!force && _lastStateKey == key) return;
+      _lastStateKey = key;
+      playbackState.add(
+        PlaybackState(
+          processingState: AudioProcessingState.idle,
+          playing: false,
+        ),
+      );
+      return;
+    }
+
+    final playing = player.isPlaying;
+    final hasChapters = coordinator.chapters.isNotEmpty;
+    final rate = player.rate;
+    final speedLabel = 'Speed ${formatPlaybackRate(rate)}';
+    final hasSleep = player.hasSleepTimer;
+    final sleepLabel = formatSleepActionLabel(player.sleepRemaining);
+
+    final stateKey =
+        '${processing.index}|$playing|$hasChapters|$speedLabel|$hasSleep|$sleepLabel';
+
+    // Avoid rebroadcasting PlaybackState on every smooth position tick;
+    // rebroadcast only on state/controls/label changes or position jumps.
+    var positionJumped = false;
+    final prev = playbackState.valueOrNull;
+    if (!force && prev != null && stateKey == _lastStateKey) {
+      final projected = prev.position;
+      final driftMs = (player.position - projected).inMilliseconds.abs();
+      if (driftMs < 1500) return;
+      positionJumped = true;
+    }
+    _lastStateKey = stateKey;
+
+    final controls = <MediaControl>[
+      if (hasChapters) MediaControl.skipToPrevious,
+      const MediaControl(
+        androidIcon: kCarIconRewind,
+        label: 'Back 15s',
+        action: MediaAction.rewind,
+      ),
+      playing ? MediaControl.pause : MediaControl.play,
+      const MediaControl(
+        androidIcon: kCarIconForward,
+        label: 'Forward 15s',
+        action: MediaAction.fastForward,
+      ),
+      if (hasChapters) MediaControl.skipToNext,
+      MediaControl.custom(
+        androidIcon: kCarIconSpeed,
+        label: speedLabel,
+        name: kActionCycleSpeed,
+      ),
+      MediaControl.custom(
+        androidIcon: hasSleep ? kCarIconSleepActive : kCarIconSleep,
+        label: sleepLabel,
+        name: kActionCycleSleep,
+      ),
+    ];
+
+    final compactIndices = hasChapters ? const [1, 2, 3] : const [0, 1, 2];
+
+    playbackState.add(
+      PlaybackState(
+        controls: controls,
+        androidCompactActionIndices: compactIndices,
+        systemActions: {
+          MediaAction.seek,
+          MediaAction.seekForward,
+          MediaAction.seekBackward,
+          MediaAction.setSpeed,
+          MediaAction.rewind,
+          MediaAction.fastForward,
+          if (hasChapters) MediaAction.skipToPrevious,
+          if (hasChapters) MediaAction.skipToNext,
+        },
+        processingState: processing,
+        playing: playing,
+        updatePosition: player.position,
+        bufferedPosition: player.bufferedPosition,
+        speed: rate,
+      ),
+    );
+    // Keep lints quiet if positionJumped was only used for branch clarity.
+    if (positionJumped) return;
+  }
+
+  AudioProcessingState _mapProcessingState(
+    InkAndEchoAudioPlayer player, {
+    required bool hasAudio,
+  }) {
+    if (!hasAudio) return AudioProcessingState.idle;
+    if (!player.isReady) return AudioProcessingState.loading;
+    return switch (player.processingState) {
+      ja.ProcessingState.idle => AudioProcessingState.ready,
+      ja.ProcessingState.loading => AudioProcessingState.loading,
+      ja.ProcessingState.buffering => AudioProcessingState.buffering,
+      ja.ProcessingState.ready => AudioProcessingState.ready,
+      ja.ProcessingState.completed => AudioProcessingState.completed,
+    };
+  }
+
+  void _emitPlaybackError(String message) {
+    if (coordinator.player.isPlaying) return;
+    _lastStateKey = 'error|$message';
+    playbackState.add(
+      PlaybackState(
+        processingState: AudioProcessingState.error,
+        playing: false,
+        errorCode: 1,
+        errorMessage: message,
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Browse Change Notifications
+  // ---------------------------------------------------------------------------
+
+  String _computeLibrarySig() => coordinator
+      .playableLibraryBooks()
+      .map(
+        (b) =>
+            '${b.id}:${b.title}:${b.author}:${coverArtUriForBook(b, isAndroid: _isAndroid)}',
+      )
+      .join('|');
+
+  String _computeRecentSig() => coordinator
+      .continueListeningBooks()
+      .map(
+        (b) =>
+            '${b.id}:${b.title}:${b.author}:${coverArtUriForBook(b, isAndroid: _isAndroid)}',
+      )
+      .join('|');
+
+  String _computeChaptersSig() {
+    final book = _bookForChaptersFolder();
+    if (book == null) return '';
+    final loadedChapters = coordinator.loadedBookId == book.id
+        ? coordinator.chapters
+        : const <AudiobookChapter>[];
+    return '${book.id}:${loadedChapters.map((c) => '${c.title}@${c.startSeconds}').join(',')}';
+  }
+
+  void _captureBrowseSignatures() {
+    _lastLibrarySig = _computeLibrarySig();
+    _lastRecentSig = _computeRecentSig();
+    _lastChaptersSig = _computeChaptersSig();
+  }
+
+  void _notifyChangedBrowseParents({required bool includeLibrary}) {
+    final changed = <String>[];
+    if (includeLibrary) {
+      final nextLib = _computeLibrarySig();
+      if (nextLib != _lastLibrarySig) {
+        _lastLibrarySig = nextLib;
+        changed.add(kBrowseLibraryId);
+      }
+    }
+    final nextRecent = _computeRecentSig();
+    if (nextRecent != _lastRecentSig) {
+      _lastRecentSig = nextRecent;
+      changed.add(kBrowseContinueListeningId);
+      changed.add(AudioService.recentRootId);
+    }
+    final nextChapters = _computeChaptersSig();
+    if (nextChapters != _lastChaptersSig) {
+      _lastChaptersSig = nextChapters;
+      changed.add(kBrowseChaptersId);
+    }
+    if (changed.isNotEmpty) {
+      unawaited(_notifyParents(changed));
+    }
+  }
+
+  Future<void> _notifyParents(Iterable<String> parentIds) async {
+    for (final id in parentIds) {
+      final subject = _childrenSubjects[id];
+      if (subject != null && subject.hasListener) {
+        subject.add(const <String, dynamic>{});
+      } else {
+        await _notifyPlatformChildrenChanged(id);
+      }
+    }
+  }
+
+  Future<void> dispose() async {
+    _disposed = true;
+    coordinator.removeListener(_onCoordinatorChanged);
+    coordinator.store.removeListener(_onStoreChanged);
+    for (final subject in _childrenSubjects.values) {
+      await subject.close();
+    }
+    _childrenSubjects.clear();
+  }
+}

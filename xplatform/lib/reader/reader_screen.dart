@@ -15,6 +15,7 @@ import '../alignment/alignment_types.dart';
 import '../alignment/sync_backup.dart';
 import '../annotations/annotation_store.dart';
 import '../annotations/annotation_types.dart';
+import '../audio/audio_coordinator.dart';
 import '../audio/audio_player.dart';
 import '../formats/supported_formats.dart';
 import '../persistence/library_storage.dart';
@@ -86,6 +87,7 @@ _SegmentKind _classifySegmentTitle(String title) {
 class ReaderScreen extends StatefulWidget {
   final LibraryStore store;
   final StoredBook book;
+  final AudioCoordinator? audioCoordinator;
   final PageTurnMode pageTurnMode;
   final HighlightColor defaultHighlightColor;
   final bool swipeToFlipEnabled;
@@ -106,6 +108,7 @@ class ReaderScreen extends StatefulWidget {
     super.key,
     required this.store,
     required this.book,
+    this.audioCoordinator,
     this.pageTurnMode = PageTurnMode.curl,
     this.defaultHighlightColor = HighlightColor.amber,
     this.swipeToFlipEnabled = true,
@@ -157,7 +160,26 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   late final InkAndEchoAudioPlayer _player;
   late final bool _ownsPlayer;
+  String? _lastObservedLoadedBookId;
+  String _lastObservedLoadedTitle = '';
+  bool _lastObservedActivePlaying = false;
   late final AnnotationStore _annotations;
+
+  AudioCoordinator? get _coordinator => widget.audioCoordinator;
+
+  /// Whether this reader's book owns the active audio timeline. Always true on
+  /// desktop (per-reader player); on mobile, gated on [AudioCoordinator].
+  bool get _isActiveAudioBook =>
+      _coordinator == null || _coordinator!.isLoaded(_book.id);
+
+  /// Matches Apple `ReaderView.showSwitchToAudioBar`: this book has audio,
+  /// another book is currently loaded in the shared coordinator, so offer a
+  /// one-tap bar to switch playback to THIS book without hijacking playback.
+  bool get _showSwitchToAudioBar =>
+      _book.audioPath != null &&
+      _coordinator != null &&
+      _coordinator!.hasAudio &&
+      !_coordinator!.isLoaded(_book.id);
   AlignmentMap? _alignment;
   ReadAlongTracker? _tracker;
   final _readAlongController = _ReadAlongHighlightController();
@@ -204,9 +226,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
   @override
   void initState() {
     super.initState();
-    _ownsPlayer = widget.player == null;
-    _player = widget.player ?? InkAndEchoAudioPlayer();
+    final coordinator = _coordinator;
+    _ownsPlayer = coordinator == null && widget.player == null;
+    _player = coordinator?.player ?? widget.player ?? InkAndEchoAudioPlayer();
     _player.addListener(_onPlayerChanged);
+    if (coordinator != null) {
+      _lastObservedLoadedBookId = coordinator.loadedBookId;
+      _lastObservedLoadedTitle = coordinator.loadedTitle;
+      _lastObservedActivePlaying = coordinator.player.isPlaying;
+      coordinator.addListener(_onCoordinatorChanged);
+    }
     _book = widget.store.latestBook(widget.book);
     _annotations = AnnotationStore(storage: widget.store.storage, book: _book);
     _annotations.load();
@@ -242,14 +271,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (widget.initialAlignment != null) {
       _alignment = widget.initialAlignment;
       _rebuildTracker(allowFollow: false);
-      if (_player.isPlaying) {
+      if (_isActiveAudioBook && _player.isPlaying) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _syncReadAlong(allowFollow: true);
         });
       }
     }
     widget.onOpened?.call(_book.id);
-    _player.initSession();
+    if (_coordinator == null) {
+      _player.initSession();
+    }
     _loadInitialAudioState();
     final existing = widget.store.alignmentJobFor(_book.id);
     if (existing != null && !existing.isCompleted) {
@@ -265,7 +296,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (widget.readAlongMode != oldWidget.readAlongMode) {
       _syncReadAlongStream();
       _syncReadAlong(allowFollow: false);
-      if (_player.isPlaying && widget.readAlongMode != ReadAlongMode.off) {
+      if (_isActiveAudioBook &&
+          _player.isPlaying &&
+          widget.readAlongMode != ReadAlongMode.off) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _syncReadAlong(allowFollow: true);
         });
@@ -331,21 +364,26 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final opened = _book;
     final audioPath = opened.audioPath;
     if (audioPath != null) {
-      unawaited(
-        _player
-            .loadFile(
-              audioPath,
-              bookId: opened.id,
-              title: opened.title,
-              author: opened.author,
-            )
-            .then((_) {
-              final seconds = opened.currentAudioSeconds;
-              if (mounted && identical(_book, opened) && seconds != null) {
-                return _player.seekSeconds(seconds);
-              }
-            }),
-      );
+      final coordinator = _coordinator;
+      if (coordinator != null) {
+        unawaited(coordinator.presentBook(opened));
+      } else {
+        unawaited(
+          _player
+              .loadFile(
+                audioPath,
+                bookId: opened.id,
+                title: opened.title,
+                author: opened.author,
+              )
+              .then((_) {
+                final seconds = opened.currentAudioSeconds;
+                if (mounted && identical(_book, opened) && seconds != null) {
+                  return _player.seekSeconds(seconds);
+                }
+              }),
+        );
+      }
     }
     if (opened.alignmentPath == null) return;
     try {
@@ -363,18 +401,55 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _persistProgress() async {
     if (!mounted) return;
+    final shouldSaveAudio =
+        _coordinator == null || (_isActiveAudioBook && _player.isReady);
     await widget.store.updateProgress(
       _book,
       segmentIndex: _segmentIndex,
       pageInChapter: _pageInChapter,
       wordIndex: _anchorWordIndex,
-      audioSeconds: _player.position.inMilliseconds / 1000.0,
+      audioSeconds: shouldSaveAudio
+          ? _player.position.inMilliseconds / 1000.0
+          : null,
     );
+  }
+
+  void _onCoordinatorChanged() {
+    if (!mounted) return;
+    final coordinator = _coordinator;
+    if (coordinator == null) return;
+    final loadedId = coordinator.loadedBookId;
+    final loadedTitle = coordinator.loadedTitle;
+    final playing = coordinator.player.isPlaying;
+    final ownershipChanged = loadedId != _lastObservedLoadedBookId;
+    final switchBarChanged =
+        loadedId != _book.id &&
+        (loadedTitle != _lastObservedLoadedTitle ||
+            playing != _lastObservedActivePlaying);
+    _lastObservedLoadedBookId = loadedId;
+    _lastObservedLoadedTitle = loadedTitle;
+    _lastObservedActivePlaying = playing;
+    if (ownershipChanged || switchBarChanged) {
+      setState(() {});
+    }
+    if (ownershipChanged) {
+      _onPlayerChanged();
+    }
+  }
+
+  Future<void> _activateThisBookAudio() async {
+    final coordinator = _coordinator;
+    if (coordinator == null) return;
+    final ok = await coordinator.switchToBook(_book, autoPlay: true);
+    if (!ok && mounted) {
+      _showAudioMessage('Could not play this audiobook.');
+    }
   }
 
   @override
   void dispose() {
     _readAlongPosSub?.cancel();
+    _coordinator?.removeListener(_onCoordinatorChanged);
     _player.removeListener(_onPlayerChanged);
     _readAlongController.markDisposed();
     _progressTimer?.cancel();
@@ -722,6 +797,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   bool get _shouldStreamReadAlong =>
+      _isActiveAudioBook &&
       _player.isPlaying &&
       _tracker != null &&
       widget.readAlongMode != ReadAlongMode.off;
@@ -761,7 +837,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _syncReadAlong({Duration? position, required bool allowFollow}) {
     final tracker = _tracker;
     final mode = widget.readAlongMode;
-    if (tracker == null || mode == ReadAlongMode.off) {
+    if (!_isActiveAudioBook || tracker == null || mode == ReadAlongMode.off) {
       _readAlongController.update(null, ReadAlongMode.off);
       return;
     }
@@ -840,7 +916,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
           : (globalPage == anchor);
 
   void _maybeFollowHighlight(ReadAlongHighlight highlight) {
-    if (!_player.isPlaying || widget.readAlongMode == ReadAlongMode.off) {
+    if (!_isActiveAudioBook ||
+        !_player.isPlaying ||
+        widget.readAlongMode == ReadAlongMode.off) {
       return;
     }
     if (_useMeasuredPagination && _activeMetrics == null) {
@@ -1244,15 +1322,28 @@ class _ReaderScreenState extends State<ReaderScreen> {
           _alignment = null;
         });
         _rebuildTracker(allowFollow: false);
-        await _player.loadFile(
-          updated.audioPath!,
-          bookId: _book.id,
-          title: _book.title,
-          author: _book.author,
-        );
+        final coordinator = _coordinator;
+        if (coordinator != null) {
+          if (coordinator.isLoaded(_book.id) ||
+              !coordinator.preservesCurrentBook) {
+            await coordinator.switchToBook(
+              updated,
+              autoPlay: false,
+              forceReload: true,
+            );
+          }
+        } else {
+          await _player.loadFile(
+            updated.audioPath!,
+            bookId: _book.id,
+            title: _book.title,
+            author: _book.author,
+          );
+        }
       });
 
   double? get _readyAudioDurationSeconds {
+    if (!_isActiveAudioBook) return null;
     final duration = _player.readyDurationFor(_book.audioPath);
     if (duration == null) return null;
     return duration.inMicroseconds / Duration.microsecondsPerSecond;
@@ -1414,6 +1505,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
     // resumes cleanly from the tapped paragraph.
     _pendingSeekTargetSeconds = t;
     _pendingSeekDeadline = _now().add(const Duration(seconds: 2));
+    final coordinator = _coordinator;
+    if (coordinator != null) {
+      final ok = await coordinator.switchToBook(
+        _book,
+        startSeconds: t,
+        autoPlay: true,
+      );
+      if (!ok && mounted) {
+        _showAudioMessage('Could not play this audiobook.');
+      }
+      return;
+    }
     await _player.seekSeconds(t);
     if (!mounted) return;
     await _player.play();
@@ -1453,6 +1556,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 title: Text(
                   _book.audioPath == null
                       ? 'Attach audiobook'
+                      : _showSwitchToAudioBar
+                      ? 'Play this audiobook'
                       : 'Audio controls',
                   style: TextStyle(color: colors.ink),
                 ),
@@ -1460,6 +1565,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   Navigator.of(sheet).pop();
                   if (_book.audioPath == null) {
                     _attachAudio();
+                  } else if (_showSwitchToAudioBar) {
+                    unawaited(_activateThisBookAudio());
                   } else {
                     _showAudioSheet();
                   }
@@ -1917,6 +2024,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
         book: _book,
         hasAlignment: _alignment != null,
         isAligning: _aligning,
+        showSwitchToAudioBar: _showSwitchToAudioBar,
+        activeBookTitle: _coordinator?.loadedTitle,
+        activeBookPlaying: _coordinator?.player.isPlaying ?? false,
+        onSwitchToThisBook: () => unawaited(_activateThisBookAudio()),
         onAttach: _attachAudio,
         onAlign: _runAlign,
         onReplaceAudio: _attachAudio,

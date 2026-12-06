@@ -27,6 +27,7 @@ class StoredBook {
   final int currentPageInChapter;
   final int? currentWordIndex;
   final double? currentAudioSeconds;
+  final DateTime? lastPlayedAt;
 
   const StoredBook({
     required this.id,
@@ -42,6 +43,7 @@ class StoredBook {
     this.currentPageInChapter = 0,
     this.currentWordIndex,
     this.currentAudioSeconds,
+    this.lastPlayedAt,
   });
 
   StoredBook copyWith({
@@ -52,6 +54,7 @@ class StoredBook {
     int? currentWordIndex,
     bool clearCurrentWordIndex = false,
     double? currentAudioSeconds,
+    DateTime? lastPlayedAt,
   }) =>
       StoredBook(
         id: id,
@@ -70,6 +73,7 @@ class StoredBook {
             ? null
             : (currentWordIndex ?? this.currentWordIndex),
         currentAudioSeconds: currentAudioSeconds ?? this.currentAudioSeconds,
+        lastPlayedAt: lastPlayedAt ?? this.lastPlayedAt,
       );
 
   Map<String, dynamic> toJson() => {
@@ -89,6 +93,8 @@ class StoredBook {
         'currentPageInChapter': currentPageInChapter,
         if (currentWordIndex != null) 'currentWordIndex': currentWordIndex,
         'currentAudioSeconds': currentAudioSeconds,
+        if (lastPlayedAt != null)
+          'lastPlayedAt': lastPlayedAt!.toUtc().toIso8601String(),
       };
 
   factory StoredBook.fromJson(Map<String, dynamic> j) => StoredBook(
@@ -111,6 +117,9 @@ class StoredBook {
         currentPageInChapter: (j['currentPageInChapter'] as int?) ?? 0,
         currentWordIndex: (j['currentWordIndex'] as num?)?.toInt(),
         currentAudioSeconds: (j['currentAudioSeconds'] as num?)?.toDouble(),
+        lastPlayedAt: j['lastPlayedAt'] is String
+            ? DateTime.tryParse(j['lastPlayedAt'] as String)
+            : null,
       );
 }
 

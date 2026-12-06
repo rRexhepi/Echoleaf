@@ -174,7 +174,9 @@ class LibraryStore extends ChangeNotifier {
   })? _concatAudioOverride;
   final void Function(Directory dir)? _onPostCommitCleanup;
   Future<void>? _androidForegroundQueue;
+  Future<void>? _loadFuture;
   bool _loaded = false;
+  bool _disposed = false;
   bool _importing = false;
   String? _lastError;
   TranscriptionModel _transcriptionModel;
@@ -233,6 +235,13 @@ class LibraryStore extends ChangeNotifier {
   Future<void>? pendingAudioOperation(String bookId) =>
       _audioOperations[bookId]?.future;
 
+  StoredBook? bookById(String id) {
+    for (final book in _books) {
+      if (book.id == id) return book;
+    }
+    return null;
+  }
+
   StoredBook latestBook(StoredBook fallback) => _books.firstWhere(
     (book) => book.id == fallback.id,
     orElse: () => fallback,
@@ -257,7 +266,24 @@ class LibraryStore extends ChangeNotifier {
     }
   }
 
-  Future<void> load() async {
+  /// Idempotent bootstrap for headless callers (such as Android Auto browse
+  /// callbacks arriving before MainActivity boots) and UI callers alike.
+  Future<void> ensureLoaded() {
+    if (_loaded) return Future<void>.value();
+    return _loadFuture ??= load();
+  }
+
+  Future<void> load() {
+    final inFlight = _loadFuture;
+    if (inFlight != null) return inFlight;
+    final future = _runLoad();
+    _loadFuture = future;
+    return future.whenComplete(() {
+      if (identical(_loadFuture, future)) _loadFuture = null;
+    });
+  }
+
+  Future<void> _runLoad() async {
     try {
       final all = await storage.loadAll();
       _books
@@ -881,6 +907,7 @@ class LibraryStore extends ChangeNotifier {
     currentPageInChapter: book.currentPageInChapter,
     currentWordIndex: book.currentWordIndex,
     currentAudioSeconds: book.currentAudioSeconds,
+    lastPlayedAt: book.lastPlayedAt,
   );
 
   Future<AlignmentMap?> loadAlignment(StoredBook book) =>
@@ -1186,6 +1213,28 @@ class LibraryStore extends ChangeNotifier {
     _foregroundInitialized = true;
   }
 
+  /// Persists only audio playhead and optional recency timestamp for [bookId]
+  /// without disturbing ebook reading progress (`currentSegmentIndex`,
+  /// `currentPageInChapter`, `currentWordIndex`). Safe to call from background
+  /// playback while the reader is closed or displaying another book.
+  Future<void> updateAudioProgress(
+    String bookId, {
+    required double audioSeconds,
+    DateTime? lastPlayedAt,
+    bool notify = false,
+  }) async {
+    final book = bookById(bookId);
+    if (book == null) return;
+    await _updateBook(
+      book,
+      (latest) => latest.copyWith(
+        currentAudioSeconds: audioSeconds,
+        lastPlayedAt: lastPlayedAt,
+      ),
+      notify: notify,
+    );
+  }
+
   Future<void> updateProgress(
     StoredBook book, {
     int? segmentIndex,
@@ -1221,7 +1270,7 @@ class LibraryStore extends ChangeNotifier {
     await storage.save(updated);
     final currentIndex = _books.indexWhere((entry) => entry.id == book.id);
     if (currentIndex >= 0) _books[currentIndex] = updated;
-    if (notify) notifyListeners();
+    if (notify && !_disposed) notifyListeners();
     return updated;
   });
 
@@ -1303,6 +1352,7 @@ class LibraryStore extends ChangeNotifier {
             currentPageInChapter: latest.currentPageInChapter,
             currentWordIndex: latest.currentWordIndex,
             currentAudioSeconds: latest.currentAudioSeconds,
+            lastPlayedAt: latest.lastPlayedAt,
           ),
         );
       });
@@ -1320,9 +1370,15 @@ class LibraryStore extends ChangeNotifier {
     (current) => _queueBookWrite(current.id, () async {
       await storage.delete(current.id);
       _books.removeWhere((entry) => entry.id == current.id);
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }),
   );
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
 }
 
 Future<List<String>> _hashAudioPartsInIsolate(List<String> partPaths) =>
