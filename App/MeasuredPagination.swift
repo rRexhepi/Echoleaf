@@ -169,7 +169,57 @@ extension View {
                 if phase == .interacting || phase == .decelerating { action() }
             }
         } else {
-            simultaneousGesture(DragGesture().onChanged { _ in action() })
+            self
+        }
+    }
+}
+
+/// iOS 17 has no scroll-phase callback. Observe the existing scroll view's
+/// pan, which handles both touch drags and pointer scroll input.
+struct ReaderLegacyScrollObserver: UIViewRepresentable {
+    let onInteraction: () -> Void
+
+    func makeUIView(context: Context) -> Observer {
+        let view = Observer()
+        view.isUserInteractionEnabled = false
+        view.onInteraction = onInteraction
+        return view
+    }
+
+    func updateUIView(_ view: Observer, context: Context) {
+        view.onInteraction = onInteraction
+    }
+
+    static func dismantleUIView(_ view: Observer, coordinator: ()) {
+        view.detach()
+    }
+
+    final class Observer: UIView {
+        var onInteraction: (() -> Void)?
+        private weak var scrollView: UIScrollView?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            detach()
+            guard window != nil else { return }
+            var parent = superview
+            while let view = parent {
+                if let scroll = view as? UIScrollView {
+                    scrollView = scroll
+                    scroll.panGestureRecognizer.addTarget(self, action: #selector(scrolled(_:)))
+                    return
+                }
+                parent = view.superview
+            }
+        }
+
+        func detach() {
+            scrollView?.panGestureRecognizer.removeTarget(self, action: #selector(scrolled(_:)))
+            scrollView = nil
+        }
+
+        @objc private func scrolled(_ gesture: UIPanGestureRecognizer) {
+            if gesture.state == .began || gesture.state == .changed { onInteraction?() }
         }
     }
 }

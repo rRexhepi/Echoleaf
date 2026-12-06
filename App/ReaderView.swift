@@ -164,6 +164,7 @@ struct ReaderView: View {
     @State var activeScrollParagraph: Int?
     @State private var scrollPosition = ReaderScrollPosition()
     @State private var scrollTargetWord: Int?
+    @State private var scrollSaveTask: Task<Void, Never>?
     @State private var didRestoreProgress = false
     @State private var readerDataLoaded = false
     @State private var readerChapters: [String: ReaderChapter] = [:]
@@ -352,6 +353,7 @@ struct ReaderView: View {
         }
         .onDisappear {
             paginationTask?.cancel()
+            scrollSaveTask?.cancel()
             saveReadingPosition()
             #if targetEnvironment(macCatalyst)
             audiobookHandoff?.setReaderModal(false, for: book.id)
@@ -1173,6 +1175,11 @@ struct ReaderView: View {
                         .frame(maxWidth: geometry.columnWidth, alignment: .leading)
                         .padding(.vertical, geometry.verticalPadding)
                         .frame(maxWidth: .infinity)
+                        .background {
+                            if #unavailable(iOS 18) {
+                                ReaderLegacyScrollObserver(onInteraction: markReaderScrollInteraction)
+                            }
+                        }
                     }
                 }
                 .coordinateSpace(name: "reader-scroll")
@@ -1182,6 +1189,14 @@ struct ReaderView: View {
                         segmentID: segment.id, paragraph: visible.key, offset: max(0, -visible.value.minY),
                         word: chapter.paragraphStarts[visible.key]
                     )
+                    guard didRestoreProgress else { return }
+                    scrollSaveTask?.cancel()
+                    scrollSaveTask = Task {
+                        do { try await Task.sleep(for: .milliseconds(400)) }
+                        catch { return }
+                        guard !paginated, selectedSegmentID == segment.id else { return }
+                        saveReadingPosition()
+                    }
                 }
                 .onChange(of: activeScrollParagraph, initial: true) { _, paragraph in
                     guard let paragraph, scrollTargetWord == nil else { return }
