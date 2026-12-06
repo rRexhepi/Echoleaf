@@ -223,6 +223,15 @@ AlignmentMap _makeAlignment() => AlignmentMap(
   ],
 );
 
+Future<void> _tapPageSurface(WidgetTester tester) async {
+  final pageRect = tester.getRect(find.byType(CurlPageView));
+  // Tap the open top page margin inside CurlPageView's middle horizontal band
+  // (avoids the 25% left/right edge turn zones, paragraph SelectableText,
+  // floating audio pill at bottom, and bottom progress footer).
+  await tester.tapAt(Offset(pageRect.center.dx, pageRect.top + 8));
+  await tester.pump();
+}
+
 void main() {
   tearDown(() {
     activeReaderSettings.value = const ReaderSettings();
@@ -270,12 +279,15 @@ void main() {
       final pageStateBefore = tester.state(find.byType(CurlPageView));
 
       // Tap middle of page to reveal bars + desktop rail.
-      await tester.tapAt(tester.getCenter(find.byType(ReaderScreen)));
-      await tester.pump();
+      await _tapPageSurface(tester);
 
       expect(find.byType(ReaderHeader), findsOneWidget);
       expect(find.byType(ReaderAudioBar), findsOneWidget);
       expect(find.byType(ReaderChapterRail), findsOneWidget);
+      expect(find.bySemanticsLabel('Back to library'), findsOneWidget);
+      expect(find.bySemanticsLabel('Reading settings'), findsOneWidget);
+      expect(find.bySemanticsLabel('Contents'), findsOneWidget);
+      expect(find.bySemanticsLabel('More options'), findsOneWidget);
       expect(find.text('The Selfish Giant'), findsOneWidget);
       expect(find.text('Aa'), findsOneWidget);
       expect(find.text('1×'), findsOneWidget);
@@ -288,8 +300,7 @@ void main() {
       expect(identical(pageStateBefore, pageStateShown), isTrue);
 
       // Tap middle again to hide bars + desktop rail.
-      await tester.tapAt(tester.getCenter(find.byType(CurlPageView)));
-      await tester.pump();
+      await _tapPageSurface(tester);
 
       expect(find.byType(ReaderHeader), findsNothing);
       expect(find.byType(ReaderAudioBar), findsNothing);
@@ -420,8 +431,7 @@ void main() {
       );
 
       // Reveal chrome.
-      await tester.tapAt(tester.getCenter(find.byType(ReaderScreen)));
-      await tester.pump();
+      await _tapPageSurface(tester);
 
       // Switch to Dark theme via activeReaderSettings -> Scaffold and Header update live.
       activeReaderSettings.value = activeReaderSettings.value.copyWith(
@@ -505,10 +515,10 @@ void main() {
       );
       await tester.pump();
 
-      await tester.tapAt(tester.getCenter(find.byType(ReaderScreen)));
-      await tester.pump();
+      await _tapPageSurface(tester);
       expect(find.text('No audiobook attached'), findsOneWidget);
       expect(find.text('Attach…'), findsOneWidget);
+      expect(find.bySemanticsLabel('Attach audiobook'), findsOneWidget);
 
       // Unaligned book with audio shows Align chip.
       final unalignedBook = _makeBook(
@@ -531,16 +541,100 @@ void main() {
         ),
       );
       await tester.pump();
-      await tester.tapAt(tester.getCenter(find.byType(ReaderScreen)));
-      await tester.pump();
+      await _tapPageSurface(tester);
       expect(find.text('Align'), findsOneWidget);
+      expect(find.bySemanticsLabel('Align audio with text'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
   testWidgets(
-    'short landscape and small windows render chrome and floating controls without overflow',
+    'ReaderShell, ReaderHeader, ReaderAudioBar, and floating controls never overflow on extreme short/narrow windows',
+    (tester) async {
+      final book = _makeBook(withAudio: true);
+      final player = _FakePlayer()..setPlaying(true);
+      addTearDown(player.dispose);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      for (final size in const [
+        Size(844, 360),
+        Size(667, 320),
+        Size(480, 300),
+        Size(340, 260),
+        Size(320, 200),
+      ]) {
+        await tester.binding.setSurfaceSize(size);
+        // Hidden chrome with floating audio pill.
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: Scaffold(
+              body: ReaderShell(
+                pageView: const ColoredBox(color: Color(0xFFF4EFE6)),
+                floatingAudio: ReaderFloatingAudioControl(
+                  player: player,
+                  palette: ReaderPalette.paper,
+                  isActiveAudioBook: true,
+                  onExpand: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'floating pill must not overflow at $size',
+        );
+
+        // Shown chrome with header + full audio panel.
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: Scaffold(
+              body: ReaderShell(
+                header: ReaderHeader(
+                  title: book.title,
+                  palette: ReaderPalette.paper,
+                  onBack: () {},
+                  onReaderSettings: () {},
+                  onChapters: () {},
+                  onOverflow: () {},
+                ),
+                pageView: const ColoredBox(color: Color(0xFFF4EFE6)),
+                audioBar: ReaderAudioBar(
+                  player: player,
+                  book: book,
+                  palette: ReaderPalette.paper,
+                  chapterLabel: 'Chapter 1',
+                  readAlongMode: ReadAlongMode.sentence,
+                  onReadAlongModeChanged: (_) {},
+                  hasAlignment: true,
+                  isAligning: false,
+                  onAttach: () {},
+                  onAlign: () {},
+                  onChapters: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'shown chrome must not overflow at $size',
+        );
+      }
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'ReaderScreen renders brief phone/landscape/desktop viewports without overflow and avoids keyboard inset resize',
     (tester) async {
       final storage = _InMemoryStorage();
       addTearDown(storage.cleanUp);
@@ -557,10 +651,11 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
       for (final size in const [
+        Size(412, 915),
+        Size(915, 412),
         Size(844, 360),
-        Size(667, 320),
-        Size(340, 260),
-        Size(480, 300),
+        Size(1280, 800),
+        Size(1920, 1080),
       ]) {
         await tester.binding.setSurfaceSize(size);
         await tester.pumpWidget(
@@ -591,8 +686,9 @@ void main() {
         );
 
         // Toggle chrome on and verify full audio panel + header do not overflow.
-        await tester.tapAt(tester.getCenter(find.byType(ReaderScreen)));
-        await tester.pump();
+        await _tapPageSurface(tester);
+        expect(find.byType(ReaderHeader), findsOneWidget);
+        expect(find.byType(ReaderAudioBar), findsOneWidget);
         expect(
           tester.takeException(),
           isNull,

@@ -196,11 +196,12 @@ class ReaderFloatingAudioControl extends StatelessWidget {
                                 ),
                               ),
                             ),
-                            Tooltip(
-                              message: 'Show audio controls',
-                              child: Semantics(
-                                button: true,
-                                label: 'Show audio controls',
+                            Semantics(
+                              button: true,
+                              label: 'Show audio controls',
+                              excludeSemantics: true,
+                              child: Tooltip(
+                                message: 'Show audio controls',
                                 child: Material(
                                   color: Colors.transparent,
                                   shape: const CircleBorder(),
@@ -250,11 +251,12 @@ class _FloatingSkipBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Semantics(
-        button: true,
-        label: tooltip,
+    return Semantics(
+      button: true,
+      label: tooltip,
+      excludeSemantics: true,
+      child: Tooltip(
+        message: tooltip,
         child: Material(
           color: Colors.transparent,
           shape: const CircleBorder(),
@@ -296,45 +298,49 @@ class _SwitchToAudiobookBar extends StatelessWidget {
         : (activeBookPlaying
               ? 'Another audiobook is playing'
               : 'Another audiobook is paused');
-    return Material(
-      color: palette.chrome,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-          decoration: BoxDecoration(
-            border: Border(top: BorderSide(color: palette.line, width: 0.5)),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.play_circle_filled, size: 24, color: palette.accent),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'Play this audiobook',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: palette.ink,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
+    return Semantics(
+      button: true,
+      label: 'Play this audiobook',
+      child: Material(
+        color: palette.chrome,
+        child: InkWell(
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+            decoration: BoxDecoration(
+              border: Border(top: BorderSide(color: palette.line, width: 0.5)),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.play_circle_filled, size: 24, color: palette.accent),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Play this audiobook',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: palette.ink,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 1),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: palette.muted, fontSize: 12),
-                    ),
-                  ],
+                      const SizedBox(height: 1),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: palette.muted, fontSize: 12),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -378,31 +384,36 @@ class _AttachAudiobookBar extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 10),
-                  Material(
-                    color: palette.accent,
-                    borderRadius: BorderRadius.circular(18),
-                    child: InkWell(
+                  Semantics(
+                    button: true,
+                    label: 'Attach audiobook',
+                    excludeSemantics: true,
+                    child: Material(
+                      color: palette.accent,
                       borderRadius: BorderRadius.circular(18),
-                      onTap: onTap,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 7,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.add, size: 16, color: palette.background),
-                            const SizedBox(width: 4),
-                            Text(
-                              'Attach…',
-                              style: TextStyle(
-                                color: palette.background,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(18),
+                        onTap: onTap,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 7,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.add, size: 16, color: palette.background),
+                              const SizedBox(width: 4),
+                              Text(
+                                'Attach…',
+                                style: TextStyle(
+                                  color: palette.background,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -667,25 +678,30 @@ class _FullAudioPanel extends StatelessWidget {
     required int maxMs,
     required int valMs,
   }) {
-    return SizedBox(
-      height: 24,
-      child: SliderTheme(
-        data: SliderTheme.of(context).copyWith(
-          activeTrackColor: palette.accent,
-          inactiveTrackColor: palette.line,
-          thumbColor: palette.accent,
-          overlayColor: palette.accent.withValues(alpha: 0.16),
-          trackHeight: 4,
-          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-          overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-        ),
-        child: Slider(
-          min: 0,
-          max: maxMs.toDouble(),
-          value: valMs.toDouble(),
-          onChanged: player.isReady
-              ? (v) => player.seekSeconds(v / 1000.0)
-              : null,
+    return Semantics(
+      label: 'Audiobook position',
+      child: SizedBox(
+        height: 24,
+        child: SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            activeTrackColor: palette.accent,
+            inactiveTrackColor: palette.line,
+            thumbColor: palette.accent,
+            overlayColor: palette.accent.withValues(alpha: 0.16),
+            trackHeight: 4,
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+          ),
+          child: Slider(
+            min: 0,
+            max: maxMs.toDouble(),
+            value: valMs.toDouble(),
+            semanticFormatterCallback: (v) =>
+                formatDuration(Duration(milliseconds: v.round())),
+            onChanged: player.isReady
+                ? (v) => player.seekSeconds(v / 1000.0)
+                : null,
+          ),
         ),
       ),
     );
@@ -734,11 +750,12 @@ class _CirclePlayBtn extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final label = player.isPlaying ? 'Pause' : 'Play';
-    return Tooltip(
-      message: label,
-      child: Semantics(
-        button: true,
-        label: label,
+    return Semantics(
+      button: true,
+      label: label,
+      excludeSemantics: true,
+      child: Tooltip(
+        message: label,
         child: Material(
           color: palette.accent,
           shape: const CircleBorder(),
@@ -780,11 +797,12 @@ class _PanelSkipBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Semantics(
-        button: true,
-        label: tooltip,
+    return Semantics(
+      button: true,
+      label: tooltip,
+      excludeSemantics: true,
+      child: Tooltip(
+        message: tooltip,
         child: Material(
           color: Colors.transparent,
           shape: const CircleBorder(),
@@ -873,13 +891,18 @@ class _ActionChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
+    return Semantics(
+      button: true,
+      label: label,
+      excludeSemantics: true,
+      child: Material(
+        color: Colors.transparent,
         borderRadius: BorderRadius.circular(16),
-        onTap: onTap,
-        child: _PanelChipSurface(label: label, palette: palette),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onTap,
+          child: _PanelChipSurface(label: label, palette: palette),
+        ),
       ),
     );
   }
@@ -926,10 +949,15 @@ class _SpeedChip extends StatelessWidget {
             ),
           ),
       ],
-      child: _PanelChipSurface(
-        label: _formatSpeed(player.rate),
-        palette: palette,
-        active: nonDefault,
+      child: Semantics(
+        button: true,
+        label: 'Playback speed ${_formatSpeed(player.rate)}',
+        excludeSemantics: true,
+        child: _PanelChipSurface(
+          label: _formatSpeed(player.rate),
+          palette: palette,
+          active: nonDefault,
+        ),
       ),
     );
   }
@@ -969,10 +997,15 @@ class _SleepChip extends StatelessWidget {
             child: Text(l, style: TextStyle(color: palette.ink)),
           ),
       ],
-      child: _PanelChipSurface(
-        label: label,
-        palette: palette,
-        active: player.hasSleepTimer,
+      child: Semantics(
+        button: true,
+        label: 'Sleep timer $label',
+        excludeSemantics: true,
+        child: _PanelChipSurface(
+          label: label,
+          palette: palette,
+          active: player.hasSleepTimer,
+        ),
       ),
     );
   }
@@ -1046,19 +1079,24 @@ class _ReadAlongChip extends StatelessWidget {
           ),
         ),
       ],
-      child: _PanelChipSurface(
-        label: _labelFor(mode),
-        palette: palette,
-        leading: isAligning
-            ? SizedBox(
-                width: 12,
-                height: 12,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation(palette.accent),
-                ),
-              )
-            : null,
+      child: Semantics(
+        button: true,
+        label: 'Read-along highlight ${_labelFor(mode)}',
+        excludeSemantics: true,
+        child: _PanelChipSurface(
+          label: _labelFor(mode),
+          palette: palette,
+          leading: isAligning
+              ? SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    valueColor: AlwaysStoppedAnimation(palette.accent),
+                  ),
+                )
+              : null,
+        ),
       ),
     );
   }
@@ -1077,26 +1115,31 @@ class _AlignChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
+    return Semantics(
+      button: true,
+      label: isAligning ? 'Aligning audio' : 'Align audio with text',
+      excludeSemantics: true,
+      child: Material(
+        color: Colors.transparent,
         borderRadius: BorderRadius.circular(16),
-        onTap: isAligning ? null : onTap,
-        child: _PanelChipSurface(
-          label: isAligning ? 'Aligning…' : 'Align',
-          palette: palette,
-          emphasized: true,
-          leading: isAligning
-              ? SizedBox(
-                  width: 12,
-                  height: 12,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    valueColor: AlwaysStoppedAnimation(palette.background),
-                  ),
-                )
-              : Icon(Icons.auto_awesome, size: 13, color: palette.background),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: isAligning ? null : onTap,
+          child: _PanelChipSurface(
+            label: isAligning ? 'Aligning…' : 'Align',
+            palette: palette,
+            emphasized: true,
+            leading: isAligning
+                ? SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation(palette.background),
+                    ),
+                  )
+                : Icon(Icons.auto_awesome, size: 13, color: palette.background),
+          ),
         ),
       ),
     );
