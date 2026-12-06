@@ -1524,6 +1524,7 @@ struct ReaderView: View {
             palette: readerPalette,
             typography: chapter?.style(for: paragraphIndex, using: readerGeometry?.typography ?? readerTypography)
                 ?? readerTypography,
+            menuWidth: readerGeometry?.paragraphMenuWidth ?? 0,
             startsParagraph: chunkWordOffset == 0,
             isChapterFirst: paragraphIndex == chapter?.firstBodyParagraph,
             onToggleChrome: toggleReaderChrome,

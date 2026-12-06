@@ -115,6 +115,7 @@ struct ReaderGeometry: Sendable {
     var columnWidth: CGFloat {
         max(1, min(area.width - 2 * horizontalMargin, Self.averageCharacterWidth(in: typography.font) * 65))
     }
+    var paragraphMenuWidth: CGFloat { min(44, max(0, (area.width - columnWidth) / 2)) }
     var availableHeight: CGFloat { max(1, area.height - audioClearance - 2 * verticalPadding - 4) }
 
     static func averageCharacterWidth(in font: UIFont) -> CGFloat {

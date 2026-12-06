@@ -32,6 +32,7 @@ struct ParagraphRow: View {
     let annotations: [Annotation]
     let palette: ReaderPalette
     let typography: ReaderBodyStyle
+    let menuWidth: CGFloat
     let startsParagraph: Bool
     let isChapterFirst: Bool
     let onToggleChrome: () -> Void
@@ -106,12 +107,11 @@ struct ParagraphRow: View {
                     makeMenu: paragraphMenu, tint: UIColor(palette.muted),
                     hovered: hoveringText || hoveringMenu, anchor: paragraphMenuAnchor
                 )
-                // Use the gutter, and stop at the next row if this
-                // paragraph is shorter than a full control.
-                .frame(width: 44, height: min(44, geometry.size.height))
+                // Fit within the page margin and stop at the next row.
+                .frame(width: geometry.size.width, height: min(44, geometry.size.height))
                 .onHover { hoveringMenu = $0 }
             }
-            .frame(width: 44)
+            .frame(width: menuWidth)
             .alignmentGuide(.trailing) { $0[.leading] }
         }
         #endif
