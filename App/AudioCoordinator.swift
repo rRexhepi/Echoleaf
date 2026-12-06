@@ -52,6 +52,7 @@ final class AudioCoordinator {
     #if os(iOS) && !targetEnvironment(macCatalyst)
     var isCarPlayConnected = false
     private(set) var isCarPlayPlayback = false
+    private(set) var pendingCarPlayBookID: UUID?
     #endif
 
     init() {
@@ -96,8 +97,13 @@ final class AudioCoordinator {
         disarmShadowing()
         if let chapterStart { engine.seek(to: chapterStart) }
         if engine.state != .playing { try engine.play() }
+        if !isCarPlayPlayback { pendingCarPlayBookID = book.id }
         isCarPlayPlayback = true
         return true
+    }
+
+    func finishCarPlayHandoff() {
+        pendingCarPlayBookID = nil
     }
     #endif
 
@@ -242,6 +248,7 @@ final class AudioCoordinator {
         loadedCoverData = nil
         #if os(iOS) && !targetEnvironment(macCatalyst)
         isCarPlayPlayback = false
+        pendingCarPlayBookID = nil
         #endif
     }
 
@@ -256,6 +263,7 @@ final class AudioCoordinator {
             progressBook = nil
             #if os(iOS) && !targetEnvironment(macCatalyst)
             isCarPlayPlayback = false
+            pendingCarPlayBookID = nil
             #endif
             loadFailureMessage = nil
             loadFailureBookID = nil

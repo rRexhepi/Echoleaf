@@ -26,6 +26,9 @@ struct LibraryView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(AlignmentCoordinator.self) private var alignment
     @Environment(AudioCoordinator.self) private var audio
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    @Environment(\.scenePhase) private var scenePhase
+    #endif
     @Query private var books: [Book]
     @AppStorage("inkandecho.librarySort") private var librarySortRaw: String = LibrarySort.lastRead.rawValue
     @State private var selectedBook: Book?
@@ -47,6 +50,11 @@ struct LibraryView: View {
             .onAppear {
                 restoreLastBookIfNeeded()
             }
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { restoreCarPlayBookIfNeeded() }
+            }
+            #endif
             .onChange(of: selectedBook) { _, newValue in
                 if let book = newValue {
                     lastOpenedBookID = book.id.uuidString
@@ -118,7 +126,7 @@ struct LibraryView: View {
                 .navigationTitle("Library")
                 .navigationBarTitleDisplayMode(.large)
                 .navigationDestination(item: $selectedBook) { book in
-                    ReaderView(book: book)
+                    ReaderView(book: book).id(book.id)
                 }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -360,12 +368,26 @@ struct LibraryView: View {
     }
 
     private func restoreLastBookIfNeeded() {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if restoreCarPlayBookIfNeeded() { return }
+        #endif
         guard selectedBook == nil,
               !lastOpenedBookID.isEmpty,
               let uuid = UUID(uuidString: lastOpenedBookID),
               let match = books.first(where: { $0.id == uuid }) else { return }
         selectedBook = match
     }
+
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    @discardableResult
+    private func restoreCarPlayBookIfNeeded() -> Bool {
+        guard let id = audio.pendingCarPlayBookID,
+              let book = books.first(where: { $0.id == id }) else { return false }
+        selectedBook = book
+        audio.finishCarPlayHandoff()
+        return true
+    }
+    #endif
 }
 
 /// Now-playing bar pinned to the bottom of the library. Tapping the bar opens
