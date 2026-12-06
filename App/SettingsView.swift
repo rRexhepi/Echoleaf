@@ -78,11 +78,6 @@ enum AppSettings {
     /// re-applied by `AudioCoordinator.load` so a relaunch (fresh engine at
     /// 1×) resumes at the listener's speed. Same key on the Flutter build.
     static let playbackRateKey = "inkandecho.playbackRate"
-    /// Aa ladder step for the reading body (index into
-    /// `BodyTextMetrics.bodySizes`). Unset = `BodyTextMetrics.defaultStep`,
-    /// which snaps Dynamic Type's scaled 17 to the ladder.
-    static let typographyStepKey = ReaderSettingsMigration.legacySizeStepKey
-
     static func defaultHighlightColor() -> AnnotationColor {
         let raw = UserDefaults.standard.string(forKey: defaultHighlightColorKey) ?? AnnotationColor.amber.rawValue
         return AnnotationColor(rawValue: raw) ?? .amber
@@ -408,45 +403,6 @@ private struct TipGroup: View {
 
     private func formattedTotal(for quantity: Int) -> String {
         (product.price * Decimal(quantity)).formatted(product.priceFormatStyle)
-    }
-}
-
-/// Compatibility control for the reader entry points being switched to ReaderTypographySheet.
-struct TypographyStepper: View {
-    @AppStorage(AppSettings.typographyStepKey) private var step: Int = BodyTextMetrics.defaultStep
-
-    private var clampedStep: Int {
-        min(max(0, step), BodyTextMetrics.bodySizes.count - 1)
-    }
-
-    var body: some View {
-        HStack(spacing: 10) {
-            stepButton(delta: -1, glyphSize: 14, label: "Smaller text")
-            Text("\(Int(BodyTextMetrics.bodySizes[clampedStep])) pt")
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(Theme.inkMuted)
-                .monospacedDigit()
-                .frame(minWidth: 42)
-            stepButton(delta: +1, glyphSize: 21, label: "Larger text")
-        }
-    }
-
-    private func stepButton(delta: Int, glyphSize: CGFloat, label: String) -> some View {
-        let target = clampedStep + delta
-        return Button {
-            step = target
-        } label: {
-            Text("A")
-                .font(.system(size: glyphSize, design: .serif))
-                .foregroundStyle(Theme.ink)
-                .frame(width: 44, height: 36)
-                .background(Theme.canvasDeep.opacity(0.5))
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .disabled(!BodyTextMetrics.bodySizes.indices.contains(target))
-        .accessibilityLabel(label)
     }
 }
 

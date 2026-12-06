@@ -11,7 +11,7 @@ struct ReaderTypographySheet: View {
     @ScaledMetric(relativeTo: .body) private var fontPreviewSize = 17.0
 
     private var systemScheme: ColorScheme { sceneScheme ?? inheritedScheme }
-    private var colors: ThemeSample { ThemeSample(preferences.theme, scheme: systemScheme) }
+    private var colors: ReaderPalette { ReaderPalette(theme: preferences.theme, scheme: systemScheme) }
 
     var body: some View {
         NavigationStack {
@@ -51,7 +51,7 @@ struct ReaderTypographySheet: View {
     private var themePicker: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: themeCellWidth), spacing: 8)], spacing: 10) {
             ForEach(ReaderTheme.allCases) { theme in
-                let sample = ThemeSample(theme, scheme: systemScheme)
+                let sample = ReaderPalette(theme: theme, scheme: systemScheme)
                 let selected = preferences.theme == theme
 
                 Button {
@@ -196,37 +196,5 @@ struct ReaderTypographySheet: View {
 
     private func binding<Value>(_ path: ReferenceWritableKeyPath<ReaderPreferences, Value>) -> Binding<Value> {
         Binding(get: { preferences[keyPath: path] }, set: { preferences[keyPath: path] = $0 })
-    }
-}
-
-private struct ThemeSample {
-    let paper: Color
-    let ink: Color
-    let accent: Color
-    let isDark: Bool
-
-    init(_ theme: ReaderTheme, scheme: ColorScheme) {
-        let resolved = theme == .system ? (scheme == .dark ? ReaderTheme.dark : .paper) : theme
-        isDark = resolved == .dark || resolved == .black
-        switch resolved {
-        case .paper, .system:
-            (paper, ink, accent) = (Self.rgb(0xF4EFE6), Self.rgb(0x1F1A14), Self.rgb(0x8B5A2B))
-        case .white:
-            (paper, ink, accent) = (.white, Self.rgb(0x1A1A1A), Self.rgb(0x8B5A2B))
-        case .sepia:
-            (paper, ink, accent) = (Self.rgb(0xEADCC8), Self.rgb(0x2B2118), Self.rgb(0x7A4B22))
-        case .dark:
-            (paper, ink, accent) = (Self.rgb(0x141210), Self.rgb(0xE6DFD5), Self.rgb(0xD4A15A))
-        case .black:
-            (paper, ink, accent) = (.black, Self.rgb(0xDCD5CA), Self.rgb(0xD4A15A))
-        }
-    }
-
-    private static func rgb(_ value: UInt32) -> Color {
-        Color(
-            red: Double((value >> 16) & 0xFF) / 255,
-            green: Double((value >> 8) & 0xFF) / 255,
-            blue: Double(value & 0xFF) / 255
-        )
     }
 }

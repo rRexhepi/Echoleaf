@@ -54,6 +54,7 @@ struct ReaderPalette {
     let wordTint: UIColor
     let wordInk: UIColor?
     let sentenceUnderline: UIColor
+    let isDark: Bool
 
     init(theme: ReaderTheme, scheme: ColorScheme) {
         let resolved = theme == .system ? (scheme == .dark ? ReaderTheme.dark : .paper) : theme
@@ -96,6 +97,7 @@ struct ReaderPalette {
         self.wordTint = Self.uiColor(word)
         self.wordInk = wordInk.map { Self.uiColor($0) }
         self.sentenceUnderline = Self.uiColor(underline)
+        self.isDark = wordInk != nil
     }
 
     private static func uiColor(_ rgb: UInt32, opacity: CGFloat = 1) -> UIColor {
