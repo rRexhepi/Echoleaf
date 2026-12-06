@@ -356,6 +356,48 @@ void main() {
         ),
       );
 
+  testWidgets('chapter time follows the reading position while paused', (
+    tester,
+  ) async {
+    const segments = [
+      TextSegment(id: 'ch1', title: 'Chapter 1', text: 'One two three four.'),
+    ];
+    final alignment = AlignmentMap(
+      words: const [
+        WordAnchor(
+          segmentId: 'ch1',
+          wordIndex: 0,
+          startSeconds: 0,
+          endSeconds: 1,
+          confidence: 1,
+        ),
+        WordAnchor(
+          segmentId: 'ch1',
+          wordIndex: 3,
+          startSeconds: 599,
+          endSeconds: 600,
+          confidence: 1,
+        ),
+      ],
+      sentences: const [],
+      createdAt: DateTime.utc(2026),
+      modelIdentifier: 'test',
+    );
+    await tester.pumpWidget(wrapReader(ReaderScreen(
+      store: store,
+      book: makeBook(segments),
+      player: player,
+      initialAlignment: alignment,
+      pageTurnMode: PageTurnMode.none,
+    )));
+    player.setPosition(const Duration(minutes: 8));
+    await tester.pump();
+    expect(find.text('10 min left in chapter'), findsOneWidget);
+    player.setPlaying(true);
+    await tester.pump();
+    expect(find.text('2 min left in chapter'), findsOneWidget);
+  });
+
   testWidgets(
       'default readAlongMode is sentence and paints the Paper underline',
       (tester) async {

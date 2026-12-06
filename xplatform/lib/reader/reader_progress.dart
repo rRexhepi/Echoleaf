@@ -156,11 +156,12 @@ class _ReaderProgressFooterState extends State<_ReaderProgressFooter> {
     final position = (player?.position.inMilliseconds ?? 0) / 1000;
     final chapterFraction = wordCount == 0 ? 0.0 : word / wordCount;
     final duration = bounds.end - bounds.start;
-    final inChapter =
+    final isListeningInChapter =
+        player?.isPlaying == true &&
         player?.isReady == true &&
         position >= bounds.start &&
         position <= bounds.end;
-    final remaining = inChapter
+    final remaining = isListeningInChapter
         ? bounds.end - position
         : duration * (1 - chapterFraction);
     final rate = player?.rate ?? 1.0;
