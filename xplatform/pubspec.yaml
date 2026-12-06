@@ -82,6 +82,9 @@ dependencies:
   # Pin 6.3.2 so pubspec.lock keeps the existing Flutter >=3.38.4 floor
   # (6.3.3 raised its Flutter SDK floor to >=3.41.0).
   url_launcher: 6.3.2
+  # Pure-Dart TeX-pattern hyphenation engine for offline English soft-hyphen
+  # insertion in justified paragraphs.
+  hyphenation: ^1.0.2
 
 dev_dependencies:
   flutter_test:

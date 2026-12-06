@@ -6,7 +6,9 @@ import 'dart:math' as math;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/foundation.dart' show ValueListenable, visibleForTesting;
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -32,6 +34,7 @@ import 'audio_sheet.dart';
 import 'curl_page_view.dart';
 import 'page_turn_mode.dart';
 import 'paginator.dart';
+import 'paragraph_typography.dart';
 import 'read_along_tracker.dart';
 import 'reader_layout.dart';
 import 'reader_settings.dart';
@@ -1799,34 +1802,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
-  PagedParagraph? _pagedItemAt(
+  Future<void> _onParagraphLongPress(
     int segIdx,
-    int pageIdxInChapter,
-    int pIndexInPage,
-  ) {
-    final pages = _activeSegmentPages[segIdx];
-    if (pages == null ||
-        pageIdxInChapter < 0 ||
-        pageIdxInChapter >= pages.length) {
-      return null;
-    }
-    final items = pages[pageIdxInChapter].items;
-    if (pIndexInPage < 0 || pIndexInPage >= items.length) return null;
-    return items[pIndexInPage];
-  }
-
-  Future<void> _onParagraphLongPress(int segIdx, int pageIdxInChapter,
-      int pIndexInPage, String text, Offset globalPos) async {
+    PagedParagraph item,
+    Offset globalPos,
+  ) async {
     final segment = _book.segments[segIdx];
     final segId = segment.id;
-    final item = _pagedItemAt(segIdx, pageIdxInChapter, pIndexInPage);
-    if (item == null) return;
     final paragraphs = _paragraphsForSegment(segment);
     final sourceParagraphIndex = item.paragraphIndex;
-    final sourceParagraphText =
-        (sourceParagraphIndex >= 0 && sourceParagraphIndex < paragraphs.length)
-            ? paragraphs[sourceParagraphIndex].text
-            : text;
+    final palette = resolveReaderPalette(
+      activeReaderSettings.value.theme,
+      MediaQuery.platformBrightnessOf(context),
+    );
 
     _ParaAction? action;
     _paragraphMenuOpen = true;
@@ -1835,6 +1823,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
         context: context,
         anchor: globalPos,
         hasAlignment: _alignment != null,
+        defaultHighlightColor: widget.defaultHighlightColor,
+        palette: palette,
         existing: _annotationsForChunkMenu(
           _annotations,
           segId,
@@ -1848,8 +1838,26 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _paragraphMenuOpen = false;
     }
     if (action == null || !mounted) return;
+    await _applyParagraphAction(segIdx, item, action);
+  }
 
-    final colors = context.colors;
+  /// Executes a whole-paragraph [_ParaAction] directly on [item] so both
+  /// paginated `_PageView` and scroll mode share one path for menus, desktop
+  /// right-click/hover triggers, keyboard shortcuts, and screen-reader actions.
+  Future<void> _applyParagraphAction(
+    int segIdx,
+    PagedParagraph item,
+    _ParaAction action,
+  ) async {
+    final segment = _book.segments[segIdx];
+    final segId = segment.id;
+    final paragraphs = _paragraphsForSegment(segment);
+    final sourceParagraphIndex = item.paragraphIndex;
+    final sourceParagraphText =
+        (sourceParagraphIndex >= 0 && sourceParagraphIndex < paragraphs.length)
+            ? paragraphs[sourceParagraphIndex].text
+            : item.text;
+
     final id = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
     switch (action.type) {
       case _ParaActionType.highlight:
@@ -1858,7 +1866,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           segmentId: segId,
           paragraphIndex: sourceParagraphIndex,
           kind: AnnotationKind.highlight,
-          color: action.color!,
+          color: action.color ?? widget.defaultHighlightColor,
           quote: sourceParagraphText,
           createdAt: DateTime.now().toUtc(),
         ));
@@ -1886,14 +1894,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
             segmentId: segId,
             paragraphIndex: sourceParagraphIndex,
             kind: AnnotationKind.note,
-            color: HighlightColor.amber,
+            color: widget.defaultHighlightColor,
             quote: sourceParagraphText,
             note: note,
             createdAt: DateTime.now().toUtc(),
           ));
         }
+      case _ParaActionType.copy:
+        await Clipboard.setData(ClipboardData(text: sourceParagraphText));
+        return;
       case _ParaActionType.play:
         await _seekToParagraph(segment, item.startWordIndex);
+        return;
       case _ParaActionType.playNeedsAlign:
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1908,38 +1920,39 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   ),
           ),
         );
+        return;
       case _ParaActionType.remove:
         if (action.annotationId != null) {
           await _annotations.remove(action.annotationId!);
         }
     }
-    setState(() {}); // rerender to apply highlight color
-    // Suppress unused colors warning
-    colors.canvas;
+    if (!mounted) return;
+    setState(() {});
   }
 
-  // Called from the in-text selection toolbar (Highlight / Note).
-  // start / end are chunk-local char offsets inside paragraphText. Convert to
+  // Called from the in-text selection menu (Highlight / Add note / Copy).
+  // `start` / `end` are clean source chunk-local UTF-16 char offsets inside
+  // `item.text` (already mapped back from display offsets). Convert to
   // source-paragraph coordinates so selections survive re-pagination across
-  // geometry, spread, chrome, and text-scale changes.
+  // geometry, spread, chrome, typography, and text-scale changes.
   Future<void> _onSelectionAction(
     int segIdx,
-    int pageIdxInChapter,
-    int pIndexInPage,
-    String paragraphText,
+    PagedParagraph item,
     int start,
     int end,
-    _ParaActionType type,
-  ) async {
-    if (start >= end) return;
+    _ParaActionType type, {
+    HighlightColor? color,
+  }) async {
+    final safeStart = start.clamp(0, item.text.length);
+    final safeEnd = end.clamp(safeStart, item.text.length);
+    if (safeStart >= safeEnd) return;
     final segment = _book.segments[segIdx];
     final segId = segment.id;
-    final item = _pagedItemAt(segIdx, pageIdxInChapter, pIndexInPage);
-    if (item == null) return;
     final sourceParagraphIndex = item.paragraphIndex;
-    final paraStart = item.chunkCharOffset + start;
-    final paraEnd = item.chunkCharOffset + end;
-    final quote = paragraphText.substring(start, end);
+    final paraStart = item.chunkCharOffset + safeStart;
+    final paraEnd = item.chunkCharOffset + safeEnd;
+    final quote = item.text.substring(safeStart, safeEnd);
+    final highlightColor = color ?? widget.defaultHighlightColor;
     final id = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
 
     switch (type) {
@@ -1949,7 +1962,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           segmentId: segId,
           paragraphIndex: sourceParagraphIndex,
           kind: AnnotationKind.highlight,
-          color: widget.defaultHighlightColor,
+          color: highlightColor,
           quote: quote,
           quoteStart: paraStart,
           quoteEnd: paraEnd,
@@ -1970,7 +1983,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
             segmentId: segId,
             paragraphIndex: sourceParagraphIndex,
             kind: AnnotationKind.note,
-            color: widget.defaultHighlightColor,
+            color: highlightColor,
             quote: quote,
             quoteStart: paraStart,
             quoteEnd: paraEnd,
@@ -1978,12 +1991,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
             createdAt: DateTime.now().toUtc(),
           ));
         }
+      case _ParaActionType.copy:
+        await Clipboard.setData(ClipboardData(text: quote));
+        return;
       case _ParaActionType.bookmark:
       case _ParaActionType.play:
       case _ParaActionType.playNeedsAlign:
       case _ParaActionType.remove:
-        // Selection toolbar only offers highlight + note; the rest live
-        // on the ... button for the whole paragraph.
         break;
     }
     if (!mounted) return;
@@ -2391,45 +2405,50 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 metrics: metrics,
                 palette: palette,
               ),
-            for (var pIdx = startIdx; pIdx < paragraphs.length; pIdx++)
-              _buildReaderParagraphRow(
-                item: PagedParagraph(
+            for (var pIdx = startIdx; pIdx < paragraphs.length; pIdx++) ...[
+              () {
+                final item = PagedParagraph(
                   text: paragraphs[pIdx].text,
                   paragraphIndex: pIdx,
                   startWordIndex: paragraphs[pIdx].startWordIndex,
                   wordCount: tokenizeWords(paragraphs[pIdx].text).length,
-                ),
-                segmentId: seg.id,
-                opening: opening,
-                metrics: metrics,
-                palette: palette,
-                colors: colors,
-                annotations: _annotations,
-                segmentParagraphs: paragraphs,
-                readAlongController: _readAlongController,
-                onSelectionActiveChanged: _onSelectionActiveChanged,
-                isContinuationStart: false,
-                isContinuationEnd: false,
-                isLast: pIdx == paragraphs.length - 1,
-                onMenu: (globalPos) => _onParagraphLongPress(
-                  _segmentIndex,
-                  0,
-                  pIdx,
-                  paragraphs[pIdx].text,
-                  globalPos,
-                ),
-                onTap: _toggleReaderChrome,
-                onSelectionAction: (type, start, end, quote) =>
-                    _onSelectionAction(
-                  _segmentIndex,
-                  0,
-                  pIdx,
-                  paragraphs[pIdx].text,
-                  start,
-                  end,
-                  type,
-                ),
-              ),
+                );
+                return _buildReaderParagraphRow(
+                  item: item,
+                  segmentId: seg.id,
+                  opening: opening,
+                  metrics: metrics,
+                  palette: palette,
+                  colors: colors,
+                  annotations: _annotations,
+                  segmentParagraphs: paragraphs,
+                  readAlongController: _readAlongController,
+                  onSelectionActiveChanged: _onSelectionActiveChanged,
+                  hasAlignment: _alignment != null,
+                  defaultHighlightColor: widget.defaultHighlightColor,
+                  isContinuationStart: false,
+                  isContinuationEnd: false,
+                  isLast: pIdx == paragraphs.length - 1,
+                  onMenu: (globalPos) => _onParagraphLongPress(
+                    _segmentIndex,
+                    item,
+                    globalPos,
+                  ),
+                  onDirectAction: (action) =>
+                      _applyParagraphAction(_segmentIndex, item, action),
+                  onTap: _toggleReaderChrome,
+                  onSelectionAction: (type, start, end, quote, color) =>
+                      _onSelectionAction(
+                    _segmentIndex,
+                    item,
+                    start,
+                    end,
+                    type,
+                    color: color,
+                  ),
+                );
+              }(),
+            ],
           ],
         ),
       ),
@@ -2552,11 +2571,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
             segmentParagraphs: _paragraphsForSegment(seg),
             readAlongController: _readAlongController,
             onSelectionActiveChanged: _onSelectionActiveChanged,
-            onParagraphLongPress: (pIdx, text, globalPos) =>
-                _onParagraphLongPress(m.seg, pageIdx, pIdx, text, globalPos),
+            hasAlignment: _alignment != null,
+            defaultHighlightColor: widget.defaultHighlightColor,
+            onParagraphLongPress: (item, globalPos) =>
+                _onParagraphLongPress(m.seg, item, globalPos),
+            onParagraphAction: (item, action) =>
+                _applyParagraphAction(m.seg, item, action),
             onBodyTap: _handleBodyTap,
-            onSelectionAction: (pIdx, text, start, end, type) =>
-                _onSelectionAction(m.seg, pageIdx, pIdx, text, start, end, type),
+            onSelectionAction: (item, start, end, type, color) =>
+                _onSelectionAction(m.seg, item, start, end, type, color: color),
           ),
           if (side != LeafSide.single)
             _SpreadSpineGutter(side: side, palette: palette),
