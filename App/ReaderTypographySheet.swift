@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ReaderTypographySheet: View {
     var preferences: ReaderPreferences
@@ -14,6 +15,16 @@ struct ReaderTypographySheet: View {
     private var colors: ReaderPalette { ReaderPalette(theme: preferences.theme, scheme: systemScheme) }
 
     var body: some View {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            content
+                .presentationDetents([.medium, .large])
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -106,18 +117,23 @@ struct ReaderTypographySheet: View {
     }
 
     private var sizeSlider: some View {
-        HStack(spacing: 12) {
+        let points = Double(preferences.scaledSize)
+        let pointLabel = points.formatted(.number.precision(.fractionLength(0...1)))
+        let accessibleValue: LocalizedStringKey = points == preferences.size
+            ? "\(pointLabel) points"
+            : "\(pointLabel) points with Dynamic Type"
+        return HStack(spacing: 12) {
             Text("A")
                 .font(.subheadline)
                 .accessibilityHidden(true)
             Slider(value: binding(\.size), in: ReaderPreferences.sizeRange, step: 1) {
                 Text("Text size")
             }
-            .accessibilityValue("\(preferences.size.formatted()) points")
+            .accessibilityValue(Text(accessibleValue))
             Text("A")
                 .font(.title2)
                 .accessibilityHidden(true)
-            Text("\(preferences.size.formatted()) pt")
+            Text("\(pointLabel) pt")
                 .font(.caption.monospacedDigit())
                 .accessibilityHidden(true)
         }

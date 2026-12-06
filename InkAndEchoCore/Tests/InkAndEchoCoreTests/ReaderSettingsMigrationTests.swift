@@ -32,6 +32,7 @@ struct ReaderSettingsMigrationTests {
         try withDefaults { defaults in
             let keys = ReaderSettingsMigration.self
             keys.migrate(in: defaults)
+            defaults.set(true, forKey: "inkandecho.hasCompletedOnboarding")
             defaults.set("dark", forKey: keys.legacyThemeKey)
             keys.migrate(in: defaults)
 
@@ -40,6 +41,31 @@ struct ReaderSettingsMigrationTests {
             #expect(defaults.object(forKey: keys.paginatedKey) == nil)
             #expect(keys.defaultSize(isPhone: true) == 18)
             #expect(keys.defaultSize(isPhone: false) == 19)
+        }
+    }
+
+    @Test func existingInstallWithoutExplicitAppThemeKeepsSystem() throws {
+        try withDefaults { defaults in
+            let keys = ReaderSettingsMigration.self
+            defaults.set(true, forKey: "inkandecho.hasCompletedOnboarding")
+
+            keys.migrate(in: defaults)
+
+            #expect(defaults.string(forKey: keys.themeKey) == "system")
+            #expect(defaults.object(forKey: keys.legacyThemeKey) == nil)
+            #expect(defaults.object(forKey: keys.sizeKey) == nil)
+        }
+    }
+
+    @Test func existingReaderWithOnlyLegacySizeKeepsSystem() throws {
+        try withDefaults { defaults in
+            let keys = ReaderSettingsMigration.self
+            defaults.set(3, forKey: keys.legacySizeStepKey)
+
+            keys.migrate(in: defaults)
+
+            #expect(defaults.string(forKey: keys.themeKey) == "system")
+            #expect(defaults.double(forKey: keys.sizeKey) == 17)
         }
     }
 

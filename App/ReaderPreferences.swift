@@ -33,18 +33,10 @@ enum ReaderFont: String, CaseIterable, Identifiable {
     }
 
     func uiFont(size: CGFloat, italic: Bool = false) -> UIFont {
-        let postScriptName: String?
-        switch self {
-        case .literata:
-            postScriptName = italic ? "Literata-Italic" : "Literata-Regular"
-        case .sourceSerif:
-            postScriptName = italic ? "SourceSerif4Italic-Italic" : "SourceSerif4Roman-Regular"
-        case .newYork:
-            postScriptName = nil
-        case .atkinson:
-            postScriptName = italic ? "AtkinsonHyperlegibleNext-Italic" : "AtkinsonHyperlegibleNext-Regular"
-        }
-        if let postScriptName, let bundledFont = UIFont(name: postScriptName, size: size) {
+        #if DEBUG
+        _ = Self.validateBundledFonts
+        #endif
+        if let name = postScriptName(italic: italic), let bundledFont = UIFont(name: name, size: size) {
             return bundledFont
         }
 
@@ -58,6 +50,27 @@ enum ReaderFont: String, CaseIterable, Identifiable {
         }
         return UIFont(descriptor: descriptor, size: size)
     }
+
+    private func postScriptName(italic: Bool) -> String? {
+        switch self {
+        case .literata: italic ? "Literata-Italic" : "Literata-Regular"
+        case .sourceSerif: italic ? "SourceSerif4Italic-Italic" : "SourceSerif4Roman-Regular"
+        case .newYork: nil
+        case .atkinson: italic ? "AtkinsonHyperlegibleNext-Italic" : "AtkinsonHyperlegibleNext-Regular"
+        }
+    }
+
+    #if DEBUG
+    private static let validateBundledFonts: Void = {
+        for font in allCases {
+            for italic in [false, true] {
+                if let name = font.postScriptName(italic: italic) {
+                    assert(UIFont(name: name, size: 18) != nil, "Could not load bundled reader font \(name)")
+                }
+            }
+        }
+    }()
+    #endif
 }
 
 enum ReaderMargins: String, CaseIterable, Identifiable {
@@ -105,6 +118,7 @@ struct ReaderPreferences: DynamicProperty {
         _storedSize = AppStorage(wrappedValue: defaultSize, ReaderSettingsMigration.sizeKey)
     }
 
+    /// Call during app initialization, before LibraryView can complete onboarding.
     static func migrateIfNeeded() {
         _ = migration
     }
