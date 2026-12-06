@@ -84,15 +84,20 @@ class _ReaderProgressFooterState extends State<_ReaderProgressFooter> {
         ? 'Page $chapterPage of $chapterPages'
         : '${_minutesLeft(bounds, word, wordCount)} min left in chapter';
     final colors = widget.palette;
+    final scaledLabelSize = MediaQuery.textScalerOf(context).scale(12.0);
+    final compactSpacing = scaledLabelSize > 16.0;
+    final innerVerticalPadding = compactSpacing ? 1.0 : 4.0;
+    final barGap = compactSpacing ? 3.0 : 5.0;
 
-    return SizedBox(
-      height: _kReaderProgressHeight,
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: _kReaderProgressHeight),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final inset = constraints.maxWidth * widget.margin;
           return Padding(
             padding: EdgeInsets.symmetric(horizontal: inset),
             child: Center(
+              heightFactor: 1.0,
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 1440),
                 child: Semantics(
@@ -107,7 +112,9 @@ class _ReaderProgressFooterState extends State<_ReaderProgressFooter> {
                     excludeFromSemantics: true,
                     borderRadius: BorderRadius.circular(4),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      padding: EdgeInsets.symmetric(
+                        vertical: innerVerticalPadding,
+                      ),
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         mainAxisSize: MainAxisSize.min,
@@ -124,7 +131,7 @@ class _ReaderProgressFooterState extends State<_ReaderProgressFooter> {
                               ],
                             ),
                           ),
-                          const SizedBox(height: 5),
+                          SizedBox(height: barGap),
                           LinearProgressIndicator(
                             value: fraction,
                             minHeight: 2,

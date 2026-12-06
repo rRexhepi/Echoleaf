@@ -278,6 +278,7 @@ _ResolvedChunkAnnotations _resolveAnnotationsForChunk(
 class _ReaderLayoutInputs {
   final int flooredWidth;
   final int flooredHeight;
+  final int ceiledBottomReservedInset;
   final int screenWidth;
   final int screenHeight;
   final bool isMobilePlatform;
@@ -299,6 +300,7 @@ class _ReaderLayoutInputs {
   const _ReaderLayoutInputs({
     required this.flooredWidth,
     required this.flooredHeight,
+    required this.ceiledBottomReservedInset,
     required this.screenWidth,
     required this.screenHeight,
     required this.isMobilePlatform,
@@ -322,38 +324,46 @@ class _ReaderLayoutInputs {
     required BuildContext context,
     required double viewportWidth,
     required double viewportHeight,
+    double bottomReservedInset = 0.0,
     required Size screenSize,
     required bool isMobilePlatform,
     required bool compact,
     required ReaderSettings settings,
-  }) =>
-      _ReaderLayoutInputs(
-        flooredWidth: viewportWidth.floor(),
-        flooredHeight: viewportHeight.floor(),
-        screenWidth: screenSize.width.floor(),
-        screenHeight: screenSize.height.floor(),
-        isMobilePlatform: isMobilePlatform,
-        compact: compact,
-        font: settings.font,
-        fontSize: settings.fontSize(compact: compact),
-        lineSpacing: settings.lineSpacing,
-        margins: settings.margins,
-        justify: settings.justify,
-        indent: settings.indent,
-        dropCap: settings.dropCap,
-        defaultTextStyle: DefaultTextStyle.of(context).style,
-        textDirection: Directionality.of(context),
-        textScaler: MediaQuery.textScalerOf(context),
-        locale: Localizations.maybeLocaleOf(context),
-        textHeightBehavior: DefaultTextHeightBehavior.maybeOf(context),
-        boldText: MediaQuery.boldTextOf(context),
-      );
+  }) {
+    final flooredHeight = viewportHeight.floor();
+    final ceiledInset = bottomReservedInset.isFinite && bottomReservedInset > 0
+        ? math.min(bottomReservedInset.ceil(), math.max(0, flooredHeight))
+        : 0;
+    return _ReaderLayoutInputs(
+      flooredWidth: viewportWidth.floor(),
+      flooredHeight: flooredHeight,
+      ceiledBottomReservedInset: ceiledInset,
+      screenWidth: screenSize.width.floor(),
+      screenHeight: screenSize.height.floor(),
+      isMobilePlatform: isMobilePlatform,
+      compact: compact,
+      font: settings.font,
+      fontSize: settings.fontSize(compact: compact),
+      lineSpacing: settings.lineSpacing,
+      margins: settings.margins,
+      justify: settings.justify,
+      indent: settings.indent,
+      dropCap: settings.dropCap,
+      defaultTextStyle: DefaultTextStyle.of(context).style,
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      locale: Localizations.maybeLocaleOf(context),
+      textHeightBehavior: DefaultTextHeightBehavior.maybeOf(context),
+      boldText: MediaQuery.boldTextOf(context),
+    );
+  }
 
   @override
   bool operator ==(Object other) =>
       other is _ReaderLayoutInputs &&
       other.flooredWidth == flooredWidth &&
       other.flooredHeight == flooredHeight &&
+      other.ceiledBottomReservedInset == ceiledBottomReservedInset &&
       other.screenWidth == screenWidth &&
       other.screenHeight == screenHeight &&
       other.isMobilePlatform == isMobilePlatform &&
@@ -373,27 +383,28 @@ class _ReaderLayoutInputs {
       other.boldText == boldText;
 
   @override
-  int get hashCode => Object.hash(
-        flooredWidth,
-        flooredHeight,
-        screenWidth,
-        screenHeight,
-        isMobilePlatform,
-        compact,
-        font,
-        fontSize,
-        lineSpacing,
-        margins,
-        justify,
-        indent,
-        dropCap,
-        defaultTextStyle,
-        textDirection,
-        textScaler,
-        locale,
-        textHeightBehavior,
-        boldText,
-      );
+  int get hashCode => Object.hashAll([
+    flooredWidth,
+    flooredHeight,
+    ceiledBottomReservedInset,
+    screenWidth,
+    screenHeight,
+    isMobilePlatform,
+    compact,
+    font,
+    fontSize,
+    lineSpacing,
+    margins,
+    justify,
+    indent,
+    dropCap,
+    defaultTextStyle,
+    textDirection,
+    textScaler,
+    locale,
+    textHeightBehavior,
+    boldText,
+  ]);
 }
 
 /// Immutable measured geometry + typography snapshot derived synchronously from
@@ -404,6 +415,7 @@ class _ReaderLayoutInputs {
 class _ReaderPageMetrics {
   final int viewportWidth;
   final int viewportHeight;
+  final double bottomReservedInset;
   final bool spread;
   final bool compact;
   final double leafWidth;
@@ -439,6 +451,7 @@ class _ReaderPageMetrics {
   const _ReaderPageMetrics._({
     required this.viewportWidth,
     required this.viewportHeight,
+    required this.bottomReservedInset,
     required this.spread,
     required this.compact,
     required this.leafWidth,
@@ -523,6 +536,7 @@ class _ReaderPageMetrics {
 
     final vw = inputs.flooredWidth.toDouble();
     final vh = inputs.flooredHeight.toDouble();
+    final bottomReservedInset = inputs.ceiledBottomReservedInset.toDouble();
     final avgCharWidth = measureAverageCharWidth(
       style: effectiveBodyStyle,
       textDirection: inputs.textDirection,
@@ -551,6 +565,7 @@ class _ReaderPageMetrics {
       marginFraction: inputs.margins.fraction,
       avgCharWidth: avgCharWidth,
       caretMargin: _CachedParagraphLayout._kRenderEditableCaretMargin,
+      bottomReservedInset: bottomReservedInset,
     );
 
     final lineTp = _CachedParagraphLayout.createTextPainter(
@@ -565,9 +580,9 @@ class _ReaderPageMetrics {
     final lineUnit = lineTp.height;
     lineTp.dispose();
 
-    // Global progress footer sits outside CurlPageView (already subtracted from
-    // `vh`), and per-paragraph `...` buttons are removed so paragraphs use the
-    // full column width.
+    // Global progress footer sits outside pageView (already subtracted by
+    // ReaderShell), and `bottomReservedInset` reserves the measured floating
+    // audio strip height inside both single-page and spread columns.
     final availableHeight = math.max(
       0.0,
       column.contentHeight - _kLayoutRoundingGuard,
@@ -580,6 +595,7 @@ class _ReaderPageMetrics {
     return _ReaderPageMetrics._(
       viewportWidth: inputs.flooredWidth,
       viewportHeight: inputs.flooredHeight,
+      bottomReservedInset: bottomReservedInset,
       spread: spread,
       compact: inputs.compact,
       leafWidth: column.leafWidth,
@@ -769,6 +785,7 @@ class _ReaderPageMetrics {
       other is _ReaderPageMetrics &&
       other.viewportWidth == viewportWidth &&
       other.viewportHeight == viewportHeight &&
+      other.bottomReservedInset == bottomReservedInset &&
       other.spread == spread &&
       other.horizontalPadding == horizontalPadding &&
       other.topPadding == topPadding &&
@@ -795,6 +812,7 @@ class _ReaderPageMetrics {
   int get hashCode => Object.hashAll([
         viewportWidth,
         viewportHeight,
+        bottomReservedInset,
         spread,
         horizontalPadding,
         topPadding,
@@ -1040,37 +1058,54 @@ class _ReaderCoverPage extends StatelessWidget {
     final hasAuthor = cleanAuthor.isNotEmpty &&
         cleanAuthor.toLowerCase() != 'unknown' &&
         cleanAuthor.toLowerCase() != 'unknown author';
-    return Center(
-      child: Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: metrics.horizontalPadding,
-          vertical: metrics.topPadding,
+    final fallbackColumn = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          book.title,
+          textAlign: TextAlign.center,
+          style: metrics.openingTitleStyle.copyWith(color: palette.ink),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              book.title,
-              textAlign: TextAlign.center,
-              style: metrics.openingTitleStyle.copyWith(color: palette.ink),
-            ),
-            if (hasAuthor) ...[
-              const SizedBox(height: kOpeningTitleBylineGap + 4),
-              Text(
-                cleanAuthor,
-                textAlign: TextAlign.center,
-                style: metrics.openingBylineStyle.copyWith(
-                  color: palette.muted,
-                ),
-              ),
-            ],
-            const SizedBox(height: kOpeningOrnamentTopGap),
-            Text(
-              kChapterOpeningOrnament,
-              textAlign: TextAlign.center,
-              style: kChapterOrnamentTextStyle.copyWith(color: palette.accent),
-            ),
-          ],
+        if (hasAuthor) ...[
+          const SizedBox(height: kOpeningTitleBylineGap + 4),
+          Text(
+            cleanAuthor,
+            textAlign: TextAlign.center,
+            style: metrics.openingBylineStyle.copyWith(color: palette.muted),
+          ),
+        ],
+        const SizedBox(height: kOpeningOrnamentTopGap),
+        Text(
+          kChapterOpeningOrnament,
+          textAlign: TextAlign.center,
+          style: kChapterOrnamentTextStyle.copyWith(color: palette.accent),
+        ),
+      ],
+    );
+    if (metrics.bottomReservedInset <= 0) {
+      return Center(
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: metrics.horizontalPadding,
+            vertical: metrics.topPadding,
+          ),
+          child: fallbackColumn,
+        ),
+      );
+    }
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        metrics.horizontalPadding,
+        metrics.topPadding,
+        metrics.horizontalPadding,
+        metrics.topPadding + metrics.bottomReservedInset,
+      ),
+      child: ClipRect(
+        child: Center(
+          child: SingleChildScrollView(
+            physics: const ClampingScrollPhysics(),
+            child: fallbackColumn,
+          ),
         ),
       ),
     );
@@ -1088,7 +1123,7 @@ class _ReaderCoverPage extends StatelessWidget {
         metrics.horizontalPadding,
         metrics.topPadding,
         metrics.horizontalPadding,
-        metrics.bottomPadding + 8,
+        metrics.bottomPadding + metrics.bottomReservedInset + 8,
       ),
       child: Center(
         child: ClipRRect(
@@ -1324,15 +1359,18 @@ class _PageView extends StatelessWidget {
     final colors = context.colors;
     final openingLayout =
         (pageIdx == 0 && opening.hasHeader) ? metrics.openingLayoutFor(opening) : null;
-    final openingNeedsScroll =
-        (openingLayout?.totalHeight ?? 0) > metrics.contentHeight;
+    final openingNeedsScroll = metrics.bottomReservedInset > 0
+        ? (openingLayout != null &&
+              (openingLayout.totalHeight + metrics.lineUnit) >
+                  metrics.contentHeight)
+        : (openingLayout?.totalHeight ?? 0) > metrics.contentHeight;
 
     return ListenableBuilder(
       listenable: annotations,
       builder: (_, _) => Padding(
         padding: EdgeInsets.only(
           top: metrics.topPadding,
-          bottom: metrics.bottomPadding,
+          bottom: metrics.bottomPadding + metrics.bottomReservedInset,
         ),
         child: SingleChildScrollView(
           physics: !isMobile || openingNeedsScroll

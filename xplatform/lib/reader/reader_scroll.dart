@@ -160,12 +160,15 @@ class _ScrollLineMeasurer {
   }
 
   /// Measures the vertical `[top, bottom]` pixel bounds (relative to the top
-  /// of the paragraph's text) and 0-based line index of [localWordIndex].
+  /// of the paragraph's text) and 0-based line index of [localWordIndex], or
+  /// the full `[localWordIndex .. endLocalWordIndex]` range when
+  /// [endLocalWordIndex] is supplied (e.g. multi-line sentence read-along).
   ({double top, double bottom, int lineIndex}) measureWordLine({
     required String segmentId,
     required int paragraphIndex,
     required String text,
     required int localWordIndex,
+    int? endLocalWordIndex,
     required ChapterOpeningData opening,
     required _ReaderPageMetrics metrics,
     required double boxWidth,
@@ -180,10 +183,12 @@ class _ScrollLineMeasurer {
     );
     final tp = entry.painter;
     final fallbackLineH = tp.preferredLineHeight;
-    if (text.isEmpty || localWordIndex <= 0) {
+    final startWord = math.max(0, localWordIndex);
+    final endWord = math.max(startWord, endLocalWordIndex ?? startWord);
+    if (text.isEmpty || (startWord == 0 && endWord == 0)) {
       return (top: 0.0, bottom: fallbackLineH, lineIndex: 0);
     }
-    final span = charSpanForWordRange(text, localWordIndex, localWordIndex);
+    final span = charSpanForWordRange(text, startWord, endWord);
     if (span == null) {
       final h = tp.height;
       final top = math.max(0.0, h - fallbackLineH);
@@ -202,8 +207,12 @@ class _ScrollLineMeasurer {
       ),
     );
     if (boxes.isNotEmpty) {
-      final top = boxes.first.top;
-      final bottom = boxes.last.bottom;
+      var top = boxes.first.top;
+      var bottom = boxes.first.bottom;
+      for (var i = 1; i < boxes.length; i++) {
+        if (boxes[i].top < top) top = boxes[i].top;
+        if (boxes[i].bottom > bottom) bottom = boxes[i].bottom;
+      }
       final lineIndex = fallbackLineH > 0 ? (top / fallbackLineH).round() : 0;
       return (top: top, bottom: bottom, lineIndex: lineIndex);
     }
@@ -327,6 +336,10 @@ class _ReaderScrollState {
   double columnHorizontalPadding = 0.0;
   double columnContentWidth = 0.0;
   double viewportHeight = 0.0;
+  double bottomReservedInset = 0.0;
+
+  double get usableViewportHeight =>
+      math.max(0.0, viewportHeight - bottomReservedInset);
 
   // Smooth follow & user-interaction tracking.
   int followGen = 0;
@@ -704,6 +717,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     _scrollState.columnHorizontalPadding = column.horizontalPadding;
     _scrollState.columnContentWidth = column.contentWidth;
     _scrollState.viewportHeight = column.viewportHeight;
+    _scrollState.bottomReservedInset = metrics.bottomReservedInset;
 
     if (_book.segments.isEmpty) {
       return ColoredBox(color: palette.background);
@@ -733,7 +747,9 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         alignFraction: alignFraction,
         metrics: metrics,
         contentWidth: column.contentWidth,
-        viewportHeight: column.viewportHeight,
+        viewportHeight: _scrollState.usableViewportHeight > 0
+            ? _scrollState.usableViewportHeight
+            : column.viewportHeight,
       );
       _scrollState.swapController(
         initialScrollOffset: target.initialScrollOffset,
@@ -862,7 +878,10 @@ extension _ReaderScreenScroll on _ReaderScreenState {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               SizedBox(
-                height: math.max(160.0, viewportHeight - 96.0),
+                height: math.max(
+                  160.0,
+                  viewportHeight - 96.0 - metrics.bottomReservedInset,
+                ),
                 child: _ReaderCoverPage(
                   book: _book,
                   palette: palette,
@@ -875,6 +894,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
                 palette: palette,
                 horizontalPadding: horizontalPadding,
                 viewportHeight: viewportHeight,
+                bottomReservedInset: metrics.bottomReservedInset,
               ),
             ],
           ),
@@ -934,6 +954,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
           palette: palette,
           horizontalPadding: horizontalPadding,
           viewportHeight: viewportHeight,
+          bottomReservedInset: metrics.bottomReservedInset,
         );
       }
       final bodyIdx = linearIdx - segData.bodyBaseIndex;
@@ -1029,10 +1050,13 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     required ReaderPalette palette,
     required double horizontalPadding,
     required double viewportHeight,
+    double bottomReservedInset = 0.0,
   }) {
     final hasPrev = segIdx > 0;
     final hasNext = segIdx + 1 < _book.segments.length;
-    final bottomBreathing = math.max(72.0, viewportHeight * 0.22);
+    final usableHeight = math.max(0.0, viewportHeight - bottomReservedInset);
+    final bottomBreathing = bottomReservedInset +
+        math.max(bottomReservedInset > 0 ? 24.0 : 72.0, usableHeight * 0.22);
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -1047,48 +1071,57 @@ extension _ReaderScreenScroll on _ReaderScreenState {
           if (hasPrev || hasNext) ...[
             Divider(color: palette.line, height: 1),
             const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                if (hasPrev)
-                  TextButton.icon(
-                    key: const ValueKey('scroll-prev-chapter'),
-                    onPressed: () => _goToSegment(segIdx - 1),
-                    icon: Icon(
-                      Icons.chevron_left,
-                      size: 18,
-                      color: palette.accent,
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                alignment: hasPrev && hasNext
+                    ? WrapAlignment.spaceBetween
+                    : (hasNext ? WrapAlignment.end : WrapAlignment.start),
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  if (hasPrev)
+                    TextButton.icon(
+                      key: const ValueKey('scroll-prev-chapter'),
+                      onPressed: () => _goToSegment(segIdx - 1),
+                      icon: Icon(
+                        Icons.chevron_left,
+                        size: 18,
+                        color: palette.accent,
+                      ),
+                      label: Text(
+                        'Previous',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: palette.accent),
+                      ),
                     ),
-                    label: Text(
-                      'Previous',
-                      style: TextStyle(color: palette.accent),
+                  if (hasNext)
+                    TextButton(
+                      key: const ValueKey('scroll-next-chapter'),
+                      onPressed: () => _goToSegment(segIdx + 1),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'Next chapter',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: palette.accent),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.chevron_right,
+                            size: 18,
+                            color: palette.accent,
+                          ),
+                        ],
+                      ),
                     ),
-                  )
-                else
-                  const SizedBox.shrink(),
-                if (hasNext)
-                  TextButton(
-                    key: const ValueKey('scroll-next-chapter'),
-                    onPressed: () => _goToSegment(segIdx + 1),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          'Next chapter',
-                          style: TextStyle(color: palette.accent),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.chevron_right,
-                          size: 18,
-                          color: palette.accent,
-                        ),
-                      ],
-                    ),
-                  )
-                else
-                  const SizedBox.shrink(),
-              ],
+                ],
+              ),
             ),
           ],
         ],
@@ -1310,9 +1343,11 @@ extension _ReaderScreenScroll on _ReaderScreenState {
       return;
     }
 
-    final vh = _scrollState.viewportHeight > 0
-        ? _scrollState.viewportHeight
-        : pos.viewportDimension;
+    final vh = _scrollState.usableViewportHeight > 0
+        ? _scrollState.usableViewportHeight
+        : (_scrollState.viewportHeight > 0
+            ? _scrollState.viewportHeight
+            : pos.viewportDimension);
     final rawTarget = pos.pixels + vh * 0.85 * direction.sign;
     final target = rawTarget.clamp(pos.minScrollExtent, pos.maxScrollExtent);
     if (!target.isFinite ||
@@ -1370,12 +1405,17 @@ extension _ReaderScreenScroll on _ReaderScreenState {
 
     final viewportBox = _scrollViewportBox();
     final viewportHeight = _scrollState.viewportHeight;
+    final visibleBottom = _scrollState.usableViewportHeight > 0
+        ? _scrollState.usableViewportHeight
+        : viewportHeight;
     final boxWidth = _scrollState.columnContentWidth > 0
         ? _scrollState.columnContentWidth
         : metrics.contentWidth;
 
     double? lineTopInViewport;
     double? lineBottomInViewport;
+    double? wordTopInViewport;
+    double? wordBottomInViewport;
     int? lineIndex;
     if (sameChapter &&
         !segData.isCover &&
@@ -1384,9 +1424,8 @@ extension _ReaderScreenScroll on _ReaderScreenState {
       final bounds = _mountedParagraphBounds(bodyIdx, viewportBox);
       if (bounds != null) {
         final entry = segData.bodyParagraphs[bodyIdx];
-        final localWord =
-            math.max(0, highlight.wordIndex - entry.startWordIndex);
-        final line = _scrollState.lineMeasurer.measureWordLine(
+        final localWord = math.max(0, highlight.wordIndex - entry.startWordIndex);
+        final wordLine = _scrollState.lineMeasurer.measureWordLine(
           segmentId: segData.segmentId,
           paragraphIndex: entry.paragraphIndex,
           text: entry.paragraph.text,
@@ -1395,22 +1434,60 @@ extension _ReaderScreenScroll on _ReaderScreenState {
           metrics: metrics,
           boxWidth: boxWidth,
         );
-        lineTopInViewport = bounds.top + line.top;
-        lineBottomInViewport = bounds.top + line.bottom;
-        lineIndex = line.lineIndex;
+        wordTopInViewport = bounds.top + wordLine.top;
+        wordBottomInViewport = bounds.top + wordLine.bottom;
+        lineTopInViewport = wordTopInViewport;
+        lineBottomInViewport = wordBottomInViewport;
+        lineIndex = wordLine.lineIndex;
+
+        if (_effectiveReadAlongMode == ReadAlongMode.sentence &&
+            highlight.endWordIndex > highlight.startWordIndex &&
+            entry.wordCount > 0) {
+          final maxLocal = entry.wordCount - 1;
+          final rangeStart =
+              (highlight.startWordIndex - entry.startWordIndex).clamp(
+                0,
+                maxLocal,
+              );
+          final rangeEnd = (highlight.endWordIndex - entry.startWordIndex)
+              .clamp(rangeStart, maxLocal);
+          if (rangeEnd > rangeStart) {
+            final sentenceBounds = _scrollState.lineMeasurer.measureWordLine(
+              segmentId: segData.segmentId,
+              paragraphIndex: entry.paragraphIndex,
+              text: entry.paragraph.text,
+              localWordIndex: rangeStart,
+              endLocalWordIndex: rangeEnd,
+              opening: segData.opening,
+              metrics: metrics,
+              boxWidth: boxWidth,
+            );
+            final sentHeight = sentenceBounds.bottom - sentenceBounds.top;
+            if (sentHeight <= math.max(0.0, visibleBottom - 32.0)) {
+              lineTopInViewport = bounds.top + sentenceBounds.top;
+              lineBottomInViewport = bounds.top + sentenceBounds.bottom;
+            }
+          }
+        }
       }
     }
 
-    final comfortTop =
-        math.max(24.0, viewportHeight * _kScrollComfortTopFraction);
-    final comfortBottom = math.min(
-      viewportHeight - 24.0,
-      viewportHeight * _kScrollComfortBottomFraction,
+    final comfortTop = math.min(
+      visibleBottom,
+      math.max(24.0, visibleBottom * _kScrollComfortTopFraction),
+    );
+    final comfortBottom = math.max(
+      comfortTop,
+      math.min(
+        visibleBottom - 16.0,
+        visibleBottom * _kScrollComfortBottomFraction,
+      ),
     );
     final isLineInComfortBand = lineTopInViewport != null &&
         lineBottomInViewport != null &&
         lineTopInViewport >= comfortTop &&
-        lineBottomInViewport <= comfortBottom;
+        lineBottomInViewport <= comfortBottom &&
+        lineBottomInViewport <= visibleBottom - 16.0;
 
     // 4-second manual follow suspension + early re-entry when narration enters
     // the comfortable reading zone (avoiding instant snap-back after a small
@@ -1469,8 +1546,16 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     final controller = _scrollState.controller;
     if (!controller.hasClients) return;
     final pos = controller.position;
-    final desiredY = viewportHeight * _kScrollFollowTargetFraction;
-    final rawTarget = pos.pixels + (lineTopInViewport - desiredY);
+    final highlightHeight = lineBottomInViewport - lineTopInViewport;
+    final safeBottom = math.max(16.0, visibleBottom - 16.0);
+    var desiredY = visibleBottom * _kScrollFollowTargetFraction;
+    if (desiredY + highlightHeight > safeBottom) {
+      desiredY = math.max(16.0, safeBottom - highlightHeight);
+    }
+    final anchorTop = (highlightHeight <= safeBottom - 16.0)
+        ? lineTopInViewport
+        : (wordTopInViewport ?? lineTopInViewport);
+    final rawTarget = pos.pixels + (anchorTop - desiredY);
     final targetOffset =
         rawTarget.clamp(pos.minScrollExtent, pos.maxScrollExtent);
     if (!targetOffset.isFinite) return;
