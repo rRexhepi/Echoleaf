@@ -307,6 +307,11 @@ private struct ParagraphMenuButton: UIViewRepresentable {
         button.showsActionsIcon = hovered
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Button, context: Context) -> CGSize? {
+        guard let width = proposal.width, let height = proposal.height else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
     @MainActor
     final class Anchor {
         weak var button: Button?
@@ -353,7 +358,7 @@ private struct ParagraphMenuButton: UIViewRepresentable {
         }
 
         private func updateIcon() {
-            let symbol = UIImage(systemName: "ellipsis.circle")
+            let symbol = UIImage(systemName: "ellipsis.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16))
             setImage(showsActionsIcon || isFocused ? symbol : nil, for: .normal)
         }
     }
