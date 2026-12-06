@@ -1,13 +1,14 @@
 import SwiftUI
 import UIKit
+import WatchKit
 
 @main
 struct EcholeafWatchApp: App {
-    @State private var remote = WatchRemoteConnection()
+    @WKApplicationDelegateAdaptor(WatchApplicationDelegate.self) private var delegate
 
     var body: some Scene {
         WindowGroup {
-            WatchRemoteView(remote: remote)
+            WatchRemoteView(remote: .shared)
         }
     }
 }
@@ -20,131 +21,305 @@ private struct WatchRemoteView: View {
     let remote: WatchRemoteConnection
     @Environment(\.scenePhase) private var scenePhase
     @State private var page: Page = .nowPlaying
+    @State private var selectedBook: WatchBookSummary?
+    @State private var removeDownload: WatchInstalledDownload?
 
     var body: some View {
-        Group {
-            switch remote.status {
-            case .connecting:
-                ProgressView("Connecting to iPhone…")
-            case .disconnected:
-                WatchMessage(
-                    title: "iPhone Out of Reach", icon: "iphone.slash",
-                    detail: "Keep your paired iPhone nearby to control playback."
-                )
-            case .incompatible:
-                WatchMessage(
-                    title: "Update Echoleaf", icon: "arrow.down.circle",
-                    detail: "Update Echoleaf on your iPhone and Apple Watch to reconnect."
-                )
-            case .connected, .stale:
-                TabView(selection: $page) {
-                    nowPlaying.tag(Page.nowPlaying)
-                    WatchReadAlongPage(playback: remote.playback).tag(Page.readAlong)
-                    watchLibrary.tag(Page.library)
-                }
-                .tabViewStyle(.page)
-                .overlay(alignment: .top) {
-                    if remote.status == .stale {
-                        Text("Updating from iPhone…")
-                            .font(.caption2)
-                            .padding(4)
-                            .background(.regularMaterial, in: Capsule())
-                            .allowsHitTesting(false)
-                    }
-                }
-            }
+        TabView(selection: $page) {
+            nowPlaying.tag(Page.nowPlaying)
+            WatchReadAlongPage(
+                playback: remote.player.playback ?? visiblePhonePlayback, onWatch: remote.player.download != nil
+            ).tag(Page.readAlong)
+            watchLibrary.tag(Page.library)
         }
+        .tabViewStyle(.page)
         .tint(watchAccent)
         .task(id: scenePhase == .active ? page : nil) {
             guard scenePhase == .active else { return }
             let libraryVisible = page == .library
             while !Task.isCancelled {
                 remote.refresh(includeLibrary: libraryVisible)
-                let delay = !libraryVisible && remote.playback?.isPlaying == true ? 750 : 2_000
+                let delay = !libraryVisible && remote.player.download == nil && remote.playback?.isPlaying == true ? 750 : 2_000
                 try? await Task.sleep(for: .milliseconds(delay))
             }
         }
-        .alert("iPhone Playback", isPresented: Binding(
-            get: { remote.commandError != nil },
-            set: { if !$0 { remote.commandError = nil } }
-        )) {
-            Button("OK") { remote.commandError = nil }
-        } message: {
-            Text(remote.commandError ?? "")
+        .onChange(of: scenePhase) { if scenePhase != .active { remote.player.checkpoint() } }
+        .sheet(item: $selectedBook) { book in
+            phoneBookActions(book)
         }
+        .confirmationDialog("Remove from Apple Watch?", isPresented: Binding(
+            get: { removeDownload != nil },
+            set: { if !$0 { removeDownload = nil } }
+        ), titleVisibility: .visible, presenting: removeDownload) { download in
+            Button("Remove Download", role: .destructive) { remote.downloads.remove(download) }
+        } message: { download in
+            Text(download.manifest.book.title)
+        }
+        .alert(alertTitle, isPresented: Binding(
+            get: { alertMessage != nil },
+            set: { if !$0 { dismissAlert() } }
+        )) {
+            Button("OK") { dismissAlert() }
+        } message: {
+            Text(alertMessage ?? "")
+        }
+    }
+
+    private var alertTitle: String {
+        if remote.player.errorMessage != nil { return "Apple Watch Playback" }
+        if remote.downloads.errorMessage != nil { return "Watch Downloads" }
+        return "iPhone Playback"
+    }
+
+    private var alertMessage: String? {
+        remote.player.errorMessage ?? remote.downloads.errorMessage ?? remote.commandError
+    }
+
+    private func dismissAlert() {
+        remote.player.errorMessage = nil
+        remote.downloads.errorMessage = nil
+        remote.commandError = nil
+    }
+
+    private var visiblePhonePlayback: WatchPlayback? {
+        remote.status == .connected || remote.status == .stale ? remote.playback : nil
     }
 
     @ViewBuilder
     private var nowPlaying: some View {
-        if let playback = remote.playback {
-            WatchNowPlaying(playback: playback, artwork: remote.artwork, disabled: remote.controlsDisabled) { action in
-                remote.perform(.transport(bookID: playback.book.id, action: action))
-            }
+        if let playback = remote.player.playback, let download = remote.player.download {
+            WatchNowPlaying(
+                playback: playback, artwork: download.manifest.artwork, source: "Apple Watch",
+                disabled: false, playingIntent: remote.player.wantsPlayback,
+                choosingAudioOutput: remote.player.choosingAudioOutput, chapters: download.manifest.chapters,
+                perform: remote.player.perform, selectChapter: remote.player.seekToChapter
+            )
+        } else if let playback = visiblePhonePlayback {
+            WatchNowPlaying(
+                playback: playback, artwork: remote.artwork,
+                source: remote.status == .stale ? "Updating from iPhone…" : "iPhone",
+                disabled: remote.controlsDisabled,
+                perform: { remote.perform(.transport(bookID: playback.book.id, action: $0)) }
+            )
         } else {
             VStack(spacing: 8) {
-                WatchMessage(title: "Nothing Playing", icon: "headphones", detail: "Start an audiobook on iPhone or from Library.")
+                switch remote.status {
+                case .connecting: ProgressView("Connecting to iPhone…")
+                case .disconnected:
+                    WatchMessage(title: "iPhone Out of Reach", icon: "iphone.slash",
+                                 detail: "Open Library to play a download on Apple Watch.")
+                case .incompatible:
+                    WatchMessage(title: "Update Echoleaf", icon: "arrow.down.circle",
+                                 detail: "Update Echoleaf on your iPhone and Apple Watch to reconnect.")
+                case .connected, .stale:
+                    WatchMessage(title: "Nothing Playing", icon: "headphones",
+                                 detail: "Choose an audiobook from Library.")
+                }
                 Button("Open Library") { page = .library }
                     .buttonStyle(.bordered)
             }
         }
     }
 
-    @ViewBuilder
     private var watchLibrary: some View {
-        if remote.libraryFailed {
-            WatchMessage(title: "Library Unavailable", icon: "books.vertical",
-                         detail: "Echoleaf couldn’t load your audiobooks from iPhone.")
+        List {
+            Section("Downloaded") {
+                if remote.downloads.books.isEmpty {
+                    Text("No downloads").font(.footnote).foregroundStyle(.secondary)
+                }
+                ForEach(remote.downloads.books, id: \.manifest.transferID) { download in
+                    Button {
+                        remote.playDownload(download)
+                        page = .nowPlaying
+                    } label: {
+                        bookRow(
+                            download.manifest.book.title,
+                            detail: downloadSize(download), icon: "play.fill"
+                        )
+                    }
+                    .accessibilityHint("Play on Apple Watch")
+                    .swipeActions {
+                        Button(role: .destructive) { removeDownload = download } label: {
+                            Label("Remove", systemImage: "trash")
+                        }
+                    }
+                    .accessibilityAction(named: "Remove Download") { removeDownload = download }
+                }
+            }
+            transferSection
+            Section("On iPhone") {
+                phoneBooks
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var phoneBooks: some View {
+        if remote.status == .disconnected {
+            Text("iPhone out of reach").font(.footnote).foregroundStyle(.secondary)
+        } else if remote.status == .incompatible {
+            Text("Update Echoleaf to reconnect").font(.footnote).foregroundStyle(.secondary)
+        } else if remote.libraryFailed {
+            Text("Library unavailable").font(.footnote).foregroundStyle(.secondary)
         } else if let library = remote.library {
             if library.isEmpty {
-                WatchMessage(title: "No Audiobooks", icon: "books.vertical", detail: "Attach an audiobook in Echoleaf on iPhone.")
-            } else {
-                List {
-                    Section("Recent Audiobooks") {
-                        ForEach(library) { book in
-                            Button {
-                                remote.perform(.startBook(book.id)) { page = .nowPlaying }
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(book.title).lineLimit(2)
-                                        if !book.author.isEmpty {
-                                            Text(book.author).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                                        }
-                                    }
-                                    Spacer(minLength: 2)
-                                    Image(systemName: "play.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(watchAccent)
-                                        .accessibilityHidden(true)
+                Text("Attach an audiobook in Echoleaf on iPhone.").font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(library) { book in
+                Button { selectedBook = book } label: {
+                    bookRow(book.title, detail: book.author, icon: "chevron.right")
+                }
+                .disabled(remote.controlsDisabled)
+            }
+        } else {
+            ProgressView("Loading Library…")
+        }
+    }
+
+    @ViewBuilder
+    private var transferSection: some View {
+        let transfers = remote.downloads.transfers.filter { !$0.phase.isTerminal || $0.phase == .failed }
+        let preparing = (remote.library ?? []).filter { remote.preparing[$0.id] != nil }
+        if !transfers.isEmpty || !preparing.isEmpty {
+            Section("Transfers") {
+                ForEach(preparing) { book in
+                    if let id = remote.preparing[book.id] {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(book.title).lineLimit(2)
+                            ProgressView("Waiting for iPhone…").font(.caption2)
+                            cancelButton(bookID: book.id, transferID: id, digest: nil)
+                        }
+                    }
+                }
+                ForEach(transfers) { transfer in
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(transfer.book.title).lineLimit(2)
+                        if transfer.phase == .failed {
+                            Text("Download failed").font(.caption2).foregroundStyle(.secondary)
+                            Button("Try Again") { remote.sendToWatch(transfer.book) }
+                                .disabled(remote.controlsDisabled || remote.preparing[transfer.book.id] != nil)
+                                .font(.caption2)
+                        } else {
+                            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                                let progress = remote.downloads.installProgress(for: transfer)
+                                ProgressView(value: progress) {
+                                    Text(transferLabel(transfer.phase)).font(.caption2)
                                 }
                             }
-                            .accessibilityHint("Play on iPhone")
-                            .disabled(remote.controlsDisabled)
+                            cancelButton(bookID: transfer.book.id, transferID: transfer.id, digest: transfer.audio?.sourceDigest)
                         }
                     }
                 }
             }
-        } else {
-            ProgressView("Loading Library…")
+        }
+    }
+
+    private func cancelButton(bookID: UUID, transferID: UUID, digest: String?) -> some View {
+        Button("Cancel", role: .destructive) {
+            remote.cancelDownload(bookID: bookID, transferID: transferID, digest: digest)
+        }
+        .font(.caption2)
+    }
+
+    private func phoneBookActions(_ book: WatchBookSummary) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(book.title).font(.headline)
+                Button {
+                    remote.player.checkpoint()
+                    remote.perform(.startBook(book.id)) {
+                        remote.usePhone()
+                        page = .nowPlaying
+                    }
+                    selectedBook = nil
+                } label: { Label("Play on iPhone", systemImage: "iphone") }
+                Button {
+                    remote.sendToWatch(book)
+                    selectedBook = nil
+                } label: { Label("Send to Watch", systemImage: "applewatch.and.arrow.forward") }
+                .disabled(remote.preparing[book.id] != nil ||
+                          remote.downloads.transfers.contains { $0.book.id == book.id && !$0.phase.isTerminal })
+            }
+            .disabled(remote.controlsDisabled)
+            .padding(.horizontal, 6)
+        }
+    }
+
+    private func bookRow(_ title: String, detail: String, icon: String) -> some View {
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).lineLimit(2)
+                if !detail.isEmpty { Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: icon).font(.caption).foregroundStyle(watchAccent).accessibilityHidden(true)
+        }
+    }
+
+    private func downloadSize(_ download: WatchInstalledDownload) -> String {
+        let keys: Set<URLResourceKey> = [.fileSizeKey]
+        let contents = try? FileManager.default.contentsOfDirectory(at: download.directoryURL, includingPropertiesForKeys: Array(keys))
+        let sizes = contents?.compactMap { try? $0.resourceValues(forKeys: keys).fileSize }
+        let bytes = max(download.manifest.audioByteCount, sizes?.reduce(0) { $0 + Int64($1) } ?? 0)
+        return bytes.formatted(.byteCount(style: .file))
+    }
+
+    private func transferLabel(_ phase: WatchTransferPhase) -> String {
+        switch phase {
+        case .preparing: "Preparing on iPhone"
+        case .transferring: "Sending to Watch"
+        case .installing: "Installing"
+        case .installed: "Downloaded"
+        case .failed: "Download failed"
+        case .cancelled: "Cancelled"
         }
     }
 }
 
 private struct WatchNowPlaying: View {
     private enum Control: String, Identifiable {
-        case speed, sleep
+        case speed, sleep, chapters
         var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .speed: "Speed"
+            case .sleep: "Sleep Timer"
+            case .chapters: "Chapters"
+            }
+        }
     }
 
     let playback: WatchPlayback
     let artwork: Data?
+    let source: String
     let disabled: Bool
+    let playingIntent: Bool?
+    let choosingAudioOutput: Bool
+    let chapters: [WatchDownloadChapter]
     let perform: (WatchTransport) -> Void
+    let selectChapter: ((WatchDownloadChapter) -> Void)?
     @State private var control: Control?
+
+    init(
+        playback: WatchPlayback, artwork: Data?, source: String, disabled: Bool, playingIntent: Bool? = nil,
+        choosingAudioOutput: Bool = false, chapters: [WatchDownloadChapter] = [],
+        perform: @escaping (WatchTransport) -> Void, selectChapter: ((WatchDownloadChapter) -> Void)? = nil
+    ) {
+        self.playback = playback
+        self.artwork = artwork
+        self.source = source
+        self.disabled = disabled
+        self.playingIntent = playingIntent
+        self.choosingAudioOutput = choosingAudioOutput
+        self.chapters = chapters
+        self.perform = perform
+        self.selectChapter = selectChapter
+    }
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 9) {
+            VStack(spacing: 7) {
                 HStack(spacing: 8) {
                     cover
                         .frame(width: 43, height: 52)
@@ -155,7 +330,20 @@ private struct WatchNowPlaying: View {
                             .font(.headline)
                             .lineLimit(2)
                         if let chapter = playback.chapter {
-                            Text(chapter).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            if chapters.isEmpty {
+                                Text(chapter).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            } else {
+                                Button { control = .chapters } label: {
+                                    HStack(spacing: 3) {
+                                        Text(chapter).lineLimit(1)
+                                        Image(systemName: "chevron.right")
+                                    }
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHint("Choose a chapter")
+                            }
                         } else if !playback.book.author.isEmpty {
                             Text(playback.book.author).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
@@ -175,11 +363,11 @@ private struct WatchNowPlaying: View {
                     .accessibilityHidden(true)
                 }
                 HStack(spacing: 7) {
+                    let active = playingIntent ?? playback.isPlaying
                     transport(.skipBack, icon: "gobackward.\(AudiobookControls.skipSeconds)",
                               label: "Back \(AudiobookControls.skipSeconds) seconds")
-                    transport(playback.isPlaying ? .pause : .play,
-                              icon: playback.isPlaying ? "pause.fill" : "play.fill",
-                              label: playback.isPlaying ? "Pause" : "Play", primary: true)
+                    transport(active ? .pause : .play, icon: active ? "pause.fill" : "play.fill",
+                              label: active ? "Pause" : "Play", primary: true)
                     transport(.skipForward, icon: "goforward.\(AudiobookControls.skipSeconds)",
                               label: "Forward \(AudiobookControls.skipSeconds) seconds")
                 }
@@ -192,6 +380,9 @@ private struct WatchNowPlaying: View {
                 .font(.caption)
                 .buttonStyle(.bordered)
                 .disabled(disabled)
+                Text(choosingAudioOutput ? "Connecting to audio output…" : source)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 6)
             .padding(.bottom, 12)
@@ -212,9 +403,21 @@ private struct WatchNowPlaying: View {
                         if playback.canSleepAtChapterEnd {
                             option("End of chapter", active: playback.sleepAtChapterEnd, action: .sleepEndOfChapter)
                         }
+                    case .chapters:
+                        ForEach(chapters, id: \.start) { chapter in
+                            Button {
+                                selectChapter?(chapter)
+                                control = nil
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    Text(chapter.title)
+                                    Text(timeString(chapter.start)).font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
                     }
                 }
-                .navigationTitle(selection == .speed ? "Speed" : "Sleep Timer")
+                .navigationTitle(selection.title)
             }
         }
     }
@@ -275,6 +478,7 @@ private struct WatchNowPlaying: View {
 
 private struct WatchReadAlongPage: View {
     let playback: WatchPlayback?
+    let onWatch: Bool
 
     var body: some View {
         switch playback?.readAlong {
@@ -297,7 +501,11 @@ private struct WatchReadAlongPage: View {
                 .onChange(of: sentence) { scroll.scrollTo("heading", anchor: .top) }
             }
         case .sentenceModeRequired:
-            WatchMessage(title: "Read-along", icon: "text.quote", detail: "On iPhone, open Settings → Read-along and choose Sentence.")
+            WatchMessage(
+                title: "Read-along", icon: "text.quote",
+                detail: onWatch ? "Choose Sentence in iPhone Read-along settings, then reconnect." :
+                    "On iPhone, open Settings → Read-along and choose Sentence."
+            )
         case .alignmentRequired:
             WatchMessage(title: "Read-along", icon: "text.quote", detail: "Align this audiobook in Echoleaf on iPhone.")
         case .preparing:
@@ -305,7 +513,7 @@ private struct WatchReadAlongPage: View {
         case .waitingForNarration:
             WatchMessage(title: "Read-along", icon: "text.quote", detail: "Sentences appear when the narration starts.")
         case nil:
-            WatchMessage(title: "Read-along", icon: "text.quote", detail: "Start an aligned audiobook on iPhone.")
+            WatchMessage(title: "Read-along", icon: "text.quote", detail: "Start an aligned audiobook to follow the narration.")
         }
     }
 }
