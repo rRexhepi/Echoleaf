@@ -15,12 +15,15 @@ import 'package:ink_and_echo/reader/curl_page_view.dart';
 import 'package:ink_and_echo/reader/page_turn_mode.dart';
 import 'package:ink_and_echo/reader/read_along_tracker.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
+import 'package:ink_and_echo/reader/reader_settings.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
 
-const _kAmberUnderline = Color.fromARGB(255, 199, 151, 63);
-const _kWordTintLight = Color.fromARGB(255, 250, 221, 138);
-const _kWordTintDark = Color.fromARGB(255, 120, 100, 62);
+import 'reader_test_support.dart';
+
+const _kAmberUnderline = Color(0xFFA67626);
+const _kWordTintLight = Color(0xFFEBD39C);
+const _kWordTintDark = Color(0xFF5A4622);
 
 class _FakeAudioPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   bool _ready = true;
@@ -310,6 +313,8 @@ List<({ReadAlongLayerPainter word, ReadAlongLayerPainter sentence})>
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(loadReaderTestFonts);
   late Directory tempDir;
   late _CountingLibraryStore store;
   late _FakeAudioPlayer player;
@@ -321,6 +326,7 @@ void main() {
   });
 
   tearDown(() async {
+    activeReaderSettings.value = const ReaderSettings();
     await player.dispose();
     if (tempDir.existsSync()) {
       tempDir.deleteSync(recursive: true);
@@ -350,8 +356,50 @@ void main() {
         ),
       );
 
+  testWidgets('chapter time follows the reading position while paused', (
+    tester,
+  ) async {
+    const segments = [
+      TextSegment(id: 'ch1', title: 'Chapter 1', text: 'One two three four.'),
+    ];
+    final alignment = AlignmentMap(
+      words: const [
+        WordAnchor(
+          segmentId: 'ch1',
+          wordIndex: 0,
+          startSeconds: 0,
+          endSeconds: 1,
+          confidence: 1,
+        ),
+        WordAnchor(
+          segmentId: 'ch1',
+          wordIndex: 3,
+          startSeconds: 599,
+          endSeconds: 600,
+          confidence: 1,
+        ),
+      ],
+      sentences: const [],
+      createdAt: DateTime.utc(2026),
+      modelIdentifier: 'test',
+    );
+    await tester.pumpWidget(wrapReader(ReaderScreen(
+      store: store,
+      book: makeBook(segments),
+      player: player,
+      initialAlignment: alignment,
+      pageTurnMode: PageTurnMode.none,
+    )));
+    player.setPosition(const Duration(minutes: 8));
+    await tester.pump();
+    expect(find.text('10 min left in chapter'), findsOneWidget);
+    player.setPlaying(true);
+    await tester.pump();
+    expect(find.text('2 min left in chapter'), findsOneWidget);
+  });
+
   testWidgets(
-      'default readAlongMode is sentence and paints Apple amber underline',
+      'default readAlongMode is sentence and paints the Paper underline',
       (tester) async {
     final segments = const [
       TextSegment(
@@ -392,7 +440,7 @@ void main() {
   });
 
   testWidgets(
-      'word mode paints Apple light/dark word tint and off mode clears highlight',
+      'word mode paints Paper and Dark word tints and off mode clears highlight',
       (tester) async {
     final segments = const [
       TextSegment(
@@ -428,6 +476,7 @@ void main() {
     expect(p.sentence.activeHighlightedText, isNull);
 
     // Dark theme word mode.
+    activeReaderSettings.value = const ReaderSettings(theme: ReaderTheme.dark);
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
         store: store,
@@ -621,17 +670,10 @@ void main() {
     await tester.pump();
     expect(find.textContaining('One two three four.'), findsOneWidget);
 
-    // Open the paragraph `...` menu (descendant of CurlPageView, not header).
-    await tester.tap(
-      find
-          .descendant(
-            of: find.byType(CurlPageView),
-            matching: find.byIcon(Icons.more_horiz),
-          )
-          .first,
-    );
+    // Long-press the paragraph to open its action menu.
+    await tester.longPress(find.byType(SelectableText).first);
     await tester.pumpAndSettle();
-    expect(find.text('Play audiobook from here'), findsOneWidget);
+    expect(find.text('Play from here'), findsOneWidget);
 
     // Audio advances onto page 2 while menu is open -> must NOT flip page!
     player.emitReadAlongTick(const Duration(milliseconds: 5200));
@@ -665,8 +707,8 @@ void main() {
     // 1) A range highlight on page 0's "head one"
     // 2) A legacy whole-paragraph highlight on page 1's continuation chunk
     //    (legacy `_absoluteParagraphIndex` for page 1, item 0 is 0).
+    final annotations = AnnotationStore(storage: store.storage, book: book);
     await tester.runAsync(() async {
-      final annotations = AnnotationStore(storage: store.storage, book: book);
       await annotations.add(Annotation(
         id: 'range-1',
         segmentId: 'ch1',
@@ -687,6 +729,7 @@ void main() {
         quote: 'Long tail alpha beta.',
         createdAt: DateTime.utc(2026, 12, 4),
       ));
+      await annotations.load();
     });
 
     await tester.pumpWidget(wrapReader(
@@ -695,20 +738,13 @@ void main() {
         book: book,
         player: player,
         initialAlignment: alignment,
+        annotationStore: annotations,
         readAlongMode: ReadAlongMode.sentence,
         pageTurnMode: PageTurnMode.none,
         wordsPerPageOverride: 6,
       ),
     ));
     await tester.pump();
-    final railFinder = find.byType(ReaderChapterRail);
-    if (railFinder.evaluate().isNotEmpty) {
-      final readerAnnotations =
-          tester.widget<ReaderChapterRail>(railFinder).annotations;
-      await tester.runAsync(() => readerAnnotations.load());
-      await tester.pump();
-    }
-
     // On page 0: manual sage range highlight stays intact in SelectableText
     // while amber sentence underline paints independently over it.
     player.setPosition(const Duration(milliseconds: 4200)); // word 3 "head"
@@ -735,14 +771,7 @@ void main() {
       _paragraphPainters(tester)[0].sentence.activeHighlightedText,
       'Long tail alpha beta.',
     );
-    await tester.tap(
-      find
-          .descendant(
-            of: find.byType(CurlPageView),
-            matching: find.byIcon(Icons.more_horiz),
-          )
-          .first,
-    );
+    await tester.longPress(find.byType(SelectableText).first);
     await tester.pumpAndSettle();
     expect(find.text('Remove highlight'), findsOneWidget);
     await tester.tapAt(const Offset(5, 5));
@@ -926,16 +955,9 @@ void main() {
 
     // Simulate a backend whose position lags briefly after seekSeconds().
     player.deferSeekPositionUpdate = true;
-    await tester.tap(
-      find
-          .descendant(
-            of: find.byType(CurlPageView),
-            matching: find.byIcon(Icons.more_horiz),
-          )
-          .first,
-    );
+    await tester.longPress(find.byType(SelectableText).first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Play audiobook from here'));
+    await tester.tap(find.text('Play from here'));
     await tester.pumpAndSettle();
     expect(player.lastRequestedSeekSeconds, closeTo(5.0, 0.01));
 
@@ -1141,7 +1163,7 @@ void main() {
     final book = makeBook(segments);
     final alignment = _buildAnchoredAlignment(segments);
 
-    await tester.binding.setSurfaceSize(const Size(1000, 800));
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
     await tester.pumpWidget(wrapReader(
@@ -1154,7 +1176,7 @@ void main() {
         pageTurnMode: PageTurnMode.none,
         wordsPerPageOverride: 4,
       ),
-      surfaceSize: const Size(1000, 800),
+      surfaceSize: const Size(1280, 800),
     ));
     await tester.pump();
 
@@ -1302,16 +1324,7 @@ void main() {
     await tester.pump();
     expect(find.textContaining('Final chapter words here.'), findsOneWidget);
 
-    final railFinder = find.byType(ReaderChapterRail);
-    if (railFinder.evaluate().isNotEmpty) {
-      tester.widget<ReaderChapterRail>(railFinder).onPickChapter(0);
-      await tester.pump();
-    } else {
-      await tester.tap(find.byIcon(Icons.menu_book_outlined));
-      await tester.pump();
-      await tester.tap(find.text('Chapter 1').last);
-      await tester.pump();
-    }
+    await pickReaderChapter(tester, 0);
     expect(find.textContaining('One two three four.'), findsOneWidget);
 
     now = now.add(const Duration(seconds: 2));
@@ -1493,8 +1506,8 @@ void main() {
     final book = makeBook(segments, id: 'book-bold-overlay');
     final alignment = _buildAnchoredAlignment(segments);
 
+    final annotations = AnnotationStore(storage: store.storage, book: book);
     await tester.runAsync(() async {
-      final annotations = AnnotationStore(storage: store.storage, book: book);
       await annotations.add(Annotation(
         id: 'r1',
         segmentId: 'ch1',
@@ -1506,6 +1519,7 @@ void main() {
         quoteEnd: 16,
         createdAt: DateTime.utc(2026, 12, 4),
       ));
+      await annotations.load();
     });
 
     const customHeightBehavior = TextHeightBehavior(
@@ -1526,6 +1540,7 @@ void main() {
               book: book,
               player: player,
               initialAlignment: alignment,
+              annotationStore: annotations,
               readAlongMode: ReadAlongMode.word,
               pageTurnMode: PageTurnMode.none,
               wordsPerPageOverride: 100,
@@ -1535,14 +1550,6 @@ void main() {
       ),
     );
     await tester.pump();
-    final railFinder = find.byType(ReaderChapterRail);
-    if (railFinder.evaluate().isNotEmpty) {
-      final readerAnnotations =
-          tester.widget<ReaderChapterRail>(railFinder).annotations;
-      await tester.runAsync(() => readerAnnotations.load());
-      await tester.pump();
-    }
-
     // Word 0 ("Alpha") is in paragraph 0 OUTSIDE the manual range highlight
     // "beta gamma": must use background word tint ONLY (no double-tinting
     // foreground overlay).

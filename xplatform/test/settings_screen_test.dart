@@ -136,4 +136,31 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('About > Licences opens LicensePage with bundled font licences',
+      (tester) async {
+    await tester.pumpWidget(_buildTestSettings());
+
+    final listView = find
+        .descendant(
+          of: find.byType(ListView),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(
+      find.text('Licences'),
+      200,
+      scrollable: listView,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Licences'), findsOneWidget);
+    await tester.tap(find.text('Licences'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(LicensePage), findsOneWidget);
+    expect(find.text('Literata'), findsOneWidget);
+    expect(find.text('Source Serif 4'), findsOneWidget);
+    expect(find.text('Atkinson Hyperlegible Next'), findsOneWidget);
+  });
 }

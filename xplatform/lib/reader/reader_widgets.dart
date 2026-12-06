@@ -1,49 +1,27 @@
 // part-of header
 part of 'reader_screen.dart';
 
-// Read-along highlight palette matching Apple `App/Theme.swift`:
-// - Word tint: `Theme.highlightWordSoft` — light (250, 221, 138), dark (120, 100, 62)
-// - Sentence underline: `Theme.highlightSentence` (#C7973F) in light and dark
-const _kReadAlongWordTintLight = Color.fromARGB(255, 250, 221, 138);
-const _kReadAlongWordTintDark = Color.fromARGB(255, 120, 100, 62);
-const _kReadAlongSentenceUnderline = Color.fromARGB(255, 199, 151, 63);
-
-// Shared page-card, row, kicker, footer, and note layout constants.
+// Shared page, row, and note layout constants.
 // Both `_ReaderPageMetrics` (measurement) and `_PageView`/`_ParagraphRow`
 // (rendering) read these constants so measured breaks match drawn heights.
-const _kPageInsets = EdgeInsets.fromLTRB(12, 12, 12, 8);
-const _kCardBorderWidth = 1.0;
 const _kParagraphSpacing = 14.0;
-const _kParagraphMenuWidth = 28.0;
-const _kParagraphMenuTopPadding = 2.0;
 const _kParagraphMenuIconSize = 18.0;
-const _kParagraphMenuMinHeight =
-    _kParagraphMenuTopPadding + _kParagraphMenuIconSize;
-const _kKickerBottomPadding = 18.0;
-const _kFooterTopPadding = 8.0;
-const _kFooterBottomPadding = 4.0;
 const _kNoteTopSpacing = 6.0;
 const _kNotePadding = EdgeInsets.fromLTRB(10, 6, 10, 8);
 const _kNoteBorderWidth = 2.0;
 const _kLayoutRoundingGuard = 0.5;
 
+/// Logical pixel thickness of the read-along sentence underline (`mockup.html`).
+const double kReadAlongSentenceUnderlineWidth = 2.0;
+
+ReaderPalette _defaultReaderPalette(BuildContext context) =>
+    Theme.of(context).brightness == Brightness.dark
+        ? ReaderPalette.dark
+        : ReaderPalette.paper;
+
 const _kBodyTextStyle = TextStyle(
   fontSize: _kBodyFontSize,
   height: _kBodyLineHeight,
-);
-const _kKickerTextStyle = TextStyle(
-  fontSize: 10,
-  fontWeight: FontWeight.w600,
-  letterSpacing: 1.5,
-);
-const _kFooterTextStyle = TextStyle(
-  fontSize: 10,
-  fontFamilyFallback: [
-    'JetBrains Mono',
-    'Cascadia Code',
-    'Roboto Mono',
-    'monospace',
-  ],
 );
 const _kNoteTextStyle = TextStyle(
   fontSize: 13,
@@ -295,11 +273,22 @@ _ResolvedChunkAnnotations _resolveAnnotationsForChunk(
 
 /// Cheap pre-measurement layout inputs compared before constructing
 /// `_ReaderPageMetrics` (avoiding TextPainter allocations and TextStyle merges
-/// on rebuilds that do not change geometry or typography).
+/// on rebuilds that do not change geometry or typography). Theme colors are
+/// intentionally excluded so theme switches never invalidate pagination cache.
 class _ReaderLayoutInputs {
   final int flooredWidth;
   final int flooredHeight;
-  final bool spread;
+  final int screenWidth;
+  final int screenHeight;
+  final bool isMobilePlatform;
+  final bool compact;
+  final ReaderFont font;
+  final double fontSize;
+  final double lineSpacing;
+  final ReaderMargins margins;
+  final bool justify;
+  final bool indent;
+  final bool dropCap;
   final TextStyle defaultTextStyle;
   final TextDirection textDirection;
   final TextScaler textScaler;
@@ -310,7 +299,17 @@ class _ReaderLayoutInputs {
   const _ReaderLayoutInputs({
     required this.flooredWidth,
     required this.flooredHeight,
-    required this.spread,
+    required this.screenWidth,
+    required this.screenHeight,
+    required this.isMobilePlatform,
+    required this.compact,
+    required this.font,
+    required this.fontSize,
+    required this.lineSpacing,
+    required this.margins,
+    required this.justify,
+    required this.indent,
+    required this.dropCap,
     required this.defaultTextStyle,
     required this.textDirection,
     required this.textScaler,
@@ -323,12 +322,25 @@ class _ReaderLayoutInputs {
     required BuildContext context,
     required double viewportWidth,
     required double viewportHeight,
-    required bool spread,
+    required Size screenSize,
+    required bool isMobilePlatform,
+    required bool compact,
+    required ReaderSettings settings,
   }) =>
       _ReaderLayoutInputs(
         flooredWidth: viewportWidth.floor(),
         flooredHeight: viewportHeight.floor(),
-        spread: spread,
+        screenWidth: screenSize.width.floor(),
+        screenHeight: screenSize.height.floor(),
+        isMobilePlatform: isMobilePlatform,
+        compact: compact,
+        font: settings.font,
+        fontSize: settings.fontSize(compact: compact),
+        lineSpacing: settings.lineSpacing,
+        margins: settings.margins,
+        justify: settings.justify,
+        indent: settings.indent,
+        dropCap: settings.dropCap,
         defaultTextStyle: DefaultTextStyle.of(context).style,
         textDirection: Directionality.of(context),
         textScaler: MediaQuery.textScalerOf(context),
@@ -342,7 +354,17 @@ class _ReaderLayoutInputs {
       other is _ReaderLayoutInputs &&
       other.flooredWidth == flooredWidth &&
       other.flooredHeight == flooredHeight &&
-      other.spread == spread &&
+      other.screenWidth == screenWidth &&
+      other.screenHeight == screenHeight &&
+      other.isMobilePlatform == isMobilePlatform &&
+      other.compact == compact &&
+      other.font == font &&
+      other.fontSize == fontSize &&
+      other.lineSpacing == lineSpacing &&
+      other.margins == margins &&
+      other.justify == justify &&
+      other.indent == indent &&
+      other.dropCap == dropCap &&
       other.defaultTextStyle == defaultTextStyle &&
       other.textDirection == textDirection &&
       other.textScaler == textScaler &&
@@ -354,7 +376,17 @@ class _ReaderLayoutInputs {
   int get hashCode => Object.hash(
         flooredWidth,
         flooredHeight,
-        spread,
+        screenWidth,
+        screenHeight,
+        isMobilePlatform,
+        compact,
+        font,
+        fontSize,
+        lineSpacing,
+        margins,
+        justify,
+        indent,
+        dropCap,
         defaultTextStyle,
         textDirection,
         textScaler,
@@ -365,22 +397,38 @@ class _ReaderLayoutInputs {
 }
 
 /// Immutable measured geometry + typography snapshot derived synchronously from
-/// the reader page area `LayoutBuilder` and ambient `BuildContext` BEFORE
-/// building `CurlPageView`. Floors viewport dimensions to whole logical pixels
-/// so sub-pixel jitter never misses cache or underestimates height.
+/// the post-rail reader page area `LayoutBuilder` (after reserving
+/// `_kReaderProgressHeight`) and ambient `BuildContext` BEFORE building
+/// `CurlPageView`. Floors viewport dimensions to whole logical pixels so
+/// sub-pixel jitter never misses cache or underestimates height.
 class _ReaderPageMetrics {
   final int viewportWidth;
   final int viewportHeight;
   final bool spread;
+  final bool compact;
+  final double leafWidth;
+  final double leafHeight;
+  final double horizontalPadding;
+  final double topPadding;
+  final double bottomPadding;
   final double contentWidth;
   final double contentHeight;
   final double rowBoxWidth;
-  final double footerHeight;
   final double availableHeight;
+  final double avgCharWidth;
   final double lineUnit;
+  final double paragraphSpacing;
+  final bool justify;
+  final bool indent;
+  final bool dropCap;
+  final TextStyle bodyStyle;
+  final TextStyle openingTitleStyle;
+  final TextStyle openingBylineStyle;
   final TextStyle effectiveBodyStyle;
   final TextStyle effectiveKickerStyle;
-  final TextStyle effectiveFooterStyle;
+  final TextStyle effectiveOpeningTitleStyle;
+  final TextStyle effectiveBylineStyle;
+  final TextStyle effectiveOrnamentStyle;
   final TextStyle effectiveNoteStyle;
   final TextDirection textDirection;
   final TextScaler textScaler;
@@ -392,15 +440,30 @@ class _ReaderPageMetrics {
     required this.viewportWidth,
     required this.viewportHeight,
     required this.spread,
+    required this.compact,
+    required this.leafWidth,
+    required this.leafHeight,
+    required this.horizontalPadding,
+    required this.topPadding,
+    required this.bottomPadding,
     required this.contentWidth,
     required this.contentHeight,
     required this.rowBoxWidth,
-    required this.footerHeight,
     required this.availableHeight,
+    required this.avgCharWidth,
     required this.lineUnit,
+    required this.paragraphSpacing,
+    required this.justify,
+    required this.indent,
+    required this.dropCap,
+    required this.bodyStyle,
+    required this.openingTitleStyle,
+    required this.openingBylineStyle,
     required this.effectiveBodyStyle,
     required this.effectiveKickerStyle,
-    required this.effectiveFooterStyle,
+    required this.effectiveOpeningTitleStyle,
+    required this.effectiveBylineStyle,
+    required this.effectiveOrnamentStyle,
     required this.effectiveNoteStyle,
     required this.textDirection,
     required this.textScaler,
@@ -413,19 +476,43 @@ class _ReaderPageMetrics {
     required BuildContext context,
     required _ReaderLayoutInputs inputs,
   }) {
+    final bodyStyle = readerBodyTextStyle(
+      fontFamily: inputs.font.family,
+      fontSize: inputs.fontSize,
+      lineSpacing: inputs.lineSpacing,
+    );
+    final openingTitleStyle = readerOpeningTitleTextStyle(
+      fontFamily: inputs.font.family,
+      bodyFontSize: inputs.fontSize,
+    );
+    final openingBylineStyle = readerOpeningBylineTextStyle(
+      fontFamily: inputs.font.family,
+      bodyFontSize: inputs.fontSize,
+    );
+
     final effectiveBodyStyle = _resolveEffectiveTextStyle(
       context,
-      _kBodyTextStyle,
+      bodyStyle,
       stripColor: true,
     );
     final effectiveKickerStyle = _resolveEffectiveTextStyle(
       context,
-      _kKickerTextStyle,
+      kChapterKickerTextStyle,
       stripColor: true,
     );
-    final effectiveFooterStyle = _resolveEffectiveTextStyle(
+    final effectiveOpeningTitleStyle = _resolveEffectiveTextStyle(
       context,
-      _kFooterTextStyle,
+      openingTitleStyle,
+      stripColor: true,
+    );
+    final effectiveBylineStyle = _resolveEffectiveTextStyle(
+      context,
+      openingBylineStyle,
+      stripColor: true,
+    );
+    final effectiveOrnamentStyle = _resolveEffectiveTextStyle(
+      context,
+      kChapterOrnamentTextStyle,
       stripColor: true,
     );
     final effectiveNoteStyle = _resolveEffectiveTextStyle(
@@ -436,37 +523,35 @@ class _ReaderPageMetrics {
 
     final vw = inputs.flooredWidth.toDouble();
     final vh = inputs.flooredHeight.toDouble();
-
-    // Match CurlPageView._effectivePageInsets + Container border + _kPagePadding.
-    final double cardWidth;
-    if (inputs.spread) {
-      final leafWidth = (vw / 2.0).floorToDouble();
-      cardWidth = math.min(
-        leafWidth - _kPageInsets.left,
-        leafWidth - _kPageInsets.right,
-      );
-    } else {
-      cardWidth = vw - _kPageInsets.horizontal;
-    }
-    final cardHeight = vh - _kPageInsets.vertical;
-    final innerCardWidth = math.max(0.0, cardWidth - 2.0 * _kCardBorderWidth);
-    final innerCardHeight = math.max(0.0, cardHeight - 2.0 * _kCardBorderWidth);
-    final contentWidth =
-        math.max(0.0, innerCardWidth - _kPagePadding.horizontal);
-    final contentHeight =
-        math.max(0.0, innerCardHeight - _kPagePadding.vertical);
-    final rowBoxWidth = math.max(0.0, contentWidth - _kParagraphMenuWidth);
-
-    final footerTp = TextPainter(
-      text: TextSpan(text: '9999', style: effectiveFooterStyle),
+    final avgCharWidth = measureAverageCharWidth(
+      style: effectiveBodyStyle,
       textDirection: inputs.textDirection,
       textScaler: inputs.textScaler,
       locale: inputs.locale,
       textHeightBehavior: inputs.textHeightBehavior,
-    )..layout(maxWidth: contentWidth);
-    final footerHeight =
-        _kFooterTopPadding + _kFooterBottomPadding + footerTp.height;
-    footerTp.dispose();
+    );
+
+    final spread = shouldUseSpread(
+      viewportWidth: vw,
+      viewportHeight: vh,
+      screenSize: Size(
+        inputs.screenWidth.toDouble(),
+        inputs.screenHeight.toDouble(),
+      ),
+      isMobilePlatform: inputs.isMobilePlatform,
+      marginFraction: inputs.margins.fraction,
+      avgCharWidth: avgCharWidth,
+      caretMargin: _CachedParagraphLayout._kRenderEditableCaretMargin,
+    );
+
+    final column = computePageColumnGeometry(
+      viewportWidth: vw,
+      viewportHeight: vh,
+      spread: spread,
+      marginFraction: inputs.margins.fraction,
+      avgCharWidth: avgCharWidth,
+      caretMargin: _CachedParagraphLayout._kRenderEditableCaretMargin,
+    );
 
     final lineTp = _CachedParagraphLayout.createTextPainter(
       text: 'Ag',
@@ -480,24 +565,46 @@ class _ReaderPageMetrics {
     final lineUnit = lineTp.height;
     lineTp.dispose();
 
+    // Global progress footer sits outside CurlPageView (already subtracted from
+    // `vh`), and per-paragraph `...` buttons are removed so paragraphs use the
+    // full column width.
     final availableHeight = math.max(
       0.0,
-      contentHeight - footerHeight - _kLayoutRoundingGuard,
+      column.contentHeight - _kLayoutRoundingGuard,
+    );
+    final paragraphSpacing = readerParagraphSpacing(
+      fontSize: inputs.fontSize,
+      indent: inputs.indent,
     );
 
     return _ReaderPageMetrics._(
       viewportWidth: inputs.flooredWidth,
       viewportHeight: inputs.flooredHeight,
-      spread: inputs.spread,
-      contentWidth: contentWidth,
-      contentHeight: contentHeight,
-      rowBoxWidth: rowBoxWidth,
-      footerHeight: footerHeight,
+      spread: spread,
+      compact: inputs.compact,
+      leafWidth: column.leafWidth,
+      leafHeight: column.leafHeight,
+      horizontalPadding: column.horizontalPadding,
+      topPadding: column.topPadding,
+      bottomPadding: column.bottomPadding,
+      contentWidth: column.contentWidth,
+      contentHeight: column.contentHeight,
+      rowBoxWidth: column.contentWidth,
       availableHeight: availableHeight,
+      avgCharWidth: avgCharWidth,
       lineUnit: lineUnit,
+      paragraphSpacing: paragraphSpacing,
+      justify: inputs.justify,
+      indent: inputs.indent,
+      dropCap: inputs.dropCap,
+      bodyStyle: bodyStyle,
+      openingTitleStyle: openingTitleStyle,
+      openingBylineStyle: openingBylineStyle,
       effectiveBodyStyle: effectiveBodyStyle,
       effectiveKickerStyle: effectiveKickerStyle,
-      effectiveFooterStyle: effectiveFooterStyle,
+      effectiveOpeningTitleStyle: effectiveOpeningTitleStyle,
+      effectiveBylineStyle: effectiveBylineStyle,
+      effectiveOrnamentStyle: effectiveOrnamentStyle,
       effectiveNoteStyle: effectiveNoteStyle,
       textDirection: inputs.textDirection,
       textScaler: inputs.textScaler,
@@ -507,40 +614,107 @@ class _ReaderPageMetrics {
     );
   }
 
-  /// Measures the chapter kicker at the exact [contentWidth] and returns the
-  /// remaining vertical room for page 0 of that chapter.
-  double firstPageAvailableHeightFor(String chapterLabel) {
-    final kickerTp = TextPainter(
-      text: TextSpan(
-        text: chapterLabel.toUpperCase(),
-        style: effectiveKickerStyle,
-      ),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      locale: locale,
-      textHeightBehavior: textHeightBehavior,
-    )..layout(maxWidth: contentWidth);
-    final kickerHeight = _kKickerBottomPadding + kickerTp.height;
-    kickerTp.dispose();
-    return math.max(0.0, availableHeight - kickerHeight);
+  /// Measures the chapter opening header at the exact [contentWidth] using the
+  /// identical styles rendered by `_ChapterOpeningHeader`.
+  ChapterOpeningLayout openingLayoutFor(ChapterOpeningData opening) =>
+      measureChapterOpening(
+        opening: opening,
+        contentWidth: contentWidth,
+        availableHeight: availableHeight,
+        lineUnit: lineUnit,
+        effectiveKickerStyle: effectiveKickerStyle,
+        effectiveTitleStyle: effectiveOpeningTitleStyle,
+        effectiveBylineStyle: effectiveBylineStyle,
+        effectiveOrnamentStyle: effectiveOrnamentStyle,
+        textDirection: textDirection,
+        textScaler: textScaler,
+        locale: locale,
+        textHeightBehavior: textHeightBehavior,
+      );
+
+  /// Returns the remaining vertical room for body paragraphs on page 0 below
+  /// the chapter opening.
+  double firstPageAvailableHeightFor(ChapterOpeningData opening) {
+    final layout = openingLayoutFor(opening);
+    return math.max(0.0, availableHeight - layout.totalHeight);
   }
 
-  MeasuredPageGeometry geometryForChapter(String chapterLabel) =>
+  double paragraphSpacingFor(
+    ChapterOpeningData opening, {
+    int? paragraphIndex,
+  }) {
+    final fontSize = bodyStyle.fontSize ?? 18.0;
+    if (paragraphIndex != null) {
+      return readerParagraphSpacingAfter(
+        opening: opening,
+        paragraphIndex: paragraphIndex,
+        fontSize: fontSize,
+        baseSpacing: paragraphSpacing,
+      );
+    }
+    return opening.usesStructuredFrontMatterLayout
+        ? readerParagraphSpacing(fontSize: fontSize, indent: false)
+        : paragraphSpacing;
+  }
+
+  double Function(int previousParagraphIndex)? spacingAfterParagraphFor(
+    ChapterOpeningData opening,
+  ) {
+    if (opening.usesStructuredFrontMatterLayout ||
+        opening.kind != ReaderSegmentKind.frontMatter ||
+        opening.paragraphPresentations.isEmpty ||
+        paragraphSpacing > 0.0) {
+      return null;
+    }
+    return (prevIdx) => paragraphSpacingFor(opening, paragraphIndex: prevIdx);
+  }
+
+  MeasuredPageGeometry geometryForChapter(ChapterOpeningData opening) =>
       MeasuredPageGeometry(
         firstRowWidth: rowBoxWidth,
         bodyRowWidth: rowBoxWidth,
         availableHeight: availableHeight,
-        firstPageAvailableHeight: firstPageAvailableHeightFor(chapterLabel),
-        paragraphSpacing: _kParagraphSpacing,
+        firstPageAvailableHeight: firstPageAvailableHeightFor(opening),
+        paragraphSpacing: paragraphSpacingFor(opening),
+        spacingAfterParagraph: spacingAfterParagraphFor(opening),
       );
 
-  /// Measures one unannotated `_ParagraphRow` at [boxWidth] using the exact
-  /// `_CachedParagraphLayout` TextPainter + `_kRenderEditableCaretMargin`
-  /// setup and the trailing `...` icon minimum height.
-  double measureRowHeight(String text, double boxWidth) {
-    final tp = _CachedParagraphLayout.createTextPainter(
-      text: text,
+  /// Measures one paragraph chunk at [boxWidth] using the shared
+  /// `_ParagraphTypography` transform and `_CachedParagraphLayout`
+  /// (`_kRenderEditableCaretMargin = 3.0`) so measured wrapping matches
+  /// `_ParagraphRow` identically.
+  double measureParagraphChunkHeight(
+    String text,
+    int paragraphIndex,
+    int chunkCharOffset,
+    double boxWidth,
+    ChapterOpeningData opening,
+  ) {
+    final flags = paragraphDisplayFlags(
+      paragraphIndex: paragraphIndex,
+      chunkCharOffset: chunkCharOffset,
+      opening: opening,
+      settingsIndent: indent,
+      settingsDropCap: dropCap,
+    );
+    final presentation = opening.presentationForParagraph(paragraphIndex);
+    final effectiveJustify = opening.shouldJustifyParagraph(
+      paragraphIndex,
+      settingsJustify: justify,
+    );
+    final typography = _ParagraphTypography(
+      text,
       style: effectiveBodyStyle,
+      justify: effectiveJustify,
+      indent: flags.indent,
+      dropCap: flags.dropCap,
+      dropCapColor: effectiveBodyStyle.color,
+      presentation: presentation,
+      chunkCharOffset: chunkCharOffset,
+    );
+    final tp = _CachedParagraphLayout.createTextPainter(
+      span: typography.span,
+      textAlign: typography.textAlign,
       textDirection: textDirection,
       textScaler: textScaler,
       locale: locale,
@@ -549,7 +723,7 @@ class _ReaderPageMetrics {
     );
     final height = tp.height;
     tp.dispose();
-    return math.max(height, _kParagraphMenuMinHeight);
+    return height;
   }
 
   /// Measures the extra vertical height of an inline note box rendered below
@@ -596,9 +770,20 @@ class _ReaderPageMetrics {
       other.viewportWidth == viewportWidth &&
       other.viewportHeight == viewportHeight &&
       other.spread == spread &&
+      other.horizontalPadding == horizontalPadding &&
+      other.topPadding == topPadding &&
+      other.bottomPadding == bottomPadding &&
+      other.contentWidth == contentWidth &&
+      other.availableHeight == availableHeight &&
+      other.paragraphSpacing == paragraphSpacing &&
+      other.justify == justify &&
+      other.indent == indent &&
+      other.dropCap == dropCap &&
       other.effectiveBodyStyle == effectiveBodyStyle &&
       other.effectiveKickerStyle == effectiveKickerStyle &&
-      other.effectiveFooterStyle == effectiveFooterStyle &&
+      other.effectiveOpeningTitleStyle == effectiveOpeningTitleStyle &&
+      other.effectiveBylineStyle == effectiveBylineStyle &&
+      other.effectiveOrnamentStyle == effectiveOrnamentStyle &&
       other.effectiveNoteStyle == effectiveNoteStyle &&
       other.textDirection == textDirection &&
       other.textScaler == textScaler &&
@@ -607,20 +792,31 @@ class _ReaderPageMetrics {
       other.boldText == boldText;
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
         viewportWidth,
         viewportHeight,
         spread,
+        horizontalPadding,
+        topPadding,
+        bottomPadding,
+        contentWidth,
+        availableHeight,
+        paragraphSpacing,
+        justify,
+        indent,
+        dropCap,
         effectiveBodyStyle,
         effectiveKickerStyle,
-        effectiveFooterStyle,
+        effectiveOpeningTitleStyle,
+        effectiveBylineStyle,
+        effectiveOrnamentStyle,
         effectiveNoteStyle,
         textDirection,
         textScaler,
         locale,
         textHeightBehavior,
         boldText,
-      );
+      ]);
 }
 
 typedef _ReadAlongRowKey = ({
@@ -777,124 +973,102 @@ class _ReadAlongHighlightController {
   }
 }
 
-class _PageView extends StatelessWidget {
-  final ReaderPage page;
-  final int pageIdx;
-  final String chapterLabel;
-  final AnnotationStore annotations;
-  final String segmentId;
-  final List<SegmentParagraph> segmentParagraphs;
-  final _ReadAlongHighlightController? readAlongController;
-  final void Function(Object token, bool active)? onSelectionActiveChanged;
-  final void Function(int pIndexInPage, String text, Offset globalPos)
-      onParagraphLongPress;
-  final void Function(int pIndexInPage, String text, int start, int end,
-      _ParaActionType type)? onSelectionAction;
+/// Soft spine gutter painted on the inner edge of spread leaves so facing
+/// pages read like an open book on full-bleed paper without adding borders.
+class _SpreadSpineGutter extends StatelessWidget {
+  final LeafSide side;
+  final ReaderPalette palette;
 
-  const _PageView({
-    required this.page,
-    required this.pageIdx,
-    required this.chapterLabel,
-    required this.annotations,
-    required this.segmentId,
-    required this.segmentParagraphs,
-    this.readAlongController,
-    this.onSelectionActiveChanged,
-    required this.onParagraphLongPress,
-    this.onSelectionAction,
+  const _SpreadSpineGutter({
+    required this.side,
+    required this.palette,
   });
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
-    return ListenableBuilder(
-      listenable: annotations,
-      builder: (_, _) => Padding(
-        padding: EdgeInsets.only(
-          top: _kPagePadding.top,
-          bottom: _kPagePadding.bottom,
+    if (side == LeafSide.single) return const SizedBox.shrink();
+    final isLeft = side == LeafSide.left;
+    final shadowAlpha = palette.isDark ? 0.34 : 0.11;
+    final shadowColor = Colors.black.withValues(alpha: shadowAlpha);
+    return IgnorePointer(
+      child: Align(
+        alignment: isLeft ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          width: 22,
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: isLeft ? Alignment.centerRight : Alignment.centerLeft,
+              end: isLeft ? Alignment.centerLeft : Alignment.centerRight,
+              colors: [
+                shadowColor,
+                shadowColor.withValues(alpha: shadowAlpha * 0.35),
+                Colors.transparent,
+              ],
+              stops: const [0.0, 0.35, 1.0],
+            ),
+            border: Border(
+              right: isLeft
+                  ? BorderSide(color: palette.line, width: 0.5)
+                  : BorderSide.none,
+              left: !isLeft
+                  ? BorderSide(color: palette.line, width: 0.5)
+                  : BorderSide.none,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Reusable cover page surface for both paginated `_PageView` and scroll mode.
+/// Renders the book's cover image when available, or a dignified typographic
+/// cover when no image exists on disk — never the literal word `"Cover"`.
+class _ReaderCoverPage extends StatelessWidget {
+  final StoredBook book;
+  final ReaderPalette palette;
+  final _ReaderPageMetrics metrics;
+
+  const _ReaderCoverPage({
+    required this.book,
+    required this.palette,
+    required this.metrics,
+  });
+
+  Widget _buildTypographicFallback() {
+    final cleanAuthor = book.author.trim();
+    final hasAuthor = cleanAuthor.isNotEmpty &&
+        cleanAuthor.toLowerCase() != 'unknown' &&
+        cleanAuthor.toLowerCase() != 'unknown author';
+    return Center(
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: metrics.horizontalPadding,
+          vertical: metrics.topPadding,
         ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            // Chapter kicker — uppercase muted, 1.5 letter-spacing, matches
-            // iOS `chapterHeader`. Only on the first page of a chapter.
-            if (pageIdx == 0)
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  _kPagePadding.left,
-                  0,
-                  _kPagePadding.right,
-                  _kKickerBottomPadding,
-                ),
-                child: Text(
-                  chapterLabel.toUpperCase(),
-                  style: _kKickerTextStyle.copyWith(color: colors.inkMuted),
-                ),
-              ),
-            Expanded(
-              // Horizontal page padding lives inside the scroll view so
-              // margin bookmark icons and outset whole-paragraph highlights
-              // paint inside the viewport without shrinking ordinary text.
-              child: SingleChildScrollView(
-                physics: isMobile
-                    ? const NeverScrollableScrollPhysics()
-                    : const ClampingScrollPhysics(),
-                child: Padding(
-                  padding: EdgeInsets.only(
-                    left: _kPagePadding.left,
-                    right: _kPagePadding.right,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (var i = 0; i < page.items.length; i++)
-                        _ParagraphRow(
-                          key: ValueKey((
-                            segmentId,
-                            page.items[i].paragraphIndex,
-                            page.items[i].chunkWordOffset,
-                          )),
-                          text: page.items[i].text,
-                          segmentId: segmentId,
-                          startWordIndex: page.items[i].startWordIndex,
-                          wordCount: page.items[i].wordCount,
-                          readAlongController: readAlongController,
-                          onSelectionActiveChanged: onSelectionActiveChanged,
-                          isContinuationStart:
-                              i == 0 && page.startsContinuation,
-                          isContinuationEnd:
-                              i == page.items.length - 1 &&
-                                  page.endsContinuation,
-                          isLastOnPage: i == page.items.length - 1,
-                          resolvedAnnotations: _resolvedAnnotationsForItem(i),
-                          colors: colors,
-                          onMenu: (globalPos) => onParagraphLongPress(
-                              i, page.items[i].text, globalPos),
-                          onSelectionAction: (type, start, end, quote) =>
-                              onSelectionAction?.call(
-                                  i, page.items[i].text, start, end, type),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
+            Text(
+              book.title,
+              textAlign: TextAlign.center,
+              style: metrics.openingTitleStyle.copyWith(color: palette.ink),
             ),
-            // In-card page number footer, mono, centered. Matches iOS
-            // `pageSurface` trailing `Text("\(pageIndex + 1)")`.
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                _kPagePadding.left,
-                _kFooterTopPadding,
-                _kPagePadding.right,
-                _kFooterBottomPadding,
-              ),
-              child: Center(
-                child: Text(
-                  '${pageIdx + 1}',
-                  style: _kFooterTextStyle.copyWith(color: colors.inkMuted),
+            if (hasAuthor) ...[
+              const SizedBox(height: kOpeningTitleBylineGap + 4),
+              Text(
+                cleanAuthor,
+                textAlign: TextAlign.center,
+                style: metrics.openingBylineStyle.copyWith(
+                  color: palette.muted,
                 ),
               ),
+            ],
+            const SizedBox(height: kOpeningOrnamentTopGap),
+            Text(
+              kChapterOpeningOrnament,
+              textAlign: TextAlign.center,
+              style: kChapterOrnamentTextStyle.copyWith(color: palette.accent),
             ),
           ],
         ),
@@ -902,21 +1076,328 @@ class _PageView extends StatelessWidget {
     );
   }
 
-  _ResolvedChunkAnnotations _resolvedAnnotationsForItem(int idx) {
-    if (idx >= page.items.length) return _ResolvedChunkAnnotations.empty;
-    final item = page.items[idx];
-    return _resolveAnnotationsForChunk(
-      annotations,
-      segmentId,
-      item.paragraphIndex,
-      item.chunkCharOffset,
-      item.text.length,
-      segmentParagraphs,
+  @override
+  Widget build(BuildContext context) {
+    final coverPath = book.coverPath;
+    final coverFile = coverPath != null ? File(coverPath) : null;
+    if (coverFile == null || !coverFile.existsSync()) {
+      return _buildTypographicFallback();
+    }
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        metrics.horizontalPadding,
+        metrics.topPadding,
+        metrics.horizontalPadding,
+        metrics.bottomPadding + 8,
+      ),
+      child: Center(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: Image.file(
+            coverFile,
+            fit: BoxFit.contain,
+            semanticLabel: '${book.title} cover',
+            errorBuilder: (_, _, _) => _buildTypographicFallback(),
+          ),
+        ),
+      ),
     );
   }
 }
 
-class _ParagraphRow extends StatelessWidget {
+/// Reusable chapter opening header shared by `_PageView` (page 0) and scroll
+/// mode. Every text style and vertical gap matches `measureChapterOpening`
+/// identically so measured breaks never clip or under-fill.
+class _ChapterOpeningHeader extends StatelessWidget {
+  final ChapterOpeningData opening;
+  final ChapterOpeningLayout layout;
+  final _ReaderPageMetrics metrics;
+  final ReaderPalette palette;
+
+  const _ChapterOpeningHeader({
+    required this.opening,
+    required this.layout,
+    required this.metrics,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (!opening.hasHeader) return const SizedBox.shrink();
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(height: layout.topSpace),
+        if (opening.kicker != null) ...[
+          Text(
+            opening.kicker!,
+            textAlign: TextAlign.center,
+            style: kChapterKickerTextStyle.copyWith(color: palette.muted),
+          ),
+          if (opening.title != null)
+            const SizedBox(height: kOpeningKickerTitleGap),
+        ],
+        if (opening.title != null) ...[
+          Text(
+            opening.title!,
+            textAlign: TextAlign.center,
+            style: metrics.openingTitleStyle.copyWith(color: palette.ink),
+          ),
+          if (opening.byline != null)
+            const SizedBox(height: kOpeningTitleBylineGap),
+        ],
+        if (opening.byline != null)
+          Text(
+            opening.byline!,
+            textAlign: TextAlign.center,
+            style: metrics.openingBylineStyle.copyWith(color: palette.muted),
+          ),
+        if (opening.showOrnament) ...[
+          const SizedBox(height: kOpeningOrnamentTopGap),
+          Text(
+            kChapterOpeningOrnament,
+            textAlign: TextAlign.center,
+            style: kChapterOrnamentTextStyle.copyWith(color: palette.accent),
+          ),
+          const SizedBox(height: kOpeningOrnamentBottomGap),
+        ] else
+          const SizedBox(height: kOpeningPlainBottomGap),
+      ],
+    );
+  }
+}
+
+/// Reusable paragraph row builder shared by paginated `_PageView` and scroll
+/// mode so typography, indent, drop cap, spacing, and read-along/annotation
+/// coordinates stay identical across both reading modes.
+Widget _buildReaderParagraphRow({
+  required PagedParagraph item,
+  required String segmentId,
+  required ChapterOpeningData opening,
+  required _ReaderPageMetrics metrics,
+  required ReaderPalette palette,
+  required InkAndEchoColors colors,
+  required AnnotationStore annotations,
+  required List<SegmentParagraph> segmentParagraphs,
+  required _ReadAlongHighlightController? readAlongController,
+  required void Function(Object token, bool active)? onSelectionActiveChanged,
+  bool hasAlignment = false,
+  HighlightColor defaultHighlightColor = HighlightColor.amber,
+  required bool isContinuationStart,
+  required bool isContinuationEnd,
+  required bool isLast,
+  required FutureOr<void> Function(Offset globalPos) onMenu,
+  ValueChanged<_ParaAction>? onDirectAction,
+  VoidCallback? onTap,
+  required void Function(
+    _ParaActionType type,
+    int start,
+    int end,
+    String quote,
+    HighlightColor? color,
+  )? onSelectionAction,
+}) {
+  final flags = paragraphDisplayFlags(
+    paragraphIndex: item.paragraphIndex,
+    chunkCharOffset: item.chunkCharOffset,
+    opening: opening,
+    settingsIndent: metrics.indent,
+    settingsDropCap: metrics.dropCap,
+  );
+  final resolved = _resolveAnnotationsForChunk(
+    annotations,
+    segmentId,
+    item.paragraphIndex,
+    item.chunkCharOffset,
+    item.text.length,
+    segmentParagraphs,
+  );
+  final existing = _annotationsForChunkMenu(
+    annotations,
+    segmentId,
+    item.paragraphIndex,
+    item.chunkCharOffset,
+    item.text.length,
+    segmentParagraphs,
+  );
+  final presentation = opening.presentationForParagraph(item.paragraphIndex);
+  final effectiveJustify = opening.shouldJustifyParagraph(
+    item.paragraphIndex,
+    settingsJustify: metrics.justify,
+  );
+  return _ParagraphRow(
+    key: ValueKey((
+      segmentId,
+      item.paragraphIndex,
+      item.chunkWordOffset,
+    )),
+    text: item.text,
+    segmentId: segmentId,
+    startWordIndex: item.startWordIndex,
+    wordCount: item.wordCount,
+    readAlongController: readAlongController,
+    onSelectionActiveChanged: onSelectionActiveChanged,
+    isContinuationStart: isContinuationStart,
+    isContinuationEnd: isContinuationEnd,
+    isLastOnPage: isLast,
+    resolvedAnnotations: resolved,
+    colors: colors,
+    bodyStyle: metrics.bodyStyle,
+    justify: effectiveJustify,
+    indent: flags.indent,
+    dropCap: flags.dropCap,
+    paragraphSpacing: metrics.paragraphSpacingFor(
+      opening,
+      paragraphIndex: item.paragraphIndex,
+    ),
+    palette: palette,
+    presentation: presentation,
+    chunkCharOffset: item.chunkCharOffset,
+    hasAlignment: hasAlignment,
+    defaultHighlightColor: defaultHighlightColor,
+    existingAnnotations: existing,
+    onMenu: onMenu,
+    onDirectAction: onDirectAction,
+    onTap: onTap,
+    onSelectionAction: onSelectionAction,
+  );
+}
+
+class _PageView extends StatelessWidget {
+  final ReaderPage page;
+  final int pageIdx;
+  final StoredBook book;
+  final ChapterOpeningData opening;
+  final _ReaderPageMetrics metrics;
+  final ReaderPalette palette;
+  final AnnotationStore annotations;
+  final String segmentId;
+  final List<SegmentParagraph> segmentParagraphs;
+  final _ReadAlongHighlightController? readAlongController;
+  final void Function(Object token, bool active)? onSelectionActiveChanged;
+  final bool hasAlignment;
+  final HighlightColor defaultHighlightColor;
+  final FutureOr<void> Function(PagedParagraph item, Offset globalPos)
+      onParagraphLongPress;
+  final void Function(PagedParagraph item, _ParaAction action)?
+      onParagraphAction;
+  final VoidCallback? onBodyTap;
+  final void Function(
+    PagedParagraph item,
+    int start,
+    int end,
+    _ParaActionType type,
+    HighlightColor? color,
+  )? onSelectionAction;
+
+  const _PageView({
+    required this.page,
+    required this.pageIdx,
+    required this.book,
+    required this.opening,
+    required this.metrics,
+    required this.palette,
+    required this.annotations,
+    required this.segmentId,
+    required this.segmentParagraphs,
+    this.readAlongController,
+    this.onSelectionActiveChanged,
+    this.hasAlignment = false,
+    this.defaultHighlightColor = HighlightColor.amber,
+    required this.onParagraphLongPress,
+    this.onParagraphAction,
+    this.onBodyTap,
+    this.onSelectionAction,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (opening.isCover && pageIdx == 0) {
+      return _ReaderCoverPage(
+        book: book,
+        palette: palette,
+        metrics: metrics,
+      );
+    }
+
+    final colors = context.colors;
+    final openingLayout =
+        (pageIdx == 0 && opening.hasHeader) ? metrics.openingLayoutFor(opening) : null;
+    final openingNeedsScroll =
+        (openingLayout?.totalHeight ?? 0) > metrics.contentHeight;
+
+    return ListenableBuilder(
+      listenable: annotations,
+      builder: (_, _) => Padding(
+        padding: EdgeInsets.only(
+          top: metrics.topPadding,
+          bottom: metrics.bottomPadding,
+        ),
+        child: SingleChildScrollView(
+          physics: !isMobile || openingNeedsScroll
+              ? const ClampingScrollPhysics()
+              : const NeverScrollableScrollPhysics(),
+          // Horizontal padding stays inside the viewport, so margin bookmark
+          // icons can paint beside the text without narrowing it.
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: metrics.horizontalPadding),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (openingLayout != null)
+                  _ChapterOpeningHeader(
+                    opening: opening,
+                    layout: openingLayout,
+                    metrics: metrics,
+                    palette: palette,
+                  ),
+                for (var i = 0; i < page.items.length; i++)
+                  _buildReaderParagraphRow(
+                    item: page.items[i],
+                    segmentId: segmentId,
+                    opening: opening,
+                    metrics: metrics,
+                    palette: palette,
+                    colors: colors,
+                    annotations: annotations,
+                    segmentParagraphs: segmentParagraphs,
+                    readAlongController: readAlongController,
+                    onSelectionActiveChanged: onSelectionActiveChanged,
+                    hasAlignment: hasAlignment,
+                    defaultHighlightColor: defaultHighlightColor,
+                    isContinuationStart: i == 0 && page.startsContinuation,
+                    isContinuationEnd:
+                        i == page.items.length - 1 && page.endsContinuation,
+                    isLast: i == page.items.length - 1,
+                    onMenu: (globalPos) =>
+                        onParagraphLongPress(page.items[i], globalPos),
+                    onDirectAction: (action) =>
+                        onParagraphAction?.call(page.items[i], action),
+                    onTap: onBodyTap,
+                    onSelectionAction: (type, start, end, quote, color) =>
+                        onSelectionAction?.call(
+                          page.items[i],
+                          start,
+                          end,
+                          type,
+                          color,
+                        ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _OpenParagraphMenuIntent extends Intent {
+  const _OpenParagraphMenuIntent();
+}
+
+class _ParagraphRow extends StatefulWidget {
   final String text;
   final String segmentId;
   final int startWordIndex;
@@ -927,10 +1408,28 @@ class _ParagraphRow extends StatelessWidget {
   final bool isContinuationEnd;
   final bool isLastOnPage;
   final _ResolvedChunkAnnotations resolvedAnnotations;
-  final InkAndEchoColors colors;
-  final ValueChanged<Offset> onMenu;
-  final void Function(_ParaActionType type, int start, int end, String quote)?
-      onSelectionAction;
+  final InkAndEchoColors? colors;
+  final TextStyle? bodyStyle;
+  final bool justify;
+  final bool indent;
+  final bool dropCap;
+  final double paragraphSpacing;
+  final ReaderPalette? palette;
+  final ReaderParagraphPresentation? presentation;
+  final int chunkCharOffset;
+  final bool hasAlignment;
+  final HighlightColor defaultHighlightColor;
+  final List<Annotation> existingAnnotations;
+  final FutureOr<void> Function(Offset globalPos) onMenu;
+  final ValueChanged<_ParaAction>? onDirectAction;
+  final VoidCallback? onTap;
+  final void Function(
+    _ParaActionType type,
+    int start,
+    int end,
+    String quote,
+    HighlightColor? color,
+  )? onSelectionAction;
 
   const _ParagraphRow({
     super.key,
@@ -944,130 +1443,384 @@ class _ParagraphRow extends StatelessWidget {
     required this.isContinuationEnd,
     required this.isLastOnPage,
     required this.resolvedAnnotations,
-    required this.colors,
+    this.colors,
+    this.bodyStyle,
+    this.justify = false,
+    this.indent = false,
+    this.dropCap = false,
+    this.paragraphSpacing = _kParagraphSpacing,
+    this.palette,
+    this.presentation,
+    this.chunkCharOffset = 0,
+    this.hasAlignment = false,
+    this.defaultHighlightColor = HighlightColor.amber,
+    this.existingAnnotations = const [],
     required this.onMenu,
+    this.onDirectAction,
+    this.onTap,
     this.onSelectionAction,
   });
 
   @override
+  State<_ParagraphRow> createState() => _ParagraphRowState();
+}
+
+class _ParagraphRowState extends State<_ParagraphRow> {
+  final GlobalKey _rowKey = GlobalKey();
+  final Object _menuOverlayToken = Object();
+  bool _hovered = false;
+  bool _menuActive = false;
+  bool _hasActiveSelection = false;
+  int _selectionMenuOverlayMountCount = 0;
+  VoidCallback? _activeOverlayDismiss;
+  bool _suppressNextParagraphTap = false;
+  bool _interceptNextSecondaryContextMenu = false;
+  Offset? _pendingSecondaryTapPos;
+
+  bool get _hasMountedSelectionMenu => _selectionMenuOverlayMountCount > 0;
+
+  @override
+  void didUpdateWidget(covariant _ParagraphRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_hasMountedSelectionMenu &&
+        oldWidget.onSelectionActiveChanged != widget.onSelectionActiveChanged) {
+      oldWidget.onSelectionActiveChanged?.call(_menuOverlayToken, false);
+      widget.onSelectionActiveChanged?.call(_menuOverlayToken, true);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_hasMountedSelectionMenu) {
+      _selectionMenuOverlayMountCount = 0;
+      _activeOverlayDismiss = null;
+      widget.onSelectionActiveChanged?.call(_menuOverlayToken, false);
+    }
+    super.dispose();
+  }
+
+  void _setHovered(bool value) {
+    if (_hovered == value || !mounted) return;
+    setState(() => _hovered = value);
+  }
+
+  void _handleSelectionActiveChanged(Object token, bool active) {
+    _hasActiveSelection = active;
+    widget.onSelectionActiveChanged?.call(token, active);
+  }
+
+  void _handleSelectionOverlayMountedChanged(
+    bool overlayMounted,
+    VoidCallback? dismissCallback,
+  ) {
+    if (overlayMounted) {
+      final wasMounted = _hasMountedSelectionMenu;
+      _selectionMenuOverlayMountCount++;
+      _activeOverlayDismiss = dismissCallback;
+      if (!wasMounted) {
+        widget.onSelectionActiveChanged?.call(_menuOverlayToken, true);
+      }
+    } else {
+      if (_selectionMenuOverlayMountCount > 0) {
+        _selectionMenuOverlayMountCount--;
+      }
+      if (_activeOverlayDismiss == dismissCallback) {
+        _activeOverlayDismiss = null;
+      }
+      if (!_hasMountedSelectionMenu) {
+        widget.onSelectionActiveChanged?.call(_menuOverlayToken, false);
+      }
+    }
+  }
+
+  void _handleParagraphTap() {
+    if (_suppressNextParagraphTap ||
+        _hasMountedSelectionMenu ||
+        _hasActiveSelection) {
+      _suppressNextParagraphTap = false;
+      _activeOverlayDismiss?.call();
+      return;
+    }
+    widget.onTap?.call();
+  }
+
+  Offset _rowCenterGlobalPosition() {
+    final renderBox =
+        _rowKey.currentContext?.findRenderObject() as RenderBox?;
+    if (renderBox != null && renderBox.hasSize) {
+      return renderBox.localToGlobal(
+        Offset(renderBox.size.width / 2, renderBox.size.height / 2),
+      );
+    }
+    final size = MediaQuery.sizeOf(context);
+    return Offset(size.width / 2, size.height / 2);
+  }
+
+  Future<void> _openWholeParagraphMenu(Offset globalPos) async {
+    if (_menuActive || !mounted) return;
+    setState(() => _menuActive = true);
+    try {
+      await widget.onMenu(globalPos);
+    } finally {
+      if (mounted) {
+        setState(() => _menuActive = false);
+      }
+    }
+  }
+
+  void _triggerDirectAction(_ParaAction action) {
+    if (widget.onDirectAction != null) {
+      widget.onDirectAction!(action);
+      return;
+    }
+    if (action.type == _ParaActionType.copy) {
+      Clipboard.setData(ClipboardData(text: widget.text));
+      return;
+    }
+    unawaited(_openWholeParagraphMenu(_rowCenterGlobalPosition()));
+  }
+
+  void _handlePointerDown(PointerDownEvent event) {
+    final isSecondary = (event.buttons & kSecondaryMouseButton) != 0;
+    if (isSecondary) {
+      _pendingSecondaryTapPos = event.position;
+      // Right-click with no active text selection opens the whole-paragraph
+      // menu instead of a duplicate native text-selection toolbar.
+      _interceptNextSecondaryContextMenu = !_hasActiveSelection;
+    } else {
+      _pendingSecondaryTapPos = null;
+      _interceptNextSecondaryContextMenu = false;
+      // If a selection or selection menu overlay is already open when a
+      // primary tap starts inside this paragraph, let that tap dismiss
+      // without also toggling chrome or flipping pages.
+      _suppressNextParagraphTap =
+          _hasMountedSelectionMenu || _hasActiveSelection;
+    }
+  }
+
+  void _handleSecondaryTapUp(TapUpDetails details) {
+    if (!isDesktop) return;
+    if (!_hasActiveSelection) {
+      _interceptNextSecondaryContextMenu = false;
+      _pendingSecondaryTapPos = null;
+      unawaited(_openWholeParagraphMenu(details.globalPosition));
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final wholeHighlight = resolvedAnnotations.wholeHighlight;
-    final rangeHighlights = resolvedAnnotations.rangeHighlights;
-    final hasBookmark = resolvedAnnotations.hasBookmark;
-    final note = resolvedAnnotations.note;
+    final wholeHighlight = widget.resolvedAnnotations.wholeHighlight;
+    final rangeHighlights = widget.resolvedAnnotations.rangeHighlights;
+    final hasBookmark = widget.resolvedAnnotations.hasBookmark;
+    final note = widget.resolvedAnnotations.note;
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final baseStyle = _kBodyTextStyle.copyWith(color: colors.ink);
-
-    Widget paragraphText = _ReadAlongParagraphText(
-      text: text,
-      segmentId: segmentId,
-      startWordIndex: startWordIndex,
-      wordCount: wordCount,
-      readAlongController: readAlongController,
-      onSelectionActiveChanged: onSelectionActiveChanged,
-      rangeHighlights: rangeHighlights,
-      baseStyle: baseStyle,
-      isDark: isDark,
-      contextMenuBuilder: (ctx, state, onSelectionDismissed) =>
-          _buildSelectionMenu(ctx, state, text, onSelectionDismissed),
+    final palette = widget.palette ?? _defaultReaderPalette(context);
+    final baseStyle = (widget.bodyStyle ?? _kBodyTextStyle).copyWith(
+      color: widget.bodyStyle?.color ?? palette.ink,
     );
 
-    if (wholeHighlight != null) {
-      // Paint whole-paragraph tint as an outset backdrop so it neither shrinks
-      // text width nor adds vertical height that would clip ordinary text.
+    Widget paragraphText = _ReadAlongParagraphText(
+      text: widget.text,
+      segmentId: widget.segmentId,
+      startWordIndex: widget.startWordIndex,
+      wordCount: widget.wordCount,
+      readAlongController: widget.readAlongController,
+      onSelectionActiveChanged: _handleSelectionActiveChanged,
+      onTap: widget.onTap == null ? null : _handleParagraphTap,
+      rangeHighlights: rangeHighlights,
+      baseStyle: baseStyle,
+      palette: palette,
+      justify: widget.justify,
+      indent: widget.indent,
+      dropCap: widget.dropCap,
+      presentation: widget.presentation,
+      chunkCharOffset: widget.chunkCharOffset,
+      contextMenuBuilder: (ctx, state, typography, onSelectionDismissed) =>
+          _buildSelectionMenu(
+        ctx,
+        state,
+        typography,
+        palette,
+        onSelectionDismissed,
+      ),
+    );
+
+    if (wholeHighlight != null || _menuActive) {
+      // Paint whole-paragraph tint (and active long-press lift) as an outset
+      // backdrop so it neither shrinks text width nor adds vertical height
+      // that would clip ordinary text.
       paragraphText = Stack(
         clipBehavior: Clip.none,
         children: [
-          Positioned(
-            left: -4,
-            right: -4,
-            top: 0,
-            bottom: 0,
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: wholeHighlight.color.fill,
-                  borderRadius: BorderRadius.circular(2),
+          if (wholeHighlight != null)
+            Positioned(
+              left: -4,
+              right: -4,
+              top: 0,
+              bottom: 0,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: wholeHighlight.color.fill,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
               ),
             ),
-          ),
+          if (_menuActive)
+            Positioned(
+              left: -6,
+              right: -6,
+              top: -2,
+              bottom: -2,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: palette.line,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+              ),
+            ),
           paragraphText,
         ],
       );
     }
 
-    Widget rowContent = Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              paragraphText,
-              if (note != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: _kNoteTopSpacing),
-                  child: Container(
-                    padding: _kNotePadding,
-                    decoration: BoxDecoration(
-                      color: colors.canvasCool,
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border(
-                          left: BorderSide(
-                              color: colors.accent, width: _kNoteBorderWidth)),
-                    ),
-                    child: Text(
-                      note.note!,
-                      style: _kNoteTextStyle.copyWith(color: colors.inkSoft),
+    // Full-width content column — zero reserved width for a paragraph action
+    // button. On desktop (Windows/Linux/macOS), a subtle floating `⋯` button
+    // overlays the top-right corner only while the pointer hovers the row.
+    Widget rowContent = SizedBox(
+      key: _rowKey,
+      width: double.infinity,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          paragraphText,
+          if (note != null)
+            Padding(
+              padding: const EdgeInsets.only(top: _kNoteTopSpacing),
+              child: Container(
+                padding: _kNotePadding,
+                decoration: BoxDecoration(
+                  color: palette.line,
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border(
+                    left: BorderSide(
+                      color: palette.accent,
+                      width: _kNoteBorderWidth,
                     ),
                   ),
                 ),
-            ],
-          ),
-        ),
-        // ... button -- the only path to whole-paragraph actions
-        // (bookmark, "play from here") now that SelectableText owns
-        // long-press inside the body of the paragraph.
-        SizedBox(
-          width: _kParagraphMenuWidth,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapDown: (d) => onMenu(d.globalPosition),
-            child: Padding(
-              padding: const EdgeInsets.only(top: _kParagraphMenuTopPadding),
-              child: Icon(
-                Icons.more_horiz,
-                size: _kParagraphMenuIconSize,
-                color: colors.inkMuted,
+                child: Text(
+                  note.note!,
+                  style: _kNoteTextStyle.copyWith(color: palette.muted),
+                ),
               ),
             ),
-          ),
-        ),
-      ],
+        ],
+      ),
     );
 
-    if (hasBookmark) {
-      // Place bookmark indicator in the left page padding gutter so bookmarking
-      // never narrows the text column or pushes lines past the page bottom.
+    final showHoverTrigger = isDesktop && (_hovered || _menuActive);
+    if (hasBookmark || showHoverTrigger) {
       rowContent = Stack(
         clipBehavior: Clip.none,
         children: [
-          PositionedDirectional(
-            start: -18,
-            top: 5,
-            child: IgnorePointer(
-              child: Icon(Icons.bookmark, size: 12, color: colors.accent),
+          if (hasBookmark)
+            PositionedDirectional(
+              start: -18,
+              top: 5,
+              child: IgnorePointer(
+                child: Icon(Icons.bookmark, size: 12, color: palette.accent),
+              ),
             ),
-          ),
           rowContent,
+          if (showHoverTrigger)
+            PositionedDirectional(
+              top: 0,
+              end: 0,
+              child: _HoverParagraphMenuButton(
+                palette: palette,
+                onPressedAt: (pos) => unawaited(_openWholeParagraphMenu(pos)),
+              ),
+            ),
         ],
       );
     }
 
+    rowContent = Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _handlePointerDown,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onLongPressStart: (d) =>
+            unawaited(_openWholeParagraphMenu(d.globalPosition)),
+        onSecondaryTapUp: isDesktop ? _handleSecondaryTapUp : null,
+        child: rowContent,
+      ),
+    );
+
+    if (isDesktop) {
+      rowContent = MouseRegion(
+        onEnter: (_) => _setHovered(true),
+        onExit: (_) => _setHovered(false),
+        child: rowContent,
+      );
+    }
+
+    rowContent = Shortcuts(
+      shortcuts: const <ShortcutActivator, Intent>{
+        SingleActivator(LogicalKeyboardKey.contextMenu):
+            _OpenParagraphMenuIntent(),
+        SingleActivator(LogicalKeyboardKey.f10, shift: true):
+            _OpenParagraphMenuIntent(),
+        SingleActivator(LogicalKeyboardKey.escape):
+            _DismissParagraphMenuIntent(),
+      },
+      child: Actions(
+        actions: <Type, Action<Intent>>{
+          _OpenParagraphMenuIntent: CallbackAction<_OpenParagraphMenuIntent>(
+            onInvoke: (_) {
+              unawaited(_openWholeParagraphMenu(_rowCenterGlobalPosition()));
+              return null;
+            },
+          ),
+          _DismissParagraphMenuIntent: _ConditionalDismissParagraphMenuAction(
+            isOverlayActive: () => _hasMountedSelectionMenu,
+            onDismiss: () => _activeOverlayDismiss?.call(),
+          ),
+        },
+        child: Semantics(
+          customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
+            const CustomSemanticsAction(label: 'Play from here'): () =>
+                _triggerDirectAction(
+                  widget.hasAlignment
+                      ? const _ParaAction.play()
+                      : const _ParaAction.playNeedsAlign(),
+                ),
+            const CustomSemanticsAction(label: 'Highlight'): () =>
+                _triggerDirectAction(
+                  _ParaAction.highlight(widget.defaultHighlightColor),
+                ),
+            const CustomSemanticsAction(label: 'Add note'): () =>
+                _triggerDirectAction(const _ParaAction.note()),
+            const CustomSemanticsAction(label: 'Copy'): () =>
+                _triggerDirectAction(const _ParaAction.copy()),
+            const CustomSemanticsAction(label: 'Bookmark'): () =>
+                _triggerDirectAction(const _ParaAction.bookmark()),
+            const CustomSemanticsAction(label: 'Paragraph actions'): () =>
+                unawaited(_openWholeParagraphMenu(_rowCenterGlobalPosition())),
+          },
+          child: rowContent,
+        ),
+      ),
+    );
+
     return Padding(
-      padding: EdgeInsets.only(bottom: isLastOnPage ? 0 : _kParagraphSpacing),
+      padding: EdgeInsets.only(
+        bottom: widget.isLastOnPage ? 0 : widget.paragraphSpacing,
+      ),
       child: rowContent,
     );
   }
@@ -1075,52 +1828,232 @@ class _ParagraphRow extends StatelessWidget {
   Widget _buildSelectionMenu(
     BuildContext ctx,
     EditableTextState state,
-    String text,
+    ParagraphTypography typography,
+    ReaderPalette palette,
     VoidCallback onSelectionDismissed,
   ) {
-    final selection = state.textEditingValue.selection;
-    if (!selection.isValid || selection.isCollapsed) {
-      return AdaptiveTextSelectionToolbar.buttonItems(
-        anchors: state.contextMenuAnchors,
-        buttonItems: state.contextMenuButtonItems,
-      );
+    if (_interceptNextSecondaryContextMenu) {
+      final pos = _pendingSecondaryTapPos ??
+          state.contextMenuAnchors.primaryAnchor;
+      _interceptNextSecondaryContextMenu = false;
+      _pendingSecondaryTapPos = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        state.hideToolbar();
+        onSelectionDismissed();
+        unawaited(_openWholeParagraphMenu(pos));
+      });
+      return const SizedBox.shrink();
     }
-    final start = math.max(0, math.min(selection.start, text.length));
-    final end = math.max(0, math.min(selection.end, text.length));
-    final quote = text.substring(start, end);
-    return AdaptiveTextSelectionToolbar.buttonItems(
-      anchors: state.contextMenuAnchors,
-      buttonItems: [
-        ContextMenuButtonItem(
-          label: 'Highlight',
-          onPressed: () {
-            state.hideToolbar();
-            onSelectionDismissed();
-            onSelectionAction?.call(
-                _ParaActionType.highlight, start, end, quote);
-          },
+
+    final selection = state.textEditingValue.selection;
+    final hasRange = selection.isValid && !selection.isCollapsed;
+    final mapped = hasRange
+        ? typography.displayRangeToSource(selection.start, selection.end)
+        : (start: 0, end: 0);
+    final hasSourceRange = mapped.start < mapped.end;
+    final selectedQuote = hasSourceRange
+        ? typography.copySourceTextForDisplayRange(
+            selection.start,
+            selection.end,
+          )
+        : widget.text;
+
+    void dismiss() {
+      if (state.mounted) {
+        state.hideToolbar();
+      }
+      onSelectionDismissed();
+    }
+
+    void handleAction(_ParaAction action) {
+      dismiss();
+      switch (action.type) {
+        case _ParaActionType.highlight:
+          if (hasSourceRange && widget.onSelectionAction != null) {
+            widget.onSelectionAction!(
+              _ParaActionType.highlight,
+              mapped.start,
+              mapped.end,
+              selectedQuote,
+              action.color ?? widget.defaultHighlightColor,
+            );
+          } else {
+            _triggerDirectAction(
+              _ParaAction.highlight(
+                action.color ?? widget.defaultHighlightColor,
+              ),
+            );
+          }
+        case _ParaActionType.note:
+          if (hasSourceRange && widget.onSelectionAction != null) {
+            widget.onSelectionAction!(
+              _ParaActionType.note,
+              mapped.start,
+              mapped.end,
+              selectedQuote,
+              null,
+            );
+          } else {
+            _triggerDirectAction(const _ParaAction.note());
+          }
+        case _ParaActionType.copy:
+          Clipboard.setData(ClipboardData(text: selectedQuote));
+        case _ParaActionType.play:
+        case _ParaActionType.playNeedsAlign:
+        case _ParaActionType.bookmark:
+        case _ParaActionType.remove:
+          _triggerDirectAction(action);
+      }
+    }
+
+    final anchors = state.contextMenuAnchors;
+    return _SelectionMenuOverlayHost(
+      onMountedChanged: _handleSelectionOverlayMountedChanged,
+      onDismiss: dismiss,
+      child: CustomSingleChildLayout(
+        delegate: TextSelectionToolbarLayoutDelegate(
+          anchorAbove: anchors.primaryAnchor,
+          anchorBelow: anchors.secondaryAnchor ?? anchors.primaryAnchor,
         ),
-        ContextMenuButtonItem(
-          label: 'Note',
-          onPressed: () {
-            state.hideToolbar();
-            onSelectionDismissed();
-            onSelectionAction?.call(
-                _ParaActionType.note, start, end, quote);
-          },
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 220, maxWidth: 300),
+          child: TextFieldTapRegion(
+            consumeOutsideTaps: true,
+            onTapOutside: (_) => dismiss(),
+            child: _ParagraphMenuCard(
+              palette: palette,
+              hasAlignment: widget.hasAlignment,
+              defaultHighlightColor: widget.defaultHighlightColor,
+              existing: widget.existingAnnotations,
+              onSelect: handleAction,
+              onDismiss: dismiss,
+            ),
+          ),
         ),
-        ContextMenuButtonItem(
-          type: ContextMenuButtonType.copy,
-          onPressed: () {
-            Clipboard.setData(ClipboardData(text: quote));
-            state.hideToolbar();
-            onSelectionDismissed();
-          },
-        ),
-      ],
+      ),
     );
   }
 }
+
+class _ConditionalDismissParagraphMenuAction
+    extends Action<_DismissParagraphMenuIntent> {
+  final bool Function() isOverlayActive;
+  final VoidCallback onDismiss;
+
+  _ConditionalDismissParagraphMenuAction({
+    required this.isOverlayActive,
+    required this.onDismiss,
+  });
+
+  @override
+  bool isEnabled(_DismissParagraphMenuIntent intent) => isOverlayActive();
+
+  @override
+  Object? invoke(_DismissParagraphMenuIntent intent) {
+    onDismiss();
+    return null;
+  }
+}
+
+/// Tracks the exact mount/unmount lifecycle of an inline selection menu card
+/// in `EditableText`'s overlay so page-follow holds while the menu is visible
+/// independently of `SelectableText` focus or collapsed-selection state.
+class _SelectionMenuOverlayHost extends StatefulWidget {
+  final void Function(bool mounted, VoidCallback? dismiss) onMountedChanged;
+  final VoidCallback onDismiss;
+  final Widget child;
+
+  const _SelectionMenuOverlayHost({
+    required this.onMountedChanged,
+    required this.onDismiss,
+    required this.child,
+  });
+
+  @override
+  State<_SelectionMenuOverlayHost> createState() =>
+      _SelectionMenuOverlayHostState();
+}
+
+class _SelectionMenuOverlayHostState extends State<_SelectionMenuOverlayHost> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onMountedChanged(true, widget.onDismiss);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SelectionMenuOverlayHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.onMountedChanged != widget.onMountedChanged) {
+      oldWidget.onMountedChanged(false, oldWidget.onDismiss);
+      widget.onMountedChanged(true, widget.onDismiss);
+    } else if (oldWidget.onDismiss != widget.onDismiss) {
+      widget.onMountedChanged(false, oldWidget.onDismiss);
+      widget.onMountedChanged(true, widget.onDismiss);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.onMountedChanged(false, widget.onDismiss);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+class _HoverParagraphMenuButton extends StatelessWidget {
+  final ReaderPalette palette;
+  final ValueChanged<Offset> onPressedAt;
+
+  const _HoverParagraphMenuButton({
+    required this.palette,
+    required this.onPressedAt,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: 'Paragraph actions',
+      child: Tooltip(
+        message: 'Paragraph actions',
+        child: Material(
+          color: palette.chrome,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: palette.line),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () {
+              final box = context.findRenderObject() as RenderBox?;
+              final pos = box != null && box.hasSize
+                  ? box.localToGlobal(box.size.center(Offset.zero))
+                  : Offset.zero;
+              onPressedAt(pos);
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: Icon(
+                Icons.more_horiz,
+                size: _kParagraphMenuIconSize,
+                color: palette.muted,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Shared paragraph typography transform consumed identically by
+/// `_ReaderPageMetrics` (measurement) and `_ParagraphRow` /
+/// `ReadAlongLayerPainter` (rendering).
+typedef _ParagraphTypography = ParagraphTypography;
 
 /// Memoized `TextPainter` layout for one paragraph row so word/sentence ticks
 /// repaint without re-running paragraph text layout.
@@ -1128,7 +2061,7 @@ class _CachedParagraphLayout {
   // Matches `RenderEditable._caretMargin` (`_kCaretGap` 1.0 + default
   // `SelectableText.cursorWidth` 2.0) so wrapped line boxes match the child
   // `SelectableText` identically.
-  static const _kRenderEditableCaretMargin = 3.0;
+  static const _kRenderEditableCaretMargin = kReaderEditableCaretMargin;
 
   static double editableMaxWidth(double boxWidth) =>
       boxWidth.isInfinite
@@ -1136,34 +2069,55 @@ class _CachedParagraphLayout {
           : math.max(0.0, boxWidth - _kRenderEditableCaretMargin);
 
   static TextPainter createTextPainter({
-    required String text,
-    required TextStyle style,
+    String? text,
+    TextStyle? style,
+    TextSpan? span,
+    TextAlign textAlign = TextAlign.start,
     required TextDirection textDirection,
     required TextScaler textScaler,
     required Locale? locale,
     required TextHeightBehavior? textHeightBehavior,
     required double boxWidth,
-  }) =>
-      TextPainter(
-        text: TextSpan(text: text, style: style),
-        textDirection: textDirection,
-        textScaler: textScaler,
-        locale: locale,
-        textHeightBehavior: textHeightBehavior,
-      )..layout(maxWidth: editableMaxWidth(boxWidth));
+  }) {
+    assert(
+      span != null || (text != null && style != null),
+      'Either span or text+style must be provided.',
+    );
+    return TextPainter(
+      text: span ?? TextSpan(text: text, style: style),
+      textAlign: textAlign,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+    )..layout(maxWidth: editableMaxWidth(boxWidth));
+  }
 
   TextPainter? _painter;
   String? _text;
   TextStyle? _style;
+  TextSpan? _span;
+  TextAlign? _textAlign;
   TextDirection? _direction;
   TextScaler? _scaler;
   Locale? _locale;
   TextHeightBehavior? _textHeightBehavior;
   double? _maxWidth;
 
+  TextPainter? _hyphenPainter;
+  TextStyle? _hyphenStyle;
+  TextDirection? _hyphenDirection;
+  TextScaler? _hyphenScaler;
+  Locale? _hyphenLocale;
+  TextHeightBehavior? _hyphenTextHeightBehavior;
+  String? _hyphenatedDisplayText;
+  List<Offset>? _cachedLineEndHyphenOffsets;
+
   TextPainter layoutFor({
-    required String text,
-    required TextStyle style,
+    String? text,
+    TextStyle? style,
+    TextSpan? span,
+    TextAlign textAlign = TextAlign.start,
     required TextDirection textDirection,
     required TextScaler textScaler,
     required Locale? locale,
@@ -1175,6 +2129,8 @@ class _CachedParagraphLayout {
     if (existing != null &&
         _text == text &&
         _style == style &&
+        _span == span &&
+        _textAlign == textAlign &&
         _direction == textDirection &&
         _scaler == textScaler &&
         _locale == locale &&
@@ -1183,9 +2139,13 @@ class _CachedParagraphLayout {
       return existing;
     }
     existing?.dispose();
+    _hyphenatedDisplayText = null;
+    _cachedLineEndHyphenOffsets = null;
     final tp = createTextPainter(
       text: text,
       style: style,
+      span: span,
+      textAlign: textAlign,
       textDirection: textDirection,
       textScaler: textScaler,
       locale: locale,
@@ -1195,6 +2155,8 @@ class _CachedParagraphLayout {
     _painter = tp;
     _text = text;
     _style = style;
+    _span = span;
+    _textAlign = textAlign;
     _direction = textDirection;
     _scaler = textScaler;
     _locale = locale;
@@ -1203,24 +2165,230 @@ class _CachedParagraphLayout {
     return tp;
   }
 
+  TextPainter _ensureHyphenPainter({
+    required TextStyle style,
+    required TextDirection textDirection,
+    required TextScaler textScaler,
+    required Locale? locale,
+    required TextHeightBehavior? textHeightBehavior,
+  }) {
+    final existing = _hyphenPainter;
+    if (existing != null &&
+        _hyphenStyle == style &&
+        _hyphenDirection == textDirection &&
+        _hyphenScaler == textScaler &&
+        _hyphenLocale == locale &&
+        _hyphenTextHeightBehavior == textHeightBehavior) {
+      return existing;
+    }
+    existing?.dispose();
+    final hp = TextPainter(
+      text: TextSpan(text: '-', style: style),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+    )..layout();
+    _hyphenPainter = hp;
+    _hyphenStyle = style;
+    _hyphenDirection = textDirection;
+    _hyphenScaler = textScaler;
+    _hyphenLocale = locale;
+    _hyphenTextHeightBehavior = textHeightBehavior;
+    return hp;
+  }
+
+  /// Computes (and caches per laid-out [TextPainter]) the paint offsets for
+  /// visible line-end hyphens where a `U+00AD` soft hyphen in [displayText]
+  /// actually straddles two rendered lines.
+  ///
+  /// Flutter 3.41.9 breaks lines at `U+00AD` with zero advance width without
+  /// painting a hyphen glyph. Painting a hanging `'-'` at `prevBox.right`
+  /// aligned to the line's alphabetic baseline restores visible hyphenation
+  /// while keeping measured and rendered text widths identical.
+  ({TextPainter hyphenPainter, List<Offset> offsets}) lineEndHyphensFor({
+    required TextPainter tp,
+    required String displayText,
+    required TextStyle style,
+    required TextDirection textDirection,
+    required TextScaler textScaler,
+    required Locale? locale,
+    required TextHeightBehavior? textHeightBehavior,
+  }) {
+    final hyphenTp = _ensureHyphenPainter(
+      style: style,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+    );
+    if (_cachedLineEndHyphenOffsets != null &&
+        identical(_painter, tp) &&
+        _hyphenatedDisplayText == displayText) {
+      return (hyphenPainter: hyphenTp, offsets: _cachedLineEndHyphenOffsets!);
+    }
+
+    final lines = tp.computeLineMetrics();
+    final hyphenBaseline =
+        hyphenTp.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+    final offsets = <Offset>[];
+    final len = displayText.length;
+
+    for (var i = 1; i < len - 1; i++) {
+      if (displayText.codeUnitAt(i) != 0x00AD) continue;
+      var prevStart = i - 1;
+      final prevUnit = displayText.codeUnitAt(prevStart);
+      if (prevUnit >= 0xDC00 && prevUnit <= 0xDFFF && prevStart > 0) {
+        prevStart--;
+      }
+      var nextEnd = i + 2;
+      final nextUnit = displayText.codeUnitAt(i + 1);
+      if (nextUnit >= 0xD800 && nextUnit <= 0xDBFF && nextEnd < len) {
+        nextEnd++;
+      }
+
+      final prevBoxes = tp.getBoxesForSelection(
+        TextSelection(baseOffset: prevStart, extentOffset: i),
+      );
+      if (prevBoxes.isEmpty) continue;
+      final nextBoxes = tp.getBoxesForSelection(
+        TextSelection(baseOffset: i + 1, extentOffset: nextEnd),
+      );
+      if (nextBoxes.isEmpty) continue;
+
+      final prevBox = prevBoxes.last;
+      final nextBox = nextBoxes.first;
+      if (nextBox.top <= prevBox.top + 1.0) continue;
+
+      final double y;
+      if (lines.isNotEmpty) {
+        final lineIdx = ReadAlongLayerPainter._matchLineIndex(prevBox, lines);
+        y = lines[lineIdx].baseline - hyphenBaseline;
+      } else {
+        y = prevBox.top;
+      }
+      offsets.add(Offset(prevBox.right, y));
+    }
+
+    final frozen = List<Offset>.unmodifiable(offsets);
+    if (identical(_painter, tp)) {
+      _hyphenatedDisplayText = displayText;
+      _cachedLineEndHyphenOffsets = frozen;
+    }
+    return (hyphenPainter: hyphenTp, offsets: frozen);
+  }
+
   void dispose() {
     _painter?.dispose();
     _painter = null;
+    _hyphenPainter?.dispose();
+    _hyphenPainter = null;
+    _hyphenatedDisplayText = null;
+    _cachedLineEndHyphenOffsets = null;
   }
 }
 
 enum _ReadAlongPaintPass { wordBackground, foregroundOverlay }
 
+/// Whether [codePoint] renders a descender below the baseline that a sentence
+/// underline should skip around.
+bool _codePointHasDescender(int codePoint, {required bool isItalic}) {
+  switch (codePoint) {
+    // ASCII Latin descenders and descending punctuation.
+    case 0x67: // g
+    case 0x6A: // j
+    case 0x70: // p
+    case 0x71: // q
+    case 0x79: // y
+    case 0x51: // Q (serif tail)
+    case 0x2C: // ,
+    case 0x3B: // ;
+    case 0x28: // (
+    case 0x29: // )
+    case 0x5B: // [
+    case 0x5D: // ]
+    case 0x7B: // {
+    case 0x7D: // }
+    case 0x7C: // |
+    case 0x5F: // _
+    case 0x2F: // /
+      return true;
+    case 0x66: // f (descends in italic serif faces)
+      return isItalic;
+    // Latin-1 / Extended descenders (cedilla, hook, tail, etc.).
+    case 0x00E7: // ç
+    case 0x00C7: // Ç
+    case 0x00FD: // ý
+    case 0x00FF: // ÿ
+    case 0x011F: // ğ
+    case 0x0121: // ġ
+    case 0x0123: // ģ
+    case 0x0135: // ĵ
+    case 0x0137: // ķ
+    case 0x013C: // ļ
+    case 0x0146: // ņ
+    case 0x014B: // ŋ
+    case 0x0157: // ŗ
+    case 0x015F: // ş
+    case 0x015E: // Ş
+    case 0x0163: // ţ
+    case 0x0162: // Ţ
+    case 0x0177: // ŷ
+    case 0x0192: // ƒ
+    case 0x0219: // ș
+    case 0x021B: // ț
+    // Greek descenders.
+    case 0x03B2: // β
+    case 0x03B3: // γ
+    case 0x03B6: // ζ
+    case 0x03B7: // η
+    case 0x03BC: // μ
+    case 0x03BE: // ξ
+    case 0x03C1: // ρ
+    case 0x03C2: // ς
+    case 0x03C6: // φ
+    case 0x03C7: // χ
+    case 0x03C8: // ψ
+    // Cyrillic descenders.
+    case 0x0414: // Д
+    case 0x0426: // Ц
+    case 0x0429: // Щ
+    case 0x0434: // д
+    case 0x0440: // р
+    case 0x0443: // у
+    case 0x0444: // ф
+    case 0x0446: // ц
+    case 0x0449: // щ
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool _isBelowBaselineCombiningMark(int unit) =>
+    (unit >= 0x0316 && unit <= 0x0333) ||
+    (unit >= 0x0339 && unit <= 0x033C) ||
+    unit == 0x0345 ||
+    (unit >= 0x0347 && unit <= 0x0349) ||
+    unit == 0x034D ||
+    unit == 0x034E ||
+    (unit >= 0x0353 && unit <= 0x0356) ||
+    unit == 0x0359 ||
+    unit == 0x035A ||
+    unit == 0x035C ||
+    unit == 0x0362;
+
 /// Paints read-along word tint (behind `SelectableText` outside manual range
 /// highlights, or a single legible blend overlay in front when overlapping a
-/// manual range highlight so the active word wins without double-tinting) or
-/// amber sentence underline (in front of `SelectableText`), driven directly by
-/// the row's `ValueListenable` via `CustomPainter.repaint`.
+/// manual range highlight so the active word wins without double-tinting),
+/// a 2 logical px theme-tinted sentence underline below the baseline routed
+/// around actual descenders, and visible line-end soft-hyphen marks on Flutter
+/// 3.41.9 (in front of `SelectableText`), driven directly by the row's
+/// `ValueListenable` via `CustomPainter.repaint`.
 /// `SelectableText.rich` never rebuilds on audio ticks, preserving active text
 /// selection and toolbars.
 class ReadAlongLayerPainter extends CustomPainter {
-  final String text;
-  final TextStyle effectiveStyle;
+  final ParagraphTypography typography;
   final TextDirection textDirection;
   final TextScaler textScaler;
   final Locale? locale;
@@ -1228,12 +2396,11 @@ class ReadAlongLayerPainter extends CustomPainter {
   final ValueListenable<_RowReadAlongState?> _listenable;
   final _CachedParagraphLayout _layoutCache;
   final _ReadAlongPaintPass _pass;
-  final bool isDark;
+  final ReaderPalette palette;
   final List<({int start, int end})> rangeHighlightSpans;
 
   ReadAlongLayerPainter._({
-    required this.text,
-    required this.effectiveStyle,
+    required this.typography,
     required this.textDirection,
     required this.textScaler,
     required this.locale,
@@ -1241,35 +2408,44 @@ class ReadAlongLayerPainter extends CustomPainter {
     required ValueListenable<_RowReadAlongState?> listenable,
     required _CachedParagraphLayout layoutCache,
     required _ReadAlongPaintPass pass,
-    required this.isDark,
+    required this.palette,
     required this.rangeHighlightSpans,
   })  : _listenable = listenable,
         _layoutCache = layoutCache,
         _pass = pass,
         super(repaint: listenable);
 
+  String get text => typography.sourceText;
+
+  TextStyle get effectiveStyle => typography.style;
+
+  bool get isDark => palette.isDark;
+
   @visibleForTesting
   Listenable get repaintListenable => _listenable;
 
-  /// The substring currently painted by this pass, or `null` when inactive.
+  /// The clean source substring currently painted by this pass, or `null` when
+  /// inactive.
   @visibleForTesting
   String? get activeHighlightedText {
-    final span = _activeCharSpan();
-    return span == null ? null : text.substring(span.start, span.end);
+    final span = _activeSourceCharSpan();
+    return span == null
+        ? null
+        : typography.sourceText.substring(span.start, span.end);
   }
 
   /// Active color painted by this pass, or `null` when inactive.
   @visibleForTesting
   Color? get activePaintColor {
     final state = _listenable.value;
-    if (state == null || _activeCharSpan() == null) return null;
+    if (state == null || _activeSourceCharSpan() == null) return null;
     if (state.mode == ReadAlongMode.sentence) {
       return _pass == _ReadAlongPaintPass.foregroundOverlay
-          ? _kReadAlongSentenceUnderline
+          ? palette.underline
           : null;
     }
     if (state.mode == ReadAlongMode.word) {
-      return isDark ? _kReadAlongWordTintDark : _kReadAlongWordTintLight;
+      return palette.word;
     }
     return null;
   }
@@ -1284,7 +2460,62 @@ class ReadAlongLayerPainter extends CustomPainter {
   bool get isForegroundWordOverlayActive =>
       _pass == _ReadAlongPaintPass.foregroundOverlay &&
       _listenable.value?.mode == ReadAlongMode.word &&
-      _activeCharSpan() != null;
+      _activeSourceCharSpan() != null;
+
+  /// Computes the routed 2 px sentence underline segments for [size], skipping
+  /// descenders below the baseline. Exposed for focused unit/widget tests.
+  @visibleForTesting
+  List<({double left, double right, double y})>
+      computeSentenceUnderlineSegments(Size size) {
+    final state = _listenable.value;
+    final sourceSpan = _activeSourceCharSpan();
+    if (state == null ||
+        state.mode != ReadAlongMode.sentence ||
+        sourceSpan == null ||
+        size.width <= 0) {
+      return const [];
+    }
+    final displaySpan =
+        typography.sourceRangeToDisplay(sourceSpan.start, sourceSpan.end);
+    if (displaySpan.start >= displaySpan.end) return const [];
+    final tp = _layoutCache.layoutFor(
+      span: typography.span,
+      textAlign: typography.textAlign,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+      boxWidth: size.width,
+    );
+    return _computeSentenceUnderlineSegmentsForPainter(tp, displaySpan);
+  }
+
+  /// Computes the paint offsets where a `U+00AD` soft hyphen straddles two
+  /// rendered lines for [size]. Exposed for focused unit/widget tests.
+  @visibleForTesting
+  List<Offset> computeLineEndHyphenOffsets(Size size) {
+    if (!typography.hasSoftHyphens || size.width <= 0) return const [];
+    final tp = _layoutCache.layoutFor(
+      span: typography.span,
+      textAlign: typography.textAlign,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+      boxWidth: size.width,
+    );
+    return _layoutCache
+        .lineEndHyphensFor(
+          tp: tp,
+          displayText: typography.displayText,
+          style: typography.style,
+          textDirection: textDirection,
+          textScaler: textScaler,
+          locale: locale,
+          textHeightBehavior: textHeightBehavior,
+        )
+        .offsets;
+  }
 
   bool _overlapsManualRange(({int start, int end}) span) {
     for (final range in rangeHighlightSpans) {
@@ -1293,20 +2524,20 @@ class ReadAlongLayerPainter extends CustomPainter {
     return false;
   }
 
-  ({int start, int end})? _activeCharSpan() {
+  ({int start, int end})? _activeSourceCharSpan() {
     final state = _listenable.value;
     if (state == null) return null;
     if (state.mode == ReadAlongMode.sentence) {
       if (_pass != _ReadAlongPaintPass.foregroundOverlay) return null;
       return charSpanForWordRange(
-        text,
+        typography.sourceText,
         state.localStartWord,
         state.localEndWord,
       );
     }
     if (state.mode == ReadAlongMode.word) {
       final span = charSpanForWordRange(
-        text,
+        typography.sourceText,
         state.localStartWord,
         state.localEndWord,
       );
@@ -1320,60 +2551,280 @@ class ReadAlongLayerPainter extends CustomPainter {
     return null;
   }
 
+  static int _matchLineIndex(TextBox box, List<LineMetrics> lines) {
+    final midY = (box.top + box.bottom) / 2.0;
+    var bestIdx = 0;
+    var bestDist = double.infinity;
+    for (var i = 0; i < lines.length; i++) {
+      final lm = lines[i];
+      final top = lm.baseline - lm.ascent;
+      final bottom = lm.baseline + lm.descent;
+      if (midY >= top && midY <= bottom) {
+        return i;
+      }
+      final center = (top + bottom) / 2.0;
+      final dist = (midY - center).abs();
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  static List<({double left, double right})> _mergeIntervals(
+    List<({double left, double right})> raw, {
+    double mergeGap = 0.0,
+  }) {
+    if (raw.isEmpty) return const [];
+    final sorted = [...raw]..sort((a, b) => a.left.compareTo(b.left));
+    final merged = <({double left, double right})>[sorted.first];
+    for (var i = 1; i < sorted.length; i++) {
+      final prev = merged.last;
+      final cur = sorted[i];
+      if (cur.left <= prev.right + mergeGap) {
+        merged[merged.length - 1] = (
+          left: prev.left,
+          right: math.max(prev.right, cur.right),
+        );
+      } else {
+        merged.add(cur);
+      }
+    }
+    return merged;
+  }
+
+  List<({double left, double right, double y})>
+      _computeSentenceUnderlineSegmentsForPainter(
+    TextPainter tp,
+    ({int start, int end}) displaySpan,
+  ) {
+    final boxes = tp.getBoxesForSelection(
+      TextSelection(
+        baseOffset: displaySpan.start,
+        extentOffset: displaySpan.end,
+      ),
+    );
+    if (boxes.isEmpty) return const [];
+    final lines = tp.computeLineMetrics();
+    if (lines.isEmpty) {
+      return [
+        for (final box in boxes)
+          if (box.right - box.left >= 1.0)
+            (left: box.left, right: box.right, y: box.bottom - 1.0),
+      ];
+    }
+
+    // Group sentence selection boxes by visual line and merge adjacent boxes
+    // produced by multi-span runs (e.g. drop caps or soft hyphens).
+    final lineSpans = <int, List<({double left, double right})>>{};
+    for (final box in boxes) {
+      if (box.right <= box.left) continue;
+      final lineIdx = _matchLineIndex(box, lines);
+      (lineSpans[lineIdx] ??= []).add((left: box.left, right: box.right));
+    }
+    if (lineSpans.isEmpty) return const [];
+
+    // Locate actual descender glyph boxes on each covered line.
+    final skipsByLine = <int, List<({double left, double right})>>{};
+    final displayText = typography.displayText;
+    final isItalic = typography.style.fontStyle == FontStyle.italic;
+    var i = displaySpan.start;
+    while (i < displaySpan.end) {
+      final charStart = i;
+      final unit = displayText.codeUnitAt(i);
+      int cp;
+      if (unit >= 0xD800 && unit <= 0xDBFF && i + 1 < displaySpan.end) {
+        final low = displayText.codeUnitAt(i + 1);
+        if (low >= 0xDC00 && low <= 0xDFFF) {
+          cp = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
+          i += 2;
+        } else {
+          cp = unit;
+          i += 1;
+        }
+      } else {
+        cp = unit;
+        i += 1;
+      }
+
+      var hasDescender = _codePointHasDescender(cp, isItalic: isItalic);
+      while (i < displaySpan.end) {
+        final next = displayText.codeUnitAt(i);
+        if ((next >= 0x0300 && next <= 0x036F) ||
+            (next >= 0x1AB0 && next <= 0x1AFF) ||
+            (next >= 0x1DC0 && next <= 0x1DFF) ||
+            (next >= 0x20D0 && next <= 0x20FF) ||
+            (next >= 0xFE20 && next <= 0xFE2F)) {
+          if (_isBelowBaselineCombiningMark(next)) {
+            hasDescender = true;
+          }
+          i++;
+        } else {
+          break;
+        }
+      }
+      if (!hasDescender) continue;
+
+      final charBoxes = tp.getBoxesForSelection(
+        TextSelection(baseOffset: charStart, extentOffset: i),
+      );
+      for (final charBox in charBoxes) {
+        if (charBox.right <= charBox.left) continue;
+        final lineIdx = _matchLineIndex(charBox, lines);
+        if (!lineSpans.containsKey(lineIdx)) continue;
+        (skipsByLine[lineIdx] ??= []).add((
+          left: charBox.left - 1.0,
+          right: charBox.right + 1.0,
+        ));
+      }
+    }
+
+    final result = <({double left, double right, double y})>[];
+    final sortedLineIndices = lineSpans.keys.toList()..sort();
+    for (final lineIdx in sortedLineIndices) {
+      final lm = lines[lineIdx];
+      // Place the 2 logical px underline below the baseline (targeting ~3.5-4 px
+      // offset matching `mockup.html`, clamped inside the line's descent band
+      // so tight 1.2 line spacing never collides with the next line).
+      final offsetBelowBaseline = lm.descent > 0
+          ? math.min(lm.descent, math.max(2.5, math.min(4.0, lm.descent * 0.72)))
+          : 2.5;
+      final y = lm.baseline + offsetBelowBaseline;
+
+      final mergedLineSpans =
+          _mergeIntervals(lineSpans[lineIdx]!, mergeGap: 0.75);
+      final mergedSkips =
+          _mergeIntervals(skipsByLine[lineIdx] ?? const [], mergeGap: 0.5);
+
+      for (final span in mergedLineSpans) {
+        var cursor = span.left;
+        for (final skip in mergedSkips) {
+          if (skip.right <= cursor) continue;
+          if (skip.left >= span.right) break;
+          final segEnd = math.min(skip.left, span.right);
+          if (segEnd - cursor >= 1.0) {
+            result.add((left: cursor, right: segEnd, y: y));
+          }
+          cursor = math.max(cursor, skip.right);
+          if (cursor >= span.right) break;
+        }
+        if (span.right - cursor >= 1.0) {
+          result.add((left: cursor, right: span.right, y: y));
+        }
+      }
+    }
+    return result;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.width <= 0) return;
+
     final state = _listenable.value;
-    final charSpan = _activeCharSpan();
-    if (state == null || charSpan == null || size.width <= 0) return;
+    final sourceSpan = _activeSourceCharSpan();
+    final needsSoftHyphens = _pass == _ReadAlongPaintPass.foregroundOverlay &&
+        typography.hasSoftHyphens;
+    final hasActiveHighlight = state != null && sourceSpan != null;
+    if (!needsSoftHyphens && !hasActiveHighlight) return;
 
     final tp = _layoutCache.layoutFor(
-      text: text,
-      style: effectiveStyle,
+      span: typography.span,
+      textAlign: typography.textAlign,
       textDirection: textDirection,
       textScaler: textScaler,
       locale: locale,
       textHeightBehavior: textHeightBehavior,
       boxWidth: size.width,
     );
-    final boxes = tp.getBoxesForSelection(
-      TextSelection(baseOffset: charSpan.start, extentOffset: charSpan.end),
-    );
-    if (boxes.isEmpty) return;
+
+    if (needsSoftHyphens) {
+      final hyphens = _layoutCache.lineEndHyphensFor(
+        tp: tp,
+        displayText: typography.displayText,
+        style: typography.style,
+        textDirection: textDirection,
+        textScaler: textScaler,
+        locale: locale,
+        textHeightBehavior: textHeightBehavior,
+      );
+      for (final offset in hyphens.offsets) {
+        hyphens.hyphenPainter.paint(canvas, offset);
+      }
+    }
+
+    if (!hasActiveHighlight) return;
+
+    final displaySpan =
+        typography.sourceRangeToDisplay(sourceSpan.start, sourceSpan.end);
+    if (displaySpan.start >= displaySpan.end) return;
 
     switch (_pass) {
       case _ReadAlongPaintPass.wordBackground:
+        final boxes = tp.getBoxesForSelection(
+          TextSelection(
+            baseOffset: displaySpan.start,
+            extentOffset: displaySpan.end,
+          ),
+        );
+        if (boxes.isEmpty) return;
         final paint = Paint()
-          ..color =
-              isDark ? _kReadAlongWordTintDark : _kReadAlongWordTintLight
+          ..color = palette.word
           ..style = PaintingStyle.fill;
         for (final box in boxes) {
+          final rect = Rect.fromLTRB(
+            box.left - 2.0,
+            box.top,
+            box.right + 2.0,
+            box.bottom,
+          );
           canvas.drawRRect(
-            RRect.fromRectAndRadius(box.toRect(), const Radius.circular(2)),
+            RRect.fromRectAndRadius(rect, const Radius.circular(3)),
             paint,
           );
         }
       case _ReadAlongPaintPass.foregroundOverlay:
         if (state.mode == ReadAlongMode.sentence) {
+          final segments =
+              _computeSentenceUnderlineSegmentsForPainter(tp, displaySpan);
+          if (segments.isEmpty) return;
           final paint = Paint()
-            ..color = _kReadAlongSentenceUnderline
-            ..strokeWidth = 1.5
+            ..color = palette.underline
+            ..strokeWidth = kReadAlongSentenceUnderlineWidth
+            ..strokeCap = StrokeCap.round
             ..style = PaintingStyle.stroke;
-          for (final box in boxes) {
-            final y = box.bottom - 1.5;
-            canvas.drawLine(Offset(box.left, y), Offset(box.right, y), paint);
+          for (final seg in segments) {
+            canvas.drawLine(
+              Offset(seg.left, seg.y),
+              Offset(seg.right, seg.y),
+              paint,
+            );
           }
         } else if (state.mode == ReadAlongMode.word) {
-          // Multiply in light mode keeps dark ink crisp while tinting over
-          // manual range highlights; screen in dark mode keeps light ink
+          final boxes = tp.getBoxesForSelection(
+            TextSelection(
+              baseOffset: displaySpan.start,
+              extentOffset: displaySpan.end,
+            ),
+          );
+          if (boxes.isEmpty) return;
+          // Multiply in light themes keeps dark ink crisp while tinting over
+          // manual range highlights; screen in dark themes keeps light ink
           // bright while warming over manual highlights.
           final blendPaint = Paint()
-            ..color =
-                isDark ? _kReadAlongWordTintDark : _kReadAlongWordTintLight
-            ..blendMode = isDark ? BlendMode.screen : BlendMode.multiply
+            ..color = palette.word
+            ..blendMode =
+                palette.isDark ? BlendMode.screen : BlendMode.multiply
             ..style = PaintingStyle.fill;
           for (final box in boxes) {
+            final rect = Rect.fromLTRB(
+              box.left - 2.0,
+              box.top,
+              box.right + 2.0,
+              box.bottom,
+            );
             canvas.drawRRect(
-              RRect.fromRectAndRadius(box.toRect(), const Radius.circular(2)),
+              RRect.fromRectAndRadius(rect, const Radius.circular(3)),
               blendPaint,
             );
           }
@@ -1395,15 +2846,19 @@ class ReadAlongLayerPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant ReadAlongLayerPainter oldDelegate) =>
-      oldDelegate.text != text ||
-      oldDelegate.effectiveStyle != effectiveStyle ||
+      oldDelegate.typography.displayText != typography.displayText ||
+      oldDelegate.typography.style != typography.style ||
+      oldDelegate.typography.textAlign != typography.textAlign ||
+      oldDelegate.typography.hasIndent != typography.hasIndent ||
+      oldDelegate.typography.hasDropCap != typography.hasDropCap ||
+      oldDelegate.typography.span != typography.span ||
       oldDelegate.textDirection != textDirection ||
       oldDelegate.textScaler != textScaler ||
       oldDelegate.locale != locale ||
       oldDelegate.textHeightBehavior != textHeightBehavior ||
       oldDelegate._listenable != _listenable ||
       oldDelegate._pass != _pass ||
-      oldDelegate.isDark != isDark ||
+      oldDelegate.palette != palette ||
       !_spansEqual(oldDelegate.rangeHighlightSpans, rangeHighlightSpans);
 }
 
@@ -1414,12 +2869,19 @@ class _ReadAlongParagraphText extends StatefulWidget {
   final int wordCount;
   final _ReadAlongHighlightController? readAlongController;
   final void Function(Object token, bool active)? onSelectionActiveChanged;
+  final VoidCallback? onTap;
   final List<_ResolvedRangeHighlight> rangeHighlights;
   final TextStyle baseStyle;
-  final bool isDark;
+  final ReaderPalette palette;
+  final bool justify;
+  final bool indent;
+  final bool dropCap;
+  final ReaderParagraphPresentation? presentation;
+  final int chunkCharOffset;
   final Widget Function(
     BuildContext context,
     EditableTextState state,
+    ParagraphTypography typography,
     VoidCallback onSelectionDismissed,
   ) contextMenuBuilder;
 
@@ -1430,9 +2892,15 @@ class _ReadAlongParagraphText extends StatefulWidget {
     required this.wordCount,
     required this.readAlongController,
     this.onSelectionActiveChanged,
+    this.onTap,
     required this.rangeHighlights,
     required this.baseStyle,
-    required this.isDark,
+    required this.palette,
+    required this.justify,
+    required this.indent,
+    required this.dropCap,
+    this.presentation,
+    this.chunkCharOffset = 0,
     required this.contextMenuBuilder,
   });
 
@@ -1471,7 +2939,12 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
     final rowIdentityChanged = oldWidget.text != widget.text ||
         oldWidget.segmentId != widget.segmentId ||
         oldWidget.startWordIndex != widget.startWordIndex ||
-        oldWidget.wordCount != widget.wordCount;
+        oldWidget.wordCount != widget.wordCount ||
+        oldWidget.justify != widget.justify ||
+        oldWidget.indent != widget.indent ||
+        oldWidget.dropCap != widget.dropCap ||
+        oldWidget.presentation != widget.presentation ||
+        oldWidget.chunkCharOffset != widget.chunkCharOffset;
     if (_hasActiveSelection &&
         (rowIdentityChanged ||
             oldWidget.onSelectionActiveChanged !=
@@ -1540,32 +3013,63 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
 
   @override
   Widget build(BuildContext context) {
+    final effectiveStyle =
+        _resolveEffectiveTextStyle(context, widget.baseStyle);
+    final typography = _ParagraphTypography(
+      widget.text,
+      style: effectiveStyle,
+      justify: widget.justify,
+      indent: widget.indent,
+      dropCap: widget.dropCap,
+      dropCapColor: widget.palette.accent,
+      presentation: widget.presentation,
+      chunkCharOffset: widget.chunkCharOffset,
+    );
+    final mappedHighlights = widget.rangeHighlights.isEmpty
+        ? const <SourceRangeHighlightSpan>[]
+        : [
+            for (final r in widget.rangeHighlights)
+              (start: r.start, end: r.end, color: r.color.fill),
+          ];
+
     final selectable = SelectableText.rich(
       TextSpan(
-        children: _composeSpans(
-          widget.text,
-          widget.rangeHighlights,
-          widget.baseStyle,
-        ),
+        style: typography.style,
+        children: typography.composeSpans(mappedHighlights),
       ),
       focusNode: _focusNode,
-      style: widget.baseStyle,
+      style: typography.style,
+      textAlign: typography.textAlign,
+      onTap: widget.onTap,
       onSelectionChanged: _handleSelectionChanged,
       contextMenuBuilder: (ctx, state) => widget.contextMenuBuilder(
         ctx,
         state,
+        typography,
         _handleToolbarSelectionDismissed,
       ),
     );
     final notifier = _notifier;
-    if (notifier == null) return selectable;
-
-    final effectiveStyle =
-        _resolveEffectiveTextStyle(context, widget.baseStyle);
     final textDirection = Directionality.of(context);
     final textScaler = MediaQuery.textScalerOf(context);
     final locale = Localizations.maybeLocaleOf(context);
     final textHeightBehavior = DefaultTextHeightBehavior.maybeOf(context);
+
+    if (notifier == null) {
+      if (!typography.hasSoftHyphens) return selectable;
+      return CustomPaint(
+        foregroundPainter: SoftHyphenOverlayPainter._(
+          typography: typography,
+          textDirection: textDirection,
+          textScaler: textScaler,
+          locale: locale,
+          textHeightBehavior: textHeightBehavior,
+          layoutCache: _layoutCache,
+        ),
+        child: selectable,
+      );
+    }
+
     final rangeHighlightSpans = widget.rangeHighlights.isEmpty
         ? const <({int start, int end})>[]
         : List<({int start, int end})>.unmodifiable([
@@ -1581,8 +3085,7 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
     return RepaintBoundary(
       child: CustomPaint(
         painter: ReadAlongLayerPainter._(
-          text: widget.text,
-          effectiveStyle: effectiveStyle,
+          typography: typography,
           textDirection: textDirection,
           textScaler: textScaler,
           locale: locale,
@@ -1590,12 +3093,11 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
           listenable: notifier,
           layoutCache: _layoutCache,
           pass: _ReadAlongPaintPass.wordBackground,
-          isDark: widget.isDark,
+          palette: widget.palette,
           rangeHighlightSpans: rangeHighlightSpans,
         ),
         foregroundPainter: ReadAlongLayerPainter._(
-          text: widget.text,
-          effectiveStyle: effectiveStyle,
+          typography: typography,
           textDirection: textDirection,
           textScaler: textScaler,
           locale: locale,
@@ -1603,7 +3105,7 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
           listenable: notifier,
           layoutCache: _layoutCache,
           pass: _ReadAlongPaintPass.foregroundOverlay,
-          isDark: widget.isDark,
+          palette: widget.palette,
           rangeHighlightSpans: rangeHighlightSpans,
         ),
         child: selectable,
@@ -1612,45 +3114,244 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
   }
 }
 
-// Splits text into TextSpans, painting a background colour wherever a
-// range highlight applies. Overlaps go to whoever sorted first; out-of-
-// bounds offsets are clamped.
-List<TextSpan> _composeSpans(
-  String text,
-  List<_ResolvedRangeHighlight> rangeHighlights,
-  TextStyle baseStyle,
-) {
-  if (rangeHighlights.isEmpty) {
-    return [TextSpan(text: text, style: baseStyle)];
-  }
-  final ranges = rangeHighlights
-      .map((a) {
-        final s = math.max(0, math.min(a.start, text.length));
-        final e = math.max(0, math.min(a.end, text.length));
-        return (start: s, end: e, color: a.color.fill);
-      })
-      .where((r) => r.start < r.end)
-      .toList()
-    ..sort((a, b) => a.start.compareTo(b.start));
+/// Lightweight foreground painter used when a justified paragraph contains
+/// `U+00AD` soft hyphens and has no active read-along controller attached.
+class SoftHyphenOverlayPainter extends CustomPainter {
+  final ParagraphTypography typography;
+  final TextDirection textDirection;
+  final TextScaler textScaler;
+  final Locale? locale;
+  final TextHeightBehavior? textHeightBehavior;
+  final _CachedParagraphLayout _layoutCache;
 
-  final spans = <TextSpan>[];
-  var cursor = 0;
-  for (final r in ranges) {
-    if (r.end <= cursor) continue;
-    final start = math.max(r.start, cursor);
-    if (start > cursor) {
-      spans.add(TextSpan(text: text.substring(cursor, start), style: baseStyle));
+  SoftHyphenOverlayPainter._({
+    required this.typography,
+    required this.textDirection,
+    required this.textScaler,
+    required this.locale,
+    required this.textHeightBehavior,
+    required _CachedParagraphLayout layoutCache,
+  }) : _layoutCache = layoutCache;
+
+  @visibleForTesting
+  List<Offset> computeLineEndHyphenOffsets(Size size) {
+    if (!typography.hasSoftHyphens || size.width <= 0) return const [];
+    final tp = _layoutCache.layoutFor(
+      span: typography.span,
+      textAlign: typography.textAlign,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+      boxWidth: size.width,
+    );
+    return _layoutCache
+        .lineEndHyphensFor(
+          tp: tp,
+          displayText: typography.displayText,
+          style: typography.style,
+          textDirection: textDirection,
+          textScaler: textScaler,
+          locale: locale,
+          textHeightBehavior: textHeightBehavior,
+        )
+        .offsets;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (!typography.hasSoftHyphens || size.width <= 0) return;
+    final tp = _layoutCache.layoutFor(
+      span: typography.span,
+      textAlign: typography.textAlign,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+      boxWidth: size.width,
+    );
+    final hyphens = _layoutCache.lineEndHyphensFor(
+      tp: tp,
+      displayText: typography.displayText,
+      style: typography.style,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+    );
+    for (final offset in hyphens.offsets) {
+      hyphens.hyphenPainter.paint(canvas, offset);
     }
-    spans.add(TextSpan(
-      text: text.substring(start, r.end),
-      style: baseStyle.copyWith(backgroundColor: r.color),
-    ));
-    cursor = r.end;
   }
-  if (cursor < text.length) {
-    spans.add(TextSpan(text: text.substring(cursor), style: baseStyle));
+
+  @override
+  bool shouldRepaint(covariant SoftHyphenOverlayPainter oldDelegate) =>
+      oldDelegate.typography.displayText != typography.displayText ||
+      oldDelegate.typography.style != typography.style ||
+      oldDelegate.typography.textAlign != typography.textAlign ||
+      oldDelegate.typography.span != typography.span ||
+      oldDelegate.textDirection != textDirection ||
+      oldDelegate.textScaler != textScaler ||
+      oldDelegate.locale != locale ||
+      oldDelegate.textHeightBehavior != textHeightBehavior;
+}
+
+/// Focused widget-test harness exposing `_ParagraphRow` and read-along painting
+/// with explicit typography/palette inputs.
+@visibleForTesting
+class ReaderParagraphRowTestHarness extends StatefulWidget {
+  final String text;
+  final String segmentId;
+  final int startWordIndex;
+  final int wordCount;
+  final ReadAlongHighlight? highlight;
+  final ReadAlongMode readAlongMode;
+  final bool hasAlignment;
+  final HighlightColor defaultHighlightColor;
+  final ReaderPalette palette;
+  final TextStyle bodyStyle;
+  final bool justify;
+  final bool indent;
+  final bool dropCap;
+  final double paragraphSpacing;
+  final bool isLastOnPage;
+  final List<Annotation> existingAnnotations;
+  final Annotation? wholeHighlight;
+  final List<({int start, int end, HighlightColor color})> rangeHighlights;
+  final bool hasBookmark;
+  final Annotation? note;
+  final void Function(Object token, bool active)? onSelectionActiveChanged;
+  final VoidCallback? onTap;
+  final void Function(String actionType, {HighlightColor? color, String? id})?
+      onAction;
+  final void Function(
+    String actionType,
+    int start,
+    int end,
+    String quote,
+    HighlightColor? color,
+  )? onSelectionAction;
+
+  const ReaderParagraphRowTestHarness({
+    super.key,
+    required this.text,
+    this.segmentId = 'seg-1',
+    this.startWordIndex = 0,
+    required this.wordCount,
+    this.highlight,
+    this.readAlongMode = ReadAlongMode.off,
+    this.hasAlignment = true,
+    this.defaultHighlightColor = HighlightColor.amber,
+    this.palette = ReaderPalette.paper,
+    this.bodyStyle = const TextStyle(fontSize: 18.0, height: 1.5),
+    this.justify = false,
+    this.indent = false,
+    this.dropCap = false,
+    this.paragraphSpacing = _kParagraphSpacing,
+    this.isLastOnPage = false,
+    this.existingAnnotations = const [],
+    this.wholeHighlight,
+    this.rangeHighlights = const [],
+    this.hasBookmark = false,
+    this.note,
+    this.onSelectionActiveChanged,
+    this.onTap,
+    this.onAction,
+    this.onSelectionAction,
+  });
+
+  @override
+  State<ReaderParagraphRowTestHarness> createState() =>
+      _ReaderParagraphRowTestHarnessState();
+}
+
+class _ReaderParagraphRowTestHarnessState
+    extends State<ReaderParagraphRowTestHarness> {
+  final _controller = _ReadAlongHighlightController();
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.update(widget.highlight, widget.readAlongMode);
   }
-  return spans;
+
+  @override
+  void didUpdateWidget(covariant ReaderParagraphRowTestHarness oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _controller.update(widget.highlight, widget.readAlongMode);
+  }
+
+  @override
+  void dispose() {
+    _controller.markDisposed();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _ParagraphRow(
+      text: widget.text,
+      segmentId: widget.segmentId,
+      startWordIndex: widget.startWordIndex,
+      wordCount: widget.wordCount,
+      readAlongController: widget.readAlongMode == ReadAlongMode.off &&
+              widget.highlight == null
+          ? null
+          : _controller,
+      onSelectionActiveChanged: widget.onSelectionActiveChanged,
+      onTap: widget.onTap,
+      isContinuationStart: false,
+      isContinuationEnd: false,
+      isLastOnPage: widget.isLastOnPage,
+      resolvedAnnotations: _ResolvedChunkAnnotations(
+        wholeHighlight: widget.wholeHighlight,
+        rangeHighlights: widget.rangeHighlights,
+        hasBookmark: widget.hasBookmark,
+        note: widget.note,
+      ),
+      palette: widget.palette,
+      bodyStyle: widget.bodyStyle,
+      justify: widget.justify,
+      indent: widget.indent,
+      dropCap: widget.dropCap,
+      paragraphSpacing: widget.paragraphSpacing,
+      hasAlignment: widget.hasAlignment,
+      defaultHighlightColor: widget.defaultHighlightColor,
+      existingAnnotations: widget.existingAnnotations,
+      onMenu: (globalPos) async {
+        final action = await _showSelectionMenu(
+          context: context,
+          anchor: globalPos,
+          hasAlignment: widget.hasAlignment,
+          defaultHighlightColor: widget.defaultHighlightColor,
+          existing: widget.existingAnnotations,
+          palette: widget.palette,
+        );
+        if (action == null) return;
+        if (action.type == _ParaActionType.copy) {
+          await Clipboard.setData(ClipboardData(text: widget.text));
+        }
+        widget.onAction?.call(
+          action.type.name,
+          color: action.color,
+          id: action.annotationId,
+        );
+      },
+      onDirectAction: (action) {
+        if (action.type == _ParaActionType.copy) {
+          Clipboard.setData(ClipboardData(text: widget.text));
+        }
+        widget.onAction?.call(
+          action.type.name,
+          color: action.color,
+          id: action.annotationId,
+        );
+      },
+      onSelectionAction: (type, start, end, quote, color) {
+        widget.onSelectionAction?.call(type.name, start, end, quote, color);
+      },
+    );
+  }
 }
 
 /// Slim attach-audiobook strip shown at the bottom of the reader when no
@@ -1753,11 +3454,20 @@ class _AlignBannerState extends State<_AlignBanner>
   }
 }
 
-enum _ParaActionType { highlight, bookmark, note, play, playNeedsAlign, remove }
+enum _ParaActionType {
+  highlight,
+  bookmark,
+  note,
+  copy,
+  play,
+  playNeedsAlign,
+  remove,
+}
 
 class _ParaAction {
   final _ParaActionType type;
   final HighlightColor? color;
+
   /// Set for `remove` actions — the specific annotation to drop. Null for
   /// every other action type.
   final String? annotationId;
@@ -1771,6 +3481,10 @@ class _ParaAction {
         annotationId = null;
   const _ParaAction.note()
       : type = _ParaActionType.note,
+        color = null,
+        annotationId = null;
+  const _ParaAction.copy()
+      : type = _ParaActionType.copy,
         color = null,
         annotationId = null;
   const _ParaAction.play()
@@ -1787,47 +3501,58 @@ class _ParaAction {
         annotationId = id;
 }
 
-/// iOS-style selection menu with the saddle "Highlight" primary plus secondary
-/// actions in a single rounded pill. Anchored near the touch point.
+/// Anchored paragraph action menu (used by desktop hover `⋯`, desktop
+/// right-click, empty-area long-press, keyboard `Shift+F10` / `ContextMenu`,
+/// and screen-reader `Paragraph actions`).
 Future<_ParaAction?> _showSelectionMenu({
   required BuildContext context,
   required Offset anchor,
   required bool hasAlignment,
   required List<Annotation> existing,
+  HighlightColor defaultHighlightColor = HighlightColor.amber,
+  ReaderPalette? palette,
 }) {
-  final colors = context.colors;
+  final effectivePalette = palette ?? _defaultReaderPalette(context);
   final overlay =
       Overlay.of(context).context.findRenderObject() as RenderBox;
   final size = overlay.size;
-  final menuWidth = (size.width - 32).clamp(220.0, 360.0);
+  final menuWidth = (size.width - 32).clamp(240.0, 320.0);
   final left = (anchor.dx - menuWidth / 2)
-      .clamp(16.0, size.width - menuWidth - 16.0);
-  final tipDx = (anchor.dx - left).clamp(20.0, menuWidth - 20.0);
+      .clamp(16.0, math.max(16.0, size.width - menuWidth - 16.0))
+      .toDouble();
+  final tipDx = (anchor.dx - left).clamp(20.0, menuWidth - 20.0).toDouble();
   final showAbove = anchor.dy > size.height / 2;
-  // Approximate height grows with the number of removable rows we render.
-  // Without this the menu clips off-screen when a paragraph has several
-  // annotations stacked.
-  final approxHeight = 178.0 + existing.length * 44.0;
-  final menuTop = showAbove ? anchor.dy - approxHeight : anchor.dy + 12;
+  // Approximate height grows with the number of removable rows we render,
+  // clamped within the viewport so menus with many annotations stay on screen.
+  final approxHeight =
+      math.min(size.height - 32.0, 290.0 + existing.length * 46.0);
+  final rawTop = showAbove ? anchor.dy - approxHeight : anchor.dy + 12.0;
+  final menuTop = rawTop
+      .clamp(16.0, math.max(16.0, size.height - approxHeight - 16.0))
+      .toDouble();
 
   return showGeneralDialog<_ParaAction>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: 'Selection menu',
-    barrierColor: Colors.black.withValues(alpha: 0.18),
+    barrierLabel: 'Paragraph actions',
+    barrierColor: Colors.black.withValues(alpha: 0.14),
     transitionDuration: const Duration(milliseconds: 140),
-    pageBuilder: (_, _, _) => Stack(
+    pageBuilder: (dialogCtx, _, _) => Stack(
       children: [
         Positioned(
           left: left,
           top: menuTop,
           width: menuWidth,
-          child: _SelectionMenu(
-            hasAlignment: hasAlignment,
-            existing: existing,
-            tipDx: tipDx,
-            tipUp: !showAbove,
-            colors: colors,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: size.height - 32.0),
+            child: _SelectionMenu(
+              hasAlignment: hasAlignment,
+              defaultHighlightColor: defaultHighlightColor,
+              existing: existing,
+              tipDx: tipDx,
+              tipUp: !showAbove,
+              palette: effectivePalette,
+            ),
           ),
         ),
       ],
@@ -1837,125 +3562,232 @@ Future<_ParaAction?> _showSelectionMenu({
 
 class _SelectionMenu extends StatelessWidget {
   final bool hasAlignment;
+  final HighlightColor defaultHighlightColor;
   final List<Annotation> existing;
   final double tipDx;
   final bool tipUp;
-  final InkAndEchoColors colors;
+  final ReaderPalette palette;
 
   const _SelectionMenu({
     required this.hasAlignment,
+    required this.defaultHighlightColor,
     required this.existing,
     required this.tipDx,
     required this.tipUp,
-    required this.colors,
+    required this.palette,
   });
 
   @override
   Widget build(BuildContext context) {
-    final menu = Material(
-      color: Colors.transparent,
-      child: Container(
-        decoration: BoxDecoration(
-          color: colors.canvas,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: colors.hairline),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.18),
-              blurRadius: 28,
-              offset: const Offset(0, 12),
-            ),
-          ],
-        ),
-        padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                for (final c in HighlightColor.values)
-                  GestureDetector(
-                    onTap: () => Navigator.of(context)
-                        .pop(_ParaAction.highlight(c)),
-                    child: Container(
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(
-                        color: c.swatch,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: colors.hairline),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Divider(height: 1, color: colors.hairline),
-            _MenuRow(
-              icon: Icons.bookmark_outline,
-              label: 'Bookmark',
-              onTap: () =>
-                  Navigator.of(context).pop(const _ParaAction.bookmark()),
-              colors: colors,
-            ),
-            _MenuRow(
-              icon: Icons.sticky_note_2_outlined,
-              label: 'Add note',
-              onTap: () =>
-                  Navigator.of(context).pop(const _ParaAction.note()),
-              colors: colors,
-            ),
-            // Always-visible discovery hook. When alignment hasn't run
-            // yet, the row stays in the menu but tapping it pops a
-            // `playNeedsAlign` action so the reader can surface an
-            // "align audio first" snackbar instead of silently doing
-            // nothing. Same rationale as iOS `ParagraphRow` keeping the
-            // disabled Button visible.
-            _MenuRow(
-              icon: Icons.play_arrow_outlined,
-              label: hasAlignment
-                  ? 'Play audiobook from here'
-                  : 'Play from here · align audio first',
-              accent: hasAlignment,
-              disabled: !hasAlignment,
-              onTap: () => Navigator.of(context).pop(
-                hasAlignment
-                    ? const _ParaAction.play()
-                    : const _ParaAction.playNeedsAlign(),
-              ),
-              colors: colors,
-            ),
-            for (final a in existing)
-              _MenuRow(
-                icon: _removalIcon(a.kind),
-                label: _removalLabel(a),
-                destructive: true,
-                onTap: () => Navigator.of(context)
-                    .pop(_ParaAction.removeOne(a.id)),
-                colors: colors,
-              ),
-          ],
-        ),
-      ),
+    final menu = _ParagraphMenuCard(
+      palette: palette,
+      hasAlignment: hasAlignment,
+      defaultHighlightColor: defaultHighlightColor,
+      existing: existing,
+      onSelect: (action) => Navigator.of(context).pop(action),
+      onDismiss: () => Navigator.of(context).pop(),
     );
 
     return Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (tipUp)
           CustomPaint(
             size: Size(tipDx + 12, 8),
-            painter: _TipPainter(colors: colors, dx: tipDx, up: true),
+            painter: _TipPainter(palette: palette, dx: tipDx, up: true),
           ),
-        menu,
+        Flexible(child: menu),
         if (!tipUp)
           CustomPaint(
             size: Size(tipDx + 12, 8),
-            painter: _TipPainter(colors: colors, dx: tipDx, up: false),
+            painter: _TipPainter(palette: palette, dx: tipDx, up: false),
           ),
       ],
+    );
+  }
+}
+
+class _DismissParagraphMenuIntent extends Intent {
+  const _DismissParagraphMenuIntent();
+}
+
+/// Shared accessible paragraph/selection action menu card styled with
+/// [ReaderPalette] tokens and the system UI font (`mockup.html` panel 6).
+class _ParagraphMenuCard extends StatelessWidget {
+  final ReaderPalette palette;
+  final bool hasAlignment;
+  final HighlightColor defaultHighlightColor;
+  final List<Annotation> existing;
+  final ValueChanged<_ParaAction> onSelect;
+  final VoidCallback onDismiss;
+
+  const _ParagraphMenuCard({
+    required this.palette,
+    required this.hasAlignment,
+    required this.defaultHighlightColor,
+    required this.existing,
+    required this.onSelect,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return FocusTraversalGroup(
+      child: Shortcuts(
+        shortcuts: const <ShortcutActivator, Intent>{
+          SingleActivator(LogicalKeyboardKey.escape):
+              _DismissParagraphMenuIntent(),
+        },
+        child: Actions(
+          actions: <Type, Action<Intent>>{
+            _DismissParagraphMenuIntent:
+                CallbackAction<_DismissParagraphMenuIntent>(
+              onInvoke: (_) {
+                onDismiss();
+                return null;
+              },
+            ),
+          },
+          child: Semantics(
+            scopesRoute: true,
+            namesRoute: true,
+            explicitChildNodes: true,
+            label: 'Paragraph actions',
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: palette.background,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: palette.line),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(
+                        alpha: palette.isDark ? 0.45 : 0.22,
+                      ),
+                      blurRadius: 30,
+                      offset: const Offset(0, 10),
+                    ),
+                  ],
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            for (final c in HighlightColor.values)
+                              Semantics(
+                                button: true,
+                                label: 'Highlight ${c.name}',
+                                child: Tooltip(
+                                  message: 'Highlight ${c.name}',
+                                  child: InkWell(
+                                    onTap: () =>
+                                        onSelect(_ParaAction.highlight(c)),
+                                    customBorder: const CircleBorder(),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(2),
+                                      child: Container(
+                                        width: 28,
+                                        height: 28,
+                                        decoration: BoxDecoration(
+                                          color: c.swatch,
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: c == defaultHighlightColor
+                                                ? palette.accent
+                                                : palette.line,
+                                            width: c == defaultHighlightColor
+                                                ? 2.0
+                                                : 1.0,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      Divider(height: 1, thickness: 0.5, color: palette.line),
+                      // Always-visible discovery hook. When alignment hasn't
+                      // run yet, tapping pops `playNeedsAlign` so the reader
+                      // shows an "align audio first" snackbar instead of
+                      // silently doing nothing.
+                      _MenuRow(
+                        icon: Icons.play_arrow_rounded,
+                        label: hasAlignment
+                            ? 'Play from here'
+                            : 'Play from here · align audio first',
+                        accent: hasAlignment,
+                        disabled: !hasAlignment,
+                        onTap: () => onSelect(
+                          hasAlignment
+                              ? const _ParaAction.play()
+                              : const _ParaAction.playNeedsAlign(),
+                        ),
+                        palette: palette,
+                      ),
+                      Divider(height: 1, thickness: 0.5, color: palette.line),
+                      _MenuRow(
+                        icon: Icons.edit_outlined,
+                        label: 'Highlight',
+                        onTap: () => onSelect(
+                          _ParaAction.highlight(defaultHighlightColor),
+                        ),
+                        palette: palette,
+                      ),
+                      Divider(height: 1, thickness: 0.5, color: palette.line),
+                      _MenuRow(
+                        icon: Icons.add_comment_outlined,
+                        label: 'Add note',
+                        onTap: () => onSelect(const _ParaAction.note()),
+                        palette: palette,
+                      ),
+                      Divider(height: 1, thickness: 0.5, color: palette.line),
+                      _MenuRow(
+                        icon: Icons.copy_outlined,
+                        label: 'Copy',
+                        onTap: () => onSelect(const _ParaAction.copy()),
+                        palette: palette,
+                      ),
+                      Divider(height: 1, thickness: 0.5, color: palette.line),
+                      _MenuRow(
+                        icon: Icons.bookmark_outline,
+                        label: 'Bookmark',
+                        onTap: () => onSelect(const _ParaAction.bookmark()),
+                        palette: palette,
+                      ),
+                      for (final a in existing) ...[
+                        Divider(
+                          height: 1,
+                          thickness: 0.5,
+                          color: palette.line,
+                        ),
+                        _MenuRow(
+                          icon: _removalIcon(a.kind),
+                          label: _removalLabel(a),
+                          destructive: true,
+                          onTap: () => onSelect(_ParaAction.removeOne(a.id)),
+                          palette: palette,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1988,16 +3820,16 @@ String _removalLabel(Annotation a) {
 }
 
 class _TipPainter extends CustomPainter {
-  final InkAndEchoColors colors;
+  final ReaderPalette palette;
   final double dx;
   final bool up;
-  _TipPainter({required this.colors, required this.dx, required this.up});
+  _TipPainter({required this.palette, required this.dx, required this.up});
 
   @override
   void paint(Canvas canvas, Size size) {
-    final fill = Paint()..color = colors.canvas;
+    final fill = Paint()..color = palette.background;
     final stroke = Paint()
-      ..color = colors.hairline
+      ..color = palette.line
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1;
     final path = Path();
@@ -2017,7 +3849,7 @@ class _TipPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _TipPainter old) =>
-      old.dx != dx || old.up != up;
+      old.dx != dx || old.up != up || old.palette != palette;
 }
 
 class _MenuRow extends StatelessWidget {
@@ -2027,7 +3859,8 @@ class _MenuRow extends StatelessWidget {
   final bool destructive;
   final bool disabled;
   final VoidCallback onTap;
-  final InkAndEchoColors colors;
+  final ReaderPalette palette;
+
   const _MenuRow({
     required this.icon,
     required this.label,
@@ -2035,38 +3868,51 @@ class _MenuRow extends StatelessWidget {
     this.destructive = false,
     this.disabled = false,
     required this.onTap,
-    required this.colors,
+    required this.palette,
   });
 
   @override
   Widget build(BuildContext context) {
-    final color = disabled
-        ? colors.inkMuted
+    final textColor = disabled
+        ? palette.muted
         : destructive
             ? Colors.redAccent
             : accent
-                ? colors.accent
-                : colors.ink;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
-          child: Row(
-            children: [
-              Icon(icon, size: 18, color: color),
-              const SizedBox(width: 10),
-              Expanded(
-                  child: Text(label,
-                      style: TextStyle(
-                          color: color,
-                          fontSize: 14,
-                          fontWeight: accent
-                              ? FontWeight.w600
-                              : FontWeight.w400))),
-            ],
+                ? palette.accent
+                : palette.ink;
+    final iconColor = disabled
+        ? palette.muted
+        : destructive
+            ? Colors.redAccent
+            : palette.accent;
+    // Menus use the app's system UI TextStyle rather than the book reading font.
+    final uiBase = Theme.of(context).textTheme.bodyMedium ?? const TextStyle();
+    final labelStyle = uiBase.copyWith(
+      color: textColor,
+      fontSize: 15,
+      fontWeight: accent ? FontWeight.w600 : FontWeight.w400,
+    );
+    return Semantics(
+      button: true,
+      enabled: !disabled,
+      label: label,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: ExcludeSemantics(
+                    child: Text(label, style: labelStyle),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Icon(icon, size: 18, color: iconColor),
+              ],
+            ),
           ),
         ),
       ),

@@ -144,6 +144,128 @@ class EPUBImporter implements EBookImporter {
   }
 }
 
+/// One OPF `<guide><reference type="..." href="..."/>` entry.
+class EpubGuideReference {
+  final String type;
+  final String href;
+  const EpubGuideReference({required this.type, required this.href});
+}
+
+/// One emitted [TextSegment] paired with its exact UTF-16 `[xhtmlStart, xhtmlEnd)`
+/// range inside the spine XHTML document.
+class EpubSpineSegmentSpan {
+  final TextSegment segment;
+  final int xhtmlStart;
+  final int xhtmlEnd;
+  const EpubSpineSegmentSpan({
+    required this.segment,
+    required this.xhtmlStart,
+    required this.xhtmlEnd,
+  });
+}
+
+/// Parsed spine document snapshot emitted by [scanEpubSpineForPresentation],
+/// reusing [EPUBImporter]'s exact ZIP/OPF/TOC/spine-splitting logic.
+class EpubSpineDocument {
+  final String path;
+  final String itemHref;
+  final String xhtml;
+  final List<EpubSpineSegmentSpan> segments;
+  const EpubSpineDocument({
+    required this.path,
+    required this.itemHref,
+    required this.xhtml,
+    required this.segments,
+  });
+}
+
+/// Parsed archive metadata + spine spans for read-only presentation scanning.
+class EpubPresentationArchive {
+  final String title;
+  final String? language;
+  final String opfDir;
+  final String? navPath;
+  final String? navXhtml;
+  final List<EpubGuideReference> guide;
+  final List<EpubSpineDocument> spineDocuments;
+
+  const EpubPresentationArchive({
+    required this.title,
+    required this.language,
+    required this.opfDir,
+    required this.navPath,
+    required this.navXhtml,
+    required this.guide,
+    required this.spineDocuments,
+  });
+}
+
+/// Reuses [EPUBImporter]'s exact ZIP, DRM check, OPF, TOC, and spine-anchor
+/// splitting pipeline to expose raw spine XHTML + per-segment source ranges
+/// without altering any `TextSegment` IDs, text, or offsets.
+EpubPresentationArchive? scanEpubArchiveForPresentation(Uint8List bytes) {
+  final Archive archive;
+  try {
+    archive = ZipDecoder().decodeBytes(bytes);
+  } catch (_) {
+    return null;
+  }
+  if (archive.files.isEmpty) return null;
+
+  try {
+    _checkEncryptionXml(archive);
+    final containerXml = _extractText(archive, 'META-INF/container.xml');
+    final opfPath = _parseContainer(containerXml);
+    final opf = _parseOPF(_extractText(archive, opfPath));
+    final opfDir = _dirname(opfPath);
+
+    final navPath =
+        opf.navHref != null ? _resolvePath(opf.navHref!, opfDir) : null;
+    final navXhtml =
+        navPath != null ? _extractTextOrNull(archive, navPath) : null;
+    final tocEntries = const EPUBImporter()._loadToc(archive, opf, opfDir);
+
+    final docs = <EpubSpineDocument>[];
+    for (final itemref in opf.spine) {
+      final item = opf.manifest[itemref];
+      if (item == null) continue;
+      final path = _resolvePath(item.href, opfDir);
+      final xhtml = _extractTextOrNull(archive, path);
+      if (xhtml == null) continue;
+      final segments = <TextSegment>[];
+      final spans = <EpubSpineSegmentSpan>[];
+      _appendSpineSegments(
+        segments: segments,
+        itemref: itemref,
+        itemHref: item.href,
+        xhtml: xhtml,
+        tocEntries: tocEntries,
+        spans: spans,
+      );
+      if (spans.isNotEmpty) {
+        docs.add(EpubSpineDocument(
+          path: path,
+          itemHref: item.href,
+          xhtml: xhtml,
+          segments: spans,
+        ));
+      }
+    }
+
+    return EpubPresentationArchive(
+      title: opf.title,
+      language: opf.language,
+      opfDir: opfDir,
+      navPath: navPath,
+      navXhtml: navXhtml,
+      guide: opf.guide,
+      spineDocuments: docs,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
 // MARK: - Archive helpers
 
 String _extractText(Archive archive, String path) {
@@ -296,19 +418,23 @@ class _ManifestItem {
 class _OPFData {
   final String title;
   final String author;
+  final String? language;
   final String? coverID;
   final Map<String, _ManifestItem> manifest;
   final List<String> spine;
   final String? navHref;
   final String? ncxHref;
+  final List<EpubGuideReference> guide;
   const _OPFData({
     required this.title,
     required this.author,
+    this.language,
     this.coverID,
     required this.manifest,
     required this.spine,
     this.navHref,
     this.ncxHref,
+    this.guide = const [],
   });
 }
 
@@ -322,10 +448,12 @@ _OPFData _parseOPF(String xml) {
 
   String? title;
   String? author;
+  String? language;
   String? coverID;
   String? ncxId;
   final manifest = <String, _ManifestItem>{};
   final spine = <String>[];
+  final guide = <EpubGuideReference>[];
 
   for (final el in doc.descendants.whereType<XmlElement>()) {
     switch (_localName(el.name.qualified)) {
@@ -334,6 +462,9 @@ _OPFData _parseOPF(String xml) {
         break;
       case 'creator':
         author ??= el.innerText.trim().isEmpty ? null : el.innerText.trim();
+        break;
+      case 'language':
+        language ??= el.innerText.trim().isEmpty ? null : el.innerText.trim();
         break;
       case 'spine':
         ncxId = el.getAttribute('toc');
@@ -365,6 +496,13 @@ _OPFData _parseOPF(String xml) {
         final content = el.getAttribute('content');
         if (name == 'cover' && content != null && coverID == null) {
           coverID = content;
+        }
+        break;
+      case 'reference':
+        final type = el.getAttribute('type');
+        final href = el.getAttribute('href');
+        if (type != null && href != null && href.trim().isNotEmpty) {
+          guide.add(EpubGuideReference(type: type, href: href));
         }
         break;
     }
@@ -401,11 +539,13 @@ _OPFData _parseOPF(String xml) {
   return _OPFData(
     title: title,
     author: author ?? 'Unknown',
+    language: language,
     coverID: coverID,
     manifest: manifest,
     spine: spine,
     navHref: navHref,
     ncxHref: ncxHref,
+    guide: guide,
   );
 }
 
@@ -424,6 +564,7 @@ void _appendSpineSegments({
   required String itemHref,
   required String xhtml,
   required List<_TocEntry> tocEntries,
+  List<EpubSpineSegmentSpan>? spans,
 }) {
   final splits = _collectSplits(itemHref, xhtml, tocEntries);
 
@@ -435,15 +576,27 @@ void _appendSpineSegments({
         .where((e) => e.href == hrefKey && e.fragment == null)
         .map((e) => e.title)
         .firstOrNull;
-    segments.add(TextSegment(
+    final seg = TextSegment(
       id: itemref,
       title: tocTitle ?? _extractChapterTitle(xhtml),
       text: plain,
+    );
+    segments.add(seg);
+    spans?.add(EpubSpineSegmentSpan(
+      segment: seg,
+      xhtmlStart: 0,
+      xhtmlEnd: xhtml.length,
     ));
     return;
   }
 
-  _appendPreamble(segments, itemref, xhtml, splits.first.offset);
+  _appendPreamble(
+    segments,
+    itemref,
+    xhtml,
+    splits.first.offset,
+    spans: spans,
+  );
   String? pendingTitle;
   for (var i = 0; i < splits.length; i++) {
     final start = splits[i].offset;
@@ -458,17 +611,32 @@ void _appendSpineSegments({
     final title = pendingTitle ?? splits[i].entry.title;
     pendingTitle = null;
     final fragKey = splits[i].entry.fragment ?? '$i';
-    segments.add(TextSegment(
+    final seg = TextSegment(
       id: '${itemref}_$fragKey',
       title: title,
       text: plain,
+    );
+    segments.add(seg);
+    spans?.add(EpubSpineSegmentSpan(
+      segment: seg,
+      xhtmlStart: start,
+      xhtmlEnd: end,
     ));
   }
   if (pendingTitle != null && segments.isNotEmpty) {
     final last = segments.last;
-    segments[segments.length - 1] = TextSegment(
+    final updated = TextSegment(
       id: last.id, title: pendingTitle, text: last.text,
     );
+    segments[segments.length - 1] = updated;
+    if (spans != null && spans.isNotEmpty) {
+      final lastSpan = spans.last;
+      spans[spans.length - 1] = EpubSpineSegmentSpan(
+        segment: updated,
+        xhtmlStart: lastSpan.xhtmlStart,
+        xhtmlEnd: lastSpan.xhtmlEnd,
+      );
+    }
   }
 }
 
@@ -503,15 +671,26 @@ List<_Split> _collectSplits(
 }
 
 void _appendPreamble(
-    List<TextSegment> out, String itemref, String xhtml, int firstSplitOffset) {
+  List<TextSegment> out,
+  String itemref,
+  String xhtml,
+  int firstSplitOffset, {
+  List<EpubSpineSegmentSpan>? spans,
+}) {
   if (firstSplitOffset <= 0) return;
   final preambleXhtml = xhtml.substring(0, firstSplitOffset);
   final preamble = stripHTML(preambleXhtml);
   if (preamble.length < _kPreambleMinChars) return;
-  out.add(TextSegment(
+  final seg = TextSegment(
     id: '${itemref}_preamble',
     title: _extractChapterTitle(preambleXhtml),
     text: preamble,
+  );
+  out.add(seg);
+  spans?.add(EpubSpineSegmentSpan(
+    segment: seg,
+    xhtmlStart: 0,
+    xhtmlEnd: firstSplitOffset,
   ));
 }
 

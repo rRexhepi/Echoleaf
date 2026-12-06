@@ -419,17 +419,36 @@ class MeasuredPageGeometry {
   /// Vertical gap between stacked paragraphs on the same page.
   final double paragraphSpacing;
 
+  /// Optional per-paragraph override returning the vertical gap placed after
+  /// source [previousParagraphIndex] when another row follows it on the same
+  /// page. Defaults to [paragraphSpacing] when omitted; never applied after
+  /// the last row on a page.
+  final double Function(int previousParagraphIndex)? spacingAfterParagraph;
+
   const MeasuredPageGeometry({
     required this.firstRowWidth,
     required this.bodyRowWidth,
     required this.availableHeight,
     double? firstPageAvailableHeight,
     required this.paragraphSpacing,
+    this.spacingAfterParagraph,
   }) : firstPageAvailableHeight = firstPageAvailableHeight ?? availableHeight;
 }
 
 /// Callback returning the rendered height of [text] laid out at [width].
 typedef MeasureTextHeight = double Function(String text, double width);
+
+/// Context-aware height measurement callback for
+/// [paginateByMeasuredHeightWithOffsets]. Receives the source
+/// [paragraphIndex] and UTF-16 [chunkCharOffset] so callers can apply exact
+/// first-line indents and chapter-opening drop caps identically to the
+/// renderer.
+typedef MeasureParagraphChunkHeight = double Function(
+  String text,
+  int paragraphIndex,
+  int chunkCharOffset,
+  double width,
+);
 
 /// Optional callback returning extra vertical height (e.g. an inline note box)
 /// rendered beneath [text] for source paragraph [paragraphIndex] starting at
@@ -503,10 +522,19 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
   required List<SegmentParagraph> paragraphs,
   required MeasuredPageGeometry geometry,
   required double lineUnit,
-  required MeasureTextHeight measure,
+  MeasureTextHeight? measure,
+  MeasureParagraphChunkHeight? measureChunk,
   MeasureExtraRowHeight? extraHeight,
+  int startParagraphIndex = 0,
 }) {
-  if (paragraphs.isEmpty) return const [];
+  assert(
+    measure != null || measureChunk != null,
+    'Either measure or measureChunk must be provided.',
+  );
+  if (paragraphs.isEmpty || startParagraphIndex >= paragraphs.length) {
+    return const [];
+  }
+  final firstIdx = math.max(0, startParagraphIndex);
 
   final pages = <ReaderPage>[];
   final current = <PagedParagraph>[];
@@ -553,12 +581,14 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
     int chunkCharOffset,
     double width,
   ) {
-    final base = measure(text, width);
+    final base = measureChunk != null
+        ? measureChunk(text, pIdx, chunkCharOffset, width)
+        : measure!(text, width);
     if (extraHeight == null) return base;
     return base + extraHeight(text, pIdx, chunkCharOffset, width);
   }
 
-  for (var pIdx = 0; pIdx < paragraphs.length; pIdx++) {
+  for (var pIdx = firstIdx; pIdx < paragraphs.length; pIdx++) {
     final entry = paragraphs[pIdx];
     final rawText = entry.text;
     if (rawText.isEmpty) continue;
@@ -569,7 +599,10 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
     if (spans.isEmpty) {
       var firstOnPage = current.isEmpty;
       var width = firstOnPage ? geometry.firstRowWidth : geometry.bodyRowWidth;
-      var spacing = firstOnPage ? 0.0 : geometry.paragraphSpacing;
+      var spacing = firstOnPage
+          ? 0.0
+          : (geometry.spacingAfterParagraph?.call(current.last.paragraphIndex) ??
+              geometry.paragraphSpacing);
       final pageHeight = pages.isEmpty
           ? geometry.firstPageAvailableHeight
           : geometry.availableHeight;
@@ -600,7 +633,10 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
     while (startTok < totalTok) {
       final firstOnPage = current.isEmpty;
       final width = firstOnPage ? geometry.firstRowWidth : geometry.bodyRowWidth;
-      final spacing = firstOnPage ? 0.0 : geometry.paragraphSpacing;
+      final spacing = firstOnPage
+          ? 0.0
+          : (geometry.spacingAfterParagraph?.call(current.last.paragraphIndex) ??
+              geometry.paragraphSpacing);
       final pageHeight = pages.isEmpty
           ? geometry.firstPageAvailableHeight
           : geometry.availableHeight;
