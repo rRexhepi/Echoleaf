@@ -27,34 +27,7 @@
   </defs>
 
   
-  <g clip-path="url(#wmd-clip)">
-    <g transform="translate(20 30) scale(0.15625)">
-      <rect x="0" y="0" width="1024" height="1024" fill="#FBF7EE"></rect>
-
-      
-      <g style="mix-blend-mode: multiply" fill="none" stroke="#8B5A2B">
-        <circle cx="512" cy="612" r="158" stroke-width="6" opacity="0.46"></circle>
-        <circle cx="512" cy="612" r="252" stroke-width="4.5" opacity="0.28"></circle>
-        <circle cx="512" cy="612" r="348" stroke-width="3" opacity="0.14"></circle>
-      </g>
-
-      
-      <circle cx="512" cy="624" r="110" fill="url(#wmd-halo)"></circle>
-      <g filter="url(#wmd-bleed)">
-        <circle cx="512" cy="626" r="50" fill="#8B5A2B"></circle>
-      </g>
-      <circle cx="512" cy="626" r="50" fill="url(#wmd-dotcore)"></circle>
-
-      
-      <g transform="rotate(-6 512 612)">
-        <path d="M 432 44 L 384 282 Q 380 304 388 326 Q 488 462 512 612 Q 536 462 636 326 Q 644 304 640 282 L 592 44 Z" fill="url(#wmd-silver)"></path>
-        <rect x="422" y="60" width="180" height="24" rx="3" fill="#8B5A2B"></rect>
-        <path d="M 420 -60 L 604 -60 Q 601 2 602 64 L 422 64 Q 423 2 420 -60 Z" fill="#1F1B16"></path>
-        <line x1="512" y1="342" x2="512" y2="600" stroke="#1F1B16" stroke-width="12" stroke-linecap="round"></line>
-        <circle cx="512" cy="348" r="14" fill="#1F1B16"></circle>
-      </g>
-    </g>
-  </g>
+  <g clip-path="url(#wmd-clip)"><g transform="translate(20 30) scale(0.15625)"><defs></defs><defs><radialGradient id="el-bg" cx="50%" cy="48%" r="72%"><stop offset="0" stop-color="#FAF6EF"/><stop offset="1" stop-color="#E8DECD"/></radialGradient></defs><rect width="1024" height="1024" fill="url(#el-bg)"/><g transform="translate(512 512) scale(1.2437) translate(-523.0 -489.5)"><defs></defs><defs><linearGradient id="el-lf" x1="0" y1="1" x2="0" y2="0" gradientUnits="objectBoundingBox"><stop offset="0" stop-color="#8B5A2B"/><stop offset="1" stop-color="#D9A856"/></linearGradient></defs><g transform="translate(512 500) rotate(-30) translate(0 250)"><mask id="el-ro0" maskUnits="userSpaceOnUse" x="-2000" y="-2000" width="5000" height="5000"><rect x="-2000" y="-2000" width="5000" height="5000" fill="#fff"/><path d="M0,0 C165.0,-60.0 138.6,-375.0 0,-500.0 C-138.6,-375.0 -165.0,-60.0 0,0Z" fill="#000" stroke="#000" stroke-width="230" stroke-linejoin="miter" stroke-miterlimit="40"/></mask><path d="M0,0 C165.0,-60.0 138.6,-375.0 0,-500.0 C-138.6,-375.0 -165.0,-60.0 0,0Z" fill="none" stroke="#DCCBB4" stroke-width="282" stroke-linejoin="miter" stroke-miterlimit="40" opacity="1" mask="url(#el-ro0)"/><mask id="el-ri0" maskUnits="userSpaceOnUse" x="-2000" y="-2000" width="5000" height="5000"><rect x="-2000" y="-2000" width="5000" height="5000" fill="#fff"/><path d="M0,0 C165.0,-60.0 138.6,-375.0 0,-500.0 C-138.6,-375.0 -165.0,-60.0 0,0Z" fill="#000" stroke="#000" stroke-width="98" stroke-linejoin="miter" stroke-miterlimit="40"/></mask><path d="M0,0 C165.0,-60.0 138.6,-375.0 0,-500.0 C-138.6,-375.0 -165.0,-60.0 0,0Z" fill="none" stroke="#C3A380" stroke-width="158" stroke-linejoin="miter" stroke-miterlimit="40" opacity="1" mask="url(#el-ri0)"/><path d="M0,-6 L0,118" stroke="#8B5A2B" stroke-width="24" stroke-linecap="round"/><path d="M0,0 C165.0,-60.0 138.6,-375.0 0,-500.0 C-138.6,-375.0 -165.0,-60.0 0,0Z" fill="url(#el-lf)"/><path d="M0,-10 L0,-430" stroke="#F4EFE6" stroke-width="20" stroke-linecap="round"/><path d="M0,-120 Q38,-139 76,-167 M0,-120 Q-38,-139 -76,-167 M0,-230 Q42,-251 84,-282 M0,-230 Q-42,-251 -84,-282 M0,-340 Q35,-358 71,-384 M0,-340 Q-35,-358 -71,-384" fill="none" stroke="#F4EFE6" stroke-width="16" stroke-linecap="round"/></g></g></g></g>
 
   
   <g font-family="Charter, &#39;Iowan Old Style&#39;, Cambria, Georgia, &#39;Times New Roman&#39;, serif" font-size="92" letter-spacing="-1.1" fill="#1F1B16">

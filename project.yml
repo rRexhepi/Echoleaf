@@ -183,6 +183,7 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         SWIFT_STRICT_CONCURRENCY: complete
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIconIOS
+        "ASSETCATALOG_COMPILER_APPICON_NAME[sdk=macosx*]": AppIcon
         # Mac Catalyst: runs the iOS target natively on macOS using
         # UIKit-on-AppKit. Gets us iBooks-quality `UIPageViewController.pageCurl`
         # on Mac for free — same renderer Apple Books on Mac uses. The
