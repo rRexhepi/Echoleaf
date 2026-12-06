@@ -56,6 +56,133 @@ struct WatchOfflinePositionTests {
         #expect(watch.pendingPositions == [b])
     }
 
+    @Test func persistsOnlyOnePeerCheckpointPerDeviceAndAudio() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("positions.json")
+        var ledger = try WatchListeningLedger(fileURL: file)
+        let device = UUID()
+        let secondDevice = UUID()
+        let secondAudio = WatchAudioIdentity(bookID: audio.bookID, sourceDigest: String(repeating: "b", count: 64))
+        let otherPeer = peer(device: secondDevice, session: UUID(), sequence: 3, listenedAfter: 1, seconds: 90)
+        let otherAudio = WatchListeningPosition(
+            audio: secondAudio, deviceID: device, sessionID: UUID(), sessionStartedAt: start,
+            sequence: 1, listenedAt: start, seconds: 80
+        )
+        try ledger.merge(otherPeer, matching: audio)
+        try ledger.merge(otherAudio, matching: secondAudio)
+        let sessions = (1...32).map { index in
+            peer(device: device, session: UUID(), sequence: 1, startedAfter: Double(index),
+                 listenedAfter: Double(index), seconds: Double(index))
+        }
+        for checkpoint in sessions { try ledger.merge(checkpoint, matching: audio) }
+        let latest = try #require(sessions.last)
+
+        let reopened = try WatchListeningLedger(fileURL: file)
+        #expect(reopened.position(for: audio) == latest)
+        #expect(reopened.position(for: secondAudio) == otherAudio)
+        let saved = try JSONDecoder().decode(SavedPeers.self, from: Data(contentsOf: file))
+        #expect(saved.entries[audio]?.peers.mapValues(\.reported) == [device: latest, secondDevice: otherPeer])
+        #expect(saved.entries[secondAudio]?.peers.mapValues(\.reported) == [device: otherAudio])
+    }
+
+    @Test func legacySessionsUseStartOrderEvenWhenOldListeningArrivesLater() throws {
+        let device = UUID()
+        let retired = UUID()
+        let old = peer(device: device, session: retired, sequence: 1, listenedAfter: 12, seconds: 80)
+        let delayedSeek = peer(device: device, session: retired, sequence: 2, listenedAfter: 30, seconds: 0)
+        let newest = peer(device: device, session: UUID(), sequence: 1, startedAfter: 10, listenedAfter: 11, seconds: 20)
+
+        for ordering in [[old, newest, delayedSeek], [newest, delayedSeek, old]] {
+            var ledger = WatchListeningLedger()
+            for checkpoint in ordering { try ledger.merge(checkpoint, matching: audio) }
+            #expect(ledger.position(for: audio) == newest)
+            #expect(try !ledger.merge(delayedSeek, matching: audio))
+        }
+    }
+
+    @Test func futurePeerTimesStayClampedAcrossReopenAndClockCorrection() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let senderFile = root.appendingPathComponent("sender.json")
+        let receiverFile = root.appendingPathComponent("receiver.json")
+        var sender = try WatchListeningLedger(fileURL: senderFile)
+        var receiver = try WatchListeningLedger(fileURL: receiverFile)
+        let futureSession = UUID()
+        let futureStart = start.addingTimeInterval(86_400)
+        let receivedAt = start.addingTimeInterval(20)
+        let first = try sender.recordLocal(audio: audio, sessionID: futureSession, sessionStartedAt: futureStart,
+                                           listenedAt: futureStart.addingTimeInterval(10), seconds: 70)
+        #expect(try receiver.merge(first, matching: audio, receivedAt: receivedAt))
+        let clamped = try #require(receiver.position(for: audio))
+        #expect(clamped.isValid)
+        #expect(clamped.sessionStartedAt == receivedAt && clamped.listenedAt == receivedAt)
+        #expect(WatchListeningAcknowledgement(clamped) == WatchListeningAcknowledgement(first))
+
+        receiver = try WatchListeningLedger(fileURL: receiverFile)
+        let nextReceipt = receivedAt.addingTimeInterval(1)
+        #expect(try !receiver.merge(first, matching: audio, receivedAt: nextReceipt))
+        #expect(try !receiver.merge(clamped, matching: audio, receivedAt: nextReceipt))
+        #expect(receiver.position(for: audio) == clamped)
+        let seek = try sender.recordLocal(audio: audio, sessionID: futureSession, sessionStartedAt: futureStart,
+                                          listenedAt: futureStart.addingTimeInterval(9), seconds: 0)
+        #expect(try receiver.merge(seek, matching: audio, receivedAt: nextReceipt))
+        #expect(receiver.position(for: audio)?.seconds == 0)
+        #expect(receiver.position(for: audio)?.listenedAt == nextReceipt)
+        let delayed = try sender.recordLocal(audio: audio, sessionID: futureSession, sessionStartedAt: futureStart,
+                                             listenedAt: futureStart.addingTimeInterval(12), seconds: 30)
+
+        let localTime = receivedAt.addingTimeInterval(2)
+        let local = try receiver.recordLocal(audio: audio, sessionID: UUID(), sessionStartedAt: localTime,
+                                              listenedAt: localTime, seconds: 50)
+        #expect(receiver.position(for: audio) == local)
+        sender = try WatchListeningLedger(fileURL: senderFile)
+        let correctedTime = receivedAt.addingTimeInterval(3)
+        let corrected = try sender.recordLocal(audio: audio, sessionID: UUID(), sessionStartedAt: correctedTime,
+                                                listenedAt: correctedTime, seconds: 10)
+        let packet = try WatchRemoteProtocol.encode(corrected)
+        let decoded = try WatchRemoteProtocol.decode(WatchListeningPosition.self, from: packet)
+        #expect(try receiver.merge(decoded, matching: audio, receivedAt: correctedTime))
+        receiver = try WatchListeningLedger(fileURL: receiverFile)
+        #expect(try !receiver.merge(delayed, matching: audio, receivedAt: correctedTime.addingTimeInterval(1)))
+        #expect(receiver.position(for: audio) == corrected)
+    }
+
+    @Test func reopensAndCompactsLegacyLedgerWithoutLosingPendingAcknowledgements() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("positions.json")
+        let local = peer(device: UUID(), session: UUID(), sequence: 4, listenedAfter: 8, seconds: 4)
+        let device = UUID()
+        let old = peer(device: device, session: UUID(), sequence: 3, listenedAfter: 130, seconds: 80)
+        let future = WatchListeningPosition(
+            audio: audio, deviceID: device, sessionID: UUID(), sessionStartedAt: start.addingTimeInterval(10),
+            sequence: 7, listenedAt: .distantFuture, seconds: 10
+        )
+        let legacy = LegacyLedger(deviceID: local.deviceID, entries: [audio: .init(
+            local: local, pending: .init(local), peers: [.init(old): old, .init(future): future]
+        )])
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try JSONEncoder().encode(legacy).write(to: file)
+
+        let beforeOpen = Date.now
+        var reopened = try WatchListeningLedger(fileURL: file)
+        let selected = try #require(reopened.position(for: audio))
+        #expect(reopened.deviceID == local.deviceID)
+        #expect(reopened.pendingPositions == [local])
+        #expect(selected.isValid)
+        #expect(selected.listenedAt >= beforeOpen && selected.listenedAt <= .now)
+        #expect(WatchListeningAcknowledgement(selected) == WatchListeningAcknowledgement(future))
+        let saved = try JSONDecoder().decode(SavedPeers.self, from: Data(contentsOf: file))
+        #expect(saved.entries[audio]?.peers.mapValues(\.reported) == [device: future])
+
+        reopened = try WatchListeningLedger(fileURL: file)
+        #expect(reopened.position(for: audio) == selected)
+        #expect(try !reopened.merge(future, matching: audio))
+        #expect(try reopened.acknowledge(.init(local)))
+        #expect(try WatchListeningLedger(fileURL: file).pendingPositions.isEmpty)
+    }
+
     @Test func exactAcknowledgementsAndPeerCheckpointsSurviveAReopen() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -123,9 +250,42 @@ struct WatchOfflinePositionTests {
     }
 
     private func peer(
-        device: UUID, session: UUID, sequence: UInt64, listenedAfter: TimeInterval, seconds: TimeInterval
+        device: UUID, session: UUID, sequence: UInt64, startedAfter: TimeInterval = 0,
+        listenedAfter: TimeInterval, seconds: TimeInterval
     ) -> WatchListeningPosition {
-        WatchListeningPosition(audio: audio, deviceID: device, sessionID: session, sessionStartedAt: start,
-                               sequence: sequence, listenedAt: start.addingTimeInterval(listenedAfter), seconds: seconds)
+        WatchListeningPosition(
+            audio: audio, deviceID: device, sessionID: session, sessionStartedAt: start.addingTimeInterval(startedAfter),
+            sequence: sequence, listenedAt: start.addingTimeInterval(listenedAfter), seconds: seconds
+        )
+    }
+
+    private struct SavedPeers: Decodable {
+        struct Entry: Decodable {
+            struct Peer: Decodable { let reported: WatchListeningPosition }
+            let peers: [UUID: Peer]
+        }
+
+        let entries: [WatchAudioIdentity: Entry]
+    }
+
+    private struct LegacyLedger: Encodable {
+        struct Entry: Encodable {
+            struct PeerSession: Encodable, Hashable {
+                let deviceID: UUID
+                let sessionID: UUID
+
+                init(_ position: WatchListeningPosition) {
+                    deviceID = position.deviceID
+                    sessionID = position.sessionID
+                }
+            }
+
+            let local: WatchListeningPosition
+            let pending: WatchListeningAcknowledgement
+            let peers: [PeerSession: WatchListeningPosition]
+        }
+
+        let deviceID: UUID
+        let entries: [WatchAudioIdentity: Entry]
     }
 }
