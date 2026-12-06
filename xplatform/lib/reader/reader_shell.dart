@@ -113,7 +113,10 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
 
     final pageAreaHeight = math.max(0.0, maxHeight - footerHeight);
     final maxStripHeight = pageAreaHeight >= _kFloatingAudioMinViewportHeight
-        ? math.max(0.0, pageAreaHeight - 48.0)
+        ? math.min(
+            pageAreaHeight,
+            math.max(_kFloatingAudioMinViewportHeight, pageAreaHeight - 48.0),
+          )
         : 0.0;
     final stripConstraints = BoxConstraints(
       minWidth: 0.0,

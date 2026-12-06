@@ -547,7 +547,7 @@ class _ReaderPageMetrics {
 
     final spread = shouldUseSpread(
       viewportWidth: vw,
-      viewportHeight: math.max(0.0, vh - bottomReservedInset),
+      viewportHeight: vh,
       screenSize: Size(
         inputs.screenWidth.toDouble(),
         inputs.screenHeight.toDouble(),
@@ -1058,39 +1058,46 @@ class _ReaderCoverPage extends StatelessWidget {
     final hasAuthor = cleanAuthor.isNotEmpty &&
         cleanAuthor.toLowerCase() != 'unknown' &&
         cleanAuthor.toLowerCase() != 'unknown author';
-    return Center(
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          metrics.horizontalPadding,
-          metrics.topPadding,
-          metrics.horizontalPadding,
-          metrics.topPadding + metrics.bottomReservedInset,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              book.title,
-              textAlign: TextAlign.center,
-              style: metrics.openingTitleStyle.copyWith(color: palette.ink),
-            ),
-            if (hasAuthor) ...[
-              const SizedBox(height: kOpeningTitleBylineGap + 4),
-              Text(
-                cleanAuthor,
-                textAlign: TextAlign.center,
-                style: metrics.openingBylineStyle.copyWith(
-                  color: palette.muted,
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        metrics.horizontalPadding,
+        metrics.topPadding,
+        metrics.horizontalPadding,
+        metrics.topPadding + metrics.bottomReservedInset,
+      ),
+      child: ClipRect(
+        child: Center(
+          child: SingleChildScrollView(
+            physics: const ClampingScrollPhysics(),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  book.title,
+                  textAlign: TextAlign.center,
+                  style: metrics.openingTitleStyle.copyWith(color: palette.ink),
                 ),
-              ),
-            ],
-            const SizedBox(height: kOpeningOrnamentTopGap),
-            Text(
-              kChapterOpeningOrnament,
-              textAlign: TextAlign.center,
-              style: kChapterOrnamentTextStyle.copyWith(color: palette.accent),
+                if (hasAuthor) ...[
+                  const SizedBox(height: kOpeningTitleBylineGap + 4),
+                  Text(
+                    cleanAuthor,
+                    textAlign: TextAlign.center,
+                    style: metrics.openingBylineStyle.copyWith(
+                      color: palette.muted,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: kOpeningOrnamentTopGap),
+                Text(
+                  kChapterOpeningOrnament,
+                  textAlign: TextAlign.center,
+                  style: kChapterOrnamentTextStyle.copyWith(
+                    color: palette.accent,
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -1345,7 +1352,8 @@ class _PageView extends StatelessWidget {
     final openingLayout =
         (pageIdx == 0 && opening.hasHeader) ? metrics.openingLayoutFor(opening) : null;
     final openingNeedsScroll =
-        (openingLayout?.totalHeight ?? 0) > metrics.contentHeight;
+        openingLayout != null &&
+        (openingLayout.totalHeight + metrics.lineUnit) > metrics.contentHeight;
 
     return ListenableBuilder(
       listenable: annotations,

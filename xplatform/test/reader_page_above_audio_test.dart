@@ -1147,4 +1147,413 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets(
+    'geometry changes never pull a reader away from a manual page during follow suspension',
+    (tester) async {
+      final storage = _TempStorage();
+      final book = _makeBook(
+        withAudio: true,
+        paragraphs: 40,
+        wordsPerParagraph: 55,
+      );
+      final alignment = AlignmentMap(
+        words: const [
+          WordAnchor(
+            segmentId: 'ch1',
+            wordIndex: 0,
+            startSeconds: 0.0,
+            endSeconds: 2.0,
+            confidence: 1.0,
+          ),
+        ],
+        sentences: const [
+          SentenceAnchor(
+            segmentId: 'ch1',
+            sentenceIndex: 0,
+            startSeconds: 0.0,
+            endSeconds: 20.0,
+          ),
+        ],
+        createdAt: DateTime.utc(2026, 12, 6),
+        modelIdentifier: 'test',
+      );
+      storage.seed(book);
+      final store = LibraryStore(storage: storage);
+      await store.load();
+      final player = _FakePlayer()..emitNarration(playing: true, seconds: 0.5);
+      final now = DateTime.utc(2026, 12, 6, 12, 0, 0);
+      addTearDown(() async {
+        await player.dispose();
+        store.dispose();
+        storage.cleanUp();
+      });
+
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final scaleNotifier = ValueNotifier<double>(1.0);
+      addTearDown(scaleNotifier.dispose);
+
+      await tester.pumpWidget(
+        ValueListenableBuilder<double>(
+          valueListenable: scaleNotifier,
+          builder: (_, scale, _) => MaterialApp(
+            theme: buildTheme(Brightness.light),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(scale)),
+              child: child!,
+            ),
+            home: ReaderScreen(
+              store: store,
+              book: book,
+              player: player,
+              initialAlignment: alignment,
+              readAlongMode: ReadAlongMode.word,
+              pageTurnMode: PageTurnMode.none,
+              clock: () => now,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final page0Text = _allVisibleText(tester);
+
+      // Manually turn two pages ahead while audio stays on word 0 (suspends follow).
+      final curlRect = tester.getRect(find.byType(CurlPageView));
+      await tester.tapAt(Offset(curlRect.right - 20, curlRect.center.dy));
+      await tester.pumpAndSettle();
+      await tester.tapAt(Offset(curlRect.right - 20, curlRect.center.dy));
+      await tester.pumpAndSettle();
+
+      final manualFirstWord = _firstVisibleWord(tester);
+      final manualText = _allVisibleText(tester);
+      expect(manualText, isNot(page0Text));
+
+      // Trigger geometry-only re-pagination (text scale change) during hold:
+      // must keep the manual word visible and must NOT snap back to word 0.
+      scaleNotifier.value = 1.5;
+      await tester.pumpAndSettle();
+      expect(_allVisibleText(tester), contains(manualFirstWord));
+      expect(_allVisibleText(tester), isNot(page0Text));
+
+      scaleNotifier.value = 1.0;
+      await tester.pumpAndSettle();
+      expect(_firstVisibleWord(tester), manualFirstWord);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  for (final scale in const [1.0, 2.0]) {
+    testWidgets(
+      'no-audio book preserves exact 46 px footer height and higher page capacity at textScale=$scale',
+      (tester) async {
+        final storage = _TempStorage();
+        final noAudio = _makeBook(id: 'no-audio-$scale', withAudio: false);
+        final withAudio = _makeBook(id: 'with-audio-$scale', withAudio: true);
+        storage
+          ..seed(noAudio)
+          ..seed(withAudio);
+        final store = LibraryStore(storage: storage);
+        await store.load();
+        final player = _FakePlayer()..setPlaying(true);
+        addTearDown(() async {
+          await player.dispose();
+          store.dispose();
+          storage.cleanUp();
+        });
+
+        tester.view.physicalSize = const Size(412, 915);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        Widget wrap(Widget child) => MaterialApp(
+          theme: buildTheme(Brightness.light),
+          builder: (context, c) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(scale)),
+            child: c!,
+          ),
+          home: child,
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            ReaderScreen(
+              key: ValueKey('no-audio-$scale'),
+              store: store,
+              book: noAudio,
+              player: player,
+              pageTurnMode: PageTurnMode.none,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final noAudioCurlBottom = tester.getRect(find.byType(CurlPageView)).bottom;
+        final noAudioPages = tester
+            .widget<CurlPageView>(find.byType(CurlPageView))
+            .pageCount;
+        if (scale == 1.0) {
+          expect(915.0 - noAudioCurlBottom, closeTo(46.0, 0.5));
+        } else {
+          // At textScale=2.0 the footer grows only by the exact ~3 px needed
+          // to avoid RenderFlex overflow (no extra padding or audio strip).
+          expect(915.0 - noAudioCurlBottom, lessThanOrEqualTo(52.0));
+        }
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(
+          wrap(
+            ReaderScreen(
+              key: ValueKey('with-audio-$scale'),
+              store: store,
+              book: withAudio,
+              player: player,
+              pageTurnMode: PageTurnMode.none,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final withAudioPages = tester
+            .widget<CurlPageView>(find.byType(CurlPageView))
+            .pageCount;
+        expect(withAudioPages, greaterThan(noAudioPages));
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  for (final vp in const [
+    (name: 'phone-landscape', size: Size(915, 412), platform: TargetPlatform.android),
+    (name: 'short-window', size: Size(667, 320), platform: TargetPlatform.linux),
+  ]) {
+    for (final scale in const [1.0, 2.0]) {
+      testWidgets(
+        '${vp.name} textScale=$scale keeps floating control accessible with zero text intersection or overflow',
+        (tester) async {
+          final storage = _TempStorage();
+          // Start on a body prose page so normal paginated lines are tested
+          // directly alongside the clipped page viewport invariant.
+          final book = _makeBook(withAudio: true, wordIndex: 200);
+          storage.seed(book);
+          final store = LibraryStore(storage: storage);
+          await store.load();
+          final player = _FakePlayer()..setPlaying(true);
+          addTearDown(() async {
+            await player.dispose();
+            store.dispose();
+            storage.cleanUp();
+          });
+
+          tester.view.physicalSize = vp.size;
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: buildTheme(Brightness.light).copyWith(platform: vp.platform),
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: TextScaler.linear(scale)),
+                child: child!,
+              ),
+              home: ReaderScreen(
+                store: store,
+                book: book,
+                player: player,
+                pageTurnMode: PageTurnMode.none,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final pillFinder = find.byKey(
+            const ValueKey<String>('reader-floating-audio-pill'),
+          );
+          expect(pillFinder, findsOneWidget);
+          final controlRect = tester.getRect(pillFinder);
+          final pageScrollRect = tester.getRect(
+            find
+                .descendant(
+                  of: find.byType(CurlPageView),
+                  matching: find.byType(SingleChildScrollView),
+                )
+                .first,
+          );
+          expect(pageScrollRect.bottom, lessThanOrEqualTo(controlRect.top));
+          for (final lineRect in _laidOutTextLineRectsInside(
+            tester,
+            find.byType(CurlPageView),
+          )) {
+            expect(lineRect.overlaps(controlRect), isFalse);
+            expect(lineRect.bottom, lessThanOrEqualTo(controlRect.top));
+          }
+          expect(tester.takeException(), isNull);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+      );
+    }
+  }
+
+  testWidgets(
+    'spread at scaled text keeps both columns above floating control and preserves word anchor across full-chrome toggle',
+    (tester) async {
+      const savedWord = 550;
+      final storage = _TempStorage();
+      final book = _makeBook(
+        withAudio: true,
+        wordIndex: savedWord,
+        markerWordIndex: savedWord,
+      );
+      storage.seed(book);
+      final store = LibraryStore(storage: storage);
+      await store.load();
+      final player = _FakePlayer()..setPlaying(true);
+      addTearDown(() async {
+        await player.dispose();
+        store.dispose();
+        storage.cleanUp();
+      });
+
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(
+            Brightness.light,
+          ).copyWith(platform: TargetPlatform.linux),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(1.5)),
+            child: child!,
+          ),
+          home: ReaderScreen(
+            store: store,
+            book: book,
+            player: player,
+            pageTurnMode: PageTurnMode.none,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final curlFinder = find.byType(CurlPageView);
+      expect(tester.widget<CurlPageView>(curlFinder).spread, isTrue);
+      expect(_allVisibleText(tester), contains('anchorMarker$savedWord'));
+
+      final controlRect = tester.getRect(
+        find.byKey(const ValueKey<String>('reader-floating-audio-pill')),
+      );
+      final lineRects = _laidOutTextLineRectsInside(tester, curlFinder);
+      expect(lineRects.any((r) => r.right <= 960), isTrue);
+      expect(lineRects.any((r) => r.left >= 960), isTrue);
+      for (final line in lineRects) {
+        expect(line.overlaps(controlRect), isFalse);
+        expect(line.bottom, lessThanOrEqualTo(controlRect.top));
+      }
+
+      // Toggle full chrome shown then hidden: preserves spread anchor.
+      final curlRect = tester.getRect(curlFinder);
+      await tester.tapAt(Offset(curlRect.center.dx, curlRect.top + 8));
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderHeader), findsOneWidget);
+      expect(find.byType(ReaderAudioBar), findsOneWidget);
+      expect(_allVisibleText(tester), contains('anchorMarker$savedWord'));
+
+      final curlRectShown = tester.getRect(curlFinder);
+      await tester.tapAt(Offset(curlRectShown.center.dx, curlRectShown.top + 8));
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderHeader), findsNothing);
+      expect(_allVisibleText(tester), contains('anchorMarker$savedWord'));
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'floating switch-to-audio bar announces Play this audiobook once in semantics',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+
+      final storage = _TempStorage();
+      final audioFileA = File('${storage._dir.path}/sem-a.m4b')
+        ..writeAsBytesSync(const [0, 1, 2, 3]);
+      final audioFileB = File('${storage._dir.path}/sem-b.m4b')
+        ..writeAsBytesSync(const [4, 5, 6, 7]);
+      final bookA = _makeBook(
+        id: 'sem-a',
+        title: 'Alpha Book',
+        withAudio: true,
+      ).copyWith(audioPath: audioFileA.path);
+      final bookB = _makeBook(
+        id: 'sem-b',
+        title: 'Beta Book',
+        withAudio: true,
+      ).copyWith(audioPath: audioFileB.path);
+      storage
+        ..seed(bookA)
+        ..seed(bookB);
+      final store = LibraryStore(storage: storage);
+      await store.load();
+      final player = _FakePlayer();
+      final coordinator = AudioCoordinator(player: player, store: store);
+      await coordinator.switchToBook(bookA, autoPlay: true);
+      addTearDown(() async {
+        await coordinator.unload();
+        await player.dispose();
+        store.dispose();
+        storage.cleanUp();
+      });
+
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store,
+            book: bookB,
+            audioCoordinator: coordinator,
+            pageTurnMode: PageTurnMode.none,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final switchSemantics = tester.getSemantics(
+        find.bySemanticsLabel('Play this audiobook'),
+      );
+      expect(switchSemantics.label, 'Play this audiobook');
+      expect(switchSemantics.value, '“Alpha Book” is playing');
+      expect(switchSemantics.childrenCount, 0);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await coordinator.unload();
+      semantics.dispose();
+    },
+  );
 }

@@ -1449,14 +1449,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _flushSegmentOffsets();
       if (metricsChanged) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
-          _scrollState.progressRevision.value++;
-          if (_scrollMode &&
-              _isActiveAudioBook &&
-              _player.isPlaying &&
-              _effectiveReadAlongMode != ReadAlongMode.off) {
-            _syncReadAlong(allowFollow: true);
-          }
+          if (mounted) _scrollState.progressRevision.value++;
         });
       }
       return;
@@ -1495,22 +1488,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final pageCountChanged =
         prevPageInChapter != _pageInChapter ||
         prevChapterPages != segPages.length;
-    final shouldFollowActive =
-        (wasUninitialized && _deferredFollowAfterLayout) ||
-        (metricsChanged &&
-            _isActiveAudioBook &&
-            _player.isPlaying &&
-            _effectiveReadAlongMode != ReadAlongMode.off);
-    if (wasUninitialized && _deferredFollowAfterLayout) {
+    final shouldFollowDeferred = wasUninitialized && _deferredFollowAfterLayout;
+    if (shouldFollowDeferred) {
       _deferredFollowAfterLayout = false;
     }
-    if (pageCountChanged || shouldFollowActive) {
+    if (pageCountChanged || shouldFollowDeferred) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         if (pageCountChanged) {
           _scrollState.progressRevision.value++;
         }
-        if (shouldFollowActive) {
+        if (shouldFollowDeferred) {
           _syncReadAlong(allowFollow: true);
         }
       });
@@ -2602,6 +2590,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
         if (constraints.maxWidth <= 0 || constraints.maxHeight <= 0) {
           return const SizedBox.shrink();
         }
+        assert(
+          constraints is ReaderPageSlotConstraints,
+          'ReaderScreen._readerPageView must receive ReaderPageSlotConstraints directly from ReaderShell',
+        );
         final bottomReservedInset = constraints is ReaderPageSlotConstraints
             ? constraints.bottomReservedInset
             : 0.0;

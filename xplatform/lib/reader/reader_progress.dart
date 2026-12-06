@@ -91,7 +91,7 @@ class _ReaderProgressFooterState extends State<_ReaderProgressFooter> {
         builder: (context, constraints) {
           final inset = constraints.maxWidth * widget.margin;
           return Padding(
-            padding: EdgeInsets.symmetric(horizontal: inset, vertical: 6),
+            padding: EdgeInsets.symmetric(horizontal: inset),
             child: Center(
               heightFactor: 1.0,
               child: ConstrainedBox(

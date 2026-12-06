@@ -597,6 +597,8 @@ class _FloatingSwitchToAudiobookBar extends StatelessWidget {
           child: Semantics(
             button: true,
             label: 'Play this audiobook',
+            value: subtitle,
+            excludeSemantics: true,
             child: ConstrainedBox(
               constraints: BoxConstraints(
                 maxWidth: maxCardWidth,
