@@ -12,13 +12,13 @@ struct HighlightableTextView: UIViewRepresentable {
     let activeWord: NSRange?
     let sentence: NSRange?
     let palette: ReaderPalette
-    let paintPreviewColor: UIColor
     let paragraphMenu: () -> UIMenu
     let paragraphActions: () -> [UIAccessibilityCustomAction]
     let onToggleWord: (Int) -> Void
     let onPaintWord: (Int) -> Void
     let onPaintEnded: () -> Void
     let onToggleChrome: () -> Void
+    let onOpenParagraphMenu: (UIAction?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -34,6 +34,7 @@ struct HighlightableTextView: UIViewRepresentable {
         view.setContentCompressionResistancePriority(.required, for: .vertical)
         view.setContentHuggingPriority(.required, for: .vertical)
         view.delegate = context.coordinator
+        view.installChromeTap(delegate: context.coordinator)
         #if targetEnvironment(macCatalyst)
         view.addInteraction(UIContextMenuInteraction(delegate: context.coordinator))
         #endif
@@ -52,10 +53,12 @@ struct HighlightableTextView: UIViewRepresentable {
         view.onPaintWord = onPaintWord
         view.onPaintEnded = onPaintEnded
         view.onToggleChrome = onToggleChrome
+        #if targetEnvironment(macCatalyst)
+        view.onOpenParagraphMenu = onOpenParagraphMenu
+        #endif
         view.paragraphMenu = paragraphMenu
-        view.accessibilityCustomActions = paragraphActions()
+        view.paragraphActions = paragraphActions
         view.tintColor = UIColor(palette.ink)
-        view.paintPreviewColor = paintPreviewColor
         view.apply(
             attributedString, backgrounds: wordBackgrounds, activeWord: activeWord,
             wordTint: palette.wordTint, wordInk: palette.wordInk,
@@ -63,7 +66,28 @@ struct HighlightableTextView: UIViewRepresentable {
         )
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate, UIContextMenuInteractionDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UIContextMenuInteractionDelegate, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            // A tap that clears an existing selection belongs to UITextView.
+            (gestureRecognizer.view as? InnerTextView)?.selectedRange.length == 0
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
+            !event.modifierFlags.contains(.control)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool {
+            guard let view = gestureRecognizer.view, let otherView = other.view else { return false }
+            return otherView.isDescendant(of: view)
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            (textView as? InnerTextView)?.refreshAccessibilityActions()
+        }
+
         // Let UITextView drive the loupe and selection handles. The same
         // long press presents paragraph actions alongside the native selection menu.
         func textView(
@@ -94,11 +118,29 @@ struct HighlightableTextView: UIViewRepresentable {
         var wordRanges: [(localIndex: Int, range: NSRange)] = []
         var highlightedWords: Set<Int> = []
         var paragraphMenu: (() -> UIMenu)?
+        var paragraphActions: (() -> [UIAccessibilityCustomAction])? {
+            didSet { refreshAccessibilityActions() }
+        }
         var onToggleWord: ((Int) -> Void)?
         var onPaintWord: ((Int) -> Void)?
         var onPaintEnded: (() -> Void)?
         var onToggleChrome: (() -> Void)?
-        var paintPreviewColor: UIColor = .clear
+        #if targetEnvironment(macCatalyst)
+        var onOpenParagraphMenu: ((UIAction?) -> Void)?
+
+        override var keyCommands: [UIKeyCommand]? {
+            let contextMenu = UIKeyCommand(
+                title: "Paragraph Actions", action: #selector(openParagraphMenu),
+                input: "\r", modifierFlags: .control
+            )
+            contextMenu.wantsPriorityOverSystemBehavior = true
+            return (super.keyCommands ?? []) + [contextMenu]
+        }
+
+        @objc private func openParagraphMenu() {
+            onOpenParagraphMenu?(selectionHighlightAction(for: selectedRange))
+        }
+        #endif
 
         private let storage: NSTextStorage
         private var baseText: NSAttributedString?
@@ -106,14 +148,6 @@ struct HighlightableTextView: UIViewRepresentable {
         private var activeWord: NSRange?
         private var wordTint: UIColor?
         private var wordInk: UIColor?
-
-        private let moveThresholdSquared: CGFloat = 64
-        private let tapDuration: TimeInterval = 0.3
-        private var touchStart: CGPoint?
-        private var touchTimestamp: TimeInterval = 0
-        private var startWord: Int?
-        private var visited: Set<Int> = []
-        private var inDragSession = false
 
         init() {
             let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
@@ -129,6 +163,26 @@ struct HighlightableTextView: UIViewRepresentable {
 
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        func installChromeTap(delegate: UIGestureRecognizerDelegate) {
+            let doubleTap = UITapGestureRecognizer()
+            doubleTap.numberOfTapsRequired = 2
+            let singleTap = UITapGestureRecognizer(target: self, action: #selector(toggleChrome))
+            // Use the system double-tap interval before acting on a single
+            // tap, while UIKit continues to handle the text selection itself.
+            singleTap.require(toFail: doubleTap)
+            for tap in [singleTap, doubleTap] {
+                tap.cancelsTouchesInView = false
+                tap.delaysTouchesBegan = false
+                tap.delaysTouchesEnded = false
+                tap.delegate = delegate
+                addGestureRecognizer(tap)
+            }
+        }
+
+        @objc private func toggleChrome() {
+            if selectedRange.length == 0 { onToggleChrome?() }
+        }
 
         override func layoutSubviews() {
             if bounds.width > 0 { setContainerWidth(bounds.width) }
@@ -189,7 +243,6 @@ struct HighlightableTextView: UIViewRepresentable {
                 activeWord = newWord
                 wordTint = newTint
                 wordInk = newInk
-                for index in visited { previewPaint(at: index) }
                 if let newWord {
                     storage.addAttribute(.backgroundColor, value: newTint, range: newWord)
                     if let newInk {
@@ -202,12 +255,26 @@ struct HighlightableTextView: UIViewRepresentable {
         }
 
         func selectionHighlightAction(for range: NSRange) -> UIAction? {
+            guard let action = selectionHighlight(for: range) else { return nil }
+            return UIAction(title: action.name) { _ in _ = action.perform() }
+        }
+
+        func refreshAccessibilityActions() {
+            var actions = paragraphActions?() ?? []
+            if let action = selectionHighlight(for: selectedRange) {
+                actions.insert(UIAccessibilityCustomAction(name: action.name) { _ in action.perform() }, at: 0)
+            }
+            accessibilityCustomActions = actions
+        }
+
+        private func selectionHighlight(for range: NSRange) -> (name: String, perform: () -> Bool)? {
             guard range.length > 0, range.location != NSNotFound else { return nil }
             let words = wordRanges.filter { NSIntersectionRange($0.range, range).length > 0 }.map(\.localIndex)
             guard let first = words.first else { return nil }
             let remove = words.count == 1 && highlightedWords.contains(first)
-            return UIAction(title: remove ? "Remove Word Highlight" : "Highlight Selection") { [weak self] _ in
-                guard let self else { return }
+            let name = remove ? "Remove Word Highlight" : "Highlight Selection"
+            return (name, { [weak self] in
+                guard let self else { return false }
                 selectedTextRange = nil
                 if words.count == 1 {
                     onToggleWord?(first)
@@ -215,99 +282,8 @@ struct HighlightableTextView: UIViewRepresentable {
                     for word in words { onPaintWord?(word) }
                     onPaintEnded?()
                 }
-            }
-        }
-
-        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-            if touches.count == 1, let touch = touches.first, selectedRange.length == 0,
-               event?.buttonMask.contains(.secondary) != true,
-               event?.modifierFlags.contains(.control) != true {
-                let location = touch.location(in: self)
-                touchStart = location
-                touchTimestamp = touch.timestamp
-                // A desktop drag selects text. Holding Option activates the
-                // same word painting gesture used by direct touch on iOS.
-                #if targetEnvironment(macCatalyst)
-                let canPaint = event?.modifierFlags.contains(.alternate) == true
-                #else
-                let canPaint = touch.type == .direct
-                #endif
-                startWord = canPaint ? wordIndex(at: location) : nil
-            }
-            super.touchesBegan(touches, with: event)
-        }
-
-        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-            if let start = touchStart, let startWord, let touch = touches.first, selectedRange.length == 0 {
-                let location = touch.location(in: self)
-                if !inDragSession, touch.timestamp - touchTimestamp < tapDuration,
-                   distanceSquared(start, location) >= moveThresholdSquared {
-                    inDragSession = true
-                    paintWordDuringDrag(startWord)
-                }
-                if inDragSession, let word = wordIndex(at: location) {
-                    paintWordDuringDrag(word)
-                }
-            }
-            super.touchesMoved(touches, with: event)
-        }
-
-        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-            let tap = if let start = touchStart, let touch = touches.first {
-                !inDragSession && selectedRange.length == 0 && touch.tapCount == 1
-                    && touch.timestamp - touchTimestamp < tapDuration
-                    && distanceSquared(start, touch.location(in: self)) < moveThresholdSquared
-            } else {
-                false
-            }
-            super.touchesEnded(touches, with: event)
-            finishTouch()
-            if tap { onToggleChrome?() }
-        }
-
-        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-            super.touchesCancelled(touches, with: event)
-            finishTouch()
-        }
-
-        private func finishTouch() {
-            let didPaint = !visited.isEmpty
-            touchStart = nil
-            startWord = nil
-            visited.removeAll()
-            inDragSession = false
-            if didPaint { onPaintEnded?() }
-        }
-
-        private func distanceSquared(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
-            let dx = a.x - b.x, dy = a.y - b.y
-            return dx * dx + dy * dy
-        }
-
-        private func paintWordDuringDrag(_ index: Int) {
-            guard visited.insert(index).inserted else { return }
-            onPaintWord?(index)
-            // Retain the immediate preview until the annotation revision
-            // redraws the page after the gesture has finished.
-            previewPaint(at: index)
-        }
-
-        private func previewPaint(at index: Int) {
-            guard let range = wordRanges.first(where: { $0.localIndex == index })?.range,
-                  range != activeWord else { return }
-            storage.addAttribute(.backgroundColor, value: paintPreviewColor, range: range)
-        }
-
-        private func wordIndex(at point: CGPoint) -> Int? {
-            guard let position = closestPosition(to: point) else { return nil }
-            let offset = self.offset(from: beginningOfDocument, to: position)
-            if let word = wordRanges.first(where: { NSLocationInRange(offset, $0.range) }) {
-                return word.localIndex
-            }
-            return wordRanges.min {
-                abs($0.range.location + $0.range.length / 2 - offset)
-                    < abs($1.range.location + $1.range.length / 2 - offset)
-            }?.localIndex
+                return true
+            })
         }
     }
 }

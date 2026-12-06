@@ -48,6 +48,7 @@ struct ParagraphRow: View {
     #if targetEnvironment(macCatalyst)
     @State private var hoveringText = false
     @State private var hoveringMenu = false
+    @State private var paragraphMenuAnchor = ParagraphMenuButton.Anchor()
     #endif
 
     private var highlight: Annotation? {
@@ -75,13 +76,13 @@ struct ParagraphRow: View {
             activeWord: highlightMode == .word ? activeWordRange : nil,
             sentence: highlightMode == .sentence ? sentenceRange(activeWord, words: words) : nil,
             palette: palette,
-            paintPreviewColor: annotationTint(AppSettings.defaultHighlightColor()),
             paragraphMenu: paragraphMenu,
             paragraphActions: accessibilityActions,
             onToggleWord: onToggleWord,
             onPaintWord: onPaintWord,
             onPaintEnded: onPaintEnded,
-            onToggleChrome: onToggleChrome
+            onToggleChrome: onToggleChrome,
+            onOpenParagraphMenu: openParagraphMenu
         )
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
@@ -99,12 +100,17 @@ struct ParagraphRow: View {
         #if targetEnvironment(macCatalyst)
         .onHover { hoveringText = $0 }
         .overlay(alignment: .topTrailing) {
-            ParagraphMenuButton(
-                makeMenu: paragraphMenu, tint: UIColor(palette.muted),
-                hovered: hoveringText || hoveringMenu
-            )
-            .frame(width: 24, height: 24)
-            .onHover { hoveringMenu = $0 }
+            GeometryReader { geometry in
+                ParagraphMenuButton(
+                    makeMenu: paragraphMenu, tint: UIColor(palette.muted),
+                    hovered: hoveringText || hoveringMenu, anchor: paragraphMenuAnchor
+                )
+                // Use the gutter, and stop at the next row if this
+                // paragraph is shorter than a full control.
+                .frame(width: 44, height: min(44, geometry.size.height))
+                .onHover { hoveringMenu = $0 }
+            }
+            .frame(width: 44)
             .alignmentGuide(.trailing) { $0[.leading] }
         }
         #endif
@@ -179,6 +185,12 @@ struct ParagraphRow: View {
     }
 
     private var bookmarkTitle: String { bookmark == nil ? "Add Bookmark" : "Remove Bookmark" }
+
+    private func openParagraphMenu(selection: UIAction?) {
+        #if targetEnvironment(macCatalyst)
+        paragraphMenuAnchor.open(selection: selection)
+        #endif
+    }
 
     private func paragraphMenu() -> UIMenu {
         let play = UIAction(
@@ -275,31 +287,71 @@ private struct ParagraphMenuButton: UIViewRepresentable {
     let makeMenu: () -> UIMenu
     let tint: UIColor
     let hovered: Bool
+    let anchor: Anchor
 
     func makeUIView(context: Context) -> Button {
         let button = Button(type: .system)
         button.showsMenuAsPrimaryAction = true
         button.accessibilityLabel = "Paragraph Actions"
+        button.isAccessibilityElement = true
         button.menu = UIMenu(children: [
             UIDeferredMenuElement.uncached { [weak button] completion in
-                completion(button?.makeParagraphMenu?().children ?? [])
+                guard let button else {
+                    completion([])
+                    return
+                }
+                let items = button.makeParagraphMenu?().children ?? []
+                completion(items + (button.keyboardSelectionAction.map { [$0] } ?? []))
             },
         ])
         return button
     }
 
     func updateUIView(_ button: Button, context: Context) {
+        anchor.button = button
         button.tintColor = tint
         button.makeParagraphMenu = makeMenu
         button.showsActionsIcon = hovered
     }
 
+    @MainActor
+    final class Anchor {
+        weak var button: Button?
+
+        func open(selection: UIAction?) { button?.openFromKeyboard(selection: selection) }
+    }
+
     final class Button: UIButton {
         var makeParagraphMenu: (() -> UIMenu)?
+        var keyboardSelectionAction: UIAction?
         var showsActionsIcon = false {
             didSet {
                 if showsActionsIcon != oldValue { updateIcon() }
             }
+        }
+
+        override var canBecomeFocused: Bool { isEnabled && !isHidden }
+
+        func openFromKeyboard(selection: UIAction?) {
+            keyboardSelectionAction = selection
+            if #available(macCatalyst 17.4, *) {
+                performPrimaryAction()
+            } else if !accessibilityActivate() {
+                keyboardSelectionAction = nil
+            }
+        }
+
+        override func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction,
+            willEndFor configuration: UIContextMenuConfiguration,
+            animator: (any UIContextMenuInteractionAnimating)?
+        ) {
+            super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+            keyboardSelectionAction = nil
+        }
+
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+            (showsActionsIcon || isFocused) && super.point(inside: point, with: event)
         }
 
         override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
