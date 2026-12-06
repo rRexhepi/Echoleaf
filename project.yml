@@ -34,6 +34,14 @@ targets:
       - path: App
         excludes:
           - "Info.plist"
+          - ReaderFonts
+      - path: App/ReaderFonts
+        buildPhase: resources
+        excludes:
+          - Licences
+      - path: App/ReaderFonts/Licences
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: InkAndEchoCore
         product: InkAndEchoCore
@@ -83,6 +91,14 @@ targets:
         UIRequiresFullScreen: true
         UIBackgroundModes:
           - audio
+        # Unmodified variable fonts from google/fonts at 4662aa00aa3cbe69de11428b65ead922c2ab9683.
+        UIAppFonts:
+          - Literata-Variable.ttf
+          - Literata-Italic-Variable.ttf
+          - SourceSerif4-Variable.ttf
+          - SourceSerif4-Italic-Variable.ttf
+          - AtkinsonHyperlegibleNext-Variable.ttf
+          - AtkinsonHyperlegibleNext-Italic-Variable.ttf
         UIApplicationSceneManifest:
           UISceneConfigurations:
             CPTemplateApplicationSceneSessionRoleApplication:

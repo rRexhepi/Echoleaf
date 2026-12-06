@@ -35,6 +35,7 @@ struct MacCommands: Commands {
         }
 
         CommandGroup(before: .toolbar) {
+            command("Text Settings…", action: reader?.openTypography)
             command("Larger Text", action: reader?.increaseTextSize)
                 .keyboardShortcut("=", modifiers: .command)
             command("Smaller Text", action: reader?.decreaseTextSize)

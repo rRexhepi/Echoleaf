@@ -48,7 +48,7 @@ enum ReadAlongMode: String, CaseIterable, Identifiable {
 /// the property wrappers in any view; writes go straight to `UserDefaults`
 /// and propagate through SwiftUI automatically.
 enum AppSettings {
-    static let themeKey = "inkandecho.theme"
+    static let themeKey = ReaderSettingsMigration.legacyThemeKey
     static let animationsEnabledKey = "inkandecho.animationsEnabled"
     /// Color applied when the user taps / drags to highlight a word.
     static let defaultHighlightColorKey = "inkandecho.defaultHighlightColor"
@@ -81,7 +81,7 @@ enum AppSettings {
     /// Aa ladder step for the reading body (index into
     /// `BodyTextMetrics.bodySizes`). Unset = `BodyTextMetrics.defaultStep`,
     /// which snaps Dynamic Type's scaled 17 to the ladder.
-    static let typographyStepKey = "inkandecho.typographyStep"
+    static let typographyStepKey = ReaderSettingsMigration.legacySizeStepKey
 
     static func defaultHighlightColor() -> AnnotationColor {
         let raw = UserDefaults.standard.string(forKey: defaultHighlightColorKey) ?? AnnotationColor.amber.rawValue
@@ -98,6 +98,7 @@ struct SettingsView: View {
     @AppStorage(AppSettings.backgroundAudioKey) private var backgroundAudioEnabled: Bool = false
     @State private var showSourceGuide = false
     @State private var showTipJar = false
+    @State private var showLicences = false
     /// Model prefetch row state. `modelDownloaded` snapshots the on-disk
     /// check once per Settings open (the row flips it on success).
     @State private var modelDownloaded = WhisperAligner.isModelDownloaded()
@@ -107,7 +108,11 @@ struct SettingsView: View {
     private var theme: Binding<ThemeChoice> {
         Binding(
             get: { ThemeChoice(rawValue: themeRaw) ?? .system },
-            set: { themeRaw = $0.rawValue }
+            set: {
+                // Capture the old reader appearance before the app theme is edited.
+                ReaderPreferences.migrateIfNeeded()
+                themeRaw = $0.rawValue
+            }
         )
     }
 
@@ -130,15 +135,6 @@ struct SettingsView: View {
 
                 Toggle("Page-turn animations", isOn: $animationsEnabled)
                 Text("Turn off if you prefer instant page changes.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                HStack {
-                    Text("Text size")
-                    Spacer()
-                    TypographyStepper()
-                }
-                Text("Reading body size. Pages re-paginate and keep your place.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -209,6 +205,11 @@ struct SettingsView: View {
                 }
                 .tint(Theme.accent)
             }
+
+            Section("About") {
+                Button("Licences") { showLicences = true }
+                    .tint(Theme.accent)
+            }
         }
         .formStyle(.grouped)
         .sheet(isPresented: $showSourceGuide) {
@@ -216,6 +217,9 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $showTipJar) {
             TipJarSheet(tipJar: tipJar)
+        }
+        .sheet(isPresented: $showLicences) {
+            FontLicencesView()
         }
         .onAppear { tipJar.loadProductsIfNeeded() }
         #if os(macOS)
@@ -294,6 +298,47 @@ struct SettingsView: View {
     // termination is also an App Review flag.
 }
 
+private struct FontLicencesView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Reading fonts") {
+                    ForEach(ReaderFont.allCases) { font in
+                        if let folder = font.licenceFolder {
+                            NavigationLink(font.title) {
+                                licence(font.title, folder: folder)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Licences")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
+        }
+        .frame(idealWidth: 540, idealHeight: 520)
+    }
+
+    private func licence(_ title: String, folder: String) -> some View {
+        let url = Bundle.main.url(forResource: "OFL", withExtension: "txt", subdirectory: "Licences/\(folder)")
+        let text = url.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+        return ScrollView {
+            Text(text ?? "Licence unavailable.")
+                .textSelection(.enabled)
+                .frame(maxWidth: 650, alignment: .leading)
+                .padding()
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 private struct TipJarSheet: View {
     let tipJar: TipJar
     @Environment(\.dismiss) private var dismiss
@@ -366,10 +411,7 @@ private struct TipGroup: View {
     }
 }
 
-/// Shared Aa control: the reader-chrome popover and the Settings row render
-/// this same stepper, so the two surfaces can never drift. Writes the step
-/// index; `ReaderView` observes the key and re-paginates with a word-anchor
-/// remap so the reading position survives the size change.
+/// Compatibility control for the reader entry points being switched to ReaderTypographySheet.
 struct TypographyStepper: View {
     @AppStorage(AppSettings.typographyStepKey) private var step: Int = BodyTextMetrics.defaultStep
 
