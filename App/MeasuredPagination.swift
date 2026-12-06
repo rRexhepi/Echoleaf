@@ -3,6 +3,27 @@ import UIKit
 import CoreText
 import InkAndEchoCore
 
+struct ReaderDropCap: Equatable {
+    let initial: String
+    let font: UIFont
+    let height: CGFloat
+    let textWidth: CGFloat
+    let gap: CGFloat
+
+    var range: NSRange { NSRange(location: 0, length: initial.utf16.count) }
+
+    var labelFrame: CGRect {
+        let top = (height - font.capHeight) / 2 - (font.ascender - font.capHeight)
+        return CGRect(x: 0, y: top, width: textWidth, height: font.lineHeight)
+    }
+
+    static func apply(_ cap: Self?, to container: NSTextContainer) {
+        container.exclusionPaths = cap.map { cap in
+            [UIBezierPath(rect: CGRect(x: 0, y: 0, width: cap.textWidth + cap.gap, height: cap.height - 1))]
+        } ?? []
+    }
+}
+
 /// The renderer and paginator apply the same attributes to the same text.
 /// Keep paragraph indents inside TextKit so continuation lines retain the
 /// full column width and split fragments never acquire a false indent.
@@ -61,17 +82,30 @@ struct ReaderBodyStyle: Sendable {
         if let language {
             text.addAttribute(NSAttributedString.Key(kCTLanguageAttributeName as String), value: language, range: range)
         }
-        if role == .body, dropCap, startsParagraph, isChapterFirst,
-           let first = text.string.first, first.isLetter {
-            let initial = choice.uiFont(size: size * 2.5)
-            text.addAttributes([.font: initial, .baselineOffset: -size * 0.45],
-                               range: NSRange(location: 0, length: String(first).utf16.count))
+        if let cap = initialCap(in: text.string, startsParagraph: startsParagraph, isChapterFirst: isChapterFirst) {
+            // The label draws the initial in the reserved space. Keep its
+            // original character in TextKit for word ranges and selection.
+            text.addAttributes([.font: UIFont.systemFont(ofSize: 0.25), .foregroundColor: UIColor.clear],
+                               range: cap.range)
         }
+    }
+
+    func initialCap(in text: String, startsParagraph: Bool, isChapterFirst: Bool) -> ReaderDropCap? {
+        guard role == .body, dropCap, startsParagraph, isChapterFirst,
+              let first = text.first, first.isLetter,
+              NSParagraphStyle.defaultWritingDirection(forLanguage: language) != .rightToLeft else { return nil }
+        let font = choice.uiFont(size: size * 3.1)
+        let initial = String(first)
+        return ReaderDropCap(
+            initial: initial, font: font, height: lineUnit * 2,
+            textWidth: ceil((initial as NSString).size(withAttributes: [.font: font]).width) + 1,
+            gap: size * 0.28
+        )
     }
 
     func measuredHeight(_ text: String, width: CGFloat, startsParagraph: Bool, isChapterFirst: Bool) -> CGFloat {
         let layout = layout(for: text, width: width, startsParagraph: startsParagraph, isChapterFirst: isChapterFirst)
-        return ceil(layout.manager.usedRect(for: layout.container).height)
+        return ceil(max(layout.manager.usedRect(for: layout.container).height, layout.capHeight))
     }
 
     func firstVisibleWord(in text: String, width: CGFloat, offset: CGFloat, isChapterFirst: Bool) -> Int {
@@ -105,16 +139,18 @@ struct ReaderBodyStyle: Sendable {
 
     private func layout(
         for text: String, width: CGFloat, startsParagraph: Bool, isChapterFirst: Bool
-    ) -> (storage: NSTextStorage, manager: NSLayoutManager, container: NSTextContainer) {
+    ) -> (storage: NSTextStorage, manager: NSLayoutManager, container: NSTextContainer, capHeight: CGFloat) {
         let storage = NSTextStorage(string: text)
         apply(to: storage, startsParagraph: startsParagraph, isChapterFirst: isChapterFirst)
         let container = NSTextContainer(size: CGSize(width: max(1, width), height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
+        let cap = initialCap(in: text, startsParagraph: startsParagraph, isChapterFirst: isChapterFirst)
+        if let cap { ReaderDropCap.apply(cap, to: container) }
         let manager = NSLayoutManager()
         manager.addTextContainer(container)
         storage.addLayoutManager(manager)
         manager.ensureLayout(for: container)
-        return (storage, manager, container)
+        return (storage, manager, container, cap?.height ?? 0)
     }
 }
 

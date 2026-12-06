@@ -70,6 +70,7 @@ struct ParagraphRow: View {
         let activeWordRange = activeWord.flatMap { words.indices.contains($0) ? words[$0].1 : nil }
         HighlightableTextView(
             attributedString: attributedText,
+            dropCap: typography.initialCap(in: text, startsParagraph: startsParagraph, isChapterFirst: isChapterFirst),
             wordRanges: words,
             wordBackgrounds: wordBackgrounds,
             highlightedWords: Set(wordHighlights.keys),

@@ -6,6 +6,7 @@ import UIKit
 /// Selectable TextKit 1 view that uses the same container geometry as the paginator.
 struct HighlightableTextView: UIViewRepresentable {
     let attributedString: NSAttributedString
+    let dropCap: ReaderDropCap?
     let wordRanges: [(localIndex: Int, range: NSRange)]
     let wordBackgrounds: [(range: NSRange, color: UIColor)]
     let highlightedWords: Set<Int>
@@ -47,6 +48,7 @@ struct HighlightableTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: InnerTextView, context: Context) {
+        view.setDropCap(dropCap, color: UIColor(palette.accent))
         view.wordRanges = wordRanges
         view.highlightedWords = highlightedWords
         view.onToggleWord = onToggleWord
@@ -115,6 +117,8 @@ struct HighlightableTextView: UIViewRepresentable {
     }
 
     final class InnerTextView: UITextView {
+        private let capLabel = UILabel()
+        private var dropCap: ReaderDropCap?
         var wordRanges: [(localIndex: Int, range: NSRange)] = []
         var highlightedWords: Set<Int> = []
         var paragraphMenu: (() -> UIMenu)?
@@ -157,6 +161,10 @@ struct HighlightableTextView: UIViewRepresentable {
             storage = NSTextStorage()
             storage.addLayoutManager(layoutManager)
             super.init(frame: .zero, textContainer: container)
+            capLabel.isUserInteractionEnabled = false
+            capLabel.isAccessibilityElement = false
+            capLabel.isHidden = true
+            addSubview(capLabel)
             container.widthTracksTextView = false
             container.heightTracksTextView = false
         }
@@ -187,12 +195,25 @@ struct HighlightableTextView: UIViewRepresentable {
         override func layoutSubviews() {
             if bounds.width > 0 { setContainerWidth(bounds.width) }
             super.layoutSubviews()
+            if let dropCap { capLabel.frame = dropCap.labelFrame }
+        }
+
+        func setDropCap(_ cap: ReaderDropCap?, color: UIColor) {
+            capLabel.textColor = color
+            guard dropCap != cap else { return }
+            dropCap = cap
+            capLabel.text = cap?.initial
+            capLabel.font = cap?.font
+            capLabel.isHidden = cap == nil
+            ReaderDropCap.apply(cap, to: textContainer)
+            invalidateIntrinsicContentSize()
+            setNeedsLayout()
         }
 
         func measureHeight(width: CGFloat) -> CGFloat {
             setContainerWidth(width)
             layoutManager.ensureLayout(for: textContainer)
-            return ceil(layoutManager.usedRect(for: textContainer).height)
+            return ceil(max(layoutManager.usedRect(for: textContainer).height, dropCap?.height ?? 0))
         }
 
         private func setContainerWidth(_ width: CGFloat) {

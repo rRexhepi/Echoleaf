@@ -136,7 +136,7 @@ struct SettingsView: View {
 
             Section("Highlights") {
                 highlightColorRow
-                Text("Used for word highlights and when you drag to highlight.")
+                Text("Select words, then choose Highlight Selection.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
