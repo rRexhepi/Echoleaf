@@ -202,7 +202,7 @@ targets:
     deploymentTarget: "10.0"
     sources:
       - path: WatchApp
-      - path: InkAndEchoCore/Sources/InkAndEchoCore/Watch/WatchRemoteState.swift
+      - path: InkAndEchoCore/Sources/InkAndEchoCore/Watch
     info:
       path: WatchApp/Info.plist
       properties:
@@ -212,6 +212,7 @@ targets:
         CFBundleVersion: *appleBuild
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.rexhep.InkAndEcho
+        WKBackgroundModes: [audio]
         ITSAppUsesNonExemptEncryption: false
     settings:
       base:

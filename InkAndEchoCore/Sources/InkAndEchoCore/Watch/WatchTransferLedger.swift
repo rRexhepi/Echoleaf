@@ -1,0 +1,190 @@
+import Foundation
+
+public enum WatchTransferPhase: String, Codable, Equatable, Sendable {
+    case preparing, transferring, installing, installed, failed, cancelled
+
+    public var isTerminal: Bool {
+        switch self {
+        case .preparing, .transferring, .installing: false
+        case .installed, .failed, .cancelled: true
+        }
+    }
+
+    fileprivate var order: Int {
+        switch self {
+        case .preparing: 0
+        case .transferring: 1
+        case .installing: 2
+        case .installed, .failed, .cancelled: 3
+        }
+    }
+}
+
+public struct WatchTransferSnapshot: Codable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public let generation: UInt64
+    public let audio: WatchAudioIdentity?
+    public let book: WatchBookSummary
+    public let phase: WatchTransferPhase
+    public let progress: Double
+
+    public init(
+        id: UUID, generation: UInt64, audio: WatchAudioIdentity?, book: WatchBookSummary,
+        phase: WatchTransferPhase, progress: Double = 0
+    ) {
+        self.id = id
+        self.generation = generation
+        self.audio = audio
+        self.book = book
+        self.phase = phase
+        self.progress = phase == .installed ? 1 : progress
+    }
+
+    fileprivate var isValid: Bool {
+        guard generation > 0, (0...1).contains(progress) else { return false }
+        if let audio { return audio.isValid && audio.bookID == book.id }
+        return phase == .preparing || phase == .failed || phase == .cancelled
+    }
+
+    fileprivate func updated(phase: WatchTransferPhase, progress: Double) -> Self {
+        Self(id: id, generation: generation, audio: audio, book: book, phase: phase, progress: progress)
+    }
+}
+
+/// Serializes each book's transfer generations, terminal results, and cancellation tombstones.
+public struct WatchTransferLedger: Sendable {
+    private struct Cancellation: Codable, Sendable {
+        let bookID: UUID
+        let sourceDigest: String?
+
+        func matches(bookID: UUID, sourceDigest: String?) -> Bool {
+            guard self.bookID == bookID else { return false }
+            guard let expected = self.sourceDigest, let sourceDigest else { return true }
+            return expected == sourceDigest
+        }
+    }
+
+    private struct State: Codable, Sendable {
+        var latest: [UUID: WatchTransferSnapshot] = [:]
+        var seen: Set<UUID> = []
+        var cancelled: [UUID: Cancellation] = [:]
+    }
+
+    private let fileURL: URL?
+    private var state: State
+
+    public init() {
+        fileURL = nil
+        state = State()
+    }
+
+    public init(fileURL: URL) throws {
+        self.fileURL = fileURL
+        state = try WatchLedgerFile.load(State.self, from: fileURL) ?? State()
+    }
+
+    public var snapshots: [WatchTransferSnapshot] {
+        state.latest.values.sorted { $0.book.id.uuidString < $1.book.id.uuidString }
+    }
+
+    public func snapshot(for bookID: UUID) -> WatchTransferSnapshot? {
+        state.latest[bookID]
+    }
+
+    public func generation(for bookID: UUID) -> UInt64 {
+        snapshot(for: bookID)?.generation ?? 0
+    }
+
+    public func accepts(transferID: UUID, audio: WatchAudioIdentity, generation: UInt64) -> Bool {
+        guard let current = snapshot(for: audio.bookID) else { return false }
+        return current.id == transferID && current.generation == generation &&
+            current.audio == audio && !current.phase.isTerminal
+    }
+
+    public func isCancelled(bookID: UUID, transferID: UUID, sourceDigest: String? = nil) -> Bool {
+        state.cancelled[transferID]?.matches(bookID: bookID, sourceDigest: sourceDigest) == true
+    }
+
+    /// Only a newer generation can displace the current snapshot for a book.
+    @discardableResult
+    public mutating func begin(_ snapshot: WatchTransferSnapshot) throws -> Bool {
+        let bookID = snapshot.book.id
+        guard snapshot.isValid, snapshot.generation > generation(for: bookID),
+              !state.seen.contains(snapshot.id),
+              !isCancelled(bookID: bookID, transferID: snapshot.id, sourceDigest: snapshot.audio?.sourceDigest)
+                else { return false }
+        var next = state
+        next.latest[bookID] = snapshot
+        next.seen.insert(snapshot.id)
+        noteCancellation(of: snapshot, in: &next)
+        try save(next)
+        return true
+    }
+
+    @discardableResult
+    public mutating func update(_ snapshot: WatchTransferSnapshot) throws -> Bool {
+        guard snapshot.isValid, let current = self.snapshot(for: snapshot.book.id),
+              current.id == snapshot.id, current.generation == snapshot.generation,
+              !current.phase.isTerminal, snapshot.phase.order >= current.phase.order,
+              current.audio == nil || current.audio == snapshot.audio else { return false }
+        let nextSnapshot = snapshot.updated(phase: snapshot.phase, progress: max(current.progress, snapshot.progress))
+        guard nextSnapshot != current else { return false }
+        var next = state
+        next.latest[snapshot.book.id] = nextSnapshot
+        noteCancellation(of: nextSnapshot, in: &next)
+        try save(next)
+        return true
+    }
+
+    @discardableResult
+    public mutating func apply(_ event: WatchOfflineEvent) throws -> Bool {
+        switch event {
+        case .installResult(let audio, let id, let result):
+            guard let current = snapshot(for: audio.bookID), current.id == id, current.audio == audio else {
+                return false
+            }
+            let phase: WatchTransferPhase
+            switch result {
+            case .installed: phase = .installed
+            case .failed: phase = .failed
+            case .cancelled: phase = .cancelled
+            }
+            return try update(current.updated(phase: phase, progress: current.progress))
+        case .cancel(let bookID, let id, let digest):
+            return try cancel(bookID: bookID, transferID: id, sourceDigest: digest)
+        case .checkpoint, .acknowledgement:
+            return false
+        }
+    }
+
+    private mutating func cancel(bookID: UUID, transferID: UUID, sourceDigest: String?) throws -> Bool {
+        if let sourceDigest, !WatchAudioIdentity.isSHA256(sourceDigest) { return false }
+        let cancellation = Cancellation(bookID: bookID, sourceDigest: sourceDigest)
+        if let current = snapshot(for: bookID), current.id == transferID {
+            guard !current.phase.isTerminal,
+                  cancellation.matches(bookID: bookID, sourceDigest: current.audio?.sourceDigest) else { return false }
+            var next = state
+            next.latest[bookID] = current.updated(phase: .cancelled, progress: current.progress)
+            next.cancelled[transferID] = Cancellation(
+                bookID: bookID, sourceDigest: current.audio?.sourceDigest ?? sourceDigest
+            )
+            try save(next)
+            return true
+        }
+        guard !state.seen.contains(transferID), state.cancelled[transferID] == nil else { return false }
+        var next = state
+        next.cancelled[transferID] = cancellation
+        try save(next)
+        return true
+    }
+
+    private func noteCancellation(of snapshot: WatchTransferSnapshot, in next: inout State) {
+        guard snapshot.phase == .cancelled else { return }
+        next.cancelled[snapshot.id] = Cancellation(bookID: snapshot.book.id, sourceDigest: snapshot.audio?.sourceDigest)
+    }
+
+    private mutating func save(_ next: State) throws {
+        try WatchLedgerFile.save(next, to: fileURL)
+        state = next
+    }
+}

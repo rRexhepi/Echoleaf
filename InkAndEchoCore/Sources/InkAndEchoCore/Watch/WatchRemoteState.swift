@@ -28,11 +28,16 @@ public struct WatchRemoteRequest: Codable, Equatable, Sendable {
     public let command: WatchRemoteCommand?
     public let includeLibrary: Bool
     public let knownArtworkID: UUID?
+    public let offline: WatchOfflineRequest?
 
-    public init(command: WatchRemoteCommand?, includeLibrary: Bool, knownArtworkID: UUID?) {
+    public init(
+        command: WatchRemoteCommand?, includeLibrary: Bool, knownArtworkID: UUID?,
+        offline: WatchOfflineRequest? = nil
+    ) {
         self.command = command
         self.includeLibrary = includeLibrary
         self.knownArtworkID = knownArtworkID
+        self.offline = offline
     }
 }
 
@@ -220,14 +225,17 @@ public struct WatchRemoteReply: Codable, Equatable, Sendable {
     public let artwork: Data?
     public let library: [WatchBookSummary]?
     public let failure: WatchRemoteFailure?
+    public let offline: WatchOfflineReply?
 
     public init(
         playback: WatchPlayback?, artwork: Data? = nil,
-        library: [WatchBookSummary]? = nil, failure: WatchRemoteFailure? = nil
+        library: [WatchBookSummary]? = nil, failure: WatchRemoteFailure? = nil,
+        offline: WatchOfflineReply? = nil
     ) {
         self.playback = playback
         self.artwork = artwork
         self.library = library
         self.failure = failure
+        self.offline = offline
     }
 }
