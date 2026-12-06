@@ -15,7 +15,7 @@ import 'package:ink_and_echo/reader/reader_settings.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
 
-import 'reader_test_fonts.dart';
+import 'reader_test_support.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

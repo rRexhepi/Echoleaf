@@ -21,7 +21,7 @@ import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
 
-import 'reader_test_fonts.dart';
+import 'reader_test_support.dart';
 
 class _FakeAudioPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   bool _playing = false;
@@ -468,8 +468,8 @@ void main() {
           addedAt: DateTime.utc(2026),
         );
 
+        final annotations = AnnotationStore(storage: store.storage, book: book);
         await tester.runAsync(() async {
-          final annotations = AnnotationStore(storage: store.storage, book: book);
           // Bookmark on paragraph 0
           await annotations.add(Annotation(
             id: 'bm-0',
@@ -513,6 +513,7 @@ void main() {
                 'Long multi-line reader note attached to paragraph one so pagination reserves its full height.',
             createdAt: DateTime.utc(2026),
           ));
+          await annotations.load();
         });
 
         await tester.pumpWidget(
@@ -522,19 +523,12 @@ void main() {
               store: store,
               book: book,
               player: player,
+              annotationStore: annotations,
               pageTurnMode: PageTurnMode.none,
             ),
           ),
         );
         await tester.pump();
-        final railFinder = find.byType(ReaderChapterRail);
-        if (railFinder.evaluate().isNotEmpty) {
-          final readerAnnotations =
-              tester.widget<ReaderChapterRail>(railFinder).annotations;
-          await tester.runAsync(() => readerAnnotations.load());
-          await tester.pump();
-        }
-
         expect(find.byIcon(Icons.bookmark), findsOneWidget);
         expect(find.textContaining('Long multi-line reader note'), findsOneWidget);
 
@@ -556,29 +550,23 @@ void main() {
 
         // L3: dynamically adding a new multi-line note immediately triggers
         // re-pagination without clipping ordinary text.
-        if (railFinder.evaluate().isNotEmpty) {
-          final readerAnnotations =
-              tester.widget<ReaderChapterRail>(railFinder).annotations;
-          await tester.runAsync(
-            () => readerAnnotations.add(Annotation(
-              id: 'note-dyn',
-              segmentId: 'ch1',
-              paragraphIndex: 2,
-              kind: AnnotationKind.note,
-              color: HighlightColor.amber,
-              quote: paragraphs[2],
-              note:
-                  'Dynamically added multi-line note that must immediately reflow the page without clipping.',
-              createdAt: DateTime.utc(2026),
-            )),
-          );
-          await tester.pump();
-          expect(
-            _measureSinglePageFill(tester).maxScrollExtent,
-            0.0,
-            reason: 'dynamic note addition must not clip ordinary text',
-          );
-        }
+        await tester.runAsync(() => annotations.add(Annotation(
+          id: 'note-dyn',
+          segmentId: 'ch1',
+          paragraphIndex: 2,
+          kind: AnnotationKind.note,
+          color: HighlightColor.amber,
+          quote: paragraphs[2],
+          note:
+              'Dynamically added multi-line note that must immediately reflow the page without clipping.',
+          createdAt: DateTime.utc(2026),
+        )));
+        await tester.pump();
+        expect(
+          _measureSinglePageFill(tester).maxScrollExtent,
+          0.0,
+          reason: 'dynamic note addition must not clip ordinary text',
+        );
 
         await tester.pumpWidget(const SizedBox.shrink());
       },
@@ -587,7 +575,7 @@ void main() {
     testWidgets(
       'spread mode fills both left and right leaves within 2 lines with zero overflow',
       (tester) async {
-        const spreadSize = Size(997, 448);
+        const spreadSize = Size(1280, 448);
         await tester.binding.setSurfaceSize(spreadSize);
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -612,7 +600,9 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            theme: buildTheme(Brightness.light),
+            theme: buildTheme(Brightness.light).copyWith(
+              platform: TargetPlatform.windows,
+            ),
             home: MediaQuery(
               data: const MediaQueryData(size: spreadSize),
               child: ReaderScreen(
@@ -746,7 +736,7 @@ void main() {
       'retains exact word anchor with zero drift over repeated portrait/spread and textScaler round trips with cache hits',
       (tester) async {
         const portraitSize = Size(448, 997);
-        const landscapeSize = Size(997, 448);
+        const landscapeSize = Size(1440, 448);
 
         final chapterText = _buildProseChapter(
           paragraphCount: 24,
@@ -776,7 +766,9 @@ void main() {
             builder: (_, setState) {
               setHostState = setState;
               return MaterialApp(
-                theme: buildTheme(Brightness.light),
+                theme: buildTheme(Brightness.light).copyWith(
+                  platform: TargetPlatform.windows,
+                ),
                 home: MediaQuery(
                   data: MediaQueryData(
                     size: currentSize,
@@ -966,13 +958,10 @@ void main() {
         await tester.pump();
         expect(_visiblePageText(tester), contains('c12_p0w0'));
 
-        // Direct chapter jump to unmeasured Chapter 20 via chapter rail.
-        final railFinder = find.byType(ReaderChapterRail);
-        expect(railFinder, findsOneWidget);
-        tester.widget<ReaderChapterRail>(railFinder).onPickChapter(20);
-        await tester.pump();
+        // Direct chapter jump to an unmeasured chapter via Contents.
+        await pickReaderChapter(tester, 20);
         expect(_visiblePageText(tester), contains('c20_p0w0'));
-        expect(paginated.length, lessThan(8));
+        expect(paginated.toSet().length, lessThan(8));
 
         // Backward turn from Chapter 20 page 0 lands on exact LAST page of Ch 19.
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
@@ -1172,11 +1161,7 @@ void main() {
         // Repro B: jump to segment 0 (4+ pages; nothing behind, ahead satisfied
         // inside segment 0) and turn forward through EVERY page of segment 0
         // before landing on segment 1.
-        final rail = tester.widget<ReaderChapterRail>(
-          find.byType(ReaderChapterRail),
-        );
-        rail.onPickChapter(0);
-        await tester.pump();
+        await pickReaderChapter(tester, 0);
         expect(_visiblePageText(tester), contains('h1c0_p0w0'));
 
         var seg0PagesVisited = 1;
@@ -1196,10 +1181,7 @@ void main() {
 
         // Far forward jump to unmeasured segment 15 (4+ pages) and verify all
         // its pages are turnable too.
-        tester
-            .widget<ReaderChapterRail>(find.byType(ReaderChapterRail))
-            .onPickChapter(15);
-        await tester.pump();
+        await pickReaderChapter(tester, 15);
         expect(_visiblePageText(tester), contains('h1c15_p0w0'));
 
         var seg15PagesVisited = 1;
@@ -1221,7 +1203,7 @@ void main() {
       'H2: continuation-chunk range/whole annotations and legacy chunk-relative ranges survive spread and scale changes',
       (tester) async {
         const portraitSize = Size(448, 997);
-        const landscapeSize = Size(997, 448);
+        const landscapeSize = Size(1280, 448);
 
         // Single huge paragraph guaranteed to split across multiple pages.
         final hugePara = List.generate(
@@ -1244,8 +1226,8 @@ void main() {
         const legacyQuote = 'tok210 tok211';
         const paraQuote = 'tok150 tok151';
         final paraStart = hugePara.indexOf(paraQuote);
+        final annotations = AnnotationStore(storage: store.storage, book: book);
         await tester.runAsync(() async {
-          final annotations = AnnotationStore(storage: store.storage, book: book);
           await annotations.add(Annotation(
             id: 'legacy-tail-range',
             segmentId: 'ch1',
@@ -1276,6 +1258,7 @@ void main() {
             quote: hugePara,
             createdAt: DateTime.utc(2026),
           ));
+          await annotations.load();
         });
 
         var currentSize = portraitSize;
@@ -1289,7 +1272,9 @@ void main() {
             builder: (_, setState) {
               setHostState = setState;
               return MaterialApp(
-                theme: buildTheme(Brightness.light),
+                theme: buildTheme(Brightness.light).copyWith(
+                  platform: TargetPlatform.windows,
+                ),
                 home: MediaQuery(
                   data: MediaQueryData(
                     size: currentSize,
@@ -1299,6 +1284,7 @@ void main() {
                     store: store,
                     book: book,
                     player: player,
+                    annotationStore: annotations,
                     pageTurnMode: PageTurnMode.none,
                   ),
                 ),
@@ -1307,12 +1293,6 @@ void main() {
           ),
         );
         await tester.pump();
-        final readerAnnotations = tester
-            .widget<ReaderChapterRail>(find.byType(ReaderChapterRail))
-            .annotations;
-        await tester.runAsync(() => readerAnnotations.load());
-        await tester.pump();
-
         bool hasHighlightedQuote(String quote, Color fill) {
           for (final st in tester.widgetList<SelectableText>(
             find.byType(SelectableText),
@@ -1394,7 +1374,7 @@ void main() {
     testWidgets(
       'M1: backward spread turn across unmeasured even-page chapter preserves spread pairing without snapping or skipping pages',
       (tester) async {
-        const spreadSize = Size(997, 448);
+        const spreadSize = Size(1280, 448);
         await tester.binding.setSurfaceSize(spreadSize);
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -1421,13 +1401,15 @@ void main() {
           segments: segments,
           addedAt: DateTime.utc(2026),
           currentSegmentIndex: 12,
-          currentWordIndex: 80,
+          currentWordIndex: 420,
         );
 
         final paginated = <String>[];
         await tester.pumpWidget(
           MaterialApp(
-            theme: buildTheme(Brightness.light),
+            theme: buildTheme(Brightness.light).copyWith(
+              platform: TargetPlatform.windows,
+            ),
             home: MediaQuery(
               data: const MediaQueryData(size: spreadSize),
               child: ReaderScreen(

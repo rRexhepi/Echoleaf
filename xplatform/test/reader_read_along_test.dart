@@ -19,7 +19,7 @@ import 'package:ink_and_echo/reader/reader_settings.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
 
-import 'reader_test_fonts.dart';
+import 'reader_test_support.dart';
 
 const _kAmberUnderline = Color(0xFFA67626);
 const _kWordTintLight = Color(0xFFEBD39C);
@@ -665,8 +665,8 @@ void main() {
     // 1) A range highlight on page 0's "head one"
     // 2) A legacy whole-paragraph highlight on page 1's continuation chunk
     //    (legacy `_absoluteParagraphIndex` for page 1, item 0 is 0).
+    final annotations = AnnotationStore(storage: store.storage, book: book);
     await tester.runAsync(() async {
-      final annotations = AnnotationStore(storage: store.storage, book: book);
       await annotations.add(Annotation(
         id: 'range-1',
         segmentId: 'ch1',
@@ -687,6 +687,7 @@ void main() {
         quote: 'Long tail alpha beta.',
         createdAt: DateTime.utc(2026, 12, 4),
       ));
+      await annotations.load();
     });
 
     await tester.pumpWidget(wrapReader(
@@ -695,20 +696,13 @@ void main() {
         book: book,
         player: player,
         initialAlignment: alignment,
+        annotationStore: annotations,
         readAlongMode: ReadAlongMode.sentence,
         pageTurnMode: PageTurnMode.none,
         wordsPerPageOverride: 6,
       ),
     ));
     await tester.pump();
-    final railFinder = find.byType(ReaderChapterRail);
-    if (railFinder.evaluate().isNotEmpty) {
-      final readerAnnotations =
-          tester.widget<ReaderChapterRail>(railFinder).annotations;
-      await tester.runAsync(() => readerAnnotations.load());
-      await tester.pump();
-    }
-
     // On page 0: manual sage range highlight stays intact in SelectableText
     // while amber sentence underline paints independently over it.
     player.setPosition(const Duration(milliseconds: 4200)); // word 3 "head"
@@ -1127,7 +1121,7 @@ void main() {
     final book = makeBook(segments);
     final alignment = _buildAnchoredAlignment(segments);
 
-    await tester.binding.setSurfaceSize(const Size(1000, 800));
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
     await tester.pumpWidget(wrapReader(
@@ -1140,7 +1134,7 @@ void main() {
         pageTurnMode: PageTurnMode.none,
         wordsPerPageOverride: 4,
       ),
-      surfaceSize: const Size(1000, 800),
+      surfaceSize: const Size(1280, 800),
     ));
     await tester.pump();
 
@@ -1288,16 +1282,7 @@ void main() {
     await tester.pump();
     expect(find.textContaining('Final chapter words here.'), findsOneWidget);
 
-    final railFinder = find.byType(ReaderChapterRail);
-    if (railFinder.evaluate().isNotEmpty) {
-      tester.widget<ReaderChapterRail>(railFinder).onPickChapter(0);
-      await tester.pump();
-    } else {
-      await tester.tap(find.byIcon(Icons.menu_book_outlined));
-      await tester.pump();
-      await tester.tap(find.text('Chapter 1').last);
-      await tester.pump();
-    }
+    await pickReaderChapter(tester, 0);
     expect(find.textContaining('One two three four.'), findsOneWidget);
 
     now = now.add(const Duration(seconds: 2));
@@ -1479,8 +1464,8 @@ void main() {
     final book = makeBook(segments, id: 'book-bold-overlay');
     final alignment = _buildAnchoredAlignment(segments);
 
+    final annotations = AnnotationStore(storage: store.storage, book: book);
     await tester.runAsync(() async {
-      final annotations = AnnotationStore(storage: store.storage, book: book);
       await annotations.add(Annotation(
         id: 'r1',
         segmentId: 'ch1',
@@ -1492,6 +1477,7 @@ void main() {
         quoteEnd: 16,
         createdAt: DateTime.utc(2026, 12, 4),
       ));
+      await annotations.load();
     });
 
     const customHeightBehavior = TextHeightBehavior(
@@ -1512,6 +1498,7 @@ void main() {
               book: book,
               player: player,
               initialAlignment: alignment,
+              annotationStore: annotations,
               readAlongMode: ReadAlongMode.word,
               pageTurnMode: PageTurnMode.none,
               wordsPerPageOverride: 100,
@@ -1521,14 +1508,6 @@ void main() {
       ),
     );
     await tester.pump();
-    final railFinder = find.byType(ReaderChapterRail);
-    if (railFinder.evaluate().isNotEmpty) {
-      final readerAnnotations =
-          tester.widget<ReaderChapterRail>(railFinder).annotations;
-      await tester.runAsync(() => readerAnnotations.load());
-      await tester.pump();
-    }
-
     // Word 0 ("Alpha") is in paragraph 0 OUTSIDE the manual range highlight
     // "beta gamma": must use background word tint ONLY (no double-tinting
     // foreground overlay).

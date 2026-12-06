@@ -76,6 +76,8 @@ class ReaderScreen extends StatefulWidget {
   @visibleForTesting
   final AlignmentMap? initialAlignment;
   @visibleForTesting
+  final AnnotationStore? annotationStore;
+  @visibleForTesting
   final DateTime Function()? clock;
   @visibleForTesting
   final int? wordsPerPageOverride;
@@ -94,6 +96,7 @@ class ReaderScreen extends StatefulWidget {
     this.onOpened,
     this.player,
     this.initialAlignment,
+    this.annotationStore,
     this.clock,
     this.wordsPerPageOverride,
     this.onSegmentPaginated,
@@ -249,8 +252,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       coordinator.addListener(_onCoordinatorChanged);
     }
     _book = widget.store.latestBook(widget.book);
-    _annotations = AnnotationStore(storage: widget.store.storage, book: _book);
-    _annotations.load();
+    _annotations =
+        widget.annotationStore ??
+        AnnotationStore(storage: widget.store.storage, book: _book);
+    if (!_annotations.isLoaded) _annotations.load();
     _segmentIndex = _book.currentSegmentIndex.clamp(
       0,
       _book.segments.isEmpty ? 0 : _book.segments.length - 1,
