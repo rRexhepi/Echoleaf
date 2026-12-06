@@ -54,6 +54,8 @@ final class AudioCoordinator {
     private(set) var isCarPlayPlayback = false
     private(set) var pendingCarPlayBookID: UUID?
     private(set) var audioFileRevision = 0
+    private(set) var loadedWatchAudioSource: PhoneWatchAudioSource?
+    @ObservationIgnored var watchPlaybackCheckpoint: ((UUID, PhoneWatchAudioSource, TimeInterval, Date, Bool) -> Void)?
     #endif
 
     init() {
@@ -252,6 +254,7 @@ final class AudioCoordinator {
         #if os(iOS) && !targetEnvironment(macCatalyst)
         isCarPlayPlayback = false
         pendingCarPlayBookID = nil
+        loadedWatchAudioSource = nil
         audioFileRevision += 1
         #endif
     }
@@ -305,6 +308,7 @@ final class AudioCoordinator {
                 artworkData: book.coverImageData
             )
             #if os(iOS) && !targetEnvironment(macCatalyst)
+            loadedWatchAudioSource = PhoneWatchAudioSource(url)
             audioFileRevision += 1
             #endif
             return true
@@ -331,14 +335,44 @@ final class AudioCoordinator {
             // SwiftData's inverse can lag behind insertion.
             book.progress = progress
         }
-        progress.currentAudioSeconds = engine.currentTime
-        progress.lastReadAt = .now
+        let position = engine.currentTime
+        let listenedAt = Date.now
+        progress.currentAudioSeconds = position
+        progress.lastReadAt = listenedAt
         do {
             try context.save()
         } catch {
             Self.logger.error("Could not save audiobook progress: \(error.localizedDescription)")
         }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if let loadedWatchAudioSource {
+            watchPlaybackCheckpoint?(id, loadedWatchAudioSource, position, listenedAt, engine.state == .playing)
+        }
+        #endif
     }
+
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    func settleWatchCheckpoint(bookID: UUID, source: PhoneWatchAudioSource, after position: TimeInterval) {
+        guard loadedBookID == bookID, loadedWatchAudioSource == source, engine.state == .playing,
+              engine.currentTime > position + 0.025 else { return }
+        // A transport packet can arrive between the engine's periodic
+        // callbacks. Record only actual advancement of the local audiobook.
+        engine.onPlaybackProgress?()
+    }
+
+    func applyWatchPlayhead(_ seconds: TimeInterval, bookID: UUID, source: PhoneWatchAudioSource) {
+        guard loadedBookID == bookID, loadedWatchAudioSource == source, source.isCurrent() else { return }
+        // Engine.seek calls the same persistence hook as a user transport
+        // event. Suppress it during a received seek so it cannot echo a
+        // remote checkpoint as fresh listening.
+        let context = progressContext
+        progressContext = nil
+        defer { progressContext = context }
+        disarmShadowing()
+        if engine.state == .playing { engine.pause() }
+        if abs(engine.currentTime - seconds) > 0.001 { engine.seek(to: seconds) }
+    }
+    #endif
 }
 
 extension ModelContext {

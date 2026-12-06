@@ -86,5 +86,48 @@ struct PhoneWatchTimeline: Sendable {
         }
         return .sentence(sentence.text)
     }
+
+    func downloadChapters(duration: TimeInterval) -> [WatchDownloadChapter] {
+        var chapters: [WatchDownloadChapter] = []
+        var activeSegment: String?
+        for word in denseWords where word.start.isFinite && word.start >= 0 && word.start < duration {
+            guard word.segmentId != activeSegment, let aligned = ebookChapters[word.segmentId] else { continue }
+            activeSegment = word.segmentId
+            if let last = chapters.last, word.start <= last.start { continue }
+            chapters.append(WatchDownloadChapter(title: aligned.title, start: word.start))
+        }
+        let alignedStart = chapters.first?.start ?? duration
+        var fileChapters: [WatchDownloadChapter] = []
+        for chapter in audioChapters where chapter.startSeconds.isFinite &&
+            chapter.startSeconds >= 0 && chapter.startSeconds < alignedStart {
+            if let last = fileChapters.last, chapter.startSeconds <= last.start { continue }
+            fileChapters.append(WatchDownloadChapter(title: chapter.title, start: chapter.startSeconds))
+        }
+        return fileChapters + chapters
+    }
+
+    func downloadSentences(duration: TimeInterval) throws -> [WatchSentenceCue] {
+        var cues: [WatchSentenceCue] = []
+        var activeSegment: String?
+        var activeSentence: ReadAlongText.Sentence?
+        var start: TimeInterval = 0
+
+        for word in denseWords where word.start.isFinite && word.start >= 0 && word.start < duration {
+            if word.segmentId == activeSegment, activeSentence?.wordRange.contains(word.wordIndex) == true { continue }
+            try Task.checkCancellation()
+            if let activeSentence, word.start > start {
+                cues.append(WatchSentenceCue(start: start, end: word.start, text: activeSentence.text))
+            }
+            activeSegment = word.segmentId
+            activeSentence = sentences[word.segmentId].flatMap {
+                ReadAlongText.sentence(containing: word.wordIndex, in: $0)
+            }
+            start = word.start
+        }
+        if let activeSentence, duration > start {
+            cues.append(WatchSentenceCue(start: start, end: duration, text: activeSentence.text))
+        }
+        return cues
+    }
 }
 #endif

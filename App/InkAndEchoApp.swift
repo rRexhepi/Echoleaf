@@ -78,7 +78,18 @@ struct InkAndEchoApp: App {
         #endif
     }
 
+    @ViewBuilder
     private var libraryContent: some View {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        migratedLibrary
+            .environment(watchConnectivity.transfers)
+            .modifier(PhoneWatchTransferSheet(transfers: watchConnectivity.transfers))
+        #else
+        migratedLibrary
+        #endif
+    }
+
+    private var migratedLibrary: some View {
         MigrationGate {
             LibraryView()
                 .environment(alignment as AlignmentCoordinator?)

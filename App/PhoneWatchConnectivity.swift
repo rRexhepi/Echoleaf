@@ -17,6 +17,13 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
     private let audio: AudioCoordinator
     private let alignment: AlignmentCoordinator
     private let context: ModelContext
+    private let listening: PhoneWatchListeningSync
+    let transfers: PhoneWatchTransfers
+    private var receivingPositions: Set<UUID> = []
+    private var replyAcknowledgements: [UUID: WatchListeningAcknowledgement] = [:]
+    private var positionBatchOffset = 0
+    private var recentWatchBookIDs: Set<UUID> = []
+    private var lastDurableFlush: ContinuousClock.Instant?
     private var timelineSource: PhoneWatchTimeline.Source?
     private var timeline: PhoneWatchTimeline?
     private var timelineTask: Task<Void, Never>?
@@ -28,7 +35,17 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         self.audio = audio
         self.alignment = alignment
         self.context = context
+        let directory = URL.applicationSupportDirectory.appendingPathComponent("InkAndEcho/WatchOffline", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let identities = PhoneWatchAudioIdentities(in: directory)
+        listening = PhoneWatchListeningSync(audio: audio, context: context, identities: identities, directory: directory)
+        transfers = PhoneWatchTransfers(
+            context: context, alignment: alignment, identities: identities, listening: listening, directory: directory
+        )
         super.init()
+        listening.didRecordCheckpoint = { [weak self] force in
+            self?.flushDurablePositions(force: force)
+        }
         if WCSession.isSupported() {
             let session = WCSession.default
             session.delegate = self
@@ -38,12 +55,54 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
 
     nonisolated func session(
         _ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?
-    ) {}
+    ) {
+        guard state == .activated, error == nil else { return }
+        Task { @MainActor [weak self] in
+            self?.transfers.activationChanged()
+            self?.flushDurablePositions(force: true)
+        }
+    }
 
     nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
 
     nonisolated func sessionDidDeactivate(_ session: WCSession) {
         session.activate()
+    }
+
+    nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
+        guard session.isReachable else { return }
+        Task { @MainActor [weak self] in
+            self?.transfers.flushCancellations()
+            self?.flushDurablePositions(force: true)
+        }
+    }
+
+    nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
+        guard let fields = fileTransfer.file.metadata,
+              let metadata = WatchDownloadMetadata(dictionary: fields) else { return }
+        let message = error.map {
+            AudiobookFileError.isOutOfStorage($0) ? "Apple Watch or iPhone needs more storage." : $0.localizedDescription
+        }
+        Task { @MainActor [weak self] in
+            self?.transfers.didFinish(metadata, errorMessage: message)
+        }
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        guard let data = userInfo[WatchOfflineEvent.userInfoKey] as? Data,
+              let event = try? WatchRemoteProtocol.decode(WatchOfflineEvent.self, from: data) else { return }
+        Task { @MainActor [weak self] in
+            await self?.receiveDurableEvent(event)
+        }
+    }
+
+    nonisolated func session(_ session: WCSession, didFinish userInfoTransfer: WCSessionUserInfoTransfer, error: Error?) {
+        guard let data = userInfoTransfer.userInfo[WatchOfflineEvent.userInfoKey] as? Data,
+              let event = try? WatchRemoteProtocol.decode(WatchOfflineEvent.self, from: data) else { return }
+        let succeeded = error == nil
+        Task { @MainActor [weak self] in
+            self?.transfers.durableEventFinished(event, succeeded: succeeded)
+        }
     }
 
     nonisolated func session(
@@ -77,11 +136,72 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         }
         let playback = playbackState()
         let library = request.includeLibrary ? try? recentLibrary() : nil
+        if let library { recentWatchBookIDs = Set(library.map(\.id)) }
         if request.includeLibrary && library == nil && failure == nil {
             failure = .libraryUnavailable
         }
         let cover = playback.flatMap { $0.artworkID != request.knownArtworkID ? artwork : nil }
-        return WatchRemoteReply(playback: playback, artwork: cover, library: library, failure: failure)
+        return WatchRemoteReply(playback: playback, artwork: cover, library: library, failure: failure,
+                                offline: request.offline.map(offlineReply))
+    }
+
+    private func offlineReply(_ request: WatchOfflineRequest) -> WatchOfflineReply {
+        for acknowledgement in request.acknowledgements.prefix(24) { listening.acknowledge(acknowledgement) }
+        let failure = request.command.flatMap(transfers.handle)
+        for position in request.positions.prefix(12) { receiveInteractivePosition(position) }
+        transfers.readTransferProgress()
+        let replyIDs = Array(replyAcknowledgements.keys.prefix(24))
+        let replies = replyIDs.compactMap { replyAcknowledgements.removeValue(forKey: $0) }
+        let allPositions = listening.pendingPositions.sorted { $0.audio.bookID.uuidString < $1.audio.bookID.uuidString }
+        if positionBatchOffset >= allPositions.count { positionBatchOffset = 0 }
+        let positions = Array(allPositions.dropFirst(positionBatchOffset).prefix(12))
+        positionBatchOffset += positions.count
+        let active = transfers.snapshots.filter { !$0.phase.isTerminal }
+        let recent = transfers.snapshots.filter { $0.phase.isTerminal && recentWatchBookIDs.contains($0.book.id) }
+        return WatchOfflineReply(
+            transfers: Array((active + recent).prefix(24)), positions: positions, acknowledgements: replies,
+            failure: failure, sentenceMode: PhoneWatchTransfers.sentenceMode
+        )
+    }
+
+    private func receiveInteractivePosition(_ position: WatchListeningPosition) {
+        let id = position.audio.bookID
+        guard receivingPositions.insert(id).inserted else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            defer { receivingPositions.remove(id) }
+            if let acknowledgement = await listening.receive(position) {
+                replyAcknowledgements[id] = acknowledgement
+            }
+        }
+    }
+
+    private func receiveDurableEvent(_ event: WatchOfflineEvent) async {
+        switch event {
+        case .checkpoint(let position):
+            if let acknowledgement = await listening.receive(position) {
+                PhoneWatchTransfers.enqueue(.acknowledgement(acknowledgement))
+            }
+        case .acknowledgement(let acknowledgement):
+            listening.acknowledge(acknowledgement)
+        case .installResult, .cancel:
+            transfers.received(event)
+            flushDurablePositions(force: true)
+        }
+    }
+
+    private func flushDurablePositions(force: Bool) {
+        #if !targetEnvironment(simulator)
+        let now = ContinuousClock.now
+        guard force || (lastDurableFlush.map { now - $0 >= .seconds(30) } ?? true) else { return }
+        lastDurableFlush = now
+        let installed = Set(transfers.snapshots.compactMap {
+            ($0.phase == .installed || $0.phase == .installing) ? $0.audio : nil
+        })
+        for position in listening.pendingPositions where installed.contains(position.audio) {
+            PhoneWatchTransfers.enqueue(.checkpoint(position))
+        }
+        #endif
     }
 
     private func transport(_ action: WatchTransport, for bookID: UUID) -> WatchRemoteFailure? {
@@ -138,7 +258,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
     }
 
     private func summary(_ book: Book) -> WatchBookSummary {
-        WatchBookSummary(id: book.id, title: String(book.title.prefix(160)), author: String(book.author.prefix(100)))
+        PhoneWatchTransfers.summary(book)
     }
 
     private func playbackState() -> WatchPlayback? {

@@ -27,6 +27,7 @@ struct LibraryView: View {
     @Environment(AlignmentCoordinator.self) private var alignment
     @Environment(AudioCoordinator.self) private var audio
     #if os(iOS) && !targetEnvironment(macCatalyst)
+    @Environment(PhoneWatchTransfers.self) private var watchTransfers: PhoneWatchTransfers?
     @Environment(\.scenePhase) private var scenePhase
     @State private var didRestoreInitialBook = false
     @State private var didEnterBackground = false
@@ -421,6 +422,9 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func bookActions(for book: Book) -> some View {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        PhoneWatchBookAction(book: book)
+        #endif
         #if targetEnvironment(macCatalyst)
         Button {
             selectedBook = book
@@ -604,7 +608,8 @@ struct LibraryView: View {
     #endif
 
     private func deleteBook(_ book: Book) {
-        guard !alignment.hasBookFileOperation(for: book.id) else {
+        let bookID = book.id
+        guard !alignment.hasBookFileOperation(for: bookID) else {
             importError = "Wait for this book’s audiobook or sync backup operation to finish before removing it."
             return
         }
@@ -615,15 +620,18 @@ struct LibraryView: View {
         // A WhisperKit job for a deleted book would otherwise grind on for
         // up to half an hour, then fail into a global error alert — while
         // blocking the single alignment slot the whole time.
-        if alignment.isRunning(for: book.id) {
+        if alignment.isRunning(for: bookID) {
             alignment.cancel()
         }
         // If the shared engine is playing this book, stop it — its file is
         // about to be deleted out from under the player.
-        audio.unload(ifBookID: book.id)
+        audio.unload(ifBookID: bookID)
         let service = ImportService(modelContext: modelContext)
         do {
             try service.deleteBook(book)
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            watchTransfers?.attachmentChanged(for: bookID)
+            #endif
         } catch {
             importError = "Couldn't remove the book: \(error.localizedDescription)"
         }

@@ -12,6 +12,9 @@ struct ReaderView: View {
     @Environment(\.modelContext) var modelContext
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.libraryPresentationActive) private var libraryPresentationActive
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    @Environment(PhoneWatchTransfers.self) private var watchTransfers: PhoneWatchTransfers?
+    #endif
     #if targetEnvironment(macCatalyst)
     @Environment(TipJar.self) var tipJar
     @Environment(MacAudiobookHandoff.self) private var audiobookHandoff: MacAudiobookHandoff?
@@ -2565,6 +2568,9 @@ struct ReaderView: View {
                 let service = ImportService(modelContext: modelContext)
                 try await service.attachAudiobook(urls, to: book, onCommit: {
                     audio.unload(ifBookID: bookID)
+                    #if os(iOS) && !targetEnvironment(macCatalyst)
+                    watchTransfers?.attachmentChanged(for: bookID)
+                    #endif
                 }) { fraction in
                     Task { @MainActor in
                         if attachRevision == revision { attachProgress = max(attachProgress ?? 0, fraction) }
@@ -2611,6 +2617,9 @@ struct ReaderView: View {
 extension ReaderView {
     @ViewBuilder
     var audioSyncActions: some View {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        PhoneWatchBookAction(book: book)
+        #endif
         let fileActionsDisabled = !alignment.canBeginBookFileOperation(for: book.id)
         let backupDisabled = fileActionsDisabled || loadingSegments || loadError != nil
         Button {
