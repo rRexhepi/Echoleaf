@@ -42,6 +42,7 @@ struct AnnotationsListSheet: View {
                     onDismiss()
                     dismiss()
                 }
+                .keyboardShortcut(.cancelAction)
             }
             .padding(20)
 

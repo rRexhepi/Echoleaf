@@ -2,12 +2,25 @@ import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
 import InkAndEchoCore
-#if os(iOS) && !targetEnvironment(macCatalyst)
+#if os(iOS)
 import UIKit
 #endif
 
 struct ReaderView: View {
     let book: Book
+    let incomingAudiobook: IncomingAudiobook?
+    let onReceiveAudiobook: (IncomingAudiobook.ID) -> Void
+
+    init(
+        book: Book,
+        incomingAudiobook: IncomingAudiobook? = nil,
+        onReceiveAudiobook: @escaping (IncomingAudiobook.ID) -> Void = { _ in }
+    ) {
+        self.book = book
+        self.incomingAudiobook = incomingAudiobook
+        self.onReceiveAudiobook = onReceiveAudiobook
+    }
+
     @Environment(\.modelContext) var modelContext
     @Environment(\.colorScheme) var colorScheme
 
@@ -15,6 +28,8 @@ struct ReaderView: View {
     @State var selectedSegmentID: String?
     @State var loadingSegments = true
     @State var loadError: String?
+    @State private var didFinishLoadingReader = false
+    @State private var receivedAudiobookIDs: Set<IncomingAudiobook.ID> = []
 
     /// The shared, app-owned engine (lives in `AudioCoordinator`). The
     /// computed `engine` below keeps every existing `engine.foo` call working
@@ -124,7 +139,7 @@ struct ReaderView: View {
     /// SwiftUI tap zones can request an animated page flip (left half →
     /// back, right half → forward). The container clears `nil` checks
     /// before invoking, so transient nil during reconfigure is safe.
-    @State var iosFlipController: ((Bool) -> Void)? = nil
+    @State var iosFlipController: ((Bool) -> Bool)?
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @Environment(\.dismiss) var iosDismiss
     #endif
@@ -195,13 +210,51 @@ struct ReaderView: View {
     /// instant before it changes, so the reading position survives a
     /// re-pagination. Consumed once by `recomputeFlatPageBoundaries`.
     @State var pendingAnchorWord: Int?
+    #if targetEnvironment(macCatalyst)
+    @State var catalystPageSlot: CGSize = .zero
+    @State private var catalystReadingAnchor: (segmentID: String, pageIndex: Int, word: Int)?
+    @State private var showChapterPicker = false
+    @State private var showSleepTimer = false
+    #endif
     /// Memoized measured paginations, shared by page building, the read-along
     /// lookup, and the flat-boundary count so a chapter is measured once per
     /// geometry rather than on every page flip.
     @State var paginationCache = PaginationCache()
 
     var body: some View {
+        #if targetEnvironment(macCatalyst)
         applySyncBackupPanels(to: applyAlertsAndSheets(to: readerEventLayer))
+            .focusedSceneValue(\.readerCommands, readerCommands)
+            .sheet(isPresented: $showChapterPicker) { chapterPickerSheet }
+            .sheet(isPresented: $showSleepTimer) { sleepTimerSheet }
+        #else
+        applySyncBackupPanels(to: applyAlertsAndSheets(to: readerEventLayer))
+        #endif
+    }
+
+    /// A modal owns its keyboard shortcuts while it is presented.
+    var readerPresentationActive: Bool {
+        if showAudioImporter || pendingAudioParts != nil || attachError != nil
+            || alignPromptMessage != nil || showRealignConfirmation || alignmentError != nil
+            || persistError != nil || noteAnchor != nil || noteEditingExisting != nil
+            || viewingNote != nil || showAnnotationsSheet || showTypographyPopover
+            || showSyncBackupImporter || syncBackupError != nil || iosShowSettings
+            || iosShowChapterSheet || iosShowAudioSheet || iosShowLeaveAlignmentConfirm {
+            return true
+        }
+        #if targetEnvironment(macCatalyst)
+        return showSyncBackupExporter || showChapterPicker || showSleepTimer
+        #else
+        return syncBackupShare != nil
+        #endif
+    }
+
+    var canToggleReaderPlayback: Bool {
+        guard audioIsThisBook, attachTask == nil else { return false }
+        switch engine.state {
+        case .ready, .playing, .paused: return true
+        case .idle, .loading, .error: return false
+        }
     }
 
     /// Layout plus the event/watcher half of the reader's modifier chain.
@@ -223,6 +276,11 @@ struct ReaderView: View {
             }
         }
         .onChange(of: selectedSegmentID) { _, _ in
+            #if targetEnvironment(macCatalyst)
+            if catalystReadingAnchor?.segmentID != selectedSegmentID {
+                catalystReadingAnchor = nil
+            }
+            #endif
             // This handler used to live on the long-dead `pageContent` view,
             // which meant it never registered: the restore flag latched true
             // forever (permanently disabling narration-follow) and chapter
@@ -247,6 +305,17 @@ struct ReaderView: View {
             saveProgressIfNeeded(force: true)
         }
         .onChange(of: currentPageIndex) { _, newValue in
+            #if targetEnvironment(macCatalyst)
+            if catalystReadingAnchor?.pageIndex == newValue,
+               catalystReadingAnchor?.segmentID == selectedSegmentID {
+                // A resize moved the same word to a different page. Keep the
+                // saved anchor without treating this as a manual page turn.
+                followState.drivenPage = nil
+                saveProgressIfNeeded(force: true)
+                return
+            }
+            catalystReadingAnchor = nil
+            #endif
             if newValue == followState.drivenPage {
                 // Our own narration-follow turn arriving. Consume the token so
                 // a later MANUAL turn onto this same page isn't mistaken for
@@ -276,7 +345,11 @@ struct ReaderView: View {
             // would rebuild them keyed to the new step). Then drop every
             // pagination and recompute — the word-anchor remap in
             // recomputeFlatPageBoundaries restores the page.
+            #if targetEnvironment(macCatalyst)
+            pendingAnchorWord = stableCatalystWord ?? wordLayoutCache.startWord(ofPage: currentPageIndex)
+            #else
             pendingAnchorWord = wordLayoutCache.startWord(ofPage: currentPageIndex)
+            #endif
             paginationCache.invalidateAll()
             recomputeFlatPageBoundaries(useSpread: flatBoundariesUseSpread)
         }
@@ -296,6 +369,12 @@ struct ReaderView: View {
         }
         .task(id: book.id) {
             await loadEverything()
+        }
+        .onChange(of: incomingAudiobook?.id, initial: true) { _, _ in
+            receiveIncomingAudiobook()
+        }
+        .onChange(of: didFinishLoadingReader && !readerPresentationActive) { _, _ in
+            receiveIncomingAudiobook()
         }
         .fileImporter(
             isPresented: $showAudioImporter,
@@ -392,7 +471,7 @@ struct ReaderView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    paginated.toggle()
+                    switchPageTurnMode()
                 } label: {
                     Label(paginated ? "Scroll" : "Paginate",
                           systemImage: paginated ? "scroll" : "book.pages")
@@ -448,6 +527,100 @@ struct ReaderView: View {
                 .presentationCompactAdaptation(.popover)
         }
     }
+
+    private func switchPageTurnMode() {
+        #if targetEnvironment(macCatalyst)
+        catalystReadingAnchor = nil
+        #endif
+        paginated.toggle()
+    }
+
+    #if targetEnvironment(macCatalyst)
+    private var readerCommands: ReaderCommands {
+        var commands = ReaderCommands(title: book.title, isPlaying: audioIsThisBook && engine.state == .playing)
+        guard !readerPresentationActive else { return commands }
+
+        let hasText = !loadingSegments && loadError == nil && !segments.isEmpty
+        if alignment.canBeginBookFileOperation(for: book.id) {
+            commands.attachAudiobook = { showAudioImporter = true }
+            if hasText && book.alignmentMapURL != nil {
+                commands.exportSyncBackup = exportSyncBackup
+            }
+            if hasText && book.audiobookFileURL != nil {
+                commands.importSyncBackup = { showSyncBackupImporter = true }
+            }
+        }
+        if hasText {
+            commands.goToChapter = { showChapterPicker = true }
+            commands.cyclePageTurn = switchPageTurnMode
+            let step = min(max(0, typographyStep), BodyTextMetrics.bodySizes.count - 1)
+            if BodyTextMetrics.bodySizes.indices.contains(step + 1) {
+                commands.increaseTextSize = { typographyStep = step + 1 }
+            }
+            if BodyTextMetrics.bodySizes.indices.contains(step - 1) {
+                commands.decreaseTextSize = { typographyStep = step - 1 }
+            }
+        }
+        if canToggleReaderPlayback {
+            commands.togglePlayback = {
+                if !readerPresentationActive, canToggleReaderPlayback { audio.toggleReaderPlayback() }
+            }
+            commands.skipBack = { audio.skipReaderPlayback(seconds: -15) }
+            commands.skipForward = { audio.skipReaderPlayback(seconds: 15) }
+            if let rate = AudioCoordinator.readerPlaybackRates.first(where: { $0 > engine.rate }) {
+                commands.faster = { audio.setReaderPlaybackRate(rate) }
+            }
+            if let rate = AudioCoordinator.readerPlaybackRates.last(where: { $0 < engine.rate }) {
+                commands.slower = { audio.setReaderPlaybackRate(rate) }
+            }
+            commands.sleepTimer = { showSleepTimer = true }
+            if alignmentMap != nil { commands.cycleReadAlong = cycleReadAlongMode }
+        }
+        return commands
+    }
+
+    private func cycleReadAlongMode() {
+        switch readAlongMode {
+        case .off: readAlongModeRaw = ReadAlongMode.word.rawValue
+        case .word: readAlongModeRaw = ReadAlongMode.sentence.rawValue
+        case .sentence: readAlongModeRaw = ReadAlongMode.off.rawValue
+        }
+    }
+
+    private var chapterPickerSheet: some View {
+        NavigationStack {
+            chaptersTab(onNavigate: { showChapterPicker = false })
+                .navigationTitle("Go to Chapter")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showChapterPicker = false }
+                            .keyboardShortcut(.cancelAction)
+                    }
+                }
+        }
+        .frame(minWidth: 420, minHeight: 380)
+    }
+
+    private var sleepTimerSheet: some View {
+        NavigationStack {
+            List {
+                ReaderSleepTimerActions(
+                    engine: engine,
+                    chapterEndTime: { currentChapterEndSeconds() },
+                    onPick: { showSleepTimer = false }
+                )
+            }
+            .navigationTitle("Sleep Timer")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showSleepTimer = false }
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
+        }
+        .frame(minWidth: 320, minHeight: 350)
+    }
+    #endif
 
     // MARK: - Annotation helpers
 
@@ -665,6 +838,7 @@ struct ReaderView: View {
                 Button("Close") {
                     viewingNote = nil
                 }
+                .keyboardShortcut(.cancelAction)
             }
         }
         .padding(24)
@@ -733,7 +907,7 @@ struct ReaderView: View {
                         }
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .readerButtonStyle()
             }
         }
         .padding(.horizontal, 14)
@@ -809,7 +983,7 @@ struct ReaderView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .readerButtonStyle()
     }
 
     func bookmarksTab(onNavigate: (() -> Void)?) -> some View {
@@ -886,7 +1060,15 @@ struct ReaderView: View {
             .padding(.vertical, 8)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .readerButtonStyle()
+        #if targetEnvironment(macCatalyst)
+        .contextMenu {
+            Button("Go to Passage") { jump(to: annotation) }
+            if annotation.kind == .note {
+                Button("View Note") { viewingNote = annotation }
+            }
+        }
+        #endif
     }
 
     func sortedAnnotationsForSidebar(kind: AnnotationKind) -> [Annotation] {
@@ -1047,7 +1229,7 @@ struct ReaderView: View {
         .frame(maxWidth: pageColumnMaxWidth, alignment: .leading)
         .padding(.horizontal, pageHorizontalPadding)
         .padding(.top, pageVerticalPadding)
-        .padding(.bottom, 40)
+        .padding(.bottom, pageBottomPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
@@ -1059,12 +1241,11 @@ struct ReaderView: View {
         return "\(flatGlobalIndex(segmentID: segment.id, pageIdx: pageIndex) + 1) of \(flatTotalPages)"
     }
 
-    /// Per-platform column width and gutter for `pageSurface`. iPhone gets a
-    /// snug gutter so the body column isn't crushed; iPad and Mac share
-    /// the same generous book margin so a reader moving between the two
-    /// sees an identical page.
+    /// Column and margins shared by the renderer and the page measurer.
     var pageColumnMaxWidth: CGFloat {
-        #if os(iOS)
+        #if targetEnvironment(macCatalyst)
+        return 460
+        #elseif os(iOS)
         return horizontalSizeClass == .compact ? .infinity : 460
         #else
         return 460
@@ -1072,7 +1253,9 @@ struct ReaderView: View {
     }
 
     var pageHorizontalPadding: CGFloat {
-        #if os(iOS)
+        #if targetEnvironment(macCatalyst)
+        return 28
+        #elseif os(iOS)
         return horizontalSizeClass == .compact ? 24 : 56
         #else
         return 56
@@ -1080,10 +1263,20 @@ struct ReaderView: View {
     }
 
     var pageVerticalPadding: CGFloat {
-        #if os(iOS)
+        #if targetEnvironment(macCatalyst)
+        return 24
+        #elseif os(iOS)
         return horizontalSizeClass == .compact ? 24 : 48
         #else
         return 48
+        #endif
+    }
+
+    var pageBottomPadding: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        return 24
+        #else
+        return 40
         #endif
     }
 
@@ -1156,7 +1349,7 @@ struct ReaderView: View {
         let pageNumber = ceil(UIFont.systemFont(ofSize: 11).lineHeight)
         let available = area.height
             - pageVerticalPadding   // pageSurface top padding
-            - 40                    // pageSurface bottom padding
+            - pageBottomPadding
             - headerBlock
             - pageNumber
             - lineUnit              // one-line safety margin
@@ -1172,8 +1365,8 @@ struct ReaderView: View {
     #endif
 
     /// The single pagination entry point. Uses measured-height pagination on
-    /// the iOS single-page surface once its size is known; otherwise (spread
-    /// mode, macOS, or pre-layout) falls back to the word budget. All three
+    /// the iOS single-page and Catalyst single/spread surfaces once their
+    /// size is known. The iPad spread and pre-layout use a word budget. All three
     /// consumers — page building, the read-along word→page map, and the flat
     /// page count — route through here so they always agree, and results are
     /// memoized per chapter + geometry.
@@ -1183,7 +1376,12 @@ struct ReaderView: View {
         // steps could collide on the same budget.
         let step = BodyTextMetrics.currentStep
         #if os(iOS)
-        if !flatBoundariesUseSpread, let geometry = measuredPageGeometry() {
+        #if targetEnvironment(macCatalyst)
+        let useMeasuredLayout = true
+        #else
+        let useMeasuredLayout = !flatBoundariesUseSpread
+        #endif
+        if useMeasuredLayout, let geometry = measuredPageGeometry() {
             return paginationCache.pages(forKey: "m|\(segment.id)|\(pageAreaKey)|t\(step)") {
                 paginateByMeasuredHeight(
                     paragraphs: paragraphs(of: segment.text),
@@ -1207,6 +1405,9 @@ struct ReaderView: View {
             .textCase(.uppercase)
             .tracking(1.5)
             .foregroundStyle(Theme.inkMuted)
+            #if targetEnvironment(macCatalyst)
+            .lineLimit(1)
+            #endif
     }
 
     @ViewBuilder
@@ -1458,7 +1659,7 @@ struct ReaderView: View {
         // `pageAreaKey` is in the key so measured-mode page starts recompute
         // when the surface resizes (rotation / keyboard), not just on a budget
         // change; the Aa step for the same reason as the pagination cache.
-        let key = "\(segment.id)|\(budget)|\(pageAreaKey)|\(segment.text.count)|t\(BodyTextMetrics.currentStep)"
+        let key = "\(segment.id)|\(budget)|\(flatBoundariesUseSpread)|\(pageAreaKey)|\(segment.text.count)|t\(BodyTextMetrics.currentStep)"
         if wordLayoutCache.key != key {
             let paras = paragraphs(of: segment.text)
             var paragraphStarts: [Int] = []
@@ -1968,7 +2169,11 @@ struct ReaderView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+        #if targetEnvironment(macCatalyst)
+        .frame(height: 52)
+        #else
         .frame(height: 64)
+        #endif
         .background(Theme.canvasDeep)
         .overlay(Rectangle().fill(Theme.hairline).frame(height: 1), alignment: .top)
     }
@@ -1983,6 +2188,7 @@ struct ReaderView: View {
     // MARK: - Loading
 
     func loadEverything() async {
+        didFinishLoadingReader = false
         await loadSegments()
         // Boundaries are computed immediately after segments land, BEFORE the
         // audio-load suspension point. The old tail-call position ran after
@@ -1991,11 +2197,37 @@ struct ReaderView: View {
         // (default `useSpread: false`) clobbered it, paginating iPad/Catalyst
         // landscape spreads at the single-page word budget (clipped pages).
         // In this order, the view-side task always runs after and wins.
+        #if targetEnvironment(macCatalyst)
+        recomputeFlatPageBoundaries(useSpread: flatBoundariesUseSpread)
+        #else
         recomputeFlatPageBoundaries()
+        #endif
         await loadAudioIfPresent()
         await loadAlignmentIfPresent()
         restoreProgress()
+        didFinishLoadingReader = true
     }
+
+    #if targetEnvironment(macCatalyst)
+    /// Keep the original word across successive window sizes. Anchoring each
+    /// intermediate page's first word would walk backward as page breaks move.
+    private var stableCatalystWord: Int? {
+        guard let anchor = catalystReadingAnchor, anchor.segmentID == currentSegment?.id,
+              anchor.pageIndex == currentPageIndex else { return nil }
+        return anchor.word
+    }
+
+    func applyCatalystPageArea(_ area: CGSize, useSpread: Bool) {
+        guard area.width > 1, area.height > 1,
+              area != readerPageArea || useSpread != flatBoundariesUseSpread else { return }
+        pendingAnchorWord = paginated ? (stableCatalystWord ?? currentPageFirstWord()) : nil
+        readerPageArea = area
+        // A live resize creates many sizes. Keep only the committed pagination
+        // in memory instead of retaining every geometry the window visited.
+        paginationCache.invalidateAll()
+        recomputeFlatPageBoundaries(useSpread: useSpread)
+    }
+    #endif
 
     /// Walk every chapter and cache its page count at the active word
     /// budget (single-page or spread). The flat sequence of pages is what
@@ -2033,6 +2265,9 @@ struct ReaderView: View {
 
         if let word = anchorWord, let segment = currentSegment,
            let page = pageIndex(forWordIndex: word, in: segment) {
+            #if targetEnvironment(macCatalyst)
+            catalystReadingAnchor = (segment.id, page, word)
+            #endif
             currentPageIndex = page
         }
     }
@@ -2120,6 +2355,9 @@ struct ReaderView: View {
             if progress.firstWordIndex >= 0,
                let page = pageIndex(forWordIndex: progress.firstWordIndex, in: segment) {
                 currentPageIndex = page
+                #if targetEnvironment(macCatalyst)
+                catalystReadingAnchor = (segment.id, page, progress.firstWordIndex)
+                #endif
             } else {
                 currentPageIndex = max(0, progress.currentPageIndex)
             }
@@ -2203,8 +2441,12 @@ struct ReaderView: View {
         }
         progress.currentPageIndex = currentPageIndex
         // Budget-independent anchor (see ReadingProgress.firstWordIndex).
-        if paginated, let segment = currentSegment,
-           let word = wordLayout(for: segment).startWord(ofPage: currentPageIndex) {
+        #if targetEnvironment(macCatalyst)
+        let firstWord = stableCatalystWord ?? currentPageFirstWord()
+        #else
+        let firstWord = paginated ? currentPageFirstWord() : nil
+        #endif
+        if paginated, let word = firstWord {
             progress.firstWordIndex = word
         } else {
             progress.firstWordIndex = -1
@@ -2358,6 +2600,19 @@ struct ReaderView: View {
             + AudiobookFormat.supportedExtensions.compactMap { UTType(filenameExtension: $0) }
     }
 
+    private func receiveIncomingAudiobook() {
+        guard didFinishLoadingReader, !readerPresentationActive, let incomingAudiobook,
+              receivedAudiobookIDs.insert(incomingAudiobook.id).inserted else { return }
+        if loadError != nil || segments.isEmpty {
+            attachError = "Open a readable book before attaching an audiobook."
+        } else if incomingAudiobook.urls.isEmpty {
+            attachError = "No audiobook files were received."
+        } else {
+            attachAudio(incomingAudiobook.urls, retaining: incomingAudiobook)
+        }
+        onReceiveAudiobook(incomingAudiobook.id)
+    }
+
     func handleAudioPicked(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls) where urls.count > 1:
@@ -2379,7 +2634,7 @@ struct ReaderView: View {
         }
     }
 
-    func attachAudio(_ urls: [URL]) {
+    func attachAudio(_ urls: [URL], retaining incomingAudiobook: IncomingAudiobook? = nil) {
         guard !urls.isEmpty else { return }
         let bookID = book.id
         guard alignment.beginBookFileOperation(for: bookID) else {
@@ -2390,6 +2645,9 @@ struct ReaderView: View {
         attachRevision = revision
         attachTask = Task { @MainActor in
             defer {
+                // Clearing the routed request relinquishes the library's
+                // reference. Keep its Finder grants alive through import.
+                withExtendedLifetime(incomingAudiobook) {}
                 alignment.endBookFileOperation(for: bookID)
                 attachRevision = UUID()
                 attachProgress = nil

@@ -110,6 +110,13 @@ struct ParagraphRow: View {
         }
         .frame(width: 16, alignment: .center)
         .padding(.top, 4)
+        #if targetEnvironment(macCatalyst)
+        // The gutter has its own paragraph actions. The text surface keeps
+        // UIKit's selection and its native Copy, Look Up, and Highlight menu.
+        .frame(minHeight: ceil(BodyTextMetrics.font.lineHeight), alignment: .top)
+        .contentShape(Rectangle())
+        .contextMenu { contextMenuContent }
+        #endif
     }
 
     private var paragraphText: some View {
