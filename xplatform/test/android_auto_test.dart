@@ -1187,6 +1187,179 @@ void main() {
         expect(embeddedReads, 1);
       },
     );
+
+    test(
+      'aligned book resume does not reparse chapters, while alignment rewrite refreshes them',
+      () async {
+        final alignedBook = await _seedBook(
+          storage,
+          id: 'aligned_resume',
+          title: 'Aligned Resume Book',
+          author: 'Author R',
+          alignmentMap: AlignmentMap(
+            createdAt: DateTime.utc(2026, 12, 1),
+            modelIdentifier: 'base.en',
+            sentences: const [],
+            words: const [
+              WordAnchor(
+                segmentId: 'ch1',
+                wordIndex: 0,
+                startSeconds: 5.0,
+                endSeconds: 5.5,
+                confidence: 0.95,
+              ),
+              WordAnchor(
+                segmentId: 'ch2',
+                wordIndex: 0,
+                startSeconds: 120.0,
+                endSeconds: 120.5,
+                confidence: 0.95,
+              ),
+            ],
+          ),
+        );
+        await store.load();
+
+        var loaderCalls = 0;
+        final loader = _CountingChapterLoader(
+          storage: storage,
+          onLoad: () => loaderCalls++,
+        );
+        final coord = AudioCoordinator(
+          store: store,
+          player: _FakePlayer(),
+          chapterLoader: loader,
+        );
+        addTearDown(() async {
+          await coord.flushPendingPersistence();
+          coord.dispose();
+        });
+
+        await coord.switchToBook(alignedBook, autoPlay: true);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(coord.chapters.map((c) => c.startSeconds).toList(), [5.0, 120.0]);
+        expect(loaderCalls, 1);
+
+        // Pausing and resuming (which triggers notifyStore: true progress writes)
+        // must NOT reparse untouched alignment chapters.
+        await coord.pause();
+        await coord.play();
+        await coord.pause();
+        await coord.play();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(loaderCalls, 1);
+
+        // Rewriting alignment.json in place and reloading bumps alignmentRevision
+        // and refreshes chapters cleanly.
+        final updatedMap = AlignmentMap(
+          createdAt: DateTime.utc(2026, 12, 6),
+          modelIdentifier: 'base.en',
+          sentences: const [],
+          words: const [
+            WordAnchor(
+              segmentId: 'ch1',
+              wordIndex: 0,
+              startSeconds: 10.0,
+              endSeconds: 10.5,
+              confidence: 0.95,
+            ),
+            WordAnchor(
+              segmentId: 'ch2',
+              wordIndex: 0,
+              startSeconds: 150.0,
+              endSeconds: 150.5,
+              confidence: 0.95,
+            ),
+          ],
+        );
+        await File(alignedBook.alignmentPath!).writeAsString(
+          updatedMap.toJsonString(),
+        );
+        await store.load();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(loaderCalls, 2);
+        expect(coord.chapters.map((c) => c.startSeconds).toList(), [
+          10.0,
+          150.0,
+        ]);
+      },
+    );
+
+    test(
+      'pending chapter load survives same-book seek/play and passive presentBook does not cancel in-flight remote switch',
+      () async {
+        final bookA = await _seedBook(
+          storage,
+          id: 'remote_a',
+          title: 'Remote A',
+          author: 'Author A',
+        );
+        final bookB = await _seedBook(
+          storage,
+          id: 'local_b',
+          title: 'Local B',
+          author: 'Author B',
+        );
+        await store.load();
+
+        final chapterGate = Completer<void>();
+        final fakePlayer = _FakePlayer();
+        final coord = AudioCoordinator(
+          store: store,
+          player: fakePlayer,
+          chapterLoader: AudiobookChapterLoader(
+            storage: storage,
+            readEmbedded: (file) async {
+              if (file.path == bookA.audioPath) {
+                await chapterGate.future;
+                return const [
+                  (title: 'Ch One', startSeconds: 0.0),
+                  (title: 'Ch Two', startSeconds: 60.0),
+                ];
+              }
+              return const [];
+            },
+          ),
+        );
+        addTearDown(() async {
+          await coord.flushPendingPersistence();
+          coord.dispose();
+        });
+
+        // 1. Passive reader open during an in-flight remote switch must not cancel it.
+        final loadGate = Completer<void>();
+        fakePlayer.pendingLoadGate = loadGate;
+        final remoteSwitch = coord.switchToBook(
+          bookA,
+          autoPlay: true,
+          fromMediaSession: true,
+        );
+        expect(coord.preservesCurrentBook, isTrue);
+        expect(await coord.presentBook(bookB), isFalse);
+
+        loadGate.complete();
+        expect(await remoteSwitch, isTrue);
+        expect(coord.loadedBookId, bookA.id);
+
+        // 2. While bookA's chapter load is still pending, same-book seek/play
+        // completes without discarding the pending chapter load.
+        expect(
+          await coord.switchToBook(
+            bookA,
+            startSeconds: 25.0,
+            autoPlay: true,
+            fromMediaSession: true,
+          ),
+          isTrue,
+        );
+        chapterGate.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(coord.chapters.map((c) => c.title).toList(), [
+          'Ch One',
+          'Ch Two',
+        ]);
+      },
+    );
   });
 
   group('Desktop platform guard', () {
@@ -1428,4 +1601,22 @@ class _InMemoryLibraryStorage extends LibraryStorage {
 
   @override
   Future<StoredBook?> find(String id) async => _books[id];
+}
+
+class _CountingChapterLoader extends AudiobookChapterLoader {
+  final VoidCallback onLoad;
+
+  const _CountingChapterLoader({
+    required super.storage,
+    required this.onLoad,
+  }) : super(readEmbedded: null);
+
+  @override
+  Future<List<AudiobookChapter>> loadFor(
+    StoredBook book, {
+    double? durationSeconds,
+  }) {
+    onLoad();
+    return super.loadFor(book, durationSeconds: durationSeconds);
+  }
 }

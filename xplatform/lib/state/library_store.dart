@@ -179,6 +179,7 @@ class LibraryStore extends ChangeNotifier {
   bool _disposed = false;
   bool _importing = false;
   int _catalogRevision = 0;
+  int _alignmentRevision = 0;
   String? _lastError;
   TranscriptionModel _transcriptionModel;
 
@@ -215,6 +216,7 @@ class LibraryStore extends ChangeNotifier {
   bool get isImporting => _importing;
   bool get isLoaded => _loaded;
   int get catalogRevision => _catalogRevision;
+  int get alignmentRevision => _alignmentRevision;
   String? get lastError => _lastError;
   TranscriptionModel get transcriptionModel => _transcriptionModel;
 
@@ -297,6 +299,7 @@ class LibraryStore extends ChangeNotifier {
     }
     _loaded = true;
     _catalogRevision++;
+    _alignmentRevision++;
     if (!_disposed) notifyListeners();
   }
 
@@ -725,6 +728,7 @@ class LibraryStore extends ChangeNotifier {
           audioPath: destAudio.path,
           originalFileName: originalFileName,
         ),
+        alignmentChanged: true,
       );
     } catch (_) {
       if (installedChapters &&
@@ -946,11 +950,13 @@ class LibraryStore extends ChangeNotifier {
     if (current.alignmentPath == restored.path) {
       updated = latestBook(current);
       _catalogRevision++;
+      _alignmentRevision++;
       if (!_disposed) notifyListeners();
     } else {
       updated = await _updateBook(
         current,
         (latest) => latest.copyWith(alignmentPath: restored.path),
+        alignmentChanged: true,
       );
     }
     return (
@@ -998,6 +1004,7 @@ class LibraryStore extends ChangeNotifier {
         book,
         (latest) =>
             latest.copyWith(alignmentPath: '${dir.path}/alignment.json'),
+        alignmentChanged: true,
       );
       job._complete();
     } catch (e, st) {
@@ -1271,6 +1278,7 @@ class LibraryStore extends ChangeNotifier {
     StoredBook book,
     StoredBook Function(StoredBook) update, {
     bool notify = true,
+    bool alignmentChanged = false,
   }) => _queueBookWrite(book.id, () async {
     final index = _books.indexWhere((entry) => entry.id == book.id);
     if (index < 0) return book;
@@ -1280,6 +1288,7 @@ class LibraryStore extends ChangeNotifier {
     if (currentIndex >= 0) {
       _books[currentIndex] = updated;
       if (notify) _catalogRevision++;
+      if (alignmentChanged) _alignmentRevision++;
     }
     if (notify && !_disposed) notifyListeners();
     return updated;
@@ -1365,6 +1374,7 @@ class LibraryStore extends ChangeNotifier {
             currentAudioSeconds: latest.currentAudioSeconds,
             lastPlayedAt: latest.lastPlayedAt,
           ),
+          alignmentChanged: true,
         );
       });
     } catch (e) {
