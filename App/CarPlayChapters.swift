@@ -37,15 +37,33 @@ struct CarPlayChapters: Equatable, Sendable {
               let map = try? AlignmentService.decodeAlignmentMap(at: alignmentURL),
               let importer = EBookImporterRegistry.importer(for: ebookURL),
               let ebook = try? await importer.importBook(from: ebookURL) else { return [] }
-        var starts: [String: TimeInterval] = [:]
-        for word in map.words where word.startSeconds.isFinite {
-            starts[word.segmentId] = min(starts[word.segmentId] ?? .infinity, word.startSeconds)
+        let anchors = Dictionary(grouping: map.words.filter { $0.startSeconds.isFinite && $0.startSeconds >= 0 }, by: \.segmentId)
+        var chapters: [AudiobookChapters.Chapter] = []
+        var previousStart = -Double.infinity
+        for segment in ebook.segments {
+            guard let words = anchors[segment.id], let start = alignedStart(words),
+                  start > previousStart, start < duration else { continue }
+            chapters.append(.init(title: chapterTitle(segment.title, index: chapters.count), startSeconds: start))
+            previousStart = start
         }
-        let chapters: [AudiobookChapters.Chapter] = ebook.segments.enumerated().compactMap { index, segment in
-            guard let start = starts[segment.id] else { return nil }
-            return .init(title: chapterTitle(segment.title, index: index), startSeconds: start)
+        return chapters
+    }
+
+    private func alignedStart(_ words: [WordAnchor]) -> TimeInterval? {
+        // Read the opening anchors in text order. A lone early match can
+        // land in the preceding chapter, even when nearby words align well.
+        let reliable = words.filter { $0.confidence >= Float(AlignmentMap.roughMatchThreshold) }
+        let opening = Array((reliable.isEmpty ? words : reliable).sorted { $0.wordIndex < $1.wordIndex }.prefix(3))
+        guard let first = opening.first else { return nil }
+        guard opening.count == 3 else { return first.startSeconds }
+        let second = opening[1]
+        let third = opening[2]
+        let secondsPerWord = (third.startSeconds - second.startSeconds) / Double(max(1, third.wordIndex - second.wordIndex))
+        let expectedGap = secondsPerWord * Double(max(1, second.wordIndex - first.wordIndex))
+        if secondsPerWord > 0, second.startSeconds - first.startSeconds > max(8, 4 * expectedGap) {
+            return second.startSeconds
         }
-        return playable(chapters)
+        return first.startSeconds
     }
 
     private func playable(_ candidates: [AudiobookChapters.Chapter]) -> [AudiobookChapters.Chapter] {

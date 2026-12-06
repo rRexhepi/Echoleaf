@@ -1,3 +1,4 @@
+import AVFoundation
 import Testing
 @testable import InkAndEchoCore
 
@@ -29,5 +30,37 @@ struct AudioEngineTests {
         #expect(throws: AudioEngineError.notLoaded) {
             try engine.play()
         }
+    }
+
+    @Test func failedLoadPreservesLoadedAudioAndPlayhead() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let frames: AVAudioFrameCount = 48_000
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: Double(frames), channels: 2))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        buffer.frameLength = frames
+        let samples = try #require(buffer.floatChannelData)
+        for channel in 0..<Int(format.channelCount) {
+            samples[channel].initialize(repeating: 0, count: Int(frames))
+        }
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            try file.write(from: buffer)
+        }
+
+        let engine = AudioEngine()
+        try engine.load(url: url)
+        var reported: [TimeInterval] = []
+        engine.onPlaybackProgress = { [weak engine] in
+            if let engine { reported.append(engine.currentTime) }
+        }
+        engine.seek(to: 0.5)
+
+        #expect(throws: (any Error).self) { try engine.load(url: url.appendingPathExtension("missing")) }
+        #expect(engine.state == .ready)
+        #expect(engine.duration == 1)
+        #expect(engine.currentTime == 0.5)
+        engine.seek(to: 0.75)
+        #expect(reported == [0.5, 0.75])
     }
 }

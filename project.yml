@@ -79,7 +79,6 @@ targets:
         UIBackgroundModes:
           - audio
         UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: true
           UISceneConfigurations:
             CPTemplateApplicationSceneSessionRoleApplication:
               - UISceneClassName: CPTemplateApplicationScene

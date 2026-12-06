@@ -1,5 +1,6 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import CarPlay
+import ImageIO
 import InkAndEchoCore
 import Observation
 import OSLog
@@ -9,12 +10,26 @@ import UIKit
 @MainActor
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
     CPTabBarTemplateDelegate, CPNowPlayingTemplateObserver {
+    private struct BookRow: Equatable {
+        let id: UUID
+        let title: String
+        let detail: String
+    }
+
     private let audio = InkAndEchoApp.audio
     private let context = InkAndEchoApp.container.mainContext
     private let recent = CPListTemplate(title: "Continue Listening", sections: [])
     private let library = CPListTemplate(title: "Library", sections: [])
     private let chapterTab = CPListTemplate(title: "Chapters", sections: [])
+    private let covers = NSCache<NSUUID, UIImage>()
+    private var books: [UUID: Book] = [:]
+    private var libraryRows: [BookRow] = []
+    private var recentRows: [BookRow] = []
+    private var bookPages: [CPListTemplate: Int] = [:]
     private var interface: CPInterfaceController?
+    private var observedBookID: UUID?
+    private var observedPlayingBookID: UUID?
+    private var sleepButton: CPNowPlayingImageButton?
     private var chapterSource: CarPlayChapters?
     private var chapterTask: Task<Void, Never>?
     private var chapters: [AudiobookChapters.Chapter] = []
@@ -23,8 +38,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     nonisolated private static let logger = Logger(subsystem: "com.rexhep.InkAndEcho", category: "CarPlay")
 
     func templateApplicationScene(_ scene: CPTemplateApplicationScene, didConnect interfaceController: CPInterfaceController) {
+        let connection = UUID()
+        connectionID = connection
         interface = interfaceController
         audio.isCarPlayConnected = true
+        observedBookID = audio.loadedBookID
+        observedPlayingBookID = playingBookID
+        covers.countLimit = CPListTemplate.maximumItemCount
         recent.tabImage = UIImage(systemName: "clock")
         recent.emptyViewTitleVariants = ["No recent audiobooks"]
         recent.emptyViewSubtitleVariants = ["Choose an audiobook in Library."]
@@ -36,13 +56,17 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let tabs = CPTabBarTemplate(templates: [recent, library, chapterTab])
         tabs.delegate = self
         CPNowPlayingTemplate.shared.add(self)
-        refreshBooks()
+        refreshBooks(force: true)
         refreshChapters(force: true)
         configureNowPlaying()
-        observePlayback(connectionID)
-        interfaceController.setRootTemplate(tabs, animated: false) { [weak self] success, error in
+        observePlayback(connection)
+        interfaceController.setRootTemplate(tabs, animated: false) { @Sendable [weak self] success, error in
             Self.logTemplateFailure(success, error)
-            if success, self?.audio.engine.state == .playing { self?.showNowPlaying() }
+            guard success else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.connectionID == connection, self.audio.engine.state == .playing else { return }
+                self.showNowPlaying()
+            }
         }
     }
 
@@ -54,6 +78,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         chapterSource = nil
         chapters = []
         nowPlayingChapters = nil
+        sleepButton = nil
+        covers.removeAllObjects()
+        books = [:]
+        bookPages = [:]
         interface = nil
         audio.isCarPlayConnected = false
         CPNowPlayingTemplate.shared.remove(self)
@@ -76,25 +104,52 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             Task { @MainActor [weak self] in
                 guard let self, self.connectionID == connection, self.interface != nil else { return }
                 self.observePlayback(connection)
-                self.refreshBooks()
-                self.refreshChapters()
-                self.configureNowPlaying()
+                if self.observedBookID != self.audio.loadedBookID {
+                    self.observedBookID = self.audio.loadedBookID
+                    self.refreshChapters()
+                    self.configureNowPlaying()
+                }
+                let playingID = self.playingBookID
+                if self.observedPlayingBookID != playingID {
+                    self.observedPlayingBookID = playingID
+                    self.refreshRecent()
+                    self.updatePlayingIndicators()
+                }
+                let hasSleepTimer = self.audio.sleepTarget != nil
+                if let button = self.sleepButton, button.isSelected != hasSleepTimer {
+                    button.isSelected = hasSleepTimer
+                    let template = CPNowPlayingTemplate.shared
+                    template.updateNowPlayingButtons(template.nowPlayingButtons)
+                }
             }
         }
     }
 
-    private func refreshBooks() {
+    private var playingBookID: UUID? {
+        audio.engine.state == .playing ? audio.loadedBookID : nil
+    }
+
+    private func refreshBooks(force: Bool = false) {
         do {
-            let books = try context.fetch(FetchDescriptor<Book>()).filter { $0.audiobookFileURL != nil }
+            let attached = try context.fetch(FetchDescriptor<Book>()).filter { $0.audiobookFileURL != nil }
                 .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-            let listenedTo = books.compactMap { book in book.progress.map { (book, $0.lastReadAt) } }
-                .sorted { $0.1 > $1.1 }.map(\.0)
+            books = Dictionary(uniqueKeysWithValues: attached.map { ($0.id, $0) })
+            let rows = attached.map { book in
+                BookRow(id: book.id, title: book.title,
+                        detail: book.resolvedAudiobookURL == nil ? "Audiobook file missing" : book.author)
+            }
             library.emptyViewTitleVariants = ["No audiobooks"]
             library.emptyViewSubtitleVariants = ["Attach an audiobook in Echoleaf on your iPhone."]
-            updateList(library, values: books) { [weak self] in self?.bookRow($0) }
-            updateList(recent, values: listenedTo) { [weak self] in self?.bookRow($0) }
+            if force || rows != libraryRows {
+                libraryRows = rows
+                updateList(library, values: rows) { [weak self] in self?.bookItem($0) }
+            }
+            refreshRecent(force: force)
         } catch {
             Self.logger.error("Could not read the CarPlay library: \(error.localizedDescription)")
+            books = [:]
+            libraryRows = []
+            recentRows = []
             library.emptyViewTitleVariants = ["Library unavailable"]
             library.emptyViewSubtitleVariants = []
             library.updateSections([])
@@ -102,17 +157,65 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
     }
 
-    private func bookRow(_ book: Book) -> CPListItem {
-        let id = book.id
-        let cover = book.coverImageData.flatMap { UIImage(data: $0) }
-        let detail = book.resolvedAudiobookURL == nil ? "Audiobook file missing" : book.author
-        let item = CPListItem(text: book.title, detailText: detail, image: cover)
-        item.isPlaying = audio.loadedBookID == id && audio.engine.state == .playing
+    private func refreshRecent(force: Bool = false) {
+        let descriptor = FetchDescriptor<ReadingProgress>(
+            predicate: #Predicate { $0.currentAudioSeconds > 0 },
+            sortBy: [SortDescriptor(\.lastReadAt, order: .reverse)]
+        )
+        let rowsByID = Dictionary(uniqueKeysWithValues: libraryRows.map { ($0.id, $0) })
+        var rows = playingBookID.flatMap { rowsByID[$0] }.map { [$0] } ?? []
+        var included = Set(rows.map(\.id))
+        do {
+            for progress in try context.fetch(descriptor) {
+                guard let id = progress.book?.id, let row = rowsByID[id], included.insert(id).inserted else { continue }
+                rows.append(row)
+            }
+        } catch {
+            Self.logger.error("Could not read recent audiobook positions: \(error.localizedDescription)")
+        }
+        if force || rows != recentRows {
+            recentRows = rows
+            updateList(recent, values: rows) { [weak self] in self?.bookItem($0) }
+        }
+    }
+
+    private func updatePlayingIndicators() {
+        let playing = playingBookID
+        for section in library.sections + recent.sections {
+            for case let item as CPListItem in section.items {
+                guard let id = item.userInfo as? UUID else { continue }
+                if item.isPlaying != (id == playing) { item.isPlaying = id == playing }
+            }
+        }
+    }
+
+    private func bookItem(_ row: BookRow) -> CPListItem {
+        let id = row.id
+        let item = CPListItem(text: row.title, detailText: row.detail, image: cover(for: id))
+        item.userInfo = id
+        item.isPlaying = id == playingBookID
         item.handler = { [weak self] _, complete in
             defer { complete() }
             self?.play(bookID: id)
         }
         return item
+    }
+
+    private func cover(for id: UUID) -> UIImage? {
+        let key = id as NSUUID
+        if let cached = covers.object(forKey: key) { return cached }
+        let size = CPListItem.maximumImageSize
+        let scale = max(1, interface?.carTraitCollection.displayScale ?? 1)
+        guard let data = books[id]?.coverImageData,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: min(size.width, size.height) * scale,
+              ] as CFDictionary) else { return nil }
+        let image = UIImage(cgImage: thumbnail, scale: scale, orientation: .up)
+        covers.setObject(image, forKey: key)
+        return image
     }
 
     private func book(withID id: UUID) -> Book? {
@@ -190,13 +293,16 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         template.isUpNextButtonEnabled = !chapters.isEmpty
         template.upNextTitle = "Chapters"
         guard audio.hasAudio else {
+            sleepButton = nil
             template.updateNowPlayingButtons([])
             return
         }
-        let speed = CPNowPlayingPlaybackRateButton { [weak self] _ in
-            guard let self else { return }
-            let rates = AudioCoordinator.playbackRates
-            self.audio.setPlaybackRate(rates.first { $0 > self.audio.engine.rate } ?? rates[0])
+        let speed = CPNowPlayingPlaybackRateButton { @Sendable [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let rates = AudioCoordinator.playbackRates
+                self.audio.setPlaybackRate(rates.first { $0 > self.audio.engine.rate } ?? rates[0])
+            }
         }
         var buttons: [CPNowPlayingButton] = [speed]
         if !chapters.isEmpty {
@@ -205,6 +311,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
         let sleep = imageButton("moon.zzz", label: "Sleep timer") { [weak self] in self?.showSleepTimer() }
         sleep.isSelected = audio.sleepTarget != nil
+        sleepButton = sleep
         buttons.append(sleep)
         template.updateNowPlayingButtons(buttons)
     }
@@ -261,10 +368,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         interface?.pushTemplate(template, animated: true, completion: Self.logTemplateFailure)
     }
 
-    private func imageButton(_ symbol: String, label: String, action: @escaping () -> Void) -> CPNowPlayingImageButton {
+    private func imageButton(
+        _ symbol: String, label: String, action: @escaping @MainActor @Sendable () -> Void
+    ) -> CPNowPlayingImageButton {
         let image = UIImage(systemName: symbol) ?? UIImage()
         image.accessibilityLabel = label
-        return CPNowPlayingImageButton(image: image) { _ in action() }
+        return CPNowPlayingImageButton(image: image) { @Sendable _ in
+            Task { @MainActor in action() }
+        }
     }
 
     private func showNowPlaying() {
@@ -279,29 +390,34 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     private func showPlaybackError(_ title: String) {
-        let okay = CPAlertAction(title: "OK", style: .default) { _ in }
+        guard let interface, interface.presentedTemplate == nil else { return }
+        let okay = CPAlertAction(title: "OK", style: .default) { @Sendable _ in }
         let alert = CPAlertTemplate(titleVariants: [title], actions: [okay])
-        interface?.presentTemplate(alert, animated: true, completion: Self.logTemplateFailure)
+        interface.presentTemplate(alert, animated: true, completion: Self.logTemplateFailure)
     }
 
     // CarPlay caps the rows in each template. Page in place to keep every
     // item reachable within the system's navigation stack limit.
     private func updateList<Value>(
-        _ list: CPListTemplate, values: [Value], page: Int = 0, makeRow: @escaping (Value) -> CPListItem?
+        _ list: CPListTemplate, values: [Value], requestedPage: Int? = nil, makeRow: @escaping (Value) -> CPListItem?
     ) {
         let limit = CPListTemplate.maximumItemCount
+        let keepsPage = list === library || list === recent
         guard values.count > limit, limit > 2 else {
+            if keepsPage { bookPages[list] = 0 }
             list.updateSections(values.isEmpty ? [] : [CPListSection(items: values.prefix(limit).compactMap(makeRow))])
             return
         }
         let size = limit - 2
+        let page = min(requestedPage ?? bookPages[list] ?? 0, (values.count - 1) / size)
+        if keepsPage { bookPages[list] = page }
         var rows = values.dropFirst(page * size).prefix(size).compactMap(makeRow)
         func pageRow(_ title: String, _ next: Int) -> CPListItem {
             let item = CPListItem(text: title, detailText: nil)
             item.handler = { [weak self, weak list] _, complete in
                 defer { complete() }
                 guard let list else { return }
-                self?.updateList(list, values: values, page: next, makeRow: makeRow)
+                self?.updateList(list, values: values, requestedPage: next, makeRow: makeRow)
             }
             return item
         }
