@@ -2,17 +2,24 @@ import 'package:flutter/material.dart';
 
 import '../theme.dart';
 
+const kOnboardingMarkAsset = 'assets/images/echoleaf_mark.png';
+
 class OnboardingSlide {
   final String kicker;
   final String title;
   final String body;
-  final IconData icon;
+  final IconData? icon;
+  final String? markAsset;
   const OnboardingSlide({
     required this.kicker,
     required this.title,
     required this.body,
-    required this.icon,
-  });
+    this.icon,
+    this.markAsset,
+  }) : assert(
+         (icon != null) != (markAsset != null),
+         'Provide exactly one of icon or markAsset',
+       );
 }
 
 const List<OnboardingSlide> kOnboardingSlides = [
@@ -20,7 +27,7 @@ const List<OnboardingSlide> kOnboardingSlides = [
     kicker: 'Welcome',
     title: 'Echoleaf',
     body: 'An ebook + audiobook reader that keeps the page and the voice in sync.',
-    icon: Icons.menu_book_outlined,
+    markAsset: kOnboardingMarkAsset,
   ),
   OnboardingSlide(
     kicker: 'How it works',
@@ -55,16 +62,19 @@ class OnboardingSlideView extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Container(
-            width: 92,
-            height: 92,
-            decoration: BoxDecoration(
-              color: colors.canvasCool,
-              shape: BoxShape.circle,
-              border: Border.all(color: colors.hairline),
+          if (slide.markAsset != null)
+            _OnboardingMark(assetPath: slide.markAsset!, colors: colors)
+          else
+            Container(
+              width: 92,
+              height: 92,
+              decoration: BoxDecoration(
+                color: colors.canvasCool,
+                shape: BoxShape.circle,
+                border: Border.all(color: colors.hairline),
+              ),
+              child: Icon(slide.icon!, size: 44, color: colors.accent),
             ),
-            child: Icon(slide.icon, size: 44, color: colors.accent),
-          ),
           const SizedBox(height: 32),
           Text(
             slide.kicker.toUpperCase(),
@@ -97,6 +107,46 @@ class OnboardingSlideView extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _OnboardingMark extends StatelessWidget {
+  final String assetPath;
+  final InkAndEchoColors colors;
+
+  const _OnboardingMark({required this.assetPath, required this.colors});
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(22);
+    return Container(
+      width: 96,
+      height: 96,
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.18),
+            blurRadius: 12,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      foregroundDecoration: BoxDecoration(
+        borderRadius: radius,
+        border: Border.all(color: colors.hairlineStrong, width: 1),
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: Image.asset(
+          assetPath,
+          width: 96,
+          height: 96,
+          fit: BoxFit.cover,
+          excludeFromSemantics: true,
+        ),
       ),
     );
   }

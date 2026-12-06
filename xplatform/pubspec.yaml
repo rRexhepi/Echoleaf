@@ -122,6 +122,9 @@ flutter:
     - shaders/page_curl_card.frag
     - shaders/page_curl_paper.frag
 
+  assets:
+    - assets/images/echoleaf_mark.png
+
   # To add assets to your application, add an assets section, like this:
   # assets:
   #   - images/a_dot_burr.jpeg
