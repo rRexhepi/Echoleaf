@@ -41,6 +41,7 @@
 		79AD8477A481F21592381EDE /* PhoneWatchTransfers.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD65D61F4EDF1AEFBCC31CF0 /* PhoneWatchTransfers.swift */; };
 		7D73A1512EB94D3568557F4A /* WatchListeningLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B4FA18638A22170DAB8053E /* WatchListeningLedger.swift */; };
 		813DA1362D6E45FAECE12905 /* WatchDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EEC22F7D68203DE274B43FF /* WatchDownloads.swift */; };
+		83493AB04F81741E3B677C28 /* ReaderAudioControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED1F87893402DF7AC4110A5B /* ReaderAudioControls.swift */; };
 		879B357CC8C9D0EB9E7E077E /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A9DFB6DC24420D6E9F7D75B /* LibraryView.swift */; };
 		87ED2358D0C5DF5E559CA729 /* ReaderTypographySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69C3608EC889E5E785DDFB60 /* ReaderTypographySheet.swift */; };
 		92397F78C3543D47FD8E186A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F7928B5D999DB81270C9E98F /* Assets.xcassets */; };
@@ -164,6 +165,7 @@
 		D4CE40DBED1FE57D67902760 /* SourceSerif4-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "SourceSerif4-Variable.ttf"; sourceTree = "<group>"; };
 		D89DD8DB05E63EF2FDDC850B /* InkAndEchoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkAndEchoApp.swift; sourceTree = "<group>"; };
 		E54D88B42ACC5D4E2EBA8949 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		ED1F87893402DF7AC4110A5B /* ReaderAudioControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderAudioControls.swift; sourceTree = "<group>"; };
 		F34FE67BFB0A6FB7ED30611D /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		F3A872832608CF8CDE642DBB /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F3EF3D65F84658DEBECFA4DC /* Literata-Italic-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Literata-Italic-Variable.ttf"; sourceTree = "<group>"; };
@@ -305,6 +307,7 @@
 				B0E2DB8A049B04A59D26C49A /* PhoneWatchTransferView.swift */,
 				03A1AB50F8D3B4289C8EAEE6 /* PlatformImage.swift */,
 				172CE85348873DECD40D1E55 /* PrivacyInfo.xcprivacy */,
+				ED1F87893402DF7AC4110A5B /* ReaderAudioControls.swift */,
 				35FC692A12D252F1CAAC7F14 /* ReaderCommands.swift */,
 				0B9FCDCA9B83684969F8DC82 /* ReaderPreferences.swift */,
 				69C3608EC889E5E785DDFB60 /* ReaderTypographySheet.swift */,
@@ -515,6 +518,7 @@
 				63DE217FC59262B1B1079E17 /* PhoneWatchTransferView.swift in Sources */,
 				79AD8477A481F21592381EDE /* PhoneWatchTransfers.swift in Sources */,
 				F517A9E5763B8149575C6E5A /* PlatformImage.swift in Sources */,
+				83493AB04F81741E3B677C28 /* ReaderAudioControls.swift in Sources */,
 				29A2989DCF0631009090AB1A /* ReaderCommands.swift in Sources */,
 				DF9BD6DB0467C3B01C600113 /* ReaderPreferences.swift in Sources */,
 				87ED2358D0C5DF5E559CA729 /* ReaderTypographySheet.swift in Sources */,
