@@ -113,6 +113,7 @@ struct ReaderView: View {
         let theme = readerPreferences.theme
         return theme == .system ? "system-\(readerScheme)" : theme.rawValue
     }
+    var readerIsPreparingPages: Bool { !segments.isEmpty && flatPageBoundaries.isEmpty }
     @AppStorage(AppSettings.readAlongModeKey) var readAlongModeRaw: String = AppSettings.initialReadAlongModeRaw()
     /// Three-way read-along mode (off / word / sentence). Replaces the old
     /// wordHighlighting bool; `initialReadAlongModeRaw` migrates it.
@@ -622,7 +623,7 @@ struct ReaderView: View {
                 currentPageIndex = 0
             }
         } else {
-            activeScrollParagraph = loc.paragraphIndex
+            scrollTargetWord = layout.firstWord(ofParagraph: loc.paragraphIndex)
         }
     }
 
@@ -1182,46 +1183,33 @@ struct ReaderView: View {
                         word: chapter.paragraphStarts[visible.key]
                     )
                 }
-                .onChange(of: activeScrollParagraph) { _, paragraph in
-                    guard let paragraph else { return }
-                    scrollPosition.retainedWord = nil
+                .onChange(of: activeScrollParagraph, initial: true) { _, paragraph in
+                    guard let paragraph, scrollTargetWord == nil else { return }
                     withAnimation(.easeInOut(duration: 0.35)) {
                         proxy.scrollTo(paragraph, anchor: .center)
                     }
                 }
                 .task(id: "\(paginationRevision)-\(scrollTargetWord ?? -1)") {
-                    guard !Task.isCancelled else { return }
-                    if let target = scrollTargetWord {
-                        if target == 0 {
-                            proxy.scrollTo("chapter-opening", anchor: .top)
-                        } else if let paragraph = chapter.paragraphIndex(for: target) {
-                            proxy.scrollTo(paragraph, anchor: .top)
-                            await Task.yield()
-                            guard !Task.isCancelled else { return }
-                            proxy.scrollTo("word-anchor", anchor: .top)
-                        }
-                        // ScrollView reports the actual viewport after the
-                        // programmatic jump. Subsequent wheel, key, and touch
-                        // movement supersede this exact restored word.
-                        do { try await Task.sleep(for: .milliseconds(45)) }
-                        catch { return }
-                        scrollPosition.retainedWord = target
-                        scrollTargetWord = nil
-                    } else if let paragraph = activeScrollParagraph {
-                        proxy.scrollTo(paragraph, anchor: .center)
+                    guard !Task.isCancelled, let target = scrollTargetWord else { return }
+                    if target == 0 {
+                        proxy.scrollTo("chapter-opening", anchor: .top)
+                    } else if let paragraph = chapter.paragraphIndex(for: target) {
+                        proxy.scrollTo(paragraph, anchor: .top)
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        proxy.scrollTo("word-anchor", anchor: .top)
                     }
                 }
             }
             .id(segment.id)
-            .simultaneousGesture(DragGesture().onChanged { _ in
-                followState.suspendedUntil = Date().addingTimeInterval(4)
-                if scrollTargetWord != nil {
-                    activeScrollParagraph = nil
-                    scrollTargetWord = nil
-                }
-                scrollPosition.retainedWord = nil
-            })
+            .readerScrollInteraction(markReaderScrollInteraction)
         }
+    }
+
+    func markReaderScrollInteraction() {
+        followState.suspendedUntil = Date().addingTimeInterval(4)
+        if scrollTargetWord != nil { scrollTargetWord = nil }
+        if activeScrollParagraph != nil { activeScrollParagraph = nil }
     }
 
     @ViewBuilder
@@ -1359,7 +1347,8 @@ struct ReaderView: View {
             readerGeometry = geometry
             return
         }
-        let chapterID = currentSegment?.id
+        let savedChapterID = didRestoreProgress ? nil : book.consolidatedProgress()?.currentCFI
+        let chapterID = savedChapterID ?? currentSegment?.id
         let chapters = readerChapters
         let prioritize = chapterID.map { selected in [selected] + orderedIDs.filter { $0 != selected } } ?? orderedIDs
         let debounce = readerGeometry.map { $0.configuration != configuration } ?? false
@@ -1394,7 +1383,6 @@ struct ReaderView: View {
         if let scrollTargetWord { return scrollTargetWord }
         guard let segmentID = selectedSegmentID, let chapter = readerChapters[segmentID],
               let geometry = readerGeometry else { return scrollTargetWord }
-        if let retained = scrollPosition.retainedWord { return retained }
         if scrollPosition.segmentID == segmentID,
            let index = scrollPosition.paragraph, chapter.paragraphs.indices.contains(index) {
             let style = chapter.style(for: index, using: geometry.typography)
@@ -1731,6 +1719,7 @@ struct ReaderView: View {
                 currentPageIndex = page
             } else {
                 selectedSegmentID = target.id
+                scrollTargetWord = nil
                 activeScrollParagraph = paragraphIndex(forWordIndex: aw.wordIndex, in: target)
             }
             return
@@ -1752,6 +1741,10 @@ struct ReaderView: View {
             followState.drivenPage = targetPage
             currentPageIndex = targetPage
         } else if let paraIdx = paragraphIndex(forWordIndex: aw.wordIndex, in: segment) {
+            if let anchor = scrollTargetWord {
+                guard paragraphIndex(forWordIndex: anchor, in: segment) != paraIdx else { return }
+                scrollTargetWord = nil
+            }
             activeScrollParagraph = paraIdx
         }
         #endif
@@ -2103,7 +2096,11 @@ struct ReaderView: View {
            let page = pageIndex(forWordIndex: anchor, in: segment) {
             readingAnchor = (segment.id, page, anchor)
             currentPageIndex = page
-            if geometry.scroll { scrollTargetWord = anchor }
+            if geometry.scroll {
+                activeScrollParagraph = nil
+                scrollTargetWord = anchor
+                followState.suspendedUntil = Date().addingTimeInterval(4)
+            }
             saveReadingPosition(wordOverride: anchor)
         }
         restoreProgressIfReady()

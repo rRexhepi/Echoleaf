@@ -124,3 +124,16 @@ struct ReaderScrollRowsKey: PreferenceKey {
         value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
     }
 }
+
+extension View {
+    @ViewBuilder
+    func readerScrollInteraction(_ action: @escaping () -> Void) -> some View {
+        if #available(iOS 18, *) {
+            onScrollPhaseChange { _, phase in
+                if phase == .interacting || phase == .decelerating { action() }
+            }
+        } else {
+            simultaneousGesture(DragGesture().onChanged { _ in action() })
+        }
+    }
+}

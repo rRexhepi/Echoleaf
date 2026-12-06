@@ -133,7 +133,11 @@ extension ReaderView {
             if !presenting { pageFocused = true }
         }
         .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .pageUp, .pageDown]) { press in
-            guard paginated, !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
+            guard !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
+            guard paginated else {
+                markReaderScrollInteraction()
+                return .ignored
+            }
             let forward = press.key == .rightArrow || press.key == .downArrow || press.key == .pageDown
             return iosFlipController?(forward) == true ? .handled : .ignored
         }
@@ -168,7 +172,7 @@ extension ReaderView {
 
     @ViewBuilder
     private var pageSlot: some View {
-        if loadingSegments {
+        if loadingSegments || readerIsPreparingPages {
             ProgressView()
                 .tint(readerPalette.accent)
                 .padding(.top, 80)

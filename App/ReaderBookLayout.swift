@@ -58,7 +58,8 @@ struct ReaderChapter: Sendable {
         let cleanedName = name.isEmpty || name == segment.id || normalizedName.hasSuffix(".xhtml")
             || normalizedName.hasSuffix(".html") ? chapter : name
         let namedOpening = cleanedName == chapter
-            || ["chapter ", "part ", "book ", "prologue", "epilogue", "introduction", "interlude"]
+            || ["chapter ", "part ", "book ", "prologue", "epilogue", "introduction", "interlude",
+                "preface", "foreword", "afterword", "dedication", "acknowledgment", "acknowledgement"]
                 .contains(where: normalizedName.hasPrefix)
         let leadingTitle = paragraphs.first?.caseInsensitiveCompare(cleanedName) == .orderedSame ? 0 : nil
         let next = leadingTitle == nil ? 0 : 1
@@ -160,7 +161,8 @@ struct ReaderGeometry: Sendable {
                 availableHeight: availableHeight, openingHeight: openingHeight,
                 paragraphSpacing: typography.paragraphSpacing
             ),
-            lineUnit: typography.lineUnit
+            lineUnit: typography.lineUnit,
+            shouldCancel: { Task.isCancelled }
         ) { text, index, startsParagraph in
             let bodyHeight = chapter.style(for: index, using: typography).measuredHeight(
                 text, width: width, startsParagraph: startsParagraph, isChapterFirst: index == chapter.firstBodyParagraph
@@ -177,18 +179,9 @@ final class ReaderScrollPosition {
     @ObservationIgnored private(set) var segmentID: String?
     @ObservationIgnored private(set) var paragraph: Int?
     @ObservationIgnored private(set) var offset: CGFloat = 0
-    @ObservationIgnored private var retained: (word: Int, paragraph: Int?, offset: CGFloat)?
     var progressWord = 0
 
-    var retainedWord: Int? {
-        get { retained?.word }
-        set { retained = newValue.map { ($0, paragraph, offset) } }
-    }
-
     func update(segmentID: String, paragraph: Int, offset: CGFloat, word: Int) {
-        if let retained, segmentID != self.segmentID || paragraph != retained.paragraph || abs(offset - retained.offset) >= 1 {
-            retainedWord = nil
-        }
         self.segmentID = segmentID
         self.paragraph = paragraph
         self.offset = offset
@@ -199,7 +192,6 @@ final class ReaderScrollPosition {
         segmentID = nil
         paragraph = nil
         offset = 0
-        retainedWord = nil
         progressWord = 0
     }
 }

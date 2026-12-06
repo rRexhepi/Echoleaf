@@ -36,6 +36,7 @@ public func paginateByMeasuredHeight(
     paragraphs: [String],
     geometry: MeasuredPageGeometry,
     lineUnit: CGFloat,
+    shouldCancel: () -> Bool = { false },
     measure: (_ text: String, _ paragraphIndex: Int, _ startsParagraph: Bool) -> CGFloat
 ) -> [PageContent] {
     var pages: [PageContent] = []
@@ -50,6 +51,7 @@ public func paginateByMeasuredHeight(
     }
 
     for (index, paragraph) in paragraphs.enumerated() {
+        guard !shouldCancel() else { return [] }
         // Keep the publisher's line breaks inside each fragment while using
         // the aligner's exact word-boundary rules.
         let scalars = paragraph.unicodeScalars
@@ -68,6 +70,7 @@ public func paginateByMeasuredHeight(
         if let wordStart { words.append(wordStart..<paragraph.endIndex) }
         var start = 0
         while start < words.count {
+            guard !shouldCancel() else { return [] }
             let spacing = current.isEmpty ? 0 : geometry.paragraphSpacing
             let opening = pages.isEmpty ? geometry.openingHeight : 0
             let available = geometry.availableHeight - opening - used - spacing

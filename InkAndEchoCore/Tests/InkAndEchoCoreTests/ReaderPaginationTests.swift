@@ -48,3 +48,18 @@ import Testing
     #expect(pages.map { $0.firstWord(paragraphStarts: [0]) } == [0, 8, 24])
     #expect(pages.flatMap(\.paragraphs).flatMap { tokenizeWords($0.text) } == tokenizeWords(paragraph))
 }
+
+@Test func cancelledReflowDiscardsPartialPages() {
+    let paragraphs = Array(repeating: "A short paragraph.", count: 20)
+    var measuredFragments = 0
+    let pages = paginateByMeasuredHeight(
+        paragraphs: paragraphs,
+        geometry: MeasuredPageGeometry(availableHeight: 200, paragraphSpacing: 4),
+        lineUnit: 12, shouldCancel: { measuredFragments == 2 }
+    ) { _, _, _ in
+        measuredFragments += 1
+        return 12
+    }
+    #expect(measuredFragments == 2)
+    #expect(pages.isEmpty)
+}
