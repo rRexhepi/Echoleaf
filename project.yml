@@ -35,6 +35,9 @@ targets:
     dependencies:
       - package: InkAndEchoCore
         product: InkAndEchoCore
+      - target: InkAndEchoWatch
+        embed: true
+        destinationFilters: [iOS]
     entitlements:
       path: App/InkAndEcho.entitlements
       properties:
@@ -181,6 +184,38 @@ targets:
         # ARM-Mac path we don't want shipping alongside the Catalyst build.
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
 
+  InkAndEchoWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "10.0"
+    sources:
+      - path: WatchApp
+      - path: InkAndEchoCore/Sources/InkAndEchoCore/Watch/WatchRemoteState.swift
+    info:
+      path: WatchApp/Info.plist
+      properties:
+        CFBundleDisplayName: Echoleaf
+        CFBundleName: Echoleaf
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "15"
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.rexhep.InkAndEcho
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.rexhep.InkAndEcho.watchkitapp
+        PRODUCT_NAME: InkAndEchoWatch
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "15"
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        TARGETED_DEVICE_FAMILY: "4"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: HA8444ZZH2
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SKIP_INSTALL: YES
+
 schemes:
   InkAndEchoiOS:
     build:
@@ -193,3 +228,9 @@ schemes:
       config: Debug
     archive:
       config: Release
+  InkAndEchoWatch:
+    build:
+      targets:
+        InkAndEchoWatch: all
+    run:
+      config: Debug

@@ -49,6 +49,13 @@ public final class AudioEngine {
         timePitch.latency + engine.outputNode.presentationLatency
     }
 
+    public var audibleTime: TimeInterval {
+        max(0, currentTime - outputLatency * Double(rate))
+    }
+
+    /// Changes when a new segment is scheduled, including a manual seek while paused.
+    public var playheadRevision: Int { scheduleGeneration }
+
     // `var`, not `let`: a media-services reset (mediaserverd crash) leaves the
     // whole graph dead and the only recovery is to discard and recreate every
     // audio object. `rebuildAudioGraph()` reassigns these.
@@ -356,19 +363,19 @@ public final class AudioEngine {
             }
             return .success
         }))
-        center.skipForwardCommand.preferredIntervals = [15]
+        center.skipForwardCommand.preferredIntervals = [NSNumber(value: AudiobookControls.skipSeconds)]
         commandTokens.append((center.skipForwardCommand, center.skipForwardCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.seek(to: min(self.duration, self.currentTime + 15))
+                self.seek(to: self.currentTime + Double(AudiobookControls.skipSeconds))
             }
             return .success
         }))
-        center.skipBackwardCommand.preferredIntervals = [15]
+        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: AudiobookControls.skipSeconds)]
         commandTokens.append((center.skipBackwardCommand, center.skipBackwardCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.seek(to: max(0, self.currentTime - 15))
+                self.seek(to: self.currentTime - Double(AudiobookControls.skipSeconds))
             }
             return .success
         }))

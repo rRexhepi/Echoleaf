@@ -194,7 +194,7 @@ struct ParagraphRow: View {
         // so chunk-local ranges are exactly the rendered text's.
         var underline: NSRange?
         if highlightMode == .sentence, let active = activeIdx,
-           let sentence = sentenceWordRanges(in: text)
+           let sentence = ReadAlongText.sentenceWordRanges(in: text)
                .first(where: { active >= $0.start && active < $0.end }),
            sentence.start < nsRanges.count {
             let last = min(sentence.end, nsRanges.count) - 1

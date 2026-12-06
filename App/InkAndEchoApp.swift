@@ -9,18 +9,34 @@ struct InkAndEchoApp: App {
     /// One alignment job per app session. Outlives any single `ReaderView`
     /// so backing out of a book mid-alignment doesn't cancel the work or
     /// hide its progress.
-    @State private var alignment = AlignmentCoordinator()
+    @State private var alignment: AlignmentCoordinator
     /// The single shared audio engine, owned for the whole session so
     /// playback survives leaving a reader. Injected via environment; every
     /// `ReaderView` and the library mini-player read this one instance.
-    @State private var audio = AudioCoordinator()
+    @State private var audio: AudioCoordinator
     @State private var tipJar = TipJar()
     /// Drives the one-time "library was reset" notice. Set in `onAppear`
     /// from the static below, which `makeContainer()` fills only on the
     /// launch where recovery actually happened.
     @State private var showStoreRecoveryNotice = false
 
-    private let container: ModelContainer = Self.makeContainer()
+    private let container: ModelContainer
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    private let watchConnectivity: PhoneWatchConnectivity
+    #endif
+
+    init() {
+        let container = Self.makeContainer()
+        let audio = AudioCoordinator()
+        let alignment = AlignmentCoordinator()
+        self.container = container
+        _audio = State(initialValue: audio)
+        _alignment = State(initialValue: alignment)
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        audio.startSavingPhonePlayback(in: container.mainContext)
+        watchConnectivity = PhoneWatchConnectivity(audio: audio, alignment: alignment, context: container.mainContext)
+        #endif
+    }
 
     /// Where `makeContainer()` parked the unopenable store this launch, if it
     /// had to. Static because recovery runs before any view exists.

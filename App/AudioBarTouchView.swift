@@ -31,9 +31,6 @@ struct AudioBarTouchView: View {
     /// popping the reader and fires from the lock screen.
     @Environment(AudioCoordinator.self) private var audio
 
-    private let rates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
-    private let sleepMinutes = [15, 30, 45, 60]
-
     /// Value-change triggers for `.sensoryFeedback`. Local counters (not
     /// `engine.rate`/`currentTime`) so only the bar the user actually tapped
     /// buzzes — the expanded sheet overlays the compact bar, and both watch
@@ -89,15 +86,15 @@ struct AudioBarTouchView: View {
                 // without expanding the sheet. Tight spacing (buttons keep
                 // their 44 pt targets) leaves ~180 pt of scrubber at 375 pt.
                 HStack(spacing: 2) {
-                    skipButton(seconds: -15, symbol: "gobackward.15")
-                    skipButton(seconds: 15, symbol: "goforward.15")
+                    skipButton(seconds: -Double(AudiobookControls.skipSeconds), symbol: "gobackward.\(AudiobookControls.skipSeconds)")
+                    skipButton(seconds: Double(AudiobookControls.skipSeconds), symbol: "goforward.\(AudiobookControls.skipSeconds)")
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
                 if !compact {
                     HStack(spacing: 8) {
-                        skipButton(seconds: -15, symbol: "gobackward.15")
-                        skipButton(seconds: 15, symbol: "goforward.15")
+                        skipButton(seconds: -Double(AudiobookControls.skipSeconds), symbol: "gobackward.\(AudiobookControls.skipSeconds)")
+                        skipButton(seconds: Double(AudiobookControls.skipSeconds), symbol: "goforward.\(AudiobookControls.skipSeconds)")
                         Spacer(minLength: 0)
                     }
                 }
@@ -261,7 +258,7 @@ struct AudioBarTouchView: View {
 
     private var rateMenu: some View {
         Menu {
-            ForEach(rates, id: \.self) { rate in
+            ForEach(AudiobookControls.rates, id: \.self) { rate in
                 Button {
                     engine.setRate(rate)
                     UserDefaults.standard.set(Double(rate), forKey: AppSettings.playbackRateKey)
@@ -302,7 +299,7 @@ struct AudioBarTouchView: View {
                     }
                 }
             }
-            ForEach(sleepMinutes, id: \.self) { minutes in
+            ForEach(AudiobookControls.sleepMinutes, id: \.self) { minutes in
                 Button("\(minutes) min") {
                     audio.setSleepTimer(minutes: minutes)
                 }

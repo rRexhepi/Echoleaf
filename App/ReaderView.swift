@@ -1558,27 +1558,10 @@ struct ReaderView: View {
     func refreshActiveWord() {
         // No highlight unless the engine is narrating THIS book — otherwise
         // `engine.currentTime` belongs to a different book's timeline.
-        guard !denseWords.isEmpty, audioIsThisBook else {
+        guard audioIsThisBook, let dw = activeDenseWord() else {
             if activeWordTracker.current != nil { activeWordTracker.current = nil }
             return
         }
-        // Subtract output latency (scaled by rate) so the highlight matches what
-        // is audible, not the latest rendered sample.
-        let t = max(0, engine.currentTime - engine.outputLatency * Double(engine.rate))
-        // Pre-roll (intro music, narrator credits): nothing is being read yet,
-        // so highlight nothing rather than pinning the book's first word.
-        guard t >= denseWords[0].start else {
-            if activeWordTracker.current != nil { activeWordTracker.current = nil }
-            return
-        }
-        // Past a partial map's transcription frontier: no dense entries exist
-        // yet, and the largest-below search would park the highlight on the
-        // frontier word indefinitely. Mirror the pre-roll guard.
-        if let frontier = partialFrontier, t >= frontier {
-            if activeWordTracker.current != nil { activeWordTracker.current = nil }
-            return
-        }
-        let dw = denseWords[denseWordIndex(forTime: t)]
         let changed = dw.wordIndex != activeWordTracker.current?.wordIndex
             || dw.segmentId != activeWordTracker.current?.segmentId
         guard changed else { return }
@@ -1647,7 +1630,7 @@ struct ReaderView: View {
         let paras = paragraphs(of: segment.text)
         guard paraIdx < paras.count else { return nil }
         let local = word - paraStart
-        guard let s = sentenceWordRanges(in: paras[paraIdx])
+        guard let s = ReadAlongText.sentenceWordRanges(in: paras[paraIdx])
             .first(where: { local >= $0.start && local < $0.end }) else { return nil }
         return (paraStart + s.start, paraStart + s.end)
     }
@@ -1658,12 +1641,8 @@ struct ReaderView: View {
     /// rendered frontier. nil while unaligned, pre-roll, past a partial
     /// frontier, or when another book is loaded.
     func currentSentenceBounds() -> (segmentID: String, start: Int, end: Int)? {
-        guard !denseWords.isEmpty, audioIsThisBook else { return nil }
-        let t = max(0, engine.currentTime - engine.outputLatency * Double(engine.rate))
-        guard t >= denseWords[0].start else { return nil }
-        if let frontier = partialFrontier, t >= frontier { return nil }
-        let dw = denseWords[denseWordIndex(forTime: t)]
-        guard let segment = segments.first(where: { $0.id == dw.segmentId }),
+        guard audioIsThisBook, let dw = activeDenseWord(),
+              let segment = segments.first(where: { $0.id == dw.segmentId }),
               let bounds = sentenceBounds(containing: dw.wordIndex, in: segment) else { return nil }
         return (segment.id, bounds.start, bounds.end)
     }
@@ -1715,19 +1694,11 @@ struct ReaderView: View {
         return anchors.map(\.endSeconds).max()
     }
 
-    /// Largest dense-word index whose start time is at or before `t`, 0 if `t`
-    /// precedes everything. `denseWords` is time-sorted across all chapters, so
-    /// this yields the currently-narrated word AND its chapter directly, with no
-    /// assumption that the displayed chapter is the one being read.
-    func denseWordIndex(forTime t: TimeInterval) -> Int {
-        guard !denseWords.isEmpty else { return 0 }
-        var lo = 0, hi = denseWords.count - 1, best = 0
-        while lo <= hi {
-            let mid = (lo + hi) / 2
-            if denseWords[mid].start <= t { best = mid; lo = mid + 1 }
-            else { hi = mid - 1 }
-        }
-        return best
+    private func activeDenseWord() -> DenseWord? {
+        guard !denseWords.isEmpty else { return nil }
+        let time = engine.audibleTime
+        if let frontier = partialFrontier, time >= frontier { return nil }
+        return ReadAlongTiming.word(at: time, in: denseWords)
     }
 
     /// Page-break the chapter into chunks that each fit visually on one
@@ -1781,7 +1752,7 @@ struct ReaderView: View {
                 // Long paragraph: flush whatever page we're building, then
                 // split into sentence-aligned chunks that each fit budget.
                 flushPage()
-                let chunks = chunkParagraph(words: words, sentenceRanges: sentenceWordRanges(in: paraText), budget: wordsPerPage)
+                let chunks = chunkParagraph(words: words, sentenceRanges: ReadAlongText.sentenceWordRanges(in: paraText), budget: wordsPerPage)
                 for chunk in chunks {
                     current.append(PagedParagraph(
                         originalIndex: originalIdx,
@@ -2123,6 +2094,7 @@ struct ReaderView: View {
             } else {
                 currentPageIndex = max(0, progress.currentPageIndex)
             }
+            #if targetEnvironment(macCatalyst)
             // Only move the audio playhead if the engine is actually loaded
             // with THIS book — in background mode it may be mid-playback on
             // another book, and seeking it to our saved position would hijack
@@ -2139,6 +2111,7 @@ struct ReaderView: View {
                     ? AudioEngine.smartRewindSeconds : 0
                 engine.seek(to: max(0, progress.currentAudioSeconds - rewind))
             }
+            #endif
         } else if selectedSegmentID == nil {
             selectedSegmentID = segments.first?.id
         }
@@ -2154,20 +2127,9 @@ struct ReaderView: View {
     /// `ReadingProgress` for this book, keep the most recently written, and
     /// drop the rest.
     private func consolidateProgressRowsIfNeeded() {
-        let bookID = book.id
-        let descriptor = FetchDescriptor<ReadingProgress>(
-            predicate: #Predicate<ReadingProgress> { $0.book?.id == bookID },
-            sortBy: [SortDescriptor(\.lastReadAt, order: .reverse)]
-        )
-        guard let rows = try? modelContext.fetch(descriptor), rows.count > 1 else {
-            return
+        if modelContext.consolidateReadingProgress(for: book) {
+            saveOrReport()
         }
-        let keep = rows.first!
-        for extra in rows.dropFirst() {
-            modelContext.delete(extra)
-        }
-        book.progress = keep
-        saveOrReport()
     }
 
     func saveProgressIfNeeded(force: Bool = false) {
@@ -2182,7 +2144,6 @@ struct ReaderView: View {
             let new = ReadingProgress(
                 book: book,
                 currentCFI: segmentID,
-                currentAudioSeconds: audioIsThisBook ? engine.currentTime : 0,
                 currentPageIndex: currentPageIndex,
                 lastReadAt: .now
             )
@@ -2196,11 +2157,13 @@ struct ReaderView: View {
         }
 
         progress.currentCFI = segmentID
+        #if targetEnvironment(macCatalyst)
         // Only record the audio playhead when the engine is on this book —
         // in background mode it may be narrating a different one.
         if audioIsThisBook {
             progress.currentAudioSeconds = engine.currentTime
         }
+        #endif
         progress.currentPageIndex = currentPageIndex
         // Budget-independent anchor (see ReadingProgress.firstWordIndex).
         if paginated, let segment = currentSegment,
@@ -2226,9 +2189,11 @@ struct ReaderView: View {
     func activateThisBookAudio() {
         Task { @MainActor in
             guard await audio.switchTo(book: book) else { return }
+            #if targetEnvironment(macCatalyst)
             if let secs = book.progress?.currentAudioSeconds, secs > 0 {
                 engine.seek(to: secs)
             }
+            #endif
             try? engine.play()
         }
     }
@@ -2313,17 +2278,7 @@ struct ReaderView: View {
     // MARK: - Helpers
 
     func chapterTitle(_ segment: TextSegment, index: Int) -> String {
-        if let title = segment.title?.trimmingCharacters(in: .whitespaces), !title.isEmpty {
-            return title.count > 60 ? String(title.prefix(60)) + "…" : title
-        }
-        let firstLine = segment.text
-            .components(separatedBy: .newlines)
-            .first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) ?? ""
-        let trimmed = firstLine.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty {
-            return "Chapter \(index + 1)"
-        }
-        return trimmed.count > 60 ? String(trimmed.prefix(60)) + "…" : trimmed
+        ReadAlongText.chapterTitle(for: segment, index: index)
     }
 
     func displayChapterLabel(for segment: TextSegment) -> String {
@@ -2337,18 +2292,7 @@ struct ReaderView: View {
     }
 
     func paragraphs(of text: String) -> [String] {
-        // Paragraphs are split on double newlines (the importer maps `</p>` to
-        // `\n\n`). Internal whitespace within a paragraph — including the `\n`
-        // the importer inserts for `<br>` tags — gets collapsed to single
-        // spaces so prose flows naturally. EPUBs (especially older novels)
-        // litter `<br>` inside paragraphs for typographic preservation; left
-        // as `\n`, SwiftUI's `Text` honors each as a hard line break and the
-        // page surface fills 3-4× faster than the word count predicts,
-        // causing visible overflow / ellipsis truncation at the bottom.
-        return text.components(separatedBy: "\n\n")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .map { $0.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression) }
+        ReadAlongText.paragraphs(in: text)
     }
 
     var audioContentTypes: [UTType] {
@@ -2416,7 +2360,7 @@ struct ReaderView: View {
                 // engine to drop and reload it (a plain present() would
                 // no-op since the bookID is unchanged).
                 audio.unload(ifBookID: book.id)
-                await audio.switchTo(book: book)
+                await audio.switchTo(book: book, resume: .beginning)
                 promptAlignAfterAttach()
             } catch is CancellationError {
                 // Preparation stopped before the new attachment was installed.
@@ -2666,14 +2610,6 @@ final class ActiveWordTracker {
     var current: WordAnchor?
 }
 
-/// One book word with its narration start time. The read-along highlight
-/// binary-searches a time-sorted array of these against `engine.currentTime`.
-struct DenseWord: Sendable {
-    let start: Double
-    let segmentId: String
-    let wordIndex: Int
-}
-
 /// Derived lookup structures for one alignment map, built off the main
 /// actor by `ReaderView.applyAlignmentMap` — the flatten + sort touches
 /// every dense entry (hundreds of thousands on a long audiobook).
@@ -2703,71 +2639,9 @@ struct AlignmentIndexes: Sendable {
         }
         indexes.anchorsBySegment = byStart
 
-        // Stored per-segment in reading order, so the concatenation is
-        // already time-ordered; sort defensively.
-        var dense: [DenseWord] = []
-        for swt in map.wordTimes {
-            let count = min(swt.wordIndices.count, swt.starts.count)
-            for i in 0..<count {
-                dense.append(DenseWord(start: swt.starts[i], segmentId: swt.segmentId, wordIndex: swt.wordIndices[i]))
-            }
-        }
-        dense.sort { $0.start < $1.start }
-        indexes.denseWords = dense
+        indexes.denseWords = ReadAlongTiming.denseWords(in: map)
         return indexes
     }
-}
-
-/// Sentence boundaries of `text` in word-index space (`end` exclusive),
-/// word-counted exactly like `tokenizeWords`. Shared by paragraph chunking,
-/// `ParagraphRow`'s sentence underline, and the sentence seek/replay path —
-/// all sentence consumers derive from this, never from `SentenceAnchor`
-/// (anchored-sentences-only with raw seconds reproduced the documented
-/// "flips too soon" failure).
-func sentenceWordRanges(in text: String) -> [(start: Int, end: Int)] {
-    var sentenceCharRanges: [(Int, Int)] = []
-    text.enumerateSubstrings(
-        in: text.startIndex..<text.endIndex,
-        options: .bySentences
-    ) { _, range, _, _ in
-        let start = text.distance(from: text.startIndex, to: range.lowerBound)
-        let end = text.distance(from: text.startIndex, to: range.upperBound)
-        sentenceCharRanges.append((start, end))
-    }
-
-    var wordCharSpans: [(Int, Int)] = []
-    var inWord = false
-    var wordStart = 0
-    var idx = 0
-    for ch in text {
-        if ch.isWhitespace || ch.isNewline {
-            if inWord {
-                wordCharSpans.append((wordStart, idx))
-                inWord = false
-            }
-        } else {
-            if !inWord { wordStart = idx; inWord = true }
-        }
-        idx += 1
-    }
-    if inWord { wordCharSpans.append((wordStart, idx)) }
-
-    var ranges: [(start: Int, end: Int)] = []
-    for (sStart, sEnd) in sentenceCharRanges {
-        var first: Int?
-        var last: Int?
-        for (i, span) in wordCharSpans.enumerated() {
-            let center = (span.0 + span.1) / 2
-            if center >= sStart && center < sEnd {
-                if first == nil { first = i }
-                last = i
-            }
-        }
-        if let f = first, let l = last {
-            ranges.append((f, l + 1))
-        }
-    }
-    return ranges
 }
 
 /// Narration-follow bookkeeping. Plain class (never invalidates SwiftUI):

@@ -1,5 +1,8 @@
 import Foundation
 import InkAndEchoCore
+#if os(iOS) && !targetEnvironment(macCatalyst)
+import SwiftData
+#endif
 
 /// When the sleep timer pauses playback.
 enum SleepTarget: Equatable {
@@ -34,6 +37,12 @@ struct ShadowedSentence: Equatable {
 @MainActor
 @Observable
 final class AudioCoordinator {
+    enum ResumePosition {
+        case savedPosition
+        case smartRewind
+        case beginning
+    }
+
     /// The one engine. Audio bars and the reader talk to it directly for
     /// transport; the coordinator owns load/switch and book identity.
     let engine = AudioEngine()
@@ -42,6 +51,21 @@ final class AudioCoordinator {
     private(set) var loadedTitle: String = ""
     private(set) var loadedAuthor: String = ""
     private(set) var loadedCoverData: Data?
+
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    private(set) var loadedPhoneBook: Book?
+    private(set) var phoneAudioLoadID = UUID()
+    private(set) var isLoadingPhoneBook = false
+    private var phonePlaybackProgress: PhonePlaybackProgress?
+
+    func startSavingPhonePlayback(in context: ModelContext) {
+        phonePlaybackProgress = PhonePlaybackProgress(audio: self, context: context)
+    }
+
+    func savePhonePlaybackProgress() {
+        phonePlaybackProgress?.playbackChanged()
+    }
+    #endif
 
     /// Why the most recent load failed, keyed to the book it failed for.
     /// A failed `switchTo`/`present` used to be silent — the bar just showed
@@ -170,16 +194,16 @@ final class AudioCoordinator {
         if loadedBookID == book.id { return true }
         guard let url = book.resolvedAudiobookURL else { return false }
         if backgroundMode && loadedBookID != nil { return false }
-        return await load(book: book, url: url)
+        return await load(book: book, url: url, resume: .smartRewind)
     }
 
     /// Explicit user switch: pressed play on a book whose audio isn't the one
     /// currently loaded (background mode). Replaces the current audio.
     @discardableResult
-    func switchTo(book: Book) async -> Bool {
+    func switchTo(book: Book, resume: ResumePosition = .savedPosition) async -> Bool {
         if loadedBookID == book.id { return true }
         guard let url = book.resolvedAudiobookURL else { return false }
-        return await load(book: book, url: url)
+        return await load(book: book, url: url, resume: resume)
     }
 
     /// Whether `book` is the one the engine is currently loaded with — the
@@ -197,9 +221,18 @@ final class AudioCoordinator {
         loadedTitle = ""
         loadedAuthor = ""
         loadedCoverData = nil
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        loadedPhoneBook = nil
+        #endif
     }
 
-    private func load(book: Book, url: URL) async -> Bool {
+    private func load(book: Book, url: URL, resume: ResumePosition) async -> Bool {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        guard !isLoadingPhoneBook else { return false }
+        phonePlaybackProgress?.flush()
+        isLoadingPhoneBook = true
+        defer { isLoadingPhoneBook = false }
+        #endif
         // A sleep target belongs to the book it was armed on — especially an
         // audio-time (end-of-chapter) one, which is meaningless on another
         // book's timeline. Same for an armed shadowing sentence.
@@ -219,6 +252,11 @@ final class AudioCoordinator {
             loadedTitle = book.title
             loadedAuthor = book.author
             loadedCoverData = book.coverImageData
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            loadedPhoneBook = book
+            phoneAudioLoadID = UUID()
+            phonePlaybackProgress?.restore(book, resume: resume)
+            #endif
             engine.setNowPlayingMetadata(
                 title: book.title,
                 artist: book.author,
