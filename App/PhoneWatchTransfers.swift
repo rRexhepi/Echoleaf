@@ -28,7 +28,8 @@ final class PhoneWatchTransfers {
     @ObservationIgnored private var ledger: WatchTransferLedger?
     @ObservationIgnored private var preparations: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var backgroundTasks: [UUID: UIBackgroundTaskIdentifier] = [:]
-    @ObservationIgnored private var reconciling: Set<UUID> = []
+    @ObservationIgnored private var missingSince: [UUID: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private var pendingCleanup: Set<UUID> = []
     @ObservationIgnored private var monitor: Task<Void, Never>?
     @ObservationIgnored private var pendingCancels: [UUID: WatchOfflineEvent]
 
@@ -48,9 +49,9 @@ final class PhoneWatchTransfers {
         cancellationsURL = directory.appendingPathComponent("transfer-cancels.json")
         pendingCancels = (try? JSONDecoder().decode([UUID: WatchOfflineEvent].self, from: Data(contentsOf: cancellationsURL))) ?? [:]
         do {
-            try FileManager.default.createDirectory(at: outgoing, withIntermediateDirectories: true)
             ledger = try WatchTransferLedger(fileURL: directory.appendingPathComponent("transfers.json"))
             reloadSnapshots()
+            try prepareStagingDirectory()
         } catch {
             failureMessage = message(for: error)
         }
@@ -81,8 +82,9 @@ final class PhoneWatchTransfers {
     }
 
     func sendFromPhone(_ book: Book) {
+        failureMessage = nil
         presentedBook = Self.summary(book)
-        if let current = snapshot(for: book.id), isActive(current.phase) { return }
+        guard snapshot(for: book.id) == nil else { return }
         _ = send(bookID: book.id, transferID: UUID())
     }
 
@@ -100,8 +102,17 @@ final class PhoneWatchTransfers {
     }
 
     func attachmentChanged(for bookID: UUID) {
-        guard let snapshot = snapshot(for: bookID), isActive(snapshot.phase) else { return }
-        _ = cancel(bookID: bookID, transferID: snapshot.id, digest: snapshot.audio?.sourceDigest)
+        guard let snapshot = snapshot(for: bookID) else { return }
+        if snapshot.phase == .installed || snapshot.phase == .installing || snapshot.problem == .transferInterrupted {
+            do {
+                try update(snapshot, phase: .sourceChanged, progress: snapshot.progress)
+                if let audio = snapshot.audio { Self.cancelQueuedCheckpoints(for: audio) }
+            } catch {
+                failureMessage = message(for: error)
+            }
+        } else if isActive(snapshot.phase) {
+            _ = cancel(bookID: bookID, transferID: snapshot.id, digest: snapshot.audio?.sourceDigest)
+        }
     }
 
     func cancel(_ snapshot: WatchTransferSnapshot) {
@@ -113,6 +124,13 @@ final class PhoneWatchTransfers {
         if ledger?.isCancelled(bookID: bookID, transferID: transferID) == true { return nil }
         if let current = snapshot(for: bookID) {
             if current.id == transferID { return nil }
+            if current.problem == .openIPhone && UIApplication.shared.applicationState == .background {
+                return .cannotPrepare
+            }
+            if current.problem == .transferInterrupted && outstandingTransfers()[current.id] != nil {
+                failureMessage = "The previous transfer is still finishing. Try again in a moment."
+                return .transferUnavailable
+            }
             if isActive(current.phase) {
                 failureMessage = "A download for this audiobook is already in progress."
                 return .transferUnavailable
@@ -151,7 +169,7 @@ final class PhoneWatchTransfers {
         )
         let artwork = book.coverImageData.map { downsampledCoverData($0, maxEdge: 72) }
             .flatMap { $0.count <= 16_384 ? $0 : nil }
-        backgroundTasks[transferID] = UIApplication.shared.beginBackgroundTask(withName: "Echoleaf Watch audiobook") {
+        let assertion = UIApplication.shared.beginBackgroundTask(withName: "Echoleaf Watch audiobook") {
             @Sendable [weak self] in
             // UIKit calls the expiration handler on the main thread. End
             // the assertion there, even if the encode is still unwinding.
@@ -159,6 +177,11 @@ final class PhoneWatchTransfers {
                 self?.expire(snapshot)
             }
         }
+        if assertion == .invalid && UIApplication.shared.applicationState == .background {
+            fail(snapshot, problem: .openIPhone)
+            return .cannotPrepare
+        }
+        backgroundTasks[transferID] = assertion
         preparations[transferID] = Task { [weak self] in
             await self?.prepare(snapshot, source: source, timeline: timeline, artwork: artwork)
         }
@@ -184,6 +207,7 @@ final class PhoneWatchTransfers {
             try checkSource(source, for: bookID)
             guard let current = self.snapshot(for: bookID), current.id == id, current.phase == .preparing else { return }
             try update(current, audio: identity, phase: .preparing, progress: 0.04)
+            try prepareStagingDirectory()
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
 
             async let maps = PhoneWatchTimeline.load(timeline)
@@ -273,7 +297,7 @@ final class PhoneWatchTransfers {
         preparations[transferID]?.cancel()
         endBackgroundTask(transferID)
         #if !targetEnvironment(simulator)
-        for transfer in WCSession.default.outstandingFileTransfers where metadata(for: transfer)?.transferID == transferID {
+        for transfer in outstandingTransfers()[transferID] ?? [] {
             transfer.cancel()
         }
         if current.phase != .preparing {
@@ -282,7 +306,7 @@ final class PhoneWatchTransfers {
             flushCancellations()
         }
         #endif
-        if preparations[transferID] == nil { removeOutgoing(transferID) }
+        removeOutgoingIfUnused(transferID)
         return true
     }
 
@@ -291,8 +315,7 @@ final class PhoneWatchTransfers {
         preparations[snapshot.id]?.cancel()
         guard let current = self.snapshot(for: snapshot.book.id), current.id == snapshot.id,
               current.phase == .preparing else { return }
-        failureMessage = "Keep Echoleaf open on iPhone while it prepares this audiobook, then try again."
-        fail(current)
+        fail(current, problem: .openIPhone)
     }
 
     private func endBackgroundTask(_ id: UUID) {
@@ -303,88 +326,57 @@ final class PhoneWatchTransfers {
     func activationChanged() {
         #if !targetEnvironment(simulator)
         guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
+        missingSince.removeAll()
         let outstanding = outstandingTransfers()
         for snapshot in snapshots {
             switch snapshot.phase {
             case .preparing:
-                if preparations[snapshot.id] == nil { fail(snapshot); removeOutgoing(snapshot.id) }
-            case .transferring:
-                if outstanding[snapshot.id] == nil {
-                    resumeHandoff(snapshot)
+                if preparations[snapshot.id] == nil {
+                    fail(snapshot, problem: .openIPhone)
+                    removeOutgoingIfUnused(snapshot.id)
                 }
+            case .transferring:
+                // A completed transfer can disappear from this list before
+                // its delegate callback or install receipt reaches us.
+                break
             case .installing:
-                removeOutgoing(snapshot.id)
+                removeOutgoingIfUnused(snapshot.id)
             case .cancelled:
                 if let identity = snapshot.audio {
                     pendingCancels[snapshot.id] = .cancel(
                         bookID: snapshot.book.id, transferID: snapshot.id, sourceDigest: identity.sourceDigest
                     )
                 }
-                outstanding[snapshot.id]?.cancel()
-                removeOutgoing(snapshot.id)
+                for transfer in outstanding[snapshot.id] ?? [] { transfer.cancel() }
+                removeOutgoingIfUnused(snapshot.id)
+            case .removed, .sourceChanged:
+                if let audio = snapshot.audio { Self.cancelQueuedCheckpoints(for: audio) }
+                removeOutgoingIfUnused(snapshot.id)
             case .installed, .failed:
-                outstanding[snapshot.id]?.cancel()
-                removeOutgoing(snapshot.id)
+                removeOutgoingIfUnused(snapshot.id)
             }
         }
-        removeOrphanDirectories(keeping: Set(outstanding.keys).union(preparations.keys).union(reconciling))
+        let transferring = snapshots.filter { $0.phase == .transferring }.map(\.id)
+        removeOrphanDirectories(keeping: Set(outstanding.keys).union(preparations.keys).union(transferring))
         persistCancels()
         flushCancellations()
-        if !outstanding.isEmpty { startMonitoring() }
-        #endif
-    }
-
-    private func resumeHandoff(_ snapshot: WatchTransferSnapshot) {
-        #if !targetEnvironment(simulator)
-        let id = snapshot.id
-        let bookID = snapshot.book.id
-        let url = transferDirectory(id).appendingPathComponent("audiobook.echoleafwatch")
-        guard reconciling.insert(id).inserted else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            defer { reconciling.remove(id) }
-            do {
-                guard let identity = snapshot.audio, let source = listening.currentSource(for: bookID),
-                      FileManager.default.fileExists(atPath: url.path),
-                      try await identities.resolve(bookID: bookID, source: source) == identity else {
-                    throw PhoneWatchFileError.sourceChanged
-                }
-                let manifest = try await Task.detached(priority: .utility) {
-                    try WatchDownloadPackage.readManifest(from: url)
-                }.value
-                guard manifest.metadata == WatchDownloadMetadata(
-                    transferID: id, audio: identity, generation: snapshot.generation
-                ) else { throw PhoneWatchFileError.sourceChanged }
-                try checkSource(source, for: bookID)
-                guard self.snapshot(for: bookID)?.phase == .transferring,
-                      ledger?.accepts(transferID: id, audio: identity, generation: snapshot.generation) == true,
-                      outstandingTransfers()[id] == nil else { return }
-                guard canSend else { throw AvailabilityError.watchUnavailable }
-                // No OS transfer survives. Re-enqueue the already verified
-                // package with the same ID; installation of that ID is
-                // idempotent and the watch can re-send its receipt.
-                WCSession.default.transferFile(url, metadata: manifest.metadata.dictionary)
-                startMonitoring()
-            } catch {
-                guard let current = self.snapshot(for: bookID), current.id == id, current.phase == .transferring else { return }
-                failureMessage = message(for: error)
-                fail(current)
-                removeOutgoing(id)
-            }
-        }
+        if !transferring.isEmpty || !outstanding.isEmpty { startMonitoring() }
         #endif
     }
 
     func didFinish(_ metadata: WatchDownloadMetadata, errorMessage: String?) {
         let id = metadata.transferID
-        defer { removeOutgoing(id) }
+        defer { removeOutgoingIfUnused(id) }
         guard let current = snapshot(for: metadata.audio.bookID), current.id == id,
               current.generation == metadata.generation, current.audio == metadata.audio,
-              isActive(current.phase) else { return }
+              current.phase == .transferring || current.problem == .transferInterrupted else { return }
         if let errorMessage {
+            guard WCSession.default.activationState == .activated, outstandingTransfers()[id] == nil else { return }
+            missingSince[id] = nil
             failureMessage = errorMessage
-            fail(current)
+            fail(current, problem: .transferInterrupted)
         } else {
+            missingSince[id] = nil
             try? update(current, phase: .installing, progress: 0.95)
         }
     }
@@ -398,7 +390,16 @@ final class PhoneWatchTransfers {
                     if result == .failed { failureMessage = "Apple Watch couldn’t install the audiobook. Check its available storage and try again." }
                     reloadSnapshots()
                 }
-                removeOutgoing(transferID)
+                removeOutgoingIfUnused(transferID)
+            } catch {
+                failureMessage = message(for: error)
+            }
+        case .removed(let audio, let transferID):
+            do {
+                guard try ledger?.apply(event) == true else { return }
+                reloadSnapshots()
+                Self.cancelQueuedCheckpoints(for: audio)
+                removeOutgoingIfUnused(transferID)
             } catch {
                 failureMessage = message(for: error)
             }
@@ -439,6 +440,18 @@ final class PhoneWatchTransfers {
         #endif
     }
 
+    private static func cancelQueuedCheckpoints(for audio: WatchAudioIdentity) {
+        #if !targetEnvironment(simulator)
+        guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
+        for transfer in WCSession.default.outstandingUserInfoTransfers {
+            guard let data = transfer.userInfo[WatchOfflineEvent.userInfoKey] as? Data,
+                  case .checkpoint(let position) = try? WatchRemoteProtocol.decode(WatchOfflineEvent.self, from: data),
+                  position.audio == audio else { continue }
+            transfer.cancel()
+        }
+        #endif
+    }
+
     private func startMonitoring() {
         guard monitor == nil else { return }
         monitor = Task { [weak self] in
@@ -453,24 +466,45 @@ final class PhoneWatchTransfers {
 
     @discardableResult
     func readTransferProgress() -> Bool {
+        #if targetEnvironment(simulator)
+        return false
+        #else
         guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return false }
+        let now = ContinuousClock.now
         let outstanding = outstandingTransfers()
         for snapshot in snapshots where snapshot.phase == .transferring {
-            guard let transfer = outstanding[snapshot.id], let metadata = metadata(for: transfer),
-                  metadata.generation == snapshot.generation, metadata.audio == snapshot.audio else { continue }
-            let fraction = 0.50 + min(1, max(0, transfer.progress.fractionCompleted)) * 0.44
-            if fraction > snapshot.progress + 0.005 { try? update(snapshot, phase: .transferring, progress: fraction) }
+            let transfers = outstanding[snapshot.id, default: []].filter {
+                let fields = metadata(for: $0)
+                return fields?.generation == snapshot.generation && fields?.audio == snapshot.audio
+            }
+            guard let progress = transfers.map({ $0.progress.fractionCompleted }).max() else {
+                let firstMissing = missingSince[snapshot.id] ?? now
+                missingSince[snapshot.id] = firstMissing
+                if now - firstMissing >= .seconds(20) {
+                    fail(snapshot, problem: .transferInterrupted)
+                    removeOutgoingIfUnused(snapshot.id)
+                }
+                continue
+            }
+            missingSince[snapshot.id] = nil
+            let fraction = 0.50 + min(1, max(0, progress)) * 0.44
+            if fraction > snapshot.progress + 0.005 {
+                try? update(snapshot, phase: .transferring, progress: fraction)
+            }
         }
-        return !outstanding.isEmpty
+        for id in pendingCleanup where outstanding[id] == nil { removeOutgoingIfUnused(id) }
+        missingSince = missingSince.filter { id, _ in snapshots.contains { $0.id == id && $0.phase == .transferring } }
+        return !outstanding.isEmpty || snapshots.contains { $0.phase == .transferring }
+        #endif
     }
 
-    private func outstandingTransfers() -> [UUID: WCSessionFileTransfer] {
+    private func outstandingTransfers() -> [UUID: [WCSessionFileTransfer]] {
         #if targetEnvironment(simulator)
         return [:]
         #else
-        guard WCSession.default.activationState == .activated else { return [:] }
+        guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return [:] }
         return WCSession.default.outstandingFileTransfers.reduce(into: [:]) { result, transfer in
-            if let metadata = metadata(for: transfer) { result[metadata.transferID] = transfer }
+            if let metadata = metadata(for: transfer) { result[metadata.transferID, default: []].append(transfer) }
         }
         #endif
     }
@@ -487,20 +521,21 @@ final class PhoneWatchTransfers {
         }
     }
 
-    private func fail(_ snapshot: WatchTransferSnapshot) {
+    private func fail(_ snapshot: WatchTransferSnapshot, problem: WatchTransferProblem? = nil) {
         do {
-            try update(snapshot, phase: .failed, progress: snapshot.progress)
+            try update(snapshot, phase: .failed, progress: snapshot.progress, problem: problem)
         } catch {
             logger.error("Saving failed Watch transfer state failed: \(error.localizedDescription, privacy: .private)")
         }
     }
 
     private func update(
-        _ snapshot: WatchTransferSnapshot, audio: WatchAudioIdentity? = nil, phase: WatchTransferPhase, progress: Double
+        _ snapshot: WatchTransferSnapshot, audio: WatchAudioIdentity? = nil, phase: WatchTransferPhase,
+        progress: Double, problem: WatchTransferProblem? = nil
     ) throws {
         if try ledger?.update(WatchTransferSnapshot(
             id: snapshot.id, generation: snapshot.generation, audio: audio ?? snapshot.audio,
-            book: snapshot.book, phase: phase, progress: progress
+            book: snapshot.book, phase: phase, progress: progress, problem: problem
         )) == true {
             reloadSnapshots()
         }
@@ -510,12 +545,35 @@ final class PhoneWatchTransfers {
 
     private func transferDirectory(_ id: UUID) -> URL { outgoing.appendingPathComponent(id.uuidString, isDirectory: true) }
 
-    private func removeOutgoing(_ id: UUID) { try? FileManager.default.removeItem(at: transferDirectory(id)) }
+    private func prepareStagingDirectory() throws {
+        var staging = outgoing
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        var resources = URLResourceValues()
+        resources.isExcludedFromBackup = true
+        try staging.setResourceValues(resources)
+    }
+
+    private func removeOutgoingIfUnused(_ id: UUID) {
+        guard preparations[id] == nil else { return }
+        let directory = transferDirectory(id)
+        #if !targetEnvironment(simulator)
+        guard WCSession.isSupported(), WCSession.default.activationState == .activated,
+              !WCSession.default.outstandingFileTransfers.contains(where: {
+                  metadata(for: $0)?.transferID == id ||
+                      $0.file.fileURL.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL
+              }) else {
+            pendingCleanup.insert(id)
+            return
+        }
+        #endif
+        pendingCleanup.remove(id)
+        try? FileManager.default.removeItem(at: directory)
+    }
 
     private func removeOrphanDirectories(keeping: Set<UUID>) {
         guard let children = try? FileManager.default.contentsOfDirectory(at: outgoing, includingPropertiesForKeys: nil) else { return }
         for url in children {
-            if let id = UUID(uuidString: url.lastPathComponent), !keeping.contains(id) { removeOutgoing(id) }
+            if let id = UUID(uuidString: url.lastPathComponent), !keeping.contains(id) { removeOutgoingIfUnused(id) }
         }
     }
 

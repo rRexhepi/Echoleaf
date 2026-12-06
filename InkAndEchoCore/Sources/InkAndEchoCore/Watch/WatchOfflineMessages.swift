@@ -25,6 +25,7 @@ public enum WatchOfflineEvent: Codable, Equatable, Sendable {
     public static let userInfoKey = "watchOfflineEvent"
 
     case installResult(audio: WatchAudioIdentity, transferID: UUID, result: WatchInstallResult)
+    case removed(audio: WatchAudioIdentity, transferID: UUID)
     case cancel(bookID: UUID, transferID: UUID, sourceDigest: String? = nil)
     case checkpoint(WatchListeningPosition)
     case acknowledgement(WatchListeningAcknowledgement)

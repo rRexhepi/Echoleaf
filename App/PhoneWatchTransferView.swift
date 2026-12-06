@@ -55,10 +55,21 @@ struct PhoneWatchTransferSheet: ViewModifier {
         case .installed:
             Label("Available on Apple Watch", systemImage: "checkmark.circle")
             if let message = transfers.failureMessage { Text(message).foregroundStyle(.secondary) }
-        case .failed, .cancelled:
-            Text(transfers.failureMessage ?? label(for: transfer.phase))
+            Button("Send Again") { transfers.retry(transfer.book.id) }
+        case .failed, .cancelled, .removed, .sourceChanged:
+            Text(transfers.failureMessage ?? message(for: transfer))
                 .foregroundStyle(.secondary)
-            Button("Try Again") { transfers.retry(transfer.book.id) }
+            Button(transfer.phase == .removed || transfer.phase == .sourceChanged ? "Send to Watch" : "Try Again") {
+                transfers.retry(transfer.book.id)
+            }
+        }
+    }
+
+    private func message(for transfer: WatchTransferSnapshot) -> String {
+        switch transfer.problem {
+        case .openIPhone: "Try again and leave Echoleaf open on iPhone while it prepares the audiobook."
+        case .transferInterrupted: "The audiobook transfer was interrupted. Try sending it again."
+        case nil: label(for: transfer.phase)
         }
     }
 
@@ -70,6 +81,8 @@ struct PhoneWatchTransferSheet: ViewModifier {
         case .installed: "Available on Apple Watch"
         case .failed: "The audiobook couldn’t be sent. Try again."
         case .cancelled: "Download Cancelled"
+        case .removed: "Removed from Apple Watch"
+        case .sourceChanged: "The audiobook changed on iPhone. Send the new version to Apple Watch."
         }
     }
 }

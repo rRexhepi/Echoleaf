@@ -49,7 +49,8 @@ struct WatchOfflineTransferTests {
 
         let events: [WatchOfflineEvent] = [
             .checkpoint(position), .acknowledgement(ack), .cancel(bookID: book.id, transferID: transfer),
-            .installResult(audio: audio, transferID: transfer, result: .installed)
+            .installResult(audio: audio, transferID: transfer, result: .installed),
+            .removed(audio: audio, transferID: transfer)
         ]
         for event in events {
             let packet = try WatchRemoteProtocol.encode(event)
@@ -136,9 +137,68 @@ struct WatchOfflineTransferTests {
         #expect(ledger.accepts(transferID: replacement, audio: otherAudio, generation: 4))
     }
 
+    @Test func backgroundExpirationPersistsGuidanceAndPermitsFreshRetry() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("transfers.json")
+        var ledger = try WatchTransferLedger(fileURL: file)
+        let id = UUID()
+        #expect(try ledger.begin(snapshot(id, 1, audio, .preparing)))
+        #expect(try ledger.update(snapshot(id, 1, audio, .failed, 0.2)))
+        // Earlier ledgers and the Watch's local failed states lack a reason.
+        ledger = try WatchTransferLedger(fileURL: file)
+        #expect(ledger.snapshot(for: book.id)?.problem == nil)
+        #expect(try ledger.update(snapshot(id, 1, audio, .failed, 0.2, problem: .openIPhone)))
+
+        ledger = try WatchTransferLedger(fileURL: file)
+        #expect(ledger.snapshot(for: book.id)?.problem == .openIPhone)
+        #expect(try !ledger.update(snapshot(id, 1, audio, .failed, 0.2)))
+        #expect(try !ledger.apply(.installResult(audio: audio, transferID: id, result: .installed)))
+        #expect(try !ledger.begin(snapshot(id, 2, nil, .preparing)))
+        #expect(try ledger.begin(snapshot(UUID(), 2, nil, .preparing)))
+        #expect(ledger.snapshot(for: book.id)?.problem == nil)
+    }
+
+    @Test func removalFencesLateReceiptsAndDoesNotChangeOtherTransfers() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("transfers.json")
+        var ledger = try WatchTransferLedger(fileURL: file)
+        let id = UUID()
+        #expect(try ledger.begin(snapshot(id, 1, audio, .transferring, 0.5)))
+        #expect(try !ledger.apply(.removed(audio: otherAudio, transferID: id)))
+        #expect(try !ledger.apply(.removed(audio: audio, transferID: UUID())))
+        #expect(try ledger.apply(.removed(audio: audio, transferID: id)))
+
+        ledger = try WatchTransferLedger(fileURL: file)
+        #expect(ledger.snapshot(for: book.id)?.phase == .removed)
+        #expect(try !ledger.apply(.installResult(audio: audio, transferID: id, result: .installed)))
+        #expect(try ledger.begin(snapshot(UUID(), 2, audio, .installed)))
+        #expect(try !ledger.apply(.removed(audio: audio, transferID: id)))
+        #expect(ledger.snapshot(for: book.id)?.phase == .installed)
+    }
+
+    @Test func onlyAnInterruptedHandoffCanRecoverViaLateDelivery() throws {
+        var ledger = WatchTransferLedger()
+        let id = UUID()
+        #expect(try ledger.begin(snapshot(id, 1, audio, .transferring, 0.6)))
+        #expect(try ledger.update(snapshot(id, 1, audio, .failed, 0.6, problem: .transferInterrupted)))
+        #expect(try !ledger.update(snapshot(id, 1, audio, .transferring, 0.8)))
+        #expect(try ledger.update(snapshot(id, 1, audio, .installing, 0.95)))
+        #expect(ledger.snapshot(for: book.id)?.problem == nil)
+        #expect(try !ledger.update(snapshot(id, 1, audio, .transferring, 0.96)))
+        #expect(try ledger.apply(.installResult(audio: audio, transferID: id, result: .installed)))
+        #expect(try ledger.update(snapshot(id, 1, audio, .sourceChanged)))
+        #expect(try !ledger.apply(.installResult(audio: audio, transferID: id, result: .installed)))
+        #expect(try ledger.apply(.removed(audio: audio, transferID: id)))
+        #expect(ledger.snapshot(for: book.id)?.phase == .removed)
+    }
+
     private func snapshot(
-        _ id: UUID, _ generation: UInt64, _ audio: WatchAudioIdentity?, _ phase: WatchTransferPhase, _ progress: Double = 0
+        _ id: UUID, _ generation: UInt64, _ audio: WatchAudioIdentity?, _ phase: WatchTransferPhase,
+        _ progress: Double = 0, problem: WatchTransferProblem? = nil
     ) -> WatchTransferSnapshot {
-        WatchTransferSnapshot(id: id, generation: generation, audio: audio, book: book, phase: phase, progress: progress)
+        WatchTransferSnapshot(id: id, generation: generation, audio: audio, book: book, phase: phase, progress: progress,
+                              problem: problem)
     }
 }

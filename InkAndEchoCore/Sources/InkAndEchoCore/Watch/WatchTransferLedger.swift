@@ -1,12 +1,12 @@
 import Foundation
 
 public enum WatchTransferPhase: String, Codable, Equatable, Sendable {
-    case preparing, transferring, installing, installed, failed, cancelled
+    case preparing, transferring, installing, installed, failed, cancelled, removed, sourceChanged
 
     public var isTerminal: Bool {
         switch self {
         case .preparing, .transferring, .installing: false
-        case .installed, .failed, .cancelled: true
+        case .installed, .failed, .cancelled, .removed, .sourceChanged: true
         }
     }
 
@@ -16,8 +16,13 @@ public enum WatchTransferPhase: String, Codable, Equatable, Sendable {
         case .transferring: 1
         case .installing: 2
         case .installed, .failed, .cancelled: 3
+        case .removed, .sourceChanged: 4
         }
     }
+}
+
+public enum WatchTransferProblem: String, Codable, Equatable, Sendable {
+    case openIPhone, transferInterrupted
 }
 
 public struct WatchTransferSnapshot: Codable, Equatable, Identifiable, Sendable {
@@ -27,10 +32,11 @@ public struct WatchTransferSnapshot: Codable, Equatable, Identifiable, Sendable 
     public let book: WatchBookSummary
     public let phase: WatchTransferPhase
     public let progress: Double
+    public let problem: WatchTransferProblem?
 
     public init(
         id: UUID, generation: UInt64, audio: WatchAudioIdentity?, book: WatchBookSummary,
-        phase: WatchTransferPhase, progress: Double = 0
+        phase: WatchTransferPhase, progress: Double = 0, problem: WatchTransferProblem? = nil
     ) {
         self.id = id
         self.generation = generation
@@ -38,16 +44,37 @@ public struct WatchTransferSnapshot: Codable, Equatable, Identifiable, Sendable 
         self.book = book
         self.phase = phase
         self.progress = phase == .installed ? 1 : progress
+        self.problem = problem
     }
 
     fileprivate var isValid: Bool {
-        guard generation > 0, (0...1).contains(progress) else { return false }
+        guard generation > 0, (0...1).contains(progress), problem == nil || phase == .failed else { return false }
         if let audio { return audio.isValid && audio.bookID == book.id }
         return phase == .preparing || phase == .failed || phase == .cancelled
     }
 
-    fileprivate func updated(phase: WatchTransferPhase, progress: Double) -> Self {
-        Self(id: id, generation: generation, audio: audio, book: book, phase: phase, progress: progress)
+    fileprivate func updated(phase: WatchTransferPhase, progress: Double, problem: WatchTransferProblem? = nil) -> Self {
+        Self(id: id, generation: generation, audio: audio, book: book, phase: phase, progress: progress, problem: problem)
+    }
+
+    fileprivate func canAdvance(to next: Self) -> Bool {
+        if phase == .failed && next.phase == .failed {
+            return problem == nil && next.problem != nil
+        }
+        if phase == .failed && problem == .transferInterrupted && (next.phase == .installing || next.phase == .installed) {
+            return true
+        }
+        switch next.phase {
+        case .removed:
+            // A removal is proof that this exact file existed, even when the
+            // removal arrives before its install receipt.
+            return phase == .transferring || phase == .installing || phase == .installed || phase == .sourceChanged ||
+                (phase == .failed && problem == .transferInterrupted)
+        case .sourceChanged:
+            return phase == .installed || phase == .installing || (phase == .failed && problem == .transferInterrupted)
+        default:
+            return !phase.isTerminal && next.phase.order >= phase.order
+        }
     }
 }
 
@@ -125,9 +152,10 @@ public struct WatchTransferLedger: Sendable {
     public mutating func update(_ snapshot: WatchTransferSnapshot) throws -> Bool {
         guard snapshot.isValid, let current = self.snapshot(for: snapshot.book.id),
               current.id == snapshot.id, current.generation == snapshot.generation,
-              !current.phase.isTerminal, snapshot.phase.order >= current.phase.order,
+              current.canAdvance(to: snapshot),
               current.audio == nil || current.audio == snapshot.audio else { return false }
-        let nextSnapshot = snapshot.updated(phase: snapshot.phase, progress: max(current.progress, snapshot.progress))
+        let nextSnapshot = snapshot.updated(phase: snapshot.phase, progress: max(current.progress, snapshot.progress),
+                                            problem: snapshot.problem)
         guard nextSnapshot != current else { return false }
         var next = state
         next.latest[snapshot.book.id] = nextSnapshot
@@ -150,6 +178,9 @@ public struct WatchTransferLedger: Sendable {
             case .cancelled: phase = .cancelled
             }
             return try update(current.updated(phase: phase, progress: current.progress))
+        case .removed(let audio, let id):
+            guard let current = snapshot(for: audio.bookID), current.id == id, current.audio == audio else { return false }
+            return try update(current.updated(phase: .removed, progress: current.progress))
         case .cancel(let bookID, let id, let digest):
             return try cancel(bookID: bookID, transferID: id, sourceDigest: digest)
         case .checkpoint, .acknowledgement:

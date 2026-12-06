@@ -169,11 +169,20 @@ final class PhoneWatchListeningSync {
     func receive(_ position: WatchListeningPosition) async -> WatchListeningAcknowledgement? {
         guard position.isValid, position.deviceID != ledger?.deviceID else { return nil }
         let bookID = position.audio.bookID
-        guard let source = currentSource(for: bookID) else { return nil }
+        let acknowledgement = WatchListeningAcknowledgement(position)
         do {
+            // An absent attachment record or a verified different digest is
+            // conclusive. A lookup or file read error can be temporary.
+            var descriptor = FetchDescriptor<Book>(predicate: #Predicate<Book> { $0.id == bookID })
+            descriptor.fetchLimit = 1
+            guard let before = try context.fetch(descriptor).first, before.audiobookFileURL != nil else {
+                return acknowledgement
+            }
+            guard let source = before.resolvedAudiobookURL.flatMap(PhoneWatchAudioSource.init) else { return nil }
             let identity = try await identities.resolve(bookID: bookID, source: source)
-            guard identity == position.audio, currentSource(for: bookID) == source,
-                  let book = context.book(withID: bookID),
+            guard currentSource(for: bookID) == source else { return nil }
+            guard identity == position.audio else { return acknowledgement }
+            guard let book = context.book(withID: bookID),
                   book.totalDurationSeconds <= 0 || position.seconds <= book.totalDurationSeconds + 1 else { return nil }
             let matchingCheckpoint = lastLocal?.audio == identity ? lastLocal?.seconds : nil
             if let settled = matchingCheckpoint ?? pending[bookID]?.seconds {
@@ -190,7 +199,7 @@ final class PhoneWatchListeningSync {
             if let winner = ledger?.position(for: identity), winner.deviceID != ledger?.deviceID {
                 try apply(winner, to: book, source: source)
             }
-            return WatchListeningAcknowledgement(position)
+            return acknowledgement
         } catch {
             logger.error("Applying watch progress failed: \(error.localizedDescription, privacy: .private)")
             return nil

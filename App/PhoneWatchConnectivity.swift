@@ -152,7 +152,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         transfers.readTransferProgress()
         let replyIDs = Array(replyAcknowledgements.keys.prefix(24))
         let replies = replyIDs.compactMap { replyAcknowledgements.removeValue(forKey: $0) }
-        let allPositions = listening.pendingPositions.sorted { $0.audio.bookID.uuidString < $1.audio.bookID.uuidString }
+        let allPositions = transferablePositions.sorted { $0.audio.bookID.uuidString < $1.audio.bookID.uuidString }
         if positionBatchOffset >= allPositions.count { positionBatchOffset = 0 }
         let positions = Array(allPositions.dropFirst(positionBatchOffset).prefix(12))
         positionBatchOffset += positions.count
@@ -184,7 +184,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
             }
         case .acknowledgement(let acknowledgement):
             listening.acknowledge(acknowledgement)
-        case .installResult, .cancel:
+        case .installResult, .cancel, .removed:
             transfers.received(event)
             flushDurablePositions(force: true)
         }
@@ -195,12 +195,21 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         let now = ContinuousClock.now
         guard force || (lastDurableFlush.map { now - $0 >= .seconds(30) } ?? true) else { return }
         lastDurableFlush = now
+        for position in transferablePositions {
+            PhoneWatchTransfers.enqueue(.checkpoint(position))
+        }
+        #endif
+    }
+
+    private var transferablePositions: [WatchListeningPosition] {
+        #if targetEnvironment(simulator)
+        // Local fixture installs have no phone-side WatchConnectivity receipt.
+        return listening.pendingPositions
+        #else
         let installed = Set(transfers.snapshots.compactMap {
             ($0.phase == .installed || $0.phase == .installing) ? $0.audio : nil
         })
-        for position in listening.pendingPositions where installed.contains(position.audio) {
-            PhoneWatchTransfers.enqueue(.checkpoint(position))
-        }
+        return listening.pendingPositions.filter { installed.contains($0.audio) }
         #endif
     }
 
