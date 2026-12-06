@@ -14,12 +14,13 @@ import 'onboarding/onboarding_screen.dart';
 import 'reader/page_turn_mode.dart';
 import 'reader/read_along_tracker.dart';
 import 'reader/reader_screen.dart';
+import 'reader/reader_settings.dart';
 import 'state/library_store.dart';
 import 'theme.dart';
 import 'whisper/transcription_model.dart';
 import 'whisper/whisper_config.dart';
 
-const _kThemePref = 'inkandecho.theme';
+const _kThemePref = kLegacyAppThemePref;
 const _kLastBookPref = 'inkandecho.lastOpenedBookID';
 const _kOnboardedPref = 'inkandecho.hasCompletedOnboarding';
 const _kHighlightColorPref = 'inkandecho.defaultHighlightColor';
@@ -62,6 +63,7 @@ Future<void> saveTranscriptionModel(
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  registerBundledFontLicenses();
   final store = LibraryStore();
   final audio = await initPlatformAudio(
     store: store,
@@ -118,6 +120,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
   @override
   void initState() {
     super.initState();
+    registerBundledFontLicenses();
     _ownsStore = widget.store == null;
     _store = widget.store ?? LibraryStore();
     _bootstrap();
@@ -147,6 +150,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     _swipeToFlipEnabled = prefs?.getBool(_kSwipeToFlipPref) ?? !isDesktop;
     _readAlongMode = loadReadAlongMode(prefs);
     activeReadAlongMode.value = _readAlongMode;
+    activeReaderSettings.value = loadReaderSettings(prefs);
     _transcriptionPerformance = loadTranscriptionPerformance(prefs);
     activeTranscriptionPerformance.value = _transcriptionPerformance;
     _transcriptionModel = loadTranscriptionModel(prefs);

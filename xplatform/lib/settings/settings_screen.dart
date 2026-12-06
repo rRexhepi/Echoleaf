@@ -7,6 +7,7 @@ import '../annotations/annotation_types.dart';
 import '../main.dart' show AppThemeChoice;
 import '../reader/page_turn_mode.dart';
 import '../reader/read_along_tracker.dart';
+import '../reader/reader_settings.dart';
 import '../theme.dart';
 import '../whisper/transcription_model.dart';
 import '../whisper/whisper_config.dart';
@@ -379,6 +380,24 @@ class SettingsScreen extends StatelessWidget {
             subtitle: Text(
               'Audiobook + ebook sync reader. Cross-platform port from the Apple build.',
             ),
+          ),
+          AppListTile(
+            title: const Text('Licences'),
+            subtitle: const Text(
+              'Open-source software and bundled font licences (SIL OFL 1.1).',
+            ),
+            trailing: Icon(
+              Icons.chevron_right,
+              size: 18,
+              color: colors.inkMuted,
+            ),
+            onTap: () {
+              registerBundledFontLicenses();
+              showLicensePage(
+                context: context,
+                applicationName: 'Echoleaf',
+              );
+            },
           ),
           const SizedBox(height: 8),
           const AppSectionHeader('Support'),
