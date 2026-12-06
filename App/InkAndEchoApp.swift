@@ -15,6 +15,9 @@ struct InkAndEchoApp: App {
     /// `ReaderView` and the library mini-player read this one instance.
     @State private var audio = AudioCoordinator()
     @State private var tipJar = TipJar()
+    #if targetEnvironment(macCatalyst)
+    @State private var fileOpenRouter = MacFileOpenRouter()
+    #endif
     /// Drives the one-time "library was reset" notice. Set in `onAppear`
     /// from the static below, which `makeContainer()` fills only on the
     /// launch where recovery actually happened.
@@ -38,6 +41,11 @@ struct InkAndEchoApp: App {
                     .environment(audio)
                     .environment(tipJar)
             }
+            #if targetEnvironment(macCatalyst)
+            .environment(fileOpenRouter)
+            .onOpenURL { fileOpenRouter.send($0) }
+            .frame(minWidth: 700, minHeight: 520)
+            #endif
             .onAppear {
                 applyTheme(theme)
                 showStoreRecoveryNotice = Self.storeRecoveryBackupURL != nil
@@ -53,6 +61,13 @@ struct InkAndEchoApp: App {
             }
         }
         .modelContainer(container)
+        #if targetEnvironment(macCatalyst)
+        .defaultSize(width: 1000, height: 700)
+        .windowResizability(.contentMinSize)
+        .commands { MacCommands() }
+        #else
+        .commands { IPadSettingsCommands() }
+        #endif
     }
 
     /// The only place a ModelContainer is constructed. Versioned (V1 = as

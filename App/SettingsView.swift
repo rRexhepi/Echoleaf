@@ -2,6 +2,12 @@ import SwiftUI
 import StoreKit
 import InkAndEchoCore
 
+enum SupportLinks {
+    static let privacy = URL(string: "https://rrexhepi.github.io/echoleaf-app/privacy.html")!
+    static let report = URL(string: "https://github.com/rRexhepi/echoleaf-app/issues")!
+    static let email = URL(string: "mailto:rexhep.rexhepi.5@gmail.com?subject=Echoleaf%20feedback")!
+}
+
 enum ThemeChoice: String, CaseIterable, Identifiable {
     case system
     case light
@@ -190,15 +196,15 @@ struct SettingsView: View {
                     }
                     .tint(Theme.accent)
                 }
-                Link(destination: URL(string: "https://rrexhepi.github.io/echoleaf-app/privacy.html")!) {
+                Link(destination: SupportLinks.privacy) {
                     Label("Privacy Policy", systemImage: "hand.raised")
                 }
                 .tint(Theme.accent)
-                Link(destination: URL(string: "https://github.com/rRexhepi/echoleaf-app/issues")!) {
+                Link(destination: SupportLinks.report) {
                     Label("Report a problem", systemImage: "ladybug")
                 }
                 .tint(Theme.accent)
-                Link(destination: URL(string: "mailto:rexhep.rexhepi.5@gmail.com?subject=Echoleaf%20feedback")!) {
+                Link(destination: SupportLinks.email) {
                     Label("Email the developer", systemImage: "envelope")
                 }
                 .tint(Theme.accent)
