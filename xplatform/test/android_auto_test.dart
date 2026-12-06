@@ -16,6 +16,7 @@ import 'package:ink_and_echo/reader/read_along_tracker.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
+import 'package:ink_and_echo/whisper/transcription_model.dart';
 import 'package:just_audio/just_audio.dart' as ja;
 
 class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
@@ -31,6 +32,8 @@ class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   int initSessionCalls = 0;
   final List<String> events = [];
   Completer<void>? pendingLoadGate;
+  Completer<void>? pendingSeekGate;
+  VoidCallback? onSeekStarted;
   final _readAlong = StreamController<Duration>.broadcast(sync: true);
   int readAlongListenCount = 0;
   int readAlongCancelCount = 0;
@@ -165,6 +168,12 @@ class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
     final maxSec = (_duration?.inMilliseconds ?? 1800000) / 1000.0;
     final clamped = seconds.clamp(0.0, maxSec);
     events.add('seek:${clamped.toStringAsFixed(1)}');
+    final gate = pendingSeekGate;
+    if (gate != null) {
+      pendingSeekGate = null;
+      onSeekStarted?.call();
+      await gate.future;
+    }
     _position = Duration(milliseconds: (clamped * 1000).round());
     notifyListeners();
   }
@@ -905,6 +914,279 @@ void main() {
       expect(await second, isTrue);
       expect(coordinator.loadedBookId, 'book_b');
     });
+
+    test(
+      'switchToBook back to previous book during in-flight seek does not hit alreadyLoaded or leave state stuck',
+      () async {
+        final bookB = await _seedBook(
+          storage,
+          id: 'book_b',
+          title: 'Book B',
+          author: 'Author B',
+          currentAudioSeconds: 80.0,
+        );
+        await store.load();
+        final bookA = store.bookById('np_book')!;
+
+        // Load Book A first so _loadedBookId == 'np_book'.
+        expect(await coordinator.switchToBook(bookA, autoPlay: false), isTrue);
+        expect(coordinator.loadedBookId, 'np_book');
+        expect(player.currentPath, bookA.audioPath);
+
+        // Start switching to Book B and pause after loadFile completes, inside seekSeconds.
+        final seekStarted = Completer<void>();
+        final seekGate = Completer<void>();
+        player.onSeekStarted = () {
+          if (!seekStarted.isCompleted) seekStarted.complete();
+        };
+        player.pendingSeekGate = seekGate;
+
+        final switchToB = coordinator.switchToBook(bookB, autoPlay: true);
+        await seekStarted.future;
+        // Player now holds Book B's file (isReady == true) while _loadedBookId is still Book A.
+        expect(player.currentPath, bookB.audioPath);
+        expect(player.isReady, isTrue);
+        expect(coordinator.loadedBookId, 'np_book');
+
+        // Switch back to Book A before Book B finishes seeking.
+        final switchBackToA = coordinator.switchToBook(
+          bookA,
+          startSeconds: 45.0,
+          autoPlay: true,
+        );
+        seekGate.complete();
+
+        expect(await switchToB, isFalse);
+        expect(await switchBackToA, isTrue);
+        expect(coordinator.loadedBookId, 'np_book');
+        expect(player.currentPath, bookA.audioPath);
+        expect(player.position, const Duration(seconds: 45));
+        expect(player.isPlaying, isTrue);
+
+        // Persistence must still work (proving _activeSwitchGeneration is not stuck).
+        player.setPosition(const Duration(seconds: 62));
+        await coordinator.persistLoadedBookPosition(touchLastPlayedAt: true);
+        final persistedA = await storage.find('np_book');
+        expect(persistedA?.currentAudioSeconds, closeTo(62.0, 0.1));
+      },
+    );
+
+    test(
+      'browse/search does not latch car ownership; remote prepare/play latches paused protection until phone switches',
+      () async {
+        final bookB = await _seedBook(
+          storage,
+          id: 'book_b',
+          title: 'Second Book',
+          author: 'Author B',
+        );
+        await store.load();
+        final bookA = store.bookById('np_book')!;
+
+        // Phone loads and pauses Book A.
+        expect(await coordinator.presentBook(bookA), isTrue);
+        expect(coordinator.isMediaSessionActive, isFalse);
+
+        // External Android Auto browse & search alone must NOT latch car ownership.
+        await handler.getChildren(AudioService.browsableRootId);
+        await handler.getChildren(kBrowseLibraryId);
+        await handler.search('Moby');
+        expect(coordinator.isMediaSessionActive, isFalse);
+        expect(coordinator.preservesCurrentBook, isFalse);
+
+        // Because Book A is paused on phone and no remote playback happened,
+        // opening Book B on phone switches cleanly to Book B.
+        expect(await coordinator.presentBook(bookB), isTrue);
+        expect(coordinator.loadedBookId, 'book_b');
+
+        // Now remote Android Auto prepares/plays Book A, then pauses it.
+        await handler.playFromMediaId(bookMediaId('np_book'));
+        await handler.pause();
+        expect(player.isPlaying, isFalse);
+        expect(coordinator.isMediaSessionActive, isTrue);
+        expect(coordinator.preservesCurrentBook, isTrue);
+
+        // Opening Book B on phone keeps paused car-selected Book A protected.
+        expect(await coordinator.presentBook(bookB), isFalse);
+        expect(coordinator.loadedBookId, 'np_book');
+
+        // Explicit phone switch to Book B takes ownership and clears car latch.
+        expect(await coordinator.switchToBook(bookB, autoPlay: false), isTrue);
+        expect(coordinator.loadedBookId, 'book_b');
+        expect(coordinator.isMediaSessionActive, isFalse);
+        expect(coordinator.preservesCurrentBook, isFalse);
+      },
+    );
+
+    test(
+      'ensureLoaded clears shared future so explicit load reloads new books from disk',
+      () async {
+        final freshStore = LibraryStore(storage: storage);
+        addTearDown(freshStore.dispose);
+
+        await freshStore.ensureLoaded();
+        expect(freshStore.books.map((b) => b.id).toList(), ['np_book']);
+
+        await _seedBook(
+          storage,
+          id: 'added_later',
+          title: 'Added Later',
+          author: 'Author L',
+        );
+        await freshStore.load();
+        expect(
+          freshStore.books.map((b) => b.id).toSet(),
+          {'np_book', 'added_later'},
+        );
+      },
+    );
+
+    test(
+      'non-catalog store updates skip browse refresh and catalog bursts coalesce',
+      () async {
+        var now = DateTime.utc(2026, 12, 6, 12, 0, 0);
+        final notifications = <String>[];
+        final throttledHandler = EcholeafAudioHandler(
+          coordinator: coordinator,
+          isAndroid: true,
+          browseRefreshThrottle: const Duration(milliseconds: 50),
+          clock: () => now,
+          onNotifyChildrenChanged: (id) async => notifications.add(id),
+        );
+        addTearDown(throttledHandler.dispose);
+
+        // Non-catalog LibraryStore notifications (e.g. transcription model changes)
+        // must not trigger browse recomputation or notifications.
+        store.setTranscriptionModel(TranscriptionModel.fast);
+        store.setTranscriptionModel(TranscriptionModel.standard);
+        await Future<void>.delayed(Duration.zero);
+        expect(notifications, isEmpty);
+
+        // First real catalog change refreshes immediately (leading edge).
+        await _seedBook(
+          storage,
+          id: 'burst_1',
+          title: 'Burst One',
+          author: 'Author',
+        );
+        await store.load();
+        await Future<void>.delayed(Duration.zero);
+        expect(notifications, contains(kBrowseLibraryId));
+        notifications.clear();
+
+        // Two rapid catalog changes inside the 50ms window coalesce into one trailing refresh.
+        await _seedBook(
+          storage,
+          id: 'burst_2',
+          title: 'Burst Two',
+          author: 'Author',
+        );
+        await store.load();
+        await _seedBook(
+          storage,
+          id: 'burst_3',
+          title: 'Burst Three',
+          author: 'Author',
+        );
+        await store.load();
+        expect(notifications, isEmpty);
+
+        now = now.add(const Duration(milliseconds: 60));
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(
+          notifications.where((id) => id == kBrowseLibraryId).length,
+          1,
+        );
+      },
+    );
+
+    test(
+      'caches empty chapters for loaded book and reuses same-request chapters with duration enforcement on playFromMediaId',
+      () async {
+        final noChaptersBook = await _seedBook(
+          storage,
+          id: 'no_ch',
+          title: 'Unchaptered Book',
+          author: 'Author U',
+          lastPlayedAt: DateTime.utc(2026, 12, 6, 10),
+        );
+        final withChaptersBook = await _seedBook(
+          storage,
+          id: 'with_ch',
+          title: 'Chaptered Book',
+          author: 'Author C',
+          lastPlayedAt: DateTime.utc(2026, 12, 6, 11),
+        );
+        await store.load();
+
+        var embeddedReads = 0;
+        final fakePlayer = _FakePlayer()
+          ..setDuration(const Duration(seconds: 200));
+        final countingCoord = AudioCoordinator(
+          store: store,
+          player: fakePlayer,
+          chapterLoader: AudiobookChapterLoader(
+            storage: storage,
+            readEmbedded: (file) async {
+              embeddedReads++;
+              if (file.path == withChaptersBook.audioPath) {
+                return const [
+                  (title: 'First', startSeconds: 0.0),
+                  (title: 'Second', startSeconds: 90.0),
+                  // Beyond loaded 200s track duration — must be filtered once loaded.
+                  (title: 'Past End', startSeconds: 250.0),
+                ];
+              }
+              return const [];
+            },
+          ),
+        );
+        final countingHandler = EcholeafAudioHandler(
+          coordinator: countingCoord,
+          isAndroid: true,
+          onNotifyChildrenChanged: (_) async {},
+        );
+        addTearDown(() async {
+          await countingCoord.flushPendingPersistence();
+          await countingHandler.dispose();
+          countingCoord.dispose();
+        });
+
+        // 1. playFromMediaId for a chapter parses once, reuses that list for
+        // the switch, and enforces the loaded track's duration.
+        await countingHandler.playFromMediaId(
+          chapterMediaId(withChaptersBook.id, 1),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(countingCoord.loadedBookId, withChaptersBook.id);
+        expect(countingCoord.player.position, const Duration(seconds: 90));
+        expect(embeddedReads, 1);
+        expect(countingCoord.chapters.map((c) => c.title).toList(), [
+          'First',
+          'Second',
+        ]);
+
+        // Subsequent browse of Chapters for the loaded book reuses it without reparsing.
+        final loadedChapters = await countingHandler.getChildren(
+          kBrowseChaptersId,
+        );
+        expect(loadedChapters.map((c) => c.title).toList(), [
+          'First',
+          'Second',
+        ]);
+        expect(embeddedReads, 1);
+
+        // 2. Loaded book with empty chapter list caches the empty result.
+        embeddedReads = 0;
+        await countingCoord.switchToBook(noChaptersBook, autoPlay: false);
+        await Future<void>.delayed(Duration.zero);
+        expect(embeddedReads, 1);
+
+        expect(await countingHandler.getChildren(kBrowseChaptersId), isEmpty);
+        expect(await countingHandler.getChildren(kBrowseChaptersId), isEmpty);
+        expect(embeddedReads, 1);
+      },
+    );
   });
 
   group('Desktop platform guard', () {

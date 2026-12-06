@@ -178,6 +178,7 @@ class LibraryStore extends ChangeNotifier {
   bool _loaded = false;
   bool _disposed = false;
   bool _importing = false;
+  int _catalogRevision = 0;
   String? _lastError;
   TranscriptionModel _transcriptionModel;
 
@@ -213,6 +214,7 @@ class LibraryStore extends ChangeNotifier {
   List<StoredBook> get books => List.unmodifiable(_books);
   bool get isImporting => _importing;
   bool get isLoaded => _loaded;
+  int get catalogRevision => _catalogRevision;
   String? get lastError => _lastError;
   TranscriptionModel get transcriptionModel => _transcriptionModel;
 
@@ -268,10 +270,9 @@ class LibraryStore extends ChangeNotifier {
 
   /// Idempotent bootstrap for headless callers (such as Android Auto browse
   /// callbacks arriving before MainActivity boots) and UI callers alike.
-  Future<void> ensureLoaded() {
-    if (_loaded) return Future<void>.value();
-    return _loadFuture ??= load();
-  }
+  /// Delegates directly to [load] without overwriting `_loadFuture` so
+  /// subsequent explicit [load] calls always reload from disk.
+  Future<void> ensureLoaded() => _loaded ? Future<void>.value() : load();
 
   Future<void> load() {
     final inFlight = _loadFuture;
@@ -295,7 +296,8 @@ class LibraryStore extends ChangeNotifier {
       _lastError = 'Failed to load library: $e';
     }
     _loaded = true;
-    notifyListeners();
+    _catalogRevision++;
+    if (!_disposed) notifyListeners();
   }
 
   String get _ebookConvertBin =>
@@ -510,6 +512,7 @@ class LibraryStore extends ChangeNotifier {
       );
       await storage.save(book);
       _books.insert(0, book);
+      _catalogRevision++;
       return book;
     } on FileSystemException catch (e) {
       _lastError = 'Could not save this book to your library (${e.message}).';
@@ -939,12 +942,17 @@ class LibraryStore extends ChangeNotifier {
       source,
       attachedDurationSeconds: attachedDurationSeconds,
     );
-    final updated = current.alignmentPath == restored.path
-        ? latestBook(current)
-        : await _updateBook(
-            current,
-            (latest) => latest.copyWith(alignmentPath: restored.path),
-          );
+    final StoredBook updated;
+    if (current.alignmentPath == restored.path) {
+      updated = latestBook(current);
+      _catalogRevision++;
+      if (!_disposed) notifyListeners();
+    } else {
+      updated = await _updateBook(
+        current,
+        (latest) => latest.copyWith(alignmentPath: restored.path),
+      );
+    }
     return (
       book: updated,
       map: restored.map,
@@ -1269,7 +1277,10 @@ class LibraryStore extends ChangeNotifier {
     final updated = update(_books[index]);
     await storage.save(updated);
     final currentIndex = _books.indexWhere((entry) => entry.id == book.id);
-    if (currentIndex >= 0) _books[currentIndex] = updated;
+    if (currentIndex >= 0) {
+      _books[currentIndex] = updated;
+      if (notify) _catalogRevision++;
+    }
     if (notify && !_disposed) notifyListeners();
     return updated;
   });
@@ -1370,6 +1381,7 @@ class LibraryStore extends ChangeNotifier {
     (current) => _queueBookWrite(current.id, () async {
       await storage.delete(current.id);
       _books.removeWhere((entry) => entry.id == current.id);
+      _catalogRevision++;
       if (!_disposed) notifyListeners();
     }),
   );

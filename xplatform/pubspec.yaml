@@ -46,10 +46,9 @@ dependencies:
   sherpa_onnx: ^1.13.1
   # Audio decoding is platform-native: MediaExtractor + MediaCodec on
   # Android (see `android/.../NativeAudioDecoder.kt`), `Process.run` on
-  # desktop hitting a system ffmpeg. We used to depend on
-  # `ffmpeg_kit_flutter_new*`, but its published x86_64 .aar crashes at
-  # JNI_OnLoad on modern Android emulators and any Android 15+ device,
-  # and the minimal fork hasn't been republished with the fix.
+  # desktop hitting a system ffmpeg (no bundled ffmpeg_kit).
+  #
+  # Background audio, MediaSession, and Android Auto browse tree on mobile.
   audio_service: ^0.18.18
   audio_service_platform_interface: ^0.1.3
   rxdart: ^0.28.0

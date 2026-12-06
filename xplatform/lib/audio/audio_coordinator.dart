@@ -29,9 +29,11 @@ class AudioCoordinator extends ChangeNotifier {
   String _loadedTitle = '';
   String _loadedAuthor = '';
   List<AudiobookChapter> _chapters = const [];
+  bool _chaptersLoadedForLoadedBook = false;
   int _loadGeneration = 0;
+  int? _activeSwitchGeneration;
   int _ownershipRevision = 0;
-  bool _restoringPosition = false;
+  int _lastObservedCatalogRevision = 0;
   bool _wasPlaying = false;
   bool _justPersistedPlayStart = false;
   bool _mediaSessionActive = false;
@@ -39,6 +41,8 @@ class AudioCoordinator extends ChangeNotifier {
   Future<void>? _pendingPersist;
   Timer? _progressTimer;
   Duration? _activeCarSleepPreset;
+
+  bool get _isSwitching => _activeSwitchGeneration != null;
 
   AudioCoordinator({
     required this.store,
@@ -54,6 +58,7 @@ class AudioCoordinator extends ChangeNotifier {
        _fileExists = fileExists ?? _defaultFileExists,
        _progressPersistInterval = progressPersistInterval {
     this.player.addListener(_onPlayerChanged);
+    _lastObservedCatalogRevision = store.catalogRevision;
     store.addListener(_onStoreChanged);
   }
 
@@ -161,10 +166,13 @@ class AudioCoordinator extends ChangeNotifier {
   Future<bool> presentBook(StoredBook book) async {
     final current = store.latestBook(book);
     if (current.audioPath == null) return false;
-    if (_loadedBookId == current.id) {
-      if (_loadedAudioPath == current.audioPath && player.isReady) {
+    if (!_isSwitching && _loadedBookId == current.id) {
+      if (_loadedAudioPath == current.audioPath &&
+          player.currentPath == current.audioPath &&
+          player.isReady) {
         if (current.alignmentPath != _loadedAlignmentPath) {
           _loadedAlignmentPath = current.alignmentPath;
+          _chaptersLoadedForLoadedBook = false;
           unawaited(_loadChaptersFor(current, _loadGeneration));
         }
         return true;
@@ -178,33 +186,45 @@ class AudioCoordinator extends ChangeNotifier {
   /// Explicit switch to [book]. Loads its audio if needed, seeks to
   /// [startSeconds] (or saved `currentAudioSeconds`), and optionally starts
   /// playback when [autoPlay] is true. Never autoplays unless requested.
+  ///
+  /// When [preloadedChapters] is provided (e.g. from the same `playFromMediaId`
+  /// chapter request), it is filtered against the loaded track's duration and
+  /// reused instead of reparsing the file.
   Future<bool> switchToBook(
     StoredBook book, {
     double? startSeconds,
     bool autoPlay = false,
     bool fromMediaSession = false,
     bool forceReload = false,
+    List<AudiobookChapter>? preloadedChapters,
   }) async {
     final current = store.latestBook(book);
     final audioPath = current.audioPath;
     if (audioPath == null || audioPath.isEmpty || !_fileExists(audioPath)) {
       return false;
     }
-    if (fromMediaSession) _mediaSessionActive = true;
 
+    // Gate the fast path on no in-flight switch AND the underlying player
+    // actually holding this book's file, so a concurrent switch that already
+    // replaced player.currentPath (while seeking before updating _loadedBookId)
+    // cannot be misclassified as alreadyLoaded.
     final alreadyLoaded =
         !forceReload &&
+        !_isSwitching &&
         _loadedBookId == current.id &&
         _loadedAudioPath == audioPath &&
+        player.currentPath == audioPath &&
         player.isReady;
     if (alreadyLoaded) {
       final generation = ++_loadGeneration;
+      _mediaSessionActive = fromMediaSession;
       if (startSeconds != null) {
         await seekSeconds(startSeconds);
         if (_disposed || generation != _loadGeneration) return false;
       }
       if (current.alignmentPath != _loadedAlignmentPath) {
         _loadedAlignmentPath = current.alignmentPath;
+        _chaptersLoadedForLoadedBook = false;
         unawaited(_loadChaptersFor(current, generation));
       }
       if (autoPlay) {
@@ -227,11 +247,12 @@ class AudioCoordinator extends ChangeNotifier {
     // Reserve generation synchronously BEFORE any await so overlapping
     // switchToBook requests cancel older in-flight switches cleanly.
     final generation = ++_loadGeneration;
-    _restoringPosition = true;
+    _activeSwitchGeneration = generation;
     try {
       if (_loadedBookId != null &&
           _loadedBookId != current.id &&
-          player.isReady) {
+          player.isReady &&
+          player.currentPath == _loadedAudioPath) {
         await _persistBookPositionUnchecked(
           _loadedBookId!,
           touchLastPlayedAt: player.isPlaying,
@@ -254,7 +275,13 @@ class AudioCoordinator extends ChangeNotifier {
         title: current.title,
         author: current.author,
       );
-      if (_disposed || generation != _loadGeneration || !player.isReady) {
+      if (_disposed || generation != _loadGeneration) return false;
+      if (!player.isReady) {
+        // loadFile replaced/cleared the previous player source; drop stale
+        // ownership if the underlying player no longer holds the old file.
+        if (_loadedBookId != null && player.currentPath != _loadedAudioPath) {
+          _clearLoadedOwnership();
+        }
         return false;
       }
 
@@ -275,17 +302,26 @@ class AudioCoordinator extends ChangeNotifier {
       _loadedAlignmentPath = current.alignmentPath;
       _loadedTitle = current.title;
       _loadedAuthor = current.author;
-      _chapters = const [];
+      _mediaSessionActive = fromMediaSession;
+      if (preloadedChapters != null) {
+        _chapters = _filterChaptersByDuration(preloadedChapters);
+        _chaptersLoadedForLoadedBook = true;
+      } else {
+        _chapters = const [];
+        _chaptersLoadedForLoadedBook = false;
+      }
       _ownershipRevision++;
     } finally {
-      if (generation == _loadGeneration) {
-        _restoringPosition = false;
+      if (_activeSwitchGeneration == generation) {
+        _activeSwitchGeneration = null;
       }
     }
 
     if (_disposed || generation != _loadGeneration) return false;
 
-    unawaited(_loadChaptersFor(current, generation));
+    if (!_chaptersLoadedForLoadedBook) {
+      unawaited(_loadChaptersFor(current, generation));
+    }
 
     if (autoPlay) {
       await persistLoadedBookPosition(
@@ -302,9 +338,43 @@ class AudioCoordinator extends ChangeNotifier {
     return true;
   }
 
+  void _clearLoadedOwnership() {
+    _progressTimer?.cancel();
+    _progressTimer = null;
+    _wasPlaying = false;
+    _justPersistedPlayStart = false;
+    _mediaSessionActive = false;
+    _activeCarSleepPreset = null;
+    _loadedBookId = null;
+    _loadedAudioPath = null;
+    _loadedAlignmentPath = null;
+    _loadedTitle = '';
+    _loadedAuthor = '';
+    _chapters = const [];
+    _chaptersLoadedForLoadedBook = false;
+    _ownershipRevision++;
+    if (!_disposed) notifyListeners();
+  }
+
+  List<AudiobookChapter> _filterChaptersByDuration(
+    List<AudiobookChapter> chapters,
+  ) {
+    final d = player.duration;
+    if (d == null || d <= Duration.zero) return List.unmodifiable(chapters);
+    final durationSeconds = d.inMicroseconds / Duration.microsecondsPerSecond;
+    return List.unmodifiable(
+      chapters.where((c) => c.startSeconds < durationSeconds),
+    );
+  }
+
   /// Loads chapters for [book] without disturbing playback state.
+  /// Reuses the cached list (including an empty result) only for the currently
+  /// loaded book; unloaded books read fresh so in-place rewrites are visible.
   Future<List<AudiobookChapter>> loadChaptersForBook(StoredBook book) async {
-    if (_loadedBookId == book.id && _chapters.isNotEmpty) {
+    if (_loadedBookId == book.id &&
+        _loadedAudioPath == book.audioPath &&
+        _loadedAlignmentPath == book.alignmentPath &&
+        _chaptersLoadedForLoadedBook) {
       return List.unmodifiable(_chapters);
     }
     final durationSeconds = _loadedBookId == book.id && player.duration != null
@@ -314,12 +384,16 @@ class AudioCoordinator extends ChangeNotifier {
       book,
       durationSeconds: durationSeconds,
     );
-    if (_loadedBookId == book.id && !_disposed) {
+    if (_disposed) return loaded;
+    if (_loadedBookId == book.id &&
+        _loadedAudioPath == book.audioPath &&
+        _loadedAlignmentPath == book.alignmentPath) {
       _chapters = loaded;
+      _chaptersLoadedForLoadedBook = true;
       _ownershipRevision++;
       notifyListeners();
     }
-    return loaded;
+    return List.unmodifiable(loaded);
   }
 
   Future<void> _loadChaptersFor(StoredBook book, int generation) async {
@@ -336,6 +410,7 @@ class AudioCoordinator extends ChangeNotifier {
       return;
     }
     _chapters = loaded;
+    _chaptersLoadedForLoadedBook = true;
     _ownershipRevision++;
     notifyListeners();
   }
@@ -436,25 +511,15 @@ class AudioCoordinator extends ChangeNotifier {
   /// Stops playback and clears the loaded book (e.g. when deleted or stopped).
   Future<void> unload({String? ifBookId}) async {
     if (ifBookId != null && _loadedBookId != ifBookId) return;
-    if (_loadedBookId != null && player.isReady) {
+    if (_loadedBookId != null &&
+        player.isReady &&
+        player.currentPath == _loadedAudioPath) {
       await persistLoadedBookPosition(touchLastPlayedAt: player.isPlaying);
     }
     _loadGeneration++;
-    _progressTimer?.cancel();
-    _progressTimer = null;
-    _wasPlaying = false;
-    _restoringPosition = false;
-    _mediaSessionActive = false;
-    _activeCarSleepPreset = null;
-    _loadedBookId = null;
-    _loadedAudioPath = null;
-    _loadedAlignmentPath = null;
-    _loadedTitle = '';
-    _loadedAuthor = '';
-    _chapters = const [];
-    _ownershipRevision++;
+    _activeSwitchGeneration = null;
+    _clearLoadedOwnership();
     await player.stop();
-    if (!_disposed) notifyListeners();
   }
 
   /// Waits for any in-flight background position persistence to finish.
@@ -470,7 +535,12 @@ class AudioCoordinator extends ChangeNotifier {
     bool notifyStore = false,
   }) async {
     final id = _loadedBookId;
-    if (id == null || _restoringPosition || !player.isReady) return;
+    if (id == null ||
+        _isSwitching ||
+        !player.isReady ||
+        player.currentPath != _loadedAudioPath) {
+      return;
+    }
     await _persistBookPositionUnchecked(
       id,
       touchLastPlayedAt: touchLastPlayedAt,
@@ -530,6 +600,11 @@ class AudioCoordinator extends ChangeNotifier {
 
   void _onStoreChanged() {
     if (_disposed) return;
+    final catalogRev = store.catalogRevision;
+    final catalogChanged = catalogRev != _lastObservedCatalogRevision;
+    if (!catalogChanged) return;
+    _lastObservedCatalogRevision = catalogRev;
+
     final id = _loadedBookId;
     if (id == null) return;
     final current = store.bookById(id);
@@ -546,8 +621,14 @@ class AudioCoordinator extends ChangeNotifier {
       _loadedAuthor = current.author;
       changed = true;
     }
-    if (current.alignmentPath != _loadedAlignmentPath) {
-      _loadedAlignmentPath = current.alignmentPath;
+    // Realign or sync restore can rewrite alignment.json in place without
+    // changing alignmentPath, so reload chapters on real catalog mutations.
+    final alignmentTouched =
+        current.alignmentPath != _loadedAlignmentPath ||
+        current.alignmentPath != null;
+    _loadedAlignmentPath = current.alignmentPath;
+    if (alignmentTouched) {
+      _chaptersLoadedForLoadedBook = false;
       unawaited(_loadChaptersFor(current, _loadGeneration));
     }
     if (changed) {

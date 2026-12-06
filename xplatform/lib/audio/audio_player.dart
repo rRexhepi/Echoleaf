@@ -190,9 +190,13 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
     if (_player.processingState == ja.ProcessingState.completed) {
       await _player.seek(Duration.zero);
     }
-    // `just_audio`'s play() future completes only when playback pauses, stops,
-    // or reaches EOF. Dispatch it without awaiting the whole run so media
-    // session callbacks and UI actions return promptly.
+    if (!_isMobile) {
+      await _player.play();
+      return;
+    }
+    // On mobile, `just_audio`'s play() future completes only when playback
+    // pauses, stops, or reaches EOF. Dispatch it without awaiting the whole
+    // run so media session callbacks and UI actions return promptly.
     unawaited(
       _player.play().catchError((Object e, StackTrace st) {
         debugPrint('just_audio play error: $e\n$st');

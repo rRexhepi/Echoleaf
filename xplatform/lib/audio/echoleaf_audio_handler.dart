@@ -180,6 +180,8 @@ class EcholeafAudioHandler extends BaseAudioHandler {
   final AudioCoordinator coordinator;
   final bool _isAndroid;
   final Duration skipInterval;
+  final Duration _browseRefreshThrottle;
+  final DateTime Function() _clock;
   final NotifyPlatformChildrenChanged _notifyPlatformChildrenChanged;
 
   final Map<String, BehaviorSubject<Map<String, dynamic>>> _childrenSubjects =
@@ -188,25 +190,34 @@ class EcholeafAudioHandler extends BaseAudioHandler {
   String? _lastMediaItemKey;
   String? _lastStateKey;
   int _lastObservedOwnershipRevision = -1;
+  int _lastObservedCatalogRevision = -1;
   String? _cachedCoverBookId;
   String? _cachedCoverPath;
   Uri? _cachedCoverUri;
   String? _lastLibrarySig;
   String? _lastRecentSig;
   String? _lastChaptersSig;
+  DateTime? _lastStoreBrowseRefreshAt;
+  Timer? _storeBrowseRefreshTimer;
+  bool _storeBrowseRefreshPending = false;
   bool _disposed = false;
 
   EcholeafAudioHandler({
     required this.coordinator,
     bool? isAndroid,
     this.skipInterval = kAudiobookSkipInterval,
+    Duration browseRefreshThrottle = const Duration(milliseconds: 250),
+    DateTime Function()? clock,
     NotifyPlatformChildrenChanged? onNotifyChildrenChanged,
   }) : _isAndroid = isAndroid ?? Platform.isAndroid,
+       _browseRefreshThrottle = browseRefreshThrottle,
+       _clock = clock ?? DateTime.now,
        _notifyPlatformChildrenChanged =
            onNotifyChildrenChanged ?? _defaultNotifyPlatformChildrenChanged {
     coordinator.addListener(_onCoordinatorChanged);
     coordinator.store.addListener(_onStoreChanged);
     _lastObservedOwnershipRevision = coordinator.ownershipRevision;
+    _lastObservedCatalogRevision = coordinator.store.catalogRevision;
     _syncMetadata();
     _syncPlaybackState(force: true);
     _captureBrowseSignatures();
@@ -259,7 +270,6 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     String parentMediaId, [
     Map<String, dynamic>? options,
   ]) async {
-    coordinator.markMediaSessionActive();
     await coordinator.store.ensureLoaded();
 
     switch (parentMediaId) {
@@ -321,7 +331,6 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     String query, [
     Map<String, dynamic>? extras,
   ]) async {
-    coordinator.markMediaSessionActive();
     await coordinator.store.ensureLoaded();
 
     final q = query.trim().toLowerCase();
@@ -438,7 +447,6 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     String query, [
     Map<String, dynamic>? extras,
   ]) async {
-    coordinator.markMediaSessionActive();
     await coordinator.store.ensureLoaded();
     if (query.trim().isEmpty) {
       await play();
@@ -451,7 +459,6 @@ class EcholeafAudioHandler extends BaseAudioHandler {
   }
 
   Future<void> _openMediaId(String mediaId, {required bool autoPlay}) async {
-    coordinator.markMediaSessionActive();
     await coordinator.store.ensureLoaded();
 
     final bookId = parseBookMediaId(mediaId);
@@ -493,6 +500,7 @@ class EcholeafAudioHandler extends BaseAudioHandler {
         startSeconds: target.startSeconds,
         autoPlay: autoPlay,
         fromMediaSession: true,
+        preloadedChapters: chapters,
       );
       if (!ok) {
         _emitPlaybackError('Could not open audiobook');
@@ -508,8 +516,8 @@ class EcholeafAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> play() async {
-    coordinator.markMediaSessionActive();
     if (coordinator.hasAudio) {
+      coordinator.markMediaSessionActive();
       await coordinator.play();
       _syncPlaybackState(force: true);
       return;
@@ -641,6 +649,38 @@ class EcholeafAudioHandler extends BaseAudioHandler {
 
   void _onStoreChanged() {
     if (_disposed) return;
+    final catalogRev = coordinator.store.catalogRevision;
+    if (catalogRev == _lastObservedCatalogRevision) return;
+    _lastObservedCatalogRevision = catalogRev;
+
+    // Leading-edge throttle + trailing coalesce: first real catalog change
+    // refreshes immediately (keeping cold startup and cover updates timely),
+    // while bursts collapse into one trailing pass after the throttle window.
+    final now = _clock();
+    final last = _lastStoreBrowseRefreshAt;
+    if (_browseRefreshThrottle <= Duration.zero ||
+        last == null ||
+        now.difference(last) >= _browseRefreshThrottle) {
+      _storeBrowseRefreshTimer?.cancel();
+      _storeBrowseRefreshTimer = null;
+      _storeBrowseRefreshPending = false;
+      _runStoreBrowseRefresh();
+    } else {
+      _storeBrowseRefreshPending = true;
+      if (_storeBrowseRefreshTimer == null) {
+        final remaining = _browseRefreshThrottle - now.difference(last);
+        _storeBrowseRefreshTimer = Timer(remaining, () {
+          _storeBrowseRefreshTimer = null;
+          if (_disposed || !_storeBrowseRefreshPending) return;
+          _storeBrowseRefreshPending = false;
+          _runStoreBrowseRefresh();
+        });
+      }
+    }
+  }
+
+  void _runStoreBrowseRefresh() {
+    _lastStoreBrowseRefreshAt = _clock();
     _invalidateCoverCache();
     _syncMetadata(refreshCoverStat: true);
     _notifyChangedBrowseParents(includeLibrary: true);
@@ -729,13 +769,11 @@ class EcholeafAudioHandler extends BaseAudioHandler {
 
     // Avoid rebroadcasting PlaybackState on every smooth position tick;
     // rebroadcast only on state/controls/label changes or position jumps.
-    var positionJumped = false;
     final prev = playbackState.valueOrNull;
     if (!force && prev != null && stateKey == _lastStateKey) {
       final projected = prev.position;
       final driftMs = (player.position - projected).inMilliseconds.abs();
       if (driftMs < 1500) return;
-      positionJumped = true;
     }
     _lastStateKey = stateKey;
 
@@ -788,8 +826,6 @@ class EcholeafAudioHandler extends BaseAudioHandler {
         speed: rate,
       ),
     );
-    // Keep lints quiet if positionJumped was only used for branch clarity.
-    if (positionJumped) return;
   }
 
   AudioProcessingState _mapProcessingState(
@@ -893,6 +929,8 @@ class EcholeafAudioHandler extends BaseAudioHandler {
 
   Future<void> dispose() async {
     _disposed = true;
+    _storeBrowseRefreshTimer?.cancel();
+    _storeBrowseRefreshTimer = null;
     coordinator.removeListener(_onCoordinatorChanged);
     coordinator.store.removeListener(_onStoreChanged);
     for (final subject in _childrenSubjects.values) {
