@@ -323,6 +323,7 @@
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+				"WRAPPER_NAME[sdk=macosx*]" = Echoleaf.app;
 			};
 			name = Release;
 		};
@@ -478,6 +479,7 @@
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+				"WRAPPER_NAME[sdk=macosx*]" = Echoleaf.app;
 			};
 			name = Debug;
 		};

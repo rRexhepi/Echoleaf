@@ -31,6 +31,41 @@ struct IncomingAudiobook: Identifiable, Sendable {
 import Observation
 import UniformTypeIdentifiers
 
+@MainActor @Observable
+final class MacAudiobookHandoff {
+    private(set) var pending: IncomingAudiobook?
+    private(set) var targetID: UUID?
+    private var confirmed = false
+
+    var request: IncomingAudiobook? { confirmed ? pending : nil }
+
+    func stage(_ audiobook: IncomingAudiobook, targetID: UUID?) {
+        pending = audiobook
+        setTarget(targetID)
+    }
+
+    func setTarget(_ id: UUID?) {
+        guard let pending else { return }
+        if confirmed {
+            if id != targetID { consume(id: pending.id) }
+            return
+        }
+        targetID = id
+    }
+
+    func confirm(id: IncomingAudiobook.ID) {
+        guard pending?.id == id, targetID != nil else { return }
+        confirmed = true
+    }
+
+    func consume(id: IncomingAudiobook.ID) {
+        guard pending?.id == id else { return }
+        pending = nil
+        targetID = nil
+        confirmed = false
+    }
+}
+
 /// Finder can deliver URLs before the library appears. Drops must begin
 /// loading in the drop callback and may finish in a different order.
 @MainActor @Observable

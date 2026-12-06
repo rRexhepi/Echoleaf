@@ -5,15 +5,16 @@ import UIKit
 struct MacCommands: Commands {
     @FocusedValue(\.libraryCommands) private var library
     @FocusedValue(\.readerCommands) private var reader
+    @FocusedValue(\.readerModalActive) private var readerModalActive
 
     var body: some Commands {
-        CommandGroup(after: .appInfo) {
-            command("Settings…", action: library?.showSettings)
+        CommandGroup(replacing: .appSettings) {
+            command("Settings…", action: readerModalActive == true ? nil : library?.showSettings)
                 .keyboardShortcut(",", modifiers: .command)
         }
 
         CommandGroup(before: .importExport) {
-            command("Import Book…", action: library?.importBook)
+            command("Import Book…", action: readerModalActive == true ? nil : library?.importBook)
             command("Attach Audiobook…", action: reader?.attachAudiobook)
             Divider()
             command("Export Sync Backup…", action: reader?.exportSyncBackup)
@@ -35,7 +36,7 @@ struct MacCommands: Commands {
 
         CommandGroup(before: .toolbar) {
             command("Larger Text", action: reader?.increaseTextSize)
-                .keyboardShortcut("+", modifiers: .command)
+                .keyboardShortcut("=", modifiers: .command)
             command("Smaller Text", action: reader?.decreaseTextSize)
                 .keyboardShortcut("-", modifiers: .command)
             Divider()
@@ -43,7 +44,7 @@ struct MacCommands: Commands {
             command("Read-along Mode", action: reader?.cycleReadAlong)
         }
 
-        CommandGroup(after: .help) {
+        CommandGroup(replacing: .help) {
             supportLink("Report a Problem", url: SupportLinks.report)
             supportLink("Email the Developer", url: SupportLinks.email)
             supportLink("Privacy Policy", url: SupportLinks.privacy)

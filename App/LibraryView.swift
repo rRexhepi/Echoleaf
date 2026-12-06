@@ -43,10 +43,11 @@ struct LibraryView: View {
     #if targetEnvironment(macCatalyst)
     @Environment(MacFileOpenRouter.self) private var fileOpenRouter: MacFileOpenRouter?
     @Environment(TipJar.self) private var tipJar
+    @FocusedValue(\.readerModalActive) private var readerModalActive
     @State private var dropIsTargeted = false
     @State private var processingFileOpen = false
-    @State private var incomingAudiobook: IncomingAudiobook?
-    @State private var audiobookTargetID: UUID?
+    @State private var audiobookHandoff = MacAudiobookHandoff()
+    @State private var showingAudiobookConfirmation = false
     #endif
 
     var body: some View {
@@ -61,9 +62,7 @@ struct LibraryView: View {
                     lastOpenedBookID = book.id.uuidString
                 }
                 #if targetEnvironment(macCatalyst)
-                if incomingAudiobook != nil {
-                    audiobookTargetID = newValue?.id
-                }
+                audiobookHandoff.setTarget(newValue?.id)
                 #endif
             }
             .fileImporter(
@@ -125,13 +124,33 @@ struct LibraryView: View {
                 }
                 #endif
             }
+            #if targetEnvironment(macCatalyst)
+            .alert(
+                "Attach Audiobook?",
+                isPresented: $showingAudiobookConfirmation,
+                presenting: audiobookHandoff.pending
+            ) { request in
+                Button(request.urls.count > 1 ? "Stitch and Attach" : "Attach") {
+                    audiobookHandoff.confirm(id: request.id)
+                }
+                Button("Cancel", role: .cancel) { audiobookHandoff.consume(id: request.id) }
+            } message: { request in
+                Text(audiobookConfirmationMessage(request))
+            }
+            #endif
     }
 
     @ViewBuilder
     private var libraryContent: some View {
         #if targetEnvironment(macCatalyst)
         rootLayout
+            .environment(audiobookHandoff)
             .background(MacWindowChrome(title: selectedBook?.title ?? "Echoleaf"))
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let pending = audiobookHandoff.pending, audiobookHandoff.request == nil {
+                    audiobookDestinationBar(for: pending)
+                }
+            }
             .overlay {
                 if dropIsTargeted {
                     RoundedRectangle(cornerRadius: 10)
@@ -150,6 +169,9 @@ struct LibraryView: View {
             .onChange(of: canProcessMacFileOpen) { _, _ in
                 processMacFileOpenQueue()
             }
+            .onChange(of: confirmableAudiobookID) { _, id in
+                if id != nil { showingAudiobookConfirmation = true }
+            }
         #else
         rootLayout
             .onOpenURL { url in
@@ -159,7 +181,10 @@ struct LibraryView: View {
     }
 
     private var canUseLibraryCommands: Bool {
-        hasCompletedOnboarding && !showingImporter && !showSettings && !showSourceGuide && importError == nil
+        #if targetEnvironment(macCatalyst)
+        if showingAudiobookConfirmation { return false }
+        #endif
+        return hasCompletedOnboarding && !showingImporter && !showSettings && !showSourceGuide && importError == nil
     }
 
     private var libraryCommands: LibraryCommands {
@@ -202,21 +227,7 @@ struct LibraryView: View {
                 .navigationTitle("Library")
                 .navigationBarTitleDisplayMode(libraryTitleDisplayMode)
                 .navigationDestination(item: $selectedBook) { book in
-                    #if targetEnvironment(macCatalyst)
-                    MacLibraryReader(
-                        book: book,
-                        incomingAudiobook: $incomingAudiobook,
-                        audiobookTargetID: $audiobookTargetID,
-                        libraryPresentationActive: Binding(
-                            get: { !canUseLibraryCommands },
-                            set: { _ in }
-                        ),
-                        onReceiveAudiobook: finishIncomingAudiobook
-                    )
-                    .id(book.id)
-                    #else
                     ReaderView(book: book)
-                    #endif
                 }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -266,6 +277,7 @@ struct LibraryView: View {
                 }
         }
         .tint(Theme.accent)
+        .environment(\.libraryPresentationActive, !canUseLibraryCommands)
     }
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -280,13 +292,6 @@ struct LibraryView: View {
 
     private var libraryGrid: some View {
         grid
-        #if targetEnvironment(macCatalyst)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if let incomingAudiobook, audiobookTargetID == nil {
-                audiobookDestinationBar(for: incomingAudiobook)
-            }
-        }
-        #endif
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // Now-playing bar: the shared engine keeps playing in the library;
             // this is the way back to the playing book. Hidden when nothing
@@ -444,7 +449,8 @@ struct LibraryView: View {
 
     #if targetEnvironment(macCatalyst)
     private var canProcessMacFileOpen: Bool {
-        canUseLibraryCommands && !importing && !processingFileOpen && incomingAudiobook == nil
+        canUseLibraryCommands && readerModalActive != true
+            && !importing && !processingFileOpen && audiobookHandoff.pending == nil
     }
 
     private func processMacFileOpenQueue() {
@@ -490,32 +496,47 @@ struct LibraryView: View {
                 default: target = nil
                 }
                 selectedBook = target
-                audiobookTargetID = target?.id
-                incomingAudiobook = IncomingAudiobook(urls: urls, retaining: audioFiles)
+                audiobookHandoff.stage(IncomingAudiobook(urls: urls, retaining: audioFiles), targetID: target?.id)
             }
 
             if !failures.isEmpty { importError = failures.joined(separator: "\n\n") }
         }
     }
 
-    private func finishIncomingAudiobook(_ id: IncomingAudiobook.ID) {
-        guard incomingAudiobook?.id == id else { return }
-        incomingAudiobook = nil
-        audiobookTargetID = nil
+    private var confirmableAudiobookID: UUID? {
+        guard canUseLibraryCommands, readerModalActive != true, !processingFileOpen,
+              audiobookHandoff.request == nil, let book = selectedBook,
+              audiobookHandoff.targetID == book.id,
+              alignment.canBeginBookFileOperation(for: book.id) else { return nil }
+        return audiobookHandoff.pending?.id
+    }
+
+    private func audiobookConfirmationMessage(_ request: IncomingAudiobook) -> String {
+        let title = selectedBook?.title ?? ""
+        let prompt = request.urls.count > 1
+            ? "Stitch these files into one audiobook for “\(title)”?"
+            : "Attach this audiobook to “\(title)”?"
+        let sources = request.urls.enumerated().map { index, url in
+            request.urls.count > 1 ? "\(index + 1). \(url.lastPathComponent)" : url.lastPathComponent
+        }
+        let replacement = selectedBook?.audiobookFileURL == nil ? [] : ["This replaces the current audiobook and its sync."]
+        return ([prompt] + sources + replacement).joined(separator: "\n")
     }
 
     private func audiobookDestinationBar(for request: IncomingAudiobook) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "headphones")
             VStack(alignment: .leading, spacing: 2) {
-                Text("Open the matching ebook to attach the audiobook.")
+                Text(audiobookHandoff.targetID == nil
+                     ? "Open the matching ebook to attach the audiobook."
+                     : "Audiobook ready to attach when the reader is available.")
                     .font(.callout.weight(.medium))
                 Text(request.urls.map(\.lastPathComponent).joined(separator: ", "))
                     .font(.caption)
                     .lineLimit(1)
             }
             Spacer()
-            Button("Cancel") { finishIncomingAudiobook(request.id) }
+            Button("Cancel") { audiobookHandoff.consume(id: request.id) }
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 10)
@@ -604,68 +625,6 @@ struct LibraryView: View {
 }
 
 #if targetEnvironment(macCatalyst)
-/// The destination stays mounted while the library receives new open events.
-/// Bindings let it read a fresh handoff without rebuilding the reader.
-private struct MacLibraryReader: View {
-    let book: Book
-    @Binding var incomingAudiobook: IncomingAudiobook?
-    @Binding var audiobookTargetID: UUID?
-    @Binding var libraryPresentationActive: Bool
-    let onReceiveAudiobook: (IncomingAudiobook.ID) -> Void
-    @Environment(AlignmentCoordinator.self) private var alignment
-    @State private var confirmingAudio = false
-    @State private var confirmedAudiobookID: IncomingAudiobook.ID?
-
-    var body: some View {
-        let request = readyAudiobook
-        ReaderView(
-            book: book,
-            incomingAudiobook: request.flatMap { needsConfirmation($0) ? nil : $0 },
-            onReceiveAudiobook: onReceiveAudiobook
-        )
-        .onChange(of: request?.id, initial: true) { _, _ in
-            confirmingAudio = request.map(needsConfirmation) ?? false
-        }
-        .alert(
-            confirmationTitle(for: request),
-            isPresented: $confirmingAudio,
-            presenting: request
-        ) { request in
-            Button(request.urls.count > 1 ? "Stitch in this order" : "Replace Audiobook") {
-                confirmedAudiobookID = request.id
-            }
-            Button("Cancel", role: .cancel) { onReceiveAudiobook(request.id) }
-        } message: { request in
-            Text(confirmationMessage(for: request))
-        }
-    }
-
-    private var readyAudiobook: IncomingAudiobook? {
-        guard audiobookTargetID == book.id, !libraryPresentationActive,
-              alignment.canBeginBookFileOperation(for: book.id) else { return nil }
-        return incomingAudiobook
-    }
-
-    private func needsConfirmation(_ audiobook: IncomingAudiobook) -> Bool {
-        confirmedAudiobookID != audiobook.id && (audiobook.urls.count > 1 || book.audiobookFileURL != nil)
-    }
-
-    private func confirmationTitle(for audiobook: IncomingAudiobook?) -> String {
-        if let count = audiobook?.urls.count, count > 1 {
-            return "Stitch \(count) files into one audiobook?"
-        }
-        return "Replace the audiobook for \(book.title)?"
-    }
-
-    private func confirmationMessage(for audiobook: IncomingAudiobook) -> String {
-        let sources = audiobook.urls.enumerated().map { index, url in
-            audiobook.urls.count > 1 ? "\(index + 1). \(url.lastPathComponent)" : url.lastPathComponent
-        }
-        let replacement = book.audiobookFileURL == nil ? [] : ["This replaces the current audiobook and its sync."]
-        return (replacement + sources).joined(separator: "\n")
-    }
-}
-
 private struct MacLibraryHover: ViewModifier {
     let cornerRadius: CGFloat
     @State private var isHovering = false

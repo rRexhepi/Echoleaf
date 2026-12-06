@@ -15,9 +15,6 @@ struct InkAndEchoApp: App {
     /// `ReaderView` and the library mini-player read this one instance.
     @State private var audio = AudioCoordinator()
     @State private var tipJar = TipJar()
-    #if targetEnvironment(macCatalyst)
-    @State private var fileOpenRouter = MacFileOpenRouter()
-    #endif
     /// Drives the one-time "library was reset" notice. Set in `onAppear`
     /// from the static below, which `makeContainer()` fills only on the
     /// launch where recovery actually happened.
@@ -35,17 +32,7 @@ struct InkAndEchoApp: App {
 
     var body: some Scene {
         WindowGroup("Echoleaf") {
-            MigrationGate {
-                LibraryView()
-                    .environment(alignment as AlignmentCoordinator?)
-                    .environment(audio)
-                    .environment(tipJar)
-            }
-            #if targetEnvironment(macCatalyst)
-            .environment(fileOpenRouter)
-            .onOpenURL { fileOpenRouter.send($0) }
-            .frame(minWidth: 700, minHeight: 520)
-            #endif
+            librarySceneContent
             .onAppear {
                 applyTheme(theme)
                 showStoreRecoveryNotice = Self.storeRecoveryBackupURL != nil
@@ -68,6 +55,24 @@ struct InkAndEchoApp: App {
         #else
         .commands { IPadSettingsCommands() }
         #endif
+    }
+
+    @ViewBuilder
+    private var librarySceneContent: some View {
+        #if targetEnvironment(macCatalyst)
+        MacFileOpenWindow { libraryContent }
+        #else
+        libraryContent
+        #endif
+    }
+
+    private var libraryContent: some View {
+        MigrationGate {
+            LibraryView()
+                .environment(alignment as AlignmentCoordinator?)
+                .environment(audio)
+                .environment(tipJar)
+        }
     }
 
     /// The only place a ModelContainer is constructed. Versioned (V1 = as
@@ -125,6 +130,23 @@ struct InkAndEchoApp: App {
         return backupURL
     }
 }
+
+#if targetEnvironment(macCatalyst)
+private struct MacFileOpenWindow<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @State private var fileOpenRouter = MacFileOpenRouter()
+
+    var body: some View {
+        content()
+            .environment(fileOpenRouter)
+            .onOpenURL { fileOpenRouter.send($0) }
+            .frame(
+                minWidth: MacWindowChrome.minimumSize.width,
+                minHeight: MacWindowChrome.minimumSize.height
+            )
+    }
+}
+#endif
 
 /// One-time notice after `makeContainer()` reset an unopenable store. The
 /// old behavior was silent: annotations and positions vanished with no
