@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../alignment/alignment_types.dart';
+import '../import/epub_reader_presentation.dart';
 import 'paginator.dart';
 
 /// Minimum average characters per column required to activate a two-page
@@ -326,27 +327,61 @@ const String _kNumberWordsPattern =
     r'first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|'
     r'eleventh|twelfth)';
 
-/// Structural part/book/volume/section headings requiring a numeral or ordinal
-/// token (e.g. `Part I`, `Book 2: The Return`, `Book the First`, `Volume II`),
-/// so chapter titles like `Book of Shadows` or `Part of the Plan` stay chapters.
-final RegExp _kPartHeadingRe = RegExp(
-  r'^((?:part|book|volume|vol\.|section)\s+'
-  r'(?:the\s+)?'
-  r'(?:[0-9]{1,3}(?:\.[0-9]{1,3})?|[ivxlcdm]{1,7}|'
-  '$_kNumberWordsPattern'
-  r'))(?:\.|(?:\s*[:.\-–—·]+\s*(.+)))?$',
+final RegExp _kArabicPartNumberRe = RegExp(r'^[0-9]{1,3}(?:\.[0-9]{1,3})?$');
+
+final RegExp _kNumberWordExactRe = RegExp(
+  '^$_kNumberWordsPattern\$',
   caseSensitive: false,
 );
 
-/// Anchored publisher front/back-matter headings. Never matches arbitrary
-/// substrings inside prose chapter titles (e.g. `The Discovery`, `Recovery`,
+/// Structurally valid uppercase Roman numerals `I`..`CCCXCIX` (1..399).
+/// Rejects real English words composed of Roman letters such as `Mid`, `Mix`,
+/// `Civil`, `Dim`, `Lid`, `Did`, and invalid strings like `IIII`.
+final RegExp _kStrictUppercaseRomanRe = RegExp(
+  r'^(?=.)C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$',
+);
+
+final RegExp _kPartCandidateRe = RegExp(
+  r'^(part|book|volume|vol\.|section)\s+(?:(the)\s+)?([^\s:.\-–—·]+)(?:\.|(?:\s*[:.\-–—·]+\s*(.+)))?$',
+  caseSensitive: false,
+);
+
+/// Parses a structural part/book/volume/section heading requiring a valid
+/// Arabic number, number/ordinal word, or structurally valid uppercase Roman
+/// numeral (e.g. `Part I`, `Book 2: The Return`, `Book the First`, `Volume II`).
+/// Rejects prose/narrative chapter titles such as `Book of Shadows`,
+/// `Section Mid`, `Part Mix`, `Book Civil`, and `Volume Dim`.
+({String prefix, String? subtitle})? _parsePartHeading(String raw) {
+  final match = _kPartCandidateRe.firstMatch(raw.trim());
+  if (match == null) return null;
+  final keyword = match.group(1)!;
+  final theWord = match.group(2);
+  final token = match.group(3)!;
+  final validToken = _kArabicPartNumberRe.hasMatch(token) ||
+      _kNumberWordExactRe.hasMatch(token) ||
+      (theWord == null && _kStrictUppercaseRomanRe.hasMatch(token));
+  if (!validToken) return null;
+  final prefix =
+      theWord != null ? '$keyword $theWord $token' : '$keyword $token';
+  final subtitle = match.group(4)?.trim();
+  return (
+    prefix: prefix,
+    subtitle: (subtitle != null && subtitle.isNotEmpty) ? subtitle : null,
+  );
+}
+
+/// Anchored publisher front/back-matter headings. Supports explicit separator
+/// subtitles on `prologue`/`epilogue`/`preface`/`introduction`/`afterword`/
+/// `interlude` (e.g. `Prologue: The Storm`) while never matching arbitrary
+/// substrings inside prose chapter titles (`The Discovery`, `Recovery`,
 /// `Notes from Underground`, `Index of Fear`, `Discontents`).
 final RegExp _kFrontMatterTitleRe = RegExp(
   r'^\s*(?:'
-  r"(?:(?:author|translator|editor|publisher)['’]s\s+|general\s+|brief\s+|historical\s+)?preface(?:\s+to\s+the\s+[\w\s\-'’]+edition)?|"
-  r"(?:(?:author|translator|editor|publisher)['’]s\s+)?foreword(?:\s+by\s+[\w\s.\-'’]+)?|"
-  r"(?:(?:author|translator|editor|publisher)['’]s\s+|general\s+|brief\s+|historical\s+)?introduction(?:\s+by\s+[\w\s.\-'’]+)?|"
-  r"prologue|epilogue|afterword(?:\s+by\s+[\w\s.\-'’]+)?|interlude|"
+  r"(?:(?:author|translator|editor|publisher)['’]s\s+|general\s+|brief\s+|historical\s+)?preface(?:\s+to\s+the\s+[\w\s\-'’]+edition|\s*[:.\-–—·]+\s*\S.*)?|"
+  r"(?:(?:author|translator|editor|publisher)['’]s\s+)?foreword(?:\s+by\s+[\w\s.\-'’]+|\s*[:.\-–—·]+\s*\S.*)?|"
+  r"(?:(?:author|translator|editor|publisher)['’]s\s+|general\s+|brief\s+|historical\s+)?introduction(?:\s+by\s+[\w\s.\-'’]+|\s*[:.\-–—·]+\s*\S.*)?|"
+  r"(?:prologue|epilogue|interlude)(?:\s*[:.\-–—·]+\s*\S.*)?|"
+  r"afterword(?:\s+by\s+[\w\s.\-'’]+|\s*[:.\-–—·]+\s*\S.*)?|"
   r'dedication|acknowledgm?ents?|'
   r'(?:table\s+of\s+)?contents|'
   r'(?:(?:book|front|back)\s+)?cover(?:\s+(?:page|image))?|'
@@ -493,8 +528,22 @@ ReaderSegmentKind _classifyBasicSegment(
   required int segmentIndex,
   required String bookTitle,
   List<SegmentParagraph>? paragraphs,
+  ReaderSectionPresentation? sectionPresentation,
 }) {
   final rawTitle = segment.title?.trim() ?? '';
+  if (sectionPresentation != null && sectionPresentation.hasDeclaredKind) {
+    if (sectionPresentation.kind == ReaderSectionKind.cover) {
+      final totalWords = paragraphs != null
+          ? paragraphs.fold<int>(0, (acc, p) => acc + _approxWordCount(p.text))
+          : _approxWordCount(segment.text);
+      if (totalWords <= 25) return ReaderSegmentKind.cover;
+    } else if (sectionPresentation.kind == ReaderSectionKind.frontMatter) {
+      return ReaderSegmentKind.frontMatter;
+    } else if (sectionPresentation.kind == ReaderSectionKind.body) {
+      if (_parsePartHeading(rawTitle) != null) return ReaderSegmentKind.part;
+      return ReaderSegmentKind.chapter;
+    }
+  }
   if (paragraphs != null &&
       _isCoverSegment(
         segment: segment,
@@ -510,7 +559,7 @@ ReaderSegmentKind _classifyBasicSegment(
       return ReaderSegmentKind.cover;
     }
   }
-  if (_kPartHeadingRe.hasMatch(rawTitle)) return ReaderSegmentKind.part;
+  if (_parsePartHeading(rawTitle) != null) return ReaderSegmentKind.part;
   if (_kFrontMatterTitleRe.hasMatch(rawTitle)) {
     return ReaderSegmentKind.frontMatter;
   }
@@ -619,6 +668,10 @@ class ChapterOpeningData {
   /// filename and never literal `"Cover"`).
   final String headerLabel;
 
+  /// Best-effort publisher paragraph styling hints for front matter, keyed by
+  /// original 0-based paragraph index in `splitSegmentParagraphsWithOffsets`.
+  final Map<int, ReaderParagraphPresentation> paragraphPresentations;
+
   const ChapterOpeningData({
     required this.kind,
     this.chapterNumber,
@@ -628,6 +681,7 @@ class ChapterOpeningData {
     this.showOrnament = false,
     this.skippedLeadingParagraphs = 0,
     required this.headerLabel,
+    this.paragraphPresentations = const {},
   });
 
   bool get isCover => kind == ReaderSegmentKind.cover;
@@ -644,6 +698,23 @@ class ChapterOpeningData {
   /// prose paragraph rendered below the opening.
   int get firstBodyParagraphIndex => skippedLeadingParagraphs;
 
+  /// Returns publisher styling hints for source [paragraphIndex], or `null`
+  /// when unavailable or not front matter.
+  ReaderParagraphPresentation? presentationForParagraph(int paragraphIndex) =>
+      paragraphPresentations[paragraphIndex];
+
+  static bool _mapsEqual(
+    Map<int, ReaderParagraphPresentation> a,
+    Map<int, ReaderParagraphPresentation> b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      if (b[entry.key] != entry.value) return false;
+    }
+    return true;
+  }
+
   @override
   bool operator ==(Object other) =>
       other is ChapterOpeningData &&
@@ -654,7 +725,8 @@ class ChapterOpeningData {
       other.byline == byline &&
       other.showOrnament == showOrnament &&
       other.skippedLeadingParagraphs == skippedLeadingParagraphs &&
-      other.headerLabel == headerLabel;
+      other.headerLabel == headerLabel &&
+      _mapsEqual(other.paragraphPresentations, paragraphPresentations);
 
   @override
   int get hashCode => Object.hash(
@@ -666,6 +738,10 @@ class ChapterOpeningData {
         showOrnament,
         skippedLeadingParagraphs,
         headerLabel,
+        Object.hashAllUnordered(
+          paragraphPresentations.entries
+              .map((e) => Object.hash(e.key, e.value)),
+        ),
       );
 }
 
@@ -678,6 +754,7 @@ ChapterOpeningData resolveChapterOpening({
   required List<SegmentParagraph> paragraphs,
   required String bookTitle,
   required String bookAuthor,
+  Map<String, ReaderSectionPresentation> readerPresentation = const {},
 }) {
   final seg = segments[segmentIndex];
   final rawTitle = seg.title?.trim();
@@ -689,11 +766,13 @@ ChapterOpeningData resolveChapterOpening({
       ? cleanAuthor
       : null;
 
+  final sectionPresentation = readerPresentation[seg.id];
   final kind = _classifyBasicSegment(
     seg,
     segmentIndex: segmentIndex,
     bookTitle: cleanBookTitle,
     paragraphs: paragraphs,
+    sectionPresentation: sectionPresentation,
   );
 
   if (kind == ReaderSegmentKind.cover) {
@@ -713,13 +792,15 @@ ChapterOpeningData resolveChapterOpening({
 
   if (kind == ReaderSegmentKind.frontMatter) {
     // Keep front matter as the publisher styled it: no decorative chapter
-    // opening, no drop cap, and no paragraph suppression.
+    // opening, no drop cap, and no paragraph suppression; apply any best-effort
+    // local EPUB paragraph styling hints (heading, italic, centered, <br>).
     return ChapterOpeningData(
       kind: ReaderSegmentKind.frontMatter,
       headerLabel: sanitizedTitle ??
           (cleanBookTitle.isNotEmpty
               ? cleanBookTitle
               : 'Section ${segmentIndex + 1}'),
+      paragraphPresentations: sectionPresentation?.paragraphs ?? const {},
     );
   }
 
@@ -727,10 +808,10 @@ ChapterOpeningData resolveChapterOpening({
     String? kicker;
     String? title = sanitizedTitle;
     if (sanitizedTitle != null) {
-      final split = _kPartHeadingRe.firstMatch(sanitizedTitle);
-      if (split != null && split.group(2)?.trim().isNotEmpty == true) {
-        kicker = split.group(1)!.trim().toUpperCase();
-        title = split.group(2)!.trim();
+      final parsedPart = _parsePartHeading(sanitizedTitle);
+      if (parsedPart != null && parsedPart.subtitle != null) {
+        kicker = parsedPart.prefix.toUpperCase();
+        title = parsedPart.subtitle;
       }
     }
     var skip = 0;
@@ -764,6 +845,7 @@ ChapterOpeningData resolveChapterOpening({
             segments[i],
             segmentIndex: i,
             bookTitle: cleanBookTitle,
+            sectionPresentation: readerPresentation[segments[i].id],
           );
     if (k == ReaderSegmentKind.chapter) chapterNumber++;
   }
@@ -873,6 +955,9 @@ ChapterOpeningData resolveChapterOpening({
   required bool settingsIndent,
   required bool settingsDropCap,
 }) {
+  if (opening.kind == ReaderSegmentKind.frontMatter) {
+    return (indent: false, dropCap: false);
+  }
   final isFreshParagraph = chunkCharOffset == 0;
   if (!isFreshParagraph) {
     return (indent: false, dropCap: false);

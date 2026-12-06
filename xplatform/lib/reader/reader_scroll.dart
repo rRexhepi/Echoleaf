@@ -109,14 +109,19 @@ class _ScrollLineMeasurer {
       settingsIndent: metrics.indent,
       settingsDropCap: metrics.dropCap,
     );
+    final presentation = opening.presentationForParagraph(paragraphIndex);
+    final effectiveJustify =
+        opening.kind == ReaderSegmentKind.frontMatter ? false : metrics.justify;
     final widthKey = (boxWidth * 2).round();
     final key = (
       segmentId,
       paragraphIndex,
       text.length,
       widthKey,
+      effectiveJustify,
       flags.indent,
       flags.dropCap,
+      presentation,
       metrics,
     );
     final existing = _cache[key];
@@ -128,9 +133,10 @@ class _ScrollLineMeasurer {
     final typography = ParagraphTypography(
       text,
       style: metrics.effectiveBodyStyle,
-      justify: metrics.justify,
+      justify: effectiveJustify,
       indent: flags.indent,
       dropCap: flags.dropCap,
+      presentation: presentation,
     );
     final tp = _CachedParagraphLayout.createTextPainter(
       span: typography.span,
@@ -639,7 +645,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
             0.0,
             metrics.availableHeight - openingLayout.totalHeight,
           ),
-          paragraphSpacing: metrics.paragraphSpacing,
+          paragraphSpacing: metrics.paragraphSpacingFor(opening),
         );
       }
       final measured = paginateByMeasuredHeightWithOffsets(

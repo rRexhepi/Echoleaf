@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/painting.dart';
 import 'package:hyphenation/hyphenation.dart';
 
+import '../import/epub_reader_presentation.dart';
 import 'en_us_hyphenation_patterns.dart';
 
 /// Soft hyphen (`U+00AD`) inserted at English break points when justification
@@ -91,16 +92,42 @@ class ParagraphTypography {
     required bool indent,
     required bool dropCap,
     Color? dropCapColor,
+    ReaderParagraphPresentation? presentation,
+    int chunkCharOffset = 0,
   }) {
-    final textAlign = justify ? TextAlign.justify : TextAlign.start;
+    final baseFontSize = style.fontSize ?? _kFallbackBodyFontSize;
+    var effectiveStyle = style;
+    if (presentation != null) {
+      if (presentation.isHeading) {
+        effectiveStyle = effectiveStyle.copyWith(
+          fontSize: baseFontSize * 1.5,
+          fontWeight: style.fontWeight == FontWeight.bold
+              ? FontWeight.bold
+              : FontWeight.w500,
+          height: 1.25,
+        );
+      }
+      if (presentation.isItalic) {
+        effectiveStyle = effectiveStyle.copyWith(fontStyle: FontStyle.italic);
+      }
+    }
+
+    final effectiveJustify = presentation != null &&
+            (presentation.isCentered || presentation.isHeading)
+        ? false
+        : justify;
+    final textAlign = presentation?.isCentered == true
+        ? TextAlign.center
+        : (effectiveJustify ? TextAlign.justify : TextAlign.start);
+
     if (text.isEmpty) {
-      final emptySpan = TextSpan(text: '', style: style);
+      final emptySpan = TextSpan(text: '', style: effectiveStyle);
       return ParagraphTypography._(
         sourceText: text,
         displayText: text,
-        style: style,
+        style: effectiveStyle,
         textAlign: textAlign,
-        justify: justify,
+        justify: effectiveJustify,
         hasIndent: false,
         hasDropCap: false,
         hasSoftHyphens: false,
@@ -115,9 +142,21 @@ class ParagraphTypography {
     final effectiveDropCap = dropCapSourceEnd > 0;
     final effectiveIndent = indent && !effectiveDropCap;
 
+    final rawLocalBreaks = presentation != null
+        ? presentation.lineBreakOffsetsForChunk(chunkCharOffset, text.length)
+        : const <int>[];
+    final localBreakSet = rawLocalBreaks.isEmpty
+        ? null
+        : <int>{
+            for (final o in rawLocalBreaks)
+              if (o > 0 && o < text.length && text.codeUnitAt(o) == 0x20) o,
+          };
+    final hasLineBreaks = localBreakSet != null && localBreakSet.isNotEmpty;
+
     // Collect soft-hyphen insertion offsets in source UTF-16 coordinates.
-    final insertionOffsets =
-        justify ? _computeSoftHyphenOffsets(text, dropCapSourceEnd) : const <int>[];
+    final insertionOffsets = effectiveJustify
+        ? _computeSoftHyphenOffsets(text, dropCapSourceEnd)
+        : const <int>[];
     final hasSoftHyphens = insertionOffsets.isNotEmpty;
 
     final String displayText;
@@ -125,7 +164,17 @@ class ParagraphTypography {
     final Int32List? displayToSource;
 
     if (!effectiveIndent && !hasSoftHyphens) {
-      displayText = text;
+      if (!hasLineBreaks) {
+        displayText = text;
+      } else {
+        // Exact 1:1 UTF-16 substitution (`0x20` -> `0x0A`) preserves length
+        // and every source<->display offset identically.
+        final units = text.codeUnits.toList(growable: false);
+        for (final o in localBreakSet) {
+          units[o] = 0x0A;
+        }
+        displayText = String.fromCharCodes(units);
+      }
       sourceToDisplay = null;
       displayToSource = null;
     } else {
@@ -153,7 +202,10 @@ class ParagraphTypography {
         }
         s2d[s] = dCursor;
         d2s[dCursor] = s;
-        buf.writeCharCode(text.codeUnitAt(s));
+        final unit = (hasLineBreaks && localBreakSet.contains(s))
+            ? 0x0A
+            : text.codeUnitAt(s);
+        buf.writeCharCode(unit);
         dCursor++;
       }
       s2d[sLen] = dCursor;
@@ -164,46 +216,46 @@ class ParagraphTypography {
       displayToSource = d2s;
     }
 
-    final baseFontSize = style.fontSize ?? _kFallbackBodyFontSize;
+    final effectiveFontSize = effectiveStyle.fontSize ?? _kFallbackBodyFontSize;
     final baseRuns = <_StyledRun>[];
 
     if (effectiveIndent) {
       // Space width in typical serif/sans faces is ~0.25-0.30em; adding ~1.0em
       // of letter-spacing produces the ~1.3em book indent from the design spec.
-      final indentStyle = style.copyWith(
-        letterSpacing: baseFontSize * 1.0,
+      final indentStyle = effectiveStyle.copyWith(
+        letterSpacing: effectiveFontSize * 1.0,
         color: const Color(0x00000000),
       );
       baseRuns.add(_StyledRun(0, 1, indentStyle));
       if (displayText.length > 1) {
-        baseRuns.add(_StyledRun(1, displayText.length, style));
+        baseRuns.add(_StyledRun(1, displayText.length, effectiveStyle));
       }
     } else if (effectiveDropCap) {
       final dEnd = sourceToDisplay == null
           ? dropCapSourceEnd
           : (sourceToDisplay[dropCapSourceEnd - 1] + 1);
-      final dropCapStyle = style.copyWith(
-        fontSize: baseFontSize * 2.4,
+      final dropCapStyle = effectiveStyle.copyWith(
+        fontSize: effectiveFontSize * 2.4,
         height: 1.0,
-        fontWeight: style.fontWeight == FontWeight.bold
+        fontWeight: effectiveStyle.fontWeight == FontWeight.bold
             ? FontWeight.bold
             : FontWeight.w500,
-        color: dropCapColor ?? style.color,
+        color: dropCapColor ?? effectiveStyle.color,
       );
       baseRuns.add(_StyledRun(0, dEnd, dropCapStyle));
       if (dEnd < displayText.length) {
-        baseRuns.add(_StyledRun(dEnd, displayText.length, style));
+        baseRuns.add(_StyledRun(dEnd, displayText.length, effectiveStyle));
       }
     } else {
-      baseRuns.add(_StyledRun(0, displayText.length, style));
+      baseRuns.add(_StyledRun(0, displayText.length, effectiveStyle));
     }
 
     final TextSpan span;
-    if (baseRuns.length == 1 && baseRuns.first.style == style) {
-      span = TextSpan(text: displayText, style: style);
+    if (baseRuns.length == 1 && baseRuns.first.style == effectiveStyle) {
+      span = TextSpan(text: displayText, style: effectiveStyle);
     } else {
       span = TextSpan(
-        style: style,
+        style: effectiveStyle,
         children: [
           for (final run in baseRuns)
             TextSpan(
@@ -217,9 +269,9 @@ class ParagraphTypography {
     return ParagraphTypography._(
       sourceText: text,
       displayText: displayText,
-      style: style,
+      style: effectiveStyle,
       textAlign: textAlign,
-      justify: justify,
+      justify: effectiveJustify,
       hasIndent: effectiveIndent,
       hasDropCap: effectiveDropCap,
       hasSoftHyphens: hasSoftHyphens,

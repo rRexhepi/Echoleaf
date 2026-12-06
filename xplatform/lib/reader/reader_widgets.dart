@@ -639,13 +639,21 @@ class _ReaderPageMetrics {
     return math.max(0.0, availableHeight - layout.totalHeight);
   }
 
+  double paragraphSpacingFor(ChapterOpeningData opening) =>
+      opening.kind == ReaderSegmentKind.frontMatter
+          ? readerParagraphSpacing(
+              fontSize: bodyStyle.fontSize ?? 18.0,
+              indent: false,
+            )
+          : paragraphSpacing;
+
   MeasuredPageGeometry geometryForChapter(ChapterOpeningData opening) =>
       MeasuredPageGeometry(
         firstRowWidth: rowBoxWidth,
         bodyRowWidth: rowBoxWidth,
         availableHeight: availableHeight,
         firstPageAvailableHeight: firstPageAvailableHeightFor(opening),
-        paragraphSpacing: paragraphSpacing,
+        paragraphSpacing: paragraphSpacingFor(opening),
       );
 
   /// Measures one paragraph chunk at [boxWidth] using the shared
@@ -666,13 +674,18 @@ class _ReaderPageMetrics {
       settingsIndent: indent,
       settingsDropCap: dropCap,
     );
+    final presentation = opening.presentationForParagraph(paragraphIndex);
+    final effectiveJustify =
+        opening.kind == ReaderSegmentKind.frontMatter ? false : justify;
     final typography = _ParagraphTypography(
       text,
       style: effectiveBodyStyle,
-      justify: justify,
+      justify: effectiveJustify,
       indent: flags.indent,
       dropCap: flags.dropCap,
       dropCapColor: effectiveBodyStyle.color,
+      presentation: presentation,
+      chunkCharOffset: chunkCharOffset,
     );
     final tp = _CachedParagraphLayout.createTextPainter(
       span: typography.span,
@@ -1183,6 +1196,9 @@ Widget _buildReaderParagraphRow({
     item.text.length,
     segmentParagraphs,
   );
+  final presentation = opening.presentationForParagraph(item.paragraphIndex);
+  final effectiveJustify =
+      opening.kind == ReaderSegmentKind.frontMatter ? false : metrics.justify;
   return _ParagraphRow(
     key: ValueKey((
       segmentId,
@@ -1201,11 +1217,13 @@ Widget _buildReaderParagraphRow({
     resolvedAnnotations: resolved,
     colors: colors,
     bodyStyle: metrics.bodyStyle,
-    justify: metrics.justify,
+    justify: effectiveJustify,
     indent: flags.indent,
     dropCap: flags.dropCap,
-    paragraphSpacing: metrics.paragraphSpacing,
+    paragraphSpacing: metrics.paragraphSpacingFor(opening),
     palette: palette,
+    presentation: presentation,
+    chunkCharOffset: item.chunkCharOffset,
     hasAlignment: hasAlignment,
     defaultHighlightColor: defaultHighlightColor,
     existingAnnotations: existing,
@@ -1367,6 +1385,8 @@ class _ParagraphRow extends StatefulWidget {
   final bool dropCap;
   final double paragraphSpacing;
   final ReaderPalette? palette;
+  final ReaderParagraphPresentation? presentation;
+  final int chunkCharOffset;
   final bool hasAlignment;
   final HighlightColor defaultHighlightColor;
   final List<Annotation> existingAnnotations;
@@ -1400,6 +1420,8 @@ class _ParagraphRow extends StatefulWidget {
     this.dropCap = false,
     this.paragraphSpacing = _kParagraphSpacing,
     this.palette,
+    this.presentation,
+    this.chunkCharOffset = 0,
     this.hasAlignment = false,
     this.defaultHighlightColor = HighlightColor.amber,
     this.existingAnnotations = const [],
@@ -1581,6 +1603,8 @@ class _ParagraphRowState extends State<_ParagraphRow> {
       justify: widget.justify,
       indent: widget.indent,
       dropCap: widget.dropCap,
+      presentation: widget.presentation,
+      chunkCharOffset: widget.chunkCharOffset,
       contextMenuBuilder: (ctx, state, typography, onSelectionDismissed) =>
           _buildSelectionMenu(
         ctx,
@@ -2822,6 +2846,8 @@ class _ReadAlongParagraphText extends StatefulWidget {
   final bool justify;
   final bool indent;
   final bool dropCap;
+  final ReaderParagraphPresentation? presentation;
+  final int chunkCharOffset;
   final Widget Function(
     BuildContext context,
     EditableTextState state,
@@ -2843,6 +2869,8 @@ class _ReadAlongParagraphText extends StatefulWidget {
     required this.justify,
     required this.indent,
     required this.dropCap,
+    this.presentation,
+    this.chunkCharOffset = 0,
     required this.contextMenuBuilder,
   });
 
@@ -2884,7 +2912,9 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
         oldWidget.wordCount != widget.wordCount ||
         oldWidget.justify != widget.justify ||
         oldWidget.indent != widget.indent ||
-        oldWidget.dropCap != widget.dropCap;
+        oldWidget.dropCap != widget.dropCap ||
+        oldWidget.presentation != widget.presentation ||
+        oldWidget.chunkCharOffset != widget.chunkCharOffset;
     if (_hasActiveSelection &&
         (rowIdentityChanged ||
             oldWidget.onSelectionActiveChanged !=
@@ -2962,6 +2992,8 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
       indent: widget.indent,
       dropCap: widget.dropCap,
       dropCapColor: widget.palette.accent,
+      presentation: widget.presentation,
+      chunkCharOffset: widget.chunkCharOffset,
     );
     final mappedHighlights = widget.rangeHighlights.isEmpty
         ? const <SourceRangeHighlightSpan>[]
@@ -2972,11 +3004,11 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
 
     final selectable = SelectableText.rich(
       TextSpan(
-        style: effectiveStyle,
+        style: typography.style,
         children: typography.composeSpans(mappedHighlights),
       ),
       focusNode: _focusNode,
-      style: effectiveStyle,
+      style: typography.style,
       textAlign: typography.textAlign,
       onTap: widget.onTap,
       onSelectionChanged: _handleSelectionChanged,

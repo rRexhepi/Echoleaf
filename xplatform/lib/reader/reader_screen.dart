@@ -23,6 +23,7 @@ import '../annotations/annotation_types.dart';
 import '../audio/audio_coordinator.dart';
 import '../audio/audio_player.dart';
 import '../formats/supported_formats.dart';
+import '../import/epub_reader_presentation.dart';
 import '../main.dart' show activeReadAlongMode, saveReadAlongMode;
 import '../persistence/library_storage.dart';
 import '../platform/form_factor.dart';
@@ -124,6 +125,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   final PaginationCache _paginationCache = PaginationCache();
   final Map<String, List<SegmentParagraph>> _parsedParagraphsBySegment = {};
   final Map<String, ChapterOpeningData> _chapterOpeningsBySegment = {};
+  Map<String, ReaderSectionPresentation> _readerPresentation = const {};
   final GlobalKey _pageAreaKey = GlobalKey();
   Offset? _lastBodyPointerDown;
   final Map<String, String> _notesSignatureBySegment = {};
@@ -315,6 +317,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _player.initSession();
     }
     _loadInitialAudioState();
+    unawaited(_loadReaderPresentation());
     final existing = widget.store.alignmentJobFor(_book.id);
     if (existing != null && !existing.isCompleted) {
       _attachToAlignmentJob(existing, showFullscreen: false);
@@ -350,6 +353,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       setState(() {
         _book = current;
         if (textChanged) {
+          _readerPresentation = const {};
           _paginationCache.invalidateAll();
           _parsedParagraphsBySegment.clear();
           _chapterOpeningsBySegment.clear();
@@ -401,8 +405,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
           }
         }
       });
-      if (textChanged && _totalPages > 0 && _alignment != null) {
-        _rebuildTracker(allowFollow: true);
+      if (textChanged) {
+        unawaited(_loadReaderPresentation());
+        if (_totalPages > 0 && _alignment != null) {
+          _rebuildTracker(allowFollow: true);
+        }
       }
     }
     final opened = _book;
@@ -531,6 +538,84 @@ class _ReaderScreenState extends State<ReaderScreen> {
     super.dispose();
   }
 
+  Future<void> _loadReaderPresentation() async {
+    final openedId = _book.id;
+    final openedSegments = _book.segments;
+    if (openedSegments.isEmpty) return;
+    final Directory dir;
+    try {
+      dir = await widget.store.storage.bookDir(openedId);
+    } catch (_) {
+      return;
+    }
+    final epubFile = File('${dir.path}/book.epub');
+    if (!epubFile.existsSync()) return;
+    final loaded = await extractEpubReaderPresentation(
+      epubFile,
+      storedSegments: openedSegments,
+    );
+    if (!mounted ||
+        _book.id != openedId ||
+        !identical(_book.segments, openedSegments) ||
+        loaded.isEmpty) {
+      return;
+    }
+
+    // Only invalidate layout if any loaded presentation actually supplies an
+    // explicit section-kind landmark or paragraph styling for a segment that
+    // resolves as front matter.
+    var hasEffectiveHints = false;
+    for (var i = 0; i < _book.segments.length; i++) {
+      final pres = loaded[_book.segments[i].id];
+      if (pres == null) continue;
+      if (pres.hasDeclaredKind) {
+        hasEffectiveHints = true;
+        break;
+      }
+      if (pres.paragraphs.isNotEmpty &&
+          _chapterOpeningForSegment(i).kind == ReaderSegmentKind.frontMatter) {
+        hasEffectiveHints = true;
+        break;
+      }
+    }
+    if (!hasEffectiveHints) return;
+
+    setState(() {
+      _readerPresentation = loaded;
+      _chapterOpeningsBySegment.clear();
+      _paginationCache.invalidateAll();
+      _notesSignatureBySegment.clear();
+      _scrollState.invalidateSegments();
+      if (_useMeasuredPagination) {
+        _resetSegmentState();
+        if (_scrollMode) {
+          _needsPageSyncFromScroll = true;
+          _flushSegmentOffsets();
+          _scrollState.prepareForAnchor(
+            segmentIndex: _segmentIndex,
+            wordIndex: _anchorWordIndex,
+            alignFraction: 0.0,
+          );
+        } else if (_activeMetrics != null) {
+          final pages = _ensureSegmentMeasured(_segmentIndex);
+          _pageInChapter = pageIndexForWord(pages, _anchorWordIndex)
+              .clamp(0, pages.length - 1);
+          _ensureWindowAround(
+            _segmentIndex,
+            _pageInChapter,
+            preserveSpreadParity: false,
+          );
+          if (_totalPages > 0) {
+            final page = _globalIndex(_segmentIndex, _pageInChapter);
+            _pageController.resetToPageSilently(_spreadMode ? page & ~1 : page);
+          }
+        } else {
+          _flushSegmentOffsets();
+        }
+      }
+    });
+  }
+
   ChapterOpeningData _chapterOpeningForSegment(int segIdx) {
     final seg = _book.segments[segIdx];
     return _chapterOpeningsBySegment.putIfAbsent(
@@ -541,6 +626,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         paragraphs: _paragraphsForSegment(seg),
         bookTitle: _book.title,
         bookAuthor: _book.author,
+        readerPresentation: _readerPresentation,
       ),
     );
   }
