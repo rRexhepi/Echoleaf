@@ -32,4 +32,40 @@ struct ReadAlongTimingTests {
         #expect(sentences.map(\.wordRange) == [0..<2, 2..<4])
         #expect(sentences.map(\.text) == ["First sentence.", "Second sentence."])
     }
+
+    @Test func sentenceRangesMatchThePreviousReaderForTypicalProse() {
+        let prose = "Mr. Grey said, “Wait… really?”  She nodded — her cafe\u{0301} was closed. “Let’s go,” he said."
+        let words: [Substring] = prose.split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+        let centers = words.map {
+            prose.index($0.startIndex, offsetBy: $0.count / 2)
+        }
+        var legacy: [Range<Int>] = []
+        prose.enumerateSubstrings(in: prose.startIndex..<prose.endIndex, options: .bySentences) { _, range, _, _ in
+            let words = centers.indices.filter { range.contains(centers[$0]) }
+            if let first = words.first, let last = words.last { legacy.append(first..<(last + 1)) }
+        }
+        let ranges = ReadAlongText.sentenceWordRanges(in: prose).map { $0.start..<$0.end }
+        #expect(ranges == legacy)
+        #expect(ranges.flatMap { Array($0) } == Array(tokenizeWords(prose).indices))
+    }
+
+    @Test func narratedEbookChapterTakesPriorityOverAudioMarkers() {
+        let segment = TextSegment(id: "one", title: "The Garden", text: "")
+        let aligned = ReadAlongTiming.Chapter(title: ReadAlongText.chapterLabel(for: segment, index: 0), end: 14)
+        let fileChapters = [
+            AudiobookChapters.Chapter(title: "Intro", startSeconds: 0),
+            AudiobookChapters.Chapter(title: "File part", startSeconds: 8)
+        ]
+        let words = [DenseWord(start: 4, segmentId: segment.id, wordIndex: 0)]
+        let chapters = [segment.id: aligned]
+        #expect(ReadAlongTiming.chapter(
+            at: 9, duration: 20, words: words, ebookChapters: chapters, audioChapters: fileChapters
+        ) == .init(title: "Chapter 1 · The Garden", end: 14))
+        #expect(ReadAlongTiming.chapter(
+            at: 2, duration: 20, words: words, ebookChapters: chapters, audioChapters: fileChapters
+        ) == .init(title: "Intro", end: 8))
+        #expect(ReadAlongTiming.chapter(
+            at: 9, duration: 20, words: [], ebookChapters: [:], audioChapters: fileChapters
+        ) == .init(title: "File part", end: 20))
+    }
 }

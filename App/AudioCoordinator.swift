@@ -46,7 +46,7 @@ final class AudioCoordinator {
     private(set) var loadedTitle: String = ""
     private(set) var loadedAuthor: String = ""
     private(set) var loadedCoverData: Data?
-    @ObservationIgnored private var progressBook: Book?
+    @ObservationIgnored private var progressContext: ModelContext?
     private static let logger = Logger(subsystem: "com.rexhep.InkAndEcho", category: "Playback")
 
     #if os(iOS) && !targetEnvironment(macCatalyst)
@@ -218,6 +218,7 @@ final class AudioCoordinator {
     /// Returns whether the engine now reflects `book`.
     @discardableResult
     func present(book: Book, backgroundMode: Bool) -> Bool {
+        guard book.modelContext != nil, !book.isDeleted else { return false }
         if loadedBookID == book.id { return true }
         if preservesCurrentBook(backgroundMode: backgroundMode) && hasAudio { return false }
         return load(book: book, resume: true, smartRewind: true)
@@ -227,6 +228,7 @@ final class AudioCoordinator {
     /// currently loaded (background mode). Replaces the current audio.
     @discardableResult
     func switchTo(book: Book, resume: Bool = true, smartRewind: Bool = false) -> Bool {
+        guard book.modelContext != nil, !book.isDeleted else { return false }
         if loadedBookID == book.id { return true }
         return load(book: book, resume: resume, smartRewind: smartRewind)
     }
@@ -241,7 +243,7 @@ final class AudioCoordinator {
         if let id, id != loadedBookID { return }
         cancelSleepTimer()
         disarmShadowing()
-        progressBook = nil
+        progressContext = nil
         engine.stop()
         loadedBookID = nil
         loadedTitle = ""
@@ -255,14 +257,23 @@ final class AudioCoordinator {
     }
 
     private func load(book: Book, resume: Bool, smartRewind: Bool) -> Bool {
-        guard let url = book.resolvedAudiobookURL else { return false }
+        guard let url = book.resolvedAudiobookURL else {
+            if book.audiobookFileURL != nil {
+                loadFailureMessage = "The audiobook file is missing. Attach it again."
+                loadFailureBookID = book.id
+            }
+            return false
+        }
         if engine.state == .playing { savePlaybackProgress() }
+        let previousContext = progressContext
+        // Load, restore, and publish the new audiobook in one main-actor
+        // turn. Its restore seek must not write either book's saved position.
+        progressContext = nil
         do {
             try engine.load(url: url)
             // Only a successful load replaces the previous audiobook and its timer.
             cancelSleepTimer()
             disarmShadowing()
-            progressBook = nil
             #if os(iOS) && !targetEnvironment(macCatalyst)
             isCarPlayPlayback = false
             pendingCarPlayBookID = nil
@@ -276,12 +287,14 @@ final class AudioCoordinator {
                 engine.setRate(Float(storedRate))
             }
             let progress = book.consolidatedProgress()
-            if resume, let progress, progress.currentAudioSeconds > 0 {
-                let rewind = smartRewind && Date.now.timeIntervalSince(progress.lastReadAt) >= AudioEngine.smartRewindAfter
-                    ? AudioEngine.smartRewindSeconds : 0
-                engine.seek(to: progress.currentAudioSeconds - rewind)
+            if let progress {
+                let position = AudioEngine.resumePosition(
+                    saved: progress.currentAudioSeconds, lastReadAt: progress.lastReadAt,
+                    resume: resume, smartRewind: smartRewind
+                )
+                if position > 0 { engine.seek(to: position) }
             }
-            progressBook = book
+            progressContext = book.modelContext
             loadedBookID = book.id
             loadedTitle = book.title
             loadedAuthor = book.author
@@ -299,6 +312,7 @@ final class AudioCoordinator {
             // Leave whatever was previously loaded untouched on failure (the
             // engine's open-before-touch guarantees its half) — but record
             // why, so the audio bar can say so and offer Retry.
+            progressContext = previousContext
             loadFailureMessage = error.localizedDescription
             loadFailureBookID = book.id
             return false
@@ -306,7 +320,8 @@ final class AudioCoordinator {
     }
 
     private func savePlaybackProgress() {
-        guard let book = progressBook, let context = book.modelContext else { return }
+        guard let id = loadedBookID, let context = progressContext,
+              let book = context.book(withID: id) else { return }
         let progress: ReadingProgress
         if let existing = book.progress {
             progress = existing
@@ -326,18 +341,23 @@ final class AudioCoordinator {
     }
 }
 
+extension ModelContext {
+    @MainActor
+    func book(withID id: UUID) -> Book? {
+        var descriptor = FetchDescriptor<Book>(predicate: #Predicate<Book> { $0.id == id })
+        descriptor.fetchLimit = 1
+        guard let book = try? fetch(descriptor).first, book.modelContext != nil, !book.isDeleted else { return nil }
+        return book
+    }
+}
+
 extension Book {
     /// Old builds could insert multiple progress rows before SwiftData updated
     /// the inverse. Resume from the newest row on either screen.
     @MainActor
     func consolidatedProgress() -> ReadingProgress? {
-        guard let context = modelContext else { return progress }
-        let bookID = id
-        let descriptor = FetchDescriptor<ReadingProgress>(
-            predicate: #Predicate<ReadingProgress> { $0.book?.id == bookID },
-            sortBy: [SortDescriptor(\.lastReadAt, order: .reverse)]
-        )
-        guard let rows = try? context.fetch(descriptor), let latest = rows.first else { return progress }
+        guard let context = modelContext, let rows = try? savedProgressRows(),
+              let latest = rows.first else { return progress }
         for extra in rows.dropFirst() { context.delete(extra) }
         if progress != latest { progress = latest }
         return latest

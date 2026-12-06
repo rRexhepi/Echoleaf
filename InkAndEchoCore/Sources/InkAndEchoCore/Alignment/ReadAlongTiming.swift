@@ -7,6 +7,16 @@ public struct DenseWord: Sendable {
 }
 
 public enum ReadAlongTiming {
+    public struct Chapter: Equatable, Sendable {
+        public let title: String
+        public let end: TimeInterval?
+
+        public init(title: String, end: TimeInterval?) {
+            self.title = title
+            self.end = end
+        }
+    }
+
     public static func denseWords(in map: AlignmentMap) -> [DenseWord] {
         map.wordTimes.flatMap { times in
             zip(times.wordIndices, times.starts).map { wordIndex, start in
@@ -29,6 +39,20 @@ public enum ReadAlongTiming {
             }
         }
         return words[lower - 1]
+    }
+
+    /// Use the narrated ebook chapter when alignment identifies one.
+    /// File markers can still supply chapters in unaligned audio.
+    public static func chapter(
+        at time: TimeInterval, duration: TimeInterval, words: [DenseWord],
+        ebookChapters: [String: Chapter], audioChapters: [AudiobookChapters.Chapter]
+    ) -> Chapter? {
+        if let activeWord = word(at: time, in: words), let chapter = ebookChapters[activeWord.segmentId] {
+            return chapter
+        }
+        guard let index = audioChapters.lastIndex(where: { $0.startSeconds <= time }) else { return nil }
+        let end = audioChapters.indices.contains(index + 1) ? audioChapters[index + 1].startSeconds : duration
+        return Chapter(title: audioChapters[index].title, end: end)
     }
 }
 
@@ -92,6 +116,11 @@ public enum ReadAlongText {
             .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
         let trimmed = firstLine.trimmingCharacters(in: .whitespaces)
         return trimmed.isEmpty ? "Chapter \(index + 1)" : shortenedTitle(trimmed)
+    }
+
+    public static func chapterLabel(for segment: TextSegment, index: Int) -> String {
+        let title = chapterTitle(for: segment, index: index)
+        return title.lowercased().hasPrefix("chapter ") ? title : "Chapter \(index + 1) · \(title)"
     }
 
     /// Extract chapter-global ranges without counting paragraph separators as words.

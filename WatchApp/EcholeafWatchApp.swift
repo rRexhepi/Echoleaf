@@ -31,13 +31,27 @@ private struct WatchRemoteView: View {
                     title: "iPhone Out of Reach", icon: "iphone.slash",
                     detail: "Keep your paired iPhone nearby to control playback."
                 )
-            case .connected:
+            case .incompatible:
+                WatchMessage(
+                    title: "Update Echoleaf", icon: "arrow.down.circle",
+                    detail: "Update Echoleaf on your iPhone and Apple Watch to reconnect."
+                )
+            case .connected, .stale:
                 TabView(selection: $page) {
                     nowPlaying.tag(Page.nowPlaying)
                     WatchReadAlongPage(playback: remote.playback).tag(Page.readAlong)
                     watchLibrary.tag(Page.library)
                 }
                 .tabViewStyle(.page)
+                .overlay(alignment: .top) {
+                    if remote.status == .stale {
+                        Text("Updating from iPhone…")
+                            .font(.caption2)
+                            .padding(4)
+                            .background(.regularMaterial, in: Capsule())
+                            .allowsHitTesting(false)
+                    }
+                }
             }
         }
         .tint(watchAccent)
@@ -63,7 +77,7 @@ private struct WatchRemoteView: View {
     @ViewBuilder
     private var nowPlaying: some View {
         if let playback = remote.playback {
-            WatchNowPlaying(playback: playback, artwork: remote.artwork, disabled: remote.sendingCommand) { action in
+            WatchNowPlaying(playback: playback, artwork: remote.artwork, disabled: remote.controlsDisabled) { action in
                 remote.perform(.transport(bookID: playback.book.id, action: action))
             }
         } else {
@@ -105,7 +119,7 @@ private struct WatchRemoteView: View {
                                 }
                             }
                             .accessibilityHint("Play on iPhone")
-                            .disabled(remote.sendingCommand)
+                            .disabled(remote.controlsDisabled)
                         }
                     }
                 }
@@ -251,6 +265,7 @@ private struct WatchNowPlaying: View {
             }
         }
         .accessibilityAddTraits(active ? .isSelected : [])
+        .disabled(disabled)
     }
 
     private func rateString(_ rate: Float) -> String {

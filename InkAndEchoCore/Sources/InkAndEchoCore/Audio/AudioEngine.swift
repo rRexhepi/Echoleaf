@@ -35,6 +35,14 @@ public final class AudioEngine {
     public static let smartRewindSeconds: TimeInterval = 8
     public static let smartRewindAfter: TimeInterval = 5 * 60
 
+    public static func resumePosition(
+        saved: TimeInterval, lastReadAt: Date, resume: Bool, smartRewind: Bool, now: Date = .now
+    ) -> TimeInterval {
+        guard resume, saved.isFinite, saved > 0 else { return 0 }
+        let rewind = smartRewind && now.timeIntervalSince(lastReadAt) >= smartRewindAfter
+        return max(0, saved - (rewind ? smartRewindSeconds : 0))
+    }
+
     public private(set) var state: State = .idle
     public private(set) var duration: TimeInterval = 0
     public private(set) var currentTime: TimeInterval = 0

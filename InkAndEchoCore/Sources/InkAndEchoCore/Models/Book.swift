@@ -5,6 +5,46 @@ import SwiftData
 /// SchemaVersions.swift for the versioning rules before changing anything.
 public typealias Book = InkAndEchoSchemaV2.Book
 
+public extension Book {
+    /// Older stores can contain progress rows that predate a reliable inverse.
+    @MainActor
+    func savedProgressRows() throws -> [ReadingProgress] {
+        guard let modelContext else { return [] }
+        let bookID = id
+        let descriptor = FetchDescriptor<ReadingProgress>(
+            predicate: #Predicate<ReadingProgress> { $0.book?.id == bookID },
+            sortBy: [SortDescriptor(\.lastReadAt, order: .reverse)]
+        )
+        return try modelContext.fetch(descriptor)
+    }
+
+    /// Commit the model changes inside the audiobook file transaction. Reset
+    /// every audio offset, including legacy duplicates, and keep ebook progress.
+    @MainActor
+    func commitAudiobookAttachment(at url: URL, duration: TimeInterval, save: () throws -> Void) throws {
+        var rows = try savedProgressRows()
+        if let progress, !rows.contains(where: { $0 === progress }) { rows.append(progress) }
+        let previousPositions = rows.map { (row: $0, seconds: $0.currentAudioSeconds) }
+        let previousAudio = audiobookFileURL
+        let previousAlignment = alignmentMapURL
+        let previousDuration = totalDurationSeconds
+
+        audiobookFileURL = url
+        alignmentMapURL = nil
+        totalDurationSeconds = duration
+        for row in rows { row.currentAudioSeconds = 0 }
+        do {
+            try save()
+        } catch {
+            audiobookFileURL = previousAudio
+            alignmentMapURL = previousAlignment
+            totalDurationSeconds = previousDuration
+            for entry in previousPositions { entry.row.currentAudioSeconds = entry.seconds }
+            throw error
+        }
+    }
+}
+
 extension InkAndEchoSchemaV2 {
     @Model
     public final class Book {

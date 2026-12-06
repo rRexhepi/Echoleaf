@@ -1,10 +1,66 @@
 import Foundation
+import SwiftData
 import Testing
 @testable import InkAndEchoCore
 
 @Suite("Audiobook attachment rollback")
 struct AudiobookAttachmentFilesTests {
     private enum SaveFailure: Error { case simulated }
+
+    @MainActor
+    @Test(arguments: [true, false])
+    func replacingAttachmentResetsPositionOnlyOnSuccessfulSave(failSave: Bool) throws {
+        let directory = try makeBookDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let audio = directory.appendingPathComponent("audiobook.m4a")
+        let incoming = directory.appendingPathComponent("incoming.m4a")
+        let alignment = directory.appendingPathComponent("alignment.json")
+        for (url, text) in [(audio, "old"), (incoming, "new"), (alignment, "alignment")] {
+            try Data(text.utf8).write(to: url)
+        }
+
+        let schema = Schema(versionedSchema: InkAndEchoSchemaV2.self)
+        let container = try ModelContainer(for: schema, configurations: [
+            ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        ])
+        let context = container.mainContext
+        let book = Book(title: "Book", author: "Author", audiobookFileURL: audio, alignmentMapURL: alignment,
+                        totalDurationSeconds: 128)
+        let time = Date(timeIntervalSince1970: 1_000)
+        let progress = ReadingProgress(book: book, currentCFI: "chapter", currentAudioSeconds: 42,
+                                       currentPageIndex: 3, firstWordIndex: 70, lastReadAt: time)
+        context.insert(book)
+        context.insert(progress)
+        book.progress = progress
+        try context.save()
+
+        do {
+            try AudiobookAttachmentFiles.install(audio: incoming, at: audio, sidecars: [(nil, alignment)]) {
+                try book.commitAudiobookAttachment(at: audio, duration: 64) {
+                    #expect(progress.currentAudioSeconds == 0)
+                    if failSave { throw SaveFailure.simulated }
+                    try context.save()
+                }
+            }
+            #expect(!failSave)
+        } catch SaveFailure.simulated {
+            #expect(failSave)
+        }
+
+        #expect(try String(contentsOf: audio, encoding: .utf8) == (failSave ? "old" : "new"))
+        #expect(FileManager.default.fileExists(atPath: alignment.path) == failSave)
+        #expect(book.alignmentMapURL == (failSave ? alignment : nil))
+        #expect(book.totalDurationSeconds == (failSave ? 128 : 64))
+
+        let reloaded = ModelContext(container)
+        let saved = try #require(reloaded.fetch(FetchDescriptor<ReadingProgress>()).first)
+        #expect(progress.currentAudioSeconds == (failSave ? 42 : 0))
+        #expect(saved.currentAudioSeconds == progress.currentAudioSeconds)
+        #expect(saved.currentCFI == "chapter")
+        #expect(saved.currentPageIndex == 3)
+        #expect(saved.firstWordIndex == 70)
+        #expect(saved.lastReadAt == time)
+    }
 
     @Test(arguments: [true, false])
     func failedSaveRestoresAudioAndSidecars(sameExtension: Bool) throws {

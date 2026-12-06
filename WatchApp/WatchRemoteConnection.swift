@@ -5,21 +5,15 @@ import WatchConnectivity
 @MainActor
 @Observable
 final class WatchRemoteConnection: NSObject, WCSessionDelegate {
-    enum Status {
-        case connecting
-        case connected
-        case disconnected
-    }
-
-    private(set) var status: Status = .connecting
+    private var requests = WatchRequestState()
+    var status: WatchRequestState.Status { requests.status }
+    var controlsDisabled: Bool { !requests.canSendCommand || commandError != nil }
     private(set) var playback: WatchPlayback?
     private(set) var artwork: Data?
     private(set) var library: [WatchBookSummary]?
     private(set) var libraryFailed = false
-    private(set) var sendingCommand = false
     var commandError: String?
 
-    @ObservationIgnored private var activeRequest: UUID?
     @ObservationIgnored private var timeout: Task<Void, Never>?
     @ObservationIgnored private var commandSucceeded: (() -> Void)?
     @ObservationIgnored private var lastLibraryRefresh: ContinuousClock.Instant?
@@ -27,7 +21,7 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
     override init() {
         super.init()
         guard WCSession.isSupported() else {
-            status = .disconnected
+            disconnected()
             return
         }
         let session = WCSession.default
@@ -36,21 +30,20 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
     }
 
     func refresh(includeLibrary: Bool) {
-        guard activeRequest == nil else { return }
+        guard requests.activeID == nil else { return }
         let now = ContinuousClock.now
         let needsLibrary = includeLibrary && (lastLibraryRefresh.map { now - $0 >= .seconds(4) } ?? true)
         send(command: nil, includeLibrary: needsLibrary)
     }
 
     func perform(_ command: WatchRemoteCommand, onSuccess: (() -> Void)? = nil) {
-        guard status == .connected, !sendingCommand else { return }
-        // A reply to an earlier poll must never overwrite a command result.
-        finishRequest()
-        commandSucceeded = onSuccess
-        send(command: command, includeLibrary: false)
+        guard !controlsDisabled else { return }
+        send(command: command, includeLibrary: false, onSuccess: onSuccess)
     }
 
-    private func send(command: WatchRemoteCommand?, includeLibrary: Bool) {
+    private func send(
+        command: WatchRemoteCommand?, includeLibrary: Bool, onSuccess: (() -> Void)? = nil
+    ) {
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
         guard session.activationState == .activated else {
@@ -65,14 +58,17 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
         let request = WatchRemoteRequest(
             command: command, includeLibrary: includeLibrary, knownArtworkID: playback?.artworkID
         )
-        guard let data = try? PropertyListEncoder().encode(request) else { return }
+        guard let data = try? WatchRemoteProtocol.encode(request) else { return }
+        let kind: WatchRequestState.Kind = command == nil ? .refresh : .command
         let id = UUID()
-        activeRequest = id
-        sendingCommand = command != nil
+        guard requests.begin(kind, id: id) else { return }
+        // A command supersedes a poll. Replies use their original ID so a
+        // delayed poll or command can never overwrite a newer snapshot.
+        timeout?.cancel()
+        commandSucceeded = onSuccess
         if includeLibrary { lastLibraryRefresh = .now }
-        if status == .disconnected { status = .connecting }
         timeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: kind.timeout)
             guard !Task.isCancelled else { return }
             self?.requestFailed(id)
         }
@@ -86,15 +82,24 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
     }
 
     private func receive(_ data: Data, for id: UUID) {
-        guard id == activeRequest else { return }
-        guard let reply = try? PropertyListDecoder().decode(WatchRemoteReply.self, from: data) else {
+        guard id == requests.activeID else { return }
+        let reply: WatchRemoteReply
+        do {
+            reply = try WatchRemoteProtocol.decode(WatchRemoteReply.self, from: data)
+        } catch WatchRemoteProtocol.ProtocolError.incompatibleVersion {
+            incompatible(id)
+            return
+        } catch {
             requestFailed(id)
             return
         }
+        if reply.failure == .incompatibleVersion {
+            incompatible(id)
+            return
+        }
+        guard let kind = requests.complete(id, result: .received) else { return }
         let followUp = commandSucceeded
-        let wasCommand = sendingCommand
-        finishRequest()
-        status = .connected
+        clearPendingReply()
         if reply.playback?.artworkID != playback?.artworkID { artwork = reply.artwork }
         if playback != reply.playback { playback = reply.playback }
         if let books = reply.library {
@@ -102,30 +107,43 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
             libraryFailed = false
         }
         if reply.failure == .libraryUnavailable { libraryFailed = true }
-        if wasCommand, let failure = reply.failure {
+        if kind == .command, let failure = reply.failure {
             commandError = message(for: failure)
         } else {
             followUp?()
         }
     }
 
-    private func finishRequest() {
+    private func clearPendingReply() {
         timeout?.cancel()
         timeout = nil
-        activeRequest = nil
         commandSucceeded = nil
-        sendingCommand = false
     }
 
     private func requestFailed(_ id: UUID) {
-        guard activeRequest == id else { return }
-        disconnected()
+        let session = WCSession.default
+        let reachable = session.activationState == .activated && session.isReachable
+        guard let kind = requests.complete(id, result: .missed(isReachable: reachable)) else { return }
+        clearPendingReply()
+        lastLibraryRefresh = nil
+        if kind == .command { showUnconfirmedCommand() }
+    }
+
+    private func incompatible(_ id: UUID) {
+        guard requests.complete(id, result: .incompatible) != nil else { return }
+        clearPendingReply()
+        lastLibraryRefresh = nil
     }
 
     private func disconnected() {
-        finishRequest()
-        status = .disconnected
+        let commandUnconfirmed = requests.loseReachability()
+        clearPendingReply()
         lastLibraryRefresh = nil
+        if commandUnconfirmed { showUnconfirmedCommand() }
+    }
+
+    private func showUnconfirmedCommand() {
+        commandError = "The iPhone didn’t confirm this control. Check playback after it refreshes before trying again."
     }
 
     nonisolated func session(
@@ -147,10 +165,11 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
         switch failure {
         case .bookUnavailable: "This audiobook is unavailable on iPhone."
         case .playbackChanged: "Playback changed on iPhone. Try again."
-        case .cannotPlay: "Echoleaf couldn’t play this audiobook on iPhone."
+        case .cannotPlay: "Echoleaf couldn’t start playback. Open Echoleaf on iPhone and try again."
         case .chapterUnavailable: "The current chapter’s end is unavailable."
         case .invalidCommand: "Echoleaf couldn’t apply this control."
         case .libraryUnavailable: "Echoleaf couldn’t load your audiobooks."
+        case .incompatibleVersion: "Update Echoleaf on your iPhone and Apple Watch."
         }
     }
 }

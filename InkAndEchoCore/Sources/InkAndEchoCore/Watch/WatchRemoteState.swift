@@ -54,6 +54,13 @@ public enum WatchReadAlong: Codable, Equatable, Sendable {
     case preparing
     case waitingForNarration
     case sentence(String)
+
+    public static func display(sentenceMode: Bool, timingState: WatchReadAlong?) -> WatchReadAlong {
+        guard sentenceMode else { return .sentenceModeRequired }
+        let state = timingState ?? .preparing
+        guard case .sentence(let text) = state, text.count > 2_000 else { return state }
+        return .sentence(String(text.prefix(2_000)) + "…")
+    }
 }
 
 public struct WatchPlayback: Codable, Equatable, Sendable {
@@ -100,6 +107,112 @@ public enum WatchRemoteFailure: String, Codable, Equatable, Sendable {
     case chapterUnavailable
     case invalidCommand
     case libraryUnavailable
+    case incompatibleVersion
+}
+
+public enum WatchRemoteProtocol {
+    public static let version = 1
+
+    public enum ProtocolError: Error {
+        case incompatibleVersion
+    }
+
+    private struct Header: Decodable {
+        let version: Int
+    }
+
+    private struct Envelope<Message: Codable>: Codable {
+        let version: Int
+        let message: Message
+    }
+
+    public static func encode<Message: Codable>(_ message: Message) throws -> Data {
+        try PropertyListEncoder().encode(Envelope(version: version, message: message))
+    }
+
+    public static func decode<Message: Codable>(_ type: Message.Type, from data: Data) throws -> Message {
+        let decoder = PropertyListDecoder()
+        let header: Header
+        do {
+            header = try decoder.decode(Header.self, from: data)
+        } catch DecodingError.keyNotFound {
+            throw ProtocolError.incompatibleVersion
+        }
+        guard header.version == version else { throw ProtocolError.incompatibleVersion }
+        return try decoder.decode(Envelope<Message>.self, from: data).message
+    }
+}
+
+/// One request at a time, with commands allowed to supersede a refresh.
+/// A fresh snapshot is required before using controls after a missed reply.
+public struct WatchRequestState: Sendable {
+    public enum Status: Equatable, Sendable {
+        case connecting
+        case connected
+        case stale
+        case disconnected
+        case incompatible
+    }
+
+    public enum Kind: Equatable, Sendable {
+        case refresh
+        case command
+
+        public var timeout: Duration { self == .command ? .seconds(15) : .seconds(7) }
+    }
+
+    public enum Result: Sendable {
+        case received
+        case missed(isReachable: Bool)
+        case incompatible
+    }
+
+    public private(set) var status: Status = .connecting
+    public private(set) var activeID: UUID?
+    private var activeKind: Kind?
+    private var missedRefreshes = 0
+
+    public init() {}
+
+    public var canSendCommand: Bool { status == .connected && activeKind != .command }
+
+    public mutating func begin(_ kind: Kind, id: UUID) -> Bool {
+        guard kind == .command ? canSendCommand : activeID == nil else { return false }
+        activeID = id
+        activeKind = kind
+        return true
+    }
+
+    public mutating func complete(_ id: UUID, result: Result) -> Kind? {
+        guard activeID == id, let kind = activeKind else { return nil }
+        activeID = nil
+        activeKind = nil
+        switch result {
+        case .received:
+            status = .connected
+            missedRefreshes = 0
+        case .incompatible:
+            status = .incompatible
+            missedRefreshes = 0
+        case .missed(isReachable: false):
+            status = .disconnected
+        case .missed(isReachable: true):
+            if kind == .refresh { missedRefreshes += 1 }
+            if missedRefreshes >= 2 {
+                status = .disconnected
+            } else if status == .connected {
+                status = .stale
+            }
+        }
+        return kind
+    }
+
+    /// Returns whether a previously sent command has an unknown result.
+    public mutating func loseReachability() -> Bool {
+        if let activeID { return complete(activeID, result: .missed(isReachable: false)) == .command }
+        status = .disconnected
+        return false
+    }
 }
 
 public struct WatchRemoteReply: Codable, Equatable, Sendable {

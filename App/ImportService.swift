@@ -64,9 +64,11 @@ struct ImportService {
     /// Prepare the single file or the confirmed order of multiple parts in a
     /// private directory. Reading, conversion and cancellation all happen
     /// before the existing audiobook is replaced.
-    func attachAudiobook(_ urls: [URL], to book: Book, progress: @escaping @Sendable (Double) -> Void) async throws {
+    func attachAudiobook(
+        _ urls: [URL], to book: Book, onCommit: () -> Void = {}, progress: @escaping @Sendable (Double) -> Void
+    ) async throws {
         do {
-            try await prepareAndAttachAudiobook(urls, to: book, progress: progress)
+            try await prepareAndAttachAudiobook(urls, to: book, onCommit: onCommit, progress: progress)
         } catch {
             try Task.checkCancellation()
             if AudiobookFileError.isOutOfStorage(error) { throw AudiobookFileError.storageFull }
@@ -75,7 +77,7 @@ struct ImportService {
     }
 
     private func prepareAndAttachAudiobook(
-        _ urls: [URL], to book: Book, progress: @escaping @Sendable (Double) -> Void
+        _ urls: [URL], to book: Book, onCommit: () -> Void, progress: @escaping @Sendable (Double) -> Void
     ) async throws {
         guard let first = urls.first else { return }
         try urls.forEach(AudiobookFormat.validateExtension)
@@ -113,9 +115,13 @@ struct ImportService {
         let duration = try await Task.detached {
             try AudiobookFormat.readableDuration(of: incoming, reporting: first)
         }.value
+        guard book.modelContext != nil, !book.isDeleted else { throw ImportServiceError.missingEbook }
         try finalizeAttach(incoming, duration: duration, to: book, in: bookDir, staging: staging,
                            chapters: chapters, originalName: multipart ? nil : first.lastPathComponent,
                            convertedSource: convertedSource)
+        // Stop any playhead still using the old file before another main actor
+        // task can persist that position to the newly attached audiobook.
+        onCommit()
     }
 
     /// Bundled demo trio (epub + m4b + PRE-BAKED alignment.json): the epub
@@ -312,26 +318,13 @@ struct ImportService {
         try originalName?.write(to: incomingName, atomically: true, encoding: .utf8)
         try convertedSource?.write(to: incomingSource)
 
-        let previousAudio = book.audiobookFileURL
-        let previousAlignment = book.alignmentMapURL
-        let previousDuration = book.totalDurationSeconds
         try AudiobookAttachmentFiles.install(audio: incoming, at: stored, sidecars: [
             (nil, bookDir.appendingPathComponent("alignment.json")),
             (chapters == nil ? nil : incomingChapters, AudiobookChapters.sidecar(in: bookDir)),
             (originalName == nil ? nil : incomingName, AudiobookSourceName.sidecar(in: bookDir)),
             (convertedSource == nil ? nil : incomingSource, ConvertedAudiobookSource.sidecar(in: bookDir)),
         ]) {
-            book.audiobookFileURL = stored
-            book.alignmentMapURL = nil
-            book.totalDurationSeconds = duration
-            do {
-                try modelContext.save()
-            } catch {
-                book.audiobookFileURL = previousAudio
-                book.alignmentMapURL = previousAlignment
-                book.totalDurationSeconds = previousDuration
-                throw error
-            }
+            try book.commitAudiobookAttachment(at: stored, duration: duration, save: modelContext.save)
         }
 
         // Keep the old extension on disk until its replacement is committed.

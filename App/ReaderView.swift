@@ -2239,12 +2239,7 @@ struct ReaderView: View {
 
     func displayChapterLabel(for segment: TextSegment) -> String {
         guard let index = segments.firstIndex(where: { $0.id == segment.id }) else { return "" }
-        let num = "Chapter \(index + 1)"
-        let title = chapterTitle(segment, index: index)
-        if title.lowercased().hasPrefix("chapter ") {
-            return title
-        }
-        return "\(num) · \(title)"
+        return ReadAlongText.chapterLabel(for: segment, index: index)
     }
 
     func paragraphs(of text: String) -> [String] {
@@ -2298,7 +2293,9 @@ struct ReaderView: View {
             do {
                 if urls.count > 1 || urls.contains(where: AudiobookFormat.requiresConversion) { attachProgress = 0 }
                 let service = ImportService(modelContext: modelContext)
-                try await service.attachAudiobook(urls, to: book) { fraction in
+                try await service.attachAudiobook(urls, to: book, onCommit: {
+                    audio.unload(ifBookID: bookID)
+                }) { fraction in
                     Task { @MainActor in
                         if attachRevision == revision { attachProgress = max(attachProgress ?? 0, fraction) }
                     }
@@ -2312,10 +2309,7 @@ struct ReaderView: View {
                 // open.
                 alignment.alignmentFileChanged(for: bookID)
                 await applyAlignmentMap(nil)
-                // The audiobook file changed on disk; force the shared
-                // engine to drop and reload it (a plain present() would
-                // no-op since the bookID is unchanged).
-                audio.unload(ifBookID: book.id)
+                // The commit stopped the old audio before dropping the in-memory map.
                 audio.switchTo(book: book, resume: false)
                 promptAlignAfterAttach()
             } catch is CancellationError {

@@ -14,13 +14,8 @@ struct PhoneWatchTimeline: Sendable {
         let alignmentModifiedAt: Date?
     }
 
-    struct Chapter: Sendable {
-        let title: String
-        let end: TimeInterval?
-    }
-
     private var audioChapters: [AudiobookChapters.Chapter] = []
-    private var ebookChapters: [String: Chapter] = [:]
+    private var ebookChapters: [String: ReadAlongTiming.Chapter] = [:]
     private var sentences: [String: [ReadAlongText.Sentence]] = [:]
     private var denseWords: [DenseWord] = []
 
@@ -44,8 +39,8 @@ struct PhoneWatchTimeline: Sendable {
         }
         for (index, segment) in imported.segments.enumerated() {
             guard !Task.isCancelled else { return PhoneWatchTimeline() }
-            timeline.ebookChapters[segment.id] = Chapter(
-                title: ReadAlongText.chapterTitle(for: segment, index: index),
+            timeline.ebookChapters[segment.id] = ReadAlongTiming.Chapter(
+                title: ReadAlongText.chapterLabel(for: segment, index: index),
                 end: ends[segment.id]
             )
             timeline.sentences[segment.id] = ReadAlongText.sentences(in: segment.text)
@@ -75,13 +70,11 @@ struct PhoneWatchTimeline: Sendable {
         return chapters.sorted { $0.startSeconds < $1.startSeconds }
     }
 
-    func chapter(at time: TimeInterval, duration: TimeInterval) -> Chapter? {
-        if let index = audioChapters.lastIndex(where: { $0.startSeconds <= time }) {
-            let end = audioChapters.indices.contains(index + 1) ? audioChapters[index + 1].startSeconds : duration
-            return Chapter(title: audioChapters[index].title, end: end)
-        }
-        guard let word = ReadAlongTiming.word(at: time, in: denseWords) else { return nil }
-        return ebookChapters[word.segmentId]
+    func chapter(at time: TimeInterval, duration: TimeInterval) -> ReadAlongTiming.Chapter? {
+        ReadAlongTiming.chapter(
+            at: time, duration: duration, words: denseWords,
+            ebookChapters: ebookChapters, audioChapters: audioChapters
+        )
     }
 
     func readAlong(at time: TimeInterval) -> WatchReadAlong {

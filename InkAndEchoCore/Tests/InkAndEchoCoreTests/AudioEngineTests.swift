@@ -32,6 +32,25 @@ struct AudioEngineTests {
         }
     }
 
+    @Test func savedPositionsRewindAtTheThresholdAndNeverBelowZero() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        #expect(AudioEngine.resumePosition(
+            saved: 20, lastReadAt: now - 299, resume: true, smartRewind: true, now: now
+        ) == 20)
+        #expect(AudioEngine.resumePosition(
+            saved: 20, lastReadAt: now - 300, resume: true, smartRewind: true, now: now
+        ) == 12)
+        #expect(AudioEngine.resumePosition(
+            saved: 5, lastReadAt: now - 300, resume: true, smartRewind: true, now: now
+        ) == 0)
+        #expect(AudioEngine.resumePosition(
+            saved: 20, lastReadAt: now - 300, resume: true, smartRewind: false, now: now
+        ) == 20)
+        #expect(AudioEngine.resumePosition(
+            saved: 20, lastReadAt: now, resume: false, smartRewind: true, now: now
+        ) == 0)
+    }
+
     @Test func failedLoadPreservesLoadedAudioAndPlayhead() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wav")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -49,11 +68,12 @@ struct AudioEngineTests {
         }
 
         let engine = AudioEngine()
-        try engine.load(url: url)
         var reported: [TimeInterval] = []
         engine.onPlaybackProgress = { [weak engine] in
             if let engine { reported.append(engine.currentTime) }
         }
+        try engine.load(url: url)
+        #expect(reported.isEmpty)
         engine.seek(to: 0.5)
 
         #expect(throws: (any Error).self) { try engine.load(url: url.appendingPathExtension("missing")) }

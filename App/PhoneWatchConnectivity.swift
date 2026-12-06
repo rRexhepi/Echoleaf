@@ -50,15 +50,18 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         _ session: WCSession, didReceiveMessageData data: Data, replyHandler: @escaping (Data) -> Void
     ) {
         let handler = PhoneWatchReplyHandler(call: replyHandler)
-        let request = try? PropertyListDecoder().decode(WatchRemoteRequest.self, from: data)
+        let request = Result { try WatchRemoteProtocol.decode(WatchRemoteRequest.self, from: data) }
         Task { @MainActor in
             let reply: WatchRemoteReply
-            if let request {
+            switch request {
+            case .success(let request):
                 reply = respond(to: request)
-            } else {
-                reply = WatchRemoteReply(playback: nil, failure: .invalidCommand)
+            case .failure(let error):
+                let failure: WatchRemoteFailure = error is WatchRemoteProtocol.ProtocolError
+                    ? .incompatibleVersion : .invalidCommand
+                reply = WatchRemoteReply(playback: nil, failure: failure)
             }
-            handler.call((try? PropertyListEncoder().encode(reply)) ?? Data())
+            handler.call((try? WatchRemoteProtocol.encode(reply)) ?? Data())
         }
     }
 
@@ -104,7 +107,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
             guard AudiobookControls.sleepMinutes.contains(minutes) else { return .invalidCommand }
             audio.setSleepTimer(minutes: minutes)
         case .sleepEndOfChapter:
-            refreshTimeline(for: book(withID: bookID))
+            refreshTimeline(for: context.book(withID: bookID))
             guard let end = chapter()?.end, end > engine.currentTime + 1 else { return .chapterUnavailable }
             audio.setSleepTimer(untilAudioTime: end)
         case .cancelSleep:
@@ -115,7 +118,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
 
     private func startBook(_ id: UUID) -> WatchRemoteFailure? {
         guard !alignment.hasBookFileOperation(for: id),
-              let book = book(withID: id), book.resolvedAudiobookURL != nil else {
+              let book = context.book(withID: id), book.resolvedAudiobookURL != nil else {
             return .bookUnavailable
         }
         guard audio.switchTo(book: book, smartRewind: true) else { return .cannotPlay }
@@ -125,15 +128,6 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         } catch {
             return .cannotPlay
         }
-    }
-
-    private func book(withID id: UUID) -> Book? {
-        var descriptor = FetchDescriptor<Book>(predicate: #Predicate<Book> { $0.id == id })
-        descriptor.fetchLimit = 1
-        guard let book = try? context.fetch(descriptor).first, !book.isDeleted, book.modelContext != nil else {
-            return nil
-        }
-        return book
     }
 
     private func recentLibrary() throws -> [WatchBookSummary] {
@@ -148,7 +142,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
     }
 
     private func playbackState() -> WatchPlayback? {
-        let book = audio.loadedBookID.flatMap(book(withID:))
+        let book = audio.loadedBookID.flatMap(context.book(withID:))
         refreshTimeline(for: book)
         refreshCover(from: audio.loadedCoverData)
         guard let book else { return nil }
@@ -156,17 +150,10 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         let currentChapter = chapter()
         let mode = UserDefaults.standard.string(forKey: AppSettings.readAlongModeKey)
             ?? AppSettings.initialReadAlongModeRaw()
-        let readAlong: WatchReadAlong
-        if mode == ReadAlongMode.sentence.rawValue {
-            let state = timeline?.readAlong(at: engine.audibleTime) ?? .preparing
-            if case .sentence(let text) = state, text.count > 2_000 {
-                readAlong = .sentence(String(text.prefix(2_000)) + "…")
-            } else {
-                readAlong = state
-            }
-        } else {
-            readAlong = .sentenceModeRequired
-        }
+        let sentenceMode = mode == ReadAlongMode.sentence.rawValue
+        let readAlong = WatchReadAlong.display(
+            sentenceMode: sentenceMode, timingState: sentenceMode ? timeline?.readAlong(at: engine.audibleTime) : nil
+        )
         let sleepAtChapterEnd = if case .audioTime = audio.sleepTarget { true } else { false }
         return WatchPlayback(
             book: summary(book), artworkID: artworkID, chapter: currentChapter?.title,
@@ -176,7 +163,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         )
     }
 
-    private func chapter() -> PhoneWatchTimeline.Chapter? {
+    private func chapter() -> ReadAlongTiming.Chapter? {
         timeline?.chapter(at: audio.engine.audibleTime, duration: audio.engine.duration)
     }
 

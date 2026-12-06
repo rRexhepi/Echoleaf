@@ -12,8 +12,8 @@ struct WatchRemoteStateTests {
         let commands: [WatchRemoteCommand?] = [nil, .startBook(id)] + actions.map { .transport(bookID: id, action: $0) }
         for command in commands {
             let request = WatchRemoteRequest(command: command, includeLibrary: command == nil, knownArtworkID: id)
-            let data = try PropertyListEncoder().encode(request)
-            let decoded = try PropertyListDecoder().decode(WatchRemoteRequest.self, from: data)
+            let data = try WatchRemoteProtocol.encode(request)
+            let decoded = try WatchRemoteProtocol.decode(WatchRemoteRequest.self, from: data)
             #expect(decoded == request)
         }
     }
@@ -22,9 +22,97 @@ struct WatchRemoteStateTests {
         let book = WatchBookSummary(id: UUID(), title: "The Selfish Giant", author: "Oscar Wilde")
         let playback = state(for: book, position: 40, duration: 100)
         let reply = WatchRemoteReply(playback: playback, artwork: Data([1, 2, 3]), library: [book])
-        let data = try PropertyListEncoder().encode(reply)
-        #expect(try PropertyListDecoder().decode(WatchRemoteReply.self, from: data) == reply)
+        let data = try WatchRemoteProtocol.encode(reply)
+        #expect(try WatchRemoteProtocol.decode(WatchRemoteReply.self, from: data) == reply)
         #expect(playback.progress == 0.4)
+    }
+
+    @Test func versionIsCheckedBeforeDecodingAnUnknownMessage() throws {
+        let legacyReply = try PropertyListEncoder().encode(WatchRemoteReply(playback: nil))
+        let futureReply = try PropertyListSerialization.data(
+            fromPropertyList: ["version": WatchRemoteProtocol.version + 1, "message": "future payload"],
+            format: .binary, options: 0
+        )
+        for data in [legacyReply, futureReply] {
+            #expect(throws: WatchRemoteProtocol.ProtocolError.incompatibleVersion) {
+                try WatchRemoteProtocol.decode(WatchRemoteReply.self, from: data)
+            }
+        }
+    }
+
+    @Test func staleRefreshKeepsTheSnapshotUntilAnotherMiss() {
+        var state = connectedState()
+        let first = UUID()
+        let firstStarted = state.begin(.refresh, id: first)
+        #expect(firstStarted)
+        #expect(state.complete(first, result: .missed(isReachable: true)) == .refresh)
+        #expect(state.status == .stale)
+        #expect(!state.canSendCommand)
+        let second = UUID()
+        let secondStarted = state.begin(.refresh, id: second)
+        #expect(secondStarted)
+        #expect(state.complete(second, result: .missed(isReachable: true)) == .refresh)
+        #expect(state.status == .disconnected)
+    }
+
+    @Test func commandTimeoutDiscardsLateRepliesAndRequiresRefresh() {
+        var state = connectedState()
+        let oldPoll = UUID()
+        let command = UUID()
+        #expect(WatchRequestState.Kind.command.timeout > WatchRequestState.Kind.refresh.timeout)
+        let pollStarted = state.begin(.refresh, id: oldPoll)
+        #expect(pollStarted)
+        let commandStarted = state.begin(.command, id: command)
+        #expect(commandStarted)
+        #expect(state.complete(oldPoll, result: .received) == nil)
+        let overlappingPoll = state.begin(.refresh, id: UUID())
+        #expect(!overlappingPoll)
+        #expect(state.complete(command, result: .missed(isReachable: true)) == .command)
+        let repeatedCommand = state.begin(.command, id: UUID())
+        #expect(!repeatedCommand)
+
+        let recovery = UUID()
+        let recoveryStarted = state.begin(.refresh, id: recovery)
+        #expect(recoveryStarted)
+        #expect(state.complete(command, result: .received) == nil)
+        #expect(state.complete(recovery, result: .received) == .refresh)
+        #expect(state.canSendCommand)
+    }
+
+    @Test func incompatibleReplyAndLostReachabilityDisableControls() {
+        var state = connectedState()
+        let command = UUID()
+        let commandStarted = state.begin(.command, id: command)
+        #expect(commandStarted)
+        let commandUnconfirmed = state.loseReachability()
+        #expect(commandUnconfirmed)
+        #expect(state.status == .disconnected)
+        #expect(!state.canSendCommand)
+
+        let refresh = UUID()
+        let refreshStarted = state.begin(.refresh, id: refresh)
+        #expect(refreshStarted)
+        #expect(state.complete(refresh, result: .incompatible) == .refresh)
+        #expect(state.status == .incompatible)
+        #expect(!state.canSendCommand)
+    }
+
+    @Test func watchReadAlongRequiresSentenceModeAndLimitsItsText() {
+        let text = String(repeating: "é", count: 2_001)
+        #expect(WatchReadAlong.display(sentenceMode: false, timingState: .sentence(text)) == .sentenceModeRequired)
+        #expect(WatchReadAlong.display(sentenceMode: true, timingState: nil) == .preparing)
+        #expect(WatchReadAlong.display(sentenceMode: true, timingState: .alignmentRequired) == .alignmentRequired)
+        #expect(WatchReadAlong.display(sentenceMode: true, timingState: .sentence(text)) ==
+                .sentence(String(text.prefix(2_000)) + "…"))
+    }
+
+    private func connectedState() -> WatchRequestState {
+        var state = WatchRequestState()
+        let first = UUID()
+        let started = state.begin(.refresh, id: first)
+        #expect(started)
+        #expect(state.complete(first, result: .received) == .refresh)
+        return state
     }
 
     @Test func playbackProgressClampsToAValidFraction() {
