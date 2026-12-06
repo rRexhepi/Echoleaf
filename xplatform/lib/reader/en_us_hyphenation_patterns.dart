@@ -8,6 +8,42 @@
 // are permitted in any medium without royalty provided the copyright
 // notice and this notice are preserved.
 
+import 'package:flutter/foundation.dart'
+    show LicenseEntryWithLineBreaks, LicenseRegistry, visibleForTesting;
+import 'package:flutter/services.dart' show AssetBundle, rootBundle;
+
+/// Bundled asset preserving the verbatim `hyph-en-us.tex` / `ushyphmax.tex`
+/// copyright and permission notice for distributed builds.
+const String kEnUsHyphenationNoticeAssetPath =
+    'assets/licenses/hyph-en-us-NOTICE.txt';
+
+/// Package label shown under Settings > About > Licences.
+const String kEnUsHyphenationLicensePackage =
+    'hyph-en-us (TeX US English hyphenation patterns)';
+
+bool _hyphenationPatternLicenseRegistered = false;
+
+/// Registers the bundled Kuiken `hyph-en-us` copyright and permission notice
+/// with Flutter's [LicenseRegistry] so it ships in Settings > About > Licences.
+///
+/// Idempotent: subsequent calls in the same process are no-ops.
+void registerHyphenationPatternLicense({AssetBundle? bundle}) {
+  if (_hyphenationPatternLicenseRegistered) return;
+  _hyphenationPatternLicenseRegistered = true;
+  final assetBundle = bundle ?? rootBundle;
+  LicenseRegistry.addLicense(() async* {
+    final text = await assetBundle.loadString(kEnUsHyphenationNoticeAssetPath);
+    yield LicenseEntryWithLineBreaks(
+      const <String>[kEnUsHyphenationLicensePackage],
+      text,
+    );
+  });
+}
+
+@visibleForTesting
+bool get isHyphenationPatternLicenseRegistered =>
+    _hyphenationPatternLicenseRegistered;
+
 /// Compact US English TeX hyphenation pattern table (`leftMin: 2`, `rightMin: 3`).
 const String kEnUsHyphenationPatterns = r'''
 \patterns{

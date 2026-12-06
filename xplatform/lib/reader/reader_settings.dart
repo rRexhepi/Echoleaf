@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'en_us_hyphenation_patterns.dart';
+
 /// Legacy app-wide appearance preference key (`system | light | dark`).
 ///
 /// Used once during migration when [kReaderThemePref] has never been saved:
@@ -659,6 +661,7 @@ bool _bundledFontLicensesRegistered = false;
 ///
 /// Idempotent: subsequent calls in the same process are no-ops.
 void registerBundledFontLicenses({AssetBundle? bundle}) {
+  registerHyphenationPatternLicense(bundle: bundle);
   if (_bundledFontLicensesRegistered) return;
   _bundledFontLicensesRegistered = true;
   final assetBundle = bundle ?? rootBundle;

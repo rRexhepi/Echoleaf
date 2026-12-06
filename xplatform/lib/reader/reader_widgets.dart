@@ -3823,14 +3823,12 @@ class _MenuRow extends StatelessWidget {
         : destructive
             ? Colors.redAccent
             : palette.accent;
-    // Menus keep the system UI font (null fontFamily, empty fallback), never
-    // inheriting the book's serif reading font.
-    final labelStyle = TextStyle(
+    // Menus use the app's system UI TextStyle rather than the book reading font.
+    final uiBase = Theme.of(context).textTheme.bodyMedium ?? const TextStyle();
+    final labelStyle = uiBase.copyWith(
       color: textColor,
       fontSize: 15,
       fontWeight: accent ? FontWeight.w600 : FontWeight.w400,
-      fontFamily: '',
-      fontFamilyFallback: const [],
     );
     return Semantics(
       button: true,

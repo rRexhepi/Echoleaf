@@ -1,10 +1,12 @@
-import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
+import 'package:flutter/foundation.dart'
+    show LicenseRegistry, debugDefaultTargetPlatformOverride;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
+import 'package:ink_and_echo/reader/en_us_hyphenation_patterns.dart';
 import 'package:ink_and_echo/reader/paragraph_typography.dart';
 import 'package:ink_and_echo/reader/read_along_tracker.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
@@ -935,6 +937,78 @@ void main() {
         await tester.tap(find.byType(SelectableText));
         await tester.pump();
         expect(paragraphTaps, 1);
+      },
+    );
+
+    test(
+      'bundles hyph-en-us Kuiken notice asset and registers it once in LicenseRegistry',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+
+        final bundled =
+            await rootBundle.loadString(kEnUsHyphenationNoticeAssetPath);
+        expect(
+          bundled,
+          contains('Copyright (C) 1990, 2004, 2005 Gerard D.C. Kuiken'),
+        );
+        expect(
+          bundled,
+          contains(
+            'Copying and distribution of this file, with or without modification,',
+          ),
+        );
+
+        registerBundledFontLicenses();
+        registerHyphenationPatternLicense();
+        registerBundledFontLicenses();
+        expect(isHyphenationPatternLicenseRegistered, isTrue);
+
+        final entries = await LicenseRegistry.licenses.toList();
+        final matching = entries
+            .where((e) => e.packages.contains(kEnUsHyphenationLicensePackage))
+            .toList();
+        expect(matching.length, 1);
+        final text = matching.single.paragraphs.map((p) => p.text).join('\n');
+        expect(
+          text,
+          contains('Copyright (C) 1990, 2004, 2005 Gerard D.C. Kuiken'),
+        );
+        expect(text, contains('ushyphmax.tex'));
+      },
+    );
+
+    testWidgets(
+      'paragraph menu rows use system UI TextStyle without empty fontFamily hack and preserve visual weight',
+      (tester) async {
+        await tester.pumpWidget(
+          _wrapHarness(
+            const ReaderParagraphRowTestHarness(
+              text: 'Every afternoon the children played in the garden.',
+              wordCount: 8,
+              bodyStyle: TextStyle(
+                fontFamily: 'Literata',
+                fontSize: 18.0,
+                height: 1.5,
+              ),
+            ),
+            width: 340,
+          ),
+        );
+        await tester.pump();
+
+        await tester.longPress(find.byType(SelectableText));
+        await tester.pumpAndSettle();
+
+        final playText = tester.widget<Text>(find.text('Play from here'));
+        final copyText = tester.widget<Text>(find.text('Copy'));
+        expect(playText.style?.fontFamily, isNot(''));
+        expect(playText.style?.fontFamily, isNot('Literata'));
+        expect(playText.style?.fontSize, 15);
+        expect(playText.style?.fontWeight, FontWeight.w600);
+        expect(copyText.style?.fontFamily, isNot(''));
+        expect(copyText.style?.fontFamily, isNot('Literata'));
+        expect(copyText.style?.fontSize, 15);
+        expect(copyText.style?.fontWeight, FontWeight.w400);
       },
     );
   });
