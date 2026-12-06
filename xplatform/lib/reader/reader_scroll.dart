@@ -979,6 +979,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         isContinuationStart: false,
         isContinuationEnd: false,
         isLast: bodyIdx == segData.bodyParagraphs.length - 1,
+        horizontalMargin: horizontalPadding,
         onMenu: (globalPos) => _onParagraphLongPress(segIdx, item, globalPos),
         onDirectAction: (action) => _applyParagraphAction(segIdx, item, action),
         onTap: () {
@@ -993,10 +994,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         key: ValueKey((segData.segmentId, 'slot', entry.paragraphIndex)),
         bodyIdx: bodyIdx,
         registry: _scrollState.paragraphRegistry,
-        child: Padding(
-          padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
-          child: row,
-        ),
+        child: row,
       );
       if (linearIdx == 0 && openingLayout == null) {
         // Place `topPadding` outside `_ScrollParagraphSlot` so mounted bounds

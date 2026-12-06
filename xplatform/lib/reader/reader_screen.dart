@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:developer' as developer;
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
@@ -196,6 +197,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // LibraryStore owns the job; we just hold the local subscription.
   StreamSubscription<AlignStage>? _alignSub;
   Timer? _progressTimer;
+  late final AppLifecycleListener _lifecycleListener;
   bool _chromeShown = false;
   ReadAlongMode? _readAlongModeOverride;
 
@@ -324,6 +326,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     _progressTimer =
         Timer.periodic(const Duration(seconds: 2), (_) => _persistProgress());
+    _lifecycleListener = AppLifecycleListener(
+      onInactive: () => unawaited(_persistProgress()),
+      onHide: () => unawaited(_persistProgress()),
+      onPause: () => unawaited(_persistProgress()),
+      onDetach: () => unawaited(_persistProgress()),
+      onExitRequested: () async {
+        try {
+          await _persistProgress();
+        } catch (_) {}
+        return ui.AppExitResponse.exit;
+      },
+    );
   }
 
   @override
@@ -540,7 +554,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _player.removeListener(_onPlayerChanged);
     _readAlongController.markDisposed();
     _progressTimer?.cancel();
-    _persistProgress();
+    _lifecycleListener.dispose();
+    unawaited(_persistProgress());
     _alignSub?.cancel();
     _pageController.dispose();
     _scrollState.dispose();
@@ -1257,6 +1272,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         _pageInChapter = 0;
         _anchorWordIndex = 0;
       });
+      unawaited(_persistProgress());
       return;
     }
     final pages = _ensureSegmentMeasured(i);
@@ -1270,6 +1286,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _anchorWordIndex = pages[targetPage].firstWordIndex ?? 0;
       _pageController.resetToPageSilently(targetAnchor);
     });
+    unawaited(_persistProgress());
   }
 
   void _onPageChanged(int idx) {
@@ -2488,7 +2505,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
           if (i >= 0) _goToSegment(i);
         },
         onSettings: () => _openSettingsSheet(themedCtx, palette),
-        onBackToLibrary: () => Navigator.of(themedCtx).pop(),
       );
 
   void _openSettingsSheet([BuildContext? ctx, ReaderPalette? palette]) {
@@ -2674,6 +2690,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       child: Stack(
         fit: StackFit.expand,
         children: [
+          if (side != LeafSide.single)
+            _SpreadSpineGutter(side: side, palette: palette),
           _PageView(
             page: page,
             pageIdx: pageIdx,
@@ -2696,8 +2714,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
             onSelectionAction: (item, start, end, type, color) =>
                 _onSelectionAction(m.seg, item, start, end, type, color: color),
           ),
-          if (side != LeafSide.single)
-            _SpreadSpineGutter(side: side, palette: palette),
         ],
       ),
     );

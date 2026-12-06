@@ -1222,6 +1222,7 @@ Widget _buildReaderParagraphRow({
   required bool isContinuationStart,
   required bool isContinuationEnd,
   required bool isLast,
+  double horizontalMargin = 0.0,
   required FutureOr<void> Function(Offset globalPos) onMenu,
   ValueChanged<_ParaAction>? onDirectAction,
   VoidCallback? onTap,
@@ -1276,6 +1277,7 @@ Widget _buildReaderParagraphRow({
     isContinuationStart: isContinuationStart,
     isContinuationEnd: isContinuationEnd,
     isLastOnPage: isLast,
+    horizontalMargin: horizontalMargin,
     resolvedAnnotations: resolved,
     colors: colors,
     bodyStyle: metrics.bodyStyle,
@@ -1376,54 +1378,58 @@ class _PageView extends StatelessWidget {
           physics: !isMobile || openingNeedsScroll
               ? const ClampingScrollPhysics()
               : const NeverScrollableScrollPhysics(),
-          // Horizontal padding stays inside the viewport, so margin bookmark
-          // icons can paint beside the text without narrowing it.
-          child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: metrics.horizontalPadding),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (openingLayout != null)
-                  _ChapterOpeningHeader(
+          // Each paragraph row owns its horizontal margin so bookmark icons
+          // and desktop hover `⋯` buttons sit outside the text measure while
+          // staying inside the row's MouseRegion and hit-test bounds.
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (openingLayout != null)
+                Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: metrics.horizontalPadding,
+                  ),
+                  child: _ChapterOpeningHeader(
                     opening: opening,
                     layout: openingLayout,
                     metrics: metrics,
                     palette: palette,
                   ),
-                for (var i = 0; i < page.items.length; i++)
-                  _buildReaderParagraphRow(
-                    item: page.items[i],
-                    segmentId: segmentId,
-                    opening: opening,
-                    metrics: metrics,
-                    palette: palette,
-                    colors: colors,
-                    annotations: annotations,
-                    segmentParagraphs: segmentParagraphs,
-                    readAlongController: readAlongController,
-                    onSelectionActiveChanged: onSelectionActiveChanged,
-                    hasAlignment: hasAlignment,
-                    defaultHighlightColor: defaultHighlightColor,
-                    isContinuationStart: i == 0 && page.startsContinuation,
-                    isContinuationEnd:
-                        i == page.items.length - 1 && page.endsContinuation,
-                    isLast: i == page.items.length - 1,
-                    onMenu: (globalPos) =>
-                        onParagraphLongPress(page.items[i], globalPos),
-                    onDirectAction: (action) =>
-                        onParagraphAction?.call(page.items[i], action),
-                    onTap: onBodyTap,
-                    onSelectionAction: (type, start, end, quote, color) =>
-                        onSelectionAction?.call(
-                          page.items[i],
-                          start,
-                          end,
-                          type,
-                          color,
-                        ),
-                  ),
-              ],
-            ),
+                ),
+              for (var i = 0; i < page.items.length; i++)
+                _buildReaderParagraphRow(
+                  item: page.items[i],
+                  segmentId: segmentId,
+                  opening: opening,
+                  metrics: metrics,
+                  palette: palette,
+                  colors: colors,
+                  annotations: annotations,
+                  segmentParagraphs: segmentParagraphs,
+                  readAlongController: readAlongController,
+                  onSelectionActiveChanged: onSelectionActiveChanged,
+                  hasAlignment: hasAlignment,
+                  defaultHighlightColor: defaultHighlightColor,
+                  isContinuationStart: i == 0 && page.startsContinuation,
+                  isContinuationEnd:
+                      i == page.items.length - 1 && page.endsContinuation,
+                  isLast: i == page.items.length - 1,
+                  horizontalMargin: metrics.horizontalPadding,
+                  onMenu: (globalPos) =>
+                      onParagraphLongPress(page.items[i], globalPos),
+                  onDirectAction: (action) =>
+                      onParagraphAction?.call(page.items[i], action),
+                  onTap: onBodyTap,
+                  onSelectionAction: (type, start, end, quote, color) =>
+                      onSelectionAction?.call(
+                        page.items[i],
+                        start,
+                        end,
+                        type,
+                        color,
+                      ),
+                ),
+            ],
           ),
         ),
       ),
@@ -1445,6 +1451,7 @@ class _ParagraphRow extends StatefulWidget {
   final bool isContinuationStart;
   final bool isContinuationEnd;
   final bool isLastOnPage;
+  final double horizontalMargin;
   final _ResolvedChunkAnnotations resolvedAnnotations;
   final InkAndEchoColors? colors;
   final TextStyle? bodyStyle;
@@ -1480,6 +1487,7 @@ class _ParagraphRow extends StatefulWidget {
     required this.isContinuationStart,
     required this.isContinuationEnd,
     required this.isLastOnPage,
+    this.horizontalMargin = 0.0,
     required this.resolvedAnnotations,
     this.colors,
     this.bodyStyle,
@@ -1507,7 +1515,10 @@ class _ParagraphRowState extends State<_ParagraphRow> {
   final GlobalKey _rowKey = GlobalKey();
   final Object _menuOverlayToken = Object();
   bool _hovered = false;
+  bool _hasFocus = false;
+  late FocusHighlightMode _highlightMode;
   bool _menuActive = false;
+  late final ValueNotifier<bool> _hoverTriggerVisible = ValueNotifier<bool>(false);
   bool _hasActiveSelection = false;
   int _selectionMenuOverlayMountCount = 0;
   VoidCallback? _activeOverlayDismiss;
@@ -1516,6 +1527,23 @@ class _ParagraphRowState extends State<_ParagraphRow> {
   Offset? _pendingSecondaryTapPos;
 
   bool get _hasMountedSelectionMenu => _selectionMenuOverlayMountCount > 0;
+
+  bool get _keyboardFocused =>
+      _hasFocus && _highlightMode == FocusHighlightMode.traditional;
+
+  void _syncHoverTriggerVisibility() {
+    final visible = isDesktop && (_hovered || _menuActive || _keyboardFocused);
+    if (_hoverTriggerVisible.value != visible) {
+      _hoverTriggerVisible.value = visible;
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _highlightMode = FocusManager.instance.highlightMode;
+    FocusManager.instance.addHighlightModeListener(_handleHighlightModeChanged);
+  }
 
   @override
   void didUpdateWidget(covariant _ParagraphRow oldWidget) {
@@ -1529,6 +1557,10 @@ class _ParagraphRowState extends State<_ParagraphRow> {
 
   @override
   void dispose() {
+    FocusManager.instance.removeHighlightModeListener(
+      _handleHighlightModeChanged,
+    );
+    _hoverTriggerVisible.dispose();
     if (_hasMountedSelectionMenu) {
       _selectionMenuOverlayMountCount = 0;
       _activeOverlayDismiss = null;
@@ -1537,9 +1569,23 @@ class _ParagraphRowState extends State<_ParagraphRow> {
     super.dispose();
   }
 
+  void _handleHighlightModeChanged(FocusHighlightMode mode) {
+    if (_highlightMode == mode || !mounted) return;
+    _highlightMode = mode;
+    _syncHoverTriggerVisibility();
+  }
+
+  void _handleFocusChange(bool hasFocus) {
+    if (_hasFocus == hasFocus || !mounted) return;
+    _hasFocus = hasFocus;
+    _highlightMode = FocusManager.instance.highlightMode;
+    _syncHoverTriggerVisibility();
+  }
+
   void _setHovered(bool value) {
     if (_hovered == value || !mounted) return;
-    setState(() => _hovered = value);
+    _hovered = value;
+    _syncHoverTriggerVisibility();
   }
 
   void _handleSelectionActiveChanged(Object token, bool active) {
@@ -1597,11 +1643,13 @@ class _ParagraphRowState extends State<_ParagraphRow> {
   Future<void> _openWholeParagraphMenu(Offset globalPos) async {
     if (_menuActive || !mounted) return;
     setState(() => _menuActive = true);
+    _syncHoverTriggerVisibility();
     try {
       await widget.onMenu(globalPos);
     } finally {
       if (mounted) {
         setState(() => _menuActive = false);
+        _syncHoverTriggerVisibility();
       }
     }
   }
@@ -1727,7 +1775,8 @@ class _ParagraphRowState extends State<_ParagraphRow> {
 
     // Full-width content column — zero reserved width for a paragraph action
     // button. On desktop (Windows/Linux/macOS), a subtle floating `⋯` button
-    // overlays the top-right corner only while the pointer hovers the row.
+    // sits in the trailing margin outside the text measure (gutter side on the
+    // left page of a spread, outer margin elsewhere) on hover or keyboard focus.
     Widget rowContent = SizedBox(
       key: _rowKey,
       width: double.infinity,
@@ -1760,33 +1809,6 @@ class _ParagraphRowState extends State<_ParagraphRow> {
       ),
     );
 
-    final showHoverTrigger = isDesktop && (_hovered || _menuActive);
-    if (hasBookmark || showHoverTrigger) {
-      rowContent = Stack(
-        clipBehavior: Clip.none,
-        children: [
-          if (hasBookmark)
-            PositionedDirectional(
-              start: -18,
-              top: 5,
-              child: IgnorePointer(
-                child: Icon(Icons.bookmark, size: 12, color: palette.accent),
-              ),
-            ),
-          rowContent,
-          if (showHoverTrigger)
-            PositionedDirectional(
-              top: 0,
-              end: 0,
-              child: _HoverParagraphMenuButton(
-                palette: palette,
-                onPressedAt: (pos) => unawaited(_openWholeParagraphMenu(pos)),
-              ),
-            ),
-        ],
-      );
-    }
-
     rowContent = Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: _handlePointerDown,
@@ -1799,11 +1821,68 @@ class _ParagraphRowState extends State<_ParagraphRow> {
       ),
     );
 
-    if (isDesktop) {
-      rowContent = MouseRegion(
-        onEnter: (_) => _setHovered(true),
-        onExit: (_) => _setHovered(false),
+    if (widget.horizontalMargin > 0) {
+      rowContent = Padding(
+        padding: EdgeInsets.symmetric(horizontal: widget.horizontalMargin),
         child: rowContent,
+      );
+    }
+
+    if (hasBookmark || isDesktop) {
+      final fontSize = baseStyle.fontSize ?? _kBodyFontSize;
+      final lineHeight = fontSize * (baseStyle.height ?? _kBodyLineHeight);
+      final triggerLayout = _computeHoverTriggerLayout(
+        horizontalMargin: widget.horizontalMargin,
+        lineHeight: lineHeight,
+      );
+      final bookmarkStart = widget.horizontalMargin > 0
+          ? math.max(2.0, widget.horizontalMargin - 18.0)
+          : -18.0;
+      rowContent = Stack(
+        clipBehavior: Clip.none,
+        children: [
+          if (hasBookmark)
+            PositionedDirectional(
+              start: bookmarkStart,
+              top: 5,
+              child: IgnorePointer(
+                child: Icon(Icons.bookmark, size: 12, color: palette.accent),
+              ),
+            ),
+          rowContent,
+          if (isDesktop)
+            PositionedDirectional(
+              top: triggerLayout.top,
+              end: triggerLayout.end,
+              width: triggerLayout.width,
+              height: triggerLayout.height,
+              child: ValueListenableBuilder<bool>(
+                valueListenable: _hoverTriggerVisible,
+                builder: (_, visible, _) {
+                  if (!visible) return const SizedBox.shrink();
+                  return _HoverParagraphMenuButton(
+                    palette: palette,
+                    iconSize: triggerLayout.iconSize,
+                    onPressedAt: (pos) =>
+                        unawaited(_openWholeParagraphMenu(pos)),
+                  );
+                },
+              ),
+            ),
+        ],
+      );
+    }
+
+    if (isDesktop) {
+      rowContent = Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: _handleFocusChange,
+        child: MouseRegion(
+          onEnter: (_) => _setHovered(true),
+          onExit: (_) => _setHovered(false),
+          child: rowContent,
+        ),
       );
     }
 
@@ -2042,12 +2121,71 @@ class _SelectionMenuOverlayHostState extends State<_SelectionMenuOverlayHost> {
   Widget build(BuildContext context) => widget.child;
 }
 
+({double top, double end, double width, double height, double iconSize})
+    _computeHoverTriggerLayout({
+  required double horizontalMargin,
+  required double lineHeight,
+}) {
+  final double width;
+  final double height;
+  final double iconSize;
+  final double end;
+
+  if (horizontalMargin <= 0.0) {
+    width = 28.0;
+    height = 22.0;
+    iconSize = _kParagraphMenuIconSize;
+    end = 0.0;
+  } else if (horizontalMargin >= 46.0) {
+    width = 28.0;
+    height = 22.0;
+    iconSize = _kParagraphMenuIconSize;
+    final gap = math.min(16.0, horizontalMargin - width - 2.0);
+    end = horizontalMargin - gap - width;
+  } else if (horizontalMargin >= 36.0) {
+    width = 22.0;
+    height = 22.0;
+    iconSize = 15.0;
+    final gap = math.min(16.0, horizontalMargin - width - 1.0);
+    end = horizontalMargin - gap - width;
+  } else if (horizontalMargin >= 26.0) {
+    width = math.min(20.0, math.max(15.0, horizontalMargin - 11.0));
+    height = 20.0;
+    iconSize = math.min(15.0, math.max(12.0, width - 3.0));
+    final gap = horizontalMargin - width - 1.0;
+    end = horizontalMargin - gap - width;
+  } else if (horizontalMargin >= 16.0) {
+    width = math.max(13.0, math.min(20.0, horizontalMargin - 5.0));
+    height = 20.0;
+    iconSize = math.min(14.0, math.max(11.0, width - 2.0));
+    final gap = horizontalMargin - width - 1.0;
+    end = horizontalMargin - gap - width;
+  } else {
+    final gap = horizontalMargin >= 10.0 ? 1.0 : 0.0;
+    width = math.max(12.0, horizontalMargin - gap);
+    height = 20.0;
+    iconSize = math.min(14.0, math.max(10.0, width - 2.0));
+    end = math.max(0.0, horizontalMargin - gap - width);
+  }
+
+  final top = ((lineHeight - height) / 2.0).clamp(0.0, 10.0);
+  return (
+    top: top,
+    end: end,
+    width: width,
+    height: height,
+    iconSize: iconSize,
+  );
+}
+
 class _HoverParagraphMenuButton extends StatelessWidget {
   final ReaderPalette palette;
+  final double iconSize;
   final ValueChanged<Offset> onPressedAt;
 
   const _HoverParagraphMenuButton({
     required this.palette,
+    this.iconSize = _kParagraphMenuIconSize,
     required this.onPressedAt,
   });
 
@@ -2073,11 +2211,10 @@ class _HoverParagraphMenuButton extends StatelessWidget {
                   : Offset.zero;
               onPressedAt(pos);
             },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            child: Center(
               child: Icon(
                 Icons.more_horiz,
-                size: _kParagraphMenuIconSize,
+                size: iconSize,
                 color: palette.muted,
               ),
             ),
@@ -3252,6 +3389,7 @@ class ReaderParagraphRowTestHarness extends StatefulWidget {
   final bool indent;
   final bool dropCap;
   final double paragraphSpacing;
+  final double horizontalMargin;
   final bool isLastOnPage;
   final List<Annotation> existingAnnotations;
   final Annotation? wholeHighlight;
@@ -3286,6 +3424,7 @@ class ReaderParagraphRowTestHarness extends StatefulWidget {
     this.indent = false,
     this.dropCap = false,
     this.paragraphSpacing = _kParagraphSpacing,
+    this.horizontalMargin = 0.0,
     this.isLastOnPage = false,
     this.existingAnnotations = const [],
     this.wholeHighlight,
@@ -3341,6 +3480,7 @@ class _ReaderParagraphRowTestHarnessState
       isContinuationStart: false,
       isContinuationEnd: false,
       isLastOnPage: widget.isLastOnPage,
+      horizontalMargin: widget.horizontalMargin,
       resolvedAnnotations: _ResolvedChunkAnnotations(
         wholeHighlight: widget.wholeHighlight,
         rangeHighlights: widget.rangeHighlights,

@@ -16,7 +16,6 @@ class ReaderChapterRail extends StatelessWidget {
   final ValueChanged<int> onPickChapter;
   final ValueChanged<Annotation> onJumpToAnnotation;
   final VoidCallback onSettings;
-  final VoidCallback onBackToLibrary;
 
   const ReaderChapterRail({
     super.key,
@@ -32,7 +31,6 @@ class ReaderChapterRail extends StatelessWidget {
     required this.onPickChapter,
     required this.onJumpToAnnotation,
     required this.onSettings,
-    required this.onBackToLibrary,
   });
 
   @override
@@ -56,7 +54,6 @@ class ReaderChapterRail extends StatelessWidget {
       onTab: onTabAndExpand,
       onToggleExpand: onExpand,
       onSettings: onSettings,
-      onBackToLibrary: onBackToLibrary,
       colors: colors,
     );
   }
@@ -227,14 +224,12 @@ class _CollapsedRail extends StatelessWidget {
   final ValueChanged<ReaderSidebarTab> onTab;
   final VoidCallback onToggleExpand;
   final VoidCallback onSettings;
-  final VoidCallback onBackToLibrary;
   final InkAndEchoColors colors;
   const _CollapsedRail({
     required this.currentTab,
     required this.onTab,
     required this.onToggleExpand,
     required this.onSettings,
-    required this.onBackToLibrary,
     required this.colors,
   });
 
@@ -256,17 +251,6 @@ class _CollapsedRail extends StatelessWidget {
       color: colors.canvasCool,
       child: Column(
         children: [
-          const SizedBox(height: 14),
-          // Top button used to also be "expand sidebar", which made it look
-          // identical to the chapters tab beneath. Replaced with a return-
-          // to-library affordance so there's a clear way out of the reader
-          // on tablet / desktop where the phone's back chevron isn't shown.
-          _RailButton(
-            icon: CupertinoIcons.chevron_back,
-            colors: colors,
-            isSelected: false,
-            onTap: onBackToLibrary,
-          ),
           const SizedBox(height: 14),
           for (final t in ReaderSidebarTab.values)
             Padding(
@@ -479,32 +463,31 @@ class _SidebarTabBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      child: Row(
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
         children: [
           for (final t in ReaderSidebarTab.values)
-            Padding(
-              padding: const EdgeInsets.only(right: 6),
-              child: GestureDetector(
-                onTap: () => onTab(t),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: t == current
-                        ? colors.accent.withValues(alpha: 0.14)
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: t == current ? colors.accent : colors.hairline,
-                    ),
+            GestureDetector(
+              onTap: () => onTab(t),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: t == current
+                      ? colors.accent.withValues(alpha: 0.14)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: t == current ? colors.accent : colors.hairline,
                   ),
-                  child: Text(
-                    _labelFor(t),
-                    style: TextStyle(
-                      color: t == current ? colors.accent : colors.inkMuted,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                    ),
+                ),
+                child: Text(
+                  _labelFor(t),
+                  style: TextStyle(
+                    color: t == current ? colors.accent : colors.inkMuted,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),
