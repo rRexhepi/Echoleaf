@@ -1058,6 +1058,41 @@ class _ReaderCoverPage extends StatelessWidget {
     final hasAuthor = cleanAuthor.isNotEmpty &&
         cleanAuthor.toLowerCase() != 'unknown' &&
         cleanAuthor.toLowerCase() != 'unknown author';
+    final fallbackColumn = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          book.title,
+          textAlign: TextAlign.center,
+          style: metrics.openingTitleStyle.copyWith(color: palette.ink),
+        ),
+        if (hasAuthor) ...[
+          const SizedBox(height: kOpeningTitleBylineGap + 4),
+          Text(
+            cleanAuthor,
+            textAlign: TextAlign.center,
+            style: metrics.openingBylineStyle.copyWith(color: palette.muted),
+          ),
+        ],
+        const SizedBox(height: kOpeningOrnamentTopGap),
+        Text(
+          kChapterOpeningOrnament,
+          textAlign: TextAlign.center,
+          style: kChapterOrnamentTextStyle.copyWith(color: palette.accent),
+        ),
+      ],
+    );
+    if (metrics.bottomReservedInset <= 0) {
+      return Center(
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: metrics.horizontalPadding,
+            vertical: metrics.topPadding,
+          ),
+          child: fallbackColumn,
+        ),
+      );
+    }
     return Padding(
       padding: EdgeInsets.fromLTRB(
         metrics.horizontalPadding,
@@ -1069,34 +1104,7 @@ class _ReaderCoverPage extends StatelessWidget {
         child: Center(
           child: SingleChildScrollView(
             physics: const ClampingScrollPhysics(),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  book.title,
-                  textAlign: TextAlign.center,
-                  style: metrics.openingTitleStyle.copyWith(color: palette.ink),
-                ),
-                if (hasAuthor) ...[
-                  const SizedBox(height: kOpeningTitleBylineGap + 4),
-                  Text(
-                    cleanAuthor,
-                    textAlign: TextAlign.center,
-                    style: metrics.openingBylineStyle.copyWith(
-                      color: palette.muted,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: kOpeningOrnamentTopGap),
-                Text(
-                  kChapterOpeningOrnament,
-                  textAlign: TextAlign.center,
-                  style: kChapterOrnamentTextStyle.copyWith(
-                    color: palette.accent,
-                  ),
-                ),
-              ],
-            ),
+            child: fallbackColumn,
           ),
         ),
       ),
@@ -1351,9 +1359,11 @@ class _PageView extends StatelessWidget {
     final colors = context.colors;
     final openingLayout =
         (pageIdx == 0 && opening.hasHeader) ? metrics.openingLayoutFor(opening) : null;
-    final openingNeedsScroll =
-        openingLayout != null &&
-        (openingLayout.totalHeight + metrics.lineUnit) > metrics.contentHeight;
+    final openingNeedsScroll = metrics.bottomReservedInset > 0
+        ? (openingLayout != null &&
+              (openingLayout.totalHeight + metrics.lineUnit) >
+                  metrics.contentHeight)
+        : (openingLayout?.totalHeight ?? 0) > metrics.contentHeight;
 
     return ListenableBuilder(
       listenable: annotations,

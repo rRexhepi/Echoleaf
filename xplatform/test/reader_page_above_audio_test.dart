@@ -1152,10 +1152,22 @@ void main() {
     'geometry changes never pull a reader away from a manual page during follow suspension',
     (tester) async {
       final storage = _TempStorage();
-      final book = _makeBook(
-        withAudio: true,
-        paragraphs: 40,
-        wordsPerParagraph: 55,
+      // Every word is globally unique so page identity cannot false-match.
+      final uniqueText = List.generate(40, (p) {
+        return List.generate(55, (w) {
+          final idx = p * 55 + w;
+          return w == 54 ? 'uniqWord$idx.' : 'uniqWord$idx';
+        }).join(' ');
+      }).join('\n\n');
+      final book = StoredBook(
+        id: 'manual-hold-book',
+        title: 'Manual Hold',
+        author: 'Oscar Wilde',
+        audioPath: '/virtual/manual-hold/audio.m4b',
+        segments: [
+          TextSegment(id: 'ch1', title: 'Chapter 1', text: uniqueText),
+        ],
+        addedAt: DateTime.utc(2026, 12, 6),
       );
       final alignment = AlignmentMap(
         words: const [
@@ -1302,13 +1314,7 @@ void main() {
         final noAudioPages = tester
             .widget<CurlPageView>(find.byType(CurlPageView))
             .pageCount;
-        if (scale == 1.0) {
-          expect(915.0 - noAudioCurlBottom, closeTo(46.0, 0.5));
-        } else {
-          // At textScale=2.0 the footer grows only by the exact ~3 px needed
-          // to avoid RenderFlex overflow (no extra padding or audio strip).
-          expect(915.0 - noAudioCurlBottom, lessThanOrEqualTo(52.0));
-        }
+        expect(915.0 - noAudioCurlBottom, closeTo(46.0, 0.5));
         expect(tester.takeException(), isNull);
 
         await tester.pumpWidget(
@@ -1549,6 +1555,20 @@ void main() {
       expect(switchSemantics.label, 'Play this audiobook');
       expect(switchSemantics.value, '“Alpha Book” is playing');
       expect(switchSemantics.childrenCount, 0);
+      expect(
+        switchSemantics.getSemanticsData().hasAction(SemanticsAction.tap),
+        isTrue,
+      );
+
+      // Invoking SemanticsAction.tap switches playback onto Book B cleanly.
+      tester.semantics.tap(find.semantics.byLabel('Play this audiobook'));
+      await tester.pumpAndSettle();
+      expect(coordinator.loadedBookId, 'sem-b');
+      expect(find.bySemanticsLabel('Play this audiobook'), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('reader-floating-audio-pill')),
+        findsOneWidget,
+      );
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
