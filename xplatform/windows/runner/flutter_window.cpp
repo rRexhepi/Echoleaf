@@ -28,6 +28,10 @@ bool FlutterWindow::OnCreate() {
   color_picker_ = std::make_shared<ReaderColorPicker>(
       flutter_controller_->engine()->messenger(), GetHandle());
   color_picker_->Register();
+  window_chrome_ = std::make_shared<DesktopWindowChrome>(
+      flutter_controller_->engine()->messenger(), GetHandle(),
+      &Win32Window::UpdateTheme);
+  window_chrome_->Register();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -43,6 +47,10 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (window_chrome_) {
+    window_chrome_->Unregister();
+    window_chrome_.reset();
+  }
   if (color_picker_) {
     color_picker_->Unregister();
     color_picker_.reset();
@@ -71,6 +79,17 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   switch (message) {
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
+      break;
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+      if (window_chrome_ && window_chrome_->HandleSystemThemeChange()) {
+        return 0;
+      }
+      break;
+    case WM_THEMECHANGED:
+    case WM_SETTINGCHANGE:
+      if (window_chrome_) {
+        window_chrome_->HandleSystemThemeChange();
+      }
       break;
   }
 

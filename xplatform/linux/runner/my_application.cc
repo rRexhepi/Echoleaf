@@ -7,11 +7,13 @@
 
 #include "flutter/generated_plugin_registrant.h"
 #include "reader_color_picker.h"
+#include "window_chrome.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
   ReaderColorPicker* color_picker;
+  DesktopWindowChrome* window_chrome;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -44,8 +46,9 @@ static void my_application_activate(GApplication* application) {
     }
   }
 #endif
+  GtkHeaderBar* header_bar = nullptr;
   if (use_header_bar) {
-    GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
+    header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
     gtk_widget_show(GTK_WIDGET(header_bar));
     gtk_header_bar_set_title(header_bar, "Echoleaf");
     gtk_header_bar_set_show_close_button(header_bar, TRUE);
@@ -82,9 +85,13 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  FlBinaryMessenger* messenger =
+      fl_engine_get_binary_messenger(fl_view_get_engine(view));
   g_clear_pointer(&self->color_picker, reader_color_picker_free);
-  self->color_picker = reader_color_picker_new(
-      fl_engine_get_binary_messenger(fl_view_get_engine(view)), window);
+  self->color_picker = reader_color_picker_new(messenger, window);
+  g_clear_pointer(&self->window_chrome, desktop_window_chrome_free);
+  self->window_chrome =
+      desktop_window_chrome_new(messenger, window, header_bar);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -131,6 +138,7 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  g_clear_pointer(&self->window_chrome, desktop_window_chrome_free);
   g_clear_pointer(&self->color_picker, reader_color_picker_free);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);

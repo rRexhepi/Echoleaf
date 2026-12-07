@@ -12,6 +12,7 @@ import 'audio/echoleaf_audio_handler.dart';
 import 'audio/embedded_audio_chapters.dart';
 import 'library/library_screen.dart';
 import 'onboarding/onboarding_screen.dart';
+import 'platform/desktop_window_chrome.dart';
 import 'reader/alignment_notice_host.dart';
 import 'reader/page_turn_mode.dart';
 import 'reader/read_along_tracker.dart';
@@ -234,6 +235,15 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
   late final LibraryStore _store;
   late final bool _ownsStore;
   AppThemeChoice _theme = AppThemeChoice.reading;
+  late ReaderTheme _readerTheme;
+  late CustomReaderThemeColors _readerCustomColors;
+  ({
+    bool bootstrapped,
+    AppThemeChoice choice,
+    ReaderTheme? readerTheme,
+    CustomReaderThemeColors? customColors,
+  })? _cachedThemeKey;
+  ({ThemeData light, ThemeData dark, ThemeMode mode})? _cachedThemeBundle;
   Future<void> _themeSaveChain = Future<void>.value();
   bool _bootstrapped = false;
   bool _onboarded = true;
@@ -251,7 +261,24 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     registerBundledFontLicenses();
     _ownsStore = widget.store == null;
     _store = widget.store ?? LibraryStore();
+    _readerTheme = activeReaderSettings.value.theme;
+    _readerCustomColors = activeReaderSettings.value.customColors;
+    activeReaderSettings.addListener(_onReaderSettingsChanged);
     _bootstrap();
+  }
+
+  void _onReaderSettingsChanged() {
+    final next = activeReaderSettings.value;
+    final themeChanged = next.theme != _readerTheme;
+    final customChanged =
+        next.theme == ReaderTheme.custom &&
+        next.customColors != _readerCustomColors;
+    _readerTheme = next.theme;
+    _readerCustomColors = next.customColors;
+    if (!themeChanged && !customChanged) return;
+    if (_bootstrapped && _theme == AppThemeChoice.reading) {
+      setState(() {});
+    }
   }
 
   Future<void> _bootstrap() async {
@@ -261,10 +288,10 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     } catch (_) {}
     // Load reader settings BEFORE app theme migration so any legacy
     // `inkandecho.theme` value is read prior to one-time `system` -> `reading`
-    // migration.
-    activeReaderSettings.value = loadReaderSettings(prefs);
+    // migration, but defer publishing them until app theme state is ready so
+    // the pre-bootstrap loading frame never flashes a mismatched theme.
+    final loadedReaderSettings = loadReaderSettings(prefs);
     final choice = await migrateAndLoadAppThemeChoice(prefs);
-    activeAppThemeChoice.value = choice;
     _lastBookId = prefs?.getString(_kLastBookPref);
     _onboarded = prefs?.getBool(_kOnboardedPref) ?? false;
     _pageTurnMode = loadPageTurnMode(prefs);
@@ -287,6 +314,10 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     activeTranscriptionPerformance.value = _alignmentChoice.performance;
     _store.setAlignmentChoice(_alignmentChoice);
     if (!mounted) return;
+    _readerTheme = loadedReaderSettings.theme;
+    _readerCustomColors = loadedReaderSettings.customColors;
+    activeReaderSettings.value = loadedReaderSettings;
+    activeAppThemeChoice.value = choice;
     setState(() {
       _theme = choice;
       _bootstrapped = true;
@@ -378,85 +409,129 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
 
   @override
   void dispose() {
+    activeReaderSettings.removeListener(_onReaderSettingsChanged);
     if (_ownsStore) _store.dispose();
     super.dispose();
   }
 
+  ({ThemeData light, ThemeData dark, ThemeMode mode}) _resolveThemeBundle() {
+    final effectiveChoice = _bootstrapped ? _theme : AppThemeChoice.system;
+    final useReadingPalette =
+        _bootstrapped && effectiveChoice == AppThemeChoice.reading;
+    final key = (
+      bootstrapped: _bootstrapped,
+      choice: effectiveChoice,
+      readerTheme: useReadingPalette ? _readerTheme : null,
+      customColors:
+          useReadingPalette && _readerTheme == ReaderTheme.custom
+              ? _readerCustomColors
+              : null,
+    );
+    final cached = _cachedThemeBundle;
+    if (cached != null && _cachedThemeKey == key) {
+      return cached;
+    }
+
+    final ThemeData lightTheme;
+    final ThemeData darkTheme;
+    final ThemeMode themeMode;
+    switch (effectiveChoice) {
+      case AppThemeChoice.reading:
+        lightTheme = buildReaderThemeData(
+          resolveReaderPalette(
+            _readerTheme,
+            Brightness.light,
+            customColors: _readerCustomColors,
+          ),
+        );
+        darkTheme = buildReaderThemeData(
+          resolveReaderPalette(
+            _readerTheme,
+            Brightness.dark,
+            customColors: _readerCustomColors,
+          ),
+        );
+        themeMode = ThemeMode.system;
+      case AppThemeChoice.light:
+        lightTheme = buildTheme(Brightness.light);
+        darkTheme = buildTheme(Brightness.dark);
+        themeMode = ThemeMode.light;
+      case AppThemeChoice.dark:
+        lightTheme = buildTheme(Brightness.light);
+        darkTheme = buildTheme(Brightness.dark);
+        themeMode = ThemeMode.dark;
+      case AppThemeChoice.system:
+        lightTheme = buildTheme(Brightness.light);
+        darkTheme = buildTheme(Brightness.dark);
+        themeMode = ThemeMode.system;
+    }
+
+    final bundle = (light: lightTheme, dark: darkTheme, mode: themeMode);
+    _cachedThemeKey = key;
+    _cachedThemeBundle = bundle;
+    return bundle;
+  }
+
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<ReaderSettings>(
-      valueListenable: activeReaderSettings,
-      builder: (context, readerSettings, _) {
-        final ThemeData lightTheme;
-        final ThemeData darkTheme;
-        final ThemeMode themeMode;
-        switch (_theme) {
-          case AppThemeChoice.reading:
-            lightTheme = buildReaderThemeData(
-              readerSettings.resolvePalette(Brightness.light),
-            );
-            darkTheme = buildReaderThemeData(
-              readerSettings.resolvePalette(Brightness.dark),
-            );
-            themeMode = ThemeMode.system;
-          case AppThemeChoice.light:
-            lightTheme = buildTheme(Brightness.light);
-            darkTheme = buildTheme(Brightness.dark);
-            themeMode = ThemeMode.light;
-          case AppThemeChoice.dark:
-            lightTheme = buildTheme(Brightness.light);
-            darkTheme = buildTheme(Brightness.dark);
-            themeMode = ThemeMode.dark;
-          case AppThemeChoice.system:
-            lightTheme = buildTheme(Brightness.light);
-            darkTheme = buildTheme(Brightness.dark);
-            themeMode = ThemeMode.system;
-        }
+    final themeBundle = _resolveThemeBundle();
 
-        return MaterialApp(
-          title: 'Echoleaf',
-          debugShowCheckedModeBanner: false,
-          theme: lightTheme,
-          darkTheme: darkTheme,
-          themeMode: themeMode,
-          builder: (context, child) {
-            final overlayStyle = appSystemUiOverlayStyle(
-              Theme.of(context).scaffoldBackgroundColor,
-            );
-            return AnnotatedRegion<SystemUiOverlayStyle>(
-              value: overlayStyle,
-              child: AlignmentNoticeHost(
-                store: _store,
-                child: child ?? const SizedBox.shrink(),
-              ),
-            );
-          },
-          home: !_bootstrapped
-              ? const Scaffold(
-                  body: Center(child: CircularProgressIndicator()),
-                )
-              : !_onboarded
-              ? OnboardingScreen(onDone: _completeOnboarding)
-              : _Boot(
-                  store: _store,
-                  audioCoordinator: widget.audioCoordinator,
-                  lastBookId: _lastBookId,
-                  currentTheme: _theme,
-                  onThemeChanged: setTheme,
-                  pageTurnMode: _pageTurnMode,
-                  onPageTurnModeChanged: setPageTurnMode,
-                  defaultHighlightColor: _defaultHighlightColor,
-                  onDefaultHighlightColorChanged: setDefaultHighlightColor,
-                  swipeToFlipEnabled: _swipeToFlipEnabled,
-                  onSwipeToFlipChanged: setSwipeToFlipEnabled,
-                  readAlongMode: _readAlongMode,
-                  onReadAlongModeChanged: setReadAlongMode,
-                  alignmentChoice: _alignmentChoice,
-                  onAlignmentChoiceChanged: setAlignmentChoice,
-                  onOpenBook: rememberLastBook,
-                ),
+    return MaterialApp(
+      title: 'Echoleaf',
+      debugShowCheckedModeBanner: false,
+      theme: themeBundle.light,
+      darkTheme: themeBundle.dark,
+      themeMode: themeBundle.mode,
+      builder: (context, child) {
+        final overlayStyle = appSystemUiOverlayStyle(
+          Theme.of(context).scaffoldBackgroundColor,
+        );
+        final desktopChrome =
+            _bootstrapped && _theme == AppThemeChoice.reading
+                ? DesktopWindowChromeSpec.fromPalette(
+                    resolveReaderPalette(
+                      _readerTheme,
+                      MediaQuery.platformBrightnessOf(context),
+                      customColors: _readerCustomColors,
+                    ),
+                  )
+                : null;
+        return DesktopWindowChromeScope(
+          active: _bootstrapped,
+          spec: desktopChrome,
+          child: AnnotatedRegion<SystemUiOverlayStyle>(
+            value: overlayStyle,
+            child: AlignmentNoticeHost(
+              store: _store,
+              child: child ?? const SizedBox.shrink(),
+            ),
+          ),
         );
       },
+      home: !_bootstrapped
+          ? const Scaffold(
+              body: Center(child: CircularProgressIndicator()),
+            )
+          : !_onboarded
+          ? OnboardingScreen(onDone: _completeOnboarding)
+          : _Boot(
+              store: _store,
+              audioCoordinator: widget.audioCoordinator,
+              lastBookId: _lastBookId,
+              currentTheme: _theme,
+              onThemeChanged: setTheme,
+              pageTurnMode: _pageTurnMode,
+              onPageTurnModeChanged: setPageTurnMode,
+              defaultHighlightColor: _defaultHighlightColor,
+              onDefaultHighlightColorChanged: setDefaultHighlightColor,
+              swipeToFlipEnabled: _swipeToFlipEnabled,
+              onSwipeToFlipChanged: setSwipeToFlipEnabled,
+              readAlongMode: _readAlongMode,
+              onReadAlongModeChanged: setReadAlongMode,
+              alignmentChoice: _alignmentChoice,
+              onAlignmentChoiceChanged: setAlignmentChoice,
+              onOpenBook: rememberLastBook,
+            ),
     );
   }
 }
