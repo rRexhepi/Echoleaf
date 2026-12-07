@@ -25,6 +25,9 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  color_picker_ = std::make_shared<ReaderColorPicker>(
+      flutter_controller_->engine()->messenger(), GetHandle());
+  color_picker_->Register();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -40,6 +43,10 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (color_picker_) {
+    color_picker_->Unregister();
+    color_picker_.reset();
+  }
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
