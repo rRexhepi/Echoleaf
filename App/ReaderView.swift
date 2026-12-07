@@ -492,6 +492,7 @@ struct ReaderView: View {
                     jump(to: annotation)
                     showAnnotationsSheet = false
                 },
+                onImported: { annotationRevision &+= 1 },
                 onDismiss: { showAnnotationsSheet = false }
             )
         }
@@ -737,8 +738,10 @@ struct ReaderView: View {
 
     func toggleBookmark(segmentID: String, paragraphIndex: Int) {
         let locator = Annotation.locator(segmentID: segmentID, paragraphIndex: paragraphIndex)
-        if let existing = book.annotations.first(where: { $0.cfiStart == locator && $0.kind == .bookmark }) {
-            modelContext.delete(existing)
+        let existing = book.annotations.filter { $0.cfiStart == locator && $0.kind == .bookmark }
+        if !existing.isEmpty {
+            // An import can leave two on one paragraph. Remove means both.
+            existing.forEach(modelContext.delete)
         } else {
             let annotation = Annotation(
                 book: book,
@@ -767,19 +770,26 @@ struct ReaderView: View {
         }
     }
 
+    /// Word-level highlights covering one word. An imported one can span several.
+    private func highlights(segmentID: String, paragraphIndex: Int, covering word: Int) -> [Annotation] {
+        book.annotations.filter {
+            guard $0.kind == .highlight, let span = $0.wordSpan else { return false }
+            return span.segmentID == segmentID && span.paragraphIndex == paragraphIndex && span.words.contains(word)
+        }
+    }
+
     /// Tap → toggle a word-level highlight (amber by default). Drag/paint
     /// goes through `paintWordHighlight`, which only adds.
     func toggleWordHighlight(segmentID: String, paragraphIndex: Int, wordIndex: Int) {
-        let locator = Annotation.locator(
-            segmentID: segmentID,
-            paragraphIndex: paragraphIndex,
-            wordIndex: wordIndex
-        )
-        if let existing = book.annotations.first(where: {
-            $0.cfiStart == locator && $0.kind == .highlight
-        }) {
-            modelContext.delete(existing)
+        let existing = highlights(segmentID: segmentID, paragraphIndex: paragraphIndex, covering: wordIndex)
+        if !existing.isEmpty {
+            existing.forEach(modelContext.delete)
         } else {
+            let locator = Annotation.locator(
+                segmentID: segmentID,
+                paragraphIndex: paragraphIndex,
+                wordIndex: wordIndex
+            )
             insertAnnotation(Annotation(
                 book: book,
                 cfiStart: locator,
@@ -796,14 +806,14 @@ struct ReaderView: View {
     /// exists. Toggling mid-drag would erase highlights as the finger crossed
     /// them, which reads as a glitch.
     func paintWordHighlight(segmentID: String, paragraphIndex: Int, wordIndex: Int) {
+        if !highlights(segmentID: segmentID, paragraphIndex: paragraphIndex, covering: wordIndex).isEmpty {
+            return
+        }
         let locator = Annotation.locator(
             segmentID: segmentID,
             paragraphIndex: paragraphIndex,
             wordIndex: wordIndex
         )
-        if book.annotations.contains(where: { $0.cfiStart == locator && $0.kind == .highlight }) {
-            return
-        }
         insertAnnotation(Annotation(
             book: book,
             cfiStart: locator,
@@ -1796,8 +1806,10 @@ struct ReaderView: View {
 
     func showSeekNotice(_ message: String) {
         seekNotice = message
+        // Several lines need longer than one.
+        let seconds = 3 * UInt64(min(3, message.split(separator: "\n").count))
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
             if seekNotice == message { seekNotice = nil }
         }
     }
@@ -2164,7 +2176,7 @@ struct ReaderView: View {
             Text(message)
                 .font(.callout)
                 .foregroundStyle(readerPalette.ink)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
@@ -2873,19 +2885,19 @@ extension ReaderView {
                 }
                 alignment.alignmentFileChanged(for: bookID)
                 guard readerIsVisible else {
-                    if let notice = restored.progress.notice {
-                        alignment.showBackupNotice(bookTitle: book.title, message: notice, failed: restored.progress.failed)
+                    if restored.hasDetails {
+                        alignment.showBackupNotice(bookTitle: book.title, message: restored.notice, failed: restored.failed)
                     }
                     return
                 }
-                if restored.progress.failed {
-                    syncBackupError = restored.progress.notice
+                if restored.annotations != nil { annotationRevision &+= 1 }
+                if restored.failed {
+                    syncBackupError = restored.notice
+                    if !restored.progress.failed { restoreChangedTextPosition() }
                     return
                 }
                 restoreChangedTextPosition()
-                showSeekNotice(restored.progress.notice ?? (restored.transcriptCacheFailed
-                    ? "Sync restored. The transcript could not be cached."
-                    : "Sync backup restored."))
+                showSeekNotice(restored.notice)
             } catch {
                 if readerIsVisible {
                     syncBackupError = error.localizedDescription

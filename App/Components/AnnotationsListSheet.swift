@@ -1,4 +1,6 @@
 import SwiftUI
+import SwiftData
+import UniformTypeIdentifiers
 import InkAndEchoCore
 
 /// Reading-order sort shared by the sheet and the exporter — chapter order
@@ -26,8 +28,16 @@ struct AnnotationsListSheet: View {
     let segments: [TextSegment]
     let palette: ReaderPalette
     let onJump: (Annotation) -> Void
+    let onImported: () -> Void
     let onDismiss: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+    @State private var showImporter = false
+    @State private var importResult: String?
+    @State private var importing = false
+    @State private var markdownURL: URL?
+    @State private var jsonURL: URL?
+    @State private var exportRevision = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -36,8 +46,11 @@ struct AnnotationsListSheet: View {
                     .font(.system(.title2, design: .serif))
                     .foregroundStyle(palette.ink)
                 Spacer()
-                if !book.annotations.isEmpty {
-                    exportMenu
+                HStack(spacing: 4) {
+                    if !book.annotations.isEmpty {
+                        exportMenu
+                    }
+                    importButton
                 }
                 Button("Done") {
                     onDismiss()
@@ -46,6 +59,16 @@ struct AnnotationsListSheet: View {
                 .keyboardShortcut(.cancelAction)
             }
             .padding(20)
+
+            if let importResult {
+                Text(importResult)
+                    .font(.callout)
+                    .foregroundStyle(palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 14)
+                    .accessibilityIdentifier("annotations.importResult")
+            }
 
             Divider().background(palette.line)
 
@@ -70,6 +93,18 @@ struct AnnotationsListSheet: View {
         .background(palette.paper)
         .presentationBackground(palette.paper)
         .readerAppearance(palette)
+        .task(id: exportRevision) { await prepareExports() }
+        #if targetEnvironment(macCatalyst)
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { @Sendable result in
+            Task { @MainActor in importPicked(result) }
+        }
+        #else
+        .background {
+            ReaderFileImporter(isPresented: $showImporter, contentTypes: [.json], palette: palette) { urls in
+                if let url = urls.first { importPicked(.success(url)) }
+            }
+        }
+        #endif
     }
 
     /// Empty-state body matching `Screens.html`: a small triplet of glyphs
@@ -107,29 +142,71 @@ struct AnnotationsListSheet: View {
         .padding(.vertical, 32)
     }
 
-    /// Both files are written when the menu opens — they're tiny, and
-    /// ShareLink needs a concrete item up front.
     private var exportMenu: some View {
         Menu {
-            let exporter = AnnotationExporter(book: book, segments: segments)
-            if let url = try? exporter.markdownFileURL() {
-                ShareLink(item: url) {
+            if let markdownURL {
+                ShareLink(item: markdownURL) {
                     Label("Export Markdown", systemImage: "doc.text")
                 }
             }
-            if let url = try? exporter.jsonFileURL() {
-                ShareLink(item: url) {
-                    Label("Export JSON (with progress)", systemImage: "curlybraces")
+            if let jsonURL {
+                ShareLink(item: jsonURL) {
+                    Label("Export JSON", systemImage: "curlybraces")
                 }
             }
         } label: {
-            Image(systemName: "square.and.arrow.up")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(palette.ink)
-                .frame(width: 32, height: 32)
-                .contentShape(Rectangle())
+            headerIcon("square.and.arrow.up")
         }
         .menuStyle(.borderlessButton)
+        .accessibilityLabel("Export highlights and notes")
+        .accessibilityIdentifier("annotations.export")
+    }
+
+    private var importButton: some View {
+        Button { showImporter = true } label: {
+            headerIcon("square.and.arrow.down")
+        }
+        .buttonStyle(.plain)
+        .disabled(importing || segments.isEmpty)
+        .help("Import highlights and notes")
+        .accessibilityLabel("Import highlights and notes")
+        .accessibilityIdentifier("annotations.import")
+    }
+
+    private func headerIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(palette.ink)
+            .frame(width: 32, height: 32)
+            .contentShape(Rectangle())
+    }
+
+    /// ShareLink needs concrete files, so write them before the menu opens.
+    private func prepareExports() async {
+        guard !book.annotations.isEmpty else { return }
+        let exporter = AnnotationExporter(book: book, segments: segments)
+        markdownURL = try? exporter.markdownFileURL()
+        jsonURL = try? await exporter.jsonFileURL()
+    }
+
+    private func importPicked(_ result: Result<URL, Error>) {
+        importing = true
+        importResult = nil
+        Task { @MainActor in
+            defer { importing = false }
+            do {
+                let service = AnnotationTransferService(modelContext: modelContext)
+                let summary = try await service.importFile(from: result.get(), for: book, segments: segments)
+                importResult = summary.message
+                onImported()
+                exportRevision &+= 1
+            } catch {
+                importResult = error.localizedDescription
+            }
+            if let importResult {
+                AccessibilityNotification.Announcement(importResult).post()
+            }
+        }
     }
 
     private var sortedAnnotations: [Annotation] {
@@ -139,7 +216,7 @@ struct AnnotationsListSheet: View {
 
 /// Serializes a book's annotations for export — the user's escape hatch, so
 /// a store reset or lost device never takes their notes with it. Markdown
-/// for reading, JSON (with reading progress) for a recovery round-trip.
+/// for reading, JSON in the shared format that imports on either platform.
 @MainActor
 struct AnnotationExporter {
     let book: Book
@@ -147,12 +224,15 @@ struct AnnotationExporter {
 
     /// Markdown export written to tmp, for ShareLink.
     func markdownFileURL() throws -> URL {
-        try write(Data(markdown().utf8), ext: "md")
+        let safeTitle = book.title
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        return try write(Data(markdown().utf8), name: "\(safeTitle) annotations.md")
     }
 
     /// JSON export written to tmp, for ShareLink.
-    func jsonFileURL() throws -> URL {
-        try write(jsonData(), ext: "json")
+    func jsonFileURL() async throws -> URL {
+        try write(await jsonData(), name: AnnotationFile.fileName(for: book.title))
     }
 
     // MARK: - Markdown
@@ -183,66 +263,21 @@ struct AnnotationExporter {
 
     // MARK: - JSON
 
-    private struct Payload: Encodable {
-        struct Item: Encodable {
-            let kind: String
-            let locator: String
-            let chapterIndex: Int?
-            let paragraphIndex: Int?
-            let color: String
-            let note: String
-            let snippet: String?
-            let createdAt: Date
-        }
-        struct Progress: Encodable {
-            let chapterID: String
-            let pageIndex: Int
-            let firstWordIndex: Int
-            let audioSeconds: Double
-            let lastReadAt: Date
-        }
-        let title: String
-        let author: String
-        let exportedAt: Date
-        let annotations: [Item]
-        let readingProgress: Progress?
+    func jsonData() async throws -> Data {
+        try await Self.encode(
+            app: .current, title: book.title, author: book.author, segments: segments,
+            annotations: Annotation.shared(book.annotations, segments: segments)
+        )
     }
 
-    func jsonData() -> Data {
-        let items = annotationsInReadingOrder(book.annotations, segments: segments).map { annotation in
-            Payload.Item(
-                kind: annotation.kind.rawValue,
-                locator: annotation.cfiStart,
-                chapterIndex: chapterIndex(annotation),
-                paragraphIndex: annotation.paragraphLocation?.paragraphIndex,
-                color: annotation.color.rawValue,
-                note: annotation.note,
-                snippet: paragraphText(annotation),
-                createdAt: annotation.createdAt
-            )
-        }
-        let progress = book.progress.map {
-            Payload.Progress(
-                chapterID: $0.currentCFI,
-                pageIndex: $0.currentPageIndex,
-                firstWordIndex: $0.firstWordIndex,
-                audioSeconds: $0.currentAudioSeconds,
-                lastReadAt: $0.lastReadAt
-            )
-        }
-        let payload = Payload(
-            title: book.title,
-            author: book.author,
-            exportedAt: .now,
-            annotations: items,
-            readingProgress: progress
-        )
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        // Encodable structs of plain values can't fail in practice; an empty
-        // object beats throwing through the share UI.
-        return (try? encoder.encode(payload)) ?? Data("{}".utf8)
+    /// Hashing a whole book's words stays off the main actor.
+    nonisolated private static func encode(
+        app: SyncBackup.App, title: String, author: String, segments: [TextSegment],
+        annotations: [SharedAnnotation]
+    ) async throws -> Data {
+        try AnnotationFile(
+            app: app, title: title, author: author, segments: segments, annotations: annotations
+        ).encoded()
     }
 
     // MARK: - Resolution
@@ -272,12 +307,8 @@ struct AnnotationExporter {
         return paras[loc.paragraphIndex]
     }
 
-    private func write(_ data: Data, ext: String) throws -> URL {
-        let safeTitle = book.title
-            .replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: ":", with: "-")
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(safeTitle) annotations.\(ext)")
+    private func write(_ data: Data, name: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         try data.write(to: url, options: .atomic)
         return url
     }

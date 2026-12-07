@@ -166,8 +166,10 @@ struct ParagraphRow: View {
     private var wordHighlights: [Int: AnnotationColor] {
         var map: [Int: AnnotationColor] = [:]
         for annotation in annotations where annotation.kind == .highlight {
-            if let location = annotation.wordLocation, location.paragraphIndex == paragraphIndex {
-                map[location.wordIndex - chunkWordOffset] = annotation.color
+            if let span = annotation.wordSpan, span.paragraphIndex == paragraphIndex {
+                for word in span.words {
+                    map[word - chunkWordOffset] = annotation.color
+                }
             }
         }
         return map

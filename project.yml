@@ -227,6 +227,10 @@ targets:
         buildPhase: resources
       - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/sync-backup.inkecho-sync.json
         buildPhase: resources
+      - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/sync-backup-annotations.inkecho-sync.json
+        buildPhase: resources
+      - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/annotations-shared.json
+        buildPhase: resources
     dependencies:
       - target: InkAndEchoiOS
     settings:
