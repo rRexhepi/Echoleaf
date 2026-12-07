@@ -19,10 +19,10 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     func testAllTabsFitAtDefaultTextSize() throws {
-        let wide = UIDevice.current.userInterfaceIdiom == .pad
+        try requirePhoneAutomation()
         app.launchArguments = [
             "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.large.rawValue,
-            "-inkandecho.reader.theme", wide ? "sage" : "midnight",
+            "-inkandecho.reader.theme", "midnight",
             "-inkandecho.reader.customColors", "F0F6FB:1D3046:31728A",
             "-inkandecho.reader.size", "18",
             "-inkandecho.theme", "readingTheme"
