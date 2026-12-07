@@ -367,7 +367,7 @@ void main() {
     );
 
     test(
-      'resolveBaseProvider selects cpu override on Android only when requested without changing Normal/Fast',
+      'resolveBaseProvider uses cpu on Android Light only when config file is available and retains xnnpack on IO fallback',
       () {
         // Android Normal / Fast stay on xnnpack.
         expect(
@@ -378,20 +378,35 @@ void main() {
           ),
           'xnnpack',
         );
-        // Android Light / Light and fast opt into stock cpu EP.
+        // Android Light / Light and fast with session config file -> cpu.
         expect(
           WhisperWorker.resolveBaseProvider(
             useNNAPI: false,
             preferCpuProvider: true,
+            sessionOptionsRequested: true,
+            hasProviderConfig: true,
             isAndroidOverride: true,
           ),
           'cpu',
         );
-        // Desktop always uses cpu regardless of preferCpuProvider.
+        // Android Light / Light and fast when config file creation fails -> retain xnnpack.
+        expect(
+          WhisperWorker.resolveBaseProvider(
+            useNNAPI: false,
+            preferCpuProvider: true,
+            sessionOptionsRequested: true,
+            hasProviderConfig: false,
+            isAndroidOverride: true,
+          ),
+          'xnnpack',
+        );
+        // Desktop stays on plain cpu even when config file creation fails.
         expect(
           WhisperWorker.resolveBaseProvider(
             useNNAPI: false,
             preferCpuProvider: false,
+            sessionOptionsRequested: true,
+            hasProviderConfig: false,
             isAndroidOverride: false,
           ),
           'cpu',
@@ -400,6 +415,8 @@ void main() {
           WhisperWorker.resolveBaseProvider(
             useNNAPI: false,
             preferCpuProvider: true,
+            sessionOptionsRequested: true,
+            hasProviderConfig: false,
             isAndroidOverride: false,
           ),
           'cpu',
@@ -409,10 +426,84 @@ void main() {
           WhisperWorker.resolveBaseProvider(
             useNNAPI: true,
             preferCpuProvider: true,
+            sessionOptionsRequested: true,
+            hasProviderConfig: true,
             isAndroidOverride: true,
           ),
           'nnapi',
         );
+      },
+    );
+
+    test(
+      'worker retains xnnpack on Android and plain cpu on desktop when provider config file cannot be created',
+      () async {
+        final missingDir = '${temp.path}/missing-dir';
+        final fileNotDir = File('${temp.path}/not-a-dir')
+          ..writeAsStringSync('x');
+
+        // Android Light with valid config dir -> cpu:<path>, cleaned up after init.
+        final androidOk = await WhisperWorker.spawn(
+          encoderPath: 'unused',
+          decoderPath: markerDir.path,
+          tokensPath: 'ok',
+          useNNAPI: false,
+          preferCpuProvider: true,
+          numThreads: 2,
+          sessionOptions: WhisperConfig.lightSessionOptions,
+          providerConfigDirs: [cfgDir.path],
+          isAndroidOverride: true,
+          recognizerFactory: _recordingProviderFactory,
+        );
+        await androidOk.dispose();
+
+        final okLog = markerDir.listSync().whereType<File>().single;
+        final okText = okLog.readAsStringSync();
+        expect(okText, contains('provider=cpu:${cfgDir.path}'));
+        expect(okText, contains('existed=true'));
+        expect(cfgDir.listSync(), isEmpty);
+        okLog.deleteSync();
+
+        // Android Light when neither candidate dir can supply a config file -> plain xnnpack.
+        final androidFallback = await WhisperWorker.spawn(
+          encoderPath: 'unused',
+          decoderPath: markerDir.path,
+          tokensPath: 'ok',
+          useNNAPI: false,
+          preferCpuProvider: true,
+          numThreads: 2,
+          sessionOptions: WhisperConfig.lightSessionOptions,
+          providerConfigDirs: [missingDir, fileNotDir.path],
+          isAndroidOverride: true,
+          recognizerFactory: _recordingProviderFactory,
+        );
+        await androidFallback.dispose();
+
+        final androidFallbackLog = markerDir.listSync().whereType<File>().single;
+        final androidFallbackText = androidFallbackLog.readAsStringSync();
+        expect(androidFallbackText, contains('provider=xnnpack\n'));
+        expect(androidFallbackText, contains('configPath=\n'));
+        androidFallbackLog.deleteSync();
+
+        // Desktop Light when candidate dirs fail -> plain cpu.
+        final desktopFallback = await WhisperWorker.spawn(
+          encoderPath: 'unused',
+          decoderPath: markerDir.path,
+          tokensPath: 'ok',
+          useNNAPI: false,
+          preferCpuProvider: false,
+          numThreads: 2,
+          sessionOptions: WhisperConfig.lightSessionOptions,
+          providerConfigDirs: [missingDir, fileNotDir.path],
+          isAndroidOverride: false,
+          recognizerFactory: _recordingProviderFactory,
+        );
+        await desktopFallback.dispose();
+
+        final desktopFallbackLog = markerDir.listSync().whereType<File>().single;
+        final desktopFallbackText = desktopFallbackLog.readAsStringSync();
+        expect(desktopFallbackText, contains('provider=cpu\n'));
+        expect(desktopFallbackText, contains('configPath=\n'));
       },
     );
 

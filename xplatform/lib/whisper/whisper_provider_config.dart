@@ -84,7 +84,7 @@ class WhisperProviderConfigFile {
     required List<String> candidateDirs,
     required WhisperSessionOptions options,
     @visibleForTesting bool? isWindowsOverride,
-    @visibleForTesting bool? isAndroidOverride,
+    bool? isAndroidOverride,
     @visibleForTesting WindowsShortPathResolver? windowsShortPathResolver,
   }) {
     if (options.isEmpty) return null;

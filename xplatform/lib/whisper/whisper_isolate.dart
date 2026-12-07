@@ -71,6 +71,7 @@ class _WorkerInit {
     required this.numThreads,
     required this.sessionOptions,
     required this.providerConfigDirs,
+    this.isAndroidOverride,
     this.recognizerFactory,
   });
 
@@ -83,6 +84,7 @@ class _WorkerInit {
   final int numThreads;
   final WhisperSessionOptions sessionOptions;
   final List<String> providerConfigDirs;
+  final bool? isAndroidOverride;
   final WhisperRecognizerFactory? recognizerFactory;
 }
 
@@ -159,16 +161,25 @@ class WhisperWorker {
 
   /// Resolves the base sherpa-onnx execution provider name before any optional
   /// `:config_file` suffix is attached.
+  ///
+  /// On Android, stock `cpu` uses more RSS than stock `xnnpack` when ORT's
+  /// memory-pattern / arena flags cannot be loaded, so a requested `cpu`
+  /// override falls back to `xnnpack` if [sessionOptionsRequested] is true and
+  /// [hasProviderConfig] is false. Desktop always uses `cpu`.
   @visibleForTesting
   static String resolveBaseProvider({
     required bool useNNAPI,
     required bool preferCpuProvider,
+    bool sessionOptionsRequested = false,
+    bool hasProviderConfig = false,
     @visibleForTesting bool? isAndroidOverride,
   }) {
     if (useNNAPI) return 'nnapi';
-    if (preferCpuProvider) return 'cpu';
     final isAndroid = isAndroidOverride ?? Platform.isAndroid;
-    return isAndroid ? 'xnnpack' : 'cpu';
+    if (!isAndroid) return 'cpu';
+    final allowCpuOverride =
+        preferCpuProvider && (!sessionOptionsRequested || hasProviderConfig);
+    return allowCpuOverride ? 'cpu' : 'xnnpack';
   }
 
   /// Spawn the worker and wait for it to load the model. Throws if the
@@ -182,6 +193,7 @@ class WhisperWorker {
     bool preferCpuProvider = false,
     WhisperSessionOptions sessionOptions = WhisperSessionOptions.defaults,
     List<String> providerConfigDirs = const [],
+    @visibleForTesting bool? isAndroidOverride,
     @visibleForTesting WhisperRecognizerFactory? recognizerFactory,
   }) async {
     final worker = WhisperWorker._();
@@ -250,6 +262,7 @@ class WhisperWorker {
           numThreads: numThreads,
           sessionOptions: sessionOptions,
           providerConfigDirs: List<String>.unmodifiable(providerConfigDirs),
+          isAndroidOverride: isAndroidOverride,
           recognizerFactory: recognizerFactory,
         ),
         onExit: worker._exitPort.sendPort,
@@ -450,15 +463,20 @@ class WhisperWorkerPool implements WhisperInferencePool {
 void _entry(_WorkerInit init) {
   // XNNPACK is the same numerical precision as the default CPU EP
   // (no NNAPI-style int8 drift) but its hand-tuned NEON kernels give
-  // ~30-50% faster matmul on ARM. Mobile Light budgets can opt into `cpu`
-  // via `preferCpuProvider` to trade speed for lower peak RSS.
-  final baseProvider = WhisperWorker.resolveBaseProvider(
-    useNNAPI: init.useNNAPI,
-    preferCpuProvider: init.preferCpuProvider,
-  );
+  // ~30-50% faster matmul on ARM. Mobile Light budgets opt into `cpu`
+  // when the session-flag config file is available, and retain `xnnpack`
+  // on Android if no config file can be written.
   final providerConfigFile = WhisperProviderConfigFile.tryCreate(
     candidateDirs: init.providerConfigDirs,
     options: init.sessionOptions,
+    isAndroidOverride: init.isAndroidOverride,
+  );
+  final baseProvider = WhisperWorker.resolveBaseProvider(
+    useNNAPI: init.useNNAPI,
+    preferCpuProvider: init.preferCpuProvider,
+    sessionOptionsRequested: !init.sessionOptions.isEmpty,
+    hasProviderConfig: providerConfigFile != null,
+    isAndroidOverride: init.isAndroidOverride,
   );
   final effectiveProvider =
       providerConfigFile?.providerStringFor(baseProvider) ?? baseProvider;
