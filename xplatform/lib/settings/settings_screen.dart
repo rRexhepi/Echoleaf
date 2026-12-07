@@ -231,7 +231,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _detailRouteOpen = false;
   bool _detailSyncScheduled = false;
   String? _loadedVersion;
-  bool _fallbackUpdatesEnabled = true;
   final Map<TranscriptionModel, bool> _modelDownloaded = {};
   int _cacheCheckGeneration = 0;
   bool _cacheCheckInFlight = false;
@@ -717,16 +716,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final colors = context.colors;
     final version = _effectiveLoadedVersion;
     final controller = widget.updateController;
-    final updatesEnabled = controller?.enabled ?? _fallbackUpdatesEnabled;
-    final isChecking = controller?.isChecking ?? false;
-    final canCheckNow = controller != null && updatesEnabled && !isChecking;
-    final statusSubtitle = controller?.statusMessage ??
-        (updatesEnabled
-            ? 'Not checked yet'
-            : 'Turn on Check for updates to check.');
     final availableRelease =
         controller != null &&
-            updatesEnabled &&
+            controller.enabled &&
             controller.state != UpdateCheckState.failed &&
             controller.state != UpdateCheckState.checking
         ? controller.availableRelease
@@ -740,62 +732,63 @@ class _SettingsScreenState extends State<SettingsScreen> {
           style: TextStyle(color: colors.inkMuted, fontSize: 14),
         ),
       ),
-      Divider(height: 1, indent: 16, endIndent: 16, color: colors.hairline),
-      AppSwitchTile(
-        title: const Text('Check for updates'),
-        subtitle: Text(
-          updatesEnabled
-              ? 'Checks GitHub once a day for new releases.'
-              : 'Off. Echoleaf will not contact GitHub.',
-        ),
-        value: updatesEnabled,
-        onChanged: (value) {
-          if (controller != null) {
-            unawaited(controller.setEnabled(value));
-          } else {
-            setState(() => _fallbackUpdatesEnabled = value);
-            if (_detailRouteOpen) _scheduleDetailSync();
-          }
-        },
-      ),
-      Divider(height: 1, indent: 16, endIndent: 16, color: colors.hairline),
-      Semantics(
-        button: true,
-        enabled: canCheckNow,
-        child: AppListTile(
-          title: Text(
-            'Check now',
-            style: TextStyle(
-              color: canCheckNow ? colors.accent : colors.inkMuted,
-              fontWeight: FontWeight.w500,
-            ),
+      if (controller != null) ...[
+        Divider(height: 1, indent: 16, endIndent: 16, color: colors.hairline),
+        AppSwitchTile(
+          title: const Text('Check for updates'),
+          subtitle: Text(
+            controller.enabled
+                ? 'Checks GitHub once a day for new releases.'
+                : 'Off. Echoleaf will not contact GitHub.',
           ),
-          subtitle: Text(statusSubtitle),
-          trailing: isChecking
-              ? SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: colors.accent,
+          value: controller.enabled,
+          onChanged: (value) => unawaited(controller.setEnabled(value)),
+        ),
+        Divider(height: 1, indent: 16, endIndent: 16, color: colors.hairline),
+        Semantics(
+          button: true,
+          enabled: controller.enabled && !controller.isChecking,
+          child: AppListTile(
+            title: Text(
+              'Check now',
+              style: TextStyle(
+                color: controller.enabled && !controller.isChecking
+                    ? colors.accent
+                    : colors.inkMuted,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            subtitle: Text(controller.statusMessage),
+            trailing: controller.isChecking
+                ? SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: colors.accent,
+                    ),
+                  )
+                : Icon(
+                    Icons.refresh,
+                    size: 18,
+                    color: controller.enabled && !controller.isChecking
+                        ? colors.accent
+                        : colors.inkMuted,
                   ),
-                )
-              : Icon(
-                  Icons.refresh,
-                  size: 18,
-                  color: canCheckNow ? colors.accent : colors.inkMuted,
-                ),
-          onTap: canCheckNow ? () => unawaited(controller.checkNow()) : null,
+            onTap: controller.enabled && !controller.isChecking
+                ? () => unawaited(controller.checkNow())
+                : null,
+          ),
         ),
-      ),
-      if (availableRelease != null)
-        UpdateNoticeBanner(
-          release: availableRelease,
-          downloadUri: controller!.downloadUri,
-          urlLauncher: widget.urlLauncher,
-          announceOnce: false,
-          margin: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-        ),
+        if (availableRelease != null)
+          UpdateNoticeBanner(
+            release: availableRelease,
+            downloadUri: controller.downloadUri,
+            urlLauncher: widget.urlLauncher,
+            announceOnce: false,
+            margin: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+          ),
+      ],
       Divider(height: 1, indent: 16, endIndent: 16, color: colors.hairline),
       AppListTile(
         title: const Text('Licences'),

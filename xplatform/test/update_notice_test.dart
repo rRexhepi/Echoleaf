@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
 import 'package:ink_and_echo/library/library_screen.dart';
-import 'package:ink_and_echo/main.dart' show AppThemeChoice;
+import 'package:ink_and_echo/main.dart' show AppThemeChoice, InkAndEchoApp;
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/page_turn_mode.dart';
 import 'package:ink_and_echo/reader/read_along_tracker.dart';
@@ -148,7 +148,7 @@ void main() {
       );
     });
 
-    test('default HTTP fetcher sends generic User-Agent and no query/auth/cookies', () async {
+    test('default HTTP fetcher sends generic User-Agent, no query/auth/cookies, and does not follow redirects', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
 
@@ -156,7 +156,23 @@ void main() {
       String? seenQuery;
       String? seenAuth;
       String? seenCookie;
+      var redirectTargetHits = 0;
       server.listen((request) {
+        if (request.uri.path == '/redirect') {
+          request.response
+            ..statusCode = HttpStatus.found
+            ..headers.set(HttpHeaders.locationHeader, '/redirect-target')
+            ..close();
+          return;
+        }
+        if (request.uri.path == '/redirect-target') {
+          redirectTargetHits++;
+          request.response
+            ..statusCode = HttpStatus.ok
+            ..write(_releaseJson(tagName: 'v0.2.9'))
+            ..close();
+          return;
+        }
         seenUserAgent = request.headers.value(HttpHeaders.userAgentHeader);
         seenQuery = request.uri.query;
         seenAuth = request.headers.value(HttpHeaders.authorizationHeader);
@@ -187,6 +203,114 @@ void main() {
       expect(seenQuery, isEmpty);
       expect(seenAuth, isNull);
       expect(seenCookie, isNull);
+
+      final redirectUri = Uri.parse(
+        'http://${server.address.address}:${server.port}/redirect',
+      );
+      final redirectResponse = await HttpOverrides.runWithHttpOverrides(
+        () => fetchUpdateFeedHttp(
+          redirectUri,
+          headers: const {HttpHeaders.userAgentHeader: kUpdateUserAgent},
+          timeout: kUpdateRequestTimeout,
+        ),
+        _LoopbackHttpOverrides(),
+      );
+      expect(redirectResponse.statusCode, HttpStatus.found);
+      expect(redirectTargetHits, 0);
+    });
+
+    test('Windows fetcher uses SystemRoot\\System32\\curl.exe with -q first, no redirects, generic User-Agent, 10s timeout, and handles 200/302/403/429/errors/timeouts', () async {
+      final calls = <(String, List<String>, Duration)>[];
+      late Future<ProcessResult> Function() responder;
+
+      UpdateController makeWindowsController() => UpdateController(
+        loadAppVersion: () async => '0.2.4',
+        platform: UpdatePlatform.windows,
+        schedulePeriodicChecks: false,
+        fetch: (uri, {required headers, required timeout}) =>
+            fetchUpdateFeedPlatform(
+              uri,
+              headers: headers,
+              timeout: timeout,
+              isWindows: true,
+              environment: const {'SystemRoot': r'C:\Windows'},
+              processRunner: (exe, args, {required timeout}) {
+                calls.add((exe, args, timeout));
+                return responder();
+              },
+            ),
+      );
+
+      expect(
+        resolveWindowsCurlExecutable(environment: const {'SystemRoot': r'D:\Win'}),
+        r'D:\Win\System32\curl.exe',
+      );
+      expect(
+        resolveWindowsCurlExecutable(environment: const {}),
+        r'C:\Windows\System32\curl.exe',
+      );
+
+      final controller = makeWindowsController();
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      // 1. HTTP 200 with update available.
+      responder = () async => ProcessResult(
+        1,
+        0,
+        '${_releaseJson(tagName: 'v0.2.9')}\n200',
+        '',
+      );
+      await controller.checkNow();
+      expect(calls, hasLength(1));
+      final (exe, args, timeout) = calls.single;
+      expect(exe, r'C:\Windows\System32\curl.exe');
+      expect(timeout, const Duration(seconds: 10));
+      expect(args.first, '-q');
+      expect(args, isNot(contains('-L')));
+      expect(args, isNot(contains('--location')));
+      expect(args, isNot(contains('--max-redirs')));
+      expect(args, containsAllInOrder(['-A', 'Echoleaf']));
+      expect(args, containsAllInOrder(['--max-time', '10']));
+      expect(args, containsAllInOrder(['--connect-timeout', '10']));
+      expect(args, containsAllInOrder(['--', kGitHubLatestReleaseFeedUrl]));
+      expect(args.last, isNot(contains('?')));
+      expect(controller.state, UpdateCheckState.updateAvailable);
+      expect(controller.availableRelease?.version.canonical, '0.2.9');
+
+      // 2. Redirect (302) and rate limits (403, 429) are treated as failure.
+      for (final code in [302, 403, 429]) {
+        responder = () async => ProcessResult(1, 0, '{"message":"limit"}\n$code', '');
+        await controller.checkNow();
+        expect(controller.state, UpdateCheckState.failed);
+        expect(controller.statusMessage, "Couldn't check right now");
+      }
+
+      // 3. Non-zero exit code (e.g. offline/DNS) and timeout.
+      responder = () async => ProcessResult(1, 28, '', 'Operation timed out');
+      await controller.checkNow();
+      expect(controller.state, UpdateCheckState.failed);
+
+      responder = () async => throw TimeoutException('timed out');
+      await controller.checkNow();
+      expect(controller.state, UpdateCheckState.failed);
+
+      // 4. Non-Windows routes to native Dart HTTP fetcher, not curl.exe.
+      var httpCalled = false;
+      final nonWin = await fetchUpdateFeedPlatform(
+        Uri.parse(kGitHubLatestReleaseFeedUrl),
+        headers: const {HttpHeaders.userAgentHeader: kUpdateUserAgent},
+        timeout: kUpdateRequestTimeout,
+        isWindows: false,
+        processRunner: (_, _, {required timeout}) =>
+            throw StateError('curl.exe must not run off Windows'),
+        httpFetcher: (_, {required headers, required timeout}) async {
+          httpCalled = true;
+          return const UpdateFeedResponse(statusCode: 200, body: '{}');
+        },
+      );
+      expect(httpCalled, isTrue);
+      expect(nonWin.statusCode, 200);
     });
   });
 
@@ -259,9 +383,9 @@ void main() {
       expect(calls, 2);
     });
 
-    test('Later hides notice per version and shows again for a newer version', () async {
+    test('Later hides notice per version across restarts and shows again for a newer version', () async {
       var latestTag = 'v0.2.5';
-      final controller = UpdateController(
+      UpdateController makeController() => UpdateController(
         loadAppVersion: () async => '0.2.4',
         schedulePeriodicChecks: false,
         fetch: (_, {required headers, required timeout}) async =>
@@ -270,23 +394,71 @@ void main() {
               body: _releaseJson(tagName: latestTag),
             ),
       );
-      addTearDown(controller.dispose);
 
-      await controller.initialize();
-      await controller.checkNow();
-      expect(controller.showLibraryBanner, isTrue);
+      final first = makeController();
+      addTearDown(first.dispose);
+      await first.initialize();
+      await first.checkNow();
+      expect(first.showLibraryBanner, isTrue);
 
-      await controller.dismissForVersion();
-      expect(controller.showLibraryBanner, isFalse);
-      // Same version after another check stays hidden.
-      await controller.checkNow();
-      expect(controller.showLibraryBanner, isFalse);
+      await first.dismissForVersion();
+      expect(first.showLibraryBanner, isFalse);
+
+      // Simulated restart: dismissal persists for 0.2.5 before and after check.
+      final restarted = makeController();
+      addTearDown(restarted.dispose);
+      await restarted.initialize();
+      expect(restarted.availableRelease?.version.canonical, '0.2.5');
+      expect(restarted.showLibraryBanner, isFalse);
+      await restarted.checkNow();
+      expect(restarted.showLibraryBanner, isFalse);
 
       // Newer version shows again.
       latestTag = 'v0.2.6';
-      await controller.checkNow();
-      expect(controller.availableRelease?.version.canonical, '0.2.6');
-      expect(controller.showLibraryBanner, isTrue);
+      await restarted.checkNow();
+      expect(restarted.availableRelease?.version.canonical, '0.2.6');
+      expect(restarted.showLibraryBanner, isTrue);
+    });
+
+    test('opting back in triggers checkIfDue when overdue and throttles within 24 hours', () async {
+      var clock = DateTime.utc(2026, 12, 7, 12, 0);
+      var calls = 0;
+      SharedPreferences.setMockInitialValues({kUpdateCheckEnabledPref: false});
+
+      final controller = UpdateController(
+        now: () => clock,
+        loadAppVersion: () async => '0.2.4',
+        schedulePeriodicChecks: false,
+        fetch: (_, {required headers, required timeout}) async {
+          calls++;
+          return UpdateFeedResponse(
+            statusCode: 200,
+            body: _releaseJson(tagName: 'v0.2.5'),
+          );
+        },
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      expect(calls, 0);
+
+      // Opting back in while overdue persists the setting and checks immediately.
+      await controller.setEnabled(true);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool(kUpdateCheckEnabledPref), isTrue);
+      expect(calls, 1);
+      expect(controller.availableRelease?.version.canonical, '0.2.5');
+
+      // Toggling off and back on within 24 hours stays throttled.
+      clock = clock.add(const Duration(hours: 2));
+      await controller.setEnabled(false);
+      await controller.setEnabled(true);
+      expect(calls, 1);
+
+      // Toggling off and back on after 24 hours runs the overdue check.
+      clock = clock.add(const Duration(hours: 22));
+      await controller.setEnabled(false);
+      await controller.setEnabled(true);
+      expect(calls, 2);
     });
 
     test('switch off makes zero requests for both automatic and manual checks', () async {
@@ -872,6 +1044,213 @@ void main() {
         await tester.tap(find.text('Check now'));
         await tester.pumpAndSettle();
         expect(calls, callsBeforeOff);
+      },
+    );
+
+    testWidgets(
+      'Settings > About hides update controls when no UpdateController is supplied',
+      (tester) async {
+        tester.view.physicalSize = const Size(900, 700);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: SettingsScreen(
+              currentTheme: AppThemeChoice.reading,
+              onThemeChanged: (_) {},
+              defaultHighlightColor: HighlightColor.amber,
+              onDefaultHighlightColorChanged: (_) {},
+              swipeToFlipEnabled: false,
+              onSwipeToFlipChanged: (_) {},
+              readAlongMode: ReadAlongMode.sentence,
+              onReadAlongModeChanged: (_) {},
+              appVersion: '0.2.4',
+              modelDownloadedChecker: (_) async => false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('About'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Version'), findsOneWidget);
+        expect(find.text('Licences'), findsOneWidget);
+        expect(find.text('Check for updates'), findsNothing);
+        expect(find.text('Check now'), findsNothing);
+        expect(find.byType(Switch), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'banner announces only once the library route becomes current (not under Reader or Settings)',
+      (tester) async {
+        final store = LibraryStore(storage: _EmptyLibraryStorage());
+        addTearDown(store.dispose);
+        await store.ensureLoaded();
+
+        final completer = Completer<UpdateFeedResponse>();
+        final controller = UpdateController(
+          loadAppVersion: () async => '0.2.4',
+          platform: UpdatePlatform.android,
+          schedulePeriodicChecks: false,
+          fetch: (_, {required headers, required timeout}) => completer.future,
+        );
+        addTearDown(controller.dispose);
+        await controller.initialize();
+
+        final announcements = <String>[];
+        tester.binding.defaultBinaryMessenger.setMockDecodedMessageHandler<
+          dynamic
+        >(SystemChannels.accessibility, (message) async {
+          if (message is Map && message['type'] == 'announce') {
+            final data = message['data'] as Map?;
+            final text = data?['message'] as String?;
+            if (text != null) announcements.add(text);
+          }
+          return null;
+        });
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger
+              .setMockDecodedMessageHandler<dynamic>(
+                SystemChannels.accessibility,
+                null,
+              ),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: LibraryScreen(
+              store: store,
+              updateController: controller,
+              currentTheme: AppThemeChoice.reading,
+              onThemeChanged: (_) {},
+              pageTurnMode: PageTurnMode.slide,
+              onPageTurnModeChanged: (_) {},
+              defaultHighlightColor: HighlightColor.amber,
+              onDefaultHighlightColorChanged: (_) {},
+              swipeToFlipEnabled: false,
+              onSwipeToFlipChanged: (_) {},
+              readAlongMode: ReadAlongMode.sentence,
+              onReadAlongModeChanged: (_) {},
+              onOpenBook: (_) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Push Settings on top of Library before the check completes.
+        await tester.tap(find.byTooltip('Settings'));
+        await tester.pumpAndSettle();
+
+        final checkFuture = controller.checkIfDue();
+        completer.complete(
+          UpdateFeedResponse(
+            statusCode: 200,
+            body: _releaseJson(tagName: 'v0.2.9'),
+          ),
+        );
+        await checkFuture;
+        await tester.pumpAndSettle();
+
+        // Must not announce while Settings covers Library.
+        expect(announcements, isEmpty);
+
+        // Pop Settings back to Library -> announces once now that Library is current.
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(find.text('Echoleaf 0.2.9 is available'), findsOneWidget);
+        expect(announcements, ['Echoleaf 0.2.9 is available']);
+
+        // Re-opening and closing Settings must not announce the same version again.
+        await tester.tap(find.byTooltip('Settings'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(announcements, ['Echoleaf 0.2.9 is available']);
+      },
+    );
+
+    testWidgets(
+      'InkAndEchoApp runs launch check, 24-hour running timer, and resume checks cleanly',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'inkandecho.hasCompletedOnboarding': true,
+        });
+        var clock = DateTime.utc(2026, 12, 7, 12, 0);
+        var calls = 0;
+        var latestTag = 'v0.2.4';
+
+        final store = LibraryStore(storage: _EmptyLibraryStorage());
+        addTearDown(store.dispose);
+        final controller = UpdateController(
+          now: () => clock,
+          loadAppVersion: () async => '0.2.4',
+          platform: UpdatePlatform.linux,
+          schedulePeriodicChecks: true,
+          fetch: (_, {required headers, required timeout}) async {
+            calls++;
+            return UpdateFeedResponse(
+              statusCode: 200,
+              body: _releaseJson(tagName: latestTag),
+            );
+          },
+        );
+        try {
+          await tester.pumpWidget(
+            InkAndEchoApp(store: store, updateController: controller),
+          );
+          await tester.pumpAndSettle();
+          expect(calls, 1);
+
+          void cycleBackgroundAndResume() {
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.inactive,
+            );
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.hidden,
+            );
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.paused,
+            );
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.hidden,
+            );
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.inactive,
+            );
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.resumed,
+            );
+          }
+
+          // Resume within 24 hours does not trigger an extra fetch.
+          clock = clock.add(const Duration(hours: 12));
+          cycleBackgroundAndResume();
+          await tester.pump(const Duration(hours: 12));
+          expect(calls, 1);
+
+          // Advancing the remaining 12 hours fires the running 24-hour timer.
+          latestTag = 'v0.2.9';
+          clock = clock.add(const Duration(hours: 12));
+          await tester.pump(const Duration(hours: 12));
+          await tester.pumpAndSettle();
+          expect(calls, 2);
+          expect(find.text('Echoleaf 0.2.9 is available'), findsOneWidget);
+
+          // Resuming after another 24 hours checks via lifecycle listener.
+          clock = clock.add(const Duration(hours: 24));
+          cycleBackgroundAndResume();
+          await tester.pumpAndSettle();
+          expect(calls, 3);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+        } finally {
+          controller.dispose();
+        }
       },
     );
   });

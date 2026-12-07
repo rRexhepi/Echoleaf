@@ -196,11 +196,182 @@ typedef UpdateFeedFetcher = Future<UpdateFeedResponse> Function(
   required Duration timeout,
 });
 
+typedef UpdateProcessRunner = Future<ProcessResult> Function(
+  String executable,
+  List<String> arguments, {
+  required Duration timeout,
+});
+
 typedef UpdateClock = DateTime Function();
 typedef UpdateAppVersionLoader = Future<String?> Function();
 
-/// Default `dart:io` fetcher: unauthenticated, no query parameters added,
-/// generic `User-Agent: Echoleaf`, strict 10-second timeout.
+/// Resolves the Windows built-in Schannel `curl.exe` under `SystemRoot\System32`
+/// so another `curl` binary on `PATH` is not accidentally used.
+String resolveWindowsCurlExecutable({Map<String, String>? environment}) {
+  final env = environment ?? Platform.environment;
+  final rawRoot = env['SystemRoot'] ?? env['SYSTEMROOT'] ?? env['WINDIR'] ?? '';
+  final systemRoot = rawRoot.trim();
+  if (systemRoot.isEmpty) {
+    return r'C:\Windows\System32\curl.exe';
+  }
+  final needsSep = !systemRoot.endsWith(r'\') && !systemRoot.endsWith('/');
+  return '$systemRoot${needsSep ? r'\' : ''}System32\\curl.exe';
+}
+
+/// Builds the argument array for Windows `curl.exe` without a shell.
+///
+/// Places `-q` first to disable user `.curlrc`/`_curlrc` configuration, sends
+/// a single request without following redirects, caps total/connect time and
+/// response size, sets the generic User-Agent, and appends `\n%{http_code}` so
+/// rate-limit statuses (403/429) are preserved.
+List<String> buildWindowsCurlUpdateArguments(
+  Uri uri, {
+  required Map<String, String> headers,
+  required Duration timeout,
+}) {
+  final maxSeconds = timeout.inSeconds < 1 ? 1 : timeout.inSeconds;
+  final userAgent = headers[HttpHeaders.userAgentHeader] ?? kUpdateUserAgent;
+  final accept = headers[HttpHeaders.acceptHeader];
+  return <String>[
+    '-q',
+    '-sS',
+    '--max-time',
+    '$maxSeconds',
+    '--connect-timeout',
+    '$maxSeconds',
+    '--max-filesize',
+    '$kMaxUpdateFeedBytes',
+    '-A',
+    userAgent,
+    if (accept != null && accept.isNotEmpty) ...['-H', 'Accept: $accept'],
+    '-w',
+    '\n%{http_code}',
+    '--',
+    uri.toString(),
+  ];
+}
+
+Future<ProcessResult> _runProcessWithTimeout(
+  String executable,
+  List<String> arguments, {
+  required Duration timeout,
+}) async {
+  final process = await Process.start(executable, arguments, runInShell: false);
+  final stdoutBytes = <int>[];
+  final stderrBytes = <int>[];
+  var oversized = false;
+
+  final stdoutSub = process.stdout.listen((chunk) {
+    if (stdoutBytes.length + chunk.length > kMaxUpdateFeedBytes + 64) {
+      oversized = true;
+      process.kill();
+      return;
+    }
+    stdoutBytes.addAll(chunk);
+  });
+  final stderrSub = process.stderr.listen((chunk) {
+    if (stderrBytes.length < 4096) {
+      stderrBytes.addAll(chunk);
+    }
+  });
+  final stdoutDone = stdoutSub.asFuture<void>();
+  final stderrDone = stderrSub.asFuture<void>();
+
+  try {
+    final exitCode = await process.exitCode.timeout(timeout);
+    await Future.wait([stdoutDone, stderrDone]).timeout(
+      const Duration(seconds: 1),
+    );
+    if (oversized) {
+      throw const FormatException('Update feed response too large');
+    }
+    return ProcessResult(
+      process.pid,
+      exitCode,
+      utf8.decode(stdoutBytes, allowMalformed: true),
+      utf8.decode(stderrBytes, allowMalformed: true),
+    );
+  } on TimeoutException {
+    process.kill();
+    unawaited(stdoutSub.cancel());
+    unawaited(stderrSub.cancel());
+    rethrow;
+  }
+}
+
+/// Windows update fetcher using the system `curl.exe` (Schannel TLS store).
+Future<UpdateFeedResponse> fetchUpdateFeedWindowsCurl(
+  Uri uri, {
+  required Map<String, String> headers,
+  required Duration timeout,
+  UpdateProcessRunner? processRunner,
+  Map<String, String>? environment,
+}) async {
+  final executable = resolveWindowsCurlExecutable(environment: environment);
+  final args = buildWindowsCurlUpdateArguments(
+    uri,
+    headers: headers,
+    timeout: timeout,
+  );
+  final result = await (processRunner ?? _runProcessWithTimeout)(
+    executable,
+    args,
+    timeout: timeout,
+  );
+  if (result.exitCode != 0) {
+    throw ProcessException(
+      executable,
+      args,
+      '${result.stderr}'.trim(),
+      result.exitCode,
+    );
+  }
+  final raw = '${result.stdout}';
+  final splitAt = raw.lastIndexOf('\n');
+  if (splitAt < 0) {
+    throw const FormatException('Missing HTTP status code from curl.exe');
+  }
+  final body = raw.substring(0, splitAt);
+  if (utf8.encode(body).length > kMaxUpdateFeedBytes) {
+    throw const FormatException('Update feed response too large');
+  }
+  final statusCode = int.tryParse(raw.substring(splitAt + 1).trim());
+  if (statusCode == null || statusCode < 100 || statusCode > 599) {
+    throw const FormatException('Invalid HTTP status code from curl.exe');
+  }
+  return UpdateFeedResponse(statusCode: statusCode, body: body);
+}
+
+/// Platform-aware default fetcher: uses Windows `curl.exe` (Schannel TLS) on
+/// Windows and native `dart:io` [HttpClient] on Android and Linux.
+Future<UpdateFeedResponse> fetchUpdateFeedPlatform(
+  Uri uri, {
+  required Map<String, String> headers,
+  required Duration timeout,
+  bool? isWindows,
+  UpdateProcessRunner? processRunner,
+  Map<String, String>? environment,
+  UpdateFeedFetcher? httpFetcher,
+}) {
+  if (isWindows ?? Platform.isWindows) {
+    return fetchUpdateFeedWindowsCurl(
+      uri,
+      headers: headers,
+      timeout: timeout,
+      processRunner: processRunner,
+      environment: environment,
+    );
+  }
+  return (httpFetcher ?? fetchUpdateFeedHttp)(
+    uri,
+    headers: headers,
+    timeout: timeout,
+  );
+}
+
+/// Default `dart:io` fetcher: single unauthenticated request with redirects
+/// disabled, no query parameters added, generic `User-Agent: Echoleaf`, and a
+/// strict 10-second timeout.
 Future<UpdateFeedResponse> fetchUpdateFeedHttp(
   Uri uri, {
   required Map<String, String> headers,
@@ -212,6 +383,7 @@ Future<UpdateFeedResponse> fetchUpdateFeedHttp(
   try {
     return await () async {
       final request = await client.getUrl(uri);
+      request.followRedirects = false;
       headers.forEach(request.headers.set);
       final response = await request.close();
       final bytes = <int>[];
@@ -314,7 +486,7 @@ class UpdateController extends ChangeNotifier {
     bool isReleaseMode = kReleaseMode,
     UpdatePlatform? platform,
     bool schedulePeriodicChecks = true,
-  }) : _fetch = fetch ?? fetchUpdateFeedHttp,
+  }) : _fetch = fetch ?? fetchUpdateFeedPlatform,
        _now = now ?? (() => DateTime.now().toUtc()),
        _loadAppVersion = loadAppVersion ?? _defaultLoadAppVersion,
        _feedUri =
@@ -473,6 +645,10 @@ class UpdateController extends ChangeNotifier {
     try {
       await p?.setBool(kUpdateCheckEnabledPref, enabled);
     } catch (_) {}
+
+    if (!_disposed && enabled && _enabled && isCheckDue) {
+      await checkIfDue();
+    }
   }
 
   Future<void> dismissForVersion([AppSemanticVersion? version]) async {

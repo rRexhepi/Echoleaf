@@ -69,8 +69,8 @@ class _UpdateNoticeBannerState extends State<UpdateNoticeBanner> {
   String? _scheduledAnnouncementVersion;
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
     _maybeScheduleAnnouncement();
   }
 
@@ -83,14 +83,23 @@ class _UpdateNoticeBannerState extends State<UpdateNoticeBanner> {
     }
   }
 
+  bool get _isRouteCurrent => ModalRoute.of(context)?.isCurrent ?? true;
+
   void _maybeScheduleAnnouncement() {
     if (!widget.announceOnce) return;
+    if (!_isRouteCurrent) return;
     final version = widget.release.version;
     if (_scheduledAnnouncementVersion == version.canonical) return;
     _scheduledAnnouncementVersion = version.canonical;
     final message = UpdateNoticeBanner.titleForVersion(version);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      if (!_isRouteCurrent) {
+        if (_scheduledAnnouncementVersion == version.canonical) {
+          _scheduledAnnouncementVersion = null;
+        }
+        return;
+      }
       final shouldAnnounce = widget.claimAnnouncement?.call(version) ?? true;
       if (!shouldAnnounce) return;
       final sender = widget.announcer ?? UpdateNoticeBanner._defaultAnnounce;
