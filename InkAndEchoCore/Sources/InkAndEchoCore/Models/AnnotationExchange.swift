@@ -301,7 +301,11 @@ public enum AnnotationMerge {
             return paragraph.units == wanted ? item : nil
         }
         // A quote without a word has nothing to anchor to.
-        guard wanted.contains(where: { $0 != 32 }), paragraph.units.count >= wanted.count else { return nil }
+        guard wanted.contains(where: { $0 != 32 }) else { return nil }
+        // Offsets that already hold the quote stay as they came, unsearched.
+        if end <= paragraph.source.count,
+           CollapsedText(Array(paragraph.source[start..<end])).units == wanted { return item }
+        guard paragraph.units.count >= wanted.count else { return nil }
         var closest: Int?
         for offset in 0...(paragraph.units.count - wanted.count) where paragraph.units[offset] == wanted[0] {
             guard paragraph.units[offset..<(offset + wanted.count)].elementsEqual(wanted) else { continue }
@@ -310,9 +314,6 @@ public enum AnnotationMerge {
             }
         }
         guard let closest else { return nil }
-        // Offsets that already hold the quote stay exactly as they came.
-        if end <= paragraph.source.count,
-           CollapsedText(Array(paragraph.source[start..<end])).units == wanted { return item }
         var moved = item
         moved.quoteStart = paragraph.starts[closest]
         moved.quoteEnd = paragraph.ends[closest + wanted.count - 1]
