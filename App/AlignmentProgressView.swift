@@ -114,6 +114,7 @@ struct AlignmentProgressView: View {
 struct AlignmentResultBanner: View {
     let notice: AlignmentNotice
     let palette: ReaderPalette
+    var isBackup = false
     let onDismiss: () -> Void
 
     var body: some View {
@@ -128,14 +129,14 @@ struct AlignmentResultBanner: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("alignment.result")
+            .accessibilityIdentifier(isBackup ? "syncBackup.result" : "alignment.result")
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .padding(8)
                     .foregroundStyle(palette.accent)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss alignment result")
+            .accessibilityLabel(isBackup ? "Dismiss sync backup result" : "Dismiss alignment result")
         }
         .font(.callout)
         .padding(16)

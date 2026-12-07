@@ -133,7 +133,11 @@ final class ReadingProgressUITests: XCTestCase {
 
     private func showControls() {
         let options = app.buttons["Reader options"]
-        for offset in [CGVector(dx: 0.5, dy: 0.13), CGVector(dx: 0.5, dy: 0.79), CGVector(dx: 0.13, dy: 0.15)] {
+        let tapLocations = [
+            CGVector(dx: 0.5, dy: 0.13), CGVector(dx: 0.5, dy: 0.45),
+            CGVector(dx: 0.5, dy: 0.79), CGVector(dx: 0.13, dy: 0.15),
+        ]
+        for offset in tapLocations {
             if options.isHittable { break }
             app.coordinate(withNormalizedOffset: offset).tap()
         }

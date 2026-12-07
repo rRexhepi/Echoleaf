@@ -1257,6 +1257,7 @@ struct ReaderView: View {
                         fittedReaderCover(cover)
                             .frame(maxWidth: geometry.columnWidth, maxHeight: geometry.area.height)
                             .frame(maxWidth: .infinity)
+                            .onTapGesture(perform: toggleReaderChrome)
                     } else {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             chapterOpening(chapter, geometry: geometry)
@@ -2871,7 +2872,12 @@ extension ReaderView {
                     audio.applyBackupPlayhead(seconds, for: book)
                 }
                 alignment.alignmentFileChanged(for: bookID)
-                guard readerIsVisible else { return }
+                guard readerIsVisible else {
+                    if let notice = restored.progress.notice {
+                        alignment.showBackupNotice(bookTitle: book.title, message: notice)
+                    }
+                    return
+                }
                 restoreChangedTextPosition()
                 showSeekNotice(restored.progress.notice ?? (restored.transcriptCacheFailed
                     ? "Sync restored. The transcript could not be cached."

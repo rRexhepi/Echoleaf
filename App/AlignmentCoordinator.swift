@@ -22,6 +22,7 @@ final class AlignmentCoordinator {
     private(set) var isPaused = false
     private(set) var requiresManualResume = false
     private(set) var notice: AlignmentNotice?
+    private(set) var backupNotice: AlignmentNotice?
 
     /// Interim alignment for the running job, truncated at the transcription
     /// frontier (`partialCoveredThrough`, audio seconds). Views observe
@@ -148,9 +149,17 @@ final class AlignmentCoordinator {
     }
 
     func dismissNotice(_ id: UUID) {
+        if backupNotice?.id == id {
+            backupNotice = nil
+            return
+        }
         guard notice?.id == id else { return }
         notice = nil
         try? store?.dismissNotice(id)
+    }
+
+    func showBackupNotice(bookTitle: String, message: String) {
+        backupNotice = AlignmentNotice(bookTitle: bookTitle, message: message, failed: false)
     }
 
     func setSceneActive(_ active: Bool, modelContext: ModelContext) {

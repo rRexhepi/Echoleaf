@@ -73,8 +73,8 @@ struct LibraryView: View {
                 }
             }
             .overlay(alignment: .top) {
-                if !alignment.showsProgress, scenePhase == .active, let notice = alignment.notice {
-                    AlignmentResultBanner(notice: notice, palette: alignmentPalette) {
+                if !alignment.showsProgress, scenePhase == .active, let notice = alignment.backupNotice ?? alignment.notice {
+                    AlignmentResultBanner(notice: notice, palette: alignmentPalette, isBackup: alignment.backupNotice?.id == notice.id) {
                         alignment.dismissNotice(notice.id)
                     }
                     .padding(.horizontal, 12)
@@ -830,7 +830,10 @@ private enum BookProgressDisplay {
     }
 
     static func lastReadLabel(of book: Book) -> String? {
-        book.progress.map { relative.localizedString(for: $0.lastReadAt, relativeTo: .now) }
+        guard let date = book.progress?.lastReadAt else { return nil }
+        let now = Date.now
+        if abs(now.timeIntervalSince(date)) < 60 { return "Just now" }
+        return relative.localizedString(for: date, relativeTo: now)
     }
 
     /// 2 pt accent bar along a cover's bottom edge.
