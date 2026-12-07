@@ -25,11 +25,19 @@ const kReaderDropCapPref = 'inkandecho.reader.dropCap';
 
 /// Cross-platform reader colour themes.
 ///
-/// Enum names match the shared spec (`paper|white|sepia|dark|black|system`).
+/// Enum names match the shared spec
+/// (`paper|white|sepia|sage|mist|blush|slate|midnight|amberNight|dark|black|system`)
+/// in picker order.
 enum ReaderTheme {
   paper,
   white,
   sepia,
+  sage,
+  mist,
+  blush,
+  slate,
+  midnight,
+  amberNight,
   dark,
   black,
   system;
@@ -37,17 +45,29 @@ enum ReaderTheme {
   String get label {
     switch (this) {
       case ReaderTheme.paper:
-        return 'Paper';
+        return 'Parchment';
       case ReaderTheme.white:
-        return 'White';
+        return 'Fresh Snow';
       case ReaderTheme.sepia:
-        return 'Sepia';
+        return 'Deep Sepia';
+      case ReaderTheme.sage:
+        return 'Pale Sage';
+      case ReaderTheme.mist:
+        return 'Silver Mist';
+      case ReaderTheme.blush:
+        return 'Dusty Rose';
+      case ReaderTheme.slate:
+        return 'Blue Slate';
+      case ReaderTheme.midnight:
+        return 'Midnight Blue';
+      case ReaderTheme.amberNight:
+        return 'Amber Night';
       case ReaderTheme.dark:
-        return 'Dark';
+        return 'Warm Charcoal';
       case ReaderTheme.black:
-        return 'Black';
+        return 'Pitch Black';
       case ReaderTheme.system:
-        return 'System';
+        return 'Match Device';
     }
   }
 
@@ -232,8 +252,12 @@ class ReaderPalette {
     required this.isDark,
   });
 
-  /// Ink colour over an active word-tint pill (`.dark .word, .black .word`).
-  Color get wordInk => isDark ? const Color(0xFFFFFDF8) : ink;
+  /// Ink colour over an active word-tint pill. Matches the actual
+  /// `ReadAlongLayerPainter`, which paints the word tint behind body ink.
+  Color get wordInk => ink;
+
+  /// Foreground colour for icons/text placed on an [accent] button surface.
+  Color get onAccent => background;
 
   /// Warm parchment default (`--bg:#F4EFE6`).
   static const paper = ReaderPalette(
@@ -272,6 +296,84 @@ class ReaderPalette {
     chrome: Color.fromARGB(242, 234, 220, 200),
     line: Color.fromARGB(36, 43, 33, 24),
     isDark: false,
+  );
+
+  /// Soft pale sage (`#E0EADB`).
+  static const sage = ReaderPalette(
+    background: Color(0xFFE0EADB),
+    ink: Color(0xFF202A22),
+    muted: Color(0xFF465849),
+    accent: Color(0xFF42603C),
+    word: Color(0xFFC8B4D5),
+    underline: Color(0xFF6B527D),
+    chrome: Color.fromARGB(242, 218, 230, 212),
+    line: Color(0xFFBCCDB7),
+    isDark: false,
+  );
+
+  /// Cool silver mist (`#E2E7EC`).
+  static const mist = ReaderPalette(
+    background: Color(0xFFE2E7EC),
+    ink: Color(0xFF212936),
+    muted: Color(0xFF4C5867),
+    accent: Color(0xFF3B566E),
+    word: Color(0xFFA9BDCF),
+    underline: Color(0xFF4B677D),
+    chrome: Color.fromARGB(242, 220, 226, 232),
+    line: Color(0xFFBFC8D1),
+    isDark: false,
+  );
+
+  /// Soft dusty rose (`#F1E2E6`).
+  static const blush = ReaderPalette(
+    background: Color(0xFFF1E2E6),
+    ink: Color(0xFF34242B),
+    muted: Color(0xFF69515B),
+    accent: Color(0xFF804C5D),
+    word: Color(0xFFD7AAB8),
+    underline: Color(0xFF8C4C64),
+    chrome: Color.fromARGB(242, 236, 221, 225),
+    line: Color(0xFFD8BBC4),
+    isDark: false,
+  );
+
+  /// Mid-dark blue slate (`#363E49`).
+  static const slate = ReaderPalette(
+    background: Color(0xFF363E49),
+    ink: Color(0xFFEBE6DB),
+    muted: Color(0xFFC3C4C6),
+    accent: Color(0xFFF0C174),
+    word: Color(0xFF715932),
+    underline: Color(0xFFF4C779),
+    chrome: Color.fromARGB(242, 63, 72, 84),
+    line: Color(0xFF58616D),
+    isDark: true,
+  );
+
+  /// Deep midnight blue (`#14243E`).
+  static const midnight = ReaderPalette(
+    background: Color(0xFF14243E),
+    ink: Color(0xFFDEEBFA),
+    muted: Color(0xFFACBED7),
+    accent: Color(0xFFEBC177),
+    word: Color(0xFF6C532E),
+    underline: Color(0xFFEFC478),
+    chrome: Color.fromARGB(242, 29, 46, 73),
+    line: Color(0xFF3A4D6D),
+    isDark: true,
+  );
+
+  /// Low-blue amber night (`#2A170B`).
+  static const amberNight = ReaderPalette(
+    background: Color(0xFF2A170B),
+    ink: Color(0xFFF4C986),
+    muted: Color(0xFFCFAB7A),
+    accent: Color(0xFFF9CB7D),
+    word: Color(0xFF694A21),
+    underline: Color(0xFFFFD382),
+    chrome: Color.fromARGB(242, 52, 32, 17),
+    line: Color(0xFF563C26),
+    isDark: true,
   );
 
   /// Warm near-black (`--bg:#141210`).
@@ -340,6 +442,18 @@ ReaderPalette resolveReaderPalette(ReaderTheme theme, Brightness brightness) {
       return ReaderPalette.white;
     case ReaderTheme.sepia:
       return ReaderPalette.sepia;
+    case ReaderTheme.sage:
+      return ReaderPalette.sage;
+    case ReaderTheme.mist:
+      return ReaderPalette.mist;
+    case ReaderTheme.blush:
+      return ReaderPalette.blush;
+    case ReaderTheme.slate:
+      return ReaderPalette.slate;
+    case ReaderTheme.midnight:
+      return ReaderPalette.midnight;
+    case ReaderTheme.amberNight:
+      return ReaderPalette.amberNight;
     case ReaderTheme.dark:
       return ReaderPalette.dark;
     case ReaderTheme.black:

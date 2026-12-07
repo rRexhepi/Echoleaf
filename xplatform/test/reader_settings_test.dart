@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -99,54 +101,151 @@ void main() {
       expect(ReaderFont.atkinson.family, 'Atkinson Hyperlegible Next');
     });
 
-    test('ReaderPalette and resolveReaderPalette match mockup CSS tokens', () {
-      final paper = resolveReaderPalette(ReaderTheme.paper, Brightness.dark);
-      expect(paper.background, const Color(0xFFF4EFE6));
-      expect(paper.ink, const Color(0xFF1F1A14));
-      expect(paper.muted, const Color(0xFF6B6253));
-      expect(paper.accent, const Color(0xFF8B5A2B));
-      expect(paper.word, const Color(0xFFEBD39C));
-      expect(paper.underline, const Color(0xFFA67626));
-      expect(paper.chrome, const Color.fromARGB(240, 244, 239, 230));
-      expect(paper.line, const Color.fromARGB(31, 31, 26, 20));
-      expect(paper.isDark, isFalse);
+    test('ReaderPalette and resolveReaderPalette match shared fixture tokens and order',
+        () {
+      Color parseRgbaHex(String hex) {
+        expect(
+          RegExp(r'^[0-9A-Fa-f]{8}$').hasMatch(hex),
+          isTrue,
+          reason: 'Expected 8-digit RRGGBBAA hex, got "$hex"',
+        );
+        final r = int.parse(hex.substring(0, 2), radix: 16);
+        final g = int.parse(hex.substring(2, 4), radix: 16);
+        final b = int.parse(hex.substring(4, 6), radix: 16);
+        final a = int.parse(hex.substring(6, 8), radix: 16);
+        return Color.fromARGB(a, r, g, b);
+      }
 
-      final white = resolveReaderPalette(ReaderTheme.white, Brightness.dark);
-      expect(white.background, const Color(0xFFFFFFFF));
-      expect(white.ink, const Color(0xFF1A1A1A));
-      expect(white.muted, const Color(0xFF5F5F5F));
-      expect(white.accent, const Color(0xFF8B5A2B));
-      expect(white.word, const Color(0xFFF1E2BF));
-      expect(white.underline, const Color(0xFF9E6E20));
-      expect(white.isDark, isFalse);
+      String formatRgbaHex(Color color) {
+        String byteHex(double component) =>
+            (component * 255.0).round().clamp(0, 255).toRadixString(16).padLeft(2, '0').toUpperCase();
+        return '${byteHex(color.r)}${byteHex(color.g)}${byteHex(color.b)}${byteHex(color.a)}';
+      }
 
-      final sepia = resolveReaderPalette(ReaderTheme.sepia, Brightness.dark);
-      expect(sepia.background, const Color(0xFFEADCC8));
-      expect(sepia.ink, const Color(0xFF2B2118));
-      expect(sepia.muted, const Color(0xFF5E4F40));
-      expect(sepia.accent, const Color(0xFF7A4B22));
-      expect(sepia.word, const Color(0xFFDCC08F));
-      expect(sepia.underline, const Color(0xFF8C5E18));
-      expect(sepia.isDark, isFalse);
+      final fixtureFile = File(
+        '../InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/reader-themes.json',
+      );
+      expect(
+        fixtureFile.existsSync(),
+        isTrue,
+        reason: 'Missing shared fixture at ${fixtureFile.path}',
+      );
 
-      final dark = resolveReaderPalette(ReaderTheme.dark, Brightness.light);
-      expect(dark.background, const Color(0xFF141210));
-      expect(dark.ink, const Color(0xFFE6DFD5));
-      expect(dark.muted, const Color(0xFFA09689));
-      expect(dark.accent, const Color(0xFFD4A15A));
-      expect(dark.word, const Color(0xFF5A4622));
-      expect(dark.underline, const Color(0xFFE0B05B));
-      expect(dark.isDark, isTrue);
+      final fixture = jsonDecode(fixtureFile.readAsStringSync())
+          as Map<String, dynamic>;
+      final themes = (fixture['themes'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      final palettes = (fixture['palettes'] as Map<String, dynamic>).map(
+        (key, value) => MapEntry(key, value as Map<String, dynamic>),
+      );
 
-      final black = resolveReaderPalette(ReaderTheme.black, Brightness.light);
-      expect(black.background, const Color(0xFF000000));
-      expect(black.ink, const Color(0xFFDCD5CA));
-      expect(black.muted, const Color(0xFF8E867B));
-      expect(black.accent, const Color(0xFFD4A15A));
-      expect(black.word, const Color(0xFF4A3A1C));
-      expect(black.underline, const Color(0xFFE0B05B));
-      expect(black.isDark, isTrue);
+      expect(themes.length, 12);
+      expect(ReaderTheme.values.length, themes.length);
+      expect(
+        ReaderTheme.values.map((t) => t.name).toList(),
+        themes.map((t) => t['value'] as String).toList(),
+      );
+      expect(
+        ReaderTheme.values.map((t) => t.label).toList(),
+        themes.map((t) => t['label'] as String).toList(),
+      );
 
+      void expectPaletteMatches(
+        ReaderPalette actual,
+        Map<String, dynamic> expected,
+        String contextLabel,
+      ) {
+        expect(
+          formatRgbaHex(actual.background),
+          expected['background'],
+          reason: '$contextLabel background',
+        );
+        expect(
+          actual.background,
+          parseRgbaHex(expected['background'] as String),
+          reason: '$contextLabel background color',
+        );
+        expect(
+          formatRgbaHex(actual.ink),
+          expected['ink'],
+          reason: '$contextLabel ink',
+        );
+        expect(
+          formatRgbaHex(actual.muted),
+          expected['muted'],
+          reason: '$contextLabel muted',
+        );
+        expect(
+          formatRgbaHex(actual.line),
+          expected['line'],
+          reason: '$contextLabel line',
+        );
+        expect(
+          formatRgbaHex(actual.accent),
+          expected['accent'],
+          reason: '$contextLabel accent',
+        );
+        expect(
+          formatRgbaHex(actual.onAccent),
+          expected['onAccent'],
+          reason: '$contextLabel onAccent',
+        );
+        expect(
+          actual.onAccent,
+          actual.background,
+          reason: '$contextLabel onAccent uses page color',
+        );
+        expect(
+          formatRgbaHex(actual.chrome),
+          expected['chrome'],
+          reason: '$contextLabel chrome',
+        );
+        expect(
+          formatRgbaHex(actual.word),
+          expected['wordTint'],
+          reason: '$contextLabel wordTint',
+        );
+        expect(
+          formatRgbaHex(actual.wordInk),
+          expected['wordInk'],
+          reason: '$contextLabel wordInk',
+        );
+        expect(
+          actual.wordInk,
+          actual.ink,
+          reason: '$contextLabel wordInk matches body ink',
+        );
+        expect(
+          formatRgbaHex(actual.underline),
+          expected['sentenceUnderline'],
+          reason: '$contextLabel sentenceUnderline',
+        );
+        expect(
+          actual.isDark,
+          expected['isDark'],
+          reason: '$contextLabel isDark',
+        );
+      }
+
+      for (var i = 0; i < themes.length; i++) {
+        final theme = ReaderTheme.values[i];
+        final entry = themes[i];
+        final lightKey = entry['lightPalette'] as String;
+        final darkKey = entry['darkPalette'] as String;
+
+        expectPaletteMatches(
+          resolveReaderPalette(theme, Brightness.light),
+          palettes[lightKey]!,
+          '${theme.name} (light)',
+        );
+        expectPaletteMatches(
+          resolveReaderPalette(theme, Brightness.dark),
+          palettes[darkKey]!,
+          '${theme.name} (dark)',
+        );
+      }
+
+      // System maps consistently to Paper in light mode and Dark in dark mode.
       expect(
         resolveReaderPalette(ReaderTheme.system, Brightness.light),
         ReaderPalette.paper,
@@ -155,6 +254,86 @@ void main() {
         resolveReaderPalette(ReaderTheme.system, Brightness.dark),
         ReaderPalette.dark,
       );
+    });
+
+    test('all concrete ReaderPalette tokens meet WCAG contrast requirements',
+        () {
+      double relativeLuminance(Color c) {
+        double linearize(double channel) {
+          return channel <= 0.03928
+              ? channel / 12.92
+              : math.pow((channel + 0.055) / 1.055, 2.4).toDouble();
+        }
+
+        return 0.2126 * linearize(c.r) +
+            0.7152 * linearize(c.g) +
+            0.0722 * linearize(c.b);
+      }
+
+      double contrastRatio(Color a, Color b) {
+        final la = relativeLuminance(a);
+        final lb = relativeLuminance(b);
+        final lighter = math.max(la, lb);
+        final darker = math.min(la, lb);
+        return (lighter + 0.05) / (darker + 0.05);
+      }
+
+      const newThemes = {
+        ReaderTheme.sage,
+        ReaderTheme.mist,
+        ReaderTheme.blush,
+        ReaderTheme.slate,
+        ReaderTheme.midnight,
+        ReaderTheme.amberNight,
+      };
+
+      for (final theme in ReaderTheme.values) {
+        if (theme == ReaderTheme.system) continue;
+        final palette = resolveReaderPalette(theme, Brightness.light);
+
+        // Body ink on page >= 4.5:1 (WCAG AA).
+        expect(
+          contrastRatio(palette.ink, palette.background),
+          greaterThanOrEqualTo(4.5),
+          reason: '${theme.name} body ink on page',
+        );
+
+        // Actual rendered Flutter word ink (body ink) on word tint >= 4.5:1.
+        expect(palette.wordInk, palette.ink, reason: '${theme.name} wordInk');
+        expect(
+          contrastRatio(palette.ink, palette.word),
+          greaterThanOrEqualTo(4.5),
+          reason: '${theme.name} body ink on word tint',
+        );
+
+        // Secondary/muted text on page >= 4.5:1.
+        expect(
+          contrastRatio(palette.muted, palette.background),
+          greaterThanOrEqualTo(4.5),
+          reason: '${theme.name} muted ink on page',
+        );
+
+        // Accent button foreground (page color) on accent >= 4.5:1.
+        expect(
+          contrastRatio(palette.onAccent, palette.accent),
+          greaterThanOrEqualTo(4.5),
+          reason: '${theme.name} onAccent on accent',
+        );
+
+        // Sentence underline on page >= 3.0:1.
+        expect(
+          contrastRatio(palette.underline, palette.background),
+          greaterThanOrEqualTo(3.0),
+          reason: '${theme.name} sentence underline on page',
+        );
+
+        // Word tint stands visibly apart from the page surface.
+        expect(
+          contrastRatio(palette.word, palette.background),
+          greaterThanOrEqualTo(newThemes.contains(theme) ? 1.50 : 1.25),
+          reason: '${theme.name} word tint on page',
+        );
+      }
     });
   });
 
@@ -184,6 +363,53 @@ void main() {
         expect(loaded.lineSpacing, 1.5);
         expect(loaded.margins, ReaderMargins.normal);
         expect(loaded.indent, isTrue);
+      }
+    });
+
+    test('persists and reloads all 12 reader theme identifiers cleanly',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+
+      const expectedIdentifiers = [
+        'paper',
+        'white',
+        'sepia',
+        'sage',
+        'mist',
+        'blush',
+        'slate',
+        'midnight',
+        'amberNight',
+        'dark',
+        'black',
+        'system',
+      ];
+      expect(
+        ReaderTheme.values.map((t) => t.name).toList(),
+        expectedIdentifiers,
+      );
+
+      for (final theme in ReaderTheme.values) {
+        final saved = ReaderSettings(theme: theme);
+        await saveReaderSettings(prefs, saved);
+        expect(prefs.getString(kReaderThemePref), theme.name);
+        expect(loadReaderSettings(prefs).theme, theme);
+      }
+
+      // Unknown stored reader theme falls back to Paper even if legacy theme
+      // is dark.
+      for (final unknown in const ['futureTheme', 'Paper', 'amber_night', '']) {
+        SharedPreferences.setMockInitialValues({
+          kLegacyAppThemePref: 'dark',
+          kReaderThemePref: unknown,
+        });
+        final unknownPrefs = await SharedPreferences.getInstance();
+        expect(
+          loadReaderSettings(unknownPrefs).theme,
+          ReaderTheme.paper,
+          reason: 'unknown="$unknown"',
+        );
       }
     });
 
@@ -459,7 +685,7 @@ void main() {
       final sourceSerifText = tester.widget<Text>(find.text('Source Serif'));
       final atkinsonText = tester.widget<Text>(find.text('Atkinson'));
       final themeHeading = tester.widget<Text>(find.text('THEME'));
-      final paperLabel = tester.widget<Text>(find.text('Paper'));
+      final paperLabel = tester.widget<Text>(find.text('Parchment'));
       final narrowLabel = tester.widget<Text>(find.text('Narrow'));
       final swatchPreview = tester.widget<Text>(
         find
@@ -494,8 +720,8 @@ void main() {
       expect(marginsRect.top, closeTo(spacingRect.top, 1.0));
       expect(marginsRect.left, greaterThan(spacingRect.right));
 
-      // Change theme -> Sepia.
-      await tester.tap(find.text('Sepia'));
+      // Change theme -> Deep Sepia.
+      await tester.tap(find.text('Deep Sepia'));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.theme, ReaderTheme.sepia);
 
@@ -505,29 +731,35 @@ void main() {
       expect(activeReaderSettings.value.font, ReaderFont.sourceSerif);
 
       // Increase size via '+' A button -> 19 pt.
+      await tester.ensureVisible(find.bySemanticsLabel('Increase text size'));
       await tester.tap(find.bySemanticsLabel('Increase text size'));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.size, 19.0);
       expect(find.text('19 pt'), findsOneWidget);
 
       // Change line spacing -> 1.7 and margins -> Wide.
+      await tester.ensureVisible(find.text('1.7'));
       await tester.tap(find.text('1.7'));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.lineSpacing, 1.7);
 
+      await tester.ensureVisible(find.text('Wide'));
       await tester.tap(find.text('Wide'));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.margins, ReaderMargins.wide);
 
       // Toggle layout switches.
+      await tester.ensureVisible(find.text('Justify and hyphenate'));
       await tester.tap(find.text('Justify and hyphenate'));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.justify, isTrue);
 
+      await tester.ensureVisible(find.text('Indent paragraphs (book style)'));
       await tester.tap(find.text('Indent paragraphs (book style)'));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.indent, isFalse);
 
+      await tester.ensureVisible(find.text('Scroll instead of pages'));
       await tester.tap(find.text('Scroll instead of pages'));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.scroll, isTrue);
@@ -573,6 +805,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('19 pt'), findsOneWidget);
+      await tester.ensureVisible(find.bySemanticsLabel('Decrease text size'));
       await tester.tap(find.bySemanticsLabel('Decrease text size'));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.size, 18.0);
@@ -581,6 +814,7 @@ void main() {
       // Drag slider to preview and commit on change-end.
       final prefs = await SharedPreferences.getInstance();
       final slider = find.byType(Slider);
+      await tester.ensureVisible(slider);
       await tester.drag(slider, const Offset(120, 0));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.size, greaterThan(18.0));
@@ -792,6 +1026,169 @@ void main() {
       await tester.tap(find.text('Wide'));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.margins, ReaderMargins.wide);
+    });
+
+    testWidgets(
+        'Aa sheet mounts, wraps, and selects all 12 themes at phone width and maximum text scale',
+        (tester) async {
+      final previous = activeReaderSettings.value;
+      addTearDown(() => activeReaderSettings.value = previous);
+
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+      addTearDown(() {
+        tester.platformDispatcher.clearPlatformBrightnessTestValue();
+        tester.view.reset();
+      });
+
+      int? previousRowCount;
+      for (final scale in const [1.0, 2.0, 2.5]) {
+        activeReaderSettings.value = const ReaderSettings();
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light).copyWith(
+              platform: TargetPlatform.android,
+            ),
+            home: MediaQuery(
+              data: MediaQueryData(
+                size: const Size(390, 844),
+                textScaler: TextScaler.linear(scale),
+              ),
+              child: Scaffold(
+                body: ReaderSettingsSheet(prefs: prefs),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull, reason: 'scale=$scale');
+        expect(find.byType(FittedBox), findsNothing, reason: 'scale=$scale');
+
+        final gridRect = tester.getRect(
+          find.byKey(const ValueKey<String>('reader_theme_swatch_grid')),
+        );
+        final rowTops = <double>{};
+        Rect? previousRect;
+
+        for (final theme in ReaderTheme.values) {
+          final buttonFinder = find.byKey(
+            ValueKey<String>('reader_theme_button_${theme.name}'),
+          );
+          final labelFinder = find.text(theme.label);
+
+          expect(buttonFinder, findsOneWidget, reason: '${theme.name} scale=$scale');
+          expect(labelFinder, findsOneWidget, reason: '${theme.name} scale=$scale');
+          expect(
+            find.bySemanticsLabel('${theme.label} theme'),
+            findsOneWidget,
+            reason: '${theme.name} semantics scale=$scale',
+          );
+
+          final labelWidget = tester.widget<Text>(labelFinder);
+          expect(labelWidget.overflow, isNull, reason: '${theme.name} no truncation');
+          expect(labelWidget.maxLines, isNull, reason: '${theme.name} complete label');
+
+          final rect = tester.getRect(buttonFinder);
+          expect(
+            rect.width,
+            greaterThanOrEqualTo(48.0),
+            reason: '${theme.name} touch width scale=$scale',
+          );
+          expect(
+            rect.height,
+            greaterThanOrEqualTo(48.0),
+            reason: '${theme.name} touch height scale=$scale',
+          );
+          expect(
+            rect.left,
+            greaterThanOrEqualTo(gridRect.left - 0.5),
+            reason: '${theme.name} stays inside grid left scale=$scale',
+          );
+          expect(
+            rect.right,
+            lessThanOrEqualTo(gridRect.right + 0.5),
+            reason: '${theme.name} stays inside grid right scale=$scale',
+          );
+
+          // Picker order flows left-to-right, top-to-bottom.
+          if (previousRect != null) {
+            final sameRow = (rect.top - previousRect.top).abs() < 4.0;
+            if (sameRow) {
+              expect(
+                rect.left,
+                greaterThan(previousRect.right - 0.5),
+                reason: '${theme.name} order on row scale=$scale',
+              );
+            } else {
+              expect(
+                rect.top,
+                greaterThan(previousRect.top),
+                reason: '${theme.name} wrapped below previous row scale=$scale',
+              );
+            }
+          }
+          previousRect = rect;
+          rowTops.add(rect.top.roundToDouble());
+        }
+
+        // At phone width, 12 themes wrap into balanced rows (3-4 at 1.0x) and
+        // drop to narrower rows as accessibility text scales up.
+        expect(
+          rowTops.length,
+          greaterThanOrEqualTo(3),
+          reason: 'wrapped row count at scale=$scale',
+        );
+        if (previousRowCount != null) {
+          expect(
+            rowTops.length,
+            greaterThanOrEqualTo(previousRowCount),
+            reason: 'row count should not shrink as text scale grows ($scale)',
+          );
+        }
+        previousRowCount = rowTops.length;
+
+        // Select every theme through the UI and verify state, surface, and persistence.
+        // Start from a non-Paper theme so tapping Parchment (paper) first
+        // exercises an actual selection change and persistence write.
+        activeReaderSettings.value = const ReaderSettings(
+          theme: ReaderTheme.system,
+        );
+        await tester.pumpAndSettle();
+        for (final theme in ReaderTheme.values) {
+          final buttonFinder = find.byKey(
+            ValueKey<String>('reader_theme_button_${theme.name}'),
+          );
+          await tester.ensureVisible(buttonFinder);
+          await tester.pumpAndSettle();
+          await tester.tap(buttonFinder);
+          await tester.pumpAndSettle();
+          await flushReaderSettingsSaves();
+
+          expect(
+            activeReaderSettings.value.theme,
+            theme,
+            reason: 'active theme ${theme.name} scale=$scale',
+          );
+          expect(
+            prefs.getString(kReaderThemePref),
+            theme.name,
+            reason: 'persisted theme ${theme.name} scale=$scale',
+          );
+          final surface = tester.widget<Material>(
+            find.byKey(const ValueKey<String>('reader_settings_sheet_surface')),
+          );
+          expect(
+            surface.color,
+            resolveReaderPalette(theme, Brightness.light).background,
+            reason: 'sheet surface ${theme.name} scale=$scale',
+          );
+        }
+      }
     });
   });
 }

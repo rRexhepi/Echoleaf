@@ -1,4 +1,5 @@
 import 'dart:async' show unawaited;
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -322,60 +323,79 @@ class _ThemeSwatchRow extends StatelessWidget {
     required this.onSelected,
   });
 
+  double _maxLabelWordWidth(BuildContext context) {
+    final textScaler = MediaQuery.textScalerOf(context);
+    final textDirection = Directionality.of(context);
+    final baseStyle = DefaultTextStyle.of(context).style.copyWith(
+      fontSize: 11,
+      fontWeight:
+          MediaQuery.boldTextOf(context) ? FontWeight.bold : FontWeight.w600,
+    );
+    var maxWidth = 0.0;
+    for (final theme in ReaderTheme.values) {
+      for (final word in theme.label.split(' ')) {
+        if (word.isEmpty) continue;
+        final painter = TextPainter(
+          text: TextSpan(text: word, style: baseStyle),
+          textDirection: textDirection,
+          textScaler: textScaler,
+          maxLines: 1,
+        )..layout();
+        if (painter.width > maxWidth) {
+          maxWidth = painter.width;
+        }
+        painter.dispose();
+      }
+    }
+    return maxWidth;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final scaledLabelSize = MediaQuery.textScalerOf(context).scale(11);
+    final maxWordWidth = _maxLabelWordWidth(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final count = ReaderTheme.values.length;
-        // Each swatch adds 2 * (2.5 padding + 2.5 border) = 10 px for the
+        const spacing = 8.0;
+        const runSpacing = 10.0;
+        // Each swatch adds 2 * (2.0 padding + 2.0 border) = 8 px for the
         // selection ring around the inner circle.
-        const ringOverhead = 10.0;
-        final useWrap = scaledLabelSize > 14.0 || constraints.maxWidth < 290;
-        if (useWrap) {
-          final columns = constraints.maxWidth < 240 ? 2 : 3;
-          final itemWidth = (constraints.maxWidth - (columns - 1) * 8) / columns;
-          const diameter = 46.0;
-          return Wrap(
-            spacing: 8,
-            runSpacing: 12,
-            children: [
-              for (final theme in ReaderTheme.values)
-                SizedBox(
-                  width: itemWidth,
-                  child: Center(
-                    child: _ThemeSwatch(
-                      theme: theme,
-                      selected: theme == selected,
-                      diameter: diameter,
-                      fontFamily: fontFamily,
-                      fontFamilyFallback: fontFamilyFallback,
-                      activePalette: palette,
-                      platformBrightness: platformBrightness,
-                      onTap: () => onSelected(theme),
-                    ),
-                  ),
-                ),
-            ],
-          );
+        const ringOverhead = 8.0;
+        // Pick the widest divisor of 12 (`4 -> 3 -> 2 -> 1`) whose column fits
+        // both a comfortable 44 px swatch + ring (60 px min) and the widest
+        // single word across all theme labels so labels never break mid-word.
+        final minSlotWidth = math.max(60.0, maxWordWidth + 4.0);
+        var columns = 1;
+        for (final candidate in const [4, 3, 2]) {
+          final slotWidth =
+              (constraints.maxWidth - (candidate - 1) * spacing) / candidate;
+          if (slotWidth >= minSlotWidth) {
+            columns = candidate;
+            break;
+          }
         }
-        final slotWidth = constraints.maxWidth / count;
-        final diameter = (slotWidth - ringOverhead - 4.0).clamp(32.0, 48.0);
-        return Row(
+        final itemWidth = math.max(
+          0.0,
+          (constraints.maxWidth - (columns - 1) * spacing) / columns,
+        );
+        final diameter = (itemWidth - ringOverhead).clamp(32.0, 44.0);
+        return Wrap(
+          key: const ValueKey<String>('reader_theme_swatch_grid'),
+          spacing: spacing,
+          runSpacing: runSpacing,
+          crossAxisAlignment: WrapCrossAlignment.start,
           children: [
             for (final theme in ReaderTheme.values)
-              Expanded(
-                child: Center(
-                  child: _ThemeSwatch(
-                    theme: theme,
-                    selected: theme == selected,
-                    diameter: diameter,
-                    fontFamily: fontFamily,
-                    fontFamilyFallback: fontFamilyFallback,
-                    activePalette: palette,
-                    platformBrightness: platformBrightness,
-                    onTap: () => onSelected(theme),
-                  ),
+              SizedBox(
+                width: itemWidth,
+                child: _ThemeSwatch(
+                  theme: theme,
+                  selected: theme == selected,
+                  diameter: diameter,
+                  fontFamily: fontFamily,
+                  fontFamilyFallback: fontFamilyFallback,
+                  activePalette: palette,
+                  platformBrightness: platformBrightness,
+                  onTap: () => onSelected(theme),
                 ),
               ),
           ],
@@ -443,33 +463,42 @@ class _ThemeSwatch extends StatelessWidget {
       excludeSemantics: true,
       label: '${theme.label} theme',
       child: GestureDetector(
+        key: ValueKey<String>('reader_theme_button_${theme.name}'),
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(2.5),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: selected ? activePalette.accent : Colors.transparent,
-                  width: 2.5,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          child: SizedBox(
+            width: double.infinity,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(2.0),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color:
+                          selected ? activePalette.accent : Colors.transparent,
+                      width: 2.0,
+                    ),
+                  ),
+                  child: circle,
                 ),
-              ),
-              child: circle,
+                const SizedBox(height: 4),
+                Text(
+                  theme.label,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                    color: selected ? activePalette.ink : activePalette.muted,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 4),
-            Text(
-              theme.label,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                color: selected ? activePalette.ink : activePalette.muted,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );

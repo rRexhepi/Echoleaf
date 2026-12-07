@@ -329,12 +329,18 @@ void main() {
     );
 
     testWidgets(
-      'paints exact ReaderPalette word and underline tokens across all five themes',
+      'paints exact ReaderPalette word and underline tokens across all eleven concrete themes',
       (tester) async {
         const themes = [
           ReaderPalette.paper,
           ReaderPalette.white,
           ReaderPalette.sepia,
+          ReaderPalette.sage,
+          ReaderPalette.mist,
+          ReaderPalette.blush,
+          ReaderPalette.slate,
+          ReaderPalette.midnight,
+          ReaderPalette.amberNight,
           ReaderPalette.dark,
           ReaderPalette.black,
         ];
