@@ -2588,13 +2588,21 @@ extension ReaderView {
         #endif
         let fileActionsDisabled = !alignment.canBeginBookFileOperation(for: book.id)
         let backupDisabled = fileActionsDisabled || loadingSegments || loadError != nil
+        let offersNormal = alignmentMap.map {
+            AlignmentChoice.isFastModel(alignmentChoice.modelIdentifier) || AlignmentChoice.isFastModel($0.modelIdentifier)
+        } ?? false
         Button {
             runAlignment()
         } label: {
-            Label(alignmentMap != nil ? "Re-align audio" : "Align audio", systemImage: "waveform.path")
+            let title = if offersNormal && alignmentChoice == .normal {
+                "Re-align with Normal"
+            } else {
+                alignmentMap != nil ? "Re-align audio" : "Align audio"
+            }
+            Label(title, systemImage: "waveform.path")
         }
         .disabled(fileActionsDisabled)
-        if let alignmentMap, alignmentChoice != .normal || AlignmentChoice.isFastModel(alignmentMap.modelIdentifier) {
+        if offersNormal && alignmentChoice != .normal {
             Button("Re-align with Normal", systemImage: "waveform.path") {
                 realignmentChoice = .normal
             }

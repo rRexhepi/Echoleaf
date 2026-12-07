@@ -202,7 +202,7 @@ public struct WhisperAligner: AudioTextAligner {
         var audioWords: [AudioWord] = []
         var loadCursor: Double = 0
         var chunkIndex = 0
-        func reportTranscription(snippet: String?, processedAudio: Double) {
+        @Sendable func reportTranscription(snippet: String?, processedAudio: Double) {
             let fraction = totalAudioSeconds > 0 ? min(1, processedAudio / totalAudioSeconds) : nil
             let elapsed = Date().timeIntervalSince(transcribeStart)
             let speed = elapsed > 0.5 ? processedAudio / elapsed : 0
@@ -234,14 +234,15 @@ public struct WhisperAligner: AudioTextAligner {
                 loadCursor = end
             } while clips.count < workerCount && loadCursor < totalAudioSeconds
             let singleClip = clips.count == 1
+            let batchEnd = loadCursor
 
-            let callback: TranscriptionCallback = { partial in
+            let callback: @Sendable (TranscriptionProgress) -> Bool? = { partial in
                 let snippet = String(partial.text.suffix(80))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 // The batch API replaces the decoder's window ID with the
                 // clip index. Report progress at batch completion there.
                 let processedAudio = singleClip
-                    ? batchStart + Double(partial.windowId + 1) * whisperWindowSeconds
+                    ? min(batchEnd, batchStart + Double(partial.windowId + 1) * whisperWindowSeconds)
                     : batchStart
                 reportTranscription(snippet: snippet.isEmpty ? nil : snippet, processedAudio: processedAudio)
                 return nil
@@ -270,7 +271,7 @@ public struct WhisperAligner: AudioTextAligner {
                     )
                     try Task.checkCancellation()
                     batchResults = try results.map { try $0.get() }
-                    reportTranscription(snippet: nil, processedAudio: loadCursor)
+                    reportTranscription(snippet: nil, processedAudio: batchEnd)
                 }
             } catch is CancellationError {
                 // The user cancelled the job. Wrapping this in
@@ -370,7 +371,9 @@ public struct WhisperAligner: AudioTextAligner {
             let buffer = try AudioProcessor.loadAudio(
                 fromPath: audioURL.path, startTime: start, endTime: end, maxReadFrameSize: maxReadFrames
             )
-            guard let samples = buffer.floatChannelData?.pointee else { return [] }
+            guard let samples = buffer.floatChannelData?.pointee else {
+                throw AlignerError.transcriptionFailed("Could not read PCM samples from the audiobook.")
+            }
             return Array(UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength)))
         }
     }

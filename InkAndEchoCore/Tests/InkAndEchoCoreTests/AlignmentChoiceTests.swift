@@ -18,6 +18,7 @@ struct AlignmentChoiceTests {
     @Test func deviceLoad() {
         let choices = AlignmentChoice.allCases
         #expect(choices.map { $0.clipWorkerCount(activeCores: 4, physicalMemory: 3 << 30) } == [1, 2, 1, 1])
+        #expect(choices.map { $0.clipWorkerCount(activeCores: 6, physicalMemory: 6 << 30) } == [1, 2, 1, 1])
         #expect(choices.map { $0.clipWorkerCount(activeCores: 8, physicalMemory: 8 << 30) } == [2, 4, 1, 1])
         #expect(AlignmentChoice.fast.clipWorkerCount(activeCores: 1, physicalMemory: 3 << 30) == 1)
         #expect(choices.map(\.prewarmsModels) == [false, false, true, true])

@@ -141,6 +141,18 @@ final class AlignmentCoordinator {
                     if case .lowMatchWarning(let perMinute) = s {
                         self.lowMatchWarning = perMinute
                     } else {
+                        // WhisperKit's detached snippet callbacks can arrive
+                        // after the batch completion or after decoding ends.
+                        if case .transcribing(_, let next, _) = s {
+                            switch self.stage {
+                            case .aligning, .complete:
+                                return
+                            case .transcribing(_, let previous?, _) where (next ?? 0) < previous:
+                                return
+                            default:
+                                break
+                            }
+                        }
                         self.stage = s
                     }
                 }

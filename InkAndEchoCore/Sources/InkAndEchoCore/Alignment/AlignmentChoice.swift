@@ -87,7 +87,9 @@ public enum AlignmentChoice: String, CaseIterable, Identifiable, Sendable {
     }
 
     func clipWorkerCount(activeCores: Int, physicalMemory: UInt64) -> Int {
-        let largerDevice = activeCores >= 4 && physicalMemory >= 4 << 30
+        // An 8 GB phone can report less than its advertised RAM. Leave
+        // 6 GB and smaller phones on the lower concurrency limits.
+        let largerDevice = activeCores >= 4 && physicalMemory >= 7 << 30
         switch self {
         case .normal: return largerDevice ? 2 : 1
         case .fast: return max(1, min(activeCores, largerDevice ? 4 : 2))
