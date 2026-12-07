@@ -2099,6 +2099,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       context: modalCtx,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
+      useSafeArea: true,
       builder: (sheet) => AudioSheet(
         player: _player,
         book: _book,

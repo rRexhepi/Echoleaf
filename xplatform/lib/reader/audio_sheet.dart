@@ -40,15 +40,17 @@ class AudioSheet extends StatelessWidget {
     final line = effectivePalette.line;
     final chipBg = colors.canvasCool;
 
+    final isShortViewport = MediaQuery.sizeOf(context).height < 500;
+
     return Theme(
       data: buildReaderThemeData(
         effectivePalette,
         platform: Theme.of(context).platform,
       ),
       child: DraggableScrollableSheet(
-      initialChildSize: 0.55,
+      initialChildSize: isShortViewport ? 0.78 : 0.55,
       minChildSize: 0.40,
-      maxChildSize: 0.85,
+      maxChildSize: 0.90,
       expand: false,
       builder: (_, scroll) => Container(
         decoration: BoxDecoration(
@@ -56,7 +58,9 @@ class AudioSheet extends StatelessWidget {
           borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
           border: Border(top: BorderSide(color: line)),
         ),
-        child: ListenableBuilder(
+        child: SafeArea(
+          top: false,
+          child: ListenableBuilder(
           listenable: player,
           builder: (_, _) {
             final pos = player.position;
@@ -187,6 +191,7 @@ class AudioSheet extends StatelessWidget {
               ),
             );
           },
+        ),
         ),
       ),
       ),

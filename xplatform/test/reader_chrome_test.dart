@@ -7,17 +7,23 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart' as ja;
 import 'package:ink_and_echo/alignment/alignment_types.dart';
+import 'package:ink_and_echo/annotations/annotation_store.dart';
+import 'package:ink_and_echo/audio/audio_coordinator.dart';
 import 'package:ink_and_echo/audio/audio_player.dart';
 import 'package:ink_and_echo/main.dart' show activeReadAlongMode;
 import 'package:ink_and_echo/persistence/library_storage.dart';
+import 'package:ink_and_echo/reader/audio_sheet.dart';
 import 'package:ink_and_echo/reader/curl_page_view.dart';
 import 'package:ink_and_echo/reader/page_turn_mode.dart';
 import 'package:ink_and_echo/reader/read_along_tracker.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart';
 import 'package:ink_and_echo/reader/reader_settings_sheet.dart';
+import 'package:ink_and_echo/reader/reader_theme.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
+import 'package:ink_and_echo/widgets/app_header.dart';
+import 'package:ink_and_echo/widgets/app_scaffold.dart';
 
 class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   bool _ready = true;
@@ -994,7 +1000,8 @@ void main() {
           find.byKey(const ValueKey<String>('reader-floating-audio-pill')),
         );
         final pillDeco = pill.decoration! as BoxDecoration;
-        expect(pillDeco.color, entry.expected.chrome);
+        expect(pillDeco.color, readerSurfaceChrome(entry.expected));
+        expect(pillDeco.color!.a, 1.0);
         final playIcon = tester.widget<Icon>(
           find.descendant(
             of: find.byKey(const ValueKey<String>('reader-floating-audio-pill')),
@@ -1024,6 +1031,353 @@ void main() {
       }
 
       await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'every reading theme paints opaque audio controls and floating player',
+    (tester) async {
+      const customColors = CustomReaderThemeColors(
+        page: Color(0xFFF0F6FB),
+        text: Color(0xFF1D3046),
+        accent: Color(0xFF31728A),
+      );
+      final player = _FakePlayer()..setPlaying(true);
+      addTearDown(player.dispose);
+      final bookWithAudio = _makeBook(withAudio: true);
+      final bookNoAudio = _makeBook(withAudio: false);
+
+      final variants = <({String label, ReaderPalette palette})>[
+        for (final theme in ReaderTheme.values)
+          if (theme == ReaderTheme.system) ...[
+            (
+              label: 'system(light)',
+              palette: const ReaderSettings(
+                theme: ReaderTheme.system,
+              ).resolvePalette(Brightness.light),
+            ),
+            (
+              label: 'system(dark)',
+              palette: const ReaderSettings(
+                theme: ReaderTheme.system,
+              ).resolvePalette(Brightness.dark),
+            ),
+          ] else if (theme == ReaderTheme.custom)
+            (
+              label: 'custom',
+              palette: const ReaderSettings(
+                theme: ReaderTheme.custom,
+                customColors: customColors,
+              ).resolvePalette(Brightness.light),
+            )
+          else
+            (
+              label: theme.name,
+              palette: ReaderSettings(
+                theme: theme,
+              ).resolvePalette(Brightness.light),
+            ),
+      ];
+
+      for (final variant in variants) {
+        final palette = variant.palette;
+        final expectedSurface = readerSurfaceChrome(palette);
+        expect(
+          expectedSurface.a,
+          1.0,
+          reason: '${variant.label} readerSurfaceChrome must be opaque',
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildReaderThemeData(palette),
+            home: Scaffold(
+              body: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ReaderHeader(
+                    title: 'Test Book',
+                    palette: palette,
+                    onBack: () {},
+                    onReaderSettings: () {},
+                    onChapters: () {},
+                    onOverflow: () {},
+                  ),
+                  SizedBox(
+                    height: 80,
+                    child: ReaderFloatingAudioControl(
+                      player: player,
+                      palette: palette,
+                      isActiveAudioBook: true,
+                      onExpand: () {},
+                    ),
+                  ),
+                  ReaderAudioBar(
+                    player: player,
+                    book: bookWithAudio,
+                    palette: palette,
+                    chapterLabel: 'Chapter 1',
+                    readAlongMode: ReadAlongMode.word,
+                    onReadAlongModeChanged: (_) {},
+                    hasAlignment: true,
+                    isAligning: false,
+                    onAttach: () {},
+                    onAlign: () {},
+                    onChapters: () {},
+                  ),
+                  ReaderAudioBar(
+                    player: player,
+                    book: bookWithAudio,
+                    palette: palette,
+                    chapterLabel: 'Chapter 1',
+                    readAlongMode: ReadAlongMode.word,
+                    onReadAlongModeChanged: (_) {},
+                    hasAlignment: true,
+                    isAligning: false,
+                    showSwitchToAudioBar: true,
+                    activeBookTitle: 'Other Book',
+                    activeBookPlaying: true,
+                    onSwitchToThisBook: () {},
+                    onAttach: () {},
+                    onAlign: () {},
+                    onChapters: () {},
+                  ),
+                  ReaderAudioBar(
+                    player: player,
+                    book: bookNoAudio,
+                    palette: palette,
+                    chapterLabel: 'Chapter 1',
+                    readAlongMode: ReadAlongMode.word,
+                    onReadAlongModeChanged: (_) {},
+                    hasAlignment: false,
+                    isAligning: false,
+                    onAttach: () {},
+                    onAlign: () {},
+                    onChapters: () {},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final headerContainer = tester.widget<Container>(
+          find
+              .descendant(
+                of: find.byType(ReaderHeader),
+                matching: find.byType(Container),
+              )
+              .first,
+        );
+        final headerColor = (headerContainer.decoration! as BoxDecoration).color!;
+        expect(headerColor, expectedSurface, reason: '${variant.label} header');
+        expect(headerColor.a, 1.0, reason: '${variant.label} header alpha');
+
+        final pillContainer = tester.widget<Container>(
+          find.byKey(const ValueKey<String>('reader-floating-audio-pill')),
+        );
+        final pillColor = (pillContainer.decoration! as BoxDecoration).color!;
+        expect(pillColor, expectedSurface, reason: '${variant.label} floating pill');
+        expect(pillColor.a, 1.0, reason: '${variant.label} floating pill alpha');
+
+        final fullPanel = tester.widget<Container>(
+          find.byKey(const ValueKey<String>('reader-full-audio-panel')),
+        );
+        final fullPanelColor = (fullPanel.decoration! as BoxDecoration).color!;
+        expect(fullPanelColor, expectedSurface, reason: '${variant.label} full panel');
+        expect(fullPanelColor.a, 1.0, reason: '${variant.label} full panel alpha');
+
+        final switchBar = tester.widget<Material>(
+          find.byKey(const ValueKey<String>('reader-switch-audio-bar')),
+        );
+        expect(switchBar.color, expectedSurface, reason: '${variant.label} switch bar');
+        expect(switchBar.color!.a, 1.0, reason: '${variant.label} switch bar alpha');
+
+        final attachBar = tester.widget<Container>(
+          find.byKey(const ValueKey<String>('reader-attach-audio-bar')),
+        );
+        final attachColor = (attachBar.decoration! as BoxDecoration).color!;
+        expect(attachColor, expectedSurface, reason: '${variant.label} attach bar');
+        expect(attachColor.a, 1.0, reason: '${variant.label} attach bar alpha');
+      }
+
+      // Also verify the floating switch-to-audiobook bar is opaque.
+      final tempDir = Directory.systemTemp.createTempSync('audit35_switch_');
+      final audioFileA = File('${tempDir.path}/book-a.m4b')
+        ..writeAsBytesSync(const [0, 1, 2, 3]);
+      final audioFileB = File('${tempDir.path}/book-b.m4b')
+        ..writeAsBytesSync(const [4, 5, 6, 7]);
+      final storage = _InMemoryStorage();
+      final store = LibraryStore(storage: storage);
+      final bookA = _makeBook(
+        id: 'book-a',
+        withAudio: true,
+      ).copyWith(audioPath: audioFileA.path);
+      final bookB = _makeBook(
+        id: 'book-b',
+        withAudio: true,
+      ).copyWith(audioPath: audioFileB.path);
+      await storage.save(bookA);
+      await storage.save(bookB);
+      await store.ensureLoaded();
+      final coordPlayer = _FakePlayer();
+      final coordinator = AudioCoordinator(store: store, player: coordPlayer);
+      await coordinator.switchToBook(bookA, autoPlay: true);
+      addTearDown(() async {
+        await coordinator.unload();
+        coordPlayer.dispose();
+        store.dispose();
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      activeReaderSettings.value = const ReaderSettings(
+        theme: ReaderTheme.paper,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store,
+            book: bookB,
+            audioCoordinator: coordinator,
+            pageTurnMode: PageTurnMode.none,
+            wordsPerPageOverride: 100,
+          ),
+        ),
+      );
+      await tester.pump();
+      final floatingSwitch = tester.widget<DecoratedBox>(
+        find.byKey(const ValueKey<String>('reader-floating-switch-bar')),
+      );
+      final switchColor = (floatingSwitch.decoration as BoxDecoration).color!;
+      expect(switchColor, readerSurfaceChrome(ReaderPalette.paper));
+      expect(switchColor.a, 1.0);
+      await coordinator.unload();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'AudioSheet, chapter sheet, and mobile AppScaffold respect landscape cutout and nav bar safe areas',
+    (tester) async {
+      const landscapeSize = Size(997, 448);
+      const cutoutInsets = EdgeInsets.fromLTRB(32, 24, 32, 24);
+      tester.view.physicalSize = landscapeSize;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final player = _FakePlayer();
+      final book = _makeBook(withAudio: true);
+      final annotations = AnnotationStore(
+        storage: _InMemoryStorage(),
+        book: book,
+      );
+      addTearDown(player.dispose);
+
+      // 1. Mobile AppScaffold body clears left/right cutouts and bottom nav bar.
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: landscapeSize,
+            padding: cutoutInsets,
+            viewPadding: cutoutInsets,
+          ),
+          child: MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: const AppScaffold(
+              mobileFormFactorOverride: true,
+              header: AppHeader(title: 'Echoleaf'),
+              body: SizedBox.expand(
+                key: ValueKey<String>('mobile-body-probe'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final bodyRect = tester.getRect(
+        find.byKey(const ValueKey<String>('mobile-body-probe')),
+      );
+      expect(bodyRect.left, greaterThanOrEqualTo(cutoutInsets.left));
+      expect(
+        bodyRect.right,
+        lessThanOrEqualTo(landscapeSize.width - cutoutInsets.right),
+      );
+      expect(
+        bodyRect.bottom,
+        lessThanOrEqualTo(landscapeSize.height - cutoutInsets.bottom),
+      );
+
+      // 2. AudioSheet and showReaderChapterSheet stay inside safe area in landscape.
+      late BuildContext hostContext;
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: landscapeSize,
+            padding: cutoutInsets,
+            viewPadding: cutoutInsets,
+          ),
+          child: MaterialApp(
+            theme: buildReaderThemeData(ReaderPalette.paper),
+            home: Builder(
+              builder: (ctx) {
+                hostContext = ctx;
+                return const Scaffold(body: SizedBox.expand());
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      unawaited(
+        showModalBottomSheet<void>(
+          context: hostContext,
+          backgroundColor: Colors.transparent,
+          isScrollControlled: true,
+          useSafeArea: true,
+          builder: (_) => AudioSheet(
+            player: player,
+            book: book,
+            hasAlignment: false,
+            isAligning: false,
+            palette: ReaderPalette.paper,
+            onAlign: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final playButtonRect = tester.getRect(find.byIcon(Icons.play_arrow));
+      expect(
+        playButtonRect.bottom,
+        lessThanOrEqualTo(landscapeSize.height - cutoutInsets.bottom),
+      );
+      final sheetScrollRect = tester.getRect(find.byType(SingleChildScrollView));
+      expect(sheetScrollRect.left, greaterThanOrEqualTo(cutoutInsets.left));
+      expect(
+        sheetScrollRect.right,
+        lessThanOrEqualTo(landscapeSize.width - cutoutInsets.right),
+      );
+      Navigator.of(hostContext).pop();
+      await tester.pumpAndSettle();
+
+      unawaited(
+        showReaderChapterSheet(
+          context: hostContext,
+          book: book,
+          annotations: annotations,
+          currentSegmentIndex: 0,
+          palette: ReaderPalette.paper,
+          onPickChapter: (_) {},
+        ),
+      );
+      await tester.pumpAndSettle();
+      final chaptersSurface = tester.getRect(
+        find.byKey(const ValueKey<String>('reader_chapters_sheet_surface')),
+      );
+      expect(chaptersSurface.top, greaterThanOrEqualTo(cutoutInsets.top));
+      final chapterTitleRect = tester.getRect(find.text('CHAPTERS'));
+      expect(chapterTitleRect.left, greaterThanOrEqualTo(cutoutInsets.left));
     },
   );
 }
