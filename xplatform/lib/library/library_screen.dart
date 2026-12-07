@@ -1,7 +1,9 @@
+import 'dart:async' show unawaited;
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart' show launchUrl;
 
 import '../annotations/annotation_types.dart';
 import '../audio/audio_coordinator.dart';
@@ -23,6 +25,8 @@ import '../reader/reader_screen.dart';
 import '../settings/settings_screen.dart';
 import '../state/library_store.dart';
 import '../theme.dart';
+import '../update/update_banner.dart';
+import '../update/update_service.dart';
 import '../widgets/app_dialog.dart';
 import '../whisper/alignment_choice.dart';
 import '../widgets/app_header.dart';
@@ -33,6 +37,8 @@ import 'library_widgets.dart';
 class LibraryScreen extends StatefulWidget {
   final LibraryStore store;
   final AudioCoordinator? audioCoordinator;
+  final UpdateController? updateController;
+  final UpdateUrlLauncher updateUrlLauncher;
   final AppThemeChoice currentTheme;
   final ValueChanged<AppThemeChoice> onThemeChanged;
   final PageTurnMode pageTurnMode;
@@ -51,6 +57,8 @@ class LibraryScreen extends StatefulWidget {
     super.key,
     required this.store,
     this.audioCoordinator,
+    this.updateController,
+    this.updateUrlLauncher = launchUrl,
     required this.currentTheme,
     required this.onThemeChanged,
     required this.pageTurnMode,
@@ -211,6 +219,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
             onReadAlongModeChanged: widget.onReadAlongModeChanged,
             alignmentChoice: widget.store.alignmentChoice,
             onAlignmentChoiceChanged: widget.onAlignmentChoiceChanged,
+            updateController: widget.updateController,
+            urlLauncher: widget.updateUrlLauncher,
           ),
         ),
       ),
@@ -243,37 +253,62 @@ class _LibraryScreenState extends State<LibraryScreen> {
           ),
         ),
         body: ListenableBuilder(
-          listenable: widget.store,
+          listenable: Listenable.merge([
+            widget.store,
+            if (widget.updateController != null) widget.updateController!,
+          ]),
           builder: (_, _) {
             if (!widget.store.isLoaded) {
               return const Center(child: CircularProgressIndicator());
             }
-            if (widget.store.books.isEmpty) {
-              return LibraryEmptyState(colors: context.colors);
-            }
-            return GridView.builder(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
-              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: 200,
-                mainAxisSpacing: 20,
-                crossAxisSpacing: 20,
-                childAspectRatio: 0.52,
-              ),
-              itemCount: widget.store.books.length,
-              itemBuilder: (_, i) {
-                final book = widget.store.books[i];
-                final job = widget.store.alignmentJobFor(book.id);
-                return BookTile(
-                  book: book,
-                  colors: context.colors,
-                  alignmentJob: job != null && !job.isCompleted ? job : null,
-                  onOpenAlignmentProgress: () => _openAlignmentProgress(book),
-                  onTap: () => _openReader(book),
-                  onRemove: () => _confirmDelete(book),
-                  onShowInFolder: () => _showInFolder(book),
-                  onReimport: () => _reimportBook(book),
-                );
-              },
+            final controller = widget.updateController;
+            final updateRelease =
+                controller != null && controller.showLibraryBanner
+                    ? controller.availableRelease
+                    : null;
+            final content = widget.store.books.isEmpty
+                ? LibraryEmptyState(colors: context.colors)
+                : GridView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+                    gridDelegate:
+                        const SliverGridDelegateWithMaxCrossAxisExtent(
+                          maxCrossAxisExtent: 200,
+                          mainAxisSpacing: 20,
+                          crossAxisSpacing: 20,
+                          childAspectRatio: 0.52,
+                        ),
+                    itemCount: widget.store.books.length,
+                    itemBuilder: (_, i) {
+                      final book = widget.store.books[i];
+                      final job = widget.store.alignmentJobFor(book.id);
+                      return BookTile(
+                        book: book,
+                        colors: context.colors,
+                        alignmentJob:
+                            job != null && !job.isCompleted ? job : null,
+                        onOpenAlignmentProgress: () =>
+                            _openAlignmentProgress(book),
+                        onTap: () => _openReader(book),
+                        onRemove: () => _confirmDelete(book),
+                        onShowInFolder: () => _showInFolder(book),
+                        onReimport: () => _reimportBook(book),
+                      );
+                    },
+                  );
+            return Column(
+              children: [
+                if (updateRelease != null)
+                  UpdateNoticeBanner(
+                    release: updateRelease,
+                    downloadUri: controller!.downloadUri,
+                    urlLauncher: widget.updateUrlLauncher,
+                    claimAnnouncement: controller.claimAnnouncementFor,
+                    onLater: () => unawaited(
+                      controller.dismissForVersion(updateRelease.version),
+                    ),
+                  ),
+                Expanded(child: content),
+              ],
             );
           },
         ),

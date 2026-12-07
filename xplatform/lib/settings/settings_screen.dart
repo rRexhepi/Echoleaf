@@ -10,6 +10,8 @@ import '../reader/page_turn_mode.dart';
 import '../reader/read_along_tracker.dart';
 import '../reader/reader_settings.dart';
 import '../theme.dart';
+import '../update/update_banner.dart';
+import '../update/update_service.dart';
 import '../whisper/alignment_choice.dart';
 import '../whisper/transcription_model.dart';
 import '../whisper/whisper_transcriber.dart';
@@ -81,6 +83,7 @@ class SettingsScreen extends StatefulWidget {
   /// [TranscriptionModel] exist on disk. Defaults to
   /// [WhisperTranscriber.isModelCachedOnDisk].
   final AlignmentModelDownloadedChecker? modelDownloadedChecker;
+  final UpdateController? updateController;
 
   const SettingsScreen({
     super.key,
@@ -101,6 +104,7 @@ class SettingsScreen extends StatefulWidget {
     this.appVersion,
     this.appVersionLoader,
     this.modelDownloadedChecker,
+    this.updateController,
   });
 
   static const List<AppThemeChoice> themeDisplayOrder = [
@@ -227,6 +231,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _detailRouteOpen = false;
   bool _detailSyncScheduled = false;
   String? _loadedVersion;
+  bool _fallbackUpdatesEnabled = true;
   final Map<TranscriptionModel, bool> _modelDownloaded = {};
   int _cacheCheckGeneration = 0;
   bool _cacheCheckInFlight = false;
@@ -238,7 +243,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (_loadedVersion == null) {
       unawaited(_loadVersion());
     }
+    widget.updateController?.addListener(_onUpdateChanged);
     unawaited(_refreshModelCacheStatus());
+  }
+
+  void _onUpdateChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (_detailRouteOpen) _scheduleDetailSync();
   }
 
   @override
@@ -269,6 +281,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       // isn't cached yet.
       unawaited(_refreshModelCacheStatus());
     }
+    if (widget.updateController != oldWidget.updateController) {
+      oldWidget.updateController?.removeListener(_onUpdateChanged);
+      widget.updateController?.addListener(_onUpdateChanged);
+    }
     if (_detailRouteOpen) {
       _scheduleDetailSync();
     }
@@ -276,6 +292,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
+    widget.updateController?.removeListener(_onUpdateChanged);
     _detailRevision.dispose();
     super.dispose();
   }
@@ -351,9 +368,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
       case SettingsFolder.support:
         return null;
       case SettingsFolder.about:
-        return _loadedVersion;
+        final version = _effectiveLoadedVersion;
+        if (widget.updateController?.availableRelease != null) {
+          return version == null
+              ? 'Update available'
+              : '$version · Update available';
+        }
+        return version;
     }
   }
+
+  String? get _effectiveLoadedVersion =>
+      _loadedVersion ??
+      SettingsScreen.formatVersion(
+        widget.updateController?.currentVersion?.canonical,
+      );
 
   String? _folderSemanticSummary(SettingsFolder folder) {
     switch (folder) {
@@ -368,7 +397,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       case SettingsFolder.support:
         return null;
       case SettingsFolder.about:
-        return _loadedVersion;
+        final version = _effectiveLoadedVersion;
+        if (widget.updateController?.availableRelease != null) {
+          return version == null
+              ? 'Update available'
+              : '$version, Update available';
+        }
+        return version;
     }
   }
 
@@ -680,14 +715,87 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   List<Widget> _buildAboutFolder(BuildContext context) {
     final colors = context.colors;
+    final version = _effectiveLoadedVersion;
+    final controller = widget.updateController;
+    final updatesEnabled = controller?.enabled ?? _fallbackUpdatesEnabled;
+    final isChecking = controller?.isChecking ?? false;
+    final canCheckNow = controller != null && updatesEnabled && !isChecking;
+    final statusSubtitle = controller?.statusMessage ??
+        (updatesEnabled
+            ? 'Not checked yet'
+            : 'Turn on Check for updates to check.');
+    final availableRelease =
+        controller != null &&
+            updatesEnabled &&
+            controller.state != UpdateCheckState.failed &&
+            controller.state != UpdateCheckState.checking
+        ? controller.availableRelease
+        : null;
+
     return [
       AppListTile(
         title: const Text('Version'),
         trailing: Text(
-          _loadedVersion ?? '—',
+          version ?? '—',
           style: TextStyle(color: colors.inkMuted, fontSize: 14),
         ),
       ),
+      Divider(height: 1, indent: 16, endIndent: 16, color: colors.hairline),
+      AppSwitchTile(
+        title: const Text('Check for updates'),
+        subtitle: Text(
+          updatesEnabled
+              ? 'Checks GitHub once a day for new releases.'
+              : 'Off. Echoleaf will not contact GitHub.',
+        ),
+        value: updatesEnabled,
+        onChanged: (value) {
+          if (controller != null) {
+            unawaited(controller.setEnabled(value));
+          } else {
+            setState(() => _fallbackUpdatesEnabled = value);
+            if (_detailRouteOpen) _scheduleDetailSync();
+          }
+        },
+      ),
+      Divider(height: 1, indent: 16, endIndent: 16, color: colors.hairline),
+      Semantics(
+        button: true,
+        enabled: canCheckNow,
+        child: AppListTile(
+          title: Text(
+            'Check now',
+            style: TextStyle(
+              color: canCheckNow ? colors.accent : colors.inkMuted,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          subtitle: Text(statusSubtitle),
+          trailing: isChecking
+              ? SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: colors.accent,
+                  ),
+                )
+              : Icon(
+                  Icons.refresh,
+                  size: 18,
+                  color: canCheckNow ? colors.accent : colors.inkMuted,
+                ),
+          onTap: canCheckNow ? () => unawaited(controller.checkNow()) : null,
+        ),
+      ),
+      if (availableRelease != null)
+        UpdateNoticeBanner(
+          release: availableRelease,
+          downloadUri: controller!.downloadUri,
+          urlLauncher: widget.urlLauncher,
+          announceOnce: false,
+          margin: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+        ),
       Divider(height: 1, indent: 16, endIndent: 16, color: colors.hairline),
       AppListTile(
         title: const Text('Licences'),
@@ -704,7 +812,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           showLicensePage(
             context: context,
             applicationName: 'Echoleaf',
-            applicationVersion: _loadedVersion,
+            applicationVersion: version,
           );
         },
       ),

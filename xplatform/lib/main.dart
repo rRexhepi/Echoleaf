@@ -21,6 +21,7 @@ import 'reader/reader_settings.dart';
 import 'reader/reader_theme.dart';
 import 'state/library_store.dart';
 import 'theme.dart';
+import 'update/update_service.dart';
 import 'whisper/alignment_choice.dart';
 import 'whisper/transcription_model.dart';
 import 'whisper/whisper_config.dart';
@@ -224,8 +225,14 @@ Future<AppThemeChoice> migrateAndLoadAppThemeChoice(
 class InkAndEchoApp extends StatefulWidget {
   final LibraryStore? store;
   final AudioCoordinator? audioCoordinator;
+  final UpdateController? updateController;
 
-  const InkAndEchoApp({super.key, this.store, this.audioCoordinator});
+  const InkAndEchoApp({
+    super.key,
+    this.store,
+    this.audioCoordinator,
+    this.updateController,
+  });
 
   @override
   State<InkAndEchoApp> createState() => _InkAndEchoAppState();
@@ -234,6 +241,9 @@ class InkAndEchoApp extends StatefulWidget {
 class _InkAndEchoAppState extends State<InkAndEchoApp> {
   late final LibraryStore _store;
   late final bool _ownsStore;
+  late final UpdateController _updateController;
+  late final bool _ownsUpdateController;
+  AppLifecycleListener? _lifecycleListener;
   AppThemeChoice _theme = AppThemeChoice.reading;
   late ReaderTheme _readerTheme;
   late CustomReaderThemeColors _readerCustomColors;
@@ -261,6 +271,11 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     registerBundledFontLicenses();
     _ownsStore = widget.store == null;
     _store = widget.store ?? LibraryStore();
+    _ownsUpdateController = widget.updateController == null;
+    _updateController = widget.updateController ?? UpdateController();
+    _lifecycleListener = AppLifecycleListener(
+      onResume: () => unawaited(_updateController.checkIfDue()),
+    );
     _readerTheme = activeReaderSettings.value.theme;
     _readerCustomColors = activeReaderSettings.value.customColors;
     activeReaderSettings.addListener(_onReaderSettingsChanged);
@@ -325,7 +340,14 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
       _theme = choice;
       _bootstrapped = true;
     });
+    unawaited(_initializeUpdateChecks(prefs));
     await _store.ensureLoaded();
+  }
+
+  Future<void> _initializeUpdateChecks(SharedPreferences? prefs) async {
+    await _updateController.initialize(prefs);
+    if (!mounted) return;
+    await _updateController.checkIfDue();
   }
 
   Future<void> setTheme(AppThemeChoice choice) {
@@ -412,7 +434,9 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
 
   @override
   void dispose() {
+    _lifecycleListener?.dispose();
     activeReaderSettings.removeListener(_onReaderSettingsChanged);
+    if (_ownsUpdateController) _updateController.dispose();
     if (_ownsStore) _store.dispose();
     super.dispose();
   }
@@ -520,6 +544,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
           : _Boot(
               store: _store,
               audioCoordinator: widget.audioCoordinator,
+              updateController: _updateController,
               lastBookId: _lastBookId,
               currentTheme: _theme,
               onThemeChanged: setTheme,
@@ -542,6 +567,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
 class _Boot extends StatefulWidget {
   final LibraryStore store;
   final AudioCoordinator? audioCoordinator;
+  final UpdateController updateController;
   final String? lastBookId;
   final AppThemeChoice currentTheme;
   final ValueChanged<AppThemeChoice> onThemeChanged;
@@ -560,6 +586,7 @@ class _Boot extends StatefulWidget {
   const _Boot({
     required this.store,
     this.audioCoordinator,
+    required this.updateController,
     required this.lastBookId,
     required this.currentTheme,
     required this.onThemeChanged,
@@ -620,6 +647,7 @@ class _BootState extends State<_Boot> {
         return LibraryScreen(
           store: widget.store,
           audioCoordinator: widget.audioCoordinator,
+          updateController: widget.updateController,
           currentTheme: widget.currentTheme,
           onThemeChanged: widget.onThemeChanged,
           pageTurnMode: widget.pageTurnMode,
