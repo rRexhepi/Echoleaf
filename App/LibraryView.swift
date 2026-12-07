@@ -28,12 +28,13 @@ struct LibraryView: View {
     @Environment(AudioCoordinator.self) private var audio
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var appScheme
-    @State private var systemScheme: ColorScheme?
+    @Environment(\.deviceColorScheme) private var deviceScheme
+    @Environment(\.appTheme) private var theme
     @State private var announcedAlignmentNotice: UUID?
     private var readerPreferences = ReaderPreferences()
 
     private var alignmentPalette: ReaderPalette {
-        readerPreferences.palette(scheme: systemScheme ?? appScheme)
+        readerPreferences.palette(scheme: deviceScheme ?? appScheme)
     }
     #if os(iOS) && !targetEnvironment(macCatalyst)
     @Environment(PhoneWatchTransfers.self) private var watchTransfers: PhoneWatchTransfers?
@@ -87,7 +88,6 @@ struct LibraryView: View {
                     }
                 }
             }
-            .background { ReaderSystemAppearanceObserver { systemScheme = $0 } }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 alignment.setSceneActive(phase == .active, modelContext: modelContext)
             }
@@ -95,7 +95,7 @@ struct LibraryView: View {
 
     private var libraryPresentations: some View {
         libraryContent
-            .background(Theme.canvas)
+            .background(theme.canvas.ignoresSafeArea())
             .focusedSceneValue(\.libraryCommands, libraryCommands)
             .onAppear {
                 restoreLastBookIfNeeded()
@@ -195,7 +195,7 @@ struct LibraryView: View {
             .overlay {
                 if dropIsTargeted {
                     RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(Theme.accent, lineWidth: 2)
+                        .strokeBorder(theme.accent, lineWidth: 2)
                         .padding(4)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -266,6 +266,7 @@ struct LibraryView: View {
         NavigationStack {
             libraryGrid
                 .navigationTitle("Library")
+                .appNavigationBar(theme)
                 .navigationBarTitleDisplayMode(libraryTitleDisplayMode)
                 .navigationDestination(item: $selectedBook) { book in
                     ReaderView(book: book).id(book.id)
@@ -285,7 +286,7 @@ struct LibraryView: View {
                             }
                         }
                         .disabled(importing)
-                        .tint(Theme.accent)
+                        .tint(theme.accent)
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
@@ -302,7 +303,7 @@ struct LibraryView: View {
                                 .font(.system(size: 14, weight: .medium))
                             #endif
                         }
-                        .tint(Theme.inkSoft)
+                        .tint(theme.inkSoft)
                     }
                     ToolbarItem(placement: .topBarLeading) {
                         Button(action: presentSettings) {
@@ -313,13 +314,13 @@ struct LibraryView: View {
                                 .font(.system(size: 16))
                             #endif
                         }
-                        .tint(Theme.inkSoft)
+                        .tint(theme.inkSoft)
                         .accessibilityLabel("Settings")
                         .accessibilityIdentifier("library.settings")
                     }
                 }
         }
-        .tint(Theme.accent)
+        .tint(theme.accent)
         .environment(\.libraryPresentationActive, !canUseLibraryCommands)
     }
 
@@ -432,7 +433,7 @@ struct LibraryView: View {
                 }
             }
         }
-        .background(Theme.canvas)
+        .background(theme.canvas)
     }
 
     private func alignmentBadge(for bookID: UUID) -> some View {
@@ -620,8 +621,8 @@ struct LibraryView: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 10)
-        .foregroundStyle(Theme.ink)
-        .background(Theme.canvasCool)
+        .foregroundStyle(theme.ink)
+        .background(theme.canvasCool)
     }
     #endif
 
@@ -727,6 +728,7 @@ struct LibraryView: View {
 
 #if targetEnvironment(macCatalyst)
 private struct MacLibraryHover: ViewModifier {
+    @Environment(\.appTheme) private var theme
     let cornerRadius: CGFloat
     @State private var isHovering = false
 
@@ -735,7 +737,7 @@ private struct MacLibraryHover: ViewModifier {
             .overlay {
                 if isHovering {
                     RoundedRectangle(cornerRadius: cornerRadius)
-                        .strokeBorder(Theme.accent.opacity(0.65), lineWidth: 1.5)
+                        .strokeBorder(theme.accent.opacity(0.65), lineWidth: 1.5)
                         .allowsHitTesting(false)
                 }
             }
@@ -750,6 +752,7 @@ private struct MacLibraryHover: ViewModifier {
 /// whole grid. No live scrubber here, so it doesn't subscribe to the 30 Hz
 /// `currentTime` tick.
 private struct LibraryMiniPlayer: View {
+    @Environment(\.appTheme) private var theme
     let title: String
     let author: String
     let coverData: Data?
@@ -764,12 +767,12 @@ private struct LibraryMiniPlayer: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(.system(size: 13, weight: .semibold, design: .serif))
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(theme.ink)
                     .lineLimit(1)
                 Text(author)
                     .font(.system(size: 11, design: .serif))
                     .italic()
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(theme.inkMuted)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -778,17 +781,17 @@ private struct LibraryMiniPlayer: View {
             } label: {
                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Theme.onAccent)
+                    .foregroundStyle(theme.onAccent)
                     .frame(width: 38, height: 38)
-                    .background(Theme.accent)
+                    .background(theme.accent)
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(.ultraThinMaterial)
-        .overlay(Rectangle().fill(Theme.hairline).frame(height: 1), alignment: .top)
+        .background(theme.readerPalette.map { AnyShapeStyle($0.chrome) } ?? AnyShapeStyle(.ultraThinMaterial))
+        .overlay(Rectangle().fill(theme.hairline).frame(height: 1), alignment: .top)
         .contentShape(Rectangle())
         .onTapGesture { onOpen() }
     }
@@ -803,12 +806,12 @@ private struct LibraryMiniPlayer: View {
                 .clipShape(RoundedRectangle(cornerRadius: 4))
         } else {
             RoundedRectangle(cornerRadius: 4)
-                .fill(Theme.canvasDeep)
+                .fill(theme.canvasDeep)
                 .frame(width: 38, height: 38)
                 .overlay(
                     Image(systemName: "headphones")
                         .font(.system(size: 14))
-                        .foregroundStyle(Theme.inkMuted)
+                        .foregroundStyle(theme.inkMuted)
                 )
         }
     }
@@ -836,11 +839,11 @@ private enum BookProgressDisplay {
     /// 2 pt accent bar along a cover's bottom edge (DESIGN.md's progress
     /// hairline), sized by the listening fraction. Empty when no fraction.
     @ViewBuilder
-    static func hairline(for book: Book) -> some View {
+    static func hairline(for book: Book, accent: Color) -> some View {
         if let fraction = fraction(of: book) {
             GeometryReader { geo in
                 Rectangle()
-                    .fill(Theme.accent)
+                    .fill(accent)
                     .frame(width: max(2, geo.size.width * fraction))
             }
             .frame(height: 2)
@@ -853,6 +856,7 @@ private enum BookProgressDisplay {
 /// Opening is all it does — NO autoplay, the reader deliberately restores
 /// paused.
 private struct ContinueCard: View {
+    @Environment(\.appTheme) private var theme
     let book: Book
     let onOpen: () -> Void
 
@@ -865,28 +869,28 @@ private struct ContinueCard: View {
                         .font(.system(size: 10, weight: .semibold))
                         .tracking(1.2)
                         .textCase(.uppercase)
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(theme.accent)
                     Text(book.title)
                         .font(.system(size: 16, design: .serif))
                         .fontWeight(.semibold)
-                        .foregroundStyle(Theme.ink)
+                        .foregroundStyle(theme.ink)
                         .lineLimit(1)
                     Text(detail)
                         .font(.system(size: 12, design: .serif))
-                        .foregroundStyle(Theme.inkMuted)
+                        .foregroundStyle(theme.inkMuted)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "arrow.forward.circle.fill")
                     .font(.system(size: 24))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(theme.accent)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.canvasCool)
+            .background(theme.canvasCool)
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
-                    .stroke(Theme.hairline, lineWidth: 1)
+                    .stroke(theme.hairline, lineWidth: 1)
             )
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
@@ -914,51 +918,52 @@ private struct ContinueCard: View {
                     .aspectRatio(contentMode: .fill)
             } else {
                 RoundedRectangle(cornerRadius: 3)
-                    .fill(Theme.canvasDeep)
+                    .fill(theme.canvasDeep)
                     .overlay(
                         Image(systemName: "book.closed")
                             .font(.system(size: 16))
-                            .foregroundStyle(Theme.inkMuted)
+                            .foregroundStyle(theme.inkMuted)
                     )
             }
         }
         .frame(width: 44, height: 66)
-        .overlay(alignment: .bottom) { BookProgressDisplay.hairline(for: book) }
+        .overlay(alignment: .bottom) { BookProgressDisplay.hairline(for: book, accent: theme.accent) }
         .clipShape(RoundedRectangle(cornerRadius: 3))
     }
 }
 
 private struct BookCard: View {
+    @Environment(\.appTheme) private var theme
     let book: Book
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             cover
                 .overlay(alignment: .bottom) {
-                    BookProgressDisplay.hairline(for: book)
+                    BookProgressDisplay.hairline(for: book, accent: theme.accent)
                 }
             VStack(alignment: .leading, spacing: 2) {
                 Text(book.title)
                     .font(.system(size: 14, design: .serif))
                     .fontWeight(.medium)
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(theme.ink)
                     .lineLimit(2)
                 Text(book.author)
                     .font(.system(size: 11, design: .serif))
                     .italic()
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(theme.inkMuted)
                     .lineLimit(1)
                 if let lastRead = BookProgressDisplay.lastReadLabel(of: book) {
                     Text(lastRead)
                         .font(.system(size: 10))
-                        .foregroundStyle(Theme.inkMuted)
+                        .foregroundStyle(theme.inkMuted)
                         .padding(.top, 2)
                 }
                 if book.audiobookFileURL == nil {
                     Text("NO AUDIO")
                         .font(.system(size: 9, weight: .semibold))
                         .tracking(0.5)
-                        .foregroundStyle(Theme.inkMuted)
+                        .foregroundStyle(theme.inkMuted)
                         .padding(.top, 4)
                 }
             }
@@ -1024,6 +1029,7 @@ private struct BookCard: View {
 /// dashed silhouettes, headline, supporting prose, and a saddle-accent
 /// "Import a book" CTA.
 private struct LibraryEmptyState: View {
+    @Environment(\.appTheme) private var theme
     let onImport: () -> Void
 
     var body: some View {
@@ -1034,29 +1040,29 @@ private struct LibraryEmptyState: View {
                 Text("Your library is quiet.")
                     .font(.system(size: 24, design: .serif))
                     .fontWeight(.semibold)
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(theme.ink)
                 Text("Add an ebook and its audiobook. Echoleaf will transcribe the audio on this device and align it to the text. No upload, no account.")
                     .font(.system(size: 15, design: .serif))
-                    .foregroundStyle(Theme.inkSoft)
+                    .foregroundStyle(theme.inkSoft)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
                 Button(action: onImport) {
                     Text("Import a book")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Theme.onAccent)
+                        .foregroundStyle(theme.onAccent)
                         .padding(.horizontal, 22)
                         .padding(.vertical, 12)
-                        .background(Theme.accent)
+                        .background(theme.accent)
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 Text(".epub + .m4b")
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(theme.inkMuted)
                     .padding(.top, 4)
                 Text("about 30 min to align a typical novel")
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(theme.inkMuted)
                 Spacer(minLength: 60)
             }
             .padding(.horizontal, 32)
@@ -1068,10 +1074,10 @@ private struct LibraryEmptyState: View {
         HStack(spacing: 14) {
             ForEach(0..<4, id: \.self) { i in
                 RoundedRectangle(cornerRadius: 3)
-                    .stroke(Theme.hairlineStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    .stroke(theme.hairlineStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
                     .background(
                         RoundedRectangle(cornerRadius: 3)
-                            .fill(Theme.canvasCool)
+                            .fill(theme.canvasCool)
                     )
                     .frame(width: 70, height: 96)
                     .opacity(0.45 + Double(i) * 0.05)

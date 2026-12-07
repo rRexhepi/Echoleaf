@@ -3,10 +3,61 @@ import UIKit
 
 @MainActor
 final class SettingsFoldersTests: XCTestCase {
+    private struct ThemeFixture: Decodable {
+        struct Palette: Decodable {
+            let background: String
+        }
+
+        struct Custom: Decodable {
+            struct Example: Decodable {
+                let name: String
+                let storage: String
+                let palette: Palette
+            }
+
+            let examples: [Example]
+        }
+
+        let palettes: [String: Palette]
+        let custom: Custom
+    }
+
     private let app = XCUIApplication()
 
     override func setUp() {
         continueAfterFailure = false
+    }
+
+    func testLibraryAndSettingsUseMidnightBlueAndCustomReadingPaper() throws {
+        try requirePhone()
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reader-themes", withExtension: "json"))
+        let fixture = try JSONDecoder().decode(ThemeFixture.self, from: Data(contentsOf: url))
+        let midnight = try XCTUnwrap(fixture.palettes["midnight"])
+        let custom = try XCTUnwrap(fixture.custom.examples.first { $0.name == "light page with accent override" })
+
+        for (theme, palette) in [("midnight", midnight), ("custom", custom.palette)] {
+            app.launchArguments = [
+                "-inkandecho.hasCompletedOnboarding", "YES",
+                "-inkandecho.lastOpenedBookID", "none",
+                "-inkandecho.theme", "readingTheme",
+                "-inkandecho.reader.theme", theme,
+                "-inkandecho.reader.customColors", custom.storage
+            ]
+            app.launch()
+
+            let paper = try XCTUnwrap(Int(palette.background.prefix(6), radix: 16))
+            XCTAssertTrue(control("library.settings").waitForExistence(timeout: 5))
+            try assertBackground(paper, on: app, minimumFraction: 0.45)
+
+            openSettings()
+            XCTAssertEqual(folder("appearance").value as? String, "Match reading theme")
+            try assertBackground(paper, on: app, minimumFraction: 0.30)
+
+            openFolder("appearance", title: "Appearance")
+            XCTAssertTrue(control("settings.theme").isHittable)
+            try assertBackground(paper, on: app, minimumFraction: 0.45)
+            app.terminate()
+        }
     }
 
     func testFiveFoldersSummarizeExistingPreferences() throws {

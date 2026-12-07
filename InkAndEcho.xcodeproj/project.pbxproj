@@ -53,6 +53,7 @@
 		879B357CC8C9D0EB9E7E077E /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A9DFB6DC24420D6E9F7D75B /* LibraryView.swift */; };
 		87ED2358D0C5DF5E559CA729 /* ReaderTypographySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69C3608EC889E5E785DDFB60 /* ReaderTypographySheet.swift */; };
 		92397F78C3543D47FD8E186A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F7928B5D999DB81270C9E98F /* Assets.xcassets */; };
+		954A57AE4AC0E954E4031ACE /* AppAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DEBB5B13DA14CC1BD5E17FC /* AppAppearance.swift */; };
 		9B4722EF46335CE8C0313329 /* WatchRemoteConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6ABD175DE7EF03A98AB0C1C6 /* WatchRemoteConnection.swift */; };
 		9C54CC672A25631C8516E2CC /* Literata-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 67FC28A768C35F3E4B857563 /* Literata-Variable.ttf */; };
 		A1048FECDBAF1E7D04AFF801 /* ReaderThemeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E4ADD33CEDEB1F128ABA8D /* ReaderThemeTests.swift */; };
@@ -171,6 +172,7 @@
 		6C23F6EE04C1596093E0F95F /* MacFileOpenRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacFileOpenRouter.swift; sourceTree = "<group>"; };
 		6CACC4D4B8B0AE62BF01D7A9 /* demo-book.epub */ = {isa = PBXFileReference; path = "demo-book.epub"; sourceTree = "<group>"; };
 		6D66AA5105FAB49C6890973B /* ParagraphRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParagraphRow.swift; sourceTree = "<group>"; };
+		6DEBB5B13DA14CC1BD5E17FC /* AppAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppAppearance.swift; sourceTree = "<group>"; };
 		74E6D89B493016A331FA810C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		74FAB22F0AFFEAA72274161E /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		763C24A478C8FABD8E272675 /* MacCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCommands.swift; sourceTree = "<group>"; };
@@ -336,6 +338,7 @@
 				1572B6E8AB476A5B2527608D /* AlignmentCoordinator.swift */,
 				1B6782DC01CF0FFC1FC40CF7 /* AlignmentProgressView.swift */,
 				AFF009345723E68F5306F679 /* AlignmentService.swift */,
+				6DEBB5B13DA14CC1BD5E17FC /* AppAppearance.swift */,
 				F3A872832608CF8CDE642DBB /* Assets.xcassets */,
 				6375515AC3F41DBA03C0DA29 /* AudioBarTouchView.swift */,
 				A0D6E262A776A2E4ACE1BCF0 /* AudioCoordinator.swift */,
@@ -662,6 +665,7 @@
 				BCDA24E5E0A2BEE7AE2A441D /* AlignmentProgressView.swift in Sources */,
 				E30334F8FAF90446B2260AD8 /* AlignmentService.swift in Sources */,
 				7692D7E86E62D225F5AC52B2 /* AnnotationsListSheet.swift in Sources */,
+				954A57AE4AC0E954E4031ACE /* AppAppearance.swift in Sources */,
 				13B13199ABFD53ED945DD0E3 /* AudioBarTouchView.swift in Sources */,
 				5E96FA23A911C3C6CCA1BA9E /* AudioCoordinator.swift in Sources */,
 				2B0EF7294502444D7C850769 /* BookFileResolution.swift in Sources */,

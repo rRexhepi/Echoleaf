@@ -169,7 +169,20 @@ final class ReaderSurfaceTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["alignment.progress"].waitForExistence(timeout: 5))
     }
 
-    private func assertBackground(_ rgb: Int, on element: XCUIElement) throws {
+    private func capture(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
+
+extension XCTestCase {
+    @MainActor
+    func assertBackground(
+        _ rgb: Int, on element: XCUIElement, minimumFraction: Double = 0.10,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
         XCTAssertTrue(element.waitForExistence(timeout: 5))
         let image = try XCTUnwrap(UIImage(data: element.screenshot().pngRepresentation)?.cgImage)
         let size = 32
@@ -187,13 +200,9 @@ final class ReaderSurfaceTests: XCTestCase {
                 components.indices.allSatisfy { abs(Int(bytes[offset + $0]) - components[$0]) <= 3 }
             }
         }
-        XCTAssertGreaterThan(matches, size * size / 10, "Expected themed paper behind \(element.label)")
-    }
-
-    private func capture(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        XCTAssertGreaterThan(
+            Double(matches) / Double(size * size), minimumFraction,
+            "Expected themed paper behind \(element.label)", file: file, line: line
+        )
     }
 }

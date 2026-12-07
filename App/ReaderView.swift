@@ -10,7 +10,8 @@ struct ReaderView: View {
     let book: Book
 
     @Environment(\.modelContext) var modelContext
-    @Environment(\.colorScheme) var colorScheme
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.deviceColorScheme) private var deviceScheme
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.libraryPresentationActive) private var libraryPresentationActive
@@ -104,8 +105,7 @@ struct ReaderView: View {
 
     private var readerPreferences = ReaderPreferences()
     var paginated: Bool { !(readerGeometry?.scroll ?? readerPreferences.scroll) }
-    @State private var readerSystemScheme: ColorScheme?
-    private var readerScheme: ColorScheme { readerSystemScheme ?? colorScheme }
+    private var readerScheme: ColorScheme { deviceScheme ?? colorScheme }
     var readerPalette: ReaderPalette { readerPreferences.palette(scheme: readerScheme) }
     var readerPaletteKey: String {
         switch readerPreferences.theme {
@@ -267,7 +267,6 @@ struct ReaderView: View {
     /// the full chain in one expression exceeds the type-checker's budget.
     private var readerEventLayer: some View {
         readerLayout
-            .background { ReaderSystemAppearanceObserver { readerSystemScheme = $0 } }
             .navigationTitle(book.title)
         .background {
             // Engine ticks `currentTime` at 30 Hz; isolating the read
@@ -470,7 +469,7 @@ struct ReaderView: View {
             }
         }
         .sheet(isPresented: $showTypographyPopover) {
-            ReaderTypographySheet(preferences: readerPreferences, inheritedScheme: readerScheme)
+            ReaderTypographySheet(preferences: readerPreferences)
         }
         .sheet(isPresented: $showAnnotationsSheet) {
             AnnotationsListSheet(

@@ -3,6 +3,46 @@ import Testing
 @testable import InkAndEchoCore
 
 struct ReaderSettingsMigrationTests {
+    @Test func appAppearanceDefaultsToReadingTheme() throws {
+        try withDefaults { defaults in
+            let preference = AppAppearancePreference.self
+            preference.migrate(in: defaults)
+
+            #expect(defaults.object(forKey: preference.storageKey) == nil)
+            #expect(preference.defaultValue == .readingTheme)
+            #expect(preference.allCases == [.readingTheme, .light, .dark, .matchDevice])
+        }
+    }
+
+    @Test func appAppearanceMigratesLegacySystemButKeepsExplicitMatchDevice() throws {
+        try withDefaults { defaults in
+            let preference = AppAppearancePreference.self
+            defaults.set("system", forKey: preference.storageKey)
+
+            ReaderSettingsMigration.migrate(in: defaults)
+            preference.migrate(in: defaults)
+
+            #expect(defaults.string(forKey: ReaderSettingsMigration.themeKey) == "system")
+            #expect(defaults.string(forKey: preference.storageKey) == preference.readingTheme.rawValue)
+
+            defaults.set(preference.matchDevice.rawValue, forKey: preference.storageKey)
+            preference.migrate(in: defaults)
+
+            #expect(defaults.string(forKey: preference.storageKey) == preference.matchDevice.rawValue)
+        }
+    }
+
+    @Test(arguments: ["light", "dark"])
+    func appAppearancePreservesExplicitBrightness(_ raw: String) throws {
+        try withDefaults { defaults in
+            let preference = AppAppearancePreference.self
+            defaults.set(raw, forKey: preference.storageKey)
+            preference.migrate(in: defaults)
+
+            #expect(defaults.string(forKey: preference.storageKey) == raw)
+        }
+    }
+
     @Test(arguments: ["light", "dark", "system"])
     func copiesExplicitLegacyAppearanceWithoutChangingAppTheme(_ legacy: String) throws {
         try withDefaults { defaults in

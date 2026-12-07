@@ -7,6 +7,7 @@ import SwiftUI
 /// `LibraryView`. `onFinish` triggers the import picker; `onTryDemo`
 /// installs the bundled demo pair (read-along live immediately).
 struct OnboardingView: View {
+    @Environment(\.appTheme) private var theme
     let onFinish: () -> Void
     let onTryDemo: () -> Void
     @State private var page: Int = 0
@@ -26,7 +27,8 @@ struct OnboardingView: View {
 
             footer
         }
-        .background(Theme.canvas)
+        .background(theme.canvas.ignoresSafeArea())
+        .appPresentationSurface(theme)
         .ignoresSafeArea(.keyboard)
     }
 
@@ -40,10 +42,10 @@ struct OnboardingView: View {
                 Text("Echoleaf")
                     .font(.system(size: 32, design: .serif))
                     .fontWeight(.semibold)
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(theme.ink)
                 Text("An audiobook reader that knows where you are in the text. Listen, read, or do both. Mark paragraphs and the audio comes with you.")
                     .font(.system(size: 16, design: .serif))
-                    .foregroundStyle(Theme.inkSoft)
+                    .foregroundStyle(theme.inkSoft)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 32)
             }
@@ -58,10 +60,10 @@ struct OnboardingView: View {
                 Text("How it works")
                     .font(.system(size: 24, design: .serif))
                     .fontWeight(.semibold)
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(theme.ink)
                 Text("Three steps, once per book.")
                     .font(.system(size: 14, design: .serif))
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(theme.inkMuted)
             }
             VStack(spacing: 14) {
                 onboardingCell(n: 1, title: "Attach", body: "Drop in an .epub and the matching .m4b. Both stay on this device.")
@@ -80,16 +82,16 @@ struct OnboardingView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .tracking(1.5)
                 .textCase(.uppercase)
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(theme.accent)
             Text("Your books never leave this device.")
                 .font(.system(size: 24, design: .serif))
                 .fontWeight(.semibold)
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(theme.ink)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 28)
             Text("Transcription, alignment, and notes all happen on this device. There is no account, no upload, no telemetry.")
                 .font(.system(size: 15, design: .serif))
-                .foregroundStyle(Theme.inkSoft)
+                .foregroundStyle(theme.inkSoft)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
                 .padding(.top, 4)
@@ -100,10 +102,10 @@ struct OnboardingView: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.canvasCool)
+            .background(theme.canvasCool)
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
-                    .stroke(Theme.hairline, lineWidth: 1)
+                    .stroke(theme.hairline, lineWidth: 1)
             )
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .padding(.horizontal, 32)
@@ -118,10 +120,10 @@ struct OnboardingView: View {
             Text("You're set.")
                 .font(.system(size: 32, design: .serif))
                 .fontWeight(.semibold)
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(theme.ink)
             Text("Bring an ebook and an audiobook. Echoleaf will pair them on this device.")
                 .font(.system(size: 15, design: .serif))
-                .foregroundStyle(Theme.inkSoft)
+                .foregroundStyle(theme.inkSoft)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
             // Primary CTA: the bundled demo pair is already aligned, so
@@ -129,17 +131,17 @@ struct OnboardingView: View {
             Button(action: onTryDemo) {
                 Text("Try it with a demo book")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Theme.onAccent)
+                    .foregroundStyle(theme.onAccent)
                     .padding(.horizontal, 22)
                     .padding(.vertical, 12)
-                    .background(Theme.accent)
+                    .background(theme.accent)
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
             .padding(.top, 12)
             Text("a ten-minute story, narration already synced")
                 .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(Theme.inkMuted)
+                .foregroundStyle(theme.inkMuted)
             Spacer()
         }
     }
@@ -154,7 +156,7 @@ struct OnboardingView: View {
             .clipShape(RoundedRectangle(cornerRadius: 22))
             .overlay(
                 RoundedRectangle(cornerRadius: 22)
-                    .stroke(Theme.hairlineStrong, lineWidth: 1)
+                    .stroke(theme.hairlineStrong, lineWidth: 1)
             )
             .shadow(color: Color.black.opacity(0.18), radius: 12, x: 0, y: 6)
     }
@@ -164,28 +166,28 @@ struct OnboardingView: View {
             Text("\(n)")
                 .font(.system(size: 14, design: .serif))
                 .fontWeight(.semibold)
-                .foregroundStyle(Theme.onAccent)
+                .foregroundStyle(theme.onAccent)
                 .frame(width: 28, height: 28)
-                .background(Theme.accent)
+                .background(theme.accent)
                 .clipShape(Circle())
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(.system(size: 16, design: .serif))
                     .fontWeight(.semibold)
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(theme.ink)
                 Text(body)
                     .font(.system(size: 13, design: .serif))
-                    .foregroundStyle(Theme.inkSoft)
+                    .foregroundStyle(theme.inkSoft)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.canvasCool)
+        .background(theme.canvasCool)
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(Theme.hairline, lineWidth: 1)
+                .stroke(theme.hairline, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
@@ -194,10 +196,10 @@ struct OnboardingView: View {
         HStack(spacing: 8) {
             Image(systemName: "checkmark")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(theme.accent)
             Text(text)
                 .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(Theme.inkSoft)
+                .foregroundStyle(theme.inkSoft)
         }
     }
 
@@ -206,7 +208,7 @@ struct OnboardingView: View {
             HStack(spacing: 6) {
                 ForEach(0..<totalPages, id: \.self) { idx in
                     Circle()
-                        .fill(idx == page ? Theme.accent : Theme.hairlineStrong)
+                        .fill(idx == page ? theme.accent : theme.hairlineStrong)
                         .frame(width: 6, height: 6)
                 }
             }
@@ -218,12 +220,12 @@ struct OnboardingView: View {
                     } label: {
                         Text("Back")
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Theme.inkSoft)
+                            .foregroundStyle(theme.inkSoft)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
-                            .background(Theme.canvasCool)
+                            .background(theme.canvasCool)
                             .overlay(
-                                Capsule().stroke(Theme.hairline, lineWidth: 1)
+                                Capsule().stroke(theme.hairline, lineWidth: 1)
                             )
                             .clipShape(Capsule())
                     }
@@ -238,10 +240,10 @@ struct OnboardingView: View {
                 } label: {
                     Text(page < totalPages - 1 ? "Continue" : "Import a book")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.onAccent)
+                        .foregroundStyle(theme.onAccent)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
-                        .background(Theme.accent)
+                        .background(theme.accent)
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -249,8 +251,8 @@ struct OnboardingView: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 16)
-        .background(Theme.canvasCool)
-        .overlay(Rectangle().fill(Theme.hairline).frame(height: 1), alignment: .top)
+        .background(theme.canvasCool)
+        .overlay(Rectangle().fill(theme.hairline).frame(height: 1), alignment: .top)
     }
 }
 #endif

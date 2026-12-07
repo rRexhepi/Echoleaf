@@ -5,14 +5,14 @@ struct ReaderTypographySheet: View {
     var preferences: ReaderPreferences
 
     @Environment(\.dismiss) private var dismiss
-    let inheritedScheme: ColorScheme
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.deviceColorScheme) private var deviceScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var sceneScheme: ColorScheme?
     @State private var showCustomTheme = false
     @ScaledMetric(relativeTo: .caption) private var themeLabelSize = 12.0
     @ScaledMetric(relativeTo: .body) private var fontPreviewSize = 17.0
 
-    private var systemScheme: ColorScheme { sceneScheme ?? inheritedScheme }
+    private var systemScheme: ColorScheme { deviceScheme ?? colorScheme }
     private var colors: ReaderPalette { preferences.palette(scheme: systemScheme) }
 
     var body: some View {
@@ -55,7 +55,6 @@ struct ReaderTypographySheet: View {
                 }
             }
         }
-        .background { ReaderSystemAppearanceObserver { sceneScheme = $0 } }
         .sheet(isPresented: $showCustomTheme) {
             ReaderCustomThemeSheet(
                 draft: preferences.customTheme, font: preferences.font, scaledSize: preferences.scaledSize,
