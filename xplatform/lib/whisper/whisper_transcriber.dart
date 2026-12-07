@@ -174,16 +174,22 @@ class WhisperTranscriber {
     }
 
     final existing = _activeDownloads[model];
-    if (existing != null) {
+    if (existing != null && !existing.isCancelled) {
       yield* existing.subscribe();
       return;
     }
 
-    final download = _ActiveDownload(
+    late final _ActiveDownload download;
+    download = _ActiveDownload(
       initialProgress: TranscribeProgress(
         'Downloading ${model.modelName} model…',
         fraction: 0.0,
       ),
+      onCancel: () {
+        if (identical(_activeDownloads[model], download)) {
+          _activeDownloads.remove(model);
+        }
+      },
     );
     _activeDownloads[model] = download;
     unawaited(_runSharedDownload(model, download));
@@ -194,13 +200,38 @@ class WhisperTranscriber {
     TranscriptionModel model,
     _ActiveDownload download,
   ) async {
+    StreamSubscription<TranscribeProgress>? sub;
     try {
-      await for (final progress in _downloadModelOnce(model)) {
-        download.emit(progress);
+      final done = Completer<void>();
+      sub = _downloadModelOnce(
+        model,
+        cancelSignal: download.cancelSignal,
+      ).listen(
+        download.emit,
+        onError: (Object error, StackTrace stackTrace) {
+          if (!done.isCompleted) done.completeError(error, stackTrace);
+        },
+        onDone: () {
+          if (!done.isCompleted) done.complete();
+        },
+        cancelOnError: true,
+      );
+      unawaited(
+        download.cancelSignal.then((_) async {
+          try {
+            await sub?.cancel();
+          } catch (_) {}
+          if (!done.isCompleted) done.complete();
+        }),
+      );
+      await done.future;
+      if (!download.isCancelled) {
+        download.complete();
       }
-      download.complete();
     } catch (error, stackTrace) {
-      download.fail(error, stackTrace);
+      if (!download.isCancelled) {
+        download.fail(error, stackTrace);
+      }
     } finally {
       if (identical(_activeDownloads[model], download)) {
         _activeDownloads.remove(model);
@@ -209,9 +240,13 @@ class WhisperTranscriber {
   }
 
   Stream<TranscribeProgress> _downloadModelOnce(
-    TranscriptionModel model,
-  ) async* {
+    TranscriptionModel model, {
+    Future<void>? cancelSignal,
+  }) async* {
+    var cancelled = false;
+    cancelSignal?.then((_) => cancelled = true);
     final dir = await _modelDir(model);
+    if (cancelled) return;
     final files = model.fileNames;
     final huggingFaceRoot = _downloadRoot(model);
     final stagingDir = await dir.createTemp('.download-');
@@ -228,6 +263,7 @@ class WhisperTranscriber {
           stagingDir,
           files,
           huggingFaceRoot,
+          cancelSignal: cancelSignal,
         );
         return;
       }
@@ -236,10 +272,19 @@ class WhisperTranscriber {
       // is meaningful. If a HEAD fails we still proceed; the bar just runs
       // indeterminate until that file finishes.
       final client = HttpClient();
+      unawaited(
+        cancelSignal?.then((_) {
+          cancelled = true;
+          try {
+            client.close(force: true);
+          } catch (_) {}
+        }),
+      );
       try {
         var totalBytes = 0;
         final sizes = <String, int>{};
         for (final name in files) {
+          if (cancelled) return;
           final req = await client.headUrl(Uri.parse('$huggingFaceRoot/$name'));
           final resp = await req.close();
           final len =
@@ -254,12 +299,17 @@ class WhisperTranscriber {
 
         var written = 0;
         for (final name in files) {
+          if (cancelled) return;
           final dest = File('${dir.path}/$name');
           final tmp = File('${stagingDir.path}/$name');
 
           final uri = Uri.parse('$huggingFaceRoot/$name');
           final req = await client.getUrl(uri);
           final resp = await req.close();
+          if (cancelled) {
+            await resp.drain<void>();
+            return;
+          }
           if (resp.statusCode != HttpStatus.ok) {
             await resp.drain<void>();
             throw HttpException(
@@ -276,6 +326,7 @@ class WhisperTranscriber {
           final sink = tmp.openWrite();
           try {
             await for (final chunk in resp) {
+              if (cancelled) break;
               sink.add(chunk);
               fileWritten += chunk.length;
               written += chunk.length;
@@ -289,8 +340,10 @@ class WhisperTranscriber {
             await sink.close();
           } catch (_) {
             await sink.close();
+            if (cancelled) return;
             rethrow;
           }
+          if (cancelled) return;
           if (fileWritten == 0 ||
               (expectedLen != null && fileWritten != expectedLen)) {
             throw HttpException(
@@ -302,9 +355,11 @@ class WhisperTranscriber {
           await tmp.rename(dest.path);
         }
 
-        yield const TranscribeProgress('Model ready.', fraction: 1.0);
+        if (!cancelled) {
+          yield const TranscribeProgress('Model ready.', fraction: 1.0);
+        }
       } finally {
-        client.close(force: false);
+        client.close(force: cancelled);
       }
     } finally {
       try {
@@ -334,20 +389,47 @@ class WhisperTranscriber {
     Directory dir,
     Directory stagingDir,
     List<String> files,
-    String huggingFaceRoot,
-  ) async* {
+    String huggingFaceRoot, {
+    Future<void>? cancelSignal,
+  }) async* {
+    var cancelled = false;
+    Process? activeProcess;
+    unawaited(
+      cancelSignal?.then((_) {
+        cancelled = true;
+        try {
+          activeProcess?.kill(ProcessSignal.sigterm);
+        } catch (_) {}
+      }),
+    );
+
     final sizes = <String, int>{};
     var totalBytes = 0;
     for (final name in files) {
-      final r = await Process.run('curl.exe', [
+      if (cancelled) return;
+      final headProcess = await Process.start('curl.exe', [
         '-sIL',
         '--max-time',
         '30',
         '$huggingFaceRoot/$name',
       ]);
-      final len = r.exitCode == 0
-          ? parseFinalContentLength(r.stdout.toString())
-          : 0;
+      activeProcess = headProcess;
+      if (cancelled) {
+        try {
+          headProcess.kill(ProcessSignal.sigterm);
+        } catch (_) {}
+        return;
+      }
+      final stdoutFuture = headProcess.stdout.transform(utf8.decoder).join();
+      final stderrFuture = headProcess.stderr.drain<void>();
+      final exitCode = await headProcess.exitCode;
+      final stdoutText = await stdoutFuture;
+      await stderrFuture;
+      if (identical(activeProcess, headProcess)) {
+        activeProcess = null;
+      }
+      if (cancelled) return;
+      final len = exitCode == 0 ? parseFinalContentLength(stdoutText) : 0;
       if (len > 0) {
         sizes[name] = len;
         totalBytes += len;
@@ -356,6 +438,7 @@ class WhisperTranscriber {
 
     var written = 0;
     for (final name in files) {
+      if (cancelled) return;
       final dest = File('${dir.path}/$name');
       final tmp = File('${stagingDir.path}/$name');
 
@@ -367,6 +450,13 @@ class WhisperTranscriber {
         tmp.path,
         '$huggingFaceRoot/$name',
       ]);
+      activeProcess = process;
+      if (cancelled) {
+        try {
+          process.kill(ProcessSignal.sigterm);
+        } catch (_) {}
+        return;
+      }
       final stderrBuf = StringBuffer();
       process.stderr.transform(utf8.decoder).listen(stderrBuf.write);
       final exitFuture = process.exitCode;
@@ -374,8 +464,9 @@ class WhisperTranscriber {
       // ignore: unawaited_futures
       exitFuture.whenComplete(() => done = true);
 
-      while (!done) {
+      while (!done && !cancelled) {
         await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (cancelled) break;
         if (tmp.existsSync() && totalBytes > 0) {
           final cur = base + tmp.lengthSync();
           yield TranscribeProgress(
@@ -385,7 +476,15 @@ class WhisperTranscriber {
         }
       }
 
+      if (cancelled) {
+        try {
+          process.kill(ProcessSignal.sigterm);
+        } catch (_) {}
+        return;
+      }
       final code = await exitFuture;
+      activeProcess = null;
+      if (cancelled) return;
       if (code != 0) {
         throw Exception(
           'curl failed for $name (exit $code): ${stderrBuf.toString().trim()}',
@@ -404,7 +503,9 @@ class WhisperTranscriber {
       await tmp.rename(dest.path);
     }
 
-    yield const TranscribeProgress('Model ready.', fraction: 1.0);
+    if (!cancelled) {
+      yield const TranscribeProgress('Model ready.', fraction: 1.0);
+    }
   }
 
   /// Parses `Content-Length` strictly from the final HTTP response header
@@ -738,13 +839,18 @@ class WhisperTranscriber {
     File audio, {
     TranscriptionModel model = TranscriptionModel.standard,
     TranscriptionPerformance? performance,
+    Future<void>? cancelSignal,
   }) async {
+    var cancelled = false;
+    unawaited(cancelSignal?.then((_) => cancelled = true));
     final wavPath = await _toWav(audio);
     try {
+      if (cancelled) return const [];
       return await _transcribeWav(
         wavPath,
         model: model,
         performance: performance,
+        cancelSignal: cancelSignal,
       );
     } finally {
       if (wavPath != audio.path) {
@@ -779,29 +885,111 @@ class WhisperTranscriber {
     TranscriptionPerformance? performance,
     int chunkSeconds = 28,
     int overlapSeconds = 2,
-  }) async* {
-    yield const TranscribeProgress('Preparing audio…', fraction: 0);
+  }) {
+    final cancelCompleter = Completer<void>();
+    final finished = Completer<void>();
+    late final StreamController<TranscribeProgress> controller;
 
-    final totalSeconds = await _probeDurationSeconds(audio);
-    if (totalSeconds <= 0 || totalSeconds <= chunkSeconds.toDouble()) {
-      yield const TranscribeProgress('Transcribing audiobook…', fraction: null);
-      final words = await transcribe(
-        audio,
-        model: model,
-        performance: performance,
-      );
-      yield TranscribeProgress('Transcribed.', fraction: 1.0, words: words);
-      return;
+    void emit(TranscribeProgress progress) {
+      if (!cancelCompleter.isCompleted && !controller.isClosed) {
+        controller.add(progress);
+      }
     }
 
-    yield* _transcribeStreaming(
-      audio,
-      model: model,
-      performance: performance,
-      totalSeconds: totalSeconds,
-      chunkSeconds: chunkSeconds,
-      overlapSeconds: overlapSeconds,
+    Future<void> run() async {
+      StreamSubscription<TranscribeProgress>? streamingSub;
+      try {
+        emit(const TranscribeProgress('Preparing audio…', fraction: 0));
+        if (cancelCompleter.isCompleted) return;
+
+        final totalSeconds = await _raceCancel(
+          _probeDurationSeconds(audio),
+          cancelCompleter.future,
+        );
+        if (totalSeconds == null || cancelCompleter.isCompleted) return;
+
+        if (totalSeconds <= 0 || totalSeconds <= chunkSeconds.toDouble()) {
+          emit(
+            const TranscribeProgress('Transcribing audiobook…', fraction: null),
+          );
+          final words = await transcribe(
+            audio,
+            model: model,
+            performance: performance,
+            cancelSignal: cancelCompleter.future,
+          );
+          if (cancelCompleter.isCompleted) return;
+          emit(TranscribeProgress('Transcribed.', fraction: 1.0, words: words));
+          return;
+        }
+
+        final streamDone = Completer<void>();
+        streamingSub = _transcribeStreaming(
+          audio,
+          model: model,
+          performance: performance,
+          totalSeconds: totalSeconds,
+          chunkSeconds: chunkSeconds,
+          overlapSeconds: overlapSeconds,
+          cancelSignal: cancelCompleter.future,
+        ).listen(
+          emit,
+          onError: (Object error, StackTrace stackTrace) {
+            if (!streamDone.isCompleted) {
+              streamDone.completeError(error, stackTrace);
+            }
+          },
+          onDone: () {
+            if (!streamDone.isCompleted) streamDone.complete();
+          },
+          cancelOnError: true,
+        );
+        unawaited(
+          cancelCompleter.future.then((_) async {
+            final sub = streamingSub;
+            streamingSub = null;
+            if (sub != null) {
+              try {
+                await sub.cancel();
+              } catch (_) {}
+            }
+            if (!streamDone.isCompleted) streamDone.complete();
+          }),
+        );
+        await streamDone.future;
+      } catch (error, stackTrace) {
+        if (!cancelCompleter.isCompleted && !controller.isClosed) {
+          controller.addError(error, stackTrace);
+        }
+      } finally {
+        final sub = streamingSub;
+        streamingSub = null;
+        if (sub != null) {
+          try {
+            await sub.cancel();
+          } catch (_) {}
+        }
+        if (!finished.isCompleted) {
+          finished.complete();
+        }
+        if (!controller.isClosed) {
+          unawaited(controller.close());
+        }
+      }
+    }
+
+    controller = StreamController<TranscribeProgress>(
+      onListen: () {
+        unawaited(run());
+      },
+      onCancel: () {
+        if (!cancelCompleter.isCompleted) {
+          cancelCompleter.complete();
+        }
+        return finished.future;
+      },
     );
+    return controller.stream;
   }
 
   /// Streaming path: one decode source for the whole file, raw PCM
@@ -814,14 +1002,15 @@ class WhisperTranscriber {
     required double totalSeconds,
     required int chunkSeconds,
     required int overlapSeconds,
-  }) async* {
+    Future<void>? cancelSignal,
+  }) {
     const sampleRate = 16000;
     final runner = FfmpegRunner.instance;
     Process? proc;
     StreamSubscription<String>? stderrSub;
     final stderrBuf = StringBuffer();
 
-    yield* _transcribePcmStream(
+    return _transcribePcmStream(
       (config) async {
         if (runner.useNativeAndroid) {
           return runner.startNativeStream(
@@ -853,6 +1042,7 @@ class WhisperTranscriber {
       totalSeconds: totalSeconds,
       chunkSeconds: chunkSeconds,
       overlapSeconds: overlapSeconds,
+      cancelSignal: cancelSignal,
       onCompleted: (allWords) async {
         if (proc != null) {
           final code = await proc!.exitCode;
@@ -901,10 +1091,20 @@ class WhisperTranscriber {
     required double totalSeconds,
     required int chunkSeconds,
     required int overlapSeconds,
+    Future<void>? cancelSignal,
     Future<void> Function(List<AudioWord> allWords)? onCompleted,
     Future<void> Function()? onCleanup,
   }) {
     final cancelCompleter = Completer<void>();
+    if (cancelSignal != null) {
+      unawaited(
+        cancelSignal.then((_) {
+          if (!cancelCompleter.isCompleted) {
+            cancelCompleter.complete();
+          }
+        }),
+      );
+    }
     final finished = Completer<void>();
     late final StreamController<TranscribeProgress> controller;
 
@@ -1017,8 +1217,12 @@ class WhisperTranscriber {
 
             while (pending.length > maxInFlight &&
                 !cancelCompleter.isCompleted) {
-              final c = await _drainOldestPending(pending, allWords);
-              if (cancelCompleter.isCompleted) break;
+              final c = await _drainOldestPendingOrCancel(
+                pending,
+                allWords,
+                cancelCompleter.future,
+              );
+              if (c == null || cancelCompleter.isCompleted) break;
               emit(
                 _progressFor(
                   c,
@@ -1042,8 +1246,12 @@ class WhisperTranscriber {
         }
 
         while (pending.isNotEmpty && !cancelCompleter.isCompleted) {
-          final c = await _drainOldestPending(pending, allWords);
-          if (cancelCompleter.isCompleted) break;
+          final c = await _drainOldestPendingOrCancel(
+            pending,
+            allWords,
+            cancelCompleter.future,
+          );
+          if (c == null || cancelCompleter.isCompleted) break;
           emit(
             _progressFor(
               c,
@@ -1117,20 +1325,27 @@ class WhisperTranscriber {
     return controller.stream;
   }
 
-  Future<_PendingChunk> _drainOldestPending(
+  Future<_PendingChunk?> _drainOldestPendingOrCancel(
     List<_PendingChunk> pending,
     List<AudioWord> allWords,
+    Future<void> cancelFuture,
   ) async {
-    final c = pending.removeAt(0);
-    final words = await c.future;
+    final head = pending.first;
+    final words = await _raceCancel(head.future, cancelFuture);
+    if (words == null) {
+      // Leave `head` in `pending` so `finally` awaits its clean worker drain
+      // after immediately tearing down ffmpeg / pcmIter.
+      return null;
+    }
+    pending.removeAt(0);
     _appendWithOverlapDedup(
       allWords,
       words,
-      chunkStartTime: c.chunkStartTime,
-      overlapEndGlobalTime: c.overlapEndGlobalTime,
-      isFirstChunk: c.isFirstChunk,
+      chunkStartTime: head.chunkStartTime,
+      overlapEndGlobalTime: head.overlapEndGlobalTime,
+      isFirstChunk: head.isFirstChunk,
     );
-    return c;
+    return head;
   }
 
   TranscribeProgress _progressFor(
@@ -1154,9 +1369,15 @@ class WhisperTranscriber {
     int sampleRate, {
     TranscriptionModel model = TranscriptionModel.standard,
     TranscriptionPerformance? performance,
+    Future<void>? cancelSignal,
   }) async {
-    final acquired = await _acquirePool(model, performance: performance);
-    final (managedPool, pool, _) = acquired!;
+    final acquired = await _acquirePool(
+      model,
+      performance: performance,
+      cancelSignal: cancelSignal,
+    );
+    if (acquired == null) return const [];
+    final (managedPool, pool, _) = acquired;
     try {
       return await pool.transcribe(samples, sampleRate);
     } finally {
@@ -1171,6 +1392,7 @@ class WhisperTranscriber {
     String wavPath, {
     required TranscriptionModel model,
     TranscriptionPerformance? performance,
+    Future<void>? cancelSignal,
   }) async {
     _ensureBindingsInitialized();
     final wave = so.readWave(wavPath);
@@ -1182,6 +1404,7 @@ class WhisperTranscriber {
       wave.sampleRate,
       model: model,
       performance: performance,
+      cancelSignal: cancelSignal,
     );
   }
 
@@ -1368,19 +1591,33 @@ class _ManagedPool {
 }
 
 class _ActiveDownload {
-  _ActiveDownload({required TranscribeProgress initialProgress})
-    : _latestProgress = initialProgress;
+  _ActiveDownload({
+    required TranscribeProgress initialProgress,
+    VoidCallback? onCancel,
+  }) : _latestProgress = initialProgress,
+       _onCancel = onCancel;
 
   TranscribeProgress _latestProgress;
+  final VoidCallback? _onCancel;
   final Set<StreamController<TranscribeProgress>> _subscribers = {};
+  final Completer<void> _cancelCompleter = Completer<void>();
+  bool _hadSubscriber = false;
   bool _done = false;
   Object? _error;
   StackTrace? _stackTrace;
+
+  Future<void> get cancelSignal => _cancelCompleter.future;
+  bool get isCancelled => _cancelCompleter.isCompleted;
 
   Stream<TranscribeProgress> subscribe() {
     late final StreamController<TranscribeProgress> controller;
     controller = StreamController<TranscribeProgress>(
       onListen: () {
+        if (_cancelCompleter.isCompleted) {
+          unawaited(controller.close());
+          return;
+        }
+        _hadSubscriber = true;
         controller.add(_latestProgress);
         if (_done) {
           if (_error != null) {
@@ -1393,6 +1630,13 @@ class _ActiveDownload {
       },
       onCancel: () {
         _subscribers.remove(controller);
+        if (_hadSubscriber &&
+            _subscribers.isEmpty &&
+            !_done &&
+            !_cancelCompleter.isCompleted) {
+          _cancelCompleter.complete();
+          _onCancel?.call();
+        }
       },
     );
     return controller.stream;

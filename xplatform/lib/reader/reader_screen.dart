@@ -35,6 +35,8 @@ import '../whisper/transcription_model.dart';
 import '../whisper/whisper_config.dart';
 import '../widgets/app_dialog.dart';
 import '../widgets/app_file_io.dart';
+import 'alignment_notice_host.dart';
+import 'alignment_progress_screen.dart';
 import 'audio_sheet.dart';
 import 'curl_page_view.dart';
 import 'page_turn_mode.dart';
@@ -44,6 +46,7 @@ import 'read_along_tracker.dart';
 import 'reader_layout.dart';
 import 'reader_settings.dart';
 import 'reader_settings_sheet.dart';
+import 'reader_theme.dart';
 
 part 'reader_widgets.dart';
 part 'reader_scroll.dart';
@@ -191,13 +194,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _activeSelectionTokens.isNotEmpty || _paragraphMenuOpen;
   bool _aligning = false;
   bool _audioOperationInProgress = false;
-  // First-run alignment shows a fullscreen overlay (matches iOS
-  // `alignmentFullscreen`). Dismissing it via "Continue in background"
-  // leaves the inline `_AlignBanner` running.
-  bool _showAlignFullscreen = false;
   AlignStage? _alignStage;
-  // LibraryStore owns the job; we just hold the local subscription.
+  AlignmentJob? _alignJob;
+  // LibraryStore owns the job; we hold the local subscription + store listener.
   StreamSubscription<AlignStage>? _alignSub;
+  int _lastObservedAlignmentRevision = -1;
   Timer? _progressTimer;
   late final AppLifecycleListener _lifecycleListener;
   bool _chromeShown = false;
@@ -322,9 +323,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     _loadInitialAudioState();
     unawaited(_loadReaderPresentation());
+    _lastObservedAlignmentRevision = widget.store.alignmentRevision;
+    widget.store.addListener(_onStoreChanged);
     final existing = widget.store.alignmentJobFor(_book.id);
     if (existing != null && !existing.isCompleted) {
-      _attachToAlignmentJob(existing, showFullscreen: false);
+      _attachToAlignmentJob(existing);
     }
     _progressTimer =
         Timer.periodic(const Duration(seconds: 2), (_) => _persistProgress());
@@ -549,6 +552,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   @override
   void dispose() {
+    widget.store.removeListener(_onStoreChanged);
     activeReaderSettings.removeListener(_onReaderSettingsChanged);
     _readAlongPosSub?.cancel();
     _coordinator?.removeListener(_onCoordinatorChanged);
@@ -558,6 +562,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _lifecycleListener.dispose();
     unawaited(_persistProgress());
     _alignSub?.cancel();
+    _alignJob = null;
     _pageController.dispose();
     _scrollState.dispose();
     if (_ownsPlayer) _player.dispose();
@@ -1606,12 +1611,62 @@ class _ReaderScreenState extends State<ReaderScreen> {
     ];
   }
 
-  void _showAudioMessage(String message) {
-    if (mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
+  void _onStoreChanged() {
+    if (!mounted) return;
+    final activeJob = widget.store.alignmentJobFor(_book.id);
+    if (activeJob != null &&
+        !activeJob.isCompleted &&
+        !identical(activeJob, _alignJob)) {
+      _attachToAlignmentJob(activeJob);
     }
+    final rev = widget.store.alignmentRevision;
+    if (rev != _lastObservedAlignmentRevision) {
+      _lastObservedAlignmentRevision = rev;
+      unawaited(_reloadAlignmentAfterStoreChange());
+    }
+  }
+
+  Future<void> _reloadAlignmentAfterStoreChange() async {
+    final fresh = widget.store.latestBook(_book);
+    if (fresh.alignmentPath == null) {
+      if (!mounted) return;
+      if (_alignment != null || !identical(_book, fresh)) {
+        setState(() {
+          _book = fresh;
+          _alignment = null;
+        });
+        _rebuildTracker(allowFollow: false);
+      }
+      return;
+    }
+    try {
+      final map = await widget.store.loadAlignment(fresh);
+      if (!mounted) return;
+      setState(() {
+        _book = fresh;
+        _alignment = map;
+      });
+      _rebuildTracker(allowFollow: true);
+    } catch (_) {}
+  }
+
+  void _showAudioMessage(
+    String message, {
+    String? actionLabel,
+    VoidCallback? onAction,
+  }) {
+    if (!mounted) return;
+    final palette = resolveCurrentReaderPalette(context);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        buildReaderSnackBar(
+          palette: palette,
+          message: message,
+          actionLabel: actionLabel,
+          onAction: onAction,
+        ),
+      );
   }
 
   Future<void> _performAudioAction(
@@ -1665,6 +1720,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
             title: 'Stitch ${ordered.length} files into one audiobook?',
             message: listing,
             confirmLabel: 'Stitch in this order',
+            palette: resolveCurrentReaderPalette(context),
           );
           if (!confirmed || !mounted) return;
           updated = await widget.store.attachAudioParts(_book, ordered);
@@ -1775,49 +1831,72 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _showAudioMessage('An audio sync operation is already in progress.');
       return;
     }
+    final palette = resolveCurrentReaderPalette(context);
     final job = widget.store.startAlignment(
       _book,
       choice: choice,
       model: model,
       performance: performance,
+      notificationAccentColor: palette.accent.toARGB32(),
     );
-    // First-run shows the fullscreen overlay; re-aligns surface inline
-    // since the user is already in the middle of reading.
-    _attachToAlignmentJob(job, showFullscreen: _alignment == null);
+    _attachToAlignmentJob(job);
+    if (!mounted || job.isCompleted) return;
+    unawaited(
+      openAlignmentProgressScreen(
+        context: context,
+        store: widget.store,
+        book: _book,
+        job: job,
+      ),
+    );
   }
 
-  void _attachToAlignmentJob(AlignmentJob job, {required bool showFullscreen}) {
+  void _openAlignmentProgress() {
+    final job = _alignJob ?? widget.store.alignmentJobFor(_book.id);
+    if (job == null || job.isCompleted || !mounted) return;
+    unawaited(
+      openAlignmentProgressScreen(
+        context: context,
+        store: widget.store,
+        book: _book,
+        job: job,
+      ),
+    );
+  }
+
+  void _cancelAlignment() {
+    unawaited(widget.store.cancelAlignment(_book.id));
+  }
+
+  void _attachToAlignmentJob(AlignmentJob job) {
     _alignSub?.cancel();
+    _alignJob = job;
     setState(() {
       _aligning = !job.isCompleted;
-      _showAlignFullscreen = showFullscreen;
       _alignStage = job.lastStage;
     });
     _alignSub = job.stream.listen(
       (stage) {
-        if (!mounted) return;
+        if (!mounted || !identical(_alignJob, job)) return;
         setState(() => _alignStage = stage);
       },
       onError: (Object e, StackTrace st) {
         debugPrint('alignment error: $e\n$st');
-        if (!mounted) return;
+        if (!mounted || !identical(_alignJob, job)) return;
         setState(() {
           _aligning = false;
-          _showAlignFullscreen = false;
+          _alignJob = null;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Alignment failed: $e'),
-            action: SnackBarAction(
-              label: 'Retry',
-              onPressed: () =>
-                  _runAlign(model: job.model, performance: job.performance),
-            ),
-          ),
-        );
       },
       onDone: () async {
-        if (!mounted || job.failed) return;
+        if (!mounted || !identical(_alignJob, job)) return;
+        if (job.failed || job.isCancelled) {
+          setState(() {
+            _aligning = false;
+            _alignJob = null;
+          });
+          return;
+        }
         final fresh = widget.store.latestBook(_book);
         AlignmentMap? map;
         try {
@@ -1826,7 +1905,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           if (!mounted) return;
           setState(() {
             _aligning = false;
-            _showAlignFullscreen = false;
+            _alignJob = null;
           });
           _showAudioMessage('Could not load sync. $error');
           return;
@@ -1836,32 +1915,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
           _book = fresh;
           _alignment = map;
           _aligning = false;
-          _showAlignFullscreen = false;
+          _alignJob = null;
         });
         _rebuildTracker(allowFollow: true);
-        // Visible completion feedback. Without this the fullscreen
-        // dismisses and the reader looks identical to before so the user
-        // can't tell anything happened. Distinguish 0-anchor outcomes
-        // (audio/text mismatch) from real success — "Play from here"
-        // silently does nothing when there are no anchors.
-        final wordCount = map?.words.length ?? 0;
-        final messenger = ScaffoldMessenger.of(context);
-        if (wordCount == 0) {
-          messenger.showSnackBar(SnackBar(
-            content: const Text(
-                "Alignment finished but no anchors landed. The audiobook may not match this EPUB."),
-            action: SnackBarAction(
-              label: 'Retry',
-              onPressed: () =>
-                  _runAlign(model: job.model, performance: job.performance),
-            ),
-          ));
-        } else {
-          messenger.showSnackBar(SnackBar(
-            content: Text(
-                'Alignment complete · $wordCount paragraph anchors synced'),
-          ));
-        }
       },
     );
   }
@@ -1897,15 +1953,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
     await _player.play();
   }
 
-  void _showChapters([BuildContext? ctx]) => showReaderChapterSheet(
+  void _showChapters([BuildContext? ctx, ReaderPalette? palette]) =>
+      showReaderChapterSheet(
         context: ctx ?? context,
         book: _book,
         annotations: _annotations,
         currentSegmentIndex: _segmentIndex,
         onPickChapter: _goToSegment,
+        palette: palette ?? resolveCurrentReaderPalette(context),
       );
 
-  void _openContents(BuildContext themedCtx) {
+  void _openContents(BuildContext themedCtx, [ReaderPalette? palette]) {
     final width = MediaQuery.sizeOf(themedCtx).width;
     if (!isMobile && width >= 520) {
       if (_railExpanded && _railTab == ReaderSidebarTab.chapters) {
@@ -1915,109 +1973,117 @@ class _ReaderScreenState extends State<ReaderScreen> {
       }
       return;
     }
-    _showChapters(themedCtx);
+    _showChapters(themedCtx, palette);
   }
 
   void _showOverflowMenu([BuildContext? ctx, ReaderPalette? palette]) {
     final modalCtx = ctx ?? context;
-    final activePalette =
-        palette ??
-        activeReaderSettings.value.resolvePalette(
-          MediaQuery.platformBrightnessOf(context),
-        );
+    final activePalette = palette ?? resolveCurrentReaderPalette(context);
+    final readerTheme = buildReaderThemeData(
+      activePalette,
+      platform: Theme.of(context).platform,
+    );
     showModalBottomSheet<void>(
       context: modalCtx,
       backgroundColor: activePalette.background,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: activePalette.line),
+      ),
       builder: (sheet) {
         final ink = activePalette.ink;
-        final inkSoft = activePalette.ink.withValues(alpha: 0.8);
+        final inkSoft = readerInkSoft(activePalette);
         final muted = activePalette.muted;
         final accent = activePalette.accent;
-        return SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              ListTile(
-                leading: Icon(Icons.bookmarks_outlined, color: inkSoft),
-                title: Text('All annotations', style: TextStyle(color: ink)),
-                trailing: Text(
-                  '${_annotations.items.length}',
-                  style: TextStyle(color: muted),
-                ),
-                onTap: () {
-                  Navigator.of(sheet).pop();
-                  _showAnnotations(modalCtx);
-                },
-              ),
-              ListTile(
-                leading: Icon(Icons.headphones_outlined, color: inkSoft),
-                title: Text(
-                  _book.audioPath == null
-                      ? 'Attach audiobook'
-                      : _showSwitchToAudioBar
-                      ? 'Play this audiobook'
-                      : 'Audio controls',
-                  style: TextStyle(color: ink),
-                ),
-                onTap: () {
-                  Navigator.of(sheet).pop();
-                  if (_book.audioPath == null) {
-                    _attachAudio();
-                  } else if (_showSwitchToAudioBar) {
-                    unawaited(_activateThisBookAudio());
-                  } else {
-                    _showAudioSheet(modalCtx, activePalette);
-                  }
-                },
-              ),
-              ..._buildAlignmentActionTiles(
-                sheet: sheet,
-                accent: accent,
-                muted: muted,
-              ),
-              if (_book.audioPath != null && _alignment != null)
+        return Theme(
+          data: readerTheme,
+          child: SafeArea(
+            key: const ValueKey<String>('reader_overflow_menu_sheet'),
+            child: ListView(
+              shrinkWrap: true,
+              children: [
                 ListTile(
-                  leading: Icon(Icons.ios_share, color: inkSoft),
+                  leading: Icon(Icons.bookmarks_outlined, color: inkSoft),
+                  title: Text('All annotations', style: TextStyle(color: ink)),
+                  trailing: Text(
+                    '${_annotations.items.length}',
+                    style: TextStyle(color: muted),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheet).pop();
+                    _showAnnotations(modalCtx, activePalette);
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.headphones_outlined, color: inkSoft),
                   title: Text(
-                    'Export sync backup',
+                    _book.audioPath == null
+                        ? 'Attach audiobook'
+                        : _showSwitchToAudioBar
+                        ? 'Play this audiobook'
+                        : 'Audio controls',
                     style: TextStyle(color: ink),
                   ),
-                  onTap: _audioActionsBusy
-                      ? null
-                      : () {
-                          Navigator.of(sheet).pop();
-                          _exportSyncBackup();
-                        },
+                  onTap: () {
+                    Navigator.of(sheet).pop();
+                    if (_book.audioPath == null) {
+                      _attachAudio();
+                    } else if (_showSwitchToAudioBar) {
+                      unawaited(_activateThisBookAudio());
+                    } else {
+                      _showAudioSheet(modalCtx, activePalette);
+                    }
+                  },
                 ),
-              if (_book.audioPath != null)
-                ListTile(
-                  leading: Icon(Icons.file_open_outlined, color: inkSoft),
-                  title: Text(
-                    'Import sync backup',
-                    style: TextStyle(color: ink),
+                ..._buildAlignmentActionTiles(
+                  sheet: sheet,
+                  accent: accent,
+                  muted: muted,
+                ),
+                if (_book.audioPath != null && _alignment != null)
+                  ListTile(
+                    leading: Icon(Icons.ios_share, color: inkSoft),
+                    title: Text(
+                      'Export sync backup',
+                      style: TextStyle(color: ink),
+                    ),
+                    onTap: _audioActionsBusy
+                        ? null
+                        : () {
+                            Navigator.of(sheet).pop();
+                            _exportSyncBackup();
+                          },
                   ),
-                  onTap: _audioActionsBusy
-                      ? null
-                      : () {
-                          Navigator.of(sheet).pop();
-                          _importSyncBackup();
-                        },
-                ),
-              if (_book.audioPath != null)
-                ListTile(
-                  leading: Icon(Icons.swap_horiz, color: inkSoft),
-                  title: Text(
-                    'Replace audiobook…',
-                    style: TextStyle(color: ink),
+                if (_book.audioPath != null)
+                  ListTile(
+                    leading: Icon(Icons.file_open_outlined, color: inkSoft),
+                    title: Text(
+                      'Import sync backup',
+                      style: TextStyle(color: ink),
+                    ),
+                    onTap: _audioActionsBusy
+                        ? null
+                        : () {
+                            Navigator.of(sheet).pop();
+                            _importSyncBackup();
+                          },
                   ),
-                  onTap: _audioActionsBusy
-                      ? null
-                      : () {
-                          Navigator.of(sheet).pop();
-                          _attachAudio();
-                        },
-                ),
-            ],
+                if (_book.audioPath != null)
+                  ListTile(
+                    leading: Icon(Icons.swap_horiz, color: inkSoft),
+                    title: Text(
+                      'Replace audiobook…',
+                      style: TextStyle(color: ink),
+                    ),
+                    onTap: _audioActionsBusy
+                        ? null
+                        : () {
+                            Navigator.of(sheet).pop();
+                            _attachAudio();
+                          },
+                  ),
+              ],
+            ),
           ),
         );
       },
@@ -2026,6 +2092,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   void _showAudioSheet([BuildContext? ctx, ReaderPalette? palette]) {
     final modalCtx = ctx ?? context;
+    final activePalette = palette ?? resolveCurrentReaderPalette(context);
     showModalBottomSheet<void>(
       context: modalCtx,
       backgroundColor: Colors.transparent,
@@ -2035,7 +2102,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         book: _book,
         hasAlignment: _alignment != null,
         isAligning: _aligning,
-        palette: palette,
+        palette: activePalette,
         onAlign: () {
           Navigator.of(sheet).pop();
           _runAlign();
@@ -2044,19 +2111,29 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
-  void _showAnnotations([BuildContext? ctx]) {
+  void _showAnnotations([BuildContext? ctx, ReaderPalette? palette]) {
+    final modalCtx = ctx ?? context;
+    final activePalette = palette ?? resolveCurrentReaderPalette(context);
+    final readerTheme = buildReaderThemeData(
+      activePalette,
+      platform: Theme.of(context).platform,
+    );
     showModalBottomSheet<void>(
-      context: ctx ?? context,
+      context: modalCtx,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (sheet) => _AnnotationsSheet(
-        annotations: _annotations,
-        book: _book,
-        onJumpTo: (a) {
-          Navigator.of(sheet).pop();
-          final i = _book.segments.indexWhere((s) => s.id == a.segmentId);
-          if (i >= 0) _goToSegment(i);
-        },
+      builder: (sheet) => Theme(
+        data: readerTheme,
+        child: _AnnotationsSheet(
+          annotations: _annotations,
+          book: _book,
+          palette: activePalette,
+          onJumpTo: (a) {
+            Navigator.of(sheet).pop();
+            final i = _book.segments.indexWhere((s) => s.id == a.segmentId);
+            if (i >= 0) _goToSegment(i);
+          },
+        ),
       ),
     );
   }
@@ -2166,17 +2243,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
         return;
       case _ParaActionType.playNeedsAlign:
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text(
-                'Run audio alignment first to play from a specific paragraph.'),
-            action: _book.audioPath == null
-                ? null
-                : SnackBarAction(
-                    label: 'Align now',
-                    onPressed: _runAlign,
-                  ),
-          ),
+        _showAudioMessage(
+          'Run audio alignment first to play from a specific paragraph.',
+          actionLabel: _book.audioPath == null ? null : 'Align now',
+          onAction: _book.audioPath == null ? null : _runAlign,
         );
         return;
       case _ParaActionType.remove:
@@ -2263,40 +2333,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Future<String?> _promptForNote({String? initial}) {
-    final controller = TextEditingController(text: initial ?? '');
+    final palette = resolveCurrentReaderPalette(context);
+    final readerTheme = buildReaderThemeData(
+      palette,
+      platform: Theme.of(context).platform,
+    );
     return showDialog<String>(
       context: context,
-      builder: (dialog) {
-        final colors = dialog.colors;
-        return AlertDialog(
-          backgroundColor: colors.canvas,
-          title: Text('Note', style: TextStyle(color: colors.ink)),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            minLines: 3,
-            maxLines: 6,
-            style: TextStyle(color: colors.ink),
-            decoration: InputDecoration(
-              hintText: 'Type your note…',
-              hintStyle: TextStyle(color: colors.inkMuted),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialog).pop(),
-              child: Text('Cancel',
-                  style: TextStyle(color: colors.inkSoft)),
-            ),
-            TextButton(
-              onPressed: () =>
-                  Navigator.of(dialog).pop(controller.text.trim()),
-              child: Text('Save',
-                  style: TextStyle(color: colors.accent)),
-            ),
-          ],
-        );
-      },
+      builder: (_) => Theme(
+        data: readerTheme,
+        child: _NotePromptDialog(initial: initial, palette: palette),
+      ),
     );
   }
 
@@ -2330,142 +2377,92 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return KeyEventResult.ignored;
   }
 
-  ThemeData _buildReaderTheme(ReaderPalette palette) {
-    final brightness = palette.isDark ? Brightness.dark : Brightness.light;
-    final base = buildTheme(brightness);
-    return base.copyWith(
-      platform: Theme.of(context).platform,
-      scaffoldBackgroundColor: palette.background,
-      canvasColor: palette.background,
-      dividerColor: palette.line,
-      colorScheme: base.colorScheme.copyWith(
-        brightness: brightness,
-        primary: palette.accent,
-        onPrimary: palette.onAccent,
-        surface: palette.background,
-        onSurface: palette.ink,
-        surfaceTint: palette.background,
-      ),
-      iconTheme: IconThemeData(color: palette.ink),
-      popupMenuTheme: PopupMenuThemeData(
-        color: palette.background,
-        surfaceTintColor: Colors.transparent,
-        textStyle: TextStyle(color: palette.ink),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: palette.line),
-        ),
-      ),
-      bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: palette.background,
-        surfaceTintColor: Colors.transparent,
-      ),
-      dialogTheme: DialogThemeData(
-        backgroundColor: palette.background,
-        surfaceTintColor: Colors.transparent,
-      ),
-    );
-  }
+  ThemeData _buildReaderTheme(ReaderPalette palette) => buildReaderThemeData(
+    palette,
+    platform: Theme.of(context).platform,
+  );
 
   @override
   Widget build(BuildContext context) {
     final platformBrightness = MediaQuery.platformBrightnessOf(context);
-    return ValueListenableBuilder<ReaderSettings>(
-      valueListenable: activeReaderSettings,
-      builder: (context, readerSettings, _) {
-        final palette = readerSettings.resolvePalette(platformBrightness);
-        final readerTheme = _buildReaderTheme(palette);
-        final overlayStyle =
-            (palette.isDark
-                    ? SystemUiOverlayStyle.light
-                    : SystemUiOverlayStyle.dark)
-                .copyWith(
-                  statusBarColor: Colors.transparent,
-                  systemNavigationBarColor: palette.background,
-                  systemNavigationBarIconBrightness: palette.isDark
-                      ? Brightness.light
-                      : Brightness.dark,
-                );
+    return AlignmentNoticeHost.ensure(
+      context: context,
+      store: widget.store,
+      child: ValueListenableBuilder<ReaderSettings>(
+        valueListenable: activeReaderSettings,
+        builder: (context, readerSettings, _) {
+          final palette = readerSettings.resolvePalette(platformBrightness);
+          final readerTheme = _buildReaderTheme(palette);
+          final overlayStyle = readerSystemUiOverlayStyle(palette);
 
-        return AnnotatedRegion<SystemUiOverlayStyle>(
-          value: overlayStyle,
-          child: Theme(
-            data: readerTheme,
-            child: Builder(
-              builder: (themedCtx) {
-                final colors = themedCtx.colors;
-                final size = MediaQuery.sizeOf(themedCtx);
-                // Immersive by default on both mobile and desktop: page tap
-                // toggles the bars and desktop rail together.
-                final showChrome = _chromeShown;
-                final showDesktopRail =
-                    !isMobile && showChrome && size.width >= 520;
-                final hasFloatingAudioSlot =
-                    !showChrome && _book.audioPath != null;
+          return AnnotatedRegion<SystemUiOverlayStyle>(
+            value: overlayStyle,
+            child: Theme(
+              data: readerTheme,
+              child: Builder(
+                builder: (themedCtx) {
+                  final size = MediaQuery.sizeOf(themedCtx);
+                  // Immersive by default on both mobile and desktop: page tap
+                  // toggles the bars and desktop rail together.
+                  final showChrome = _chromeShown;
+                  final showDesktopRail =
+                      !isMobile && showChrome && size.width >= 520;
+                  final hasFloatingAudioSlot =
+                      !showChrome && _book.audioPath != null;
 
-                return Focus(
-                  autofocus: true,
-                  onKeyEvent: _handleReaderKey,
-                  child: Scaffold(
-                    backgroundColor: palette.background,
-                    resizeToAvoidBottomInset: false,
-                    body: ListenableBuilder(
-                      listenable: _annotations,
-                      builder: (_, _) => Stack(
-                        children: [
-                          SafeArea(
-                            child: ReaderShell(
-                              dividerColor: palette.line,
-                              rail: showDesktopRail
-                                  ? _buildRail(themedCtx, palette)
-                                  : null,
-                              header: showChrome
-                                  ? _buildHeader(themedCtx, palette)
-                                  : null,
-                              alignBanner: _aligning && _alignStage != null
-                                  ? _AlignBanner(
-                                      stage: _alignStage!,
-                                      colors: colors,
-                                    )
-                                  : null,
-                              pageView: _readerPageView(),
-                              progressFooter: _buildReaderProgress(),
-                              floatingAudio: hasFloatingAudioSlot
-                                  ? (_showSwitchToAudioBar
+                  return Focus(
+                    autofocus: true,
+                    onKeyEvent: _handleReaderKey,
+                    child: Scaffold(
+                      backgroundColor: palette.background,
+                      resizeToAvoidBottomInset: false,
+                      body: ListenableBuilder(
+                        listenable: _annotations,
+                        builder: (_, _) => SafeArea(
+                          child: ReaderShell(
+                            dividerColor: palette.line,
+                            rail: showDesktopRail
+                                ? _buildRail(themedCtx, palette)
+                                : null,
+                            header: showChrome
+                                ? _buildHeader(themedCtx, palette)
+                                : null,
+                            alignBanner: _aligning && _alignStage != null
+                                ? _AlignBanner(
+                                    stage: _alignStage!,
+                                    palette: palette,
+                                    isCancelling:
+                                        _alignJob?.isCancelling ?? false,
+                                    onOpenFullscreen: _openAlignmentProgress,
+                                    onCancel: _cancelAlignment,
+                                  )
+                                : null,
+                            pageView: _readerPageView(),
+                            progressFooter: _buildReaderProgress(),
+                            floatingAudio: hasFloatingAudioSlot
+                                ? (_showSwitchToAudioBar
                                       ? _buildFloatingSwitchAudio(palette)
                                       : _buildFloatingAudio(palette))
-                                  : null,
-                              floatingAudioReservation: hasFloatingAudioSlot
-                                  ? _ReaderFloatingAudioReservation(
-                                      includeSwitchBar: _coordinator != null,
-                                    )
-                                  : null,
-                              audioBar: showChrome
-                                  ? _buildAudioBar(themedCtx, palette)
-                                  : null,
-                            ),
+                                : null,
+                            floatingAudioReservation: hasFloatingAudioSlot
+                                ? _ReaderFloatingAudioReservation(
+                                    includeSwitchBar: _coordinator != null,
+                                  )
+                                : null,
+                            audioBar: showChrome
+                                ? _buildAudioBar(themedCtx, palette)
+                                : null,
                           ),
-                          if (_showAlignFullscreen && _alignStage != null)
-                            Positioned.fill(
-                              child: _AlignmentFullscreen(
-                                book: _book,
-                                stage: _alignStage!,
-                                colors: colors,
-                                onContinueInBackground: () => setState(
-                                  () => _showAlignFullscreen = false,
-                                ),
-                              ),
-                            ),
-                        ],
+                        ),
                       ),
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 
@@ -2481,7 +2478,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       // resolves against the true app/platform brightness rather than our
       // local reader Theme override.
       onReaderSettings: () => unawaited(showReaderSettingsSheet(context)),
-      onChapters: () => _openContents(themedCtx),
+      onChapters: () => _openContents(themedCtx, palette),
       onOverflow: () => _showOverflowMenu(themedCtx, palette),
     );
   }
@@ -2504,7 +2501,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         onSwitchToThisBook: () => unawaited(_activateThisBookAudio()),
         onAttach: _attachAudio,
         onAlign: _runAlign,
-        onChapters: () => _openContents(themedCtx),
+        onChapters: () => _openContents(themedCtx, palette),
       );
 
   Widget _buildFloatingAudio(ReaderPalette palette) =>
@@ -2532,6 +2529,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         currentSegmentIndex: _segmentIndex,
         tab: _railTab,
         expanded: _railExpanded,
+        palette: palette,
         onTabChange: _setRailTab,
         onTabAndExpand: _setRailTabAndExpand,
         onCollapse: () => _setRailExpanded(false),
@@ -2546,49 +2544,56 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   void _openSettingsSheet([BuildContext? ctx, ReaderPalette? palette]) {
     final modalCtx = ctx ?? context;
-    final activePalette =
-        palette ??
-        activeReaderSettings.value.resolvePalette(
-          MediaQuery.platformBrightnessOf(context),
-        );
+    final activePalette = palette ?? resolveCurrentReaderPalette(context);
+    final readerTheme = buildReaderThemeData(
+      activePalette,
+      platform: Theme.of(context).platform,
+    );
     showModalBottomSheet<void>(
       context: modalCtx,
       backgroundColor: activePalette.background,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: activePalette.line),
+      ),
       isScrollControlled: true,
       builder: (sheet) {
         final ink = activePalette.ink;
-        final inkSoft = activePalette.ink.withValues(alpha: 0.8);
+        final inkSoft = readerInkSoft(activePalette);
         final muted = activePalette.muted;
         final accent = activePalette.accent;
-        return SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              ListTile(
-                leading: Icon(Icons.text_fields, color: accent),
-                title: Text(
-                  'Reading settings (Aa)',
-                  style: TextStyle(color: ink),
+        return Theme(
+          data: readerTheme,
+          child: SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                ListTile(
+                  leading: Icon(Icons.text_fields, color: accent),
+                  title: Text(
+                    'Reading settings (Aa)',
+                    style: TextStyle(color: ink),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheet).pop();
+                    unawaited(showReaderSettingsSheet(context));
+                  },
                 ),
-                onTap: () {
-                  Navigator.of(sheet).pop();
-                  unawaited(showReaderSettingsSheet(context));
-                },
-              ),
-              ListTile(
-                leading: Icon(Icons.bookmarks_outlined, color: inkSoft),
-                title: Text('All annotations', style: TextStyle(color: ink)),
-                onTap: () {
-                  Navigator.of(sheet).pop();
-                  _showAnnotations(modalCtx);
-                },
-              ),
-              ..._buildAlignmentActionTiles(
-                sheet: sheet,
-                accent: accent,
-                muted: muted,
-              ),
-            ],
+                ListTile(
+                  leading: Icon(Icons.bookmarks_outlined, color: inkSoft),
+                  title: Text('All annotations', style: TextStyle(color: ink)),
+                  onTap: () {
+                    Navigator.of(sheet).pop();
+                    _showAnnotations(modalCtx, activePalette);
+                  },
+                ),
+                ..._buildAlignmentActionTiles(
+                  sheet: sheet,
+                  accent: accent,
+                  muted: muted,
+                ),
+              ],
+            ),
           ),
         );
       },

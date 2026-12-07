@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 /// are the brand. Saddle accent (#8B5A2B light / #C99A6A dark), parchment
 /// canvas (#F4EFE6 light / #1B1815 dark). Adaptive light + dark pairs for
 /// every token.
-class InkAndEchoColors {
+class InkAndEchoColors extends ThemeExtension<InkAndEchoColors> {
   final Color canvas;
   final Color canvasCool;
   final Color canvasDeep;
@@ -30,6 +30,52 @@ class InkAndEchoColors {
     required this.accentDeep,
     required this.onAccent,
   });
+
+  @override
+  InkAndEchoColors copyWith({
+    Color? canvas,
+    Color? canvasCool,
+    Color? canvasDeep,
+    Color? ink,
+    Color? inkSoft,
+    Color? inkMuted,
+    Color? hairline,
+    Color? hairlineStrong,
+    Color? accent,
+    Color? accentDeep,
+    Color? onAccent,
+  }) => InkAndEchoColors(
+    canvas: canvas ?? this.canvas,
+    canvasCool: canvasCool ?? this.canvasCool,
+    canvasDeep: canvasDeep ?? this.canvasDeep,
+    ink: ink ?? this.ink,
+    inkSoft: inkSoft ?? this.inkSoft,
+    inkMuted: inkMuted ?? this.inkMuted,
+    hairline: hairline ?? this.hairline,
+    hairlineStrong: hairlineStrong ?? this.hairlineStrong,
+    accent: accent ?? this.accent,
+    accentDeep: accentDeep ?? this.accentDeep,
+    onAccent: onAccent ?? this.onAccent,
+  );
+
+  @override
+  InkAndEchoColors lerp(ThemeExtension<InkAndEchoColors>? other, double t) {
+    if (other is! InkAndEchoColors) return this;
+    return InkAndEchoColors(
+      canvas: Color.lerp(canvas, other.canvas, t) ?? canvas,
+      canvasCool: Color.lerp(canvasCool, other.canvasCool, t) ?? canvasCool,
+      canvasDeep: Color.lerp(canvasDeep, other.canvasDeep, t) ?? canvasDeep,
+      ink: Color.lerp(ink, other.ink, t) ?? ink,
+      inkSoft: Color.lerp(inkSoft, other.inkSoft, t) ?? inkSoft,
+      inkMuted: Color.lerp(inkMuted, other.inkMuted, t) ?? inkMuted,
+      hairline: Color.lerp(hairline, other.hairline, t) ?? hairline,
+      hairlineStrong:
+          Color.lerp(hairlineStrong, other.hairlineStrong, t) ?? hairlineStrong,
+      accent: Color.lerp(accent, other.accent, t) ?? accent,
+      accentDeep: Color.lerp(accentDeep, other.accentDeep, t) ?? accentDeep,
+      onAccent: Color.lerp(onAccent, other.onAccent, t) ?? onAccent,
+    );
+  }
 
   static const light = InkAndEchoColors(
     canvas: Color.fromARGB(255, 244, 239, 230),
@@ -62,8 +108,10 @@ class InkAndEchoColors {
 
 extension InkAndEchoThemeExt on BuildContext {
   InkAndEchoColors get colors {
-    final brightness = Theme.of(this).brightness;
-    return brightness == Brightness.dark
+    final theme = Theme.of(this);
+    final ext = theme.extension<InkAndEchoColors>();
+    if (ext != null) return ext;
+    return theme.brightness == Brightness.dark
         ? InkAndEchoColors.dark
         : InkAndEchoColors.light;
   }
@@ -78,6 +126,7 @@ ThemeData buildTheme(Brightness brightness) {
       : ThemeData.light(useMaterial3: true);
 
   return base.copyWith(
+    extensions: <ThemeExtension<dynamic>>[c],
     scaffoldBackgroundColor: c.canvas,
     canvasColor: c.canvas,
     colorScheme: base.colorScheme.copyWith(

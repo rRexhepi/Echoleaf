@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../persistence/library_storage.dart';
 import '../platform/form_factor.dart';
+import '../state/library_store.dart';
 import '../theme.dart';
 import '../widgets/app_context_menu.dart';
 
@@ -49,6 +50,8 @@ enum _BookAction { showInFolder, reimport, remove }
 class BookTile extends StatelessWidget {
   final StoredBook book;
   final InkAndEchoColors colors;
+  final AlignmentJob? alignmentJob;
+  final VoidCallback? onOpenAlignmentProgress;
   final VoidCallback onTap;
   final VoidCallback onRemove;
   final VoidCallback? onShowInFolder;
@@ -57,6 +60,8 @@ class BookTile extends StatelessWidget {
     super.key,
     required this.book,
     required this.colors,
+    this.alignmentJob,
+    this.onOpenAlignmentProgress,
     required this.onTap,
     required this.onRemove,
     this.onShowInFolder,
@@ -103,43 +108,60 @@ class BookTile extends StatelessWidget {
         children: [
           AspectRatio(
             aspectRatio: 0.66,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: colors.canvasDeep,
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(color: colors.hairline),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.10),
-                    blurRadius: 6,
-                    offset: const Offset(0, 3),
-                  ),
-                ],
-              ),
-              child: book.coverPath != null
-                  ? ClipRRect(
-                      borderRadius: BorderRadius.circular(3),
-                      child: Image.file(
-                        File(book.coverPath!),
-                        fit: BoxFit.cover,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.canvasDeep,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: colors.hairline),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.10),
+                        blurRadius: 6,
+                        offset: const Offset(0, 3),
                       ),
-                    )
-                  : Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Text(
-                          book.title,
-                          textAlign: TextAlign.center,
-                          maxLines: 4,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: colors.inkSoft,
-                            fontSize: 14,
-                            height: 1.25,
+                    ],
+                  ),
+                  child: book.coverPath != null
+                      ? ClipRRect(
+                          borderRadius: BorderRadius.circular(3),
+                          child: Image.file(
+                            File(book.coverPath!),
+                            fit: BoxFit.cover,
+                          ),
+                        )
+                      : Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(
+                              book.title,
+                              textAlign: TextAlign.center,
+                              maxLines: 4,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: colors.inkSoft,
+                                fontSize: 14,
+                                height: 1.25,
+                              ),
+                            ),
                           ),
                         ),
-                      ),
+                ),
+                if (alignmentJob != null && !alignmentJob!.isCompleted)
+                  Positioned(
+                    left: 8,
+                    right: 8,
+                    bottom: 8,
+                    child: _LibraryAlignmentBadge(
+                      bookId: book.id,
+                      job: alignmentJob!,
+                      colors: colors,
+                      onTap: onOpenAlignmentProgress,
                     ),
+                  ),
+              ],
             ),
           ),
           const SizedBox(height: 10),
@@ -181,6 +203,91 @@ class BookTile extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+class _LibraryAlignmentBadge extends StatelessWidget {
+  final String bookId;
+  final AlignmentJob job;
+  final InkAndEchoColors colors;
+  final VoidCallback? onTap;
+
+  const _LibraryAlignmentBadge({
+    required this.bookId,
+    required this.job,
+    required this.colors,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: job,
+      builder: (_, _) {
+        if (job.isCompleted) return const SizedBox.shrink();
+        final stage = job.lastStage;
+        final pct = stage.fraction == null
+            ? null
+            : (stage.fraction!.clamp(0.0, 1.0) * 100).round();
+        final label = job.isCancelling
+            ? 'Cancelling…'
+            : (pct != null ? 'Aligning $pct%' : 'Aligning…');
+        return Semantics(
+          button: true,
+          label: '$label. Tap to view alignment progress.',
+          excludeSemantics: true,
+          child: Material(
+            key: ValueKey<String>('library_alignment_badge_$bookId'),
+            color: colors.canvas.withValues(alpha: 0.94),
+            elevation: 2,
+            shape: StadiumBorder(
+              side: BorderSide(color: colors.accent.withValues(alpha: 0.65)),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.8,
+                        value: job.isCancelling ? null : stage.fraction,
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          colors.accent,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: colors.ink,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

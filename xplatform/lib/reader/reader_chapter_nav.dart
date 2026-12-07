@@ -9,6 +9,7 @@ class ReaderChapterRail extends StatelessWidget {
   final int currentSegmentIndex;
   final ReaderSidebarTab tab;
   final bool expanded;
+  final ReaderPalette? palette;
   final ValueChanged<ReaderSidebarTab> onTabChange;
   final ValueChanged<ReaderSidebarTab> onTabAndExpand;
   final VoidCallback onCollapse;
@@ -24,6 +25,7 @@ class ReaderChapterRail extends StatelessWidget {
     required this.currentSegmentIndex,
     required this.tab,
     required this.expanded,
+    this.palette,
     required this.onTabChange,
     required this.onTabAndExpand,
     required this.onCollapse,
@@ -35,7 +37,9 @@ class ReaderChapterRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
+    final effectivePalette =
+        palette ?? resolveCurrentReaderPalette(context);
+    final colors = readerColorsFromPalette(effectivePalette);
     if (expanded) {
       return _ExpandedSidebar(
         book: book,
@@ -68,19 +72,29 @@ Future<void> showReaderChapterSheet({
   required AnnotationStore annotations,
   required int currentSegmentIndex,
   required ValueChanged<int> onPickChapter,
+  ReaderPalette? palette,
 }) {
+  final effectivePalette = palette ?? resolveCurrentReaderPalette(context);
+  final readerTheme = buildReaderThemeData(
+    effectivePalette,
+    platform: Theme.of(context).platform,
+  );
   return showModalBottomSheet<void>(
     context: context,
     backgroundColor: Colors.transparent,
     isScrollControlled: true,
-    builder: (sheet) => _ChapterDrawer(
-      book: book,
-      annotations: annotations,
-      currentSegmentIndex: currentSegmentIndex,
-      onPickChapter: (i) {
-        Navigator.of(sheet).pop();
-        onPickChapter(i);
-      },
+    builder: (sheet) => Theme(
+      data: readerTheme,
+      child: _ChapterDrawer(
+        book: book,
+        annotations: annotations,
+        currentSegmentIndex: currentSegmentIndex,
+        palette: effectivePalette,
+        onPickChapter: (i) {
+          Navigator.of(sheet).pop();
+          onPickChapter(i);
+        },
+      ),
     ),
   );
 }
@@ -90,27 +104,31 @@ class _ChapterDrawer extends StatelessWidget {
   final StoredBook book;
   final AnnotationStore annotations;
   final int currentSegmentIndex;
+  final ReaderPalette palette;
   final ValueChanged<int> onPickChapter;
 
   const _ChapterDrawer({
     required this.book,
     required this.annotations,
     required this.currentSegmentIndex,
+    required this.palette,
     required this.onPickChapter,
   });
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
+    final colors = readerColorsFromPalette(palette);
     return DraggableScrollableSheet(
       initialChildSize: 0.65,
       minChildSize: 0.35,
       maxChildSize: 0.92,
       expand: false,
       builder: (_, scroll) => Container(
+        key: const ValueKey<String>('reader_chapters_sheet_surface'),
         decoration: BoxDecoration(
           color: colors.canvas,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+          border: Border(top: BorderSide(color: colors.hairline)),
         ),
         child: Column(
           children: [

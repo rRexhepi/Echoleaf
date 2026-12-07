@@ -71,7 +71,16 @@ std::optional<uint32_t> ReaderColorPicker::ParseRgb24Argument(
     return std::nullopt;
   }
 
-  const std::optional<int64_t> raw = argument->TryGetLongValue();
+  const flutter::EncodableValue* color_value = argument;
+  if (const auto* map = std::get_if<flutter::EncodableMap>(argument)) {
+    const auto it = map->find(flutter::EncodableValue("color"));
+    if (it == map->end()) {
+      return std::nullopt;
+    }
+    color_value = &it->second;
+  }
+
+  const std::optional<int64_t> raw = color_value->TryGetLongValue();
   if (!raw.has_value() || *raw < 0 || *raw > 0xFFFFFF) {
     return std::nullopt;
   }

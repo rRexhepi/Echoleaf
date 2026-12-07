@@ -3599,8 +3599,18 @@ class _ReaderParagraphRowTestHarnessState
 
 class _AlignBanner extends StatefulWidget {
   final AlignStage stage;
-  final InkAndEchoColors colors;
-  const _AlignBanner({required this.stage, required this.colors});
+  final ReaderPalette palette;
+  final bool isCancelling;
+  final VoidCallback onOpenFullscreen;
+  final VoidCallback onCancel;
+
+  const _AlignBanner({
+    required this.stage,
+    required this.palette,
+    required this.isCancelling,
+    required this.onOpenFullscreen,
+    required this.onCancel,
+  });
 
   @override
   State<_AlignBanner> createState() => _AlignBannerState();
@@ -3656,37 +3666,108 @@ class _AlignBannerState extends State<_AlignBanner>
 
   @override
   Widget build(BuildContext context) {
-    final c = widget.colors;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      decoration: BoxDecoration(
-        color: c.canvasCool,
-        border: Border(bottom: BorderSide(color: c.hairline)),
-      ),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 14,
-            height: 14,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              value: widget.stage.fraction,
-              valueColor: AlwaysStoppedAnimation(c.accent),
+    final palette = widget.palette;
+    final surface = readerSurfaceChrome(palette);
+    final pct = widget.stage.fraction == null
+        ? null
+        : (widget.stage.fraction!.clamp(0.0, 1.0) * 100).round();
+    final trailingMeta = widget.isCancelling
+        ? null
+        : (pct != null
+              ? '$pct%'
+              : (tickerActive ? formatDuration(elapsed) : null));
+    return Material(
+      key: const ValueKey<String>('reader_alignment_banner'),
+      color: surface,
+      child: Container(
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: palette.line)),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Semantics(
+                button: true,
+                label:
+                    '${widget.stage.label}. Tap to open full alignment progress.',
+                excludeSemantics: true,
+                child: InkWell(
+                  key: const ValueKey<String>('reader_alignment_banner_open'),
+                  onTap: widget.onOpenFullscreen,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            value: widget.isCancelling
+                                ? null
+                                : widget.stage.fraction,
+                            valueColor: AlwaysStoppedAnimation(palette.accent),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            widget.stage.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: palette.ink,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        if (trailingMeta != null) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            trailingMeta,
+                            style: TextStyle(
+                              color: palette.muted,
+                              fontSize: 12,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ],
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.chevron_right,
+                          size: 16,
+                          color: palette.muted,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(widget.stage.label,
-                style: TextStyle(color: c.inkSoft, fontSize: 13)),
-          ),
-          if (tickerActive)
-            Text(formatDuration(elapsed),
-                style: TextStyle(
-                  color: c.inkMuted,
+            TextButton(
+              key: const ValueKey<String>('reader_alignment_banner_cancel'),
+              onPressed: widget.isCancelling ? null : widget.onCancel,
+              style: TextButton.styleFrom(
+                foregroundColor: palette.accent,
+                disabledForegroundColor: palette.muted,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                minimumSize: const Size(44, 36),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: Text(
+                widget.isCancelling ? 'Cancelling…' : 'Cancel',
+                style: const TextStyle(
                   fontSize: 12,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                )),
-        ],
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+          ],
+        ),
       ),
     );
   }
@@ -3769,31 +3850,38 @@ Future<_ParaAction?> _showSelectionMenu({
       .clamp(16.0, math.max(16.0, size.height - approxHeight - 16.0))
       .toDouble();
 
+  final readerTheme = buildReaderThemeData(
+    effectivePalette,
+    platform: Theme.of(context).platform,
+  );
   return showGeneralDialog<_ParaAction>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Paragraph actions',
     barrierColor: Colors.black.withValues(alpha: 0.14),
     transitionDuration: const Duration(milliseconds: 140),
-    pageBuilder: (dialogCtx, _, _) => Stack(
-      children: [
-        Positioned(
-          left: left,
-          top: menuTop,
-          width: menuWidth,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: size.height - 32.0),
-            child: _SelectionMenu(
-              hasAlignment: hasAlignment,
-              defaultHighlightColor: defaultHighlightColor,
-              existing: existing,
-              tipDx: tipDx,
-              tipUp: !showAbove,
-              palette: effectivePalette,
+    pageBuilder: (dialogCtx, _, _) => Theme(
+      data: readerTheme,
+      child: Stack(
+        children: [
+          Positioned(
+            left: left,
+            top: menuTop,
+            width: menuWidth,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: size.height - 32.0),
+              child: _SelectionMenu(
+                hasAlignment: hasAlignment,
+                defaultHighlightColor: defaultHighlightColor,
+                existing: existing,
+                tipDx: tipDx,
+                tipUp: !showAbove,
+                palette: effectivePalette,
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     ),
   );
 }
@@ -4161,25 +4249,29 @@ class _MenuRow extends StatelessWidget {
 class _AnnotationsSheet extends StatelessWidget {
   final AnnotationStore annotations;
   final StoredBook book;
+  final ReaderPalette palette;
   final ValueChanged<Annotation> onJumpTo;
   const _AnnotationsSheet({
     required this.annotations,
     required this.book,
+    required this.palette,
     required this.onJumpTo,
   });
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
+    final colors = readerColorsFromPalette(palette);
     return DraggableScrollableSheet(
       initialChildSize: 0.55,
       minChildSize: 0.30,
       maxChildSize: 0.90,
       expand: false,
       builder: (_, scroll) => Container(
+        key: const ValueKey<String>('reader_annotations_sheet_surface'),
         decoration: BoxDecoration(
           color: colors.canvas,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+          border: Border(top: BorderSide(color: colors.hairline)),
         ),
         child: ListenableBuilder(
           listenable: annotations,
@@ -4314,183 +4406,79 @@ class _IconForKind extends StatelessWidget {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Tablet layout — collapsible rail + expanded sidebar + full audio footer.
-// Mirrors `iosCollapsedRail` / `iosExpandedSidebar` / `iosAudioFooter` from
-// the iPad path in `App/ReaderView+iOS.swift`.
-// ---------------------------------------------------------------------------
+class _NotePromptDialog extends StatefulWidget {
+  final String? initial;
+  final ReaderPalette palette;
 
-class _AlignmentFullscreen extends StatefulWidget {
-  final StoredBook book;
-  final AlignStage stage;
-  final InkAndEchoColors colors;
-  final VoidCallback onContinueInBackground;
-  const _AlignmentFullscreen({
-    required this.book,
-    required this.stage,
-    required this.colors,
-    required this.onContinueInBackground,
-  });
+  const _NotePromptDialog({this.initial, required this.palette});
 
   @override
-  State<_AlignmentFullscreen> createState() => _AlignmentFullscreenState();
+  State<_NotePromptDialog> createState() => _NotePromptDialogState();
 }
 
-class _AlignmentFullscreenState extends State<_AlignmentFullscreen>
-    with _AlignmentTickerMixin {
-  static const _phases = ['Downloading', 'Transcribing', 'Aligning'];
+class _NotePromptDialogState extends State<_NotePromptDialog> {
+  late final TextEditingController _controller;
 
   @override
   void initState() {
     super.initState();
-    resetTickerForLabel(widget.stage.label);
+    _controller = TextEditingController(text: widget.initial ?? '');
   }
 
   @override
-  void didUpdateWidget(covariant _AlignmentFullscreen old) {
-    super.didUpdateWidget(old);
-    if (widget.stage.label != old.stage.label) {
-      resetTickerForLabel(widget.stage.label);
-    }
-  }
-
-  int get _phaseIdx {
-    final s = widget.stage.label.toLowerCase();
-    if (s.startsWith('downloading') || s.startsWith('preparing')) return 0;
-    if (s.contains('transcrib')) return 1;
-    if (s.contains('align') || s.contains('done')) return 2;
-    return 0;
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final stage = widget.stage;
-    final book = widget.book;
-    final colors = widget.colors;
-    final onContinueInBackground = widget.onContinueInBackground;
-    final pct = stage.fraction == null
-        ? null
-        : (stage.fraction!.clamp(0.0, 1.0) * 100).round();
-    return Container(
-      color: colors.canvas,
-      child: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 32),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              const Spacer(),
-              _CoverThumb(book: book, colors: colors),
-              const SizedBox(height: 32),
-              Text(
-                'ALIGNING · DO NOT QUIT',
-                style: TextStyle(
-                  color: colors.accent,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 1.5,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                stage.label,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: colors.ink,
-                  fontSize: 24,
-                  fontWeight: FontWeight.w600,
-                  height: 1.2,
-                ),
-              ),
-              const SizedBox(height: 16),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 460),
-                child: Text(
-                  'Whisper is transcribing the audiobook on this device and anchoring each paragraph to where it lands in the audio. You can leave this screen open or read while it runs.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: colors.inkSoft,
-                    fontSize: 14,
-                    height: 1.45,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 28),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 360),
-                child: Column(
-                  children: [
-                    LinearProgressIndicator(
-                      value: stage.fraction,
-                      backgroundColor: colors.hairlineStrong,
-                      valueColor:
-                          AlwaysStoppedAnimation<Color>(colors.accent),
-                      minHeight: 4,
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            pct != null
-                                ? '$pct%'
-                                : (tickerActive
-                                    ? formatDuration(elapsed)
-                                    : ''),
-                            style: TextStyle(
-                                color: colors.inkMuted,
-                                fontSize: 11,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures()
-                                ]),
-                          ),
-                          Text(_phases[_phaseIdx],
-                              style: TextStyle(
-                                  color: colors.inkMuted, fontSize: 11)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 28),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  for (var i = 0; i < _phases.length; i++) ...[
-                    if (i > 0)
-                      Container(
-                        width: 32,
-                        height: 1,
-                        color: colors.hairline,
-                      ),
-                    _PhaseTick(
-                      label: _phases[i],
-                      isActive: i == _phaseIdx,
-                      isDone: i < _phaseIdx,
-                      colors: colors,
-                    ),
-                  ],
-                ],
-              ),
-              const Spacer(),
-              TextButton(
-                onPressed: onContinueInBackground,
-                child: Text(
-                  'Continue in background',
-                  style: TextStyle(
-                    color: colors.inkSoft,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 24),
-            ],
+    final palette = widget.palette;
+    final inkSoft = readerInkSoft(palette);
+    return AlertDialog(
+      key: const ValueKey<String>('reader_note_dialog'),
+      backgroundColor: palette.background,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: palette.line),
+      ),
+      title: Text(
+        'Note',
+        style: TextStyle(
+          color: palette.ink,
+          fontSize: 18,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        minLines: 3,
+        maxLines: 6,
+        cursorColor: palette.accent,
+        style: TextStyle(color: palette.ink),
+        decoration: InputDecoration(
+          hintText: 'Type your note…',
+          hintStyle: TextStyle(color: palette.muted),
+          enabledBorder: UnderlineInputBorder(
+            borderSide: BorderSide(color: palette.line),
+          ),
+          focusedBorder: UnderlineInputBorder(
+            borderSide: BorderSide(color: palette.accent, width: 1.5),
           ),
         ),
       ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text('Cancel', style: TextStyle(color: inkSoft)),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+          child: Text('Save', style: TextStyle(color: palette.accent)),
+        ),
+      ],
     );
   }
 }

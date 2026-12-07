@@ -247,6 +247,33 @@ class _FakeForegroundTaskClient implements AndroidForegroundTaskClient {
     }
   }
 
+  final List<Object> sentTaskData = [];
+  final List<
+    ({String title, String body, String bookId, int? accentColor})
+  >
+  terminalNotifications = [];
+
+  @override
+  void sendDataToTask(Object data) {
+    sentTaskData.add(data);
+  }
+
+  @override
+  Future<bool> showTerminalNotification({
+    required String title,
+    required String body,
+    required String bookId,
+    int? accentColor,
+  }) async {
+    terminalNotifications.add((
+      title: title,
+      body: body,
+      bookId: bookId,
+      accentColor: accentColor,
+    ));
+    return true;
+  }
+
   @override
   void addTaskDataCallback(Function(Object) callback) =>
       _callbacks.add(callback);
@@ -283,6 +310,7 @@ class _RecordingAlignmentService extends AlignmentService {
     StoredBook book, {
     TranscriptionModel model = TranscriptionModel.standard,
     TranscriptionPerformance? performance,
+    void Function()? onAlignmentCommitted,
   }) async* {
     final idx = _callCount++;
     calls.add((bookId: book.id, model: model, performance: performance));
@@ -307,6 +335,7 @@ class _RecordingAlignmentService extends AlignmentService {
       modelIdentifier: model.modelIdentifier,
     );
     await storage.writeAlignment(book, map);
+    onAlignmentCommitted?.call();
     yield const AlignStage('Done', fraction: 1.0);
   }
 }

@@ -60,76 +60,176 @@ class AlignmentService {
     StoredBook book, {
     TranscriptionModel model = TranscriptionModel.standard,
     TranscriptionPerformance? performance,
-  }) async* {
-    if (book.audioPath == null) {
-      throw StateError('Book ${book.id} has no audio attached');
-    }
-    final audioFile = File(book.audioPath!);
-    if (!audioFile.existsSync()) {
-      throw StateError('Audio file missing on disk: ${book.audioPath}');
+    void Function()? onAlignmentCommitted,
+  }) {
+    final cancelCompleter = Completer<void>();
+    final finished = Completer<void>();
+    late final StreamController<AlignStage> controller;
+
+    void emit(AlignStage stage) {
+      if (!cancelCompleter.isCompleted && !controller.isClosed) {
+        controller.add(stage);
+      }
     }
 
-    // Transcript cache, keyed by sha256(audio) + model. Same audiobook
-    // attached to a different book record, or re-aligned after replacing
-    // the EPUB, skips the multi-minute Whisper pass for that model.
-    yield const AlignStage('Hashing audio…', fraction: 0.02);
-    final audioHash = await audioSha256(audioFile);
-    final modelId = model.modelIdentifier;
-    List<AudioWord> audioWords = const [];
-    final cached = await transcriptCache.read(
-      audioHash,
-      modelIdentifier: modelId,
-    );
-    if (cached != null) {
-      audioWords = cached.words;
-      yield AlignStage(
-        'Loaded cached transcript (${audioWords.length} words).',
-        fraction: 0.95,
+    Future<bool> consumeStream<T>(
+      Stream<T> stream,
+      void Function(T value) onData,
+    ) async {
+      if (cancelCompleter.isCompleted) return false;
+      final done = Completer<void>();
+      late final StreamSubscription<T> sub;
+      sub = stream.listen(
+        (value) {
+          if (!cancelCompleter.isCompleted) onData(value);
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!done.isCompleted) done.completeError(error, stackTrace);
+        },
+        onDone: () {
+          if (!done.isCompleted) done.complete();
+        },
+        cancelOnError: true,
       );
-    } else {
-      await for (final p in transcriber.downloadModel(model: model)) {
-        yield AlignStage(p.label, fraction: p.fraction);
-      }
-      // Chunked transcribe is required, not optional: whisper loads the
-      // chunk's WAV into a float buffer (4 B × 16 kHz × duration), so a
-      // 25-hour audiobook would need ~5.7 GB if done in one pass. JIT
-      // slicing keeps the working set to one chunk (~115 MB) and emits a
-      // real `i / N` fraction the UI can render.
-      await for (final p in transcriber.transcribeChunked(
-        audioFile,
-        model: model,
-        performance: performance,
-      )) {
-        if (p.words != null) {
-          audioWords = p.words!;
+
+      var cancelled = false;
+      Future<void>? cancelDrain;
+      unawaited(
+        cancelCompleter.future.then((_) {
+          if (done.isCompleted) return;
+          cancelled = true;
+          cancelDrain = sub.cancel().catchError((Object _) {});
+          if (!done.isCompleted) done.complete();
+        }),
+      );
+
+      try {
+        await done.future;
+      } finally {
+        if (cancelDrain != null) {
+          await cancelDrain;
         }
-        yield AlignStage(p.label, fraction: p.fraction);
       }
-      // Write best-effort. A cache write failure shouldn't fail the align.
-      final transcript = AudioTranscript(
-        modelIdentifier: modelId,
-        words: audioWords,
-      );
-      if (transcript.isUsable) {
-        try {
-          await transcriptCache.write(audioHash, transcript);
-        } catch (_) {}
+      return !cancelled && !cancelCompleter.isCompleted;
+    }
+
+    Future<void> run() async {
+      try {
+        if (book.audioPath == null) {
+          throw StateError('Book ${book.id} has no audio attached');
+        }
+        final audioFile = File(book.audioPath!);
+        if (!audioFile.existsSync()) {
+          throw StateError('Audio file missing on disk: ${book.audioPath}');
+        }
+        if (cancelCompleter.isCompleted) return;
+
+        // Transcript cache, keyed by sha256(audio) + model. Same audiobook
+        // attached to a different book record, or re-aligned after replacing
+        // the EPUB, skips the multi-minute Whisper pass for that model.
+        emit(const AlignStage('Hashing audio…', fraction: 0.02));
+        final audioHash = await audioSha256(audioFile);
+        if (cancelCompleter.isCompleted) return;
+
+        final modelId = model.modelIdentifier;
+        List<AudioWord> audioWords = const [];
+        final cached = await transcriptCache.read(
+          audioHash,
+          modelIdentifier: modelId,
+        );
+        if (cancelCompleter.isCompleted) return;
+
+        if (cached != null) {
+          audioWords = cached.words;
+          emit(
+            AlignStage(
+              'Loaded cached transcript (${audioWords.length} words).',
+              fraction: 0.95,
+            ),
+          );
+        } else {
+          final downloaded = await consumeStream(
+            transcriber.downloadModel(model: model),
+            (p) => emit(AlignStage(p.label, fraction: p.fraction)),
+          );
+          if (!downloaded) return;
+
+          // Chunked transcribe is required, not optional: whisper loads the
+          // chunk's WAV into a float buffer (4 B × 16 kHz × duration), so a
+          // 25-hour audiobook would need ~5.7 GB if done in one pass. JIT
+          // slicing keeps the working set to one chunk (~115 MB) and emits a
+          // real `i / N` fraction the UI can render.
+          final transcribed = await consumeStream(
+            transcriber.transcribeChunked(
+              audioFile,
+              model: model,
+              performance: performance,
+            ),
+            (p) {
+              if (p.words != null) {
+                audioWords = p.words!;
+              }
+              emit(AlignStage(p.label, fraction: p.fraction));
+            },
+          );
+          if (!transcribed) return;
+
+          // Write best-effort. A cache write failure shouldn't fail the align.
+          final transcript = AudioTranscript(
+            modelIdentifier: modelId,
+            words: audioWords,
+          );
+          if (transcript.isUsable) {
+            try {
+              await transcriptCache.write(audioHash, transcript);
+            } catch (_) {}
+          }
+          if (cancelCompleter.isCompleted) return;
+        }
+
+        emit(const AlignStage('Aligning transcript to ebook…', fraction: 0.98));
+        final map = aligner.align(
+          audio: audioWords,
+          segments: book.segments,
+          transcriptModelIdentifier: cached?.modelIdentifier ?? modelId,
+        );
+        if (cancelCompleter.isCompleted) return;
+
+        await storage.writeAlignment(book, map);
+        onAlignmentCommitted?.call();
+        emit(
+          AlignStage(
+            'Done — ${map.words.length} word anchors, '
+            '${map.sentences.length} sentence anchors.',
+            fraction: 1.0,
+          ),
+        );
+      } catch (error, stackTrace) {
+        if (!cancelCompleter.isCompleted && !controller.isClosed) {
+          controller.addError(error, stackTrace);
+        }
+      } finally {
+        if (!finished.isCompleted) {
+          finished.complete();
+        }
+        if (!controller.isClosed) {
+          unawaited(controller.close());
+        }
       }
     }
 
-    yield const AlignStage('Aligning transcript to ebook…', fraction: 0.98);
-    final map = aligner.align(
-      audio: audioWords,
-      segments: book.segments,
-      transcriptModelIdentifier: cached?.modelIdentifier ?? modelId,
+    controller = StreamController<AlignStage>(
+      onListen: () {
+        unawaited(run());
+      },
+      onCancel: () {
+        if (!cancelCompleter.isCompleted) {
+          cancelCompleter.complete();
+        }
+        return finished.future;
+      },
     );
-
-    await storage.writeAlignment(book, map);
-    yield AlignStage(
-      'Done — ${map.words.length} word anchors, '
-      '${map.sentences.length} sentence anchors.',
-      fraction: 1.0,
-    );
+    return controller.stream;
   }
 
   Future<void> exportSyncBackup(
