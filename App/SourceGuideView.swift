@@ -89,6 +89,7 @@ struct SourceGuideView: View {
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Close")
         }
     }
 

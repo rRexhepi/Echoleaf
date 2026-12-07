@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 @MainActor
 final class SettingsFoldersTests: XCTestCase {
@@ -8,7 +9,8 @@ final class SettingsFoldersTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testFiveFoldersSummarizeExistingPreferences() {
+    func testFiveFoldersSummarizeExistingPreferences() throws {
+        try requirePhone()
         app.launchArguments = [
             "-inkandecho.hasCompletedOnboarding", "YES",
             "-inkandecho.theme", "dark",
@@ -33,35 +35,49 @@ final class SettingsFoldersTests: XCTestCase {
         XCTAssertTrue(version.hasPrefix("v"))
 
         openFolder("appearance", title: "Appearance")
-        XCTAssertEqual(app.switches["settings.animations"].value as? String, "0")
+        XCTAssertEqual(control("settings.animations").value as? String, "0")
         back()
         openFolder("audio", title: "Read-along & Audio")
-        XCTAssertEqual(app.switches["settings.backgroundAudio"].value as? String, "1")
+        XCTAssertEqual(control("settings.backgroundAudio").value as? String, "1")
         XCTAssertTrue(app.staticTexts["For older phones that want it quicker; least precise."].exists)
         back()
         openFolder("about", title: "About")
         XCTAssertTrue(app.staticTexts[version].exists)
     }
 
-    func testControlsUpdateSummariesAndPersistAfterRelaunch() {
+    func testControlsUpdateSummariesAndPersistAfterRelaunch() throws {
+        try requirePhone()
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Run the preference persistence check on a disposable simulator.")
+        #endif
         app.launchArguments = ["-inkandecho.hasCompletedOnboarding", "YES"]
         app.launch()
         openSettings()
 
+        let originalTheme = try XCTUnwrap(folder("appearance").value as? String)
+        let originalColor = try XCTUnwrap(folder("reading").value as? String)
+        let originalAudio = try XCTUnwrap(folder("audio").value as? String)
+            .components(separatedBy: ", ")
+        XCTAssertEqual(originalAudio.count, 2)
+        let theme = originalTheme == "Dark" ? "Light" : "Dark"
+        let color = originalColor == "Rose" ? "Sage" : "Rose"
+        let narration = originalAudio[0] == "Sentence" ? "Off" : "Sentence"
+        let alignment = originalAudio[1] == "Light and fast" ? "Normal" : "Light and fast"
+
         openFolder("appearance", title: "Appearance")
-        let theme = choose("settings.theme", options: ["Dark", "Light"])
+        choose(theme, in: "settings.theme")
         let animations = toggle("settings.animations")
         back()
         XCTAssertEqual(folder("appearance").value as? String, theme)
 
         openFolder("reading", title: "Reading")
-        let color = choose("settings.highlightColor", options: ["Rose", "Sage"])
+        choose(color, in: "settings.highlightColor")
         back()
         XCTAssertEqual(folder("reading").value as? String, color)
 
         openFolder("audio", title: "Read-along & Audio")
-        let narration = choose("settings.readAlong", options: ["Sentence", "Off"])
-        let alignment = choose("settings.alignment", options: ["Light and fast", "Normal"])
+        choose(narration, in: "settings.readAlong")
+        choose(alignment, in: "settings.alignment")
         let backgroundAudio = toggle("settings.backgroundAudio")
         back()
         XCTAssertEqual(folder("audio").value as? String, "\(narration), \(alignment)")
@@ -74,13 +90,22 @@ final class SettingsFoldersTests: XCTestCase {
         XCTAssertEqual(folder("reading").value as? String, color)
         XCTAssertEqual(folder("audio").value as? String, "\(narration), \(alignment)")
         openFolder("appearance", title: "Appearance")
-        XCTAssertEqual(app.switches["settings.animations"].value as? String, animations)
+        XCTAssertEqual(control("settings.animations").value as? String, animations)
+        choose(originalTheme, in: "settings.theme")
+        XCTAssertNotEqual(toggle("settings.animations"), animations)
+        back()
+        openFolder("reading", title: "Reading")
+        choose(originalColor, in: "settings.highlightColor")
         back()
         openFolder("audio", title: "Read-along & Audio")
-        XCTAssertEqual(app.switches["settings.backgroundAudio"].value as? String, backgroundAudio)
+        XCTAssertEqual(control("settings.backgroundAudio").value as? String, backgroundAudio)
+        choose(originalAudio[0], in: "settings.readAlong")
+        choose(originalAudio[1], in: "settings.alignment")
+        XCTAssertNotEqual(toggle("settings.backgroundAudio"), backgroundAudio)
     }
 
-    func testSupportAndAboutActionsAreReachable() {
+    func testSupportAndAboutActionsAreReachable() throws {
+        try requirePhone()
         app.launchArguments = ["-inkandecho.hasCompletedOnboarding", "YES"]
         app.launch()
         openSettings()
@@ -92,12 +117,35 @@ final class SettingsFoldersTests: XCTestCase {
             XCTAssertTrue(app.descendants(matching: .any).matching(identifier: link).firstMatch.isHittable)
         }
         sources.tap()
-        XCTAssertTrue(app.staticTexts["Finding books"].waitForExistence(timeout: 5))
-        app.buttons["Done"].lastMatch.tap()
+        XCTAssertTrue(app.staticTexts["Where books and audiobooks come from"].waitForExistence(timeout: 5))
+        app.buttons["Close"].tap()
         back()
         openFolder("about", title: "About")
         app.buttons["Licences"].tap()
         XCTAssertTrue(app.navigationBars["Licences"].waitForExistence(timeout: 5))
+    }
+
+    func testLandscapeIPadKeepsFoldersBesideTheSelectedPage() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.launchArguments = ["-inkandecho.hasCompletedOnboarding", "YES"]
+        app.launch()
+        openSettings()
+
+        XCTAssertTrue(control("settings.theme").isHittable)
+        XCTAssertTrue(folder("about").isHittable)
+        folder("reading").tap()
+        XCTAssertTrue(control("settings.highlightColor").waitForExistence(timeout: 5))
+        XCTAssertTrue(folder("appearance").isHittable)
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(folder("appearance").exists)
+    }
+
+    private func requirePhone() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        XCUIDevice.shared.orientation = .portrait
     }
 
     private func openSettings() {
@@ -108,7 +156,7 @@ final class SettingsFoldersTests: XCTestCase {
     }
 
     private func folder(_ name: String) -> XCUIElement {
-        app.descendants(matching: .any)["settings.folder.\(name)"].firstMatch
+        control("settings.folder.\(name)")
     }
 
     private func openFolder(_ name: String, title: String) {
@@ -117,27 +165,29 @@ final class SettingsFoldersTests: XCTestCase {
     }
 
     private func back() {
-        app.navigationBars.buttons["Settings"].tap()
+        app.navigationBars.buttons["Settings"].firstMatch.tap()
         XCTAssertTrue(folder("appearance").waitForExistence(timeout: 5))
     }
 
-    private func choose(_ identifier: String, options: [String]) -> String {
-        let picker = app.descendants(matching: .any)[identifier].firstMatch
+    private func control(_ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any)[identifier].firstMatch
+    }
+
+    private func choose(_ choice: String, in identifier: String) {
+        let picker = control(identifier)
         XCTAssertTrue(picker.isHittable)
-        let choice = picker.value as? String == options[0] ? options[1] : options[0]
         picker.tap()
-        let option = app.buttons[choice].firstMatch
+        let option = control(choice)
         XCTAssertTrue(option.waitForExistence(timeout: 5))
         option.tap()
-        return choice
     }
 
     private func toggle(_ identifier: String) -> String {
-        let control = app.switches[identifier]
-        XCTAssertTrue(control.isHittable)
-        let value = control.value as? String == "1" ? "0" : "1"
-        control.tap()
-        XCTAssertEqual(control.value as? String, value)
+        let toggle = control(identifier)
+        XCTAssertTrue(toggle.isHittable)
+        let value = toggle.value as? String == "1" ? "0" : "1"
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, value)
         return value
     }
 }

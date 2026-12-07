@@ -1,6 +1,7 @@
 import SwiftUI
 import StoreKit
 import InkAndEchoCore
+import UIKit
 
 enum SupportLinks {
     static let privacy = URL(string: "https://rrexhepi.github.io/echoleaf-app/privacy.html")!
@@ -115,6 +116,7 @@ private enum SettingsFolder: String, CaseIterable {
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(TipJar.self) private var tipJar
     @AppStorage(AppSettings.themeKey) private var themeRaw: String = ThemeChoice.system.rawValue
     @AppStorage(AppSettings.animationsEnabledKey) private var animationsEnabled: Bool = true
@@ -162,10 +164,20 @@ struct SettingsView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            if geometry.size.width >= 700 {
-                splitNavigation
-            } else {
-                stackNavigation
+            let showsSplit = horizontalSizeClass == .regular && geometry.size.width >= 700
+            Group {
+                if showsSplit {
+                    splitNavigation
+                } else {
+                    stackNavigation
+                }
+            }
+            .onChange(of: showsSplit) { _, isWide in
+                if isWide {
+                    wideSelection = path.last ?? .appearance
+                } else {
+                    path = [wideSelection ?? .appearance]
+                }
             }
         }
         .sheet(isPresented: $showSourceGuide) {
@@ -188,13 +200,13 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .navigationSplitViewColumnWidth(min: 245, ideal: 268, max: 300)
+            .toolbar(removing: .sidebarToggle)
         } detail: {
             let folder = wideSelection ?? .appearance
             folderPage(folder)
                 .id(folder)
         }
         .navigationSplitViewStyle(.balanced)
-        .toolbar(removing: .sidebarToggle)
     }
 
     private var stackNavigation: some View {
@@ -205,7 +217,9 @@ struct SettingsView: View {
             .listStyle(.insetGrouped)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            #if !targetEnvironment(macCatalyst)
             .toolbar { doneToolbar }
+            #endif
             .navigationDestination(for: SettingsFolder.self) { folder in
                 folderPage(folder)
             }
@@ -216,7 +230,13 @@ struct SettingsView: View {
         ForEach(SettingsFolder.allCases, id: \.self) { folder in
             let values = summary(for: folder)
             NavigationLink(value: folder) {
-                Label {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Image(systemName: folder.icon)
+                        .font(.body)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .frame(width: 24)
+                        .foregroundStyle(Theme.accent)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(folder.title)
                         if !values.isEmpty {
@@ -225,12 +245,9 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.vertical, 2)
-                } icon: {
-                    Image(systemName: folder.icon)
-                        .foregroundStyle(Theme.accent)
-                        .accessibilityHidden(true)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(.vertical, 2)
             }
             .accessibilityLabel(folder.title)
             .accessibilityValue(values.joined(separator: ", "))
@@ -261,18 +278,20 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .navigationTitle(folder.title)
         .navigationBarTitleDisplayMode(.inline)
+        #if !targetEnvironment(macCatalyst)
         .toolbar { doneToolbar }
+        #endif
     }
 
+    #if !targetEnvironment(macCatalyst)
     @ToolbarContentBuilder
     private var doneToolbar: some ToolbarContent {
-        #if !targetEnvironment(macCatalyst)
         ToolbarItem(placement: .topBarTrailing) {
             Button("Done") { dismiss() }
                 .keyboardShortcut(.cancelAction)
         }
-        #endif
     }
+    #endif
 
     private var appearance: some View {
         Section {
@@ -571,14 +590,17 @@ struct SettingsPresentation: ViewModifier {
     @Binding var isPresented: Bool
     #if targetEnvironment(macCatalyst)
     @Environment(TipJar.self) private var tipJar
-    #else
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
     func body(content: Content) -> some View {
         #if targetEnvironment(macCatalyst)
         content.sheet(isPresented: $isPresented) {
-            MacSettingsSheet(tipJar: tipJar)
+            if #available(macCatalyst 18, *) {
+                MacSettingsSheet(tipJar: tipJar)
+                    .presentationSizing(.fitted)
+            } else {
+                MacSettingsSheet(tipJar: tipJar)
+            }
         }
         #else
         if #available(iOS 18, *) {
@@ -586,7 +608,7 @@ struct SettingsPresentation: ViewModifier {
                 SettingsView()
                     .presentationSizing(.page)
             }
-        } else if horizontalSizeClass == .regular {
+        } else if UIDevice.current.userInterfaceIdiom == .pad {
             // iPadOS 17 lacks presentation sizing, and its sheet can be
             // narrower than both columns even in a wide window.
             content.fullScreenCover(isPresented: $isPresented) {
