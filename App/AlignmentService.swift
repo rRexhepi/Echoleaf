@@ -1,9 +1,6 @@
 import Foundation
 import SwiftData
 import InkAndEchoCore
-#if os(iOS)
-import UIKit
-#endif
 
 @MainActor
 struct AlignmentService {
@@ -13,11 +10,6 @@ struct AlignmentService {
     /// and an audiobook attached. Saves the resulting `AlignmentMap` as JSON next
     /// to the book's other files and stores the URL on the `Book` row.
     ///
-    /// Survives the screen locking or the app moving to background by
-    /// requesting a `UIApplication` background task and disabling the
-    /// idle timer for the duration. Force-quit (swipe-away in app
-    /// switcher) still kills the process — iOS doesn't offer any escape
-    /// hatch for that.
     /// `onPartial` receives interim maps while transcription runs (with the
     /// audio-seconds frontier they cover) so the reader can light up synced
     /// chapters mid-job. Partials are never written to disk — only the final
@@ -28,6 +20,8 @@ struct AlignmentService {
         for book: Book,
         choice: AlignmentChoice,
         allowOtherTranscriptModels: Bool = true,
+        checkpointDirectory: URL? = nil,
+        canPublish: @MainActor () -> Bool,
         onPartial: @MainActor @escaping (AlignmentMap, Double) -> Void = { _, _ in },
         progress: @MainActor @escaping (AlignmentStage) -> Void = { _ in }
     ) async throws -> AlignmentMap {
@@ -35,41 +29,34 @@ struct AlignmentService {
               let audioURL = book.resolvedAudiobookURL else {
             throw AlignmentServiceError.missingFiles
         }
-
-        #if os(iOS)
-        // Keep the screen awake so long alignments don't pause when the
-        // device auto-locks; restore on exit. `isIdleTimerDisabled` is
-        // device-wide while we hold it.
-        let priorIdleTimer = UIApplication.shared.isIdleTimerDisabled
-        UIApplication.shared.isIdleTimerDisabled = true
-        // Request a background task. If the user backgrounds the app or
-        // locks the screen anyway, iOS gives us a grace window (a few
-        // minutes) before suspending. Without this, suspension is
-        // immediate and the alignment job stalls.
-        // The expiration handler MUST end the task itself: returning without
-        // calling `endBackgroundTask` when the grace window expires gets the
-        // process killed (0x8badf00d) instead of suspended — locking the
-        // screen during a long alignment took the whole app down. The box
-        // dance lets the handler and the defer share one-shot semantics.
-        final class TaskIDBox: @unchecked Sendable {
-            var id: UIBackgroundTaskIdentifier = .invalid
-        }
-        let box = TaskIDBox()
-        box.id = UIApplication.shared.beginBackgroundTask(withName: "InkAndEcho.alignment") {
-            if box.id != .invalid {
-                UIApplication.shared.endBackgroundTask(box.id)
-                box.id = .invalid
+        #if DEBUG && targetEnvironment(simulator)
+        // UI tests exercise the actual job and presentation with the bundled
+        // demo map. Simulator Whisper output depends on model and hardware.
+        if let value = ProcessInfo.processInfo.environment["ECHOLEAF_TEST_ALIGNMENT_SECONDS"],
+           let seconds = Int(value), (1...120).contains(seconds),
+           let demo = Bundle.main.url(forResource: "demo-alignment", withExtension: "json") {
+            for elapsed in 0..<seconds {
+                progress(.transcribing(snippet: nil, fraction: Double(elapsed) / Double(seconds), etaSeconds: Double(seconds - elapsed)))
+                try await Task.sleep(for: .seconds(1))
             }
-        }
-        defer {
-            if box.id != .invalid {
-                UIApplication.shared.endBackgroundTask(box.id)
-                box.id = .invalid
-            }
-            UIApplication.shared.isIdleTimerDisabled = priorIdleTimer
+            let fixture = try await Self.readStagedMap(at: demo)
+            guard canPublish() else { throw CancellationError() }
+            try publish(fixture.data, for: book, beside: ebookURL)
+            return fixture.map
         }
         #endif
 
+        // The final map may have made it to disk before iOS suspended the
+        // app or SwiftData saved the book's link. Finish publishing it first.
+        let stagedURL = checkpointDirectory?.appendingPathComponent("alignment.json")
+        if let stagedURL, FileManager.default.fileExists(atPath: stagedURL.path) {
+            let staged = try await Self.readStagedMap(at: stagedURL)
+            guard canPublish() else { throw CancellationError() }
+            try publish(staged.data, for: book, beside: ebookURL)
+            return staged.map
+        }
+
+        try Task.checkCancellation()
         progress(.loadingModel(model: "parsing book"))
         guard let importer = EBookImporterRegistry.importer(for: ebookURL) else {
             throw ImporterError.unsupportedFormat
@@ -82,6 +69,7 @@ struct AlignmentService {
             audioURL: audioURL,
             input: input,
             allowOtherTranscriptModels: allowOtherTranscriptModels,
+            checkpointDirectory: checkpointDirectory,
             onPartial: { partial, coveredThrough in
                 Task { @MainActor in
                     onPartial(partial, coveredThrough)
@@ -94,7 +82,13 @@ struct AlignmentService {
             }
         }
 
-        try await publish(map, for: book, beside: ebookURL)
+        let data = try await Self.encodeAlignmentMap(map)
+        // Expiry and explicit Cancel both interrupt decoding. A completed
+        // map can still publish after expiry, as long as this is the job the
+        // user asked us to finish.
+        guard canPublish() else { throw CancellationError() }
+        if let stagedURL { try data.write(to: stagedURL, options: .atomic) }
+        try publish(data, for: book, beside: ebookURL)
         progress(.complete(wordsAligned: map.words.count, sentencesAligned: map.sentences.count))
         return map
     }
@@ -136,7 +130,9 @@ struct AlignmentService {
             throw AlignmentServiceError.missingFiles
         }
         let restored = try await Self.restoreBackup(at: source, audioURL: audioURL, input: input)
-        try await publish(restored.alignment, for: book, beside: ebookURL)
+        let data = try await Self.encodeAlignmentMap(restored.alignment)
+        try Task.checkCancellation()
+        try publish(data, for: book, beside: ebookURL)
         return restored
     }
 
@@ -153,10 +149,8 @@ struct AlignmentService {
         return try backup.restore(forAudioAt: audioURL, input: input)
     }
 
-    private func publish(_ map: AlignmentMap, for book: Book, beside ebookURL: URL) async throws {
+    private func publish(_ data: Data, for book: Book, beside ebookURL: URL) throws {
         let mapURL = ebookURL.deletingLastPathComponent().appendingPathComponent("alignment.json")
-        let data = try await Self.encodeAlignmentMap(map)
-        try Task.checkCancellation()
         let previousURL = book.alignmentMapURL
         let alreadyLinked = book.resolvedAlignmentMapURL == mapURL
         try data.write(to: mapURL, options: .atomic)
@@ -176,6 +170,11 @@ struct AlignmentService {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         return try encoder.encode(map)
+    }
+
+    nonisolated private static func readStagedMap(at url: URL) async throws -> (data: Data, map: AlignmentMap) {
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        return (data, try decodeAlignmentMap(data))
     }
 
     /// Multi-MB JSON — resolve the URL on the main actor (SwiftData model
@@ -198,9 +197,13 @@ struct AlignmentService {
     }
 
     nonisolated static func decodeAlignmentMap(at url: URL) throws -> AlignmentMap {
+        try decodeAlignmentMap(Data(contentsOf: url, options: .mappedIfSafe))
+    }
+
+    nonisolated private static func decodeAlignmentMap(_ data: Data) throws -> AlignmentMap {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(AlignmentMap.self, from: Data(contentsOf: url, options: .mappedIfSafe))
+        return try decoder.decode(AlignmentMap.self, from: data)
     }
 }
 

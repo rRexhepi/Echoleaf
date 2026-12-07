@@ -26,9 +26,16 @@ struct LibraryView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(AlignmentCoordinator.self) private var alignment
     @Environment(AudioCoordinator.self) private var audio
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var appScheme
+    @State private var systemScheme: ColorScheme?
+    private var readerPreferences = ReaderPreferences()
+
+    private var alignmentPalette: ReaderPalette {
+        readerPreferences.palette(scheme: systemScheme ?? appScheme)
+    }
     #if os(iOS) && !targetEnvironment(macCatalyst)
     @Environment(PhoneWatchTransfers.self) private var watchTransfers: PhoneWatchTransfers?
-    @Environment(\.scenePhase) private var scenePhase
     @State private var didRestoreInitialBook = false
     @State private var didEnterBackground = false
     #endif
@@ -55,6 +62,35 @@ struct LibraryView: View {
     #endif
 
     var body: some View {
+        libraryPresentations
+            .allowsHitTesting(!alignment.showsProgress)
+            .accessibilityHidden(alignment.showsProgress)
+            .overlay {
+                if alignment.showsProgress {
+                    AlignmentProgressView(alignment: alignment, palette: alignmentPalette)
+                }
+            }
+            .overlay(alignment: .top) {
+                if !alignment.showsProgress, scenePhase == .active, let notice = alignment.notice {
+                    AlignmentResultBanner(notice: notice, palette: alignmentPalette) {
+                        alignment.dismissNotice(notice.id)
+                    }
+                    .padding(12)
+                    .task(id: notice.id) {
+                        do {
+                            try await Task.sleep(for: .seconds(8))
+                            alignment.dismissNotice(notice.id)
+                        } catch {}
+                    }
+                }
+            }
+            .background { ReaderSystemAppearanceObserver { systemScheme = $0 } }
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                alignment.setSceneActive(phase == .active, modelContext: modelContext)
+            }
+    }
+
+    private var libraryPresentations: some View {
         libraryContent
             .background(Theme.canvas)
             .focusedSceneValue(\.libraryCommands, libraryCommands)
@@ -186,7 +222,7 @@ struct LibraryView: View {
         #if targetEnvironment(macCatalyst)
         if showingAudiobookConfirmation { return false }
         #endif
-        return hasCompletedOnboarding && !showingImporter && !showSettings && !showSourceGuide && importError == nil
+        return !alignment.showsProgress && hasCompletedOnboarding && !showingImporter && !showSettings && !showSourceGuide && importError == nil
     }
 
     private var libraryCommands: LibraryCommands {
@@ -376,6 +412,11 @@ struct LibraryView: View {
                                 .contextMenu {
                                     bookActions(for: book)
                                 }
+                                .overlay(alignment: .topLeading) {
+                                    if alignment.isRunning(for: book.id) {
+                                        alignmentBadge(for: book.id).padding(6)
+                                    }
+                                }
                             }
                         }
                     }
@@ -389,6 +430,34 @@ struct LibraryView: View {
             }
         }
         .background(Theme.canvas)
+    }
+
+    private func alignmentBadge(for bookID: UUID) -> some View {
+        Button {
+            alignment.reopenProgress(for: bookID)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: alignment.isPaused ? "pause.circle" : "waveform")
+                if alignment.isPaused {
+                    Text("Paused")
+                } else if let fraction = alignment.stage?.progressFraction {
+                    Text(fraction.formatted(.percent.precision(.fractionLength(0))))
+                        .monospacedDigit()
+                } else {
+                    Text("Aligning…")
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(alignmentPalette.onAccent)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(alignmentPalette.accent, in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Show alignment progress")
+        .accessibilityIdentifier("alignment.libraryBadge")
     }
 
     private var ebookContentTypes: [UTType] {
@@ -856,19 +925,12 @@ private struct ContinueCard: View {
 
 private struct BookCard: View {
     let book: Book
-    @Environment(AlignmentCoordinator.self) private var alignment
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             cover
                 .overlay(alignment: .bottom) {
                     BookProgressDisplay.hairline(for: book)
-                }
-                .overlay(alignment: .bottomLeading) {
-                    if alignment.isRunning(for: book.id) {
-                        aligningBadge
-                            .padding(8)
-                    }
                 }
             VStack(alignment: .leading, spacing: 2) {
                 Text(book.title)
@@ -896,23 +958,6 @@ private struct BookCard: View {
                 }
             }
         }
-    }
-
-    /// Pill overlaid on the cover when the app-level alignment coordinator
-    /// has a job in flight for this book. Tapping the row still navigates
-    /// into the reader where the running banner shows live progress.
-    private var aligningBadge: some View {
-        HStack(spacing: 6) {
-            ProgressView().controlSize(.mini).tint(Theme.onAccent)
-            Text("Aligning…")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Theme.onAccent)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Theme.accent.opacity(0.92))
-        .clipShape(Capsule())
-        .shadow(color: Color.black.opacity(0.25), radius: 4, x: 0, y: 2)
     }
 
     @ViewBuilder

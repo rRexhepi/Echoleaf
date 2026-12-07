@@ -92,6 +92,47 @@ struct TranscriptCache: Sendable {
     }
 }
 
+/// Private restart data for an unfinished job. Keep each contiguous clip as
+/// its own atomic write so checkpointing a long book is linear in its size.
+/// The completed cache above keeps its existing, interoperable format.
+struct TranscriptCheckpoint {
+    struct Clip: Codable {
+        let start: Double
+        let end: Double
+        let words: [AudioWord]
+    }
+
+    let directory: URL
+
+    init(directory: URL, key: String) {
+        self.directory = directory.appendingPathComponent("transcript-v\(TranscriptCache.version)-\(key)")
+    }
+
+    func load(duration: Double) -> (words: [AudioWord], cursor: Double, count: Int) {
+        var words: [AudioWord] = []
+        var cursor = 0.0
+        var count = 0
+        while let data = try? Data(contentsOf: clipURL(count)),
+              let clip = try? JSONDecoder().decode(Clip.self, from: data),
+              clip.start == cursor, clip.end.isFinite, clip.end > cursor,
+              duration <= 0 || clip.end <= duration {
+            words.append(contentsOf: clip.words)
+            cursor = clip.end
+            count += 1
+        }
+        return (words, cursor, count)
+    }
+
+    func store(_ clip: Clip, index: Int) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(clip).write(to: clipURL(index), options: .atomic)
+    }
+
+    private func clipURL(_ index: Int) -> URL {
+        directory.appendingPathComponent("\(index).json")
+    }
+}
+
 public func sha256(ofFileAt url: URL) throws -> String {
     let handle = try FileHandle(forReadingFrom: url)
     defer { try? handle.close() }

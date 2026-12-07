@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import UIKit
 import InkAndEchoCore
 
 /// App-level alignment state. Owns the long-running WhisperKit Task so it
@@ -17,17 +18,14 @@ final class AlignmentCoordinator {
     /// book asks for the single alignment slot.
     private(set) var currentBookTitle: String?
     private(set) var stage: AlignmentStage?
-    private(set) var toast: String?
-    private(set) var error: String?
-    /// Set briefly after each completed job (success or failure) so views
-    /// can react (`ReaderView` reloads its local AlignmentMap, etc.) and
-    /// then clear back to `nil`.
-    private(set) var lastFinishedBookID: UUID?
+    private(set) var showsProgress = false
+    private(set) var isPaused = false
+    private(set) var notice: AlignmentNotice?
+
     /// Interim alignment for the running job, truncated at the transcription
-    /// frontier (`partialCoveredThrough`, audio seconds). Never persisted —
-    /// the final map replaces it via `lastFinishedBookID`. Views observe
-    /// `partialRevision` (monotonic, bumped per emit) instead of comparing
-    /// multi-MB maps.
+    /// frontier (`partialCoveredThrough`, audio seconds). Views observe
+    /// `partialRevision` for each partial and the book's file revision when
+    /// the job ends, without comparing multi-MB maps.
     private(set) var partialMap: AlignmentMap?
     private(set) var partialCoveredThrough: Double = 0
     private(set) var partialRevision = 0
@@ -41,7 +39,14 @@ final class AlignmentCoordinator {
 
     func isRunning(for bookID: UUID) -> Bool { currentBookID == bookID }
 
-    private var task: Task<Void, Never>?
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var request: AlignmentRequest?
+    @ObservationIgnored private var sceneActive = false
+    private let store: AlignmentJobStore?
+
+    init(store: AlignmentJobStore? = .device) {
+        self.store = store
+    }
     private var pendingAlignmentTasks: [UUID: Int] = [:]
     private var bookFileOperations: Set<UUID> = []
     private var fileChangeRevisions: [UUID: Int] = [:]
@@ -49,7 +54,7 @@ final class AlignmentCoordinator {
     func hasBookFileOperation(for bookID: UUID) -> Bool { bookFileOperations.contains(bookID) }
 
     func canBeginBookFileOperation(for bookID: UUID) -> Bool {
-        pendingAlignmentTasks[bookID] == nil && !hasBookFileOperation(for: bookID)
+        !isRunning(for: bookID) && pendingAlignmentTasks[bookID] == nil && !hasBookFileOperation(for: bookID)
     }
 
     func beginBookFileOperation(for bookID: UUID) -> Bool {
@@ -68,126 +73,164 @@ final class AlignmentCoordinator {
         fileChangeRevisions[bookID, default: 0] += 1
     }
 
-    /// Monotonic job counter. Cancellation is cooperative — a cancelled
-    /// task's epilogue can land seconds later, after a NEW job has started;
-    /// the generation check keeps that stale epilogue from clearing the
-    /// successor's state (which read as "nothing running" and allowed a
-    /// third, genuinely concurrent WhisperKit run).
+    // Each attempt fences its progress callbacks and map publication.
     private var generation = 0
 
+    /// Returns book-local feedback if the single alignment slot is busy.
+    @discardableResult
     func start(
         book: Book,
         modelContext: ModelContext,
         choice: AlignmentChoice,
         allowOtherTranscriptModels: Bool = true
-    ) {
-        let bookID = book.id
-        guard !hasBookFileOperation(for: bookID) else {
-            showToast("An audiobook or sync backup operation is in progress for this book.")
-            return
+    ) -> String? {
+        guard !hasBookFileOperation(for: book.id) else {
+            return "An audiobook or sync backup operation is in progress for this book."
         }
         guard !isRunning else {
-            // One WhisperKit pipeline at a time. The old silent return read
-            // as a dead Align button from another book's reader — say why.
             let running = currentBookTitle.map { "“\($0)”" } ?? "another book"
-            showToast("Still aligning \(running) — one book at a time. Cancel it from its reader to start this one.")
+            return "Still aligning \(running). Open its progress to cancel it."
+        }
+        let job = AlignmentRequest(
+            bookID: book.id, choiceRaw: choice.rawValue, allowOtherTranscriptModels: allowOtherTranscriptModels
+        )
+        do {
+            try store?.save(job)
+        } catch {
+            notice = AlignmentNotice(bookTitle: book.title, message: error.localizedDescription, failed: true)
+            return nil
+        }
+        begin(job, for: book, showProgress: true)
+        run(job, book: book, modelContext: modelContext, choice: choice)
+        return nil
+    }
+
+    private func begin(_ job: AlignmentRequest, for book: Book, showProgress: Bool) {
+        request = job
+        currentBookID = book.id
+        currentBookTitle = book.title
+        showsProgress = showProgress
+        stage = .loadingModel(model: "preparing")
+    }
+
+    func reopenProgress(for bookID: UUID) {
+        if isRunning(for: bookID) { showsProgress = true }
+    }
+
+    func continueInBackground() {
+        showsProgress = false
+    }
+
+    func dismissNotice(_ id: UUID) {
+        guard notice?.id == id else { return }
+        notice = nil
+        try? store?.dismissNotice(id)
+    }
+
+    func setSceneActive(_ active: Bool, modelContext: ModelContext) {
+        sceneActive = active
+        if active {
+            if notice == nil { notice = store?.loadNotice() }
+            resumeIfNeeded(modelContext: modelContext)
+        }
+    }
+
+    private func resumeIfNeeded(modelContext: ModelContext) {
+        guard let job = request ?? store?.load(), task == nil,
+              let choice = AlignmentChoice(rawValue: job.choiceRaw) else { return }
+
+        let id = job.bookID
+        let descriptor = FetchDescriptor<Book>(predicate: #Predicate { $0.id == id })
+        guard let books = try? modelContext.fetch(descriptor) else { return }
+        guard let book = books.first else {
+            try? store?.remove(job)
             return
         }
+        if request == nil { begin(job, for: book, showProgress: false) }
+        run(job, book: book, modelContext: modelContext, choice: choice)
+    }
+
+    private func run(_ job: AlignmentRequest, book: Book, modelContext: ModelContext, choice: AlignmentChoice) {
+        let bookID = book.id
         generation += 1
-        let myGeneration = generation
-        currentBookID = bookID
-        currentBookTitle = book.title
-        stage = .loadingModel(model: "preparing")
-        error = nil
-        partialMap = nil
-        partialCoveredThrough = 0
-        lowMatchWarning = nil
-        // Re-arm the completion signal: it's only consumed via onChange, so
-        // re-aligning the same book in one session would otherwise write the
-        // same value over itself and never fire the reader's reload.
-        lastFinishedBookID = nil
-        // A cancelled predecessor unwinds cooperatively — its WhisperKit
-        // instance (and JIT CoreML kernels) can still be alive when the
-        // user starts the next job. Await it HERE, inside the new task,
-        // so two pipelines never run concurrently. Never await inside
-        // `cancel()` — that would block the main actor.
+        let attempt = generation
         let predecessor = task
+        isPaused = false
+        stage = .loadingModel(model: "preparing")
         pendingAlignmentTasks[bookID, default: 0] += 1
         task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
                 let remaining = self.pendingAlignmentTasks[bookID, default: 1] - 1
                 self.pendingAlignmentTasks[bookID] = remaining > 0 ? remaining : nil
+                if self.request == nil, self.generation == attempt + 1 { self.task = nil }
+                if self.request?.id != job.id { self.store?.removeCheckpoint(job) }
             }
             await predecessor?.value
-            guard self.generation == myGeneration else { return }
+            guard self.generation == attempt else { return }
+
+            #if !targetEnvironment(macCatalyst)
+            let lease = AlignmentBackgroundLease { @MainActor @Sendable [weak self] in
+                guard let self, self.generation == attempt else { return }
+                self.backgroundTimeExpired()
+            }
+            defer { lease.end() }
+            #endif
+
             let service = AlignmentService(modelContext: modelContext)
+            let result: AlignmentNotice
             do {
                 let map = try await service.runAlignment(
-                    for: book, choice: choice, allowOtherTranscriptModels: allowOtherTranscriptModels
+                    for: book, choice: choice, allowOtherTranscriptModels: job.allowOtherTranscriptModels,
+                    checkpointDirectory: self.store?.checkpointDirectory(job),
+                    canPublish: { self.generation == attempt }
                 ) { [weak self] map, coveredThrough in
-                    guard let self, self.generation == myGeneration else { return }
-                    // Emissions hop to the main actor as unstructured Tasks,
-                    // which aren't strictly FIFO — never let a late-arriving
-                    // older partial regress the frontier.
-                    guard coveredThrough > self.partialCoveredThrough else { return }
+                    guard let self, self.generation == attempt, !self.isPaused,
+                          coveredThrough > self.partialCoveredThrough else { return }
                     self.partialMap = map
                     self.partialCoveredThrough = coveredThrough
                     self.partialRevision += 1
-                } progress: { [weak self] s in
-                    guard let self, self.generation == myGeneration else { return }
-                    // Diagnostics ride the same pipe as phases but must
-                    // persist — the next .transcribing would overwrite them.
-                    if case .lowMatchWarning(let perMinute) = s {
-                        self.lowMatchWarning = perMinute
-                    } else {
-                        // WhisperKit's detached snippet callbacks can arrive
-                        // after the batch completion or after decoding ends.
-                        if case .transcribing(_, let next, _) = s {
-                            switch self.stage {
-                            case .aligning, .complete:
-                                return
-                            case .transcribing(_, let previous?, _) where (next ?? 0) < previous:
-                                return
-                            default:
-                                break
-                            }
-                        }
-                        self.stage = s
-                    }
+                } progress: { [weak self] stage in
+                    guard let self, self.generation == attempt, !self.isPaused else { return }
+                    self.updateStage(stage)
                 }
-                self.showToast(Self.completionToast(for: map))
-            } catch is CancellationError {
-                // Silent — the user explicitly aborted.
+                result = AlignmentNotice(bookTitle: book.title, message: Self.completionToast(for: map), failed: false)
             } catch {
-                if self.generation == myGeneration {
-                    self.error = error.localizedDescription
+                guard self.generation == attempt else { return }
+                if self.isPaused {
+                    // The staged map or last committed transcript clip will
+                    // be available to the next attempt, even after relaunch.
+                    self.generation += 1
+                    self.task = nil
+                    if self.sceneActive { self.resumeIfNeeded(modelContext: modelContext) }
+                    return
                 }
+                result = AlignmentNotice(bookTitle: book.title, message: error.localizedDescription, failed: true)
             }
-            guard self.generation == myGeneration else { return }
-            // Retire this job's callbacks BEFORE clearing: emissions hop to
-            // the main actor as unstructured Tasks, so a straggler landing
-            // after this epilogue would pass the generation guard and pin a
-            // multi-MB partial map (and a stale stage) on this app-lifetime
-            // object until the next job.
-            self.generation += 1
-            self.currentBookID = nil
-            self.currentBookTitle = nil
-            self.stage = nil
-            self.partialMap = nil
-            self.partialCoveredThrough = 0
-            self.lowMatchWarning = nil
-            self.lastFinishedBookID = bookID
+            guard self.generation == attempt else { return }
+            self.retire(job, result: result)
         }
     }
 
-    /// Set the toast with the shared 4 s auto-clear (a newer toast wins).
-    private func showToast(_ message: String) {
-        toast = message
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
-            if self?.toast == message { self?.toast = nil }
+    private func updateStage(_ next: AlignmentStage) {
+        // The matcher can be done while its map is still being saved.
+        if case .complete = next { return }
+        if case .lowMatchWarning(let perMinute) = next {
+            lowMatchWarning = perMinute
+            return
         }
+        // WhisperKit's snippet callbacks may arrive after a newer stage.
+        if case .transcribing(_, let fraction, _) = next {
+            switch stage {
+            case .aligning:
+                return
+            case .transcribing(_, let previous?, _) where (fraction ?? 0) < previous:
+                return
+            default:
+                break
+            }
+        }
+        stage = next
     }
 
     /// "Synced N% · K rough chapters" when the map carries per-chapter
@@ -207,21 +250,157 @@ final class AlignmentCoordinator {
     }
 
     func cancel() {
+        guard let job = request else { return }
         task?.cancel()
-        // Keep the task reference: the next start() awaits it so the
-        // cancelled job fully unwinds before a new pipeline spins up.
-        // Bump the generation so the cancelled task's epilogue becomes a
-        // no-op, then clear state here (the epilogue won't).
+        retire(job)
+    }
+
+    func backgroundTimeExpired() {
+        guard task != nil else { return }
+        isPaused = true
+        task?.cancel()
+    }
+
+    private func retire(_ job: AlignmentRequest, result: AlignmentNotice? = nil) {
+        // Keep an unwinding task as the predecessor of a new job.
         generation += 1
+        request = nil
         currentBookID = nil
         currentBookTitle = nil
+        showsProgress = false
+        isPaused = false
         stage = nil
         partialMap = nil
         partialCoveredThrough = 0
         lowMatchWarning = nil
+        alignmentFileChanged(for: job.bookID)
+        try? store?.finish(job, result: result)
+        if task == nil { store?.removeCheckpoint(job) }
+        if let result { notice = result }
+    }
+}
+
+struct AlignmentNotice: Codable, Identifiable {
+    let id: UUID
+    let bookTitle: String
+    let message: String
+    let failed: Bool
+
+    init(bookTitle: String, message: String, failed: Bool) {
+        id = UUID()
+        self.bookTitle = bookTitle
+        self.message = message
+        self.failed = failed
+    }
+}
+
+struct AlignmentRequest: Codable {
+    let id: UUID
+    let bookID: UUID
+    let choiceRaw: String
+    let allowOtherTranscriptModels: Bool
+
+    init(bookID: UUID, choiceRaw: String, allowOtherTranscriptModels: Bool) {
+        self.id = UUID()
+        self.bookID = bookID
+        self.choiceRaw = choiceRaw
+        self.allowOtherTranscriptModels = allowOtherTranscriptModels
+    }
+}
+
+struct AlignmentJobStore {
+    private struct State: Codable {
+        var request: AlignmentRequest?
+        var notice: AlignmentNotice?
     }
 
-    func dismissError() { error = nil }
+    let directory: URL
 
-    func acknowledgeFinished() { lastFinishedBookID = nil }
+    static var device: Self? {
+        #if targetEnvironment(macCatalyst)
+        nil
+        #else
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first.map {
+            Self(directory: $0.appendingPathComponent("AlignmentJobs"))
+        }
+        #endif
+    }
+
+    private var stateURL: URL { directory.appendingPathComponent("state.json") }
+
+    func checkpointDirectory(_ job: AlignmentRequest) -> URL {
+        directory.appendingPathComponent(job.id.uuidString)
+    }
+
+    func load() -> AlignmentRequest? { read().request }
+    func loadNotice() -> AlignmentNotice? { read().notice }
+
+    func save(_ job: AlignmentRequest) throws {
+        var directory = directory
+        try FileManager.default.createDirectory(at: checkpointDirectory(job), withIntermediateDirectories: true)
+        var resources = URLResourceValues()
+        resources.isExcludedFromBackup = true
+        try directory.setResourceValues(resources)
+        var state = read()
+        state.request = job
+        try write(state)
+    }
+
+    func remove(_ job: AlignmentRequest) throws {
+        try finish(job, result: nil)
+        removeCheckpoint(job)
+    }
+
+    func finish(_ job: AlignmentRequest, result: AlignmentNotice?) throws {
+        var state = read()
+        guard state.request?.id == job.id else { return }
+        state.request = nil
+        if let result { state.notice = result }
+        try write(state)
+    }
+
+    func dismissNotice(_ id: UUID) throws {
+        var state = read()
+        guard state.notice?.id == id else { return }
+        state.notice = nil
+        try write(state)
+    }
+
+    func removeCheckpoint(_ job: AlignmentRequest) {
+        try? FileManager.default.removeItem(at: checkpointDirectory(job))
+    }
+
+    private func read() -> State {
+        guard let data = try? Data(contentsOf: stateURL),
+              let state = try? JSONDecoder().decode(State.self, from: data) else { return State() }
+        return state
+    }
+
+    private func write(_ state: State) throws {
+        try JSONEncoder().encode(state).write(to: stateURL, options: .atomic)
+    }
 }
+
+#if !targetEnvironment(macCatalyst)
+@MainActor
+private final class AlignmentBackgroundLease {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+    private let priorIdleTimer = UIApplication.shared.isIdleTimerDisabled
+    private var ended = false
+
+    init(onExpiry: @escaping @MainActor @Sendable () -> Void) {
+        UIApplication.shared.isIdleTimerDisabled = true
+        id = UIApplication.shared.beginBackgroundTask(withName: "InkAndEcho.alignment") { @MainActor @Sendable [weak self] in
+            onExpiry()
+            self?.end()
+        }
+    }
+
+    func end() {
+        guard !ended else { return }
+        ended = true
+        UIApplication.shared.isIdleTimerDisabled = priorIdleTimer
+        if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
+    }
+}
+#endif

@@ -19,21 +19,30 @@ struct PhoneWatchBookAction: View {
 
 struct PhoneWatchTransferSheet: ViewModifier {
     @Bindable var transfers: PhoneWatchTransfers
+    @Environment(\.colorScheme) private var appScheme
+    @State private var systemScheme: ColorScheme?
+    private var preferences = ReaderPreferences()
 
     func body(content: Content) -> some View {
-        content.sheet(item: $transfers.presentedBook) { book in
+        let palette = preferences.palette(scheme: systemScheme ?? appScheme)
+        content.background { ReaderSystemAppearanceObserver { systemScheme = $0 } }
+        .sheet(item: $transfers.presentedBook) { book in
             NavigationStack {
                 Form {
                     Section {
                         Text(book.title).font(.headline)
                         if let transfer = transfers.snapshot(for: book.id) {
-                            status(transfer)
+                            status(transfer, palette: palette)
                         } else if let message = transfers.failureMessage {
-                            Text(message).foregroundStyle(.secondary)
+                            Text(message).foregroundStyle(palette.muted)
                             Button("Try Again") { transfers.retry(book.id) }
                         }
                     }
+                    .listRowBackground(palette.chrome)
+                    .listRowSeparatorTint(palette.line)
                 }
+                .scrollContentBackground(.hidden)
+                .background(palette.paper)
                 .navigationTitle("Apple Watch")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -42,23 +51,25 @@ struct PhoneWatchTransferSheet: ViewModifier {
                     }
                 }
             }
+            .readerAppearance(palette)
+            .presentationBackground(palette.paper)
             .presentationDetents([.medium])
         }
     }
 
     @ViewBuilder
-    private func status(_ transfer: WatchTransferSnapshot) -> some View {
+    private func status(_ transfer: WatchTransferSnapshot, palette: ReaderPalette) -> some View {
         switch transfer.phase {
         case .preparing, .transferring, .installing:
             ProgressView(value: transfer.progress) { Text(label(for: transfer.phase)) }
             Button("Cancel Download", role: .cancel) { transfers.cancel(transfer) }
         case .installed:
             Label("Available on Apple Watch", systemImage: "checkmark.circle")
-            if let message = transfers.failureMessage { Text(message).foregroundStyle(.secondary) }
+            if let message = transfers.failureMessage { Text(message).foregroundStyle(palette.muted) }
             Button("Send Again") { transfers.retry(transfer.book.id) }
         case .failed, .cancelled, .removed, .sourceChanged:
             Text(transfers.failureMessage ?? message(for: transfer))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.muted)
             Button(transfer.phase == .removed || transfer.phase == .sourceChanged ? "Send to Watch" : "Try Again") {
                 transfers.retry(transfer.book.id)
             }

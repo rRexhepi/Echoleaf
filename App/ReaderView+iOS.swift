@@ -41,7 +41,7 @@ extension ReaderView {
             #if targetEnvironment(macCatalyst)
             readerPalette.paper
                 .ignoresSafeArea(.container, edges: [.leading, .trailing, .bottom])
-                .background(Theme.canvas.ignoresSafeArea())
+                .background(readerPalette.paper.ignoresSafeArea())
             #else
             readerPalette.paper.ignoresSafeArea()
             #endif
@@ -54,25 +54,11 @@ extension ReaderView {
                 toggleReaderChrome()
             }
         }
-        .modifier(SettingsPresentation(isPresented: $iosShowSettings))
         .sheet(isPresented: $iosShowChapterSheet) {
             readerContentsSheet
                 .presentationDetents([.medium, .large])
+                .presentationBackground(readerPalette.paper)
                 .presentationDragIndicator(.visible)
-        }
-        .confirmationDialog(
-            "Alignment in progress",
-            isPresented: $iosShowLeaveAlignmentConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("Leave anyway") { iosDismiss() }
-            Button("Cancel alignment", role: .destructive) {
-                alignment.cancel()
-                iosDismiss()
-            }
-            Button("Stay", role: .cancel) {}
-        } message: {
-            Text("Syncing can continue in the background. The library shows its progress.")
         }
     }
 
@@ -307,10 +293,7 @@ extension ReaderView {
 
     private func readerTitleBar(canExpandRail: Bool) -> some View {
         HStack(spacing: 0) {
-            readerIconButton("chevron.left", label: "Library") {
-                if alignmentRunning { iosShowLeaveAlignmentConfirm = true }
-                else { iosDismiss() }
-            }
+            readerIconButton("chevron.left", label: "Library") { iosDismiss() }
             Text(book.title)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(readerPalette.ink)
@@ -324,26 +307,37 @@ extension ReaderView {
                 if canExpandRail { iosSidebarVisible.toggle() }
                 else { iosShowChapterSheet = true }
             }
-            Menu {
-                Button {
-                    showAnnotationsSheet = true
-                } label: {
-                    Label("All annotations", systemImage: "list.bullet.indent")
+            readerIconButton("ellipsis", label: "Reader options") { showReaderOptions = true }
+                .popover(isPresented: $showReaderOptions, arrowEdge: .top) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Button("All annotations", systemImage: "list.bullet.indent") {
+                                closeReaderOptions { showAnnotationsSheet = true }
+                            }
+                            if book.audiobookFileURL != nil {
+                                audioSyncActions
+                                readerPalette.line.frame(height: 1)
+                            }
+                            Button("Settings", systemImage: "gearshape") {
+                                closeReaderOptions { iosShowSettings = true }
+                            }
+                        }
+                        .buttonStyle(ReaderOptionButtonStyle(palette: readerPalette))
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                            readerOptionsHeight = $0
+                        }
+                    }
+                    .frame(width: 280, height: min(readerOptionsHeight, 400))
+                    .background(readerPalette.paper)
+                    .presentationBackground(readerPalette.paper)
+                    .presentationCompactAdaptation(.popover)
+                    .readerAppearance(readerPalette)
+                    .onDisappear {
+                        let action = readerOptionAction
+                        readerOptionAction = nil
+                        if let action { Task { @MainActor in action() } }
+                    }
                 }
-                if book.audiobookFileURL != nil {
-                    audioSyncActions
-                    Divider()
-                }
-                Button {
-                    iosShowSettings = true
-                } label: {
-                    Label("Settings", systemImage: "gearshape")
-                }
-            } label: {
-                readerIcon("ellipsis", size: 44)
-            }
-            .menuStyle(.borderlessButton)
-            .accessibilityLabel("Reader options")
         }
         .padding(.horizontal, 10)
         .frame(height: readerTitleBarHeight)
@@ -409,6 +403,7 @@ extension ReaderView {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 18)
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("reader.contents.title")
             sidebarTabBar
             readerChromeRule.frame(height: 1)
             sidebarTabContent(onNavigate: { iosShowChapterSheet = false })
@@ -439,11 +434,8 @@ extension ReaderView {
     private var readerNotices: some View {
         if let notice = syncBackupWorkingMessage ?? seekNotice {
             seekNoticeBanner(notice)
-        } else if alignmentRunning {
-            alignmentBanner
-        } else if let toast = alignmentToast {
-            alignmentToastBanner(toast)
         }
+        if alignmentRunning { alignmentBanner }
     }
 
     @ViewBuilder
@@ -598,4 +590,18 @@ private struct ReaderHover: ViewModifier {
     }
 }
 #endif
+
+private struct ReaderOptionButtonStyle: ButtonStyle {
+    let palette: ReaderPalette
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(isEnabled ? palette.ink : palette.muted)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.horizontal, 16)
+            .background(configuration.isPressed ? palette.line : .clear)
+            .contentShape(Rectangle())
+    }
+}
 #endif

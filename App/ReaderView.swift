@@ -71,8 +71,6 @@ struct ReaderView: View {
 
     var alignmentRunning: Bool { alignment.isRunning(for: book.id) }
     var alignmentStage: AlignmentStage { alignment.stage ?? .aligning }
-    var alignmentToast: String? { alignmentRunning ? nil : alignment.toast }
-    var alignmentError: String? { alignment.error }
     /// Transcription frontier (audio seconds) of a live partial alignment
     /// for THIS book; nil once the job completes or when another book's
     /// job is running. Everything at or past it is "not synced yet".
@@ -126,6 +124,9 @@ struct ReaderView: View {
     @AppStorage(AppSettings.backgroundAudioKey) var backgroundAudioEnabled: Bool = false
     @AppStorage(AppSettings.animationsEnabledKey) var animationsEnabled: Bool = true
     @State var showTypographyPopover = false
+    @State var showReaderOptions = false
+    @State var readerOptionAction: (@MainActor () -> Void)?
+    @State var readerOptionsHeight: CGFloat = 360
     @State var currentPageIndex: Int = 0
     @State var sidebarTab: SidebarTab = .chapters
     @FocusState var pageFocused: Bool
@@ -135,10 +136,6 @@ struct ReaderView: View {
     @State var iosShowChapterSheet: Bool = false
     @State var iosShowAudioSheet: Bool = false
     @State var iosShowSettings: Bool = false
-    /// Confirmation surfaced when the back button is tapped while
-    /// alignment is running — the job will continue in the background
-    /// either way, but the prompt is the only place the user learns that.
-    @State var iosShowLeaveAlignmentConfirm: Bool = false
     /// iPhone ambient mode: when true, the header + audio bar slide off so
     /// the page is the only thing on screen. Tap the page to toggle.
     @State var iosChromeHidden = true
@@ -220,13 +217,15 @@ struct ReaderView: View {
     var body: some View {
         let reader = applySyncBackupPanels(to: applyAlertsAndSheets(to: readerEventLayer))
             .focusedSceneValue(\.readerModalActive, readerHasModal)
+            .readerAppearance(readerPalette)
         #if targetEnvironment(macCatalyst)
         reader
             .focusedSceneValue(\.readerCommands, readerCommands)
             .sheet(isPresented: $showChapterPicker) { chapterPickerSheet }
             .sheet(isPresented: $showSleepTimer) { sleepTimerSheet }
+            .modifier(SettingsPresentation(isPresented: $iosShowSettings))
         #else
-        reader
+        reader.modifier(SettingsPresentation(isPresented: $iosShowSettings))
         #endif
     }
 
@@ -237,11 +236,11 @@ struct ReaderView: View {
 
     private var readerHasModal: Bool {
         if showAudioImporter || pendingAudioParts != nil || attachError != nil
-            || alignPromptMessage != nil || realignmentChoice != nil || alignmentError != nil
+            || alignPromptMessage != nil || realignmentChoice != nil || alignment.showsProgress
             || persistError != nil || noteAnchor != nil || noteEditingExisting != nil
             || viewingNote != nil || showAnnotationsSheet || showTypographyPopover
             || showSyncBackupImporter || syncBackupError != nil || iosShowSettings
-            || iosShowChapterSheet || iosShowAudioSheet || iosShowLeaveAlignmentConfirm {
+            || iosShowChapterSheet || iosShowAudioSheet || showReaderOptions {
             return true
         }
         #if targetEnvironment(macCatalyst)
@@ -328,14 +327,6 @@ struct ReaderView: View {
             }
             saveReadingPosition()
         }
-        .onChange(of: alignment.lastFinishedBookID) { _, finished in
-            // Coordinator just finished a job for THIS book — reload the
-            // alignment map from disk so anchors light up immediately.
-            // Skip otherwise so jobs running for a different book don't
-            // clobber our state.
-            guard finished == book.id else { return }
-            reloadAlignmentAfterCompletion()
-        }
         .onChange(of: alignment.fileChangeRevision(for: book.id)) { _, _ in
             Task { await loadAlignmentIfPresent() }
         }
@@ -354,7 +345,12 @@ struct ReaderView: View {
             // live in already-transcribed chapters mid-alignment.
             guard alignment.isRunning(for: book.id),
                   let partial = alignment.partialMap else { return }
-            Task { await applyAlignmentMap(partial) }
+            let fileRevision = alignment.fileChangeRevision(for: book.id)
+            Task {
+                guard alignment.isRunning(for: book.id),
+                      fileRevision == alignment.fileChangeRevision(for: book.id) else { return }
+                await applyAlignmentMap(partial, fileRevision: fileRevision)
+            }
         }
         .onDisappear {
             paginationTask?.cancel()
@@ -423,7 +419,7 @@ struct ReaderView: View {
         )) {
             Button("Start syncing") {
                 alignPromptMessage = nil
-                alignment.start(book: book, modelContext: modelContext, choice: alignmentChoice)
+                startAlignment(using: alignmentChoice)
             }
             Button("Later", role: .cancel) { alignPromptMessage = nil }
         } message: {
@@ -434,22 +430,12 @@ struct ReaderView: View {
             set: { if !$0 { realignmentChoice = nil } }
         ), presenting: realignmentChoice) { choice in
             Button("Re-align with \(choice.title)") {
-                alignment.start(
-                    book: book, modelContext: modelContext, choice: choice, allowOtherTranscriptModels: false
-                )
+                startAlignment(using: choice, allowOtherTranscriptModels: false)
             }
             Button("Cancel", role: .cancel) {}
         } message: { choice in
             let download = modelDownloadMessage(for: choice)
             Text("Re-align reuses a transcript from this device when available.\(download)")
-        }
-        .alert("Alignment failed", isPresented: Binding(
-            get: { alignmentError != nil },
-            set: { if !$0 { alignment.dismissError() } }
-        )) {
-            Button("OK", role: .cancel) { alignment.dismissError() }
-        } message: {
-            Text(alignmentError ?? "")
         }
         .alert("Couldn't save", isPresented: Binding(
             get: { persistError != nil },
@@ -459,30 +445,27 @@ struct ReaderView: View {
         } message: {
             Text(persistError ?? "")
         }
-        .alert(noteEditingExisting == nil ? "Add Note" : "Edit Note", isPresented: Binding(
-            get: { noteAnchor != nil || noteEditingExisting != nil },
-            set: { if !$0 { noteAnchor = nil; noteEditingExisting = nil; noteText = "" } }
+        .sheet(isPresented: Binding(
+            get: { noteAnchor != nil },
+            set: { if !$0 { clearNoteEditor() } }
         )) {
-            TextField("Your note", text: $noteText)
-            Button("Save") {
-                saveNote()
-            }
-            Button("Cancel", role: .cancel) {
-                noteAnchor = nil
-                noteEditingExisting = nil
-                noteText = ""
-            }
+            noteEditorSheet
         }
-        .sheet(item: $viewingNote) { annotation in
-            noteViewSheet(for: annotation)
+        .sheet(item: $viewingNote, onDismiss: clearNoteEditor) { annotation in
+            if noteEditingExisting != nil {
+                noteEditorSheet
+            } else {
+                noteViewSheet(for: annotation)
+            }
         }
         .sheet(isPresented: $showTypographyPopover) {
-            ReaderTypographySheet(preferences: readerPreferences)
+            ReaderTypographySheet(preferences: readerPreferences, inheritedScheme: readerScheme)
         }
         .sheet(isPresented: $showAnnotationsSheet) {
             AnnotationsListSheet(
                 book: book,
                 segments: segments,
+                palette: readerPalette,
                 onJump: { annotation in
                     jump(to: annotation)
                     showAnnotationsSheet = false
@@ -567,6 +550,7 @@ struct ReaderView: View {
     private var chapterPickerSheet: some View {
         NavigationStack {
             chaptersTab(onNavigate: { showChapterPicker = false })
+                .background(readerPalette.paper)
                 .navigationTitle("Go to Chapter")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -576,6 +560,7 @@ struct ReaderView: View {
                 }
         }
         .frame(minWidth: 420, minHeight: 380)
+        .presentationBackground(readerPalette.paper)
     }
 
     private var sleepTimerSheet: some View {
@@ -587,6 +572,8 @@ struct ReaderView: View {
                     onPick: { showSleepTimer = false }
                 )
             }
+            .scrollContentBackground(.hidden)
+            .background(readerPalette.paper)
             .navigationTitle("Sleep Timer")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -596,6 +583,7 @@ struct ReaderView: View {
             }
         }
         .frame(minWidth: 320, minHeight: 350)
+        .presentationBackground(readerPalette.paper)
     }
     #endif
 
@@ -761,9 +749,8 @@ struct ReaderView: View {
     func saveNote() {
         let trimmed = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
         defer {
-            noteAnchor = nil
-            noteEditingExisting = nil
-            noteText = ""
+            if noteEditingExisting != nil { viewingNote = nil }
+            clearNoteEditor()
         }
         if let existing = noteEditingExisting {
             if trimmed.isEmpty {
@@ -786,22 +773,57 @@ struct ReaderView: View {
         annotationRevision &+= 1
     }
 
+    private func clearNoteEditor() {
+        noteAnchor = nil
+        noteEditingExisting = nil
+        noteText = ""
+    }
+
+    private var noteEditorSheet: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(noteEditingExisting == nil ? "Add Note" : "Edit Note")
+                .font(.system(.title2, design: .serif))
+                .accessibilityAddTraits(.isHeader)
+            TextField("Your note", text: $noteText, axis: .vertical)
+                .lineLimit(3...6)
+                .padding(12)
+                .background(readerPalette.chrome, in: RoundedRectangle(cornerRadius: 8))
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(readerPalette.line) }
+            HStack {
+                Button("Cancel") {
+                    if noteEditingExisting != nil { viewingNote = nil }
+                    clearNoteEditor()
+                }
+                .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Save", action: saveNote)
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(24)
+        .frame(idealWidth: 420)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(readerPalette.paper)
+        .presentationDetents([.medium, .large])
+        .presentationBackground(readerPalette.paper)
+        .readerAppearance(readerPalette)
+    }
+
     @ViewBuilder
     func noteViewSheet(for annotation: Annotation) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Note")
                 .font(.system(.title3, design: .serif))
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(readerPalette.ink)
             Text(annotation.note)
                 .font(.system(size: 15, design: .serif))
-                .foregroundStyle(Theme.inkSoft)
+                .foregroundStyle(readerPalette.ink)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Spacer(minLength: 0)
             HStack {
                 Button("Edit") {
                     noteEditingExisting = annotation
                     noteText = annotation.note
-                    viewingNote = nil
                 }
                 Button(role: .destructive) {
                     modelContext.delete(annotation)
@@ -819,8 +841,8 @@ struct ReaderView: View {
             }
         }
         .padding(24)
-        .frame(minWidth: 360, minHeight: 200)
-        .background(Theme.canvas)
+        .frame(idealWidth: 360, minHeight: 200)
+        .background(readerPalette.paper)
     }
 
     // MARK: - Layout
@@ -834,14 +856,14 @@ struct ReaderView: View {
     var chapterList: some View {
         VStack(spacing: 0) {
             sidebarHeader
-            Divider().background(Theme.hairline)
+            Divider().background(readerPalette.line)
             sidebarTabBar
-            Divider().background(Theme.hairline)
+            Divider().background(readerPalette.line)
             sidebarTabContent()
-            Divider().background(Theme.hairline)
+            Divider().background(readerPalette.line)
             sidebarFooter
         }
-        .background(Theme.canvasCool)
+        .background(readerPalette.paper)
     }
 
     var sidebarHeader: some View {
@@ -849,12 +871,12 @@ struct ReaderView: View {
             Text(book.title)
                 .font(.system(size: 15, design: .serif))
                 .fontWeight(.semibold)
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(readerPalette.ink)
                 .lineLimit(2)
             Text(book.author)
                 .font(.system(size: 12, design: .serif))
                 .italic()
-                .foregroundStyle(Theme.inkMuted)
+                .foregroundStyle(readerPalette.muted)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -872,19 +894,19 @@ struct ReaderView: View {
                     Text(tab.rawValue.uppercased())
                         .font(.system(size: 11, weight: .semibold))
                         .tracking(0.6)
-                        .foregroundStyle(sidebarTab == tab ? Theme.ink : Theme.inkMuted)
+                        .foregroundStyle(sidebarTab == tab ? readerPalette.ink : readerPalette.muted)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 8)
                         .padding(.bottom, 10)
                         .overlay(alignment: .bottom) {
                             Rectangle()
-                                .fill(sidebarTab == tab ? Theme.accent : Color.clear)
+                                .fill(sidebarTab == tab ? readerPalette.accent : Color.clear)
                                 .frame(height: 2)
                                 .offset(y: 1)
                         }
                         .contentShape(Rectangle())
                 }
-                .readerButtonStyle()
+                .readerButtonStyle(ink: readerPalette.ink)
             }
         }
         .padding(.horizontal, 14)
@@ -929,17 +951,17 @@ struct ReaderView: View {
             HStack(alignment: .center, spacing: 10) {
                 Text(index < 0 ? "" : romanNumeral(index + 1))
                     .font(.system(size: 11))
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(readerPalette.muted)
                     .frame(width: 24, alignment: .trailing)
                 Text(chapterTitle(segment, index: index))
                     .font(.system(size: 13))
                     .fontWeight(isSelected ? .semibold : .regular)
-                    .foregroundStyle(isSelected ? Theme.ink : Theme.inkSoft)
+                    .foregroundStyle(readerPalette.ink)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if roughSegments.contains(segment.id) {
                     Circle()
-                        .fill(Theme.warning)
+                        .fill(readerPalette.accent)
                         .frame(width: 6, height: 6)
                         .accessibilityLabel("Rough audio sync in this chapter")
                 }
@@ -949,20 +971,21 @@ struct ReaderView: View {
             .background {
                 if isSelected {
                     RoundedRectangle(cornerRadius: 5)
-                        .fill(Theme.accent.opacity(0.10))
+                        .fill(readerPalette.accent.opacity(0.10))
                 }
             }
             .overlay(alignment: .leading) {
                 if isSelected {
                     RoundedRectangle(cornerRadius: 1.5)
-                        .fill(Theme.accent)
+                        .fill(readerPalette.accent)
                         .frame(width: 2.5, height: 16)
                         .padding(.leading, 1)
                 }
             }
             .contentShape(Rectangle())
         }
-        .readerButtonStyle()
+        .readerButtonStyle(ink: readerPalette.ink)
+        .accessibilityIdentifier("reader.chapter.\(index)")
     }
 
     func bookmarksTab(onNavigate: (() -> Void)?) -> some View {
@@ -1006,10 +1029,10 @@ struct ReaderView: View {
         VStack(spacing: 8) {
             Image(systemName: icon)
                 .font(.system(size: 22))
-                .foregroundStyle(Theme.inkMuted)
+                .foregroundStyle(readerPalette.muted)
             Text(text)
                 .font(.system(size: 12, design: .serif))
-                .foregroundStyle(Theme.inkMuted)
+                .foregroundStyle(readerPalette.muted)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.vertical, 60)
@@ -1028,10 +1051,10 @@ struct ReaderView: View {
                     .font(.system(size: 10, weight: .semibold))
                     .tracking(0.6)
                     .textCase(.uppercase)
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(readerPalette.muted)
                 Text(sidebarAnnotationSnippet(annotation))
                     .font(.system(size: 12, design: .serif))
-                    .foregroundStyle(Theme.inkSoft)
+                    .foregroundStyle(readerPalette.ink)
                     .lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -1039,7 +1062,7 @@ struct ReaderView: View {
             .padding(.vertical, 8)
             .contentShape(Rectangle())
         }
-        .readerButtonStyle()
+        .readerButtonStyle(ink: readerPalette.ink)
         #if targetEnvironment(macCatalyst)
         .contextMenu {
             Button("Go to Passage") { jump(to: annotation) }
@@ -1092,7 +1115,7 @@ struct ReaderView: View {
             Text(sidebarFooterRight)
         }
         .font(.system(size: 10, design: .monospaced))
-        .foregroundStyle(Theme.inkMuted)
+        .foregroundStyle(readerPalette.muted)
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
     }
@@ -1991,62 +2014,46 @@ struct ReaderView: View {
     // MARK: - Banners / bars
 
     var alignmentBanner: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                if alignmentStage.progressFraction == nil {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "waveform")
-                        .foregroundStyle(Theme.accent)
-                        .font(.callout)
+        Button {
+            alignment.reopenProgress(for: book.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Image(systemName: alignment.isPaused ? "pause.circle" : "waveform")
+                        .foregroundStyle(readerPalette.accent)
+                    Text(alignment.isPaused ? "Waiting to resume…" : alignmentStage.displayText)
+                        .foregroundStyle(readerPalette.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    if let fraction = alignmentStage.progressFraction {
+                        Text(fraction.formatted(.percent.precision(.fractionLength(0))))
+                            .foregroundStyle(readerPalette.muted)
+                            .monospacedDigit()
+                    }
+                    Image(systemName: "chevron.up")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(readerPalette.accent)
                 }
-                Text(alignmentStage.displayText)
-                    .font(.callout)
-                    .foregroundStyle(Theme.inkSoft)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 8)
                 if let fraction = alignmentStage.progressFraction {
-                    Text(String(format: "%d%%", Int(fraction * 100)))
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(Theme.inkMuted)
-                        .monospacedDigit()
+                    ProgressView(value: fraction).tint(readerPalette.accent)
+                }
+                if let frontier = partialFrontier, frontier > 0 {
+                    Text("Synced through \(frontierLabel(frontier))")
+                        .font(.caption)
+                        .foregroundStyle(readerPalette.muted)
                 }
             }
-            if let fraction = alignmentStage.progressFraction {
-                ProgressView(value: fraction)
-                    .progressViewStyle(.linear)
-                    .tint(Theme.accent)
-            }
-            if let frontier = partialFrontier, frontier > 0 {
-                Text("Synced through \(frontierLabel(frontier)) — read-along live in synced chapters")
-                    .font(.caption)
-                    .foregroundStyle(Theme.inkMuted)
-            }
-            if alignment.lowMatchWarning != nil {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(Theme.warning)
-                    Text("Very few matches so far — check that this audiobook matches the book. Cancel if it's the wrong narration.")
-                        .font(.caption)
-                        .foregroundStyle(Theme.inkSoft)
-                }
-            }
+            .font(.callout)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Theme.canvasCool)
-        .overlay(Rectangle().fill(Theme.hairline).frame(height: 1), alignment: .top)
-    }
-
-    /// Brief post-alignment confirmation. Replaces the running banner so
-    /// the user sees a definite outcome rather than the banner just
-    /// vanishing.
-    func alignmentToastBanner(_ message: String) -> some View {
-        noticeBanner(message, icon: "checkmark.circle.fill") {
-            alignment.acknowledgeFinished()
-        }
+        .buttonStyle(.plain)
+        .background(readerPalette.paper)
+        .overlay(alignment: .top) { readerPalette.line.frame(height: 1) }
+        .accessibilityLabel("Show alignment progress")
+        .accessibilityIdentifier("alignment.readerPill")
     }
 
     /// Transient "not synced yet" notice — same chrome as the completion
@@ -2060,24 +2067,24 @@ struct ReaderView: View {
     private func noticeBanner(_ message: String, icon: String, onDismiss: @escaping () -> Void) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(readerPalette.accent)
                 .font(.callout)
             Text(message)
                 .font(.callout)
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(readerPalette.ink)
                 .lineLimit(2)
             Spacer(minLength: 8)
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.caption)
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(readerPalette.muted)
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(Theme.canvasCool)
-        .overlay(Rectangle().fill(Theme.hairline).frame(height: 1), alignment: .top)
+        .background(readerPalette.paper)
+        .overlay(Rectangle().fill(readerPalette.line).frame(height: 1), alignment: .top)
         .transition(.opacity)
     }
 
@@ -2085,25 +2092,25 @@ struct ReaderView: View {
         HStack(spacing: 12) {
             if let attachProgress {
                 Image(systemName: "waveform")
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(readerPalette.muted)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Preparing audiobook…")
                         .font(.callout)
-                        .foregroundStyle(Theme.inkMuted)
+                        .foregroundStyle(readerPalette.muted)
                     ProgressView(value: attachProgress)
-                        .tint(Theme.accent)
+                        .tint(readerPalette.accent)
                 }
                 Button("Cancel") {
                     attachTask?.cancel()
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(readerPalette.accent)
             } else {
                 Image(systemName: "speaker.wave.2")
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(readerPalette.muted)
                 Text("No audiobook attached")
                     .font(.callout)
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(readerPalette.muted)
                 Spacer()
                 Button {
                     showAudioImporter = true
@@ -2113,8 +2120,8 @@ struct ReaderView: View {
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.plain)
-                .background(Theme.accent)
-                .foregroundStyle(Theme.onAccent)
+                .background(readerPalette.accent)
+                .foregroundStyle(readerPalette.onAccent)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .disabled(!alignment.canBeginBookFileOperation(for: book.id))
             }
@@ -2126,8 +2133,8 @@ struct ReaderView: View {
         #else
         .frame(height: 64)
         #endif
-        .background(Theme.canvasDeep)
-        .overlay(Rectangle().fill(Theme.hairline).frame(height: 1), alignment: .top)
+        .background(readerPalette.paper)
+        .overlay(Rectangle().fill(readerPalette.line).frame(height: 1), alignment: .top)
     }
 
     // MARK: - Computed
@@ -2152,7 +2159,11 @@ struct ReaderView: View {
         guard !Task.isCancelled else { return }
         updateReaderGeometry(slot: readerSlot, allowSpread: readerSlotAllowsSpread, force: true)
         audio.present(book: book, backgroundMode: backgroundAudioEnabled)
-        await loadAlignmentIfPresent()
+        if alignment.isRunning(for: book.id), let partial = alignment.partialMap {
+            await applyAlignmentMap(partial, fileRevision: alignment.fileChangeRevision(for: book.id))
+        } else {
+            await loadAlignmentIfPresent()
+        }
         guard !Task.isCancelled else { return }
         readerDataLoaded = true
         restoreProgressIfReady()
@@ -2424,23 +2435,21 @@ struct ReaderView: View {
 
     // MARK: - Alignment
 
-    /// Hand off to the app-level coordinator so the job survives popping
-    /// this view off the navigation stack. The completion bookkeeping
-    /// (banner, error alert, alignmentMap reload) is driven by the
-    /// `.onChange(of: alignment.lastFinishedBookID)` modifier in `body`.
     func runAlignment() {
         if alignmentMap != nil {
             realignmentChoice = alignmentChoice
             return
         }
-        alignment.start(book: book, modelContext: modelContext, choice: alignmentChoice)
+        startAlignment(using: alignmentChoice)
     }
 
-    /// Reloads the on-disk alignment map after the coordinator signals
-    /// completion. The coordinator runs on a single shared Task, so this
-    /// is the only spot we re-read the JSON.
-    func reloadAlignmentAfterCompletion() {
-        Task { await loadAlignmentIfPresent(clearIfMissing: false) }
+    private func startAlignment(using choice: AlignmentChoice, allowOtherTranscriptModels: Bool = true) {
+        if let message = alignment.start(
+            book: book, modelContext: modelContext, choice: choice,
+            allowOtherTranscriptModels: allowOtherTranscriptModels
+        ) {
+            seekNotice = message
+        }
     }
 
     // MARK: - Helpers
@@ -2583,10 +2592,19 @@ struct ReaderView: View {
 // MARK: - Sync backup
 
 extension ReaderView {
+    func closeReaderOptions(_ action: @escaping @MainActor () -> Void) {
+        readerOptionAction = action
+        showReaderOptions = false
+    }
+
     @ViewBuilder
     var audioSyncActions: some View {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        PhoneWatchBookAction(book: book)
+        if let watchTransfers {
+            Button("Send to Watch", systemImage: "applewatch") {
+                closeReaderOptions { watchTransfers.sendFromPhone(book) }
+            }
+        }
         #endif
         let fileActionsDisabled = !alignment.canBeginBookFileOperation(for: book.id)
         let backupDisabled = fileActionsDisabled || loadingSegments || loadError != nil
@@ -2594,7 +2612,7 @@ extension ReaderView {
             AlignmentChoice.isFastModel(alignmentChoice.modelIdentifier) || AlignmentChoice.isFastModel($0.modelIdentifier)
         } ?? false
         Button {
-            runAlignment()
+            closeReaderOptions { runAlignment() }
         } label: {
             let title = if offersNormal && alignmentChoice == .normal {
                 "Re-align with Normal"
@@ -2606,27 +2624,27 @@ extension ReaderView {
         .disabled(fileActionsDisabled)
         if offersNormal && alignmentChoice != .normal {
             Button("Re-align with Normal", systemImage: "waveform.path") {
-                realignmentChoice = .normal
+                closeReaderOptions { realignmentChoice = .normal }
             }
             .disabled(fileActionsDisabled)
         }
         Button {
-            showAudioImporter = true
+            closeReaderOptions { showAudioImporter = true }
         } label: {
             Label("Replace audiobook…", systemImage: "arrow.triangle.2.circlepath")
         }
         .disabled(fileActionsDisabled)
-        Divider()
+        readerPalette.line.frame(height: 1)
         if book.alignmentMapURL != nil {
             Button {
-                exportSyncBackup()
+                closeReaderOptions { exportSyncBackup() }
             } label: {
                 Label("Export sync backup", systemImage: "square.and.arrow.up")
             }
             .disabled(backupDisabled)
         }
         Button {
-            showSyncBackupImporter = true
+            closeReaderOptions { showSyncBackupImporter = true }
         } label: {
             Label("Import sync backup", systemImage: "square.and.arrow.down")
         }
@@ -2651,7 +2669,7 @@ extension ReaderView {
             }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         reader.sheet(item: $syncBackupShare) { item in
-            SyncBackupShareSheet(url: item.url) { error in
+            SyncBackupShareSheet(url: item.url, palette: readerPalette) { error in
                 syncBackupShare = nil
                 syncBackupError = error
             }
@@ -2757,6 +2775,7 @@ private struct SyncBackupShare: Identifiable, Sendable {
 
 private struct SyncBackupShareSheet: UIViewControllerRepresentable {
     let url: URL
+    let palette: ReaderPalette
     let onCompletion: @MainActor @Sendable (String?) -> Void
 
     func makeCoordinator() -> URL { url }
@@ -2771,7 +2790,10 @@ private struct SyncBackupShareSheet: UIViewControllerRepresentable {
         return controller
     }
 
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {
+        controller.overrideUserInterfaceStyle = palette.interfaceStyle
+        controller.view.tintColor = UIColor(palette.accent)
+    }
 
     static func dismantleUIViewController(_ controller: UIActivityViewController, coordinator: URL) {
         try? FileManager.default.removeItem(at: coordinator.deletingLastPathComponent())

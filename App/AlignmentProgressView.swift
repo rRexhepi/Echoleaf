@@ -1,0 +1,128 @@
+import SwiftUI
+import InkAndEchoCore
+
+struct AlignmentProgressView: View {
+    let alignment: AlignmentCoordinator
+    let palette: ReaderPalette
+    @AccessibilityFocusState private var titleFocused: Bool
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Image(systemName: "waveform")
+                    .font(.title2)
+                    .foregroundStyle(palette.accent)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Aligning audiobook")
+                        .font(.system(.largeTitle, design: .serif))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityFocused($titleFocused)
+                        .accessibilityIdentifier("alignment.progress")
+                    if let title = alignment.currentBookTitle {
+                        Text(title).foregroundStyle(palette.muted)
+                    }
+                }
+                palette.line.frame(height: 1).accessibilityHidden(true)
+                progress
+                if alignment.lowMatchWarning != nil {
+                    Label(
+                        "Very few matches so far. Check that this audiobook matches the book.",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .font(.callout)
+                    .foregroundStyle(palette.ink)
+                }
+                ViewThatFits {
+                    HStack(spacing: 16) { actions }
+                    VStack(alignment: .leading, spacing: 12) { actions }
+                }
+            }
+            .frame(maxWidth: 460, alignment: .leading)
+            .padding(24)
+            .frame(maxWidth: .infinity)
+        }
+        .defaultScrollAnchor(.center)
+        .background(palette.paper.ignoresSafeArea())
+        .readerAppearance(palette)
+        .onAppear { titleFocused = true }
+    }
+
+    private var progress: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            let fraction = alignment.stage?.progressFraction
+            HStack {
+                Text(alignment.isPaused ? "Waiting to resume…" : alignment.stage?.displayText ?? "Preparing…")
+                    .foregroundStyle(palette.muted)
+                Spacer(minLength: 8)
+                if let fraction {
+                    Text(fraction.formatted(.percent.precision(.fractionLength(0))))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.accent)
+                }
+            }
+            .font(.callout)
+            if let fraction {
+                ProgressView(value: fraction)
+            } else if !alignment.isPaused {
+                ProgressView().controlSize(.small)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        Button(action: alignment.continueInBackground) {
+            Text("Continue in background")
+                .fontWeight(.semibold)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .foregroundStyle(palette.onAccent)
+                .background(palette.accent, in: RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(.cancelAction)
+        .accessibilityIdentifier("alignment.background")
+        Button("Cancel alignment", role: .destructive, action: alignment.cancel)
+            .buttonStyle(.plain)
+            .foregroundStyle(palette.accent)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("alignment.cancel")
+    }
+}
+
+struct AlignmentResultBanner: View {
+    let notice: AlignmentNotice
+    let palette: ReaderPalette
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: notice.failed ? "exclamationmark.circle" : "checkmark.circle.fill")
+                .foregroundStyle(palette.accent)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(notice.failed ? "Alignment failed" : notice.bookTitle).font(.headline)
+                if notice.failed { Text(notice.bookTitle).foregroundStyle(palette.muted) }
+                Text(notice.message).foregroundStyle(palette.muted)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("alignment.result")
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .padding(8)
+                    .foregroundStyle(palette.accent)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss alignment result")
+        }
+        .font(.callout)
+        .padding(16)
+        .frame(maxWidth: 460)
+        .background(palette.paper, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.line) }
+        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+        .readerAppearance(palette)
+    }
+}

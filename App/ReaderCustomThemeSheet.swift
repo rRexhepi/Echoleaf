@@ -7,23 +7,30 @@ struct ReaderCustomThemeSheet: View {
     @State private var showingPresets = false
     let font: ReaderFont
     let scaledSize: CGFloat
+    let palette: ReaderPalette
     let onApply: (ReaderCustomTheme) -> Void
 
-    init(draft: ReaderCustomTheme, font: ReaderFont, scaledSize: CGFloat, onApply: @escaping (ReaderCustomTheme) -> Void) {
+    init(
+        draft: ReaderCustomTheme, font: ReaderFont, scaledSize: CGFloat,
+        palette: ReaderPalette, onApply: @escaping (ReaderCustomTheme) -> Void
+    ) {
         _draft = State(initialValue: draft)
         self.font = font
         self.scaledSize = scaledSize
+        self.palette = palette
         self.onApply = onApply
     }
 
     var body: some View {
-        let palette = draft.palette
+        let previewPalette = draft.palette
         NavigationStack {
             Form {
                 Section("Preview") {
-                    preview(palette)
+                    preview(previewPalette)
                         .listRowInsets(EdgeInsets())
                 }
+                .listRowBackground(palette.paper)
+                .listRowSeparatorTint(palette.line)
                 Section("Colors") {
                     startFromButton
                     ColorPicker("Page", selection: colorBinding(\.page), supportsOpacity: false)
@@ -32,21 +39,23 @@ struct ReaderCustomThemeSheet: View {
                         .accessibilityIdentifier("reader.custom.text")
                     Toggle("Set accent color", isOn: Binding(
                         get: { draft.accent != nil },
-                        set: { draft.accent = $0 ? ReaderCustomTheme.rgb(palette.accent) : nil }
+                        set: { draft.accent = $0 ? ReaderCustomTheme.rgb(previewPalette.accent) : nil }
                     ))
                     if let accent = draft.accent {
                         ColorPicker("Accent", selection: Binding(
-                            get: { draft.accent.map(ReaderCustomTheme.color) ?? palette.accent },
+                            get: { draft.accent.map(ReaderCustomTheme.color) ?? previewPalette.accent },
                             set: { draft.accent = ReaderCustomTheme.rgb($0) }
                         ), supportsOpacity: false)
                         .accessibilityIdentifier("reader.custom.accent")
-                        if accent != ReaderCustomTheme.rgb(palette.accent) {
+                        if accent != ReaderCustomTheme.rgb(previewPalette.accent) {
                             Text("The preview adjusts the accent for readability.")
                                 .font(.footnote)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(palette.muted)
                         }
                     }
                 }
+                .listRowBackground(palette.chrome)
+                .listRowSeparatorTint(palette.line)
                 Section("Readability") {
                     LabeledContent("Text contrast") {
                         Text("\(draft.status.label) · \(draft.contrast.formatted(.number.precision(.fractionLength(2)).rounded(rule: .down))):1")
@@ -60,7 +69,11 @@ struct ReaderCustomThemeSheet: View {
                         Button("Fix contrast") { draft.text = draft.fixedText }
                     }
                 }
+                .listRowBackground(palette.chrome)
+                .listRowSeparatorTint(palette.line)
             }
+            .scrollContentBackground(.hidden)
+            .background(palette.paper)
             .navigationTitle("Custom Theme")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $showingPresets) { presets }
@@ -78,6 +91,8 @@ struct ReaderCustomThemeSheet: View {
                 }
             }
         }
+        .readerAppearance(palette)
+        .presentationBackground(palette.paper)
     }
 
     private var startFromButton: some View {
@@ -86,11 +101,11 @@ struct ReaderCustomThemeSheet: View {
         } label: {
             HStack {
                 Text("Start from")
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(palette.ink)
                 Spacer(minLength: 12)
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.muted)
                     .accessibilityHidden(true)
             }
             .contentShape(Rectangle())
@@ -105,7 +120,11 @@ struct ReaderCustomThemeSheet: View {
                 showingPresets = false
             }
             .accessibilityIdentifier("reader.custom.preset.\(theme.rawValue)")
+            .listRowBackground(palette.chrome)
+            .listRowSeparatorTint(palette.line)
         }
+        .scrollContentBackground(.hidden)
+        .background(palette.paper)
         .navigationTitle("Start from")
         .navigationBarTitleDisplayMode(.inline)
     }

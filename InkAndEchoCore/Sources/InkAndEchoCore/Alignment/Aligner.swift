@@ -94,13 +94,14 @@ public struct WhisperAligner: AudioTextAligner {
         audioURL: URL,
         input: AlignmentInput,
         allowOtherTranscriptModels: Bool = true,
+        checkpointDirectory: URL? = nil,
         onPartial: (@Sendable (AlignmentMap, Double) -> Void)? = nil,
         progress: @Sendable @escaping (AlignmentStage) -> Void
     ) async throws -> AlignmentMap {
         guard let priority = choice.taskPriority else {
             return try await alignAtCurrentPriority(
                 audioURL: audioURL, input: input, allowOtherTranscriptModels: allowOtherTranscriptModels,
-                onPartial: onPartial, progress: progress
+                checkpointDirectory: checkpointDirectory, onPartial: onPartial, progress: progress
             )
         }
 
@@ -116,7 +117,7 @@ public struct WhisperAligner: AudioTextAligner {
                             let map = try await alignAtCurrentPriority(
                                 audioURL: audioURL, input: input,
                                 allowOtherTranscriptModels: allowOtherTranscriptModels,
-                                onPartial: onPartial, progress: progress
+                                checkpointDirectory: checkpointDirectory, onPartial: onPartial, progress: progress
                             )
                             continuation.resume(returning: map)
                         } catch {
@@ -135,6 +136,7 @@ public struct WhisperAligner: AudioTextAligner {
         audioURL: URL,
         input: AlignmentInput,
         allowOtherTranscriptModels: Bool,
+        checkpointDirectory: URL?,
         onPartial: (@Sendable (AlignmentMap, Double) -> Void)?,
         progress: @Sendable @escaping (AlignmentStage) -> Void
     ) async throws -> AlignmentMap {
@@ -155,34 +157,44 @@ public struct WhisperAligner: AudioTextAligner {
                   file.processingFormat.sampleRate > 0 else { return 0 }
             return Double(file.length) / file.processingFormat.sampleRate
         }()
+        let checkpoint = checkpointDirectory.flatMap { directory in
+            cacheKey.map { TranscriptCheckpoint(directory: directory, key: $0) }
+        }
+        let saved = checkpoint?.load(duration: totalAudioSeconds)
+        var audioWords = saved?.words ?? []
+        var loadCursor = saved?.cursor ?? 0
+        var chunkIndex = saved?.count ?? 0
+        let transcriptionFinished = loadCursor > 0 && loadCursor >= totalAudioSeconds
 
         // Tokenized/normalized book words + frequency map, built ONCE — the
         // chunk loop's partial emits and the low-match check would otherwise
         // re-tokenize the whole book per chunk.
         let book = BookIndex(segments: input.segments)
 
-        let modelFolder = try await Self.ensureModelOnDisk(variant: modelIdentifier, progress: progress)
-
-        progress(.loadingModel(model: modelIdentifier))
-        let pipe: WhisperKit
-        do {
+        let pipe: WhisperKit?
+        if transcriptionFinished {
+            pipe = nil
+        } else {
+            let modelFolder = try await Self.ensureModelOnDisk(variant: modelIdentifier, progress: progress)
+            progress(.loadingModel(model: modelIdentifier))
             // Explicit `modelFolder` skips WhisperKit's hub lookup entirely,
             // so once the model is on disk, alignment works offline.
-            pipe = try await WhisperKit(WhisperKitConfig(
-                model: modelIdentifier,
-                modelFolder: modelFolder.path,
-                computeOptions: choice.computeOptions,
-                prewarm: choice.prewarmsModels
-            ))
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw AlignerError.modelNotFound(
-                "Could not load Whisper model '\(modelIdentifier)': \(error.localizedDescription)"
-            )
+            do {
+                pipe = try await WhisperKit(WhisperKitConfig(
+                    model: modelIdentifier,
+                    modelFolder: modelFolder.path,
+                    computeOptions: choice.computeOptions,
+                    prewarm: choice.prewarmsModels
+                ))
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw AlignerError.modelNotFound(
+                    "Could not load Whisper model '\(modelIdentifier)': \(error.localizedDescription)"
+                )
+            }
         }
 
-        progress(.transcribing(snippet: nil, fraction: 0, etaSeconds: nil))
         let device = ProcessInfo.processInfo
         let workerCount = choice.clipWorkerCount(
             activeCores: device.activeProcessorCount, physicalMemory: device.physicalMemory
@@ -198,18 +210,17 @@ public struct WhisperAligner: AudioTextAligner {
         // keeps peak around ~19 MB per chunk.
         let loadChunkSeconds: Double = 5 * 60
         let transcribeStart = Date()
+        let resumedAt = loadCursor
 
-        var audioWords: [AudioWord] = []
-        var loadCursor: Double = 0
-        var chunkIndex = 0
         @Sendable func reportTranscription(snippet: String?, processedAudio: Double) {
             let fraction = totalAudioSeconds > 0 ? min(1, processedAudio / totalAudioSeconds) : nil
             let elapsed = Date().timeIntervalSince(transcribeStart)
-            let speed = elapsed > 0.5 ? processedAudio / elapsed : 0
+            let speed = elapsed > 0.5 ? (processedAudio - resumedAt) / elapsed : 0
             let remaining = totalAudioSeconds - processedAudio
             let eta = speed > 0 && remaining > 0 ? remaining / speed : nil
             progress(.transcribing(snippet: snippet, fraction: fraction, etaSeconds: eta))
         }
+        if pipe != nil { reportTranscription(snippet: nil, processedAudio: loadCursor) }
 
         // `totalAudioSeconds <= 0` means the duration probe failed: take one
         // full-chunk pass and bail via the in-loop break. With a known
@@ -218,7 +229,7 @@ public struct WhisperAligner: AudioTextAligner {
         // `chunkStart == chunkEnd` slice for any audio shorter than one
         // chunk, and since the cursor never advances on an empty slice,
         // sub-5-minute audiobooks spun the aligner forever.
-        while totalAudioSeconds <= 0 || loadCursor < totalAudioSeconds {
+        while let pipe, totalAudioSeconds <= 0 || loadCursor < totalAudioSeconds {
             // Cooperative cancellation between chunks — without this, a
             // cancelled job only stops once WhisperKit's own internals
             // happen to check, which can be a full chunk (~19 s) later.
@@ -248,7 +259,7 @@ public struct WhisperAligner: AudioTextAligner {
                 return nil
             }
 
-            let batchResults: [[TranscriptionResult]]
+            let batchResults: [Result<[TranscriptionResult], any Error>]
             do {
                 let audioArrays = try clips.map { clip in
                     try Task.checkCancellation()
@@ -260,18 +271,15 @@ public struct WhisperAligner: AudioTextAligner {
                     return try loadSamples(from: audioURL, start: clip.start, end: loadEnd)
                 }
                 if singleClip {
-                    batchResults = [try await pipe.transcribe(
+                    batchResults = [.success(try await pipe.transcribe(
                         audioArray: audioArrays[0], decodeOptions: options, callback: callback
-                    )]
+                    ))]
                 } else {
                     // concurrentWorkerCount applies only to WhisperKit's
                     // batched path. The app also bounds the arrays it loads.
-                    let results = await pipe.transcribeWithResults(
+                    batchResults = await pipe.transcribeWithResults(
                         audioArrays: audioArrays, decodeOptions: options, callback: callback
                     )
-                    try Task.checkCancellation()
-                    batchResults = try results.map { try $0.get() }
-                    reportTranscription(snippet: nil, processedAudio: batchEnd)
                 }
             } catch is CancellationError {
                 // The user cancelled the job. Wrapping this in
@@ -283,9 +291,18 @@ public struct WhisperAligner: AudioTextAligner {
                 throw AlignerError.transcriptionFailed(error.localizedDescription)
             }
 
-            for (clip, chunkResults) in zip(clips, batchResults) {
-                try Task.checkCancellation()
+            for (clip, result) in zip(clips, batchResults) {
+                let chunkResults: [TranscriptionResult]
+                switch result {
+                case .success(let value):
+                    chunkResults = value
+                case .failure(let error):
+                    try Task.checkCancellation()
+                    if error is CancellationError { throw CancellationError() }
+                    throw AlignerError.transcriptionFailed(error.localizedDescription)
+                }
                 let (chunkStart, chunkEnd) = clip
+                let firstWord = audioWords.count
                 for result in chunkResults {
                     for seg in result.segments {
                         for word in (seg.words ?? []) {
@@ -311,7 +328,12 @@ public struct WhisperAligner: AudioTextAligner {
                     }
                 }
 
+                try checkpoint?.store(
+                    .init(start: chunkStart, end: chunkEnd, words: Array(audioWords[firstWord...])),
+                    index: chunkIndex
+                )
                 chunkIndex += 1
+                reportTranscription(snippet: nil, processedAudio: chunkEnd)
                 // Emit a partial map for the transcript so far. Throttle: the
                 // first three chunks unconditionally (chapter 1 word-follow goes
                 // live after ~19 s), then every 3rd — each emit re-runs the
@@ -325,7 +347,7 @@ public struct WhisperAligner: AudioTextAligner {
                 // wrong-edition) file lands near zero. Warn once — the pipe is
                 // one-way, so cancelling stays the user's call.
                 let checkMatchRate = chunkIndex == 2 && chunkEnd > 0
-                if emitPartial || checkMatchRate, !audioWords.isEmpty {
+                if !Task.isCancelled, emitPartial || checkMatchRate, !audioWords.isEmpty {
                     let sorted = audioWords.sorted {
                         ($0.startSeconds, $0.endSeconds) < ($1.startSeconds, $1.endSeconds)
                     }
@@ -349,10 +371,10 @@ public struct WhisperAligner: AudioTextAligner {
         // time order, so settle it once here.
         audioWords.sort { ($0.startSeconds, $0.endSeconds) < ($1.startSeconds, $1.endSeconds) }
 
-        try Task.checkCancellation()
         if let cacheKey {
             cache.store(audioWords, key: cacheKey)
         }
+        try Task.checkCancellation()
 
         progress(.aligning)
 

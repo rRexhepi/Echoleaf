@@ -104,7 +104,7 @@ struct ParagraphRow: View {
         .overlay(alignment: .topTrailing) {
             GeometryReader { geometry in
                 ParagraphMenuButton(
-                    makeMenu: paragraphMenu, tint: UIColor(palette.muted),
+                    makeMenu: paragraphMenu, palette: palette,
                     hovered: hoveringText || hoveringMenu, anchor: paragraphMenuAnchor
                 )
                 // Fit within the page margin and stop at the next row.
@@ -278,7 +278,7 @@ struct ParagraphRow: View {
 #if targetEnvironment(macCatalyst)
 private struct ParagraphMenuButton: UIViewRepresentable {
     let makeMenu: () -> UIMenu
-    let tint: UIColor
+    let palette: ReaderPalette
     let hovered: Bool
     let anchor: Anchor
 
@@ -302,7 +302,8 @@ private struct ParagraphMenuButton: UIViewRepresentable {
 
     func updateUIView(_ button: Button, context: Context) {
         anchor.button = button
-        button.tintColor = tint
+        button.traitOverrides.userInterfaceStyle = palette.interfaceStyle
+        button.tintColor = UIColor(palette.accent)
         button.makeParagraphMenu = makeMenu
         button.showsActionsIcon = hovered
     }

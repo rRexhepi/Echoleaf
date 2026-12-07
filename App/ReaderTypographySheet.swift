@@ -5,7 +5,7 @@ struct ReaderTypographySheet: View {
     var preferences: ReaderPreferences
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var inheritedScheme
+    let inheritedScheme: ColorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var sceneScheme: ColorScheme?
     @State private var showCustomTheme = false
@@ -59,13 +59,11 @@ struct ReaderTypographySheet: View {
         .sheet(isPresented: $showCustomTheme) {
             ReaderCustomThemeSheet(
                 draft: preferences.customTheme, font: preferences.font, scaledSize: preferences.scaledSize,
-                onApply: preferences.applyCustomTheme
+                palette: colors, onApply: preferences.applyCustomTheme
             )
-            .environment(\.colorScheme, systemScheme)
-            .tint(Theme.accent)
         }
-        .environment(\.colorScheme, colors.isDark ? .dark : .light)
-        .tint(colors.accent)
+        .readerAppearance(colors)
+        .presentationBackground(colors.paper)
         .frame(idealWidth: 480, idealHeight: 640)
     }
 

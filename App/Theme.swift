@@ -56,6 +56,9 @@ struct ReaderPalette {
     let sentenceUnderline: UIColor
     let isDark: Bool
 
+    var colorScheme: ColorScheme { isDark ? .dark : .light }
+    var interfaceStyle: UIUserInterfaceStyle { isDark ? .dark : .light }
+
     init(theme: ReaderTheme, scheme: ColorScheme, custom: ReaderCustomTheme = .defaultValue) {
         let resolved = theme == .system ? (scheme == .dark ? ReaderTheme.dark : .paper) : theme
         switch resolved {
@@ -133,6 +136,14 @@ struct ReaderPalette {
             blue: CGFloat(rgb & 0xFF) / 255,
             alpha: CGFloat(alpha) / 255
         )
+    }
+}
+
+extension View {
+    func readerAppearance(_ palette: ReaderPalette) -> some View {
+        environment(\.colorScheme, palette.colorScheme)
+            .foregroundStyle(palette.ink)
+            .tint(palette.accent)
     }
 }
 #endif

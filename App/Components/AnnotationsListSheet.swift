@@ -24,6 +24,7 @@ func annotationsInReadingOrder(_ annotations: [Annotation], segments: [TextSegme
 struct AnnotationsListSheet: View {
     let book: Book
     let segments: [TextSegment]
+    let palette: ReaderPalette
     let onJump: (Annotation) -> Void
     let onDismiss: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -33,7 +34,7 @@ struct AnnotationsListSheet: View {
             HStack(spacing: 16) {
                 Text("Annotations")
                     .font(.system(.title2, design: .serif))
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(palette.ink)
                 Spacer()
                 if !book.annotations.isEmpty {
                     exportMenu
@@ -46,24 +47,29 @@ struct AnnotationsListSheet: View {
             }
             .padding(20)
 
-            Divider().background(Theme.hairline)
+            Divider().background(palette.line)
 
             if book.annotations.isEmpty {
                 emptyAnnotationsState
             } else {
                 List {
                     ForEach(sortedAnnotations) { annotation in
-                        AnnotationRow(annotation: annotation, segments: segments)
+                        AnnotationRow(annotation: annotation, segments: segments, palette: palette)
+                            .listRowBackground(palette.paper)
+                            .listRowSeparatorTint(palette.line)
                             .onTapGesture {
                                 onJump(annotation)
                             }
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
         }
-        .frame(minWidth: 420, minHeight: 360)
-        .background(Theme.canvas)
+        .frame(idealWidth: 420, minHeight: 360)
+        .background(palette.paper)
+        .presentationBackground(palette.paper)
+        .readerAppearance(palette)
     }
 
     /// Empty-state body matching `Screens.html`: a small triplet of glyphs
@@ -75,22 +81,22 @@ struct AnnotationsListSheet: View {
             HStack(spacing: 16) {
                 Image(systemName: "bookmark")
                     .font(.system(size: 22, weight: .light))
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(palette.muted)
                 Image(systemName: "text.bubble")
                     .font(.system(size: 22, weight: .light))
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(palette.muted)
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(Theme.accent.opacity(0.35))
+                    .fill(palette.accent.opacity(0.35))
                     .frame(width: 22, height: 12)
             }
             .padding(.bottom, 22)
             Text("Nothing marked yet.")
                 .font(.system(.title3, design: .serif))
                 .fontWeight(.semibold)
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(palette.ink)
             Text("Tap the ⋯ beside a paragraph to bookmark it, write a note, or highlight a passage. Everything you mark shows up here.")
                 .font(.system(.callout, design: .serif))
-                .foregroundStyle(Theme.inkMuted)
+                .foregroundStyle(palette.muted)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 360)
                 .padding(.top, 8)
@@ -119,7 +125,7 @@ struct AnnotationsListSheet: View {
         } label: {
             Image(systemName: "square.and.arrow.up")
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Theme.inkSoft)
+                .foregroundStyle(palette.ink)
                 .frame(width: 32, height: 32)
                 .contentShape(Rectangle())
         }
@@ -283,6 +289,7 @@ struct AnnotationExporter {
 struct AnnotationRow: View {
     let annotation: Annotation
     let segments: [TextSegment]
+    let palette: ReaderPalette
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -293,10 +300,10 @@ struct AnnotationRow: View {
                     .font(.system(.caption, design: .default))
                     .textCase(.uppercase)
                     .tracking(1.0)
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(palette.muted)
                 Text(snippet)
                     .font(.system(.callout, design: .serif))
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(palette.ink)
                     .lineLimit(3)
             }
             Spacer()
@@ -310,13 +317,13 @@ struct AnnotationRow: View {
         switch annotation.kind {
         case .highlight:
             Image(systemName: "highlighter")
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(palette.accent)
         case .bookmark:
             Image(systemName: "bookmark.fill")
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(palette.accent)
         case .note:
             Image(systemName: "text.bubble.fill")
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(palette.accent)
         }
     }
 

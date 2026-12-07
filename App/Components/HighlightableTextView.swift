@@ -60,7 +60,8 @@ struct HighlightableTextView: UIViewRepresentable {
         #endif
         view.paragraphMenu = paragraphMenu
         view.paragraphActions = paragraphActions
-        view.tintColor = UIColor(palette.ink)
+        view.traitOverrides.userInterfaceStyle = palette.interfaceStyle
+        view.tintColor = UIColor(palette.accent)
         view.apply(
             attributedString, backgrounds: wordBackgrounds, activeWord: activeWord,
             wordTint: palette.wordTint, wordInk: palette.wordInk,
