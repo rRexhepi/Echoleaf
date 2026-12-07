@@ -998,7 +998,7 @@ class WhisperTranscriber {
             final all = acc.takeBytes();
             final chunkPiece = Uint8List.sublistView(all, 0, chunkBytes);
             if (all.length > chunkBytes) {
-              acc.add(Uint8List.fromList(Uint8List.sublistView(all, chunkBytes)));
+              acc.add(Uint8List.sublistView(all, chunkBytes));
             }
             dispatchChunk(chunkPiece, isLast: false);
 
