@@ -17,6 +17,8 @@ class ReaderChapterRail extends StatelessWidget {
   final ValueChanged<int> onPickChapter;
   final ValueChanged<Annotation> onJumpToAnnotation;
   final VoidCallback onSettings;
+  final Future<String?> Function()? onExportAnnotations;
+  final Future<String?> Function()? onImportAnnotations;
 
   const ReaderChapterRail({
     super.key,
@@ -33,6 +35,8 @@ class ReaderChapterRail extends StatelessWidget {
     required this.onPickChapter,
     required this.onJumpToAnnotation,
     required this.onSettings,
+    this.onExportAnnotations,
+    this.onImportAnnotations,
   });
 
   @override
@@ -51,6 +55,8 @@ class ReaderChapterRail extends StatelessWidget {
         onJumpToAnnotation: onJumpToAnnotation,
         onCollapse: onCollapse,
         colors: colors,
+        onExportAnnotations: onExportAnnotations,
+        onImportAnnotations: onImportAnnotations,
       );
     }
     return _CollapsedRail(
@@ -347,6 +353,8 @@ class _ExpandedSidebar extends StatelessWidget {
   final ValueChanged<Annotation> onJumpToAnnotation;
   final VoidCallback onCollapse;
   final InkAndEchoColors colors;
+  final Future<String?> Function()? onExportAnnotations;
+  final Future<String?> Function()? onImportAnnotations;
 
   const _ExpandedSidebar({
     required this.book,
@@ -358,6 +366,8 @@ class _ExpandedSidebar extends StatelessWidget {
     required this.onJumpToAnnotation,
     required this.onCollapse,
     required this.colors,
+    this.onExportAnnotations,
+    this.onImportAnnotations,
   });
 
   @override
@@ -428,27 +438,35 @@ class _ExpandedSidebar extends StatelessWidget {
                       colors: colors,
                     );
                   case ReaderSidebarTab.bookmarks:
-                    return _AnnotationList(
+                    return _SidebarAnnotationPane(
                       annotations: annotations.items
-                          .where((a) =>
-                              a.kind == AnnotationKind.bookmark ||
-                              a.kind == AnnotationKind.highlight)
+                          .where(
+                            (a) =>
+                                a.kind == AnnotationKind.bookmark ||
+                                a.kind == AnnotationKind.highlight,
+                          )
                           .toList(),
+                      hasAnyAnnotations: annotations.items.isNotEmpty,
                       book: book,
                       onJumpTo: onJumpToAnnotation,
                       colors: colors,
                       emptyLabel:
                           'Long-press a paragraph to bookmark or highlight it.',
+                      onExport: onExportAnnotations,
+                      onImport: onImportAnnotations,
                     );
                   case ReaderSidebarTab.notes:
-                    return _AnnotationList(
+                    return _SidebarAnnotationPane(
                       annotations: annotations.items
                           .where((a) => a.kind == AnnotationKind.note)
                           .toList(),
+                      hasAnyAnnotations: annotations.items.isNotEmpty,
                       book: book,
                       onJumpTo: onJumpToAnnotation,
                       colors: colors,
                       emptyLabel: 'Long-press a paragraph to add a note.',
+                      onExport: onExportAnnotations,
+                      onImport: onImportAnnotations,
                     );
                 }
               },
@@ -589,6 +607,161 @@ class _ChapterList extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _SidebarAnnotationPane extends StatefulWidget {
+  final List<Annotation> annotations;
+  final bool hasAnyAnnotations;
+  final StoredBook book;
+  final ValueChanged<Annotation> onJumpTo;
+  final String emptyLabel;
+  final InkAndEchoColors colors;
+  final Future<String?> Function()? onExport;
+  final Future<String?> Function()? onImport;
+
+  const _SidebarAnnotationPane({
+    required this.annotations,
+    required this.hasAnyAnnotations,
+    required this.book,
+    required this.onJumpTo,
+    required this.emptyLabel,
+    required this.colors,
+    this.onExport,
+    this.onImport,
+  });
+
+  @override
+  State<_SidebarAnnotationPane> createState() => _SidebarAnnotationPaneState();
+}
+
+class _SidebarAnnotationPaneState extends State<_SidebarAnnotationPane> {
+  String? _statusMessage;
+  bool _busy = false;
+
+  Future<void> _run(Future<String?> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final msg = await action();
+      if (!mounted) return;
+      if (msg != null && msg.isNotEmpty) {
+        setState(() => _statusMessage = msg);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = widget.colors;
+    return Column(
+      children: [
+        if (widget.onExport != null || widget.onImport != null) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            child: Row(
+              children: [
+                if (widget.onExport != null)
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const ValueKey<String>(
+                        'sidebar_annotations_export_button',
+                      ),
+                      onPressed: _busy || !widget.hasAnyAnnotations
+                          ? null
+                          : () => _run(widget.onExport!),
+                      icon: const Icon(Icons.ios_share, size: 14),
+                      label: const Text(
+                        'Export',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: colors.ink,
+                        disabledForegroundColor: colors.inkMuted.withValues(
+                          alpha: 0.45,
+                        ),
+                        side: BorderSide(color: colors.hairline),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        textStyle: const TextStyle(fontSize: 12),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  ),
+                if (widget.onExport != null && widget.onImport != null)
+                  const SizedBox(width: 6),
+                if (widget.onImport != null)
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const ValueKey<String>(
+                        'sidebar_annotations_import_button',
+                      ),
+                      onPressed: _busy ? null : () => _run(widget.onImport!),
+                      icon: const Icon(Icons.file_open_outlined, size: 14),
+                      label: const Text(
+                        'Import',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: colors.ink,
+                        disabledForegroundColor: colors.inkMuted.withValues(
+                          alpha: 0.45,
+                        ),
+                        side: BorderSide(color: colors.hairline),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        textStyle: const TextStyle(fontSize: 12),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (_statusMessage != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: colors.canvas,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: colors.hairline),
+                ),
+                child: Text(
+                  _statusMessage!,
+                  key: const ValueKey<String>(
+                    'sidebar_annotations_import_result',
+                  ),
+                  style: TextStyle(color: colors.ink, fontSize: 11),
+                ),
+              ),
+            ),
+          Container(height: 1, color: colors.hairline),
+        ],
+        Expanded(
+          child: _AnnotationList(
+            annotations: widget.annotations,
+            book: widget.book,
+            onJumpTo: widget.onJumpTo,
+            emptyLabel: widget.emptyLabel,
+            colors: colors,
+          ),
+        ),
+      ],
     );
   }
 }

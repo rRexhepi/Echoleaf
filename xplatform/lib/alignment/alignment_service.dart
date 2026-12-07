@@ -2,8 +2,11 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
+import '../annotations/annotation_exchange.dart';
+import '../annotations/annotation_store.dart';
 import '../persistence/json_file.dart';
 import '../persistence/library_storage.dart';
+import '../persistence/reading_progress.dart';
 import '../whisper/transcription_model.dart';
 import '../whisper/whisper_config.dart';
 import '../whisper/whisper_transcriber.dart';
@@ -16,6 +19,41 @@ class AlignStage {
   final String label;
   final double? fraction;
   const AlignStage(this.label, {this.fraction});
+}
+
+/// Thrown when a sync backup's audio matches this book, alignment could not be
+/// restored because the book text edition differs, and any bundled annotations
+/// were still merged (or attempted).
+class SyncBackupPartialImportException implements FormatException {
+  final String alignmentError;
+  final AnnotationImportSummary? annotationSummary;
+  final String? annotationError;
+
+  const SyncBackupPartialImportException({
+    required this.alignmentError,
+    this.annotationSummary,
+    this.annotationError,
+  });
+
+  @override
+  String get message {
+    final lines = <String>[alignmentError];
+    if (annotationError != null && annotationError!.isNotEmpty) {
+      lines.add('Highlights and notes could not be saved. $annotationError');
+    } else if (annotationSummary != null) {
+      lines.add(annotationSummary!.message);
+    }
+    return lines.join('\n');
+  }
+
+  @override
+  int? get offset => null;
+
+  @override
+  dynamic get source => null;
+
+  @override
+  String toString() => message;
 }
 
 /// Orchestrator: download model → transcribe audio → run aligner → write
@@ -232,11 +270,59 @@ class AlignmentService {
     return controller.stream;
   }
 
+  /// Builds the portable [SyncBackupProgress] payload for [book], or returns
+  /// `null` when the book has no text words or no recorded reading/listening
+  /// progress timestamp.
+  ///
+  /// Never fabricates a timestamp from `lastOpenedAt` or `DateTime.now()`.
+  static SyncBackupProgress? buildSyncBackupProgress(
+    StoredBook book, {
+    DateTime Function()? clock,
+  }) {
+    final rawStamp =
+        book.progressUpdatedAt ??
+        (book.hasLegacyProgress ? book.lastPlayedAt : null);
+    if (rawStamp == null) return null;
+
+    final totalWords = book.totalWordCount ?? countBookWords(book.segments);
+    if (totalWords <= 0) return null;
+
+    final rawWord =
+        book.currentGlobalWordIndex ??
+        globalWordIndexFor(
+          book.segments,
+          segmentIndex: book.currentSegmentIndex,
+          wordIndex: book.currentWordIndex ?? 0,
+        );
+    final clampedWord = rawWord.clamp(0, totalWords);
+    final percent = computeReadingPercent(
+      globalWordIndex: clampedWord,
+      totalWordCount: totalWords,
+    );
+    if (percent == null) return null;
+
+    final rawAudio = book.currentAudioSeconds;
+    final audioSeconds =
+        (rawAudio != null && rawAudio.isFinite && rawAudio >= 0)
+        ? rawAudio
+        : null;
+    final updatedAt = truncateToUtcMillis(rawStamp);
+    return SyncBackupProgress(
+      wordIndex: clampedWord,
+      audioSeconds: audioSeconds,
+      percent: percent,
+      updatedAt: updatedAt,
+    );
+  }
+
   Future<void> exportSyncBackup(
     StoredBook book,
     File destination, {
     required String appVersion,
     required double durationSeconds,
+    SyncBackupProgress? progress,
+    bool includeBookProgress = true,
+    List<SharedAnnotation>? annotations,
   }) async {
     if (!durationSeconds.isFinite || durationSeconds <= 0) {
       throw const FormatException(
@@ -249,6 +335,14 @@ class AlignmentService {
     }
     final audio = await _attachedAudio(book);
     final cacheDir = await transcriptCache.resolveDirectory();
+    final effectiveProgress =
+        progress ?? (includeBookProgress ? buildSyncBackupProgress(book) : null);
+    final effectiveAnnotations =
+        annotations ??
+        SharedAnnotationFile.exportItems(
+          await AnnotationStore.readForBookBestEffort(storage, book.id),
+          book.segments,
+        );
     await _exportSyncBackupInIsolate(
       audioPath: audio.path,
       alignmentPath: alignmentPath,
@@ -262,6 +356,8 @@ class AlignmentService {
       title: book.title,
       author: book.author,
       segments: book.segments,
+      progress: effectiveProgress,
+      annotations: effectiveAnnotations,
     );
   }
 
@@ -277,6 +373,8 @@ class AlignmentService {
     required String title,
     required String author,
     required List<TextSegment> segments,
+    required SyncBackupProgress? progress,
+    required List<SharedAnnotation> annotations,
   }) => Isolate.run(() async {
     final audioFile = File(audioPath);
     final hash = await audioSha256(audioFile);
@@ -311,10 +409,25 @@ class AlignmentService {
       transcript: transcript,
       alignment: rawAlignment,
       book: (title: title, author: author, wordListSha256: bookHash),
+      progress: progress,
+      annotations: annotations.isEmpty
+          ? null
+          : SharedAnnotationList(annotations),
     ).writeToFile(File(destinationPath));
   });
 
-  Future<({AlignmentMap map, String path, bool transcriptCacheFailed})>
+  Future<
+    ({
+      AlignmentMap? map,
+      String? path,
+      bool transcriptCacheFailed,
+      SyncBackupProgress? progress,
+      bool matchesBook,
+      double audioDurationSeconds,
+      SharedAnnotationList? annotations,
+      String? alignmentError,
+    })
+  >
   importSyncBackup(
     StoredBook book,
     File source, {
@@ -334,7 +447,18 @@ class AlignmentService {
     );
   }
 
-  static Future<({AlignmentMap map, String path, bool transcriptCacheFailed})>
+  static Future<
+    ({
+      AlignmentMap? map,
+      String? path,
+      bool transcriptCacheFailed,
+      SyncBackupProgress? progress,
+      bool matchesBook,
+      double audioDurationSeconds,
+      SharedAnnotationList? annotations,
+      String? alignmentError,
+    })
+  >
   _importSyncBackupInIsolate({
     required String sourcePath,
     required String audioPath,
@@ -400,11 +524,22 @@ class AlignmentService {
       json = backup.alignment;
     } else {
       if (transcript == null || !transcript.isUsable) {
-        throw FormatException(
-          matchesBook
-              ? 'This sync backup contains invalid alignment data for this book.'
-              : 'The book text differs and this sync backup has no usable transcript.',
-        );
+        final message = matchesBook
+            ? 'This sync backup contains invalid alignment data for this book.'
+            : 'The book text differs and this sync backup has no usable transcript.';
+        if (!matchesBook && backup.annotations != null) {
+          return (
+            map: null,
+            path: null,
+            transcriptCacheFailed: false,
+            progress: null,
+            matchesBook: false,
+            audioDurationSeconds: backup.audio.durationSeconds,
+            annotations: backup.annotations,
+            alignmentError: message,
+          );
+        }
+        throw FormatException(message);
       }
       final rebuilt = localAligner.align(
         audio: transcript.words,
@@ -412,9 +547,21 @@ class AlignmentService {
         transcriptModelIdentifier: transcript.modelIdentifier,
       );
       if (rebuilt.words.isEmpty) {
-        throw const FormatException(
-          'This sync backup’s transcript could not be aligned to the book text.',
-        );
+        const message =
+            'This sync backup’s transcript could not be aligned to the book text.';
+        if (!matchesBook && backup.annotations != null) {
+          return (
+            map: null,
+            path: null,
+            transcriptCacheFailed: false,
+            progress: null,
+            matchesBook: false,
+            audioDurationSeconds: backup.audio.durationSeconds,
+            annotations: backup.annotations,
+            alignmentError: message,
+          );
+        }
+        throw const FormatException(message);
       }
       map = rebuilt;
       json = rebuilt.toJson();
@@ -437,6 +584,11 @@ class AlignmentService {
       map: map,
       path: alignmentPath,
       transcriptCacheFailed: transcriptCacheFailed,
+      progress: backup.progress,
+      matchesBook: matchesBook,
+      audioDurationSeconds: backup.audio.durationSeconds,
+      annotations: backup.annotations,
+      alignmentError: null,
     );
   });
 

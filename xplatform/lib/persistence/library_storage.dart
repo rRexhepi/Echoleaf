@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../alignment/alignment_types.dart';
 import 'json_file.dart';
+import 'reading_progress.dart';
 
 /// Per-book on-disk record under the platform's application support dir:
 /// `Books/<id>/book.epub`, `book.json` (metadata + segments),
@@ -26,8 +27,13 @@ class StoredBook {
   final int currentSegmentIndex;
   final int currentPageInChapter;
   final int? currentWordIndex;
+  final int? currentGlobalWordIndex;
+  final int? totalWordCount;
+  final int? totalPageCount;
   final double? currentAudioSeconds;
   final DateTime? lastPlayedAt;
+  final DateTime? lastOpenedAt;
+  final DateTime? progressUpdatedAt;
 
   const StoredBook({
     required this.id,
@@ -42,9 +48,55 @@ class StoredBook {
     this.currentSegmentIndex = 0,
     this.currentPageInChapter = 0,
     this.currentWordIndex,
+    this.currentGlobalWordIndex,
+    this.totalWordCount,
+    this.totalPageCount,
     this.currentAudioSeconds,
     this.lastPlayedAt,
+    this.lastOpenedAt,
+    this.progressUpdatedAt,
   });
+
+  /// Whether this book has any saved reading or listening position from before
+  /// [progressUpdatedAt] existed.
+  bool get hasLegacyProgress =>
+      currentSegmentIndex > 0 ||
+      currentPageInChapter > 0 ||
+      (currentWordIndex ?? 0) > 0 ||
+      (currentGlobalWordIndex ?? 0) > 0 ||
+      (currentAudioSeconds ?? 0) > 0;
+
+  /// Whether this book has been opened or has recorded reading/listening
+  /// progress.
+  bool get hasBeenOpened =>
+      lastOpenedAt != null ||
+      currentGlobalWordIndex != null ||
+      lastPlayedAt != null;
+
+  /// Most recent user interaction timestamp across reading and audio playback,
+  /// used for selecting the Continue card without conflating recency with
+  /// sync-backup freshness ([progressUpdatedAt]).
+  DateTime? get lastRecencyAt {
+    DateTime? latest = lastOpenedAt;
+    if (lastPlayedAt != null &&
+        (latest == null || lastPlayedAt!.isAfter(latest))) {
+      latest = lastPlayedAt;
+    }
+    return latest;
+  }
+
+  /// Whole reading percent `0..100` derived strictly from persisted progress
+  /// fields (never paginating or tokenizing on the library screen), or `null`
+  /// when unopened or when no denominator is known.
+  int? get displayPercent {
+    if (!hasBeenOpened) return null;
+    return computeReadingPercent(
+      globalWordIndex: currentGlobalWordIndex,
+      totalWordCount: totalWordCount,
+      currentPage: currentPageInChapter,
+      totalPages: totalPageCount,
+    );
+  }
 
   StoredBook copyWith({
     String? audioPath,
@@ -53,8 +105,16 @@ class StoredBook {
     int? currentPageInChapter,
     int? currentWordIndex,
     bool clearCurrentWordIndex = false,
+    int? currentGlobalWordIndex,
+    bool clearCurrentGlobalWordIndex = false,
+    int? totalWordCount,
+    int? totalPageCount,
     double? currentAudioSeconds,
+    bool clearCurrentAudioSeconds = false,
     DateTime? lastPlayedAt,
+    DateTime? lastOpenedAt,
+    DateTime? progressUpdatedAt,
+    bool clearProgressUpdatedAt = false,
   }) =>
       StoredBook(
         id: id,
@@ -72,8 +132,19 @@ class StoredBook {
         currentWordIndex: clearCurrentWordIndex
             ? null
             : (currentWordIndex ?? this.currentWordIndex),
-        currentAudioSeconds: currentAudioSeconds ?? this.currentAudioSeconds,
+        currentGlobalWordIndex: clearCurrentGlobalWordIndex
+            ? null
+            : (currentGlobalWordIndex ?? this.currentGlobalWordIndex),
+        totalWordCount: totalWordCount ?? this.totalWordCount,
+        totalPageCount: totalPageCount ?? this.totalPageCount,
+        currentAudioSeconds: clearCurrentAudioSeconds
+            ? null
+            : (currentAudioSeconds ?? this.currentAudioSeconds),
         lastPlayedAt: lastPlayedAt ?? this.lastPlayedAt,
+        lastOpenedAt: lastOpenedAt ?? this.lastOpenedAt,
+        progressUpdatedAt: clearProgressUpdatedAt
+            ? null
+            : (progressUpdatedAt ?? this.progressUpdatedAt),
       );
 
   Map<String, dynamic> toJson() => {
@@ -92,9 +163,17 @@ class StoredBook {
         'currentSegmentIndex': currentSegmentIndex,
         'currentPageInChapter': currentPageInChapter,
         if (currentWordIndex != null) 'currentWordIndex': currentWordIndex,
+        if (currentGlobalWordIndex != null)
+          'currentGlobalWordIndex': currentGlobalWordIndex,
+        if (totalWordCount != null) 'totalWordCount': totalWordCount,
+        if (totalPageCount != null) 'totalPageCount': totalPageCount,
         'currentAudioSeconds': currentAudioSeconds,
         if (lastPlayedAt != null)
           'lastPlayedAt': lastPlayedAt!.toUtc().toIso8601String(),
+        if (lastOpenedAt != null)
+          'lastOpenedAt': lastOpenedAt!.toUtc().toIso8601String(),
+        if (progressUpdatedAt != null)
+          'progressUpdatedAt': iso8601UtcMillis(progressUpdatedAt!),
       };
 
   factory StoredBook.fromJson(Map<String, dynamic> j) => StoredBook(
@@ -116,9 +195,19 @@ class StoredBook {
         currentSegmentIndex: (j['currentSegmentIndex'] as int?) ?? 0,
         currentPageInChapter: (j['currentPageInChapter'] as int?) ?? 0,
         currentWordIndex: (j['currentWordIndex'] as num?)?.toInt(),
+        currentGlobalWordIndex:
+            (j['currentGlobalWordIndex'] as num?)?.toInt(),
+        totalWordCount: (j['totalWordCount'] as num?)?.toInt(),
+        totalPageCount: (j['totalPageCount'] as num?)?.toInt(),
         currentAudioSeconds: (j['currentAudioSeconds'] as num?)?.toDouble(),
         lastPlayedAt: j['lastPlayedAt'] is String
             ? DateTime.tryParse(j['lastPlayedAt'] as String)
+            : null,
+        lastOpenedAt: j['lastOpenedAt'] is String
+            ? DateTime.tryParse(j['lastOpenedAt'] as String)
+            : null,
+        progressUpdatedAt: j['progressUpdatedAt'] is String
+            ? DateTime.tryParse(j['progressUpdatedAt'] as String)?.toUtc()
             : null,
       );
 }
@@ -144,20 +233,41 @@ class LibraryStorage {
     return dir;
   }
 
+  Future<StoredBook?> _readManifest(File manifest) async {
+    if (!manifest.existsSync()) return null;
+    try {
+      final mtime = manifest.lastModifiedSync().toUtc();
+      final j = jsonDecode(await manifest.readAsString())
+          as Map<String, dynamic>;
+      final book = StoredBook.fromJson(j);
+      if (book.progressUpdatedAt == null && book.hasLegacyProgress) {
+        final playedAt = book.lastPlayedAt?.toUtc();
+        final latestLegacy = (playedAt != null && playedAt.isAfter(mtime))
+            ? playedAt
+            : mtime;
+        final migratedStamp = truncateToUtcMillis(latestLegacy);
+        final migrated = book.copyWith(progressUpdatedAt: migratedStamp);
+        try {
+          await save(migrated);
+        } catch (_) {
+          // Best effort: keep the migrated stamp in memory even if disk is read-only.
+        }
+        return migrated;
+      }
+      return book;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<List<StoredBook>> loadAll() async {
     final root = await _ensureRoot();
     final out = <StoredBook>[];
     for (final entity in root.listSync()) {
       if (entity is! Directory) continue;
       final manifest = File('${entity.path}/book.json');
-      if (!manifest.existsSync()) continue;
-      try {
-        final j = jsonDecode(await manifest.readAsString())
-            as Map<String, dynamic>;
-        out.add(StoredBook.fromJson(j));
-      } catch (_) {
-        // Corrupt manifest — skip rather than crash the library load.
-      }
+      final book = await _readManifest(manifest);
+      if (book != null) out.add(book);
     }
     out.sort((a, b) => b.addedAt.compareTo(a.addedAt));
     return out;
@@ -173,14 +283,7 @@ class LibraryStorage {
   Future<StoredBook?> find(String id) async {
     final dir = await bookDir(id);
     final manifest = File('${dir.path}/book.json');
-    if (!manifest.existsSync()) return null;
-    try {
-      final j = jsonDecode(await manifest.readAsString())
-          as Map<String, dynamic>;
-      return StoredBook.fromJson(j);
-    } catch (_) {
-      return null;
-    }
+    return _readManifest(manifest);
   }
 
   Future<void> delete(String id) async {

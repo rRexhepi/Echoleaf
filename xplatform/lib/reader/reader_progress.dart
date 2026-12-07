@@ -40,7 +40,7 @@ class _ReaderProgressFooterState extends State<_ReaderProgressFooter> {
   @override
   void initState() {
     super.initState();
-    _wordOffsets = _bookWordOffsets(widget.segments);
+    _wordOffsets = bookWordOffsets(widget.segments);
     _audioBySegment = _chapterAudioBounds(widget.alignment);
   }
 
@@ -48,7 +48,7 @@ class _ReaderProgressFooterState extends State<_ReaderProgressFooter> {
   void didUpdateWidget(covariant _ReaderProgressFooter oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.segments, widget.segments)) {
-      _wordOffsets = _bookWordOffsets(widget.segments);
+      _wordOffsets = bookWordOffsets(widget.segments);
     }
     if (!identical(oldWidget.alignment, widget.alignment)) {
       _audioBySegment = _chapterAudioBounds(widget.alignment);
@@ -76,7 +76,12 @@ class _ReaderProgressFooterState extends State<_ReaderProgressFooter> {
     final word = widget.wordIndex.clamp(0, wordCount);
     final totalWords = _wordOffsets.last;
     final fraction = totalWords == 0 ? 0.0 : (startWord + word) / totalWords;
-    final percent = (fraction * 100).round();
+    final percent =
+        computeReadingPercent(
+          globalWordIndex: startWord + word,
+          totalWordCount: totalWords,
+        ) ??
+        0;
     final resolvedPages = _showPage ? widget.resolvePageProgress?.call() : null;
     final chapterPage = resolvedPages?.page ?? widget.chapterPage;
     final chapterPages = resolvedPages?.pages ?? widget.chapterPages;
@@ -174,22 +179,6 @@ class _ReaderProgressFooterState extends State<_ReaderProgressFooter> {
     final rate = player?.rate ?? 1.0;
     return (remaining / (rate > 0 ? rate : 1) / 60).ceil();
   }
-}
-
-List<int> _bookWordOffsets(List<TextSegment> segments) {
-  final offsets = <int>[0];
-  var total = 0;
-  for (final segment in segments) {
-    final text = segment.text;
-    var insideWord = false;
-    for (var i = 0; i < text.length; i++) {
-      final isWord = !isWordSeparatorCodeUnit(text.codeUnitAt(i));
-      if (isWord && !insideWord) total++;
-      insideWord = isWord;
-    }
-    offsets.add(total);
-  }
-  return offsets;
 }
 
 typedef _ChapterAudioBounds = ({double start, double end});

@@ -37,8 +37,12 @@ class AudioCoordinator extends ChangeNotifier {
   int _ownershipRevision = 0;
   int _lastObservedCatalogRevision = 0;
   int _lastObservedAlignmentRevision = 0;
+  int _loadedAudioProgressEpoch = 0;
+  int? _applyingAudioProgressEpoch;
+  Future<void>? _pendingRestoredAudioSeek;
   bool _wasPlaying = false;
   bool _justPersistedPlayStart = false;
+  bool _suppressNextPausePersist = false;
   bool _mediaSessionActive = false;
   bool _disposed = false;
   Future<void>? _pendingPersist;
@@ -46,6 +50,15 @@ class AudioCoordinator extends ChangeNotifier {
   Duration? _activeCarSleepPreset;
 
   bool get _isSwitching => _activeSwitchGeneration != null;
+  bool get isSwitching => _isSwitching;
+
+  /// True while an externally restored audio position is pending or still
+  /// seeking in [player], so callers (such as `ReaderScreen._persistProgress`)
+  /// do not write the stale pre-seek playhead back to disk.
+  bool isRestoringPositionFor(String bookId) =>
+      _loadedBookId == bookId &&
+      (_pendingRestoredAudioSeek != null ||
+          store.audioProgressEpochFor(bookId) != _loadedAudioProgressEpoch);
 
   AudioCoordinator({
     required this.store,
@@ -204,6 +217,7 @@ class AudioCoordinator extends ChangeNotifier {
     List<AudiobookChapter>? preloadedChapters,
   }) async {
     final current = store.latestBook(book);
+    final epochForLoad = store.audioProgressEpochFor(current.id);
     final audioPath = current.audioPath;
     if (audioPath == null || audioPath.isEmpty || !_fileExists(audioPath)) {
       return false;
@@ -306,6 +320,9 @@ class AudioCoordinator extends ChangeNotifier {
       _loadedBookId = current.id;
       _loadedAudioPath = audioPath;
       _loadedAlignmentPath = current.alignmentPath;
+      _loadedAudioProgressEpoch = epochForLoad;
+      _applyingAudioProgressEpoch = null;
+      _pendingRestoredAudioSeek = null;
       _loadedTitle = current.title;
       _loadedAuthor = current.author;
       _mediaSessionActive = fromMediaSession;
@@ -327,6 +344,11 @@ class AudioCoordinator extends ChangeNotifier {
     }
 
     if (_disposed || generation != _loadGeneration) return false;
+
+    if (store.audioProgressEpochFor(current.id) != _loadedAudioProgressEpoch) {
+      await _applyRestoredAudioEpoch(current.id);
+      if (_disposed || generation != _loadGeneration) return false;
+    }
 
     if (!_chaptersLoadedForLoadedBook) {
       unawaited(_loadChaptersFor(current));
@@ -357,6 +379,9 @@ class AudioCoordinator extends ChangeNotifier {
     _loadedBookId = null;
     _loadedAudioPath = null;
     _loadedAlignmentPath = null;
+    _loadedAudioProgressEpoch = 0;
+    _applyingAudioProgressEpoch = null;
+    _pendingRestoredAudioSeek = null;
     _loadedTitle = '';
     _loadedAuthor = '';
     _chapters = const [];
@@ -546,6 +571,77 @@ class AudioCoordinator extends ChangeNotifier {
     await player.stop();
   }
 
+  /// Applies an externally restored audio position (for example from a newer
+  /// sync backup) to the active player without writing the stale pre-restore
+  /// playhead back to disk or advancing `progressUpdatedAt`.
+  Future<void> syncRestoredPosition(StoredBook book) async {
+    if (_disposed || _loadedBookId != book.id || !player.isReady) return;
+    if (player.currentPath != book.audioPath) return;
+    if (book.currentAudioSeconds == null) return;
+    if (store.audioProgressEpochFor(book.id) != _loadedAudioProgressEpoch ||
+        _pendingRestoredAudioSeek != null) {
+      await _applyRestoredAudioEpoch(book.id);
+      return;
+    }
+    final target = book.currentAudioSeconds!;
+    if (player.isPlaying) {
+      _suppressNextPausePersist = true;
+      await player.pause();
+      if (_disposed || _loadedBookId != book.id) return;
+    }
+    await player.seekSeconds(target);
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _applyRestoredAudioEpoch(String bookId) {
+    final existing = _pendingRestoredAudioSeek;
+    if (existing != null) return existing;
+    final task = () async {
+      try {
+        while (!_disposed &&
+            _loadedBookId == bookId &&
+            !_isSwitching &&
+            store.audioProgressEpochFor(bookId) != _loadedAudioProgressEpoch) {
+          final targetEpoch = store.audioProgressEpochFor(bookId);
+          final latest = store.bookById(bookId);
+          if (latest == null ||
+              !player.isReady ||
+              player.currentPath != latest.audioPath) {
+            break;
+          }
+          final target = latest.currentAudioSeconds;
+          if (target == null) {
+            _loadedAudioProgressEpoch = targetEpoch;
+            continue;
+          }
+          _applyingAudioProgressEpoch = targetEpoch;
+          if (player.isPlaying) {
+            _suppressNextPausePersist = true;
+            await player.pause();
+            if (_disposed || _loadedBookId != bookId) break;
+          }
+          await player.seekSeconds(target);
+          if (_disposed || _loadedBookId != bookId) break;
+          if (store.audioProgressEpochFor(bookId) == targetEpoch) {
+            _loadedAudioProgressEpoch = targetEpoch;
+          }
+        }
+      } finally {
+        _applyingAudioProgressEpoch = null;
+        if (!_disposed) notifyListeners();
+      }
+    }();
+    _pendingRestoredAudioSeek = task;
+    unawaited(
+      task.whenComplete(() {
+        if (identical(_pendingRestoredAudioSeek, task)) {
+          _pendingRestoredAudioSeek = null;
+        }
+      }),
+    );
+    return task;
+  }
+
   /// Waits for any in-flight background position persistence to finish.
   Future<void> flushPendingPersistence() async {
     final pending = _pendingPersist;
@@ -557,6 +653,7 @@ class AudioCoordinator extends ChangeNotifier {
   Future<void> persistLoadedBookPosition({
     bool touchLastPlayedAt = false,
     bool notifyStore = false,
+    bool onlyIfChanged = false,
   }) async {
     final id = _loadedBookId;
     if (id == null ||
@@ -564,6 +661,15 @@ class AudioCoordinator extends ChangeNotifier {
         !player.isReady ||
         player.currentPath != _loadedAudioPath) {
       return;
+    }
+    if (onlyIfChanged) {
+      final stored = store.bookById(id);
+      final seconds = player.position.inMilliseconds / 1000.0;
+      final prev = stored?.currentAudioSeconds;
+      final changed = prev == null
+          ? seconds >= 0.001
+          : (seconds - prev).abs() >= 0.001;
+      if (!changed) return;
     }
     await _persistBookPositionUnchecked(
       id,
@@ -578,16 +684,23 @@ class AudioCoordinator extends ChangeNotifier {
     bool notifyStore = false,
   }) async {
     if (!player.isReady || _disposed) return;
+    final audioEpoch = _loadedBookId == bookId
+        ? _loadedAudioProgressEpoch
+        : store.audioProgressEpochFor(bookId);
     final seconds = player.position.inMilliseconds / 1000.0;
     final write = store.updateAudioProgress(
       bookId,
       audioSeconds: seconds,
       lastPlayedAt: touchLastPlayedAt ? _clock().toUtc() : null,
       notify: notifyStore,
+      now: _clock(),
+      expectedAudioProgressEpoch: audioEpoch,
     );
     _pendingPersist = write;
     try {
       await write;
+    } catch (error, stackTrace) {
+      debugPrint('Audio progress save failed: $error\n$stackTrace');
     } finally {
       if (identical(_pendingPersist, write)) _pendingPersist = null;
     }
@@ -617,7 +730,11 @@ class AudioCoordinator extends ChangeNotifier {
       _justPersistedPlayStart = false;
       _progressTimer?.cancel();
       _progressTimer = null;
-      unawaited(persistLoadedBookPosition(touchLastPlayedAt: true));
+      if (_suppressNextPausePersist) {
+        _suppressNextPausePersist = false;
+      } else {
+        unawaited(persistLoadedBookPosition(touchLastPlayedAt: true));
+      }
     }
     notifyListeners();
   }
@@ -657,6 +774,11 @@ class AudioCoordinator extends ChangeNotifier {
     if (alignmentChanged) {
       _chaptersLoadedForLoadedBook = false;
       unawaited(_loadChaptersFor(current));
+    }
+    final storeAudioEpoch = store.audioProgressEpochFor(id);
+    if (storeAudioEpoch != _loadedAudioProgressEpoch &&
+        storeAudioEpoch != _applyingAudioProgressEpoch) {
+      unawaited(_applyRestoredAudioEpoch(id));
     }
     if (changed) {
       _ownershipRevision++;

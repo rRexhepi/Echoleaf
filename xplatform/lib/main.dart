@@ -1,5 +1,6 @@
 import 'dart:async' show unawaited;
 import 'dart:io' show Platform;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -275,6 +276,11 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     _updateController = widget.updateController ?? UpdateController();
     _lifecycleListener = AppLifecycleListener(
       onResume: () => unawaited(_updateController.checkIfDue()),
+      onHide: () => unawaited(_flushOnLifecycle()),
+      onExitRequested: () async {
+        await _flushOnLifecycle();
+        return ui.AppExitResponse.exit;
+      },
     );
     _readerTheme = activeReaderSettings.value.theme;
     _readerCustomColors = activeReaderSettings.value.customColors;
@@ -342,6 +348,22 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     });
     unawaited(_initializeUpdateChecks(prefs));
     await _store.ensureLoaded();
+  }
+
+  Future<void> _flushOnLifecycle() async {
+    try {
+      final coordinator = widget.audioCoordinator;
+      if (coordinator != null) {
+        await coordinator.persistLoadedBookPosition(
+          touchLastPlayedAt: coordinator.player.isPlaying,
+          onlyIfChanged: true,
+        );
+        await coordinator.flushPendingPersistence();
+      }
+    } catch (_) {}
+    try {
+      await _store.flushPendingWrites();
+    } catch (_) {}
   }
 
   Future<void> _initializeUpdateChecks(SharedPreferences? prefs) async {
