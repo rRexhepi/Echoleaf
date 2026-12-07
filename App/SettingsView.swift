@@ -314,7 +314,7 @@ struct SettingsView: View {
         } footer: {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Find fonts, text size and reading themes in the reader’s Aa menu.")
-                Text("Try \(ReaderTheme.sage.title) or \(ReaderTheme.midnight.title). Use \(ReaderTheme.system.title) to follow your device’s appearance, or choose \(ReaderTheme.custom.title) to set your own colors.")
+                Text("Try \(ReaderTheme.sage.title) or \(ReaderTheme.midnight.title). Use \(ReaderTheme.system.title) to follow your device’s appearance, or choose \(ReaderTheme.custom.title) to make your own theme.")
             }
         }
     }
