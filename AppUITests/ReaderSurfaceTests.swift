@@ -11,7 +11,7 @@ final class ReaderSurfaceTests: XCTestCase {
 
     func testProgressReopensFromReaderAndLibraryAndShowsOneResult() throws {
         try launchReader(theme: "midnight", seconds: 30)
-        startAlignment()
+        try startAlignment()
         let progress = app.staticTexts["alignment.progress"]
         let background = app.buttons["alignment.background"]
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
@@ -59,21 +59,46 @@ final class ReaderSurfaceTests: XCTestCase {
             XCTAssertTrue(chapter.waitForExistence(timeout: 5))
             chapter.tap()
 
-            let paragraph = app.textViews.containing(NSPredicate(format: "value CONTAINS[c] %@", "afternoon")).firstMatch
-            XCTAssertTrue(paragraph.waitForExistence(timeout: 5))
-            paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.20, dy: 0.25)).press(forDuration: 1)
+            XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 5))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.38)).press(forDuration: 0.85)
             let addNote = app.descendants(matching: .any)["Add Note…"].firstMatch
+            let nextPage = app.buttons["Next Page"].firstMatch
+            for _ in 0..<3 {
+                if addNote.isHittable { break }
+                if nextPage.waitForExistence(timeout: 2) { nextPage.tap() }
+            }
             XCTAssertTrue(addNote.waitForExistence(timeout: 5))
             addNote.tap()
             try assertBackground(paper, on: app.staticTexts["Add Note"])
             app.buttons["Cancel"].tap()
 
-            startAlignment()
+            try startAlignment(expectedPaper: paper)
             try assertBackground(paper, on: app.staticTexts["alignment.progress"])
             app.buttons["alignment.cancel"].tap()
             XCTAssertFalse(app.buttons["alignment.readerPill"].exists)
             app.terminate()
         }
+    }
+
+    func testFileActionsOpenFromTheReaderOptions() throws {
+        try launchReader(theme: "midnight", seconds: 30)
+        for action in ["Replace audiobook…", "Import sync backup"] {
+            showControls()
+            app.buttons["Reader options"].tap()
+            let option = app.buttons[action]
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+            let cancel = app.buttons["Cancel"]
+            XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+            cancel.tap()
+        }
+
+        showControls()
+        app.buttons["Reader options"].tap()
+        let export = app.buttons["Export sync backup"]
+        XCTAssertTrue(export.waitForExistence(timeout: 5))
+        export.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["Copy"].firstMatch.waitForExistence(timeout: 10))
     }
 
     private func launchReader(theme: String, seconds: Int) throws {
@@ -111,15 +136,16 @@ final class ReaderSurfaceTests: XCTestCase {
         XCTAssertTrue(options.isHittable)
     }
 
-    private func startAlignment() {
+    private func startAlignment(expectedPaper: Int? = nil) throws {
         showControls()
         app.buttons["Reader options"].tap()
         let align = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Re-align' OR label == 'Align audio'")).firstMatch
         XCTAssertTrue(align.waitForExistence(timeout: 5))
         align.tap()
-        let confirmation = app.alerts["Re-align audio?"]
+        let confirmation = app.staticTexts["Re-align audio?"]
         if confirmation.waitForExistence(timeout: 2) {
-            confirmation.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Re-align'")).firstMatch.tap()
+            if let expectedPaper { try assertBackground(expectedPaper, on: confirmation) }
+            app.buttons["reader.dialog.confirm"].tap()
         }
         XCTAssertTrue(app.staticTexts["alignment.progress"].waitForExistence(timeout: 5))
     }

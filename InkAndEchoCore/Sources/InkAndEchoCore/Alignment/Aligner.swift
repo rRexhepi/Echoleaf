@@ -170,6 +170,16 @@ public struct WhisperAligner: AudioTextAligner {
         // chunk loop's partial emits and the low-match check would otherwise
         // re-tokenize the whole book per chunk.
         let book = BookIndex(segments: input.segments)
+        if chunkIndex > 0, !transcriptionFinished, !audioWords.isEmpty {
+            try Task.checkCancellation()
+            let sorted = audioWords.sorted { ($0.startSeconds, $0.endSeconds) < ($1.startSeconds, $1.endSeconds) }
+            let partial = alignWords(audio: sorted, book: book, segments: input.segments, truncateTail: true)
+            onPartial?(partial, loadCursor)
+            let rate = Double(partial.words.count) / (loadCursor / 60)
+            if chunkIndex >= 2, rate < Self.minHealthyAnchorsPerMinute {
+                progress(.lowMatchWarning(anchorsPerMinute: rate))
+            }
+        }
 
         let pipe: WhisperKit?
         if transcriptionFinished {
@@ -281,6 +291,9 @@ public struct WhisperAligner: AudioTextAligner {
                         audioArrays: audioArrays, decodeOptions: options, callback: callback
                     )
                 }
+                // A successful result from an interrupted decoder can be a
+                // partial clip. Verify the attempt before recording coverage.
+                try Task.checkCancellation()
             } catch is CancellationError {
                 // The user cancelled the job. Wrapping this in
                 // `transcriptionFailed` would turn an intentional abort into
@@ -371,10 +384,10 @@ public struct WhisperAligner: AudioTextAligner {
         // time order, so settle it once here.
         audioWords.sort { ($0.startSeconds, $0.endSeconds) < ($1.startSeconds, $1.endSeconds) }
 
+        try Task.checkCancellation()
         if let cacheKey {
             cache.store(audioWords, key: cacheKey)
         }
-        try Task.checkCancellation()
 
         progress(.aligning)
 

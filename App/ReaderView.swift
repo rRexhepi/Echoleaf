@@ -215,7 +215,11 @@ struct ReaderView: View {
     @State private var showSleepTimer = false
     #endif
     var body: some View {
-        let reader = applySyncBackupPanels(to: applyAlertsAndSheets(to: readerEventLayer))
+        let dialog = readerDialog
+        let reader = applySyncBackupPanels(to: applySheets(to: readerEventLayer))
+            .allowsHitTesting(dialog == nil)
+            .accessibilityHidden(dialog != nil)
+            .overlay { if let dialog { dialog } }
             .focusedSceneValue(\.readerModalActive, readerHasModal)
             .readerAppearance(readerPalette)
         #if targetEnvironment(macCatalyst)
@@ -374,77 +378,76 @@ struct ReaderView: View {
             if let id { receiveIncomingAudiobook(id: id) }
         }
         #endif
-        .fileImporter(
-            isPresented: $showAudioImporter,
-            allowedContentTypes: audioContentTypes,
-            allowsMultipleSelection: true
-        ) { result in
-            handleAudioPicked(result)
+        .sheet(isPresented: $showAudioImporter) {
+            ReaderFileImporter(
+                contentTypes: audioContentTypes, allowsMultipleSelection: true, palette: readerPalette,
+                onPick: { urls in
+                    showAudioImporter = false
+                    handleAudioPicked(.success(urls))
+                },
+                onCancel: { showAudioImporter = false }
+            )
         }
     }
 
-    /// Alert / sheet / toolbar half of the reader's modifier chain (see
-    /// `readerEventLayer`).
-    private func applyAlertsAndSheets(to content: some View) -> some View {
-        content
-        .alert("Audio attach failed", isPresented: Binding(
-            get: { attachError != nil },
-            set: { if !$0 { attachError = nil } }
-        )) {
-            Button("OK", role: .cancel) { attachError = nil }
-        } message: {
-            Text(attachError ?? "")
-        }
-        .alert(
-            "Stitch \(pendingAudioParts?.count ?? 0) files into one audiobook?",
-            isPresented: Binding(
-                get: { pendingAudioParts != nil },
-                set: { if !$0 { pendingAudioParts = nil } }
-            ),
-            presenting: pendingAudioParts
-        ) { parts in
-            Button("Stitch in this order") {
-                pendingAudioParts = nil
-                attachAudio(parts)
+    private var readerDialog: ReaderDialog? {
+        if let attachError {
+            return ReaderDialog(title: "Audio attach failed", message: attachError, palette: readerPalette) {
+                self.attachError = nil
             }
-            Button("Cancel", role: .cancel) { pendingAudioParts = nil }
-        } message: { parts in
-            Text(parts.enumerated()
+        }
+        if let parts = pendingAudioParts {
+            let list = parts.enumerated()
                 .map { "\($0.offset + 1). \($0.element.lastPathComponent)" }
-                .joined(separator: "\n"))
+                .joined(separator: "\n")
+            return ReaderDialog(
+                title: "Stitch \(parts.count) files into one audiobook?", message: list, palette: readerPalette,
+                confirmTitle: "Stitch in this order", cancelTitle: "Cancel",
+                onConfirm: {
+                    pendingAudioParts = nil
+                    attachAudio(parts)
+                },
+                onCancel: { pendingAudioParts = nil }
+            )
         }
-        .alert("Sync the narration to the text?", isPresented: Binding(
-            get: { alignPromptMessage != nil },
-            set: { if !$0 { alignPromptMessage = nil } }
-        )) {
-            Button("Start syncing") {
-                alignPromptMessage = nil
-                startAlignment(using: alignmentChoice)
-            }
-            Button("Later", role: .cancel) { alignPromptMessage = nil }
-        } message: {
-            Text(alignPromptMessage ?? "")
+        if let alignPromptMessage {
+            return ReaderDialog(
+                title: "Sync the narration to the text?", message: alignPromptMessage, palette: readerPalette,
+                confirmTitle: "Start syncing", cancelTitle: "Later",
+                onConfirm: {
+                    self.alignPromptMessage = nil
+                    startAlignment(using: alignmentChoice)
+                },
+                onCancel: { self.alignPromptMessage = nil }
+            )
         }
-        .alert("Re-align audio?", isPresented: Binding(
-            get: { realignmentChoice != nil },
-            set: { if !$0 { realignmentChoice = nil } }
-        ), presenting: realignmentChoice) { choice in
-            Button("Re-align with \(choice.title)") {
-                startAlignment(using: choice, allowOtherTranscriptModels: false)
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { choice in
+        if let choice = realignmentChoice {
             let download = modelDownloadMessage(for: choice)
-            Text("Re-align reuses a transcript from this device when available.\(download)")
+            return ReaderDialog(
+                title: "Re-align audio?", message: "Re-align reuses a transcript from this device when available.\(download)",
+                palette: readerPalette, confirmTitle: "Re-align with \(choice.title)", cancelTitle: "Cancel",
+                onConfirm: {
+                    realignmentChoice = nil
+                    startAlignment(using: choice, allowOtherTranscriptModels: false)
+                },
+                onCancel: { realignmentChoice = nil }
+            )
         }
-        .alert("Couldn't save", isPresented: Binding(
-            get: { persistError != nil },
-            set: { if !$0 { persistError = nil } }
-        )) {
-            Button("OK", role: .cancel) { persistError = nil }
-        } message: {
-            Text(persistError ?? "")
+        if let persistError {
+            return ReaderDialog(title: "Couldn't save", message: persistError, palette: readerPalette) {
+                self.persistError = nil
+            }
         }
+        if let syncBackupError {
+            return ReaderDialog(title: "Sync backup failed", message: syncBackupError, palette: readerPalette) {
+                self.syncBackupError = nil
+            }
+        }
+        return nil
+    }
+
+    private func applySheets(to content: some View) -> some View {
+        content
         .sheet(isPresented: Binding(
             get: { noteAnchor != nil },
             set: { if !$0 { clearNoteEditor() } }
@@ -560,6 +563,7 @@ struct ReaderView: View {
                 }
         }
         .frame(minWidth: 420, minHeight: 380)
+        .readerAppearance(readerPalette)
         .presentationBackground(readerPalette.paper)
     }
 
@@ -571,6 +575,8 @@ struct ReaderView: View {
                     chapterEndTime: { currentChapterEndSeconds() },
                     onPick: { showSleepTimer = false }
                 )
+                .listRowBackground(readerPalette.chrome)
+                .listRowSeparatorTint(readerPalette.line)
             }
             .scrollContentBackground(.hidden)
             .background(readerPalette.paper)
@@ -583,6 +589,7 @@ struct ReaderView: View {
             }
         }
         .frame(minWidth: 320, minHeight: 350)
+        .readerAppearance(readerPalette)
         .presentationBackground(readerPalette.paper)
     }
     #endif
@@ -2042,6 +2049,12 @@ struct ReaderView: View {
                         .font(.caption)
                         .foregroundStyle(readerPalette.muted)
                 }
+                if alignment.lowMatchWarning != nil {
+                    Label("Very few matches. Check that the audiobook matches the book.",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(readerPalette.ink)
+                }
             }
             .font(.callout)
             .padding(.horizontal, 16)
@@ -2053,6 +2066,8 @@ struct ReaderView: View {
         .background(readerPalette.paper)
         .overlay(alignment: .top) { readerPalette.line.frame(height: 1) }
         .accessibilityLabel("Show alignment progress")
+        .accessibilityValue(alignment.isPaused ? "Waiting to resume" : alignmentStage.displayText)
+        .accessibilityHint(alignment.lowMatchWarning == nil ? "" : "Very few matches. Open progress to check or cancel.")
         .accessibilityIdentifier("alignment.readerPill")
     }
 
@@ -2448,7 +2463,7 @@ struct ReaderView: View {
             book: book, modelContext: modelContext, choice: choice,
             allowOtherTranscriptModels: allowOtherTranscriptModels
         ) {
-            seekNotice = message
+            showSeekNotice(message)
         }
     }
 
@@ -2653,20 +2668,16 @@ extension ReaderView {
 
     @ViewBuilder
     private func applySyncBackupPanels(to content: some View) -> some View {
-        let reader = content
-            .background {
-                Color.clear.fileImporter(isPresented: $showSyncBackupImporter, allowedContentTypes: [.json]) { @Sendable result in
-                    Task { @MainActor in handleSyncBackupPicked(result) }
-                }
-            }
-            .alert("Sync backup failed", isPresented: Binding(
-                get: { syncBackupError != nil },
-                set: { if !$0 { syncBackupError = nil } }
-            )) {
-                Button("OK", role: .cancel) { syncBackupError = nil }
-            } message: {
-                Text(syncBackupError ?? "")
-            }
+        let reader = content.sheet(isPresented: $showSyncBackupImporter) {
+            ReaderFileImporter(
+                contentTypes: [.json], palette: readerPalette,
+                onPick: { urls in
+                    showSyncBackupImporter = false
+                    if let url = urls.first { handleSyncBackupPicked(.success(url)) }
+                },
+                onCancel: { showSyncBackupImporter = false }
+            )
+        }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         reader.sheet(item: $syncBackupShare) { item in
             SyncBackupShareSheet(url: item.url, palette: readerPalette) { error in

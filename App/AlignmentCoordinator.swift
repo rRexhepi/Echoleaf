@@ -20,6 +20,7 @@ final class AlignmentCoordinator {
     private(set) var stage: AlignmentStage?
     private(set) var showsProgress = false
     private(set) var isPaused = false
+    private(set) var requiresManualResume = false
     private(set) var notice: AlignmentNotice?
 
     /// Interim alignment for the running job, truncated at the transcription
@@ -42,7 +43,11 @@ final class AlignmentCoordinator {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var request: AlignmentRequest?
     @ObservationIgnored private var sceneActive = false
+    @ObservationIgnored private var cleanedOrphans = false
     private let store: AlignmentJobStore?
+    #if DEBUG
+    var beforeAlignment: (@MainActor () async throws -> Void)?
+    #endif
 
     init(store: AlignmentJobStore? = .device) {
         self.store = store
@@ -71,6 +76,7 @@ final class AlignmentCoordinator {
 
     func alignmentFileChanged(for bookID: UUID) {
         fileChangeRevisions[bookID, default: 0] += 1
+        store?.discardFailedCheckpoints(for: bookID)
     }
 
     // Each attempt fences its progress callbacks and map publication.
@@ -91,7 +97,7 @@ final class AlignmentCoordinator {
             let running = currentBookTitle.map { "“\($0)”" } ?? "another book"
             return "Still aligning \(running). Open its progress to cancel it."
         }
-        let job = AlignmentRequest(
+        let job = store?.retry(for: book.id, choice: choice, allowOtherModels: allowOtherTranscriptModels) ?? AlignmentRequest(
             bookID: book.id, choiceRaw: choice.rawValue, allowOtherTranscriptModels: allowOtherTranscriptModels
         )
         do {
@@ -100,6 +106,7 @@ final class AlignmentCoordinator {
             notice = AlignmentNotice(bookTitle: book.title, message: error.localizedDescription, failed: true)
             return nil
         }
+        if let notice { dismissNotice(notice.id) }
         begin(job, for: book, showProgress: true)
         run(job, book: book, modelContext: modelContext, choice: choice)
         return nil
@@ -121,6 +128,19 @@ final class AlignmentCoordinator {
         showsProgress = false
     }
 
+    func resumeManually(modelContext: ModelContext) {
+        guard requiresManualResume, let request else { return }
+        do {
+            try store?.resetAutoResume(for: request)
+            requiresManualResume = false
+            resumeIfNeeded(modelContext: modelContext)
+        } catch {
+            retire(request, result: .init(
+                bookTitle: currentBookTitle ?? "", message: error.localizedDescription, failed: true
+            ))
+        }
+    }
+
     func dismissNotice(_ id: UUID) {
         guard notice?.id == id else { return }
         notice = nil
@@ -130,23 +150,38 @@ final class AlignmentCoordinator {
     func setSceneActive(_ active: Bool, modelContext: ModelContext) {
         sceneActive = active
         if active {
+            if !cleanedOrphans {
+                store?.removeOrphans()
+                cleanedOrphans = true
+            }
             if notice == nil { notice = store?.loadNotice() }
             resumeIfNeeded(modelContext: modelContext)
         }
     }
 
     private func resumeIfNeeded(modelContext: ModelContext) {
-        guard let job = request ?? store?.load(), task == nil,
+        guard !requiresManualResume, let job = request ?? store?.load(), task == nil,
               let choice = AlignmentChoice(rawValue: job.choiceRaw) else { return }
 
         let id = job.bookID
         let descriptor = FetchDescriptor<Book>(predicate: #Predicate { $0.id == id })
         guard let books = try? modelContext.fetch(descriptor) else { return }
         guard let book = books.first else {
-            try? store?.remove(job)
+            if request != nil {
+                retire(job)
+            } else {
+                try? store?.remove(job)
+            }
             return
         }
-        if request == nil { begin(job, for: book, showProgress: false) }
+        if request == nil {
+            begin(job, for: book, showProgress: false)
+            if let store, (try? store.allowAutoResume(of: job)) != true {
+                requiresManualResume = true
+                isPaused = true
+                return
+            }
+        }
         run(job, book: book, modelContext: modelContext, choice: choice)
     }
 
@@ -164,22 +199,27 @@ final class AlignmentCoordinator {
                 let remaining = self.pendingAlignmentTasks[bookID, default: 1] - 1
                 self.pendingAlignmentTasks[bookID] = remaining > 0 ? remaining : nil
                 if self.request == nil, self.generation == attempt + 1 { self.task = nil }
-                if self.request?.id != job.id { self.store?.removeCheckpoint(job) }
+                if self.request?.id != job.id, self.store?.hasFailedCheckpoint(job) != true {
+                    self.store?.removeCheckpoint(job)
+                }
             }
             await predecessor?.value
             guard self.generation == attempt else { return }
 
-            #if !targetEnvironment(macCatalyst)
             let lease = AlignmentBackgroundLease { @MainActor @Sendable [weak self] in
+                #if !targetEnvironment(macCatalyst)
                 guard let self, self.generation == attempt else { return }
                 self.backgroundTimeExpired()
+                #endif
             }
             defer { lease.end() }
-            #endif
 
             let service = AlignmentService(modelContext: modelContext)
             let result: AlignmentNotice
             do {
+                #if DEBUG
+                try await self.beforeAlignment?()
+                #endif
                 let map = try await service.runAlignment(
                     for: book, choice: choice, allowOtherTranscriptModels: job.allowOtherTranscriptModels,
                     checkpointDirectory: self.store?.checkpointDirectory(job),
@@ -269,13 +309,14 @@ final class AlignmentCoordinator {
         currentBookTitle = nil
         showsProgress = false
         isPaused = false
+        requiresManualResume = false
         stage = nil
         partialMap = nil
         partialCoveredThrough = 0
         lowMatchWarning = nil
-        alignmentFileChanged(for: job.bookID)
+        fileChangeRevisions[job.bookID, default: 0] += 1
         try? store?.finish(job, result: result)
-        if task == nil { store?.removeCheckpoint(job) }
+        if task == nil, result?.failed != true { store?.removeCheckpoint(job) }
         if let result { notice = result }
     }
 }
@@ -312,6 +353,9 @@ struct AlignmentJobStore {
     private struct State: Codable {
         var request: AlignmentRequest?
         var notice: AlignmentNotice?
+        var attempts: Int?
+        var checkpointCount: Int?
+        var failed: [AlignmentRequest]?
     }
 
     let directory: URL
@@ -335,6 +379,12 @@ struct AlignmentJobStore {
     func load() -> AlignmentRequest? { read().request }
     func loadNotice() -> AlignmentNotice? { read().notice }
 
+    func retry(for bookID: UUID, choice: AlignmentChoice, allowOtherModels: Bool) -> AlignmentRequest? {
+        read().failed?.first {
+            $0.bookID == bookID && $0.choiceRaw == choice.rawValue && $0.allowOtherTranscriptModels == allowOtherModels
+        }
+    }
+
     func save(_ job: AlignmentRequest) throws {
         var directory = directory
         try FileManager.default.createDirectory(at: checkpointDirectory(job), withIntermediateDirectories: true)
@@ -343,6 +393,9 @@ struct AlignmentJobStore {
         try directory.setResourceValues(resources)
         var state = read()
         state.request = job
+        state.failed?.removeAll { $0.id == job.id }
+        state.attempts = 1
+        state.checkpointCount = countCheckpoints(job)
         try write(state)
     }
 
@@ -355,7 +408,33 @@ struct AlignmentJobStore {
         var state = read()
         guard state.request?.id == job.id else { return }
         state.request = nil
+        state.attempts = nil
+        state.checkpointCount = nil
         if let result { state.notice = result }
+        if result?.failed == true, countCheckpoints(job) > 0 { state.failed = (state.failed ?? []) + [job] }
+        try write(state)
+    }
+
+    func allowAutoResume(of job: AlignmentRequest) throws -> Bool {
+        var state = read()
+        guard state.request?.id == job.id else { return false }
+        let count = countCheckpoints(job)
+        let hasProgress = count > (state.checkpointCount ?? 0)
+        let attempts = hasProgress ? 0 : (state.attempts ?? 0)
+        // Repeated termination during model load must not create a launch
+        // loop. A new checkpoint or an explicit Resume resets the limit.
+        guard attempts < 2 else { return false }
+        state.attempts = attempts + 1
+        state.checkpointCount = count
+        try write(state)
+        return true
+    }
+
+    func resetAutoResume(for job: AlignmentRequest) throws {
+        var state = read()
+        guard state.request?.id == job.id else { return }
+        state.attempts = 1
+        state.checkpointCount = countCheckpoints(job)
         try write(state)
     }
 
@@ -370,6 +449,37 @@ struct AlignmentJobStore {
         try? FileManager.default.removeItem(at: checkpointDirectory(job))
     }
 
+    func hasFailedCheckpoint(_ job: AlignmentRequest) -> Bool {
+        read().failed?.contains { $0.id == job.id } == true
+    }
+
+    func discardFailedCheckpoints(for bookID: UUID) {
+        var state = read()
+        let removed = state.failed?.filter { $0.bookID == bookID } ?? []
+        guard !removed.isEmpty else { return }
+        state.failed?.removeAll { $0.bookID == bookID }
+        guard (try? write(state)) != nil else { return }
+        removed.forEach(removeCheckpoint)
+    }
+
+    func removeOrphans() {
+        let state = read()
+        var retained = Set((state.failed ?? []).map(\.id))
+        if let request = state.request { retained.insert(request.id) }
+        let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        for url in urls {
+            guard let id = UUID(uuidString: url.lastPathComponent), !retained.contains(id) else { continue }
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func countCheckpoints(_ job: AlignmentRequest) -> Int {
+        let files = FileManager.default.enumerator(
+            at: checkpointDirectory(job), includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+        )
+        return files?.allObjects.compactMap { $0 as? URL }.count { $0.pathExtension == "json" } ?? 0
+    }
+
     private func read() -> State {
         guard let data = try? Data(contentsOf: stateURL),
               let state = try? JSONDecoder().decode(State.self, from: data) else { return State() }
@@ -381,7 +491,6 @@ struct AlignmentJobStore {
     }
 }
 
-#if !targetEnvironment(macCatalyst)
 @MainActor
 private final class AlignmentBackgroundLease {
     private var id: UIBackgroundTaskIdentifier = .invalid
@@ -392,7 +501,7 @@ private final class AlignmentBackgroundLease {
         UIApplication.shared.isIdleTimerDisabled = true
         id = UIApplication.shared.beginBackgroundTask(withName: "InkAndEcho.alignment") { @MainActor @Sendable [weak self] in
             onExpiry()
-            self?.end()
+            self?.endAssertion()
         }
     }
 
@@ -400,7 +509,12 @@ private final class AlignmentBackgroundLease {
         guard !ended else { return }
         ended = true
         UIApplication.shared.isIdleTimerDisabled = priorIdleTimer
-        if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
+        endAssertion()
+    }
+
+    private func endAssertion() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
-#endif

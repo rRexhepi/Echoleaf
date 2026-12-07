@@ -29,21 +29,37 @@ final class AlignmentCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.notice)
     }
 
-    func testExpiredJobCanFinishPublishingACompletedMap() async throws {
+    func testExpiredJobUnwindsAndResumesOnActivation() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
         let coordinator = AlignmentCoordinator(store: fixture.store)
 
+        var attempts = 0
+        var unwound = false
+        coordinator.beforeAlignment = {
+            attempts += 1
+            if attempts == 1 {
+                defer { unwound = true }
+                try await Task.sleep(for: .seconds(60))
+            }
+        }
+        coordinator.setSceneActive(true, modelContext: fixture.context)
         coordinator.start(book: fixture.book, modelContext: fixture.context, choice: .fast)
+        try await waitUntil { attempts == 1 }
         coordinator.continueInBackground()
+        coordinator.setSceneActive(false, modelContext: fixture.context)
         coordinator.backgroundTimeExpired()
+        try await waitUntil { unwound }
         let job = try XCTUnwrap(fixture.store.load())
         XCTAssertTrue(coordinator.isPaused)
+        XCTAssertEqual(attempts, 1)
+        XCTAssertNil(coordinator.notice)
         XCTAssertFalse(coordinator.canBeginBookFileOperation(for: fixture.book.id))
         try fixture.stageMap(for: job)
 
         coordinator.setSceneActive(true, modelContext: fixture.context)
         try await waitForNotice(on: coordinator)
+        XCTAssertEqual(attempts, 2)
         XCTAssertEqual(coordinator.notice?.failed, false)
         XCTAssertFalse(coordinator.showsProgress)
         XCTAssertNotNil(fixture.book.resolvedAlignmentMapURL)
@@ -99,11 +115,57 @@ final class AlignmentCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.notice?.id, failure.id)
     }
 
+    func testRepeatedRelaunchWithoutNewCheckpointsWaitsForManualResume() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let job = AlignmentRequest(
+            bookID: fixture.book.id, choiceRaw: AlignmentChoice.normal.rawValue, allowOtherTranscriptModels: true
+        )
+        try fixture.store.save(job)
+        XCTAssertTrue(try fixture.store.allowAutoResume(of: job))
+        let coordinator = AlignmentCoordinator(store: fixture.store)
+        coordinator.setSceneActive(true, modelContext: fixture.context)
+        XCTAssertTrue(coordinator.requiresManualResume)
+        XCTAssertTrue(coordinator.isPaused)
+        XCTAssertNil(coordinator.notice)
+
+        try fixture.stageMap(for: job)
+        coordinator.resumeManually(modelContext: fixture.context)
+        try await waitForNotice(on: coordinator)
+        XCTAssertFalse(coordinator.requiresManualResume)
+        XCTAssertEqual(coordinator.notice?.failed, false)
+    }
+
+    func testFailedCheckpointSurvivesAndCanBeRetried() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let audio = try XCTUnwrap(fixture.book.audiobookFileURL)
+        let coordinator = AlignmentCoordinator(store: fixture.store)
+        coordinator.start(book: fixture.book, modelContext: fixture.context, choice: .fast)
+        let job = try XCTUnwrap(fixture.store.load())
+        try fixture.stageMap(for: job)
+        fixture.book.audiobookFileURL = nil
+        try await waitForNotice(on: coordinator)
+        XCTAssertEqual(coordinator.notice?.failed, true)
+        XCTAssertTrue(fixture.store.hasFailedCheckpoint(job))
+
+        fixture.book.audiobookFileURL = audio
+        coordinator.start(book: fixture.book, modelContext: fixture.context, choice: .fast)
+        XCTAssertEqual(fixture.store.load()?.id, job.id)
+        try await waitForNotice(on: coordinator)
+        XCTAssertEqual(coordinator.notice?.failed, false)
+        XCTAssertFalse(fixture.store.hasFailedCheckpoint(job))
+    }
+
     private func waitForNotice(on coordinator: AlignmentCoordinator) async throws {
-        for _ in 0..<100 where coordinator.notice == nil {
+        try await waitUntil { coordinator.notice != nil }
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<100 where !condition() {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertNotNil(coordinator.notice)
+        XCTAssertTrue(condition())
     }
 
     @MainActor

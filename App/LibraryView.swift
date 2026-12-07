@@ -29,6 +29,7 @@ struct LibraryView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var appScheme
     @State private var systemScheme: ColorScheme?
+    @State private var announcedAlignmentNotice: UUID?
     private var readerPreferences = ReaderPreferences()
 
     private var alignmentPalette: ReaderPalette {
@@ -70,17 +71,18 @@ struct LibraryView: View {
                     AlignmentProgressView(alignment: alignment, palette: alignmentPalette)
                 }
             }
-            .overlay(alignment: .top) {
+            .overlay(alignment: .bottom) {
                 if !alignment.showsProgress, scenePhase == .active, let notice = alignment.notice {
                     AlignmentResultBanner(notice: notice, palette: alignmentPalette) {
                         alignment.dismissNotice(notice.id)
                     }
                     .padding(12)
-                    .task(id: notice.id) {
-                        do {
-                            try await Task.sleep(for: .seconds(8))
-                            alignment.dismissNotice(notice.id)
-                        } catch {}
+                    .onAppear {
+                        guard announcedAlignmentNotice != notice.id else { return }
+                        announcedAlignmentNotice = notice.id
+                        AccessibilityNotification.Announcement(
+                            "\(notice.bookTitle). \(notice.message)"
+                        ).post()
                     }
                 }
             }
@@ -457,6 +459,7 @@ struct LibraryView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Show alignment progress")
+        .accessibilityValue(alignment.isPaused ? "Waiting to resume" : alignment.stage?.displayText ?? "Preparing")
         .accessibilityIdentifier("alignment.libraryBadge")
     }
 
@@ -687,6 +690,7 @@ struct LibraryView: View {
         let service = ImportService(modelContext: modelContext)
         do {
             try service.deleteBook(book)
+            alignment.alignmentFileChanged(for: bookID)
             #if os(iOS) && !targetEnvironment(macCatalyst)
             watchTransfers?.attachmentChanged(for: bookID)
             #endif

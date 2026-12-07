@@ -1,10 +1,12 @@
 import SwiftUI
+import SwiftData
 import InkAndEchoCore
 
 struct AlignmentProgressView: View {
     let alignment: AlignmentCoordinator
     let palette: ReaderPalette
     @AccessibilityFocusState private var titleFocused: Bool
+    @Environment(\.modelContext) private var modelContext
 
     var body: some View {
         ScrollView {
@@ -52,7 +54,7 @@ struct AlignmentProgressView: View {
         VStack(alignment: .leading, spacing: 8) {
             let fraction = alignment.stage?.progressFraction
             HStack {
-                Text(alignment.isPaused ? "Waiting to resume…" : alignment.stage?.displayText ?? "Preparing…")
+                Text(statusMessage)
                     .foregroundStyle(palette.muted)
                 Spacer(minLength: 8)
                 if let fraction {
@@ -70,8 +72,18 @@ struct AlignmentProgressView: View {
         }
     }
 
+    private var statusMessage: String {
+        if alignment.requiresManualResume { return "Alignment was interrupted. Resume when ready." }
+        if alignment.isPaused { return "Waiting to resume…" }
+        return alignment.stage?.displayText ?? "Preparing…"
+    }
+
     @ViewBuilder
     private var actions: some View {
+        if alignment.requiresManualResume {
+            Button("Resume alignment") { alignment.resumeManually(modelContext: modelContext) }
+                .buttonStyle(.borderedProminent)
+        }
         Button(action: alignment.continueInBackground) {
             Text("Continue in background")
                 .fontWeight(.semibold)

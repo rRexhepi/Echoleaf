@@ -38,6 +38,7 @@
 		61A21CB47905B76C6460534A /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14329D86D5C34C7CAD4F8039 /* CarPlaySceneDelegate.swift */; };
 		63DE217FC59262B1B1079E17 /* PhoneWatchTransferView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0E2DB8A049B04A59D26C49A /* PhoneWatchTransferView.swift */; };
 		671DD156D8F2B0A58F9C1360 /* SourceSerif4-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = D4CE40DBED1FE57D67902760 /* SourceSerif4-Variable.ttf */; };
+		67416D3B43C562FF142F51C8 /* ReaderDialog.swift in Sources */ = {isa = PBXBuildFile; fileRef = E739452425F187FF1B79ABEC /* ReaderDialog.swift */; };
 		6AE2A904C9FF79AA215105FC /* ParagraphRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D66AA5105FAB49C6890973B /* ParagraphRow.swift */; };
 		6DB38256628DB1C33E0C4491 /* WatchDownloadPackage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C60C585E8FD45A105C1FE19 /* WatchDownloadPackage.swift */; };
 		6E0C0BF24616E96F712655E2 /* WatchDownloadManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD677EBDC869F7226F19C983 /* WatchDownloadManifest.swift */; };
@@ -202,6 +203,7 @@
 		D89DD8DB05E63EF2FDDC850B /* InkAndEchoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InkAndEchoApp.swift; sourceTree = "<group>"; };
 		DBF61971376A45A8766103AD /* SettingsFoldersTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsFoldersTests.swift; sourceTree = "<group>"; };
 		E54D88B42ACC5D4E2EBA8949 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		E739452425F187FF1B79ABEC /* ReaderDialog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderDialog.swift; sourceTree = "<group>"; };
 		ED1F87893402DF7AC4110A5B /* ReaderAudioControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderAudioControls.swift; sourceTree = "<group>"; };
 		F34FE67BFB0A6FB7ED30611D /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		F3A872832608CF8CDE642DBB /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -369,6 +371,7 @@
 				35FC692A12D252F1CAAC7F14 /* ReaderCommands.swift */,
 				0F3160E684FE4CAB9E5395B8 /* ReaderCustomTheme.swift */,
 				40AE811C56F6735842903C0A /* ReaderCustomThemeSheet.swift */,
+				E739452425F187FF1B79ABEC /* ReaderDialog.swift */,
 				0B9FCDCA9B83684969F8DC82 /* ReaderPreferences.swift */,
 				69C3608EC889E5E785DDFB60 /* ReaderTypographySheet.swift */,
 				92C483244FFA8A3AF439FA53 /* ReaderView.swift */,
@@ -691,6 +694,7 @@
 				29A2989DCF0631009090AB1A /* ReaderCommands.swift in Sources */,
 				3C5EB4F99563550BDED0C703 /* ReaderCustomTheme.swift in Sources */,
 				36061CC08D76F4EAF210B6E8 /* ReaderCustomThemeSheet.swift in Sources */,
+				67416D3B43C562FF142F51C8 /* ReaderDialog.swift in Sources */,
 				DF9BD6DB0467C3B01C600113 /* ReaderPreferences.swift in Sources */,
 				87ED2358D0C5DF5E559CA729 /* ReaderTypographySheet.swift in Sources */,
 				B71DCBC65E976EFB410364FA /* ReaderView+iOS.swift in Sources */,
