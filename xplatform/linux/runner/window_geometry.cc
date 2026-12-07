@@ -126,6 +126,9 @@ struct _DesktopWindowGeometry {
   bool is_maximized;
   bool is_fullscreen;
   bool is_iconified;
+  bool f11_held;
+  bool has_f11_release_time;
+  guint32 f11_last_release_time;
   bool dirty;
   guint save_timer_id;
   gulong map_handler_id;
@@ -133,6 +136,8 @@ struct _DesktopWindowGeometry {
   gulong state_handler_id;
   gulong delete_handler_id;
   gulong key_press_handler_id;
+  gulong key_release_handler_id;
+  gulong focus_out_handler_id;
 };
 
 static GdkWindowState CurrentGdkWindowState(DesktopWindowGeometry* self) {
@@ -319,12 +324,46 @@ static gboolean OnKeyPressEvent(GtkWidget* /*widget*/,
   }
   const guint modifiers = event->state & gtk_accelerator_get_default_mod_mask();
   if (event->keyval == GDK_KEY_F11 && modifiers == 0) {
+    // Ignore held-key auto-repeat under both detectable auto-repeat (repeated
+    // KeyPress while f11_held is true) and legacy X11 synthetic pairs
+    // (KeyRelease + KeyPress sharing the exact same X11 timestamp).
+    if (self->f11_held ||
+        (self->has_f11_release_time &&
+         event->time == self->f11_last_release_time)) {
+      self->f11_held = true;
+      return TRUE;
+    }
+    self->f11_held = true;
     if (self->is_fullscreen) {
       gtk_window_unfullscreen(self->window);
     } else {
       gtk_window_fullscreen(self->window);
     }
     return TRUE;
+  }
+  return FALSE;
+}
+
+static gboolean OnKeyReleaseEvent(GtkWidget* /*widget*/,
+                                  GdkEventKey* event,
+                                  gpointer user_data) {
+  DesktopWindowGeometry* self =
+      static_cast<DesktopWindowGeometry*>(user_data);
+  if (self != nullptr && event != nullptr && event->keyval == GDK_KEY_F11) {
+    self->f11_held = false;
+    self->f11_last_release_time = event->time;
+    self->has_f11_release_time = true;
+  }
+  return FALSE;
+}
+
+static gboolean OnFocusOutEvent(GtkWidget* /*widget*/,
+                                GdkEventFocus* /*event*/,
+                                gpointer user_data) {
+  DesktopWindowGeometry* self =
+      static_cast<DesktopWindowGeometry*>(user_data);
+  if (self != nullptr) {
+    self->f11_held = false;
   }
   return FALSE;
 }
@@ -342,23 +381,38 @@ DesktopWindowGeometry* desktop_window_geometry_attach(GtkWindow* window) {
   g_object_add_weak_pointer(G_OBJECT(self->window),
                             reinterpret_cast<gpointer*>(&self->window));
 
-  // Enforce a sensible minimum size while leaving maximum size unrestricted so
-  // the window resizes freely up to maximized and full screen.
+  const std::vector<echoleaf::MonitorWorkArea> monitors =
+      CollectMonitorWorkAreas(window);
+
+  // Enforce a sensible minimum size (capped to the largest monitor work area on
+  // tiny displays) while leaving maximum size unrestricted so the window
+  // resizes freely up to maximized and full screen.
+  int min_w = echoleaf::kMinWindowWidth;
+  int min_h = echoleaf::kMinWindowHeight;
+  if (!monitors.empty()) {
+    echoleaf::MonitorWorkArea largest{0, 0, 0, 0};
+    for (size_t i = 0; i < monitors.size(); ++i) {
+      largest.width = std::max(largest.width, monitors[i].width);
+      largest.height = std::max(largest.height, monitors[i].height);
+    }
+    echoleaf::ClampMinTrackSizeToWorkArea(min_w, min_h, largest, &min_w,
+                                          &min_h);
+  }
   GdkGeometry min_hints{};
-  min_hints.min_width = echoleaf::kMinWindowWidth;
-  min_hints.min_height = echoleaf::kMinWindowHeight;
+  min_hints.min_width = min_w;
+  min_hints.min_height = min_h;
   gtk_window_set_geometry_hints(window, nullptr, &min_hints, GDK_HINT_MIN_SIZE);
   gtk_window_set_resizable(window, TRUE);
 
   echoleaf::WindowGeometry loaded{};
   const bool has_saved = LoadPersistedGeometry(self->storage_path, &loaded);
-  const std::vector<echoleaf::MonitorWorkArea> monitors =
-      CollectMonitorWorkAreas(window);
-  echoleaf::WindowGeometry initial = echoleaf::ClampWindowGeometryToMonitors(
-      has_saved ? loaded : echoleaf::WindowGeometry{}, monitors);
+  echoleaf::WindowGeometry candidate =
+      has_saved ? loaded : echoleaf::WindowGeometry{};
   if (!IsX11Window(window)) {
-    initial.has_position = false;
+    candidate.has_position = false;
   }
+  echoleaf::WindowGeometry initial = echoleaf::ClampWindowGeometryToMonitors(
+      candidate, monitors, min_w, min_h);
 
   self->saved = initial;
   self->is_maximized = initial.maximized;
@@ -381,6 +435,10 @@ DesktopWindowGeometry* desktop_window_geometry_attach(GtkWindow* window) {
       window, "delete-event", G_CALLBACK(OnDeleteEvent), self);
   self->key_press_handler_id = g_signal_connect(
       window, "key-press-event", G_CALLBACK(OnKeyPressEvent), self);
+  self->key_release_handler_id = g_signal_connect(
+      window, "key-release-event", G_CALLBACK(OnKeyReleaseEvent), self);
+  self->focus_out_handler_id = g_signal_connect(
+      window, "focus-out-event", G_CALLBACK(OnFocusOutEvent), self);
 
   return self;
 }
@@ -412,6 +470,12 @@ void desktop_window_geometry_free(DesktopWindowGeometry* self) {
     }
     if (self->key_press_handler_id != 0) {
       g_signal_handler_disconnect(self->window, self->key_press_handler_id);
+    }
+    if (self->key_release_handler_id != 0) {
+      g_signal_handler_disconnect(self->window, self->key_release_handler_id);
+    }
+    if (self->focus_out_handler_id != 0) {
+      g_signal_handler_disconnect(self->window, self->focus_out_handler_id);
     }
     g_object_remove_weak_pointer(G_OBJECT(self->window),
                                  reinterpret_cast<gpointer*>(&self->window));

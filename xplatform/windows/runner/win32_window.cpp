@@ -253,8 +253,42 @@ void Win32Window::CaptureAndSaveGeometry(HWND hwnd, bool save) {
     return;
   }
   if (::IsZoomed(hwnd) != FALSE) {
+    bool monitor_changed = false;
+    HMONITOR current_monitor =
+        ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (current_monitor != nullptr) {
+      HMONITOR saved_monitor = nullptr;
+      if (last_normal_geometry_.has_position) {
+        RECT saved_rect{};
+        saved_rect.left = last_normal_geometry_.x;
+        saved_rect.top = last_normal_geometry_.y;
+        saved_rect.right =
+            last_normal_geometry_.x + last_normal_geometry_.width;
+        saved_rect.bottom =
+            last_normal_geometry_.y + last_normal_geometry_.height;
+        saved_monitor =
+            ::MonitorFromRect(&saved_rect, MONITOR_DEFAULTTONEAREST);
+      }
+      if (!last_normal_geometry_.has_position ||
+          saved_monitor != current_monitor) {
+        echoleaf::MonitorWorkArea work_area{};
+        if (echoleaf::GetMonitorWorkArea(current_monitor, &work_area)) {
+          int min_w = 0;
+          int min_h = 0;
+          echoleaf::ComputeCappedMinTrackSize(current_monitor, &min_w, &min_h);
+          echoleaf::WindowGeometry relocated = last_normal_geometry_;
+          relocated.has_position = false;
+          relocated = echoleaf::ClampWindowGeometryToMonitors(
+              relocated, {work_area}, min_w, min_h);
+          echoleaf::CenterWindowInWorkArea(work_area, &relocated);
+          relocated.maximized = true;
+          last_normal_geometry_ = relocated;
+          monitor_changed = true;
+        }
+      }
+    }
     last_normal_geometry_.maximized = true;
-    if (save) {
+    if (save || monitor_changed) {
       SaveGeometryIfEnabled();
     }
     return;
@@ -316,12 +350,11 @@ Win32Window::MessageHandler(HWND hwnd,
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
         HMONITOR monitor =
             ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        const UINT dpi =
-            monitor ? FlutterDesktopGetDpiForMonitor(monitor) : 96u;
-        mmi->ptMinTrackSize.x =
-            echoleaf::ScaleForDpi(echoleaf::kMinWindowWidth, dpi);
-        mmi->ptMinTrackSize.y =
-            echoleaf::ScaleForDpi(echoleaf::kMinWindowHeight, dpi);
+        int min_w = 0;
+        int min_h = 0;
+        echoleaf::ComputeCappedMinTrackSize(monitor, &min_w, &min_h);
+        mmi->ptMinTrackSize.x = min_w;
+        mmi->ptMinTrackSize.y = min_h;
         return 0;
       }
       break;
@@ -390,8 +423,7 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       if (is_shown_ && !is_fullscreen_) {
         if (wparam == SIZE_MAXIMIZED) {
-          last_normal_geometry_.maximized = true;
-          SaveGeometryIfEnabled();
+          CaptureAndSaveGeometry(hwnd, /*save=*/true);
         } else if (wparam == SIZE_RESTORED) {
           CaptureAndSaveGeometry(hwnd, /*save=*/!in_size_move_);
         }

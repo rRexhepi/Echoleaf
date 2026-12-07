@@ -69,6 +69,39 @@ int ScaleForDpi(int logical_px, UINT dpi) {
       std::lround(logical_px * (static_cast<double>(safe_dpi) / 96.0)));
 }
 
+bool GetMonitorWorkArea(HMONITOR monitor, MonitorWorkArea* out) {
+  if (monitor == nullptr || out == nullptr) {
+    return false;
+  }
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  if (::GetMonitorInfoW(monitor, &info) == FALSE) {
+    return false;
+  }
+  MonitorWorkArea area{};
+  area.x = static_cast<int>(info.rcWork.left);
+  area.y = static_cast<int>(info.rcWork.top);
+  area.width = static_cast<int>(info.rcWork.right - info.rcWork.left);
+  area.height = static_cast<int>(info.rcWork.bottom - info.rcWork.top);
+  if (area.width <= 0 || area.height <= 0) {
+    return false;
+  }
+  *out = area;
+  return true;
+}
+
+void ComputeCappedMinTrackSize(HMONITOR monitor,
+                               int* out_min_w,
+                               int* out_min_h) {
+  const UINT dpi = QueryDpiForMonitor(monitor);
+  const int desired_w = ScaleForDpi(kMinWindowWidth, dpi);
+  const int desired_h = ScaleForDpi(kMinWindowHeight, dpi);
+  MonitorWorkArea work_area{};
+  (void)GetMonitorWorkArea(monitor, &work_area);
+  ClampMinTrackSizeToWorkArea(desired_w, desired_h, work_area, out_min_w,
+                              out_min_h);
+}
+
 std::wstring GetWindowGeometryFilePath() {
   PWSTR raw_path = nullptr;
   const HRESULT hr = ::SHGetKnownFolderPath(
@@ -217,9 +250,9 @@ WindowGeometry ResolveInitialWindowGeometry() {
       saved_rect.bottom = loaded.y + loaded.height;
       target_monitor = ::MonitorFromRect(&saved_rect, MONITOR_DEFAULTTONEAREST);
     }
-    const UINT dpi = QueryDpiForMonitor(target_monitor);
-    const int min_w = ScaleForDpi(kMinWindowWidth, dpi);
-    const int min_h = ScaleForDpi(kMinWindowHeight, dpi);
+    int min_w = 0;
+    int min_h = 0;
+    ComputeCappedMinTrackSize(target_monitor, &min_w, &min_h);
     WindowGeometry clamped =
         ClampWindowGeometryToMonitors(loaded, monitors, min_w, min_h);
     if (!clamped.has_position && !monitors.empty()) {
@@ -235,10 +268,15 @@ WindowGeometry ResolveInitialWindowGeometry() {
   defaults.has_position = false;
   defaults.maximized = false;
 
-  const int min_w = ScaleForDpi(kMinWindowWidth, dpi);
-  const int min_h = ScaleForDpi(kMinWindowHeight, dpi);
+  int min_w = 0;
+  int min_h = 0;
+  ComputeCappedMinTrackSize(primary_monitor, &min_w, &min_h);
+  std::vector<MonitorWorkArea> primary_only;
+  if (!monitors.empty()) {
+    primary_only.push_back(monitors[0]);
+  }
   WindowGeometry clamped =
-      ClampWindowGeometryToMonitors(defaults, monitors, min_w, min_h);
+      ClampWindowGeometryToMonitors(defaults, primary_only, min_w, min_h);
   if (!monitors.empty()) {
     CenterWindowInWorkArea(monitors[0], &clamped);
   } else {

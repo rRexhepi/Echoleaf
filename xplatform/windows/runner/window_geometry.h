@@ -13,6 +13,16 @@ namespace echoleaf {
 // Scales a logical pixel length (at 96 DPI) to physical pixels for |dpi|.
 int ScaleForDpi(int logical_px, UINT dpi);
 
+// Queries the work area of |monitor| in virtual-screen coordinates.
+bool GetMonitorWorkArea(HMONITOR monitor, MonitorWorkArea* out);
+
+// Computes the DPI-scaled minimum track size for |monitor|, capped to the
+// monitor's work area so high-DPI small screens never force a window larger
+// than the display.
+void ComputeCappedMinTrackSize(HMONITOR monitor,
+                               int* out_min_w,
+                               int* out_min_h);
+
 // Returns the full path to `%APPDATA%\com.rexhep\ink_and_echo\window_geometry.ini`,
 // or an empty string if the roaming app-data folder cannot be queried.
 std::wstring GetWindowGeometryFilePath();

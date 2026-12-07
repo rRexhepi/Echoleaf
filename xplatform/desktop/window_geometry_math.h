@@ -1,5 +1,5 @@
-#ifndef RUNNER_WINDOW_GEOMETRY_MATH_H_
-#define RUNNER_WINDOW_GEOMETRY_MATH_H_
+#ifndef ECHOLEAF_DESKTOP_WINDOW_GEOMETRY_MATH_H_
+#define ECHOLEAF_DESKTOP_WINDOW_GEOMETRY_MATH_H_
 
 #include <algorithm>
 #include <cctype>
@@ -18,6 +18,15 @@ constexpr int kMinWindowWidth = 520;
 constexpr int kMinWindowHeight = 480;
 constexpr int kMaxWindowExtent = 32768;
 
+// Invisible window frame resize borders (e.g. Win10/11 DWM ~7 px at 100% DPI,
+// ~14 px at 200% DPI) legitimately extend slightly outside a monitor's work
+// area when snapped or edge-flush. Allow this margin before treating a rect as
+// larger than the spanned monitors.
+constexpr int kFrameBorderTolerance = 24;
+constexpr int kTitleBarGrabHeight = 48;
+constexpr int kMinVisibleTitleWidth = 100;
+constexpr int kMinVisibleTitleHeight = 24;
+
 struct MonitorWorkArea {
   int x = 0;
   int y = 0;
@@ -33,6 +42,27 @@ struct WindowGeometry {
   bool has_position = false;
   bool maximized = false;
 };
+
+inline void ClampMinTrackSizeToWorkArea(int desired_min_w,
+                                        int desired_min_h,
+                                        const MonitorWorkArea& work_area,
+                                        int* out_min_w,
+                                        int* out_min_h) {
+  int min_w = std::max(1, desired_min_w);
+  int min_h = std::max(1, desired_min_h);
+  if (work_area.width > 0) {
+    min_w = std::min(min_w, work_area.width);
+  }
+  if (work_area.height > 0) {
+    min_h = std::min(min_h, work_area.height);
+  }
+  if (out_min_w != nullptr) {
+    *out_min_w = min_w;
+  }
+  if (out_min_h != nullptr) {
+    *out_min_h = min_h;
+  }
+}
 
 inline std::string TrimAsciiWhitespace(const std::string& input) {
   size_t start = 0;
@@ -224,48 +254,105 @@ inline WindowGeometry ClampWindowGeometryToMonitors(
     return result;
   }
 
-  MonitorWorkArea target = valid_monitors[0];
-  if (result.has_position) {
-    const int64_t r_left = result.x;
-    const int64_t r_top = result.y;
-    const int64_t r_right = r_left + result.width;
-    const int64_t r_bottom = r_top + result.height;
-    const int64_t center_x = r_left + result.width / 2;
-    const int64_t center_y = r_top + result.height / 2;
-
-    int64_t best_area = 0;
-    bool found_intersect = false;
-    int64_t best_dist_sq = std::numeric_limits<int64_t>::max();
-
+  // Without a saved position (e.g. Wayland), we cannot know which monitor the
+  // compositor will place the window on. Only clamp against the largest active
+  // monitor dimensions so a window from a larger screen is not shrunk to fit
+  // an unrelated smaller monitor.
+  if (!result.has_position) {
+    int max_mon_w = 0;
+    int max_mon_h = 0;
     for (size_t i = 0; i < valid_monitors.size(); ++i) {
-      const MonitorWorkArea& m = valid_monitors[i];
-      const int64_t m_left = m.x;
-      const int64_t m_top = m.y;
-      const int64_t m_right = m_left + m.width;
-      const int64_t m_bottom = m_top + m.height;
+      max_mon_w = std::max(max_mon_w, valid_monitors[i].width);
+      max_mon_h = std::max(max_mon_h, valid_monitors[i].height);
+    }
+    const int effective_min_w = std::min(safe_min_w, max_mon_w);
+    const int effective_min_h = std::min(safe_min_h, max_mon_h);
+    result.width = std::max(effective_min_w, std::min(result.width, max_mon_w));
+    result.height =
+        std::max(effective_min_h, std::min(result.height, max_mon_h));
+    return result;
+  }
 
-      const int64_t ix_left = std::max(r_left, m_left);
-      const int64_t ix_top = std::max(r_top, m_top);
-      const int64_t ix_right = std::min(r_right, m_right);
-      const int64_t ix_bottom = std::min(r_bottom, m_bottom);
-      if (ix_right > ix_left && ix_bottom > ix_top) {
-        const int64_t area = (ix_right - ix_left) * (ix_bottom - ix_top);
-        if (!found_intersect || area > best_area) {
-          found_intersect = true;
-          best_area = area;
-          target = m;
-        }
-      } else if (!found_intersect) {
-        const int64_t clamped_x = std::max(m_left, std::min(center_x, m_right));
-        const int64_t clamped_y = std::max(m_top, std::min(center_y, m_bottom));
-        const int64_t dx = center_x - clamped_x;
-        const int64_t dy = center_y - clamped_y;
-        const int64_t dist_sq = dx * dx + dy * dy;
-        if (dist_sq < best_dist_sq) {
-          best_dist_sq = dist_sq;
-          target = m;
-        }
+  const int64_t r_left = result.x;
+  const int64_t r_top = result.y;
+  const int64_t r_right = r_left + result.width;
+  const int64_t r_bottom = r_top + result.height;
+  const int64_t grab_bottom =
+      r_top + std::min(result.height, kTitleBarGrabHeight);
+  const int64_t center_x = r_left + result.width / 2;
+  const int64_t center_y = r_top + result.height / 2;
+
+  MonitorWorkArea target = valid_monitors[0];
+  int64_t best_area = 0;
+  bool found_intersect = false;
+  int64_t best_dist_sq = std::numeric_limits<int64_t>::max();
+
+  int64_t hit_min_x = std::numeric_limits<int64_t>::max();
+  int64_t hit_min_y = std::numeric_limits<int64_t>::max();
+  int64_t hit_max_x = std::numeric_limits<int64_t>::min();
+  int64_t hit_max_y = std::numeric_limits<int64_t>::min();
+  bool title_bar_reachable = false;
+
+  for (size_t i = 0; i < valid_monitors.size(); ++i) {
+    const MonitorWorkArea& m = valid_monitors[i];
+    const int64_t m_left = m.x;
+    const int64_t m_top = m.y;
+    const int64_t m_right = m_left + m.width;
+    const int64_t m_bottom = m_top + m.height;
+
+    const int64_t ix_left = std::max(r_left, m_left);
+    const int64_t ix_top = std::max(r_top, m_top);
+    const int64_t ix_right = std::min(r_right, m_right);
+    const int64_t ix_bottom = std::min(r_bottom, m_bottom);
+    if (ix_right > ix_left && ix_bottom > ix_top) {
+      const int64_t area = (ix_right - ix_left) * (ix_bottom - ix_top);
+      if (!found_intersect || area > best_area) {
+        found_intersect = true;
+        best_area = area;
+        target = m;
       }
+      hit_min_x = std::min(hit_min_x, m_left);
+      hit_min_y = std::min(hit_min_y, m_top);
+      hit_max_x = std::max(hit_max_x, m_right);
+      hit_max_y = std::max(hit_max_y, m_bottom);
+
+      const int64_t grab_top = std::max(r_top, m_top);
+      const int64_t grab_bot = std::min(grab_bottom, m_bottom);
+      const int64_t required_w =
+          std::min(kMinVisibleTitleWidth, std::min(result.width, m.width));
+      const int64_t required_h =
+          std::min(kMinVisibleTitleHeight, std::min(result.height, m.height));
+      if ((ix_right - ix_left) >= required_w &&
+          (grab_bot - grab_top) >= required_h) {
+        title_bar_reachable = true;
+      }
+    } else if (!found_intersect) {
+      const int64_t clamped_x = std::max(m_left, std::min(center_x, m_right));
+      const int64_t clamped_y = std::max(m_top, std::min(center_y, m_bottom));
+      const int64_t dx = center_x - clamped_x;
+      const int64_t dy = center_y - clamped_y;
+      const int64_t dist_sq = dx * dx + dy * dy;
+      if (dist_sq < best_dist_sq) {
+        best_dist_sq = dist_sq;
+        target = m;
+      }
+    }
+  }
+
+  // Preserve exact coordinates and dimensions whenever the window's title bar
+  // is reachable on screen and the window fits within the monitor(s) it spans
+  // (allowing for invisible frame borders on snapped / edge-flush windows and
+  // windows intentionally spanning multiple monitors).
+  if (found_intersect && title_bar_reachable) {
+    const int64_t spanned_w = hit_max_x - hit_min_x;
+    const int64_t spanned_h = hit_max_y - hit_min_y;
+    const bool fits_spanned =
+        static_cast<int64_t>(result.width) <=
+            spanned_w + 2 * kFrameBorderTolerance &&
+        static_cast<int64_t>(result.height) <=
+            spanned_h + 2 * kFrameBorderTolerance;
+    if (fits_spanned) {
+      return result;
     }
   }
 
@@ -275,12 +362,10 @@ inline WindowGeometry ClampWindowGeometryToMonitors(
   result.height =
       std::max(effective_min_h, std::min(result.height, target.height));
 
-  if (result.has_position) {
-    const int max_x = target.x + target.width - result.width;
-    const int max_y = target.y + target.height - result.height;
-    result.x = std::max(target.x, std::min(result.x, max_x));
-    result.y = std::max(target.y, std::min(result.y, max_y));
-  }
+  const int max_x = target.x + target.width - result.width;
+  const int max_y = target.y + target.height - result.height;
+  result.x = std::max(target.x, std::min(result.x, max_x));
+  result.y = std::max(target.y, std::min(result.y, max_y));
 
   return result;
 }
@@ -299,4 +384,4 @@ inline void CenterWindowInWorkArea(const MonitorWorkArea& work_area,
 
 }  // namespace echoleaf
 
-#endif  // RUNNER_WINDOW_GEOMETRY_MATH_H_
+#endif  // ECHOLEAF_DESKTOP_WINDOW_GEOMETRY_MATH_H_
