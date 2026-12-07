@@ -651,7 +651,13 @@ void main() {
                   performance: choice.performance,
                 )
                 .toList(),
-            throwsA(isA<StateError>()),
+            throwsA(
+              isA<StateError>().having(
+                (e) => e.message,
+                'message',
+                'Whisper must not be opened',
+              ),
+            ),
           );
         }
       },

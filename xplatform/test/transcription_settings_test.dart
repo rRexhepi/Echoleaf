@@ -142,6 +142,18 @@ class _NoopPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   }
 }
 
+class _ThrowingResetAlignmentService extends AlignmentService {
+  _ThrowingResetAlignmentService({required super.storage});
+
+  int resetCalls = 0;
+
+  @override
+  Future<void> resetTranscriberPool() async {
+    resetCalls++;
+    throw StateError('pool reset failed');
+  }
+}
+
 class _FakeForegroundTaskClient implements AndroidForegroundTaskClient {
   _FakeForegroundTaskClient({
     this.saveDataHandler,
@@ -390,7 +402,95 @@ void main() {
         totalRamMb: 8192,
       );
       expect((modernFast.workerCount, modernFast.threadsPerWorker), (2, 4));
+
+      // Desktop default Normal uses balanced budget (1 worker x 4 threads on 8 cores).
+      final desktopNormal = WhisperConfig.forHostSpecs(
+        level: AlignmentChoice.normal.performance,
+        isMobile: false,
+        cores: 8,
+        totalRamMb: 16384,
+      );
+      expect((desktopNormal.workerCount, desktopNormal.threadsPerWorker), (1, 4));
+      final desktopFast = WhisperConfig.forHostSpecs(
+        level: AlignmentChoice.fast.performance,
+        isMobile: false,
+        cores: 8,
+        totalRamMb: 16384,
+      );
+      expect((desktopFast.workerCount, desktopFast.threadsPerWorker), (2, 4));
+      final desktopLight = WhisperConfig.forHostSpecs(
+        level: AlignmentChoice.light.performance,
+        isMobile: false,
+        cores: 8,
+        totalRamMb: 16384,
+      );
+      expect((desktopLight.workerCount, desktopLight.threadsPerWorker), (1, 2));
     });
+  });
+
+  group('InkAndEchoApp alignment persistence and pool-reset isolation', () {
+    testWidgets(
+      'persists latest choice across rapid taps even when pool reset throws',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'inkandecho.hasCompletedOnboarding': true,
+        });
+        final prefs = await SharedPreferences.getInstance();
+        final storage = _InMemoryLibraryStorage();
+        addTearDown(storage.cleanUp);
+        final alignment = _ThrowingResetAlignmentService(storage: storage);
+        final store = LibraryStore(storage: storage, alignment: alignment);
+        addTearDown(store.dispose);
+
+        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('Settings'));
+        await tester.pumpAndSettle();
+
+        final scrollable = find
+            .descendant(
+              of: find.byType(SettingsScreen),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await tester.scrollUntilVisible(
+          find.text('Light and fast'),
+          200,
+          scrollable: scrollable,
+        );
+        await tester.pumpAndSettle();
+
+        final alignmentGroup = find.byType(RadioGroup<AlignmentChoice>);
+        // Rapid consecutive taps without settling between them.
+        await tester.tap(
+          find.descendant(of: alignmentGroup, matching: find.text('Fast')),
+        );
+        await tester.pump();
+        await tester.tap(
+          find.descendant(of: alignmentGroup, matching: find.text('Light')),
+        );
+        await tester.pump();
+        await tester.tap(
+          find.descendant(
+            of: alignmentGroup,
+            matching: find.text('Light and fast'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(alignment.resetCalls, 3);
+        expect(store.alignmentChoice, AlignmentChoice.lightFast);
+        expect(activeAlignmentChoice.value, AlignmentChoice.lightFast);
+        expect(
+          activeTranscriptionPerformance.value,
+          TranscriptionPerformance.light,
+        );
+        expect(loadAlignmentChoice(prefs), AlignmentChoice.lightFast);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   });
 
   group('alignment choice persistence and legacy migration', () {
@@ -964,6 +1064,14 @@ void main() {
             ),
           ],
         );
+        expect(
+          (await store.loadAlignment(store.latestBook(bookA)))!.modelIdentifier,
+          TranscriptionModel.fast.modelIdentifier,
+        );
+        expect(
+          (await store.loadAlignment(store.latestBook(bookB)))!.modelIdentifier,
+          TranscriptionModel.standard.modelIdentifier,
+        );
       },
     );
 
@@ -1057,6 +1165,14 @@ void main() {
               TranscriptionPerformance.balanced,
             ),
           ],
+        );
+        expect(
+          (await store.loadAlignment(store.latestBook(bookA)))!.modelIdentifier,
+          TranscriptionModel.fast.modelIdentifier,
+        );
+        expect(
+          (await store.loadAlignment(store.latestBook(bookB)))!.modelIdentifier,
+          TranscriptionModel.standard.modelIdentifier,
         );
       },
     );

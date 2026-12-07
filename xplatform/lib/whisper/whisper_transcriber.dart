@@ -104,6 +104,13 @@ class WhisperTranscriber {
           ? WhisperConfig.forLevel(performance)
           : WhisperConfig.forHost());
 
+  bool _isLightPerformance(TranscriptionPerformance? performance) {
+    final effective =
+        performance ??
+        (_configOverride == null ? activeTranscriptionPerformance.value : null);
+    return effective == TranscriptionPerformance.light;
+  }
+
   String _downloadRoot(TranscriptionModel model) =>
       _downloadRootForModel?.call(model) ?? model.huggingFaceRoot;
 
@@ -255,7 +262,7 @@ class WhisperTranscriber {
               written += chunk.length;
               if (totalBytes > 0) {
                 yield TranscribeProgress(
-                  _downloadProgressLabel(model, written, totalBytes),
+                  downloadProgressLabel(model, written, totalBytes),
                   fraction: (written / totalBytes).clamp(0.0, 1.0),
                 );
               }
@@ -289,7 +296,8 @@ class WhisperTranscriber {
     }
   }
 
-  static String _downloadProgressLabel(
+  @visibleForTesting
+  static String downloadProgressLabel(
     TranscriptionModel model,
     int writtenBytes,
     int totalBytes,
@@ -352,7 +360,7 @@ class WhisperTranscriber {
         if (tmp.existsSync() && totalBytes > 0) {
           final cur = base + tmp.lengthSync();
           yield TranscribeProgress(
-            _downloadProgressLabel(model, cur, totalBytes),
+            downloadProgressLabel(model, cur, totalBytes),
             fraction: (cur / totalBytes).clamp(0.0, 1.0),
           );
         }
@@ -465,11 +473,13 @@ class WhisperTranscriber {
         throw StateError('WhisperTranscriber is disposed');
       }
       final config = _resolveConfig(performance);
+      final retireWhenIdle = _isLightPerformance(performance);
       final key = _PoolKey(
         model: model,
         workerCount: config.workerCount,
         threadsPerWorker: config.threadsPerWorker,
         useNNAPI: config.useNNAPI,
+        retireWhenIdle: retireWhenIdle,
       );
 
       final existing = _currentPool;
@@ -631,6 +641,15 @@ class WhisperTranscriber {
   void _releasePool(_ManagedPool managed) {
     if (managed.activeLeases > 0) {
       managed.activeLeases--;
+    }
+    if (managed.activeLeases == 0 &&
+        managed.key.retireWhenIdle &&
+        !managed.retired) {
+      if (identical(_currentPool, managed)) {
+        _currentPool = null;
+      }
+      _retirePool(managed);
+      return;
     }
     if (managed.retired && managed.activeLeases == 0) {
       if (!managed.leasesReleased.isCompleted) {
@@ -890,7 +909,11 @@ class WhisperTranscriber {
         var chunkIndex = 0;
         Uint8List carryOver = Uint8List(0);
         final allWords = <AudioWord>[];
-        final maxInFlight = pool.size;
+        // Light mode drains each chunk before reading/converting the next so
+        // no extra queued Float32 PCM buffer sits in RAM alongside the active
+        // chunk, while preserving the exact 28 s + 2 s chunk samples. Drive
+        // from the acquired pool key so mutable host state cannot drift mid-run.
+        final maxInFlight = acquiredManaged.key.retireWhenIdle ? 0 : pool.size;
 
         void dispatchChunk(Uint8List newBytes, {required bool isLast}) {
           final Uint8List samplesBytes = carryOver.isEmpty
@@ -1250,12 +1273,14 @@ class _PoolKey {
     required this.workerCount,
     required this.threadsPerWorker,
     required this.useNNAPI,
+    required this.retireWhenIdle,
   });
 
   final TranscriptionModel model;
   final int workerCount;
   final int threadsPerWorker;
   final bool useNNAPI;
+  final bool retireWhenIdle;
 
   @override
   bool operator ==(Object other) =>
@@ -1263,11 +1288,17 @@ class _PoolKey {
       other.model == model &&
       other.workerCount == workerCount &&
       other.threadsPerWorker == threadsPerWorker &&
-      other.useNNAPI == useNNAPI;
+      other.useNNAPI == useNNAPI &&
+      other.retireWhenIdle == retireWhenIdle;
 
   @override
-  int get hashCode =>
-      Object.hash(model, workerCount, threadsPerWorker, useNNAPI);
+  int get hashCode => Object.hash(
+    model,
+    workerCount,
+    threadsPerWorker,
+    useNNAPI,
+    retireWhenIdle,
+  );
 }
 
 class _ManagedPool {

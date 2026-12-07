@@ -129,6 +129,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
   bool _swipeToFlipEnabled = true;
   ReadAlongMode _readAlongMode = ReadAlongMode.sentence;
   AlignmentChoice _alignmentChoice = AlignmentChoice.normal;
+  Future<void> _alignmentChoiceSaveChain = Future<void>.value();
   String? _lastBookId;
 
   @override
@@ -209,17 +210,29 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     await saveReadAlongMode(prefs, mode);
   }
 
-  Future<void> setAlignmentChoice(AlignmentChoice choice) async {
+  Future<void> setAlignmentChoice(AlignmentChoice choice) {
     setState(() => _alignmentChoice = choice);
     activeAlignmentChoice.value = choice;
     activeTranscriptionPerformance.value = choice.performance;
     _store.setAlignmentChoice(choice);
-    // Retire the existing worker pool so the next transcribe respawns
-    // with the new model/thread/worker counts. No-op if the user hasn't
-    // run alignment yet this session.
-    await _store.alignment.resetTranscriberPool();
-    final prefs = await SharedPreferences.getInstance();
-    await saveAlignmentChoice(prefs, choice);
+    // Retire the existing pool immediately and independently of preference
+    // persistence so pool-reset errors never block saving the user's choice.
+    unawaited(
+      Future<void>.sync(_store.alignment.resetTranscriberPool).catchError((
+        Object e,
+        StackTrace st,
+      ) {
+        debugPrint('alignment pool reset failed: $e\n$st');
+      }),
+    );
+    return _alignmentChoiceSaveChain = _alignmentChoiceSaveChain
+        .catchError((Object _) {})
+        .then((_) async {
+          if (_alignmentChoice != choice) return;
+          final prefs = await SharedPreferences.getInstance();
+          if (_alignmentChoice != choice) return;
+          await saveAlignmentChoice(prefs, choice);
+        });
   }
 
   Future<void> rememberLastBook(String? id) async {

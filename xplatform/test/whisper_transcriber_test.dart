@@ -285,6 +285,10 @@ void main() {
             .toList();
         expect(fastEvents.first.label, 'Downloading tiny.en model…');
         expect(fastEvents.first.fraction, 0.0);
+        expect(
+          fastEvents.any((e) => e.label.startsWith('Downloading tiny.en model… ')),
+          isTrue,
+        );
         expect(fastEvents.last.label, 'Model ready.');
         expect(fastEvents.last.fraction, 1.0);
         expect(
@@ -316,7 +320,27 @@ void main() {
             .downloadModel(model: TranscriptionModel.standard)
             .toList();
         expect(stdEvents.first.label, 'Downloading base.en model…');
+        expect(
+          stdEvents.any((e) => e.label.startsWith('Downloading base.en model… ')),
+          isTrue,
+        );
         expect(stdEvents.last.label, 'Model ready.');
+        expect(
+          WhisperTranscriber.downloadProgressLabel(
+            TranscriptionModel.standard,
+            80 * 1024 * 1024,
+            161 * 1024 * 1024,
+          ),
+          'Downloading base.en model… 80 / 161 MB',
+        );
+        expect(
+          WhisperTranscriber.downloadProgressLabel(
+            TranscriptionModel.fast,
+            52 * 1024 * 1024,
+            104 * 1024 * 1024,
+          ),
+          'Downloading tiny.en model… 52 / 104 MB',
+        );
         expect(
           File(
             '${temp.path}/sherpa_onnx_whisper_base_en/base.en-tokens.txt',
@@ -1697,6 +1721,96 @@ void main() {
           count: balancedCfg.workerCount,
           threads: balancedCfg.threadsPerWorker,
         ));
+      },
+    );
+
+    test(
+      'Light performance avoids queued extra PCM chunk buffer and retires the pool when its last lease releases',
+      () async {
+        var inFlight = 0;
+        var maxInFlight = 0;
+        var dispatched = 0;
+        final spawnedPools = <_FakePool>[];
+
+        final transcriber = WhisperTranscriber(
+          applicationSupportDirectoryProvider: () async => temp,
+          poolSpawner:
+              ({
+                required encoderPath,
+                required decoderPath,
+                required tokensPath,
+                required useNNAPI,
+                required count,
+                required numThreadsPerWorker,
+              }) async {
+                late final _FakePool pool;
+                pool = _FakePool(
+                  tag: 'light-${spawnedPools.length}',
+                  onTranscribe: () async {
+                    dispatched++;
+                    inFlight++;
+                    if (inFlight > maxInFlight) maxInFlight = inFlight;
+                    await Future<void>.delayed(const Duration(milliseconds: 5));
+                    inFlight--;
+                    return [
+                      AudioWord(
+                        text: 'word$dispatched',
+                        startSeconds: 0.1,
+                        endSeconds: 0.2,
+                        confidence: 1,
+                      ),
+                    ];
+                  },
+                );
+                spawnedPools.add(pool);
+                return pool;
+              },
+        );
+        addTearDown(transcriber.dispose);
+
+        // 3 chunks of 1 second each (16000 * 2 bytes per second).
+        final oneSecPcm = Uint8List(16000 * 2);
+        final pcmStream = Stream<List<int>>.fromIterable([
+          oneSecPcm,
+          oneSecPcm,
+          oneSecPcm,
+        ]);
+
+        final events = await transcriber
+            .transcribePcmStreamForTesting(
+              pcmStream,
+              model: TranscriptionModel.standard,
+              performance: TranscriptionPerformance.light,
+              totalSeconds: 3.0,
+              chunkSeconds: 1,
+              overlapSeconds: 0,
+            )
+            .toList();
+
+        expect(dispatched, 3);
+        // Light mode drains each chunk before dispatching the next -> never >1 in flight.
+        expect(maxInFlight, 1);
+        expect(events.last.words, hasLength(3));
+        // Light pool retires and disposes immediately when its last lease ends.
+        await Future<void>.delayed(Duration.zero);
+        expect(spawnedPools, hasLength(1));
+        expect(spawnedPools.single.disposed, isTrue);
+
+        // Balanced mode keeps its pool resident after finishing.
+        final balancedPcm = Stream<List<int>>.fromIterable([oneSecPcm]);
+        await transcriber
+            .transcribePcmStreamForTesting(
+              balancedPcm,
+              model: TranscriptionModel.standard,
+              performance: TranscriptionPerformance.balanced,
+              totalSeconds: 1.0,
+              chunkSeconds: 1,
+              overlapSeconds: 0,
+            )
+            .toList();
+        await Future<void>.delayed(Duration.zero);
+        expect(spawnedPools, hasLength(2));
+        expect(spawnedPools.last.disposed, isFalse);
       },
     );
   });

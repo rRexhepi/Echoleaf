@@ -278,10 +278,43 @@ void main() {
     );
 
     test(
-      'fast falls back only to Apple openai_whisper-tiny.en retaining its ID, while standard never reads fast caches',
+      'fast falls back only to Apple openai_whisper-tiny.en retaining its ID, ignores untagged/base caches, and standard never reads fast caches',
       () async {
-        // Legacy SHA-only tagged openai_whisper-tiny.en is readable by fast only.
+        // Untagged legacy SHA-only cache and base.en caches must miss for fast.
         final legacyFile = File('${temp.path}/$_audioHash.json');
+        await legacyFile.writeAsString(
+          jsonEncode({
+            'version': 2,
+            'words': [_word('untagged-legacy').toJson()],
+          }),
+        );
+        expect(
+          await cache.read(
+            _audioHash,
+            modelIdentifier: TranscriptionModel.fastModelIdentifier,
+          ),
+          isNull,
+        );
+
+        await cache.write(
+          _audioHash,
+          AudioTranscript(
+            modelIdentifier: TranscriptCache.appleStandardModelIdentifier,
+            words: [_word('apple-base-keyed')],
+          ),
+        );
+        expect(
+          await cache.read(
+            _audioHash,
+            modelIdentifier: TranscriptionModel.fastModelIdentifier,
+          ),
+          isNull,
+        );
+        await File(
+          '${temp.path}/$_audioHash-${TranscriptCache.appleStandardModelIdentifier}.json',
+        ).delete();
+
+        // Legacy SHA-only tagged openai_whisper-tiny.en is readable by fast only.
         await legacyFile.writeAsString(
           jsonEncode({
             'version': 2,
