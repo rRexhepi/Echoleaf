@@ -263,11 +263,6 @@ void main() {
       expect(channels.acks.single.streamId, streamId);
       expect(channels.acks.single.consumedEvents, 4);
 
-      // Native emits events 8..11 after receiving watermark 4.
-      for (var i = 8; i < 12; i++) {
-        await channels.emitData(Uint8List.fromList([i]));
-      }
-
       // Consume events 4..7 -> triggers second ACK with cumulative watermark 8.
       for (var i = 4; i <= 7; i++) {
         expect(await iter.moveNext(), isTrue);
@@ -278,13 +273,19 @@ void main() {
       expect(channels.acks.last.streamId, streamId);
       expect(channels.acks.last.consumedEvents, 8);
 
-      // Finish stream with tail + endOfStream.
+      // Native emits a trailing 3-event partial batch (< ackBatchSize=4) and
+      // completes; stream must finish cleanly without emitting another ACK.
+      for (var i = 8; i < 11; i++) {
+        await channels.emitData(Uint8List.fromList([i]));
+      }
       await channels.emitDone();
-      for (var i = 8; i < 12; i++) {
+      for (var i = 8; i < 11; i++) {
         expect(await iter.moveNext(), isTrue);
         expect(iter.current, Uint8List.fromList([i]));
       }
       expect(await iter.moveNext(), isFalse);
+      await Future<void>.delayed(Duration.zero);
+      expect(channels.acks, hasLength(2));
       await iter.cancel();
     },
   );
@@ -331,13 +332,20 @@ void main() {
   test(
     'propagates native stream errors and fails fast if ackStream channel throws',
     () async {
-      // 1) Native stream error propagates cleanly.
+      // 1) Native stream error mid-stream propagates cleanly and cancels.
       final errStream = AndroidNativeDecoder.streamDecode(
         sourcePath: '/tmp/corrupt.m4b',
         maxInFlightEvents: 4,
         ackBatchSize: 2,
       );
       final errIter = StreamIterator<Uint8List>(errStream);
+      final firstMove = errIter.moveNext();
+      await Future<void>.delayed(Duration.zero);
+      await channels.emitData(Uint8List.fromList([42, 43]));
+      expect(await firstMove, isTrue);
+      expect(errIter.current, Uint8List.fromList([42, 43]));
+
+      final cancelBeforeErr = channels.cancelCalls;
       final errMove = errIter.moveNext();
       await Future<void>.delayed(Duration.zero);
       await channels.emitError('stream_failed', 'bad frame');
@@ -348,6 +356,9 @@ void main() {
         ),
       );
       await errIter.cancel();
+      await Future<void>.delayed(Duration.zero);
+      expect(channels.cancelCalls, greaterThan(cancelBeforeErr));
+      expect(channels.acks, isEmpty);
 
       // 2) Broken ackStream channel surfaces error and cancels native stream.
       channels.failAck = true;
