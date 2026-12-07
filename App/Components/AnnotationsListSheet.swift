@@ -35,8 +35,7 @@ struct AnnotationsListSheet: View {
     @State private var showImporter = false
     @State private var importResult: String?
     @State private var importing = false
-    @State private var markdownURL: URL?
-    @State private var jsonURL: URL?
+    @State private var exports = AnnotationExportFiles()
     @State private var exportRevision = 0
 
     var body: some View {
@@ -144,12 +143,12 @@ struct AnnotationsListSheet: View {
 
     private var exportMenu: some View {
         Menu {
-            if let markdownURL {
+            if let markdownURL = exports.markdown {
                 ShareLink(item: markdownURL) {
                     Label("Export Markdown", systemImage: "doc.text")
                 }
             }
-            if let jsonURL {
+            if let jsonURL = exports.json {
                 ShareLink(item: jsonURL) {
                     Label("Export JSON", systemImage: "curlybraces")
                 }
@@ -158,6 +157,7 @@ struct AnnotationsListSheet: View {
             headerIcon("square.and.arrow.up")
         }
         .menuStyle(.borderlessButton)
+        .disabled(exports.markdown == nil && exports.json == nil)
         .accessibilityLabel("Export highlights and notes")
         .accessibilityIdentifier("annotations.export")
     }
@@ -185,8 +185,10 @@ struct AnnotationsListSheet: View {
     private func prepareExports() async {
         guard !book.annotations.isEmpty else { return }
         let exporter = AnnotationExporter(book: book, segments: segments)
-        markdownURL = try? exporter.markdownFileURL()
-        jsonURL = try? await exporter.jsonFileURL()
+        await exports.prepare(
+            markdown: { try? exporter.markdownFileURL() },
+            json: { try? await exporter.jsonFileURL() }
+        )
     }
 
     private func importPicked(_ result: Result<URL, Error>) {
@@ -198,6 +200,7 @@ struct AnnotationsListSheet: View {
                 let service = AnnotationTransferService(modelContext: modelContext)
                 let summary = try await service.importFile(from: result.get(), for: book, segments: segments)
                 importResult = summary.message
+                exports.invalidate()
                 onImported()
                 exportRevision &+= 1
             } catch {
@@ -211,6 +214,32 @@ struct AnnotationsListSheet: View {
 
     private var sortedAnnotations: [Annotation] {
         annotationsInReadingOrder(book.annotations, segments: segments)
+    }
+}
+
+/// The two files the export menu offers.
+@MainActor @Observable
+final class AnnotationExportFiles {
+    private(set) var markdown: URL?
+    private(set) var json: URL?
+    private var generation = 0
+
+    /// The list changed, so what was written no longer matches it.
+    func invalidate() {
+        generation += 1
+        markdown = nil
+        json = nil
+    }
+
+    /// Offers nothing until both files are written, and drops a run that a
+    /// newer one has replaced.
+    func prepare(markdown: () -> URL?, json: () async -> URL?) async {
+        invalidate()
+        let current = generation
+        let files = (markdown: markdown(), json: await json())
+        guard current == generation else { return }
+        self.markdown = files.markdown
+        self.json = files.json
     }
 }
 
@@ -308,7 +337,10 @@ struct AnnotationExporter {
     }
 
     private func write(_ data: Data, name: String) throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        // A folder per export: a slower, older write never lands on a newer file.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(name)
         try data.write(to: url, options: .atomic)
         return url
     }

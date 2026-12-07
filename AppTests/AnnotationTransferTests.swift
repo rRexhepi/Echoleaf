@@ -36,7 +36,12 @@ final class AnnotationTransferTests: XCTestCase {
         XCTAssertEqual(first.message, "Added 4 highlights and notes")
         XCTAssertEqual(book.annotations.count, 4)
         XCTAssertEqual(try stored(for: book).count, 4)
-        let exported = try await AnnotationExporter(book: book, segments: input.segments).jsonData()
+        let exporter = AnnotationExporter(book: book, segments: input.segments)
+        let written = try await exporter.jsonFileURL()
+        let rewritten = try await exporter.jsonFileURL()
+        XCTAssertNotEqual(written, rewritten)
+        XCTAssertEqual(written.lastPathComponent, "Fixture annotations.json")
+        let exported = try await exporter.jsonData()
         XCTAssertEqual(try items(exported), try items(Data(contentsOf: file)))
 
         let again = try await service.importFile(from: file, for: book, segments: input.segments)
@@ -125,6 +130,95 @@ final class AnnotationTransferTests: XCTestCase {
         _ = try await service.importSyncBackup(from: fixtureURL("sync-backup.inkecho-sync"), for: plain, input: input)
         let without = try await service.exportSyncBackup(for: plain, input: input)
         XCTAssertNil(try object(without)["annotations"])
+    }
+
+    func testAnnotationsStillImportWhenOnlyTheTextCannotBeSynced() async throws {
+        let service = AlignmentService(modelContext: context)
+        let changed = AlignmentInput(segments: [
+            TextSegment(id: "chapter-1", text: "Do call me Ishmael."), input.segments[1],
+        ])
+        let cases: [(name: String, transcript: Any?, error: SyncBackupError)] = [
+            ("none", nil, .bookMismatchWithoutTranscript),
+            ("unusable", ["modelIdentifier": "openai_whisper-base.en", "words": [["zzz", 0, 1]]], .unusableTranscript),
+        ]
+        for (name, transcript, error) in cases {
+            let file = try backup(name) { $0["transcript"] = transcript }
+            let book = try makeBook(name)
+            let result = try await service.importSyncBackup(from: file, for: book, input: changed)
+            XCTAssertEqual(result.notice, """
+            \(try XCTUnwrap(error.errorDescription))
+            Added 3 highlights and notes, 1 could not be placed
+            """)
+            XCTAssertTrue(result.failed)
+            XCTAssertNil(book.alignmentMapURL)
+            XCTAssertNil(book.progress)
+            XCTAssertEqual(try stored(for: book).count, 3)
+        }
+
+        // Another recording: nothing at all is imported.
+        let other = try makeBook("other-audio")
+        try Data("another recording".utf8).write(to: try XCTUnwrap(other.audiobookFileURL))
+        let mismatch = try backup("mismatch") { $0["transcript"] = nil }
+        await assertThrows(.audioMismatch) {
+            _ = try await service.importSyncBackup(from: mismatch, for: other, input: changed)
+        }
+        XCTAssertEqual(try stored(for: other).count, 0)
+
+        // Nothing to keep: the error stays an error.
+        let bare = try backup("bare") { $0["transcript"] = nil; $0["annotations"] = nil }
+        let plain = try makeBook("bare")
+        await assertThrows(.bookMismatchWithoutTranscript) {
+            _ = try await service.importSyncBackup(from: bare, for: plain, input: changed)
+        }
+    }
+
+    func testExportNeverOffersAFileOlderThanTheList() async {
+        let files = AnnotationExportFiles()
+        let old = URL(fileURLWithPath: "/tmp/old")
+        let new = URL(fileURLWithPath: "/tmp/new")
+        await files.prepare(markdown: { old }, json: { old })
+        XCTAssertEqual(files.json, old)
+
+        // Hold the next JSON back, as hashing a long book would.
+        let (held, release) = AsyncStream<URL>.makeStream()
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let slow = Task { @MainActor in
+            await files.prepare(markdown: { old }, json: {
+                signal.yield()
+                var urls = held.makeAsyncIterator()
+                return await urls.next()
+            })
+        }
+        for await _ in started { break }
+        XCTAssertNil(files.json)
+        XCTAssertNil(files.markdown)
+
+        // A newer run finishes first, and the older one must not replace it.
+        await files.prepare(markdown: { new }, json: { new })
+        release.yield(old)
+        await slow.value
+        XCTAssertEqual(files.json, new)
+        XCTAssertEqual(files.markdown, new)
+    }
+
+    private func backup(_ name: String, edit: (inout [String: Any]) -> Void) throws -> URL {
+        let data = try Data(contentsOf: fixtureURL("sync-backup-annotations.inkecho-sync"))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        edit(&json)
+        let url = directory.appendingPathComponent("\(name).inkecho-sync.json")
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        return url
+    }
+
+    private func assertThrows(
+        _ expected: SyncBackupError, _ work: () async throws -> Void, line: UInt = #line
+    ) async {
+        do {
+            try await work()
+            XCTFail("Expected \(expected)", line: line)
+        } catch {
+            XCTAssertEqual(error as? SyncBackupError, expected, line: line)
+        }
     }
 
     private func makeBook(_ name: String) throws -> Book {

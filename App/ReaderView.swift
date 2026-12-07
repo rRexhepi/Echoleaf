@@ -2876,7 +2876,7 @@ extension ReaderView {
                 let restored = try await service.importSyncBackup(from: source, for: book, input: input) { seconds in
                     audio.applyBackupPlayhead(seconds, for: book)
                 }
-                alignment.alignmentFileChanged(for: bookID)
+                if restored.syncError == nil { alignment.alignmentFileChanged(for: bookID) }
                 guard readerIsVisible else {
                     if restored.hasDetails {
                         alignment.showBackupNotice(bookTitle: book.title, message: restored.notice, failed: restored.failed)

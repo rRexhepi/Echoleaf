@@ -248,7 +248,7 @@ public struct SyncBackup: Codable, Sendable {
         }
 
         let audioWords = transcript?.words.map(\.audioWord) ?? []
-        let sameBook = Self.wordListSHA256(input.segments) == book.wordListSha256
+        let sameBook = matchesBook(input.segments)
         let map = try restoredAlignment(for: input, audioWords: audioWords, sameBook: sameBook)
         try Task.checkCancellation()
         var transcriptCacheFailed = false
@@ -315,6 +315,11 @@ public struct SyncBackup: Codable, Sendable {
         return map
     }
 
+    /// Whether the backup was made against exactly these words.
+    public func matchesBook(_ segments: [TextSegment]) -> Bool {
+        Self.wordListSHA256(segments) == book.wordListSha256
+    }
+
     static func wordListSHA256(_ segments: [TextSegment]) -> String {
         var hasher = SHA256()
         for segment in segments {
@@ -366,6 +371,15 @@ public enum SyncBackupError: LocalizedError, Equatable {
     case legacyMultipartAudio
     case bookMismatchWithoutTranscript
     case unusableTranscript
+
+    /// The recording matched and only the sync could not be rebuilt for this
+    /// text, so highlights and notes can still be placed.
+    public var leavesAnnotationsImportable: Bool {
+        switch self {
+        case .bookMismatchWithoutTranscript, .invalidAlignment, .unusableTranscript: true
+        default: false
+        }
+    }
 
     public var errorDescription: String? {
         switch self {
