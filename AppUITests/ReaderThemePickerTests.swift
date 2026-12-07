@@ -29,7 +29,7 @@ final class ReaderThemePickerTests: XCTestCase {
             "-inkandecho.reader.size", "18",
             "-inkandecho.theme", "readingTheme"
         ]
-        app.launch()
+        launchReader()
         openPicker()
 
         let orderedTabs = app.buttons.matching(
@@ -80,7 +80,7 @@ final class ReaderThemePickerTests: XCTestCase {
             "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue,
             "-inkandecho.reader.settingsTab", "unknown"
         ]
-        app.launch()
+        launchReader()
         openPicker()
         XCTAssertTrue(tab("themes").isSelected)
         XCTAssertTrue(app.buttons["reader.settings.size.increase"].isHittable)
@@ -94,7 +94,7 @@ final class ReaderThemePickerTests: XCTestCase {
         app.terminate()
 
         app.launchArguments = ["-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue]
-        app.launch()
+        launchReader()
         openPicker()
         try selectTab("text")
         reveal(app.buttons["reader.settings.font.atkinson"])
@@ -105,7 +105,7 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     func testEscapeDismissesReadingSettings() throws {
-        app.launch()
+        launchReader()
         openPicker()
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
         XCTAssertTrue(tab("themes").waitForNonExistence(timeout: 5))
@@ -113,7 +113,7 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     func testEscapeClosesCustomEditorBeforeReadingSettings() throws {
-        app.launch()
+        launchReader()
         openPicker()
         try selectTab("themes")
         let edit = app.buttons["reader.theme.custom.edit"]
@@ -130,7 +130,7 @@ final class ReaderThemePickerTests: XCTestCase {
     func testSelectedTabAndSizeSurviveClosingAndRelaunching() throws {
         XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
         defer { XCUIDevice.shared.orientation = .portrait }
-        app.launch()
+        launchReader()
         openPicker()
         let originalTab = try XCTUnwrap(["themes", "text", "layout"].first { tab($0).isSelected })
         try selectTab("layout")
@@ -149,7 +149,7 @@ final class ReaderThemePickerTests: XCTestCase {
         XCTAssertTrue(tab("layout").isSelected)
         XCTAssertEqual(size.value as? String, updatedValue)
         app.terminate()
-        app.launch()
+        launchReader()
         openPicker()
         XCTAssertTrue(tab("layout").isSelected)
         XCTAssertEqual(size.value as? String, updatedValue)
@@ -163,7 +163,7 @@ final class ReaderThemePickerTests: XCTestCase {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         for (size, limit) in [(14, "decrease"), (32, "increase")] {
             app.launchArguments = ["-inkandecho.reader.size", "\(size)"]
-            app.launch()
+            launchReader()
             openPicker()
             XCTAssertEqual(element("reader.settings.size").value as? String, "\(size) points")
             XCTAssertFalse(app.buttons["reader.settings.size.\(limit)"].isEnabled)
@@ -177,7 +177,7 @@ final class ReaderThemePickerTests: XCTestCase {
             "-inkandecho.reader.customColors", "invalid",
             "-inkandecho.reader.theme", "paper"
         ]
-        app.launch()
+        launchReader()
         openPicker()
         try selectTab("themes")
         XCTAssertFalse(app.buttons["reader.theme.custom.edit"].exists)
@@ -189,7 +189,7 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     func testSavedCustomCanBeReappliedOrEditedAfterRelaunch() throws {
-        app.launch()
+        launchReader()
         openPicker()
         try selectTab("themes")
 
@@ -211,7 +211,7 @@ final class ReaderThemePickerTests: XCTestCase {
         preset.tap()
         XCTAssertTrue(preset.isSelected)
         app.terminate()
-        app.launch()
+        launchReader()
         openPicker()
         XCTAssertTrue(tab("themes").isSelected)
         XCTAssertTrue(preset.isSelected)
@@ -280,6 +280,14 @@ final class ReaderThemePickerTests: XCTestCase {
         option.tap()
     }
 
+    private func launchReader() {
+        if UIDevice.current.userInterfaceIdiom == .pad, !app.launchArguments.contains("-inkandecho.paginated") {
+            // Keep the same page tap available in a wide window without relying on the curl gesture zones.
+            app.launchArguments += ["-inkandecho.paginated", "NO"]
+        }
+        app.launch()
+    }
+
     private func openPicker() {
         let next = app.buttons["Continue"]
         if next.waitForExistence(timeout: 3) {
@@ -294,16 +302,12 @@ final class ReaderThemePickerTests: XCTestCase {
         }
 
         let typography = app.buttons["reader.settings.open"]
-        let expandControls = app.buttons["Show audio controls"]
-        // A landscape spread has a gutter at the center of the screen.
-        let pageX = UIDevice.current.userInterfaceIdiom == .pad ? 0.72 : 0.50
-        for _ in 0..<4 {
-            if typography.isHittable { break }
-            if expandControls.isHittable {
-                expandControls.tap()
-            } else {
-                app.coordinate(withNormalizedOffset: CGVector(dx: pageX, dy: 0.49)).tap()
-            }
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        for x in [0.50, 0.72, 0.28, 0.62] where !typography.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: tablet ? 0.64 : 0.49)).tap()
+        }
+        if !typography.isHittable, tablet {
+            app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
         }
         XCTAssertTrue(typography.isHittable)
         typography.tap()
