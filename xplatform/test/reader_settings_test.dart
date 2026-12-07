@@ -2070,6 +2070,29 @@ void main() {
         );
         expect(cappedSem.flagsCollection.isEnabled, Tristate.isFalse);
 
+        // Move focus to A+ and verify Android D-pad select and gamepad A both
+        // activate the stepper via default ActivateIntent bindings.
+        final increaseFinder = find.byKey(
+          const ValueKey<String>('reader_size_increase_button'),
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .getSemantics(increaseFinder)
+              .getSemanticsData()
+              .flagsCollection
+              .isFocused,
+          Tristate.isTrue,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        await tester.pumpAndSettle();
+        expect(activeReaderSettings.value.size, 15.0);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonA);
+        await tester.pumpAndSettle();
+        expect(activeReaderSettings.value.size, 16.0);
+
         // Scroll down inside Themes at 2.5x scale, then switch to Layout ->
         // scroll offset resets to 0.0 (keyed per tab).
         final themesScroll = tester.state<ScrollableState>(

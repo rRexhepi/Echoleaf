@@ -2,7 +2,6 @@ import 'dart:async' show unawaited;
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'custom_theme_editor.dart';
@@ -685,15 +684,9 @@ class _StepperAction extends StatefulWidget {
 class _StepperActionState extends State<_StepperAction> {
   bool _focused = false;
 
-  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
-    if (event is KeyDownEvent &&
-        (event.logicalKey == LogicalKeyboardKey.enter ||
-            event.logicalKey == LogicalKeyboardKey.space ||
-            event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
-      widget.onTap?.call();
-      return KeyEventResult.handled;
-    }
-    return KeyEventResult.ignored;
+  Object? _activate(Intent intent) {
+    widget.onTap?.call();
+    return null;
   }
 
   @override
@@ -708,38 +701,45 @@ class _StepperActionState extends State<_StepperAction> {
       label: widget.semanticLabel,
       value: widget.semanticValue,
       onTap: widget.onTap,
-      child: Focus(
-        // Keep focusable even at the 14 pt / 32 pt boundary so keyboard focus
-        // does not drop out of the stepper when hitting a cap.
-        canRequestFocus: true,
-        onFocusChange: (focused) => setState(() => _focused = focused),
-        onKeyEvent: _handleKey,
-        child: Material(
-          color: _focused
-              ? palette.ink.withValues(alpha: 0.12)
-              : Colors.transparent,
-          child: InkWell(
-            canRequestFocus: false,
-            onTap: widget.onTap,
-            child: Container(
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              decoration: _focused
-                  ? BoxDecoration(
-                      border: Border.all(color: palette.ink, width: 2.0),
-                    )
-                  : null,
-              padding: EdgeInsets.symmetric(
-                horizontal: widget.compactPadding ? 4 : 10,
-                vertical: 6,
-              ),
-              child: Center(
-                child: Text(
-                  widget.label,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: widget.enabled ? palette.accent : palette.muted,
+      child: Actions(
+        actions: <Type, Action<Intent>>{
+          ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: _activate),
+          ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
+            onInvoke: _activate,
+          ),
+        },
+        child: Focus(
+          // Keep focusable even at the 14 pt / 32 pt boundary so keyboard/D-pad
+          // focus does not drop out of the stepper when hitting a cap.
+          canRequestFocus: true,
+          onFocusChange: (focused) => setState(() => _focused = focused),
+          child: Material(
+            color: _focused
+                ? palette.ink.withValues(alpha: 0.12)
+                : Colors.transparent,
+            child: InkWell(
+              canRequestFocus: false,
+              onTap: widget.onTap,
+              child: Container(
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                decoration: _focused
+                    ? BoxDecoration(
+                        border: Border.all(color: palette.ink, width: 2.0),
+                      )
+                    : null,
+                padding: EdgeInsets.symmetric(
+                  horizontal: widget.compactPadding ? 4 : 10,
+                  vertical: 6,
+                ),
+                child: Center(
+                  child: Text(
+                    widget.label,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: widget.enabled ? palette.accent : palette.muted,
+                    ),
                   ),
                 ),
               ),
