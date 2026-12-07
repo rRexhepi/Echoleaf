@@ -1,0 +1,63 @@
+{
+  "annotations": [
+    {
+      "color": "sage",
+      "createdAt": "2026-12-06T18:30:00.000Z",
+      "id": "6F1B2C34-9A1D-4E5B-8C7F-0123456789AB",
+      "kind": "highlight",
+      "note": null,
+      "paragraphIndex": 0,
+      "quote": "me",
+      "quoteEnd": 7,
+      "quoteStart": 5,
+      "segmentId": "chapter-1"
+    },
+    {
+      "color": "rose",
+      "createdAt": "2026-12-06T18:31:00.250Z",
+      "id": "lq3f9k2note",
+      "kind": "note",
+      "note": "Opening line, with \"quotes\" and an em dash — kept.",
+      "paragraphIndex": 0,
+      "quote": "Call me Ishmael.",
+      "quoteEnd": null,
+      "quoteStart": null,
+      "segmentId": "chapter-1"
+    },
+    {
+      "color": "amber",
+      "createdAt": "2026-12-06T18:32:00.500Z",
+      "id": "B0000000-0000-4000-8000-000000000003",
+      "kind": "bookmark",
+      "note": null,
+      "paragraphIndex": 0,
+      "quote": "Café déjà vu.",
+      "quoteEnd": null,
+      "quoteStart": null,
+      "segmentId": "appendix-🌿"
+    },
+    {
+      "color": "plum",
+      "createdAt": "2026-12-06T18:33:00.750Z",
+      "id": "lq3f9k2range",
+      "kind": "highlight",
+      "note": null,
+      "paragraphIndex": 0,
+      "quote": "déjà vu.",
+      "quoteEnd": 13,
+      "quoteStart": 5,
+      "segmentId": "appendix-🌿"
+    }
+  ],
+  "app": {
+    "platform": "ios",
+    "version": "0.2.2"
+  },
+  "book": {
+    "author": "Test Author",
+    "title": "Fixture",
+    "wordListSha256": "bc1dce8dad34af1c2461dc3f70ac596d3fb701cb521c4184ed794f0dc7300d3c"
+  },
+  "exportedAt": "2026-12-07T13:15:00Z",
+  "format": 1
+}
