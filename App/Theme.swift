@@ -56,7 +56,7 @@ struct ReaderPalette {
     let sentenceUnderline: UIColor
     let isDark: Bool
 
-    init(theme: ReaderTheme, scheme: ColorScheme) {
+    init(theme: ReaderTheme, scheme: ColorScheme, custom: ReaderCustomTheme = .defaultValue) {
         let resolved = theme == .system ? (scheme == .dark ? ReaderTheme.dark : .paper) : theme
         switch resolved {
         case .paper, .system:
@@ -103,10 +103,12 @@ struct ReaderPalette {
             self.init(paper: 0x000000, ink: 0xDCD5CA, muted: 0x8E867B, accent: 0xD4A15A,
                       chrome: 0x12100EF5, line: 0xDCD5CA24,
                       word: 0x4A3A1C, underline: 0xE0B05B, isDark: true)
+        case .custom:
+            self = custom.palette
         }
     }
 
-    private init(
+    init(
         paper: UInt32, ink: UInt32, muted: UInt32, accent: UInt32,
         chrome: UInt32, line: UInt32,
         word: UInt32, underline: UInt32, isDark: Bool = false
@@ -124,7 +126,7 @@ struct ReaderPalette {
         self.isDark = isDark
     }
 
-    private static func uiColor(_ rgb: UInt32, alpha: UInt32 = 0xFF) -> UIColor {
+    static func uiColor(_ rgb: UInt32, alpha: UInt32 = 0xFF) -> UIColor {
         UIColor(
             red: CGFloat((rgb >> 16) & 0xFF) / 255,
             green: CGFloat((rgb >> 8) & 0xFF) / 255,

@@ -108,10 +108,13 @@ struct ReaderView: View {
     var paginated: Bool { !(readerGeometry?.scroll ?? readerPreferences.scroll) }
     @State private var readerSystemScheme: ColorScheme?
     private var readerScheme: ColorScheme { readerSystemScheme ?? colorScheme }
-    var readerPalette: ReaderPalette { ReaderPalette(theme: readerPreferences.theme, scheme: readerScheme) }
+    var readerPalette: ReaderPalette { readerPreferences.palette(scheme: readerScheme) }
     var readerPaletteKey: String {
-        let theme = readerPreferences.theme
-        return theme == .system ? "system-\(readerScheme)" : theme.rawValue
+        switch readerPreferences.theme {
+        case .system: "system-\(readerScheme)"
+        case .custom: "custom-\(readerPreferences.customTheme.hex)"
+        default: readerPreferences.theme.rawValue
+        }
     }
     var readerIsPreparingPages: Bool { !segments.isEmpty && flatPageBoundaries.isEmpty }
     @AppStorage(AppSettings.readAlongModeKey) var readAlongModeRaw: String = AppSettings.initialReadAlongModeRaw()

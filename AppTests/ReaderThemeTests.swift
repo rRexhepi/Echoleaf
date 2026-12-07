@@ -27,8 +27,25 @@ final class ReaderThemeTests: XCTestCase {
             let isDark: Bool
         }
 
+        struct Custom: Decodable {
+            struct Example: Decodable {
+                let name: String
+                let storage: String
+                let status: String
+                let canSave: Bool
+                let fixedText: String
+                let palette: Palette
+            }
+
+            let storageKey: String
+            let defaultStorage: String
+            let examples: [Example]
+            let invalidStorage: [String]
+        }
+
         let themes: [Theme]
         let palettes: [String: Palette]
+        let custom: Custom
     }
 
     func testRuntimeThemesMatchSharedFixtureInBothAppearances() throws {
@@ -41,27 +58,7 @@ final class ReaderThemeTests: XCTestCase {
             for (scheme, key) in [(ColorScheme.light, entry.lightPalette), (.dark, entry.darkPalette)] {
                 let actual = ReaderPalette(theme: theme, scheme: scheme)
                 let expected = try XCTUnwrap(fixture.palettes[key])
-                let ink = UIColor(actual.ink)
-                let colors = [
-                    ("background", UIColor(actual.paper), expected.background),
-                    ("ink", ink, expected.ink),
-                    ("muted", UIColor(actual.muted), expected.muted),
-                    ("line", UIColor(actual.line), expected.line),
-                    ("accent", UIColor(actual.accent), expected.accent),
-                    ("onAccent", UIColor(actual.onAccent), expected.onAccent),
-                    ("chrome", UIColor(actual.chrome), expected.chrome),
-                    ("wordTint", actual.wordTint, expected.wordTint),
-                    ("wordInk", actual.wordInk ?? ink, expected.wordInk),
-                    ("sentenceUnderline", actual.sentenceUnderline, expected.sentenceUnderline)
-                ]
-                for (token, color, hex) in colors {
-                    let bytes = try XCTUnwrap(UInt32(hex, radix: 16))
-                    for (component, shift) in zip(components(color), [24, 16, 8, 0]) {
-                        XCTAssertEqual(component, Double((bytes >> shift) & 0xFF) / 255, accuracy: 0.00001,
-                                       "\(entry.value) \(scheme) \(token) \(hex)")
-                    }
-                }
-                XCTAssertEqual(actual.isDark, expected.isDark, "\(entry.value) \(scheme)")
+                try assertPalette(actual, matches: expected, name: "\(entry.value) \(scheme)")
             }
         }
     }
@@ -97,6 +94,82 @@ final class ReaderThemeTests: XCTestCase {
             XCTAssertEqual(defaults.string(forKey: key), entry.value)
             XCTAssertEqual(ReaderPreferences().theme.rawValue, entry.value)
         }
+    }
+
+    func testCustomDraftsMatchFixtureAndProtectContrast() throws {
+        let fixture = try loadFixture().custom
+        XCTAssertEqual(ReaderCustomTheme.defaultValue.hex, fixture.defaultStorage)
+        for entry in fixture.examples {
+            let draft = try XCTUnwrap(ReaderCustomTheme(hex: entry.storage.lowercased()))
+            XCTAssertEqual(draft.hex, entry.storage, entry.name)
+            XCTAssertEqual(draft.status.rawValue, entry.status, entry.name)
+            XCTAssertEqual(draft.canSave, entry.canSave, entry.name)
+            XCTAssertEqual(draft.fixedText, try XCTUnwrap(UInt32(entry.fixedText, radix: 16)), entry.name)
+            let palette = draft.palette
+            try assertPalette(palette, matches: entry.palette, name: entry.name)
+            let page = UIColor(palette.paper)
+            let ink = UIColor(palette.ink)
+            XCTAssertGreaterThanOrEqual(contrast(ink, page), draft.status == .low ? 3 : 4.5, entry.name)
+            XCTAssertGreaterThanOrEqual(contrast(palette.wordInk ?? ink, palette.wordTint), 4.5, entry.name)
+            XCTAssertGreaterThanOrEqual(contrast(palette.sentenceUnderline, page), 4.5, entry.name)
+            XCTAssertGreaterThanOrEqual(contrast(UIColor(palette.accent), page), 4.5, entry.name)
+        }
+        for invalid in fixture.invalidStorage {
+            XCTAssertEqual(ReaderCustomTheme.load(invalid), .defaultValue, invalid)
+        }
+    }
+
+    func testCustomColorsPersistAcrossThemeChangesAndRejectUnreadableDrafts() throws {
+        let fixture = try loadFixture().custom
+        let preferences = ReaderPreferences()
+        let defaults = UserDefaults.standard
+        let themeKey = "inkandecho.reader.theme"
+        let previousTheme = defaults.object(forKey: themeKey)
+        let previousColors = defaults.object(forKey: fixture.storageKey)
+        defer {
+            defaults.set(previousTheme, forKey: themeKey)
+            defaults.set(previousColors, forKey: fixture.storageKey)
+        }
+
+        let low = try XCTUnwrap(fixture.examples.first { $0.status == "low" })
+        preferences.applyCustomTheme(try XCTUnwrap(ReaderCustomTheme(hex: low.storage)))
+        XCTAssertEqual(defaults.string(forKey: themeKey), "custom")
+        XCTAssertEqual(defaults.string(forKey: fixture.storageKey), low.storage)
+        try assertPalette(ReaderPreferences().palette(scheme: .dark), matches: low.palette, name: low.name)
+
+        preferences.theme = .sage
+        let rejected = try XCTUnwrap(fixture.examples.first { !$0.canSave })
+        preferences.applyCustomTheme(try XCTUnwrap(ReaderCustomTheme(hex: rejected.storage)))
+        XCTAssertEqual(ReaderPreferences().theme, .sage)
+        XCTAssertEqual(ReaderPreferences().customTheme.hex, low.storage)
+
+        defaults.set("FFFFFF:FFFFFF", forKey: fixture.storageKey)
+        defaults.set("custom", forKey: themeKey)
+        XCTAssertEqual(ReaderPreferences().customTheme, .defaultValue)
+    }
+
+    private func assertPalette(_ actual: ReaderPalette, matches expected: Fixture.Palette, name: String) throws {
+        let ink = UIColor(actual.ink)
+        let colors = [
+            ("background", UIColor(actual.paper), expected.background),
+            ("ink", ink, expected.ink),
+            ("muted", UIColor(actual.muted), expected.muted),
+            ("line", UIColor(actual.line), expected.line),
+            ("accent", UIColor(actual.accent), expected.accent),
+            ("onAccent", UIColor(actual.onAccent), expected.onAccent),
+            ("chrome", UIColor(actual.chrome), expected.chrome),
+            ("wordTint", actual.wordTint, expected.wordTint),
+            ("wordInk", actual.wordInk ?? ink, expected.wordInk),
+            ("sentenceUnderline", actual.sentenceUnderline, expected.sentenceUnderline)
+        ]
+        for (token, color, hex) in colors {
+            let bytes = try XCTUnwrap(UInt32(hex, radix: 16))
+            for (component, shift) in zip(components(color), [24, 16, 8, 0]) {
+                XCTAssertEqual(component, Double((bytes >> shift) & 0xFF) / 255, accuracy: 0.00001,
+                               "\(name) \(token) \(hex)")
+            }
+        }
+        XCTAssertEqual(actual.isDark, expected.isDark, name)
     }
 
     private func loadFixture() throws -> Fixture {

@@ -23,7 +23,8 @@ final class ReaderThemePickerTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let fixtureURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reader-themes", withExtension: "json"))
         let themes = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: fixtureURL)).themes
-        XCTAssertEqual(themes.count, 12)
+        XCTAssertEqual(themes.count, 13)
+        XCTAssertEqual(themes.last?.value, "custom")
 
         for size in [UIContentSizeCategory.large, .extraExtraExtraLarge, .accessibilityExtraExtraExtraLarge] {
             checkPicker(at: size, themes: themes)
@@ -69,11 +70,46 @@ final class ReaderThemePickerTests: XCTestCase {
                 let width = (String(word) as NSString).size(withAttributes: [.font: labelFont]).width
                 XCTAssertGreaterThanOrEqual(choice.frame.width, ceil(width), "\(word) at \(size.rawValue)")
             }
-            if size.isAccessibilityCategory {
+            if theme.value == "custom" {
+                checkCustomEditor(choice, at: size)
+            } else if size.isAccessibilityCategory {
                 choice.tap()
                 XCTAssertTrue(choice.isSelected, "\(theme.label) was not selected at \(size.rawValue)")
             }
         }
+    }
+
+    private func checkCustomEditor(_ choice: XCUIElement, at size: UIContentSizeCategory) {
+        choice.tap()
+        let editor = app.navigationBars["Custom Theme"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        if size == .large {
+            let contrast = app.staticTexts["reader.custom.contrast"]
+            choosePreset("Pale Sage")
+            let savedContrast = contrast.label
+            XCTAssertTrue(savedContrast.contains("Good"))
+            app.buttons["Apply"].tap()
+            XCTAssertTrue(choice.isSelected)
+
+            choice.tap()
+            XCTAssertTrue(editor.waitForExistence(timeout: 5))
+            choosePreset("Blue Slate")
+            XCTAssertNotEqual(contrast.label, savedContrast)
+            app.buttons["Cancel"].tap()
+            XCTAssertTrue(choice.isSelected)
+
+            choice.tap()
+            XCTAssertTrue(editor.waitForExistence(timeout: 5))
+            XCTAssertEqual(contrast.label, savedContrast)
+        }
+        app.buttons["Cancel"].tap()
+    }
+
+    private func choosePreset(_ title: String) {
+        app.buttons["Choose Theme"].tap()
+        let option = app.buttons[title]
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        option.tap()
     }
 
     private func openPicker() {
@@ -92,7 +128,7 @@ final class ReaderThemePickerTests: XCTestCase {
         let typography = app.buttons["Text settings"]
         for _ in 0..<4 {
             if typography.isHittable { break }
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)).tap()
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.74)).tap()
         }
         XCTAssertTrue(typography.isHittable)
         typography.tap()

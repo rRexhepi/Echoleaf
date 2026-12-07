@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 enum ReaderTheme: String, CaseIterable, Identifiable {
-    case paper, white, sepia, sage, mist, blush, slate, midnight, amberNight, dark, black, system
+    case paper, white, sepia, sage, mist, blush, slate, midnight, amberNight, dark, black, system, custom
 
     var id: String { rawValue }
     var title: String {
@@ -20,6 +20,7 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
         case .dark: "Warm Charcoal"
         case .black: "Pitch Black"
         case .system: "Match Device"
+        case .custom: "Custom"
         }
     }
 }
@@ -110,6 +111,7 @@ struct ReaderPreferences: DynamicProperty {
     private static let migration: Void = ReaderSettingsMigration.migrate(in: .standard)
 
     @AppStorage(ReaderSettingsMigration.themeKey) var theme: ReaderTheme = .paper
+    @AppStorage(ReaderCustomTheme.storageKey) private var storedCustomColors = ""
     @AppStorage("inkandecho.reader.font") var font: ReaderFont = .literata
     @AppStorage("inkandecho.reader.margins") var margins: ReaderMargins = .normal
     @AppStorage("inkandecho.reader.justify") var justify = false
@@ -136,6 +138,18 @@ struct ReaderPreferences: DynamicProperty {
     /// Call during app initialization, before LibraryView can complete onboarding.
     static func migrateIfNeeded() {
         _ = migration
+    }
+
+    var customTheme: ReaderCustomTheme { ReaderCustomTheme.load(storedCustomColors) }
+
+    func applyCustomTheme(_ draft: ReaderCustomTheme) {
+        guard draft.canSave else { return }
+        storedCustomColors = draft.hex
+        theme = .custom
+    }
+
+    func palette(scheme: ColorScheme) -> ReaderPalette {
+        ReaderPalette(theme: theme, scheme: scheme, custom: theme == .custom ? customTheme : .defaultValue)
     }
 
     var size: Double {

@@ -8,11 +8,12 @@ struct ReaderTypographySheet: View {
     @Environment(\.colorScheme) private var inheritedScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var sceneScheme: ColorScheme?
+    @State private var showCustomTheme = false
     @ScaledMetric(relativeTo: .caption) private var themeLabelSize = 12.0
     @ScaledMetric(relativeTo: .body) private var fontPreviewSize = 17.0
 
     private var systemScheme: ColorScheme { sceneScheme ?? inheritedScheme }
-    private var colors: ReaderPalette { ReaderPalette(theme: preferences.theme, scheme: systemScheme) }
+    private var colors: ReaderPalette { preferences.palette(scheme: systemScheme) }
 
     var body: some View {
         if UIDevice.current.userInterfaceIdiom == .phone {
@@ -55,6 +56,9 @@ struct ReaderTypographySheet: View {
             }
         }
         .background { ReaderSystemAppearanceObserver { sceneScheme = $0 } }
+        .sheet(isPresented: $showCustomTheme) {
+            ReaderCustomThemeSheet(draft: preferences.customTheme, onApply: preferences.applyCustomTheme)
+        }
         .environment(\.colorScheme, colors.isDark ? .dark : .light)
         .tint(colors.accent)
         .frame(idealWidth: 480, idealHeight: 640)
@@ -70,11 +74,16 @@ struct ReaderTypographySheet: View {
         let columns = [GridItem(.adaptive(minimum: minimum), spacing: 8, alignment: .top)]
         return LazyVGrid(columns: columns, spacing: 12) {
             ForEach(ReaderTheme.allCases) { theme in
-                let sample = ReaderPalette(theme: theme, scheme: systemScheme)
+                let sample = ReaderPalette(theme: theme, scheme: systemScheme,
+                                           custom: theme == .custom ? preferences.customTheme : .defaultValue)
                 let selected = preferences.theme == theme
 
                 Button {
-                    preferences.theme = theme
+                    if theme == .custom {
+                        showCustomTheme = true
+                    } else {
+                        preferences.theme = theme
+                    }
                 } label: {
                     VStack(spacing: 6) {
                         Text("Aa")

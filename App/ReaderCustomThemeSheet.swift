@@ -1,0 +1,146 @@
+import SwiftUI
+import UIKit
+
+struct ReaderCustomThemeSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: ReaderCustomTheme
+    let onApply: (ReaderCustomTheme) -> Void
+
+    init(draft: ReaderCustomTheme, onApply: @escaping (ReaderCustomTheme) -> Void) {
+        _draft = State(initialValue: draft)
+        self.onApply = onApply
+    }
+
+    var body: some View {
+        let palette = draft.palette
+        NavigationStack {
+            Form {
+                Section("Preview") {
+                    preview(palette)
+                        .listRowInsets(EdgeInsets())
+                }
+                Section("Colors") {
+                    startFromMenu
+                    ColorPicker("Page", selection: colorBinding(\.page), supportsOpacity: false)
+                        .accessibilityIdentifier("reader.custom.page")
+                    ColorPicker("Text", selection: colorBinding(\.text), supportsOpacity: false)
+                        .accessibilityIdentifier("reader.custom.text")
+                    Toggle("Set accent color", isOn: Binding(
+                        get: { draft.accent != nil },
+                        set: { draft.accent = $0 ? ReaderCustomTheme.rgb(palette.accent) : nil }
+                    ))
+                    if let accent = draft.accent {
+                        ColorPicker("Accent", selection: Binding(
+                            get: { draft.accent.map(ReaderCustomTheme.color) ?? palette.accent },
+                            set: { draft.accent = ReaderCustomTheme.rgb($0) }
+                        ), supportsOpacity: false)
+                        .accessibilityIdentifier("reader.custom.accent")
+                        if accent != ReaderCustomTheme.rgb(palette.accent) {
+                            Text("The preview adjusts the accent for readability.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Section("Readability") {
+                    LabeledContent("Text contrast") {
+                        Text("\(draft.status.label) · \(draft.contrast.formatted(.number.precision(.fractionLength(2)).rounded(rule: .down))):1")
+                            .accessibilityIdentifier("reader.custom.contrast")
+                    }
+                    if draft.status != .good {
+                        Text(draft.status == .low
+                             ? "These colors may be difficult to read."
+                             : "Choose colors with at least 3:1 contrast to apply. The preview shows repaired text.")
+                            .font(.footnote)
+                        Button("Fix contrast") { draft.text = draft.fixedText }
+                    }
+                }
+            }
+            .navigationTitle("Custom Theme")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") {
+                        onApply(draft)
+                        dismiss()
+                    }
+                    .disabled(!draft.canSave)
+                }
+            }
+        }
+    }
+
+    private var startFromMenu: some View {
+        LabeledContent("Start from") {
+            Menu("Choose Theme") {
+                ForEach(ReaderTheme.allCases.filter { $0 != .system && $0 != .custom }) { theme in
+                    Button(theme.title) {
+                        draft = ReaderCustomTheme(startingFrom: ReaderPalette(theme: theme, scheme: .light))
+                    }
+                }
+            }
+        }
+    }
+
+    private func colorBinding(_ keyPath: WritableKeyPath<ReaderCustomTheme, UInt32>) -> Binding<Color> {
+        Binding(
+            get: { ReaderCustomTheme.color(draft[keyPath: keyPath]) },
+            set: { draft[keyPath: keyPath] = ReaderCustomTheme.rgb($0) }
+        )
+    }
+
+    private func preview(_ palette: ReaderPalette) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Label("The Selfish Giant", systemImage: "book")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.accent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(palette.chrome)
+                .overlay(alignment: .bottom) { palette.line.frame(height: 1).accessibilityHidden(true) }
+            ReaderCustomThemePreview(palette: palette)
+                .padding(16)
+        }
+        .background(palette.paper)
+    }
+}
+
+/// Draw the two read-along effects with the reader's own TextKit renderer.
+private struct ReaderCustomThemePreview: UIViewRepresentable {
+    let palette: ReaderPalette
+    @ScaledMetric(relativeTo: .body) private var textSize = 18.0
+
+    private let excerpt = "Every afternoon, the children played in the Giant’s garden. It was a large lovely garden, with soft green grass."
+
+    func makeUIView(context: Context) -> HighlightableTextView.InnerTextView {
+        let view = HighlightableTextView.InnerTextView()
+        view.isEditable = false
+        view.isSelectable = false
+        view.isScrollEnabled = false
+        view.backgroundColor = .clear
+        view.textContainerInset = .zero
+        return view
+    }
+
+    func updateUIView(_ view: HighlightableTextView.InnerTextView, context: Context) {
+        let body = NSAttributedString(string: excerpt, attributes: [
+            .font: ReaderFont.literata.uiFont(size: textSize),
+            .foregroundColor: UIColor(palette.ink)
+        ])
+        let text = excerpt as NSString
+        view.apply(body, backgrounds: [], activeWord: text.range(of: "garden"),
+                   wordTint: palette.wordTint, wordInk: palette.wordInk,
+                   sentence: text.range(of: "It was a large lovely garden, with soft green grass."),
+                   sentenceColor: palette.sentenceUnderline)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: HighlightableTextView.InnerTextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        return CGSize(width: width, height: uiView.measureHeight(width: width))
+    }
+}
