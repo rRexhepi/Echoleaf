@@ -18,16 +18,23 @@ import '../import/mobi_importer.dart';
 import '../import/pdf_importer.dart';
 import '../persistence/json_file.dart';
 import '../persistence/library_storage.dart';
+import '../whisper/alignment_choice.dart';
 import '../whisper/ffmpeg_runner.dart';
 import '../whisper/transcription_model.dart';
+import '../whisper/whisper_config.dart';
 
 /// In-flight alignment for a single book. [stream] is a broadcast, so
 /// late subscribers should read [lastStage] for the current snapshot
 /// and listen for events from there.
 class AlignmentJob extends ChangeNotifier {
-  AlignmentJob(this.bookId, {this.model = TranscriptionModel.standard});
+  AlignmentJob(
+    this.bookId, {
+    this.model = TranscriptionModel.standard,
+    this.performance = TranscriptionPerformance.balanced,
+  });
   final String bookId;
   final TranscriptionModel model;
+  final TranscriptionPerformance performance;
   final _controller = StreamController<AlignStage>.broadcast();
   AlignStage _lastStage = const AlignStage('Preparing…');
   bool _completed = false;
@@ -181,12 +188,13 @@ class LibraryStore extends ChangeNotifier {
   int _catalogRevision = 0;
   int _alignmentRevision = 0;
   String? _lastError;
-  TranscriptionModel _transcriptionModel;
+  AlignmentChoice _alignmentChoice;
 
   LibraryStore({
     LibraryStorage? storage,
     AlignmentService? alignment,
-    TranscriptionModel transcriptionModel = TranscriptionModel.standard,
+    AlignmentChoice? alignmentChoice,
+    TranscriptionModel? transcriptionModel,
     @visibleForTesting AndroidForegroundTaskClient? foregroundTaskClient,
     @visibleForTesting
     Duration androidServicePollInterval = const Duration(seconds: 2),
@@ -201,7 +209,11 @@ class LibraryStore extends ChangeNotifier {
     @visibleForTesting void Function(Directory dir)? onPostCommitCleanup,
   }) : storage = storage ?? alignment?.storage ?? LibraryStorage(),
        _alignment = alignment,
-       _transcriptionModel = transcriptionModel,
+       _alignmentChoice =
+           alignmentChoice ??
+           (transcriptionModel == TranscriptionModel.fast
+               ? AlignmentChoice.fast
+               : AlignmentChoice.normal),
        _foregroundTaskClient = foregroundTaskClient,
        _androidServicePollInterval = androidServicePollInterval,
        _audioProbe = audioProbe ?? probeAudioFile,
@@ -218,12 +230,24 @@ class LibraryStore extends ChangeNotifier {
   int get catalogRevision => _catalogRevision;
   int get alignmentRevision => _alignmentRevision;
   String? get lastError => _lastError;
-  TranscriptionModel get transcriptionModel => _transcriptionModel;
+  AlignmentChoice get alignmentChoice => _alignmentChoice;
+  TranscriptionModel get transcriptionModel => _alignmentChoice.model;
+  TranscriptionPerformance get transcriptionPerformance =>
+      _alignmentChoice.performance;
+
+  void setAlignmentChoice(AlignmentChoice choice) {
+    if (_alignmentChoice == choice) return;
+    _alignmentChoice = choice;
+    notifyListeners();
+  }
 
   void setTranscriptionModel(TranscriptionModel model) {
-    if (_transcriptionModel == model) return;
-    _transcriptionModel = model;
-    notifyListeners();
+    setAlignmentChoice(
+      AlignmentChoice.migrateFromLegacy(
+        model: model,
+        performance: _alignmentChoice.performance,
+      ),
+    );
   }
 
   AlignmentJob? alignmentJobFor(String bookId) => _alignmentJobs[bookId];
@@ -969,10 +993,15 @@ class LibraryStore extends ChangeNotifier {
   /// Returns the existing job for [book] if one is in flight, otherwise
   /// starts a new one. Detached from the caller — survives UI disposal.
   ///
-  /// [model] overrides [transcriptionModel] for this job only without
-  /// changing the global setting. The chosen model is snapshotted
-  /// synchronously before any async work begins.
-  AlignmentJob startAlignment(StoredBook book, {TranscriptionModel? model}) {
+  /// [choice], [model], and [performance] override [alignmentChoice] for this
+  /// job only without changing the global setting. Both model and performance
+  /// are snapshotted synchronously before any async work begins.
+  AlignmentJob startAlignment(
+    StoredBook book, {
+    AlignmentChoice? choice,
+    TranscriptionModel? model,
+    TranscriptionPerformance? performance,
+  }) {
     final existing = _alignmentJobs[book.id];
     if (existing != null && !existing.isCompleted) return existing;
     if (_audioOperations.containsKey(book.id)) {
@@ -980,8 +1009,14 @@ class LibraryStore extends ChangeNotifier {
         'An audio sync operation is already in progress.',
       );
     }
-    final chosenModel = model ?? _transcriptionModel;
-    final job = AlignmentJob(book.id, model: chosenModel);
+    final effectiveChoice = choice ?? _alignmentChoice;
+    final chosenModel = model ?? effectiveChoice.model;
+    final chosenPerformance = performance ?? effectiveChoice.performance;
+    final job = AlignmentJob(
+      book.id,
+      model: chosenModel,
+      performance: chosenPerformance,
+    );
     _alignmentJobs[book.id] = job;
     notifyListeners();
     // Detached: errors are routed through job._fail, not rethrown.
@@ -1023,7 +1058,11 @@ class LibraryStore extends ChangeNotifier {
   }
 
   Future<void> _runAlignmentInline(StoredBook book, AlignmentJob job) async {
-    await for (final stage in alignment.alignBook(book, model: job.model)) {
+    await for (final stage in alignment.alignBook(
+      book,
+      model: job.model,
+      performance: job.performance,
+    )) {
       job._emit(stage);
     }
   }
@@ -1066,14 +1105,19 @@ class LibraryStore extends ChangeNotifier {
   /// Runs a single Android foreground service attempt while the caller holds
   /// the foreground slot. Returns `true` ONLY when setup or service startup
   /// failed before the service ran (allowing an inline fallback with
-  /// [job.model]). Errors reported by a started service or unexpected service
-  /// disappearance are thrown so they surface once without re-running inline.
+  /// [job.model] and [job.performance]). Errors reported by a started service
+  /// or unexpected service disappearance are thrown so they surface once
+  /// without re-running inline.
   Future<bool> _runAndroidForegroundAttempt(
     StoredBook book,
     AlignmentJob job,
   ) async {
     final client = _foregroundTaskClient ?? _FlutterForegroundTaskClient();
-    final request = TranscriptionTaskRequest(bookId: book.id, model: job.model);
+    final request = TranscriptionTaskRequest(
+      bookId: book.id,
+      model: job.model,
+      performance: job.performance,
+    );
     final completer = Completer<void>();
 
     void callback(Object data) {

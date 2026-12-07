@@ -15,8 +15,7 @@ import '../settings/settings_screen.dart';
 import '../state/library_store.dart';
 import '../theme.dart';
 import '../widgets/app_dialog.dart';
-import '../whisper/transcription_model.dart';
-import '../whisper/whisper_config.dart';
+import '../whisper/alignment_choice.dart';
 import '../widgets/app_header.dart';
 import '../widgets/app_primary_action.dart';
 import '../widgets/app_scaffold.dart';
@@ -35,11 +34,8 @@ class LibraryScreen extends StatefulWidget {
   final ValueChanged<bool> onSwipeToFlipChanged;
   final ReadAlongMode readAlongMode;
   final ValueChanged<ReadAlongMode> onReadAlongModeChanged;
-  final TranscriptionPerformance transcriptionPerformance;
-  final ValueChanged<TranscriptionPerformance>
-  onTranscriptionPerformanceChanged;
-  final TranscriptionModel transcriptionModel;
-  final ValueChanged<TranscriptionModel> onTranscriptionModelChanged;
+  final AlignmentChoice alignmentChoice;
+  final ValueChanged<AlignmentChoice>? onAlignmentChoiceChanged;
   final ValueChanged<String?> onOpenBook;
 
   const LibraryScreen({
@@ -56,10 +52,8 @@ class LibraryScreen extends StatefulWidget {
     required this.onSwipeToFlipChanged,
     required this.readAlongMode,
     required this.onReadAlongModeChanged,
-    required this.transcriptionPerformance,
-    required this.onTranscriptionPerformanceChanged,
-    required this.transcriptionModel,
-    required this.onTranscriptionModelChanged,
+    this.alignmentChoice = AlignmentChoice.normal,
+    this.onAlignmentChoiceChanged,
     required this.onOpenBook,
   });
 
@@ -175,7 +169,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         builder: (_) => ListenableBuilder(
           listenable: Listenable.merge([
             widget.store,
-            activeTranscriptionPerformance,
+            activeAlignmentChoice,
             activePageTurnMode,
             activeReadAlongMode,
           ]),
@@ -191,11 +185,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
             onSwipeToFlipChanged: widget.onSwipeToFlipChanged,
             readAlongMode: activeReadAlongMode.value,
             onReadAlongModeChanged: widget.onReadAlongModeChanged,
-            transcriptionPerformance: activeTranscriptionPerformance.value,
-            onTranscriptionPerformanceChanged:
-                widget.onTranscriptionPerformanceChanged,
-            transcriptionModel: widget.store.transcriptionModel,
-            onTranscriptionModelChanged: widget.onTranscriptionModelChanged,
+            alignmentChoice: widget.store.alignmentChoice,
+            onAlignmentChoiceChanged: widget.onAlignmentChoiceChanged,
           ),
         ),
       ),

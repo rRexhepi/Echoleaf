@@ -7,7 +7,6 @@ import 'package:ink_and_echo/reader/page_turn_mode.dart';
 import 'package:ink_and_echo/reader/read_along_tracker.dart';
 import 'package:ink_and_echo/settings/settings_screen.dart';
 import 'package:ink_and_echo/theme.dart';
-import 'package:ink_and_echo/whisper/whisper_config.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 Widget _buildTestSettings({
@@ -26,8 +25,6 @@ Widget _buildTestSettings({
       onSwipeToFlipChanged: (_) {},
       readAlongMode: ReadAlongMode.sentence,
       onReadAlongModeChanged: (_) {},
-      transcriptionPerformance: TranscriptionPerformance.balanced,
-      onTranscriptionPerformanceChanged: (_) {},
       urlLauncher: urlLauncher ?? (_, {LaunchMode mode = LaunchMode.platformDefault}) async => true,
     ),
   );

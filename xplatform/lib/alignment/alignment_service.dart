@@ -5,6 +5,7 @@ import 'dart:isolate';
 import '../persistence/json_file.dart';
 import '../persistence/library_storage.dart';
 import '../whisper/transcription_model.dart';
+import '../whisper/whisper_config.dart';
 import '../whisper/whisper_transcriber.dart';
 import 'aligner.dart';
 import 'alignment_types.dart';
@@ -58,6 +59,7 @@ class AlignmentService {
   Stream<AlignStage> alignBook(
     StoredBook book, {
     TranscriptionModel model = TranscriptionModel.standard,
+    TranscriptionPerformance? performance,
   }) async* {
     if (book.audioPath == null) {
       throw StateError('Book ${book.id} has no audio attached');
@@ -96,6 +98,7 @@ class AlignmentService {
       await for (final p in transcriber.transcribeChunked(
         audioFile,
         model: model,
+        performance: performance,
       )) {
         if (p.words != null) {
           audioWords = p.words!;

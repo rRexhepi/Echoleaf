@@ -278,6 +278,88 @@ void main() {
     );
 
     test(
+      'fast falls back only to Apple openai_whisper-tiny.en retaining its ID, while standard never reads fast caches',
+      () async {
+        // Legacy SHA-only tagged openai_whisper-tiny.en is readable by fast only.
+        final legacyFile = File('${temp.path}/$_audioHash.json');
+        await legacyFile.writeAsString(
+          jsonEncode({
+            'version': 2,
+            'modelIdentifier': TranscriptCache.appleFastModelIdentifier,
+            'words': [_word('apple-tiny-legacy').toJson()],
+          }),
+        );
+
+        final fromLegacyAppleFast = await cache.read(
+          _audioHash,
+          modelIdentifier: TranscriptionModel.fastModelIdentifier,
+        );
+        expect(
+          fromLegacyAppleFast?.modelIdentifier,
+          TranscriptCache.appleFastModelIdentifier,
+        );
+        expect(fromLegacyAppleFast?.words.single.text, 'apple-tiny-legacy');
+        expect(
+          await cache.read(
+            _audioHash,
+            modelIdentifier: TranscriptionModel.standardModelIdentifier,
+          ),
+          isNull,
+        );
+
+        // Keyed Apple openai_whisper-tiny.en takes precedence over legacy Apple fast.
+        await cache.write(
+          _audioHash,
+          AudioTranscript(
+            modelIdentifier: TranscriptCache.appleFastModelIdentifier,
+            words: [_word('apple-tiny-keyed')],
+          ),
+        );
+        final fromKeyedAppleFast = await cache.read(
+          _audioHash,
+          modelIdentifier: TranscriptionModel.fastModelIdentifier,
+        );
+        expect(
+          fromKeyedAppleFast?.modelIdentifier,
+          TranscriptCache.appleFastModelIdentifier,
+        );
+        expect(fromKeyedAppleFast?.words.single.text, 'apple-tiny-keyed');
+        expect(
+          await cache.read(
+            _audioHash,
+            modelIdentifier: TranscriptionModel.standardModelIdentifier,
+          ),
+          isNull,
+        );
+
+        // Fast's own keyed sherpa-onnx-whisper-tiny.en-int8 beats Apple tiny.en.
+        await cache.write(
+          _audioHash,
+          AudioTranscript(
+            modelIdentifier: TranscriptionModel.fastModelIdentifier,
+            words: [_word('own-tiny-keyed')],
+          ),
+        );
+        final fromOwnFast = await cache.read(
+          _audioHash,
+          modelIdentifier: TranscriptionModel.fastModelIdentifier,
+        );
+        expect(
+          fromOwnFast?.modelIdentifier,
+          TranscriptionModel.fastModelIdentifier,
+        );
+        expect(fromOwnFast?.words.single.text, 'own-tiny-keyed');
+        expect(
+          await cache.read(
+            _audioHash,
+            modelIdentifier: TranscriptionModel.standardModelIdentifier,
+          ),
+          isNull,
+        );
+      },
+    );
+
+    test(
       'prefers model-keyed standard file over legacy unkeyed file',
       () async {
         await File('${temp.path}/$_audioHash.json').writeAsString(

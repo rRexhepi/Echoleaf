@@ -42,7 +42,8 @@ class TranscribeProgress {
 ///
 /// Model files (encoder.int8.onnx, decoder.int8.onnx, tokens.txt) are
 /// downloaded on first run from k2-fsa's HuggingFace mirror — ~161 MB
-/// for base.en int8 quantized (Standard) or ~104 MB for tiny.en int8 (Fast).
+/// for base.en int8 quantized (Normal / Light) or ~104 MB for tiny.en int8
+/// (Fast / Light and fast).
 class WhisperTranscriber {
   static bool _bindingsInitialized = false;
 
@@ -88,7 +89,8 @@ class WhisperTranscriber {
     }
   }
 
-  /// When null, the pool reads [WhisperConfig.forHost] on each spawn.
+  /// When null, the pool resolves [WhisperConfig.forLevel] from the job's
+  /// snapshotted performance level (falling back to [WhisperConfig.forHost]).
   final WhisperConfig? _configOverride;
   final Future<Directory> Function() _appSupportDirProvider;
   final WhisperPoolSpawner? _poolSpawner;
@@ -96,7 +98,11 @@ class WhisperTranscriber {
   final bool? _useWindowsCurlForDownloads;
   final Duration _poolShutdownTimeout;
 
-  WhisperConfig get _config => _configOverride ?? WhisperConfig.forHost();
+  WhisperConfig _resolveConfig(TranscriptionPerformance? performance) =>
+      _configOverride ??
+      (performance != null
+          ? WhisperConfig.forLevel(performance)
+          : WhisperConfig.forHost());
 
   String _downloadRoot(TranscriptionModel model) =>
       _downloadRootForModel?.call(model) ?? model.huggingFaceRoot;
@@ -190,7 +196,13 @@ class WhisperTranscriber {
       // visibly when an AV is inspecting TLS. Shell out to curl.exe so
       // verification uses the Windows certificate store instead.
       if (_useWindowsCurlForDownloads ?? Platform.isWindows) {
-        yield* _downloadModelViaCurl(dir, stagingDir, files, huggingFaceRoot);
+        yield* _downloadModelViaCurl(
+          model,
+          dir,
+          stagingDir,
+          files,
+          huggingFaceRoot,
+        );
         return;
       }
 
@@ -243,8 +255,7 @@ class WhisperTranscriber {
               written += chunk.length;
               if (totalBytes > 0) {
                 yield TranscribeProgress(
-                  'Downloading model… '
-                  '${(written / 1024 / 1024).toStringAsFixed(0)} MB',
+                  _downloadProgressLabel(model, written, totalBytes),
                   fraction: (written / totalBytes).clamp(0.0, 1.0),
                 );
               }
@@ -278,7 +289,21 @@ class WhisperTranscriber {
     }
   }
 
+  static String _downloadProgressLabel(
+    TranscriptionModel model,
+    int writtenBytes,
+    int totalBytes,
+  ) {
+    final writtenMb = (writtenBytes / 1024 / 1024).toStringAsFixed(0);
+    if (totalBytes >= 1024 * 1024) {
+      final totalMb = (totalBytes / 1024 / 1024).toStringAsFixed(0);
+      return 'Downloading ${model.modelName} model… $writtenMb / $totalMb MB';
+    }
+    return 'Downloading ${model.modelName} model… $writtenMb MB';
+  }
+
   Stream<TranscribeProgress> _downloadModelViaCurl(
+    TranscriptionModel model,
     Directory dir,
     Directory stagingDir,
     List<String> files,
@@ -327,8 +352,7 @@ class WhisperTranscriber {
         if (tmp.existsSync() && totalBytes > 0) {
           final cur = base + tmp.lengthSync();
           yield TranscribeProgress(
-            'Downloading model… '
-            '${(cur / 1024 / 1024).toStringAsFixed(0)} MB',
+            _downloadProgressLabel(model, cur, totalBytes),
             fraction: (cur / totalBytes).clamp(0.0, 1.0),
           );
         }
@@ -419,17 +443,19 @@ class WhisperTranscriber {
     );
   }
 
-  /// Acquire a lease on a worker pool matching [model] and the current
-  /// [_config]. Compatible pools are reused across jobs; when an existing
-  /// pool has a different key or was retired, it keeps running undisturbed
-  /// while incoming mismatched jobs wait for its leases to drain and native
-  /// recognizers to free so at most one pool is resident at a time.
+  /// Acquire a lease on a worker pool matching [model] and [performance]
+  /// (or the current host config when omitted). Compatible pools are reused
+  /// across jobs; when an existing pool has a different key or was retired, it
+  /// keeps running undisturbed while incoming mismatched jobs wait for its
+  /// leases to drain and native recognizers to free so at most one pool is
+  /// resident at a time.
   ///
   /// Returns `null` if [cancelSignal] fires before a pool is acquired.
   /// Throws [TimeoutException] if a retired pool's native shutdown stalls
   /// past [_poolShutdownTimeout] without allocating a replacement pool.
   Future<(_ManagedPool, WhisperInferencePool)?> _acquirePool(
     TranscriptionModel model, {
+    TranscriptionPerformance? performance,
     Future<void>? cancelSignal,
     void Function()? onWaiting,
   }) async {
@@ -438,7 +464,7 @@ class WhisperTranscriber {
       if (_disposeEpoch != epoch) {
         throw StateError('WhisperTranscriber is disposed');
       }
-      final config = _config;
+      final config = _resolveConfig(performance);
       final key = _PoolKey(
         model: model,
         workerCount: config.workerCount,
@@ -651,10 +677,15 @@ class WhisperTranscriber {
   Future<List<AudioWord>> transcribe(
     File audio, {
     TranscriptionModel model = TranscriptionModel.standard,
+    TranscriptionPerformance? performance,
   }) async {
     final wavPath = await _toWav(audio);
     try {
-      return await _transcribeWav(wavPath, model: model);
+      return await _transcribeWav(
+        wavPath,
+        model: model,
+        performance: performance,
+      );
     } finally {
       if (wavPath != audio.path) {
         try {
@@ -685,6 +716,7 @@ class WhisperTranscriber {
   Stream<TranscribeProgress> transcribeChunked(
     File audio, {
     TranscriptionModel model = TranscriptionModel.standard,
+    TranscriptionPerformance? performance,
     int chunkSeconds = 28,
     int overlapSeconds = 2,
   }) async* {
@@ -693,7 +725,11 @@ class WhisperTranscriber {
     final totalSeconds = await _probeDurationSeconds(audio);
     if (totalSeconds <= 0 || totalSeconds <= chunkSeconds.toDouble()) {
       yield const TranscribeProgress('Transcribing audiobook…', fraction: null);
-      final words = await transcribe(audio, model: model);
+      final words = await transcribe(
+        audio,
+        model: model,
+        performance: performance,
+      );
       yield TranscribeProgress('Transcribed.', fraction: 1.0, words: words);
       return;
     }
@@ -701,6 +737,7 @@ class WhisperTranscriber {
     yield* _transcribeStreaming(
       audio,
       model: model,
+      performance: performance,
       totalSeconds: totalSeconds,
       chunkSeconds: chunkSeconds,
       overlapSeconds: overlapSeconds,
@@ -713,6 +750,7 @@ class WhisperTranscriber {
   Stream<TranscribeProgress> _transcribeStreaming(
     File audio, {
     required TranscriptionModel model,
+    TranscriptionPerformance? performance,
     required double totalSeconds,
     required int chunkSeconds,
     required int overlapSeconds,
@@ -748,6 +786,7 @@ class WhisperTranscriber {
         return proc!.stdout;
       },
       model: model,
+      performance: performance,
       totalSeconds: totalSeconds,
       chunkSeconds: chunkSeconds,
       overlapSeconds: overlapSeconds,
@@ -775,6 +814,7 @@ class WhisperTranscriber {
   Stream<TranscribeProgress> transcribePcmStreamForTesting(
     Stream<List<int>> pcmStream, {
     required TranscriptionModel model,
+    TranscriptionPerformance? performance,
     required double totalSeconds,
     int chunkSeconds = 28,
     int overlapSeconds = 2,
@@ -785,6 +825,7 @@ class WhisperTranscriber {
       return pcmStream;
     },
     model: model,
+    performance: performance,
     totalSeconds: totalSeconds,
     chunkSeconds: chunkSeconds,
     overlapSeconds: overlapSeconds,
@@ -793,6 +834,7 @@ class WhisperTranscriber {
   Stream<TranscribeProgress> _transcribePcmStream(
     Future<Stream<List<int>>> Function() openPcmStream, {
     required TranscriptionModel model,
+    TranscriptionPerformance? performance,
     required double totalSeconds,
     required int chunkSeconds,
     required int overlapSeconds,
@@ -823,6 +865,7 @@ class WhisperTranscriber {
         var emittedWaiting = false;
         final acquired = await _acquirePool(
           model,
+          performance: performance,
           cancelSignal: cancelCompleter.future,
           onWaiting: () {
             if (emittedWaiting) return;
@@ -1043,8 +1086,9 @@ class WhisperTranscriber {
     Float32List samples,
     int sampleRate, {
     TranscriptionModel model = TranscriptionModel.standard,
+    TranscriptionPerformance? performance,
   }) async {
-    final acquired = await _acquirePool(model);
+    final acquired = await _acquirePool(model, performance: performance);
     final (managedPool, pool) = acquired!;
     try {
       return await pool.transcribe(samples, sampleRate);
@@ -1059,13 +1103,19 @@ class WhisperTranscriber {
   Future<List<AudioWord>> _transcribeWav(
     String wavPath, {
     required TranscriptionModel model,
+    TranscriptionPerformance? performance,
   }) async {
     _ensureBindingsInitialized();
     final wave = so.readWave(wavPath);
     if (wave.samples.isEmpty) {
       throw StateError('Cannot read WAV: $wavPath');
     }
-    return transcribeSamples(wave.samples, wave.sampleRate, model: model);
+    return transcribeSamples(
+      wave.samples,
+      wave.sampleRate,
+      model: model,
+      performance: performance,
+    );
   }
 
   /// Decode raw s16le PCM (the format ffmpeg streams when invoked with

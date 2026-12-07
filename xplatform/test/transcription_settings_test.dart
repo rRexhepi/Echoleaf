@@ -5,25 +5,141 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:just_audio/just_audio.dart' as ja;
 import 'package:ink_and_echo/alignment/alignment_service.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/alignment/transcription_task_handler.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
+import 'package:ink_and_echo/audio/audio_player.dart';
 import 'package:ink_and_echo/library/library_screen.dart';
 import 'package:ink_and_echo/main.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/page_turn_mode.dart';
 import 'package:ink_and_echo/reader/read_along_tracker.dart';
+import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/settings/settings_screen.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
+import 'package:ink_and_echo/whisper/alignment_choice.dart';
 import 'package:ink_and_echo/whisper/transcription_model.dart';
 import 'package:ink_and_echo/whisper/whisper_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-class _EmptyLibraryStorage extends LibraryStorage {
+class _InMemoryLibraryStorage extends LibraryStorage {
+  final Map<String, StoredBook> _books = {};
+  final Map<String, AlignmentMap> _alignments = {};
+  final Directory _tempDir = Directory.systemTemp.createTempSync(
+    'inkecho-reader-align-mem-',
+  );
+
+  void cleanUp() {
+    if (_tempDir.existsSync()) {
+      _tempDir.deleteSync(recursive: true);
+    }
+  }
+
   @override
-  Future<List<StoredBook>> loadAll() async => const [];
+  Future<List<StoredBook>> loadAll() async => _books.values.toList();
+
+  @override
+  Future<StoredBook?> find(String id) async => _books[id];
+
+  @override
+  Future<Directory> bookDir(String id) async {
+    final dir = Directory('${_tempDir.path}/$id');
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    return dir;
+  }
+
+  @override
+  Future<void> save(StoredBook book) async {
+    _books[book.id] = book;
+  }
+
+  @override
+  Future<void> delete(String id) async {
+    _books.remove(id);
+    _alignments.remove(id);
+  }
+
+  @override
+  Future<String> writeAlignment(StoredBook book, AlignmentMap map) async {
+    _alignments[book.id] = map;
+    return '${_tempDir.path}/${book.id}/alignment.json';
+  }
+
+  @override
+  Future<AlignmentMap?> loadAlignment(StoredBook book) async =>
+      _alignments[book.id];
+}
+
+class _NoopPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
+  String? _currentPath;
+
+  @override
+  bool get isReady => true;
+  @override
+  bool get isPlaying => false;
+  @override
+  ja.ProcessingState get processingState => ja.ProcessingState.ready;
+  @override
+  Duration get position => Duration.zero;
+  @override
+  Duration get bufferedPosition => Duration.zero;
+  @override
+  Duration? get duration => const Duration(minutes: 10);
+  @override
+  double get rate => 1.0;
+  @override
+  String? get currentPath => _currentPath;
+  @override
+  Duration? get sleepRemaining => null;
+  @override
+  bool get hasSleepTimer => false;
+
+  @override
+  Stream<Duration> createReadAlongPositionStream({
+    Duration period = const Duration(milliseconds: 40),
+  }) => const Stream<Duration>.empty();
+
+  @override
+  Future<void> initSession() async {}
+
+  @override
+  Future<void> loadFile(
+    String path, {
+    String? bookId,
+    String? title,
+    String? author,
+  }) async {
+    _currentPath = path;
+  }
+
+  @override
+  Duration? readyDurationFor(String? path) =>
+      path != null && path == _currentPath ? duration : null;
+
+  @override
+  Future<void> play() async {}
+  @override
+  Future<void> pause() async {}
+  @override
+  Future<void> togglePlay() async {}
+  @override
+  Future<void> seekSeconds(double seconds) async {}
+  @override
+  Future<void> skip(Duration delta) async {}
+  @override
+  Future<void> setRate(double rate) async {}
+  @override
+  void setSleepTimer(Duration? duration) {}
+  @override
+  Future<void> stop() async {}
+
+  @override
+  Future<void> dispose() async {
+    super.dispose();
+  }
 }
 
 class _FakeForegroundTaskClient implements AndroidForegroundTaskClient {
@@ -131,20 +247,32 @@ class _RecordingAlignmentService extends AlignmentService {
   _RecordingAlignmentService({required super.storage, this.gates});
 
   final List<Completer<void>>? gates;
-  final List<({String bookId, TranscriptionModel model})> calls = [];
+  final List<
+    ({
+      String bookId,
+      TranscriptionModel model,
+      TranscriptionPerformance? performance,
+    })
+  >
+  calls = [];
   int _callCount = 0;
 
   List<TranscriptionModel> get requestedModels => [
     for (final c in calls) c.model,
   ];
 
+  List<TranscriptionPerformance?> get requestedPerformances => [
+    for (final c in calls) c.performance,
+  ];
+
   @override
   Stream<AlignStage> alignBook(
     StoredBook book, {
     TranscriptionModel model = TranscriptionModel.standard,
+    TranscriptionPerformance? performance,
   }) async* {
     final idx = _callCount++;
-    calls.add((bookId: book.id, model: model));
+    calls.add((bookId: book.id, model: model, performance: performance));
     yield const AlignStage('Preparing…', fraction: 0.1);
     if (gates != null && idx < gates!.length) {
       await gates![idx].future;
@@ -171,67 +299,195 @@ class _RecordingAlignmentService extends AlignmentService {
 }
 
 void main() {
-  group('transcription settings persistence', () {
-    test('defaults to standard model and host CPU budget when unset', () async {
+  group('AlignmentChoice definitions and WhisperConfig host budgets', () {
+    test('exposes exact shared titles, notes, stored names, models, and loads', () {
+      expect(AlignmentChoice.values, [
+        AlignmentChoice.normal,
+        AlignmentChoice.fast,
+        AlignmentChoice.light,
+        AlignmentChoice.lightFast,
+      ]);
+
+      expect(AlignmentChoice.normal.name, 'normal');
+      expect(AlignmentChoice.normal.title, 'Normal');
+      expect(AlignmentChoice.normal.note, 'Most accurate sync.');
+      expect(AlignmentChoice.normal.model, TranscriptionModel.standard);
+      expect(
+        AlignmentChoice.normal.performance,
+        TranscriptionPerformance.balanced,
+      );
+
+      expect(AlignmentChoice.fast.name, 'fast');
+      expect(AlignmentChoice.fast.title, 'Fast');
+      expect(
+        AlignmentChoice.fast.note,
+        'Quicker, slightly less precise sync.',
+      );
+      expect(AlignmentChoice.fast.model, TranscriptionModel.fast);
+      expect(AlignmentChoice.fast.performance, TranscriptionPerformance.max);
+
+      expect(AlignmentChoice.light.name, 'light');
+      expect(AlignmentChoice.light.title, 'Light');
+      expect(
+        AlignmentChoice.light.note,
+        'Same accuracy, easier on older phones; takes longer.',
+      );
+      expect(AlignmentChoice.light.model, TranscriptionModel.standard);
+      expect(AlignmentChoice.light.performance, TranscriptionPerformance.light);
+
+      expect(AlignmentChoice.lightFast.name, 'lightFast');
+      expect(AlignmentChoice.lightFast.title, 'Light and fast');
+      expect(
+        AlignmentChoice.lightFast.note,
+        'For older phones that want it quicker; least precise.',
+      );
+      expect(AlignmentChoice.lightFast.model, TranscriptionModel.fast);
+      expect(
+        AlignmentChoice.lightFast.performance,
+        TranscriptionPerformance.light,
+      );
+    });
+
+    test('computes expected worker and thread counts on 4-core 3 GB phone and 8-core 8 GB phone', () {
+      // 4-core, 3 GB older phone.
+      final oldNormal = WhisperConfig.forHostSpecs(
+        level: AlignmentChoice.normal.performance,
+        isMobile: true,
+        cores: 4,
+        totalRamMb: 3072,
+      );
+      expect((oldNormal.workerCount, oldNormal.threadsPerWorker), (1, 4));
+
+      final oldFast = WhisperConfig.forHostSpecs(
+        level: AlignmentChoice.fast.performance,
+        isMobile: true,
+        cores: 4,
+        totalRamMb: 3072,
+      );
+      expect((oldFast.workerCount, oldFast.threadsPerWorker), (1, 4));
+
+      final oldLight = WhisperConfig.forHostSpecs(
+        level: AlignmentChoice.light.performance,
+        isMobile: true,
+        cores: 4,
+        totalRamMb: 3072,
+      );
+      expect((oldLight.workerCount, oldLight.threadsPerWorker), (1, 2));
+
+      final oldLightFast = WhisperConfig.forHostSpecs(
+        level: AlignmentChoice.lightFast.performance,
+        isMobile: true,
+        cores: 4,
+        totalRamMb: 3072,
+      );
+      expect((oldLightFast.workerCount, oldLightFast.threadsPerWorker), (1, 2));
+
+      // 8-core, 8 GB modern phone.
+      final modernFast = WhisperConfig.forHostSpecs(
+        level: AlignmentChoice.fast.performance,
+        isMobile: true,
+        cores: 8,
+        totalRamMb: 8192,
+      );
+      expect((modernFast.workerCount, modernFast.threadsPerWorker), (2, 4));
+    });
+  });
+
+  group('alignment choice persistence and legacy migration', () {
+    test('defaults to Normal when unset or prefs null', () async {
+      expect(loadAlignmentChoice(null), AlignmentChoice.normal);
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
+      expect(loadAlignmentChoice(prefs), AlignmentChoice.normal);
+    });
 
-      expect(loadTranscriptionModel(prefs), TranscriptionModel.standard);
-      expect(loadTranscriptionPerformance(prefs), WhisperConfig.defaultForHost);
+    test('migrates every legacy (model, performance) combination to the nearest choice', () async {
+      final cases = <(Map<String, Object>, AlignmentChoice)>[
+        // standard + Low CPU -> Light
+        (
+          {
+            kTranscriptionModelPref: 'standard',
+            kTranscriptionPerfPref: 'light',
+          },
+          AlignmentChoice.light,
+        ),
+        // absent model (implicit standard) + Low CPU -> Light
+        ({kTranscriptionPerfPref: 'light'}, AlignmentChoice.light),
+        // standard + Balanced -> Normal
+        (
+          {
+            kTranscriptionModelPref: 'standard',
+            kTranscriptionPerfPref: 'balanced',
+          },
+          AlignmentChoice.normal,
+        ),
+        // standard + Max -> Normal
+        (
+          {kTranscriptionModelPref: 'standard', kTranscriptionPerfPref: 'max'},
+          AlignmentChoice.normal,
+        ),
+        // standard + absent perf -> Normal
+        ({kTranscriptionModelPref: 'standard'}, AlignmentChoice.normal),
+        // absent model + Balanced / Max -> Normal
+        ({kTranscriptionPerfPref: 'balanced'}, AlignmentChoice.normal),
+        ({kTranscriptionPerfPref: 'max'}, AlignmentChoice.normal),
+        // fast + Low CPU -> Light and fast
+        (
+          {kTranscriptionModelPref: 'fast', kTranscriptionPerfPref: 'light'},
+          AlignmentChoice.lightFast,
+        ),
+        // fast + Balanced -> Fast
+        (
+          {kTranscriptionModelPref: 'fast', kTranscriptionPerfPref: 'balanced'},
+          AlignmentChoice.fast,
+        ),
+        // fast + Max -> Fast
+        (
+          {kTranscriptionModelPref: 'fast', kTranscriptionPerfPref: 'max'},
+          AlignmentChoice.fast,
+        ),
+        // fast + absent perf -> Fast
+        ({kTranscriptionModelPref: 'fast'}, AlignmentChoice.fast),
+      ];
+
+      for (final (initial, expected) in cases) {
+        SharedPreferences.setMockInitialValues(initial);
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          loadAlignmentChoice(prefs),
+          expected,
+          reason: 'Legacy prefs $initial should migrate to $expected',
+        );
+      }
     });
 
     test(
-      'round-trips transcription model through SharedPreferences and falls back on unknown values',
+      'round-trips explicit alignmentChoice, overrides legacy keys, and falls back to Normal on unknown values',
       () async {
-        SharedPreferences.setMockInitialValues({});
+        SharedPreferences.setMockInitialValues({
+          kTranscriptionModelPref: 'fast',
+          kTranscriptionPerfPref: 'light',
+        });
         final prefs = await SharedPreferences.getInstance();
+        expect(loadAlignmentChoice(prefs), AlignmentChoice.lightFast);
 
-        await saveTranscriptionModel(prefs, TranscriptionModel.fast);
-        expect(prefs.getString(kTranscriptionModelPref), 'fast');
-        expect(loadTranscriptionModel(prefs), TranscriptionModel.fast);
+        for (final choice in AlignmentChoice.values) {
+          await saveAlignmentChoice(prefs, choice);
+          expect(prefs.getString(kAlignmentChoicePref), choice.name);
+          expect(loadAlignmentChoice(prefs), choice);
+        }
 
-        await saveTranscriptionModel(prefs, TranscriptionModel.standard);
-        expect(prefs.getString(kTranscriptionModelPref), 'standard');
-        expect(loadTranscriptionModel(prefs), TranscriptionModel.standard);
-
-        await prefs.setString(kTranscriptionModelPref, 'unknown-future-model');
-        expect(loadTranscriptionModel(prefs), TranscriptionModel.standard);
-      },
-    );
-
-    test(
-      'keeps stored light CPU value and keeps CPU budget independent of model',
-      () async {
-        SharedPreferences.setMockInitialValues({});
-        final prefs = await SharedPreferences.getInstance();
-
-        await saveTranscriptionPerformance(
-          prefs,
-          TranscriptionPerformance.light,
-        );
-        expect(prefs.getString(kTranscriptionPerfPref), 'light');
-        expect(
-          loadTranscriptionPerformance(prefs),
-          TranscriptionPerformance.light,
-        );
-        expect(loadTranscriptionModel(prefs), TranscriptionModel.standard);
-
-        await saveTranscriptionModel(prefs, TranscriptionModel.fast);
-        expect(
-          loadTranscriptionPerformance(prefs),
-          TranscriptionPerformance.light,
-        );
-        expect(loadTranscriptionModel(prefs), TranscriptionModel.fast);
+        await prefs.setString(kAlignmentChoicePref, 'future-choice');
+        expect(loadAlignmentChoice(prefs), AlignmentChoice.normal);
       },
     );
   });
 
-  group('SettingsScreen transcription controls', () {
+  group('SettingsScreen Alignment controls', () {
     testWidgets(
-      'renders model options and relabeled CPU usage options independently',
+      'renders single Alignment section with exact four choices, notes, and first-use download sizes',
       (tester) async {
-        var model = TranscriptionModel.standard;
-        var perf = TranscriptionPerformance.balanced;
+        var choice = AlignmentChoice.normal;
 
         await tester.pumpWidget(
           MaterialApp(
@@ -248,11 +504,8 @@ void main() {
                 onSwipeToFlipChanged: (_) {},
                 readAlongMode: ReadAlongMode.sentence,
                 onReadAlongModeChanged: (_) {},
-                transcriptionPerformance: perf,
-                onTranscriptionPerformanceChanged: (v) =>
-                    setState(() => perf = v),
-                transcriptionModel: model,
-                onTranscriptionModelChanged: (v) => setState(() => model = v),
+                alignmentChoice: choice,
+                onAlignmentChoiceChanged: (v) => setState(() => choice = v),
               ),
             ),
           ),
@@ -266,46 +519,62 @@ void main() {
             .first;
 
         await tester.scrollUntilVisible(
-          find.text('Fast (less accurate)'),
+          find.text('ALIGNMENT'),
           200,
           scrollable: scrollable,
         );
-
-        expect(find.text('Transcription model'), findsOneWidget);
-        expect(find.text('Standard (more accurate)'), findsOneWidget);
-        expect(find.text('Fast (less accurate)'), findsOneWidget);
-        expect(find.textContaining(';'), findsNothing);
-
-        await tester.ensureVisible(find.text('Fast (less accurate)'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Fast (less accurate)'));
-        await tester.pump();
-        expect(model, TranscriptionModel.fast);
-        expect(perf, TranscriptionPerformance.balanced);
+
+        expect(find.text('ALIGNMENT'), findsOneWidget);
+        expect(find.text('TRANSCRIPTION'), findsNothing);
+        expect(find.text('Transcription model'), findsNothing);
+        expect(find.text('CPU usage'), findsNothing);
+        expect(find.text('Low CPU'), findsNothing);
+        expect(find.text('Standard (more accurate)'), findsNothing);
+        expect(find.text('Fast (less accurate)'), findsNothing);
+        expect(find.textContaining('~161 MB'), findsOneWidget);
+        expect(find.textContaining('~104 MB'), findsOneWidget);
 
         await tester.scrollUntilVisible(
-          find.text('Low CPU'),
+          find.text('Light and fast'),
           200,
           scrollable: scrollable,
         );
-
-        expect(find.text('CPU usage'), findsOneWidget);
-        expect(find.text('Max'), findsOneWidget);
-        expect(find.text('Balanced'), findsOneWidget);
-        expect(find.text('Low CPU'), findsOneWidget);
-        expect(find.textContaining(';'), findsNothing);
-
-        await tester.ensureVisible(find.text('Low CPU'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Low CPU'));
-        await tester.pump();
-        expect(perf, TranscriptionPerformance.light);
-        expect(model, TranscriptionModel.fast);
+
+        final alignmentGroup = find.byType(RadioGroup<AlignmentChoice>);
+        for (final c in AlignmentChoice.values) {
+          expect(
+            find.descendant(of: alignmentGroup, matching: find.text(c.title)),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(of: alignmentGroup, matching: find.text(c.note)),
+            findsOneWidget,
+          );
+        }
+
+        for (final next in [
+          AlignmentChoice.fast,
+          AlignmentChoice.light,
+          AlignmentChoice.lightFast,
+          AlignmentChoice.normal,
+        ]) {
+          final option = find.descendant(
+            of: alignmentGroup,
+            matching: find.text(next.title),
+          );
+          await tester.ensureVisible(option);
+          await tester.pumpAndSettle();
+          await tester.tap(option);
+          await tester.pump();
+          expect(choice, next);
+        }
       },
     );
 
     testWidgets(
-      'keeps transcriptionModel constructor params optional for caller compatibility',
+      'keeps alignmentChoice constructor params optional with Normal default',
       (tester) async {
         await tester.pumpWidget(
           MaterialApp(
@@ -321,33 +590,26 @@ void main() {
               onSwipeToFlipChanged: (_) {},
               readAlongMode: ReadAlongMode.sentence,
               onReadAlongModeChanged: (_) {},
-              transcriptionPerformance: TranscriptionPerformance.balanced,
-              onTranscriptionPerformanceChanged: (_) {},
             ),
           ),
         );
 
-        await tester.scrollUntilVisible(
-          find.text('Standard (more accurate)'),
-          200,
+        await tester.scrollUntilVisible(find.text('Light and fast'), 200);
+        final group = tester.widget<RadioGroup<AlignmentChoice>>(
+          find.byType(RadioGroup<AlignmentChoice>),
         );
-        final group = tester.widget<RadioGroup<TranscriptionModel>>(
-          find.byType(RadioGroup<TranscriptionModel>),
-        );
-        expect(group.groupValue, TranscriptionModel.standard);
+        expect(group.groupValue, AlignmentChoice.normal);
       },
     );
 
     testWidgets(
-      'open Settings route reads live store model instead of a stale routed widget prop',
+      'open Settings route reads live store alignmentChoice instead of a stale routed widget prop',
       (tester) async {
         final store = LibraryStore(
-          storage: _EmptyLibraryStorage(),
-          transcriptionModel: TranscriptionModel.standard,
+          storage: _InMemoryLibraryStorage(),
+          alignmentChoice: AlignmentChoice.normal,
         );
         addTearDown(store.dispose);
-        activeTranscriptionPerformance.value =
-            TranscriptionPerformance.balanced;
 
         await tester.pumpWidget(
           MaterialApp(
@@ -364,14 +626,10 @@ void main() {
               onSwipeToFlipChanged: (_) {},
               readAlongMode: ReadAlongMode.sentence,
               onReadAlongModeChanged: (_) {},
-              // Deliberately static props to verify the pushed Settings route
-              // reads live store/notifier values even when LibraryScreen does
-              // not rebuild.
-              transcriptionPerformance: TranscriptionPerformance.balanced,
-              onTranscriptionPerformanceChanged: (v) =>
-                  activeTranscriptionPerformance.value = v,
-              transcriptionModel: TranscriptionModel.standard,
-              onTranscriptionModelChanged: store.setTranscriptionModel,
+              // Deliberately static prop to verify pushed Settings route
+              // rebuilds live from store.alignmentChoice.
+              alignmentChoice: AlignmentChoice.normal,
+              onAlignmentChoiceChanged: store.setAlignmentChoice,
               onOpenBook: (_) {},
             ),
           ),
@@ -389,55 +647,53 @@ void main() {
             .first;
 
         await tester.scrollUntilVisible(
-          find.text('Fast (less accurate)'),
+          find.text('Light and fast'),
           200,
           scrollable: scrollable,
         );
-        await tester.ensureVisible(find.text('Fast (less accurate)'));
+        await tester.ensureVisible(find.text('Light and fast'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Fast (less accurate)'));
+        await tester.tap(find.text('Light and fast'));
         await tester.pump();
 
-        final modelGroup = tester.widget<RadioGroup<TranscriptionModel>>(
-          find.byType(RadioGroup<TranscriptionModel>),
+        final group = tester.widget<RadioGroup<AlignmentChoice>>(
+          find.byType(RadioGroup<AlignmentChoice>),
         );
-        expect(modelGroup.groupValue, TranscriptionModel.fast);
-
-        await tester.scrollUntilVisible(
-          find.text('Low CPU'),
-          200,
-          scrollable: scrollable,
-        );
-        await tester.ensureVisible(find.text('Low CPU'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Low CPU'));
-        await tester.pump();
-
-        final perfGroup = tester.widget<RadioGroup<TranscriptionPerformance>>(
-          find.byType(RadioGroup<TranscriptionPerformance>),
-        );
-        expect(perfGroup.groupValue, TranscriptionPerformance.light);
+        expect(group.groupValue, AlignmentChoice.lightFast);
+        expect(store.alignmentChoice, AlignmentChoice.lightFast);
       },
     );
   });
 
   group('TranscriptionTaskRequest atomic payload', () {
-    test('round-trips bookId and model together and handles fallbacks', () {
-      const fastRequest = TranscriptionTaskRequest(
+    test('round-trips bookId, model, and performance together and handles legacy fallbacks', () {
+      const request = TranscriptionTaskRequest(
         bookId: 'book-42',
         model: TranscriptionModel.fast,
+        performance: TranscriptionPerformance.light,
       );
-      final decoded = TranscriptionTaskRequest.decode(fastRequest.encode());
+      final decoded = TranscriptionTaskRequest.decode(request.encode());
       expect(decoded, isNotNull);
       expect(decoded!.bookId, 'book-42');
       expect(decoded.model, TranscriptionModel.fast);
+      expect(decoded.performance, TranscriptionPerformance.light);
 
-      final unknownModel = TranscriptionTaskRequest.decode(
-        '{"bookId":"book-9","model":"future-model"}',
+      // Older JSON payloads without `performance` default to balanced.
+      final olderPayload = TranscriptionTaskRequest.decode(
+        '{"bookId":"book-7","model":"fast"}',
       );
-      expect(unknownModel, isNotNull);
-      expect(unknownModel!.bookId, 'book-9');
-      expect(unknownModel.model, TranscriptionModel.standard);
+      expect(olderPayload, isNotNull);
+      expect(olderPayload!.bookId, 'book-7');
+      expect(olderPayload.model, TranscriptionModel.fast);
+      expect(olderPayload.performance, TranscriptionPerformance.balanced);
+
+      final unknownFields = TranscriptionTaskRequest.decode(
+        '{"bookId":"book-9","model":"future-model","performance":"future-perf"}',
+      );
+      expect(unknownFields, isNotNull);
+      expect(unknownFields!.bookId, 'book-9');
+      expect(unknownFields.model, TranscriptionModel.standard);
+      expect(unknownFields.performance, TranscriptionPerformance.balanced);
 
       final legacy = TranscriptionTaskRequest.decode(
         null,
@@ -446,6 +702,7 @@ void main() {
       expect(legacy, isNotNull);
       expect(legacy!.bookId, 'legacy-book');
       expect(legacy.model, TranscriptionModel.standard);
+      expect(legacy.performance, TranscriptionPerformance.balanced);
 
       expect(TranscriptionTaskRequest.decode(null), isNull);
       expect(TranscriptionTaskRequest.decode('not-json'), isNull);
@@ -453,12 +710,12 @@ void main() {
     });
   });
 
-  group('LibraryStore alignment model snapshot, overrides, and Android handoff', () {
+  group('LibraryStore alignment snapshot, overrides, and Android handoff', () {
     late Directory temp;
     late LibraryStorage storage;
 
     setUp(() async {
-      temp = await Directory.systemTemp.createTemp('inkecho-model-job-test-');
+      temp = await Directory.systemTemp.createTemp('inkecho-choice-job-test-');
       storage = LibraryStorage(root: Directory('${temp.path}/Books'));
     });
 
@@ -488,7 +745,7 @@ void main() {
     }
 
     test(
-      'snapshots active model synchronously and applies changes to the next job',
+      'snapshots both model and performance synchronously and applies changes to the next job',
       () async {
         final gate1 = Completer<void>();
         final service = _RecordingAlignmentService(
@@ -497,21 +754,28 @@ void main() {
         );
         final store = LibraryStore(
           alignment: service,
-          transcriptionModel: TranscriptionModel.fast,
+          alignmentChoice: AlignmentChoice.lightFast,
         );
         addTearDown(store.dispose);
         final book = await addBook(store);
 
         final firstJob = store.startAlignment(book);
-        // Flip the global setting synchronously before any async step resolves.
-        store.setTranscriptionModel(TranscriptionModel.standard);
+        // Flip the global choice synchronously before any async step resolves.
+        store.setAlignmentChoice(AlignmentChoice.normal);
 
         expect(firstJob.model, TranscriptionModel.fast);
+        expect(firstJob.performance, TranscriptionPerformance.light);
         gate1.complete();
         await firstJob.stream.drain<void>();
         await Future<void>.delayed(Duration.zero);
 
-        expect(service.requestedModels, [TranscriptionModel.fast]);
+        expect(service.calls, [
+          (
+            bookId: 'book-1',
+            model: TranscriptionModel.fast,
+            performance: TranscriptionPerformance.light,
+          ),
+        ]);
         expect(
           (await store.loadAlignment(store.latestBook(book)))!.modelIdentifier,
           TranscriptionModel.fast.modelIdentifier,
@@ -519,39 +783,52 @@ void main() {
 
         final secondJob = store.startAlignment(book);
         expect(secondJob.model, TranscriptionModel.standard);
+        expect(secondJob.performance, TranscriptionPerformance.balanced);
         await secondJob.stream.drain<void>();
         await Future<void>.delayed(Duration.zero);
 
-        expect(service.requestedModels, [
-          TranscriptionModel.fast,
-          TranscriptionModel.standard,
+        expect(service.calls, [
+          (
+            bookId: 'book-1',
+            model: TranscriptionModel.fast,
+            performance: TranscriptionPerformance.light,
+          ),
+          (
+            bookId: 'book-1',
+            model: TranscriptionModel.standard,
+            performance: TranscriptionPerformance.balanced,
+          ),
         ]);
       },
     );
 
     test(
-      'one-off Standard override does not change global Fast setting',
+      'one-off Re-align with Normal override does not change global Fast/Light setting',
       () async {
         final service = _RecordingAlignmentService(storage: storage);
         final store = LibraryStore(
           alignment: service,
-          transcriptionModel: TranscriptionModel.fast,
+          alignmentChoice: AlignmentChoice.fast,
         );
         addTearDown(store.dispose);
         final book = await addBook(store);
 
-        final job = store.startAlignment(
-          book,
-          model: TranscriptionModel.standard,
-        );
+        final job = store.startAlignment(book, choice: AlignmentChoice.normal);
         expect(job.model, TranscriptionModel.standard);
-        expect(store.transcriptionModel, TranscriptionModel.fast);
+        expect(job.performance, TranscriptionPerformance.balanced);
+        expect(store.alignmentChoice, AlignmentChoice.fast);
 
         await job.stream.drain<void>();
         await Future<void>.delayed(Duration.zero);
 
-        expect(service.requestedModels, [TranscriptionModel.standard]);
-        expect(store.transcriptionModel, TranscriptionModel.fast);
+        expect(service.calls, [
+          (
+            bookId: 'book-1',
+            model: TranscriptionModel.standard,
+            performance: TranscriptionPerformance.balanced,
+          ),
+        ]);
+        expect(store.alignmentChoice, AlignmentChoice.fast);
         expect(
           (await store.loadAlignment(store.latestBook(book)))!.modelIdentifier,
           TranscriptionModel.standard.modelIdentifier,
@@ -569,7 +846,7 @@ void main() {
         );
         final store = LibraryStore(
           alignment: service,
-          transcriptionModel: TranscriptionModel.fast,
+          alignmentChoice: AlignmentChoice.lightFast,
         );
         addTearDown(store.dispose);
         final book = await addBook(store);
@@ -577,24 +854,31 @@ void main() {
         final first = store.startAlignment(book);
         final duplicate = store.startAlignment(
           book,
-          model: TranscriptionModel.standard,
+          choice: AlignmentChoice.normal,
         );
 
         expect(identical(duplicate, first), isTrue);
         expect(duplicate.model, TranscriptionModel.fast);
+        expect(duplicate.performance, TranscriptionPerformance.light);
         expect(store.isAudioBusy(book.id), isTrue);
 
         gate.complete();
         await first.stream.drain<void>();
         await Future<void>.delayed(Duration.zero);
 
-        expect(service.requestedModels, [TranscriptionModel.fast]);
+        expect(service.calls, [
+          (
+            bookId: 'book-1',
+            model: TranscriptionModel.fast,
+            performance: TranscriptionPerformance.light,
+          ),
+        ]);
         expect(store.isAudioBusy(book.id), isFalse);
       },
     );
 
     test(
-      'serializes Android foreground service ownership, emits waiting stage, and writes atomic requests',
+      'serializes Android foreground service ownership and snapshots model + performance for queued jobs',
       () async {
         final service = _RecordingAlignmentService(storage: storage);
         final firstEntered = Completer<void>();
@@ -628,7 +912,7 @@ void main() {
 
         final store = LibraryStore(
           alignment: service,
-          transcriptionModel: TranscriptionModel.fast,
+          alignmentChoice: AlignmentChoice.fast,
           foregroundTaskClient: client,
           androidServicePollInterval: const Duration(milliseconds: 10),
         );
@@ -640,21 +924,22 @@ void main() {
         final jobA = store.startAlignment(bookA);
         final jobB = store.startAlignment(
           bookB,
-          model: TranscriptionModel.standard,
+          choice: AlignmentChoice.light,
         );
         final jobBStages = <String>[jobB.lastStage.label];
         final subB = jobB.stream.listen((s) => jobBStages.add(s.label));
         addTearDown(subB.cancel);
 
         // Mutating global setting while jobs are active/queued must not alter
-        // either job's snapshotted model.
-        store.setTranscriptionModel(TranscriptionModel.standard);
+        // either job's snapshotted model or performance.
+        store.setAlignmentChoice(AlignmentChoice.normal);
 
         await firstEntered.future;
         await Future<void>.delayed(const Duration(milliseconds: 20));
         expect(observedRequests, hasLength(1));
         expect(observedRequests.single.bookId, 'book-a');
         expect(observedRequests.single.model, TranscriptionModel.fast);
+        expect(observedRequests.single.performance, TranscriptionPerformance.max);
         expect(jobBStages, contains('Waiting for another alignment…'));
 
         releaseFirst.complete();
@@ -666,23 +951,24 @@ void main() {
 
         expect(client.maxConcurrentStarts, 1);
         expect(service.calls, isEmpty);
-        expect(observedRequests.map((r) => (r.bookId, r.model)).toList(), [
-          ('book-a', TranscriptionModel.fast),
-          ('book-b', TranscriptionModel.standard),
-        ]);
         expect(
-          (await store.loadAlignment(store.latestBook(bookA)))!.modelIdentifier,
-          TranscriptionModel.fast.modelIdentifier,
-        );
-        expect(
-          (await store.loadAlignment(store.latestBook(bookB)))!.modelIdentifier,
-          TranscriptionModel.standard.modelIdentifier,
+          observedRequests
+              .map((r) => (r.bookId, r.model, r.performance))
+              .toList(),
+          [
+            ('book-a', TranscriptionModel.fast, TranscriptionPerformance.max),
+            (
+              'book-b',
+              TranscriptionModel.standard,
+              TranscriptionPerformance.light,
+            ),
+          ],
         );
       },
     );
 
     test(
-      'saveData returning false skips startService and keeps inline fallback inside the Android queue with immutable job.model',
+      'saveData returning false skips startService and keeps inline fallback inside the Android queue with immutable model and performance',
       () async {
         final inlineGate = Completer<void>();
         final service = _RecordingAlignmentService(
@@ -691,6 +977,7 @@ void main() {
         );
         var saveAttempts = 0;
         final secondStarted = Completer<void>();
+        final observedRequests = <TranscriptionTaskRequest>[];
 
         final client = _FakeForegroundTaskClient(
           saveDataHandler: (key, value) async {
@@ -699,6 +986,7 @@ void main() {
           },
           startServiceHandler: (c, raw) async {
             final req = TranscriptionTaskRequest.decode(raw)!;
+            observedRequests.add(req);
             secondStarted.complete();
             unawaited(() async {
               final book = (await storage.find(req.bookId))!;
@@ -719,7 +1007,7 @@ void main() {
 
         final store = LibraryStore(
           alignment: service,
-          transcriptionModel: TranscriptionModel.fast,
+          alignmentChoice: AlignmentChoice.lightFast,
           foregroundTaskClient: client,
           androidServicePollInterval: const Duration(milliseconds: 10),
         );
@@ -731,15 +1019,19 @@ void main() {
         final jobA = store.startAlignment(bookA);
         final jobB = store.startAlignment(
           bookB,
-          model: TranscriptionModel.standard,
+          choice: AlignmentChoice.normal,
         );
-        store.setTranscriptionModel(TranscriptionModel.standard);
+        store.setAlignmentChoice(AlignmentChoice.fast);
 
         // Wait for bookA's saveData(false) -> inline fallback to enter alignBook.
         await Future<void>.delayed(const Duration(milliseconds: 20));
         expect(client.startCalls, 0);
         expect(service.calls, [
-          (bookId: 'book-save-fail', model: TranscriptionModel.fast),
+          (
+            bookId: 'book-save-fail',
+            model: TranscriptionModel.fast,
+            performance: TranscriptionPerformance.light,
+          ),
         ]);
         // Book B must stay queued while Book A's inline fallback holds the slot.
         expect(secondStarted.isCompleted, isFalse);
@@ -755,18 +1047,22 @@ void main() {
         expect(jobB.failed, isFalse);
         expect(client.startCalls, 1);
         expect(
-          (await store.loadAlignment(store.latestBook(bookA)))!.modelIdentifier,
-          TranscriptionModel.fast.modelIdentifier,
-        );
-        expect(
-          (await store.loadAlignment(store.latestBook(bookB)))!.modelIdentifier,
-          TranscriptionModel.standard.modelIdentifier,
+          observedRequests
+              .map((r) => (r.bookId, r.model, r.performance))
+              .toList(),
+          [
+            (
+              'book-queued',
+              TranscriptionModel.standard,
+              TranscriptionPerformance.balanced,
+            ),
+          ],
         );
       },
     );
 
     test(
-      'startService failure falls back inline with immutable job.model',
+      'startService failure falls back inline with immutable model and performance',
       () async {
         final service = _RecordingAlignmentService(storage: storage);
         final client = _FakeForegroundTaskClient(
@@ -775,7 +1071,7 @@ void main() {
         );
         final store = LibraryStore(
           alignment: service,
-          transcriptionModel: TranscriptionModel.fast,
+          alignmentChoice: AlignmentChoice.light,
           foregroundTaskClient: client,
           androidServicePollInterval: const Duration(milliseconds: 10),
         );
@@ -783,14 +1079,18 @@ void main() {
 
         final book = await addBook(store, id: 'book-start-fail');
         final job = store.startAlignment(book);
-        store.setTranscriptionModel(TranscriptionModel.standard);
+        store.setAlignmentChoice(AlignmentChoice.fast);
 
         await job.stream.drain<void>();
         await Future<void>.delayed(Duration.zero);
 
         expect(job.failed, isFalse);
         expect(service.calls, [
-          (bookId: 'book-start-fail', model: TranscriptionModel.fast),
+          (
+            bookId: 'book-start-fail',
+            model: TranscriptionModel.standard,
+            performance: TranscriptionPerformance.light,
+          ),
         ]);
       },
     );
@@ -805,7 +1105,6 @@ void main() {
             unawaited(() async {
               await Future<void>.delayed(const Duration(milliseconds: 5));
               if (req.bookId == 'book-err') {
-                // Also covers null bookId errors from onStart/onDestroy.
                 c.emitToMain({
                   'event': 'error',
                   'bookId': null,
@@ -831,7 +1130,7 @@ void main() {
 
         final store = LibraryStore(
           alignment: service,
-          transcriptionModel: TranscriptionModel.fast,
+          alignmentChoice: AlignmentChoice.fast,
           foregroundTaskClient: client,
           androidServicePollInterval: const Duration(milliseconds: 10),
         );
@@ -843,7 +1142,7 @@ void main() {
         final jobErr = store.startAlignment(bookErr);
         final jobNext = store.startAlignment(
           bookNext,
-          model: TranscriptionModel.standard,
+          choice: AlignmentChoice.normal,
         );
 
         await expectLater(
@@ -881,7 +1180,6 @@ void main() {
             unawaited(() async {
               await Future<void>.delayed(const Duration(milliseconds: 5));
               if (req.bookId == 'book-killed') {
-                // Simulate OS process death: service stops with no done/error.
                 c.running = false;
                 c.activeStarts--;
                 return;
@@ -904,7 +1202,7 @@ void main() {
 
         final store = LibraryStore(
           alignment: service,
-          transcriptionModel: TranscriptionModel.fast,
+          alignmentChoice: AlignmentChoice.fast,
           foregroundTaskClient: client,
           androidServicePollInterval: const Duration(milliseconds: 10),
         );
@@ -916,7 +1214,7 @@ void main() {
         final jobKilled = store.startAlignment(bookKilled);
         final jobAfter = store.startAlignment(
           bookAfter,
-          model: TranscriptionModel.standard,
+          choice: AlignmentChoice.normal,
         );
 
         await expectLater(
@@ -955,8 +1253,6 @@ void main() {
           isRunningHandler: (c) async {
             if (!c.running) return false;
             pollCount++;
-            // Poll 1 throws, poll 2 returns true (resets miss count),
-            // poll 3 throws again, poll 4 returns true (still alive).
             if (pollCount == 1 || pollCount == 3) {
               throw StateError('transient binder error');
             }
@@ -987,7 +1283,7 @@ void main() {
 
         final store = LibraryStore(
           alignment: service,
-          transcriptionModel: TranscriptionModel.fast,
+          alignmentChoice: AlignmentChoice.fast,
           foregroundTaskClient: client,
           androidServicePollInterval: const Duration(milliseconds: 10),
         );
@@ -1002,7 +1298,6 @@ void main() {
         expect(service.calls, isEmpty);
         expect(pollCount, greaterThanOrEqualTo(4));
 
-        // Now verify two consecutive isRunningService exceptions fail the job.
         var failPolls = 0;
         final failingClient = _FakeForegroundTaskClient(
           isRunningHandler: (c) async {
@@ -1013,7 +1308,7 @@ void main() {
         );
         final failingStore = LibraryStore(
           alignment: service,
-          transcriptionModel: TranscriptionModel.fast,
+          alignmentChoice: AlignmentChoice.fast,
           foregroundTaskClient: failingClient,
           androidServicePollInterval: const Duration(milliseconds: 10),
         );
@@ -1036,6 +1331,281 @@ void main() {
         expect(jobFail.failed, isTrue);
         expect(failPolls, greaterThanOrEqualTo(2));
         expect(service.calls, isEmpty);
+      },
+    );
+  });
+
+  group('ReaderScreen alignment actions and Re-align with Normal', () {
+    late _InMemoryLibraryStorage storage;
+
+    setUp(() {
+      storage = _InMemoryLibraryStorage();
+    });
+
+    tearDown(() {
+      storage.cleanUp();
+    });
+
+    Future<StoredBook> seedBook({
+      required String id,
+      String? alignmentModelIdentifier,
+    }) async {
+      String? alignmentPath;
+      final bookStub = StoredBook(
+        id: id,
+        title: 'Reader Book',
+        author: 'Author',
+        segments: const [
+          TextSegment(id: 'seg-1', title: 'Chapter 1', text: 'Hello world.'),
+        ],
+        audioPath: '/virtual/$id/audiobook.m4b',
+        addedAt: DateTime.utc(2026),
+      );
+      if (alignmentModelIdentifier != null) {
+        final map = AlignmentMap(
+          words: const [
+            WordAnchor(
+              segmentId: 'seg-1',
+              wordIndex: 0,
+              startSeconds: 0.0,
+              endSeconds: 0.5,
+              audioIndex: 0,
+              confidence: 1.0,
+            ),
+          ],
+          sentences: const [],
+          audioWordStarts: const [0.0],
+          createdAt: DateTime.utc(2026),
+          modelIdentifier: alignmentModelIdentifier,
+        );
+        alignmentPath = await storage.writeAlignment(bookStub, map);
+      }
+      final book = bookStub.copyWith(alignmentPath: alignmentPath);
+      await storage.save(book);
+      return book;
+    }
+
+    Future<void> openOverflow(WidgetTester tester) async {
+      final size = tester.getSize(find.byType(ReaderScreen));
+      await tester.tapAt(Offset(size.width / 2, size.height / 2));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('More options'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets(
+      'Fast setting shows saved-choice Re-align and explicit Re-align with Normal without changing saved setting',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(412, 915));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final service = _RecordingAlignmentService(storage: storage);
+        final store = LibraryStore(
+          alignment: service,
+          alignmentChoice: AlignmentChoice.fast,
+        );
+        final player = _NoopPlayer();
+        addTearDown(() {
+          store.dispose();
+          player.dispose();
+        });
+        final book = await seedBook(
+          id: 'fast-aligned',
+          alignmentModelIdentifier: TranscriptionModel.fastModelIdentifier,
+        );
+        await store.load();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: ReaderScreen(
+              store: store,
+              book: book,
+              player: player,
+              pageTurnMode: PageTurnMode.none,
+              wordsPerPageOverride: 100,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await openOverflow(tester);
+        expect(find.text('Re-align audio with text'), findsOneWidget);
+        expect(find.text('Re-align with Normal'), findsOneWidget);
+        expect(find.text('Re-align with Standard'), findsNothing);
+
+        await tester.tap(find.text('Re-align with Normal'));
+        await tester.pumpAndSettle();
+
+        expect(service.calls, [
+          (
+            bookId: 'fast-aligned',
+            model: TranscriptionModel.standard,
+            performance: TranscriptionPerformance.balanced,
+          ),
+        ]);
+        expect(store.alignmentChoice, AlignmentChoice.fast);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'Light setting omits redundant Re-align with Normal on a base.en map, and shows both on a fast map',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(412, 915));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final service = _RecordingAlignmentService(storage: storage);
+        final store = LibraryStore(
+          alignment: service,
+          alignmentChoice: AlignmentChoice.light,
+        );
+        final player = _NoopPlayer();
+        addTearDown(() {
+          store.dispose();
+          player.dispose();
+        });
+        final baseBook = await seedBook(
+          id: 'light-aligned-base',
+          alignmentModelIdentifier: TranscriptionModel.standardModelIdentifier,
+        );
+        await store.load();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: ReaderScreen(
+              key: const ValueKey('light-base'),
+              store: store,
+              book: baseBook,
+              player: player,
+              pageTurnMode: PageTurnMode.none,
+              wordsPerPageOverride: 100,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await openOverflow(tester);
+        expect(find.text('Re-align audio with text'), findsOneWidget);
+        expect(find.text('Re-align with Normal'), findsNothing);
+
+        await tester.tap(find.text('Re-align audio with text'));
+        await tester.pumpAndSettle();
+
+        expect(service.calls, [
+          (
+            bookId: 'light-aligned-base',
+            model: TranscriptionModel.standard,
+            performance: TranscriptionPerformance.light,
+          ),
+        ]);
+        expect(store.alignmentChoice, AlignmentChoice.light);
+
+        // When current map is from the fast model under Light setting, offer
+        // both saved-choice Re-align and explicit Re-align with Normal.
+        final fastMapBook = await seedBook(
+          id: 'light-aligned-fast',
+          alignmentModelIdentifier: TranscriptionModel.fastModelIdentifier,
+        );
+        await store.load();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: ReaderScreen(
+              key: const ValueKey('light-fast'),
+              store: store,
+              book: fastMapBook,
+              player: player,
+              pageTurnMode: PageTurnMode.none,
+              wordsPerPageOverride: 100,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await openOverflow(tester);
+        expect(find.text('Re-align audio with text'), findsOneWidget);
+        expect(find.text('Re-align with Normal'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'Normal setting shows Re-align with Normal only when current map is from a fast model',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(412, 915));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final service = _RecordingAlignmentService(storage: storage);
+        final store = LibraryStore(
+          alignment: service,
+          alignmentChoice: AlignmentChoice.normal,
+        );
+        final player = _NoopPlayer();
+        addTearDown(() {
+          store.dispose();
+          player.dispose();
+        });
+
+        // Fast-aligned book under Normal setting -> shows Re-align with Normal.
+        final fastMapBook = await seedBook(
+          id: 'normal-over-fast',
+          alignmentModelIdentifier: TranscriptionModel.appleFastModelIdentifier,
+        );
+        await store.load();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: ReaderScreen(
+              key: const ValueKey('fast-map'),
+              store: store,
+              book: fastMapBook,
+              player: player,
+              pageTurnMode: PageTurnMode.none,
+              wordsPerPageOverride: 100,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await openOverflow(tester);
+        expect(find.text('Re-align with Normal'), findsOneWidget);
+        expect(find.text('Re-align audio with text'), findsNothing);
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+
+        // Standard-aligned book under Normal setting -> shows only Re-align audio with text.
+        final stdMapBook = await seedBook(
+          id: 'normal-over-std',
+          alignmentModelIdentifier: TranscriptionModel.standardModelIdentifier,
+        );
+        await store.load();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: ReaderScreen(
+              key: const ValueKey('std-map'),
+              store: store,
+              book: stdMapBook,
+              player: player,
+              pageTurnMode: PageTurnMode.none,
+              wordsPerPageOverride: 100,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await openOverflow(tester);
+        expect(find.text('Re-align audio with text'), findsOneWidget);
+        expect(find.text('Re-align with Normal'), findsNothing);
+
+        await tester.pumpWidget(const SizedBox.shrink());
       },
     );
   });

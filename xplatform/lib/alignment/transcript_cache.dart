@@ -33,6 +33,8 @@ class TranscriptCache {
   // (`sherpa-onnx-whisper-base.en-int8`) caches.
   static const _version = 2;
   static const appleStandardModelIdentifier = 'openai_whisper-base.en';
+  static const appleFastModelIdentifier =
+      TranscriptionModel.appleFastModelIdentifier;
   final Directory? directory;
 
   const TranscriptCache({this.directory});
@@ -65,12 +67,17 @@ class TranscriptCache {
 
   /// Reads the cached transcript for [audioHash] and [modelIdentifier].
   ///
-  /// Only [TranscriptionModel.standard] falls back beyond its exact keyed
-  /// file: first to a legacy unkeyed `<audioHash>.json` file (omitted or
-  /// matching standard ID), then to an explicitly tagged Apple base.en
-  /// (`openai_whisper-base.en`) transcript from an imported sync backup
-  /// (keyed or legacy SHA-only), retaining that transcript's original ID.
-  /// Fast mode never reads standard, Apple, or legacy unkeyed caches.
+  /// - [TranscriptionModel.standard] falls back beyond its exact keyed file:
+  ///   first to a legacy unkeyed `<audioHash>.json` file (omitted or matching
+  ///   standard ID), then to an explicitly tagged Apple base.en
+  ///   (`openai_whisper-base.en`) transcript from an imported sync backup
+  ///   (keyed or legacy SHA-only), retaining that transcript's original ID.
+  ///   Standard never reads fast caches.
+  /// - [TranscriptionModel.fast] falls back beyond its exact keyed file only
+  ///   to an explicitly tagged Apple tiny.en (`openai_whisper-tiny.en`)
+  ///   transcript from an imported sync backup (keyed or legacy SHA-only),
+  ///   retaining that transcript's original ID. Fast never reads standard,
+  ///   Apple base.en, or untagged legacy caches.
   Future<AudioTranscript?> read(
     String audioHash, {
     String modelIdentifier = TranscriptionModel.standardModelIdentifier,
@@ -84,6 +91,24 @@ class TranscriptCache {
       rejectMismatchedModel: true,
     );
     if (exact != null) return exact;
+
+    if (modelIdentifier == TranscriptionModel.fastModelIdentifier) {
+      final appleFastKeyed = await _readFile(
+        _keyedFile(cache, audioHash, appleFastModelIdentifier),
+        expectedModelIdentifier: appleFastModelIdentifier,
+        fallbackModelIdentifier: appleFastModelIdentifier,
+        rejectMismatchedModel: true,
+      );
+      if (appleFastKeyed != null) return appleFastKeyed;
+
+      final legacy = _legacyFile(cache, audioHash);
+      return _readFile(
+        legacy,
+        expectedModelIdentifier: appleFastModelIdentifier,
+        fallbackModelIdentifier: TranscriptionModel.standardModelIdentifier,
+        rejectMismatchedModel: true,
+      );
+    }
 
     if (modelIdentifier != TranscriptionModel.standardModelIdentifier) {
       return null;

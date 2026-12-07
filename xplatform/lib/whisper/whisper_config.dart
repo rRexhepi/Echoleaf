@@ -73,9 +73,23 @@ class WhisperConfig {
   /// Each worker holds ~270 MB of int8 weights; the per-platform
   /// strategies budget cores and RAM against that.
   factory WhisperConfig.forLevel(TranscriptionPerformance level) =>
-      (Platform.isAndroid || Platform.isIOS)
-          ? _mobileForLevel(level)
-          : _desktopForLevel(level);
+      WhisperConfig.forHostSpecs(
+        level: level,
+        isMobile: Platform.isAndroid || Platform.isIOS,
+        cores: Platform.numberOfProcessors,
+        totalRamMb: _detectTotalRamMb(),
+      );
+
+  /// Pure sizing helper for a given host profile (used by [forLevel] and
+  /// device-budget tests such as a 4-core, 3 GB older phone).
+  factory WhisperConfig.forHostSpecs({
+    required TranscriptionPerformance level,
+    required bool isMobile,
+    required int cores,
+    int? totalRamMb,
+  }) => isMobile
+      ? _mobileForLevel(level, cores: cores, totalRamMb: totalRamMb)
+      : _desktopForLevel(level, cores: cores, totalRamMb: totalRamMb);
 
   static TranscriptionPerformance get defaultForHost =>
       (Platform.isAndroid || Platform.isIOS)
@@ -86,9 +100,11 @@ class WhisperConfig {
   /// throttle under sustained load and the OS is hostile to apps that
   /// peg every core. ONNX Runtime tops out at 4 intra-op threads, so
   /// extra cores beyond `workers × 4` are wasted anyway.
-  static WhisperConfig _mobileForLevel(TranscriptionPerformance level) {
-    final cores = Platform.numberOfProcessors;
-    final totalRamMb = _detectTotalRamMb();
+  static WhisperConfig _mobileForLevel(
+    TranscriptionPerformance level, {
+    required int cores,
+    required int? totalRamMb,
+  }) {
     switch (level) {
       case TranscriptionPerformance.max:
         final canMultiWorker = cores >= 6 &&
@@ -117,9 +133,11 @@ class WhisperConfig {
 
   /// Workers cap at 4 — beyond that ORT contention and L3 thrash eat
   /// the parallelism win.
-  static WhisperConfig _desktopForLevel(TranscriptionPerformance level) {
-    final cores = Platform.numberOfProcessors;
-    final totalRamMb = _detectTotalRamMb();
+  static WhisperConfig _desktopForLevel(
+    TranscriptionPerformance level, {
+    required int cores,
+    required int? totalRamMb,
+  }) {
     switch (level) {
       case TranscriptionPerformance.max:
         final workersByCores = ((cores / 4).floor()).clamp(1, 4);

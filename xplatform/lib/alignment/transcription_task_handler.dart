@@ -7,24 +7,35 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import '../persistence/library_storage.dart';
 import '../whisper/transcription_model.dart';
+import '../whisper/whisper_config.dart';
 import 'alignment_service.dart';
 
 /// Single key carrying the atomic JSON-encoded [TranscriptionTaskRequest] into
 /// the Android foreground service isolate via [FlutterForegroundTask]'s store.
 const kTranscriptionRequestTaskKey = 'transcriptionRequest';
 
-/// Atomic book + model handoff for a single Android foreground alignment job.
+/// Atomic book + model + performance handoff for a single Android foreground
+/// alignment job.
 class TranscriptionTaskRequest {
-  const TranscriptionTaskRequest({required this.bookId, required this.model});
+  const TranscriptionTaskRequest({
+    required this.bookId,
+    required this.model,
+    this.performance = TranscriptionPerformance.balanced,
+  });
 
   final String bookId;
   final TranscriptionModel model;
+  final TranscriptionPerformance performance;
 
-  String encode() => jsonEncode({'bookId': bookId, 'model': model.name});
+  String encode() => jsonEncode({
+    'bookId': bookId,
+    'model': model.name,
+    'performance': performance.name,
+  });
 
   /// Decodes an atomic request from [kTranscriptionRequestTaskKey], falling
-  /// back to a legacy [legacyBookId] (with [TranscriptionModel.standard]) if
-  /// an older key is present.
+  /// back to a legacy [legacyBookId] (with [TranscriptionModel.standard] and
+  /// [TranscriptionPerformance.balanced]) if an older key is present.
   static TranscriptionTaskRequest? decode(String? raw, {String? legacyBookId}) {
     if (raw != null && raw.isNotEmpty) {
       try {
@@ -32,11 +43,16 @@ class TranscriptionTaskRequest {
         if (decoded is Map<String, dynamic>) {
           final bookId = decoded['bookId'];
           final modelRaw = decoded['model'];
+          final perfRaw = decoded['performance'];
           if (bookId is String && bookId.isNotEmpty) {
             return TranscriptionTaskRequest(
               bookId: bookId,
               model: TranscriptionModel.parse(
                 modelRaw is String ? modelRaw : null,
+              ),
+              performance: TranscriptionPerformanceCodec.parse(
+                perfRaw is String ? perfRaw : null,
+                fallback: TranscriptionPerformance.balanced,
               ),
             );
           }
@@ -47,6 +63,7 @@ class TranscriptionTaskRequest {
       return TranscriptionTaskRequest(
         bookId: legacyBookId,
         model: TranscriptionModel.standard,
+        performance: TranscriptionPerformance.balanced,
       );
     }
     return null;
@@ -104,7 +121,11 @@ class _TranscriptionTaskHandler extends TaskHandler {
       final service = AlignmentService(storage: storage);
       _service = service;
       _sub = service
-          .alignBook(book, model: request.model)
+          .alignBook(
+            book,
+            model: request.model,
+            performance: request.performance,
+          )
           .listen(
             (stage) {
               final pct = stage.fraction == null

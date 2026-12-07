@@ -12,6 +12,7 @@ import 'package:ink_and_echo/formats/audio_format_probe.dart';
 import 'package:ink_and_echo/import/ebook_importer.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/state/library_store.dart';
+import 'package:ink_and_echo/whisper/alignment_choice.dart';
 import 'package:ink_and_echo/whisper/transcription_model.dart';
 
 final fixture = File(
@@ -590,6 +591,69 @@ void main() {
               .toList(),
           throwsA(isA<StateError>()),
         );
+      },
+    );
+
+    test(
+      'restoring Apple tiny.en backup caches under Apple ID for Fast and Light and fast reuse, while Normal does not',
+      () async {
+        final book = await addBook(segments: changedSegments);
+        final audioHash = await audioSha256(File(book.audioPath!));
+        final appleFastData = fixtureJson();
+        (appleFastData['transcript'] as Map<String, dynamic>)['modelIdentifier'] =
+            TranscriptCache.appleFastModelIdentifier;
+        (appleFastData['alignment'] as Map<String, dynamic>)['modelIdentifier'] =
+            TranscriptCache.appleFastModelIdentifier;
+
+        final restored = await store.importSyncBackup(
+          book,
+          await writeBackup(appleFastData),
+        );
+        expect(
+          restored.map.modelIdentifier,
+          TranscriptCache.appleFastModelIdentifier,
+        );
+        expect(
+          File(
+            '${cacheDirectory.path}/$audioHash-${TranscriptCache.appleFastModelIdentifier}.json',
+          ).existsSync(),
+          isTrue,
+        );
+
+        // Fast and Light and fast both reuse the restored Apple tiny.en cache
+        // and preserve its actual model identifier.
+        for (final choice in [AlignmentChoice.fast, AlignmentChoice.lightFast]) {
+          final stages = await alignment
+              .alignBook(
+                restored.book,
+                model: choice.model,
+                performance: choice.performance,
+              )
+              .toList();
+          expect(
+            stages.any((s) => s.label.startsWith('Loaded cached transcript')),
+            isTrue,
+          );
+          final saved = await storage.loadAlignment(restored.book);
+          expect(
+            saved!.modelIdentifier,
+            TranscriptCache.appleFastModelIdentifier,
+          );
+        }
+
+        // Normal and Light must never pick the fast Apple cache.
+        for (final choice in [AlignmentChoice.normal, AlignmentChoice.light]) {
+          await expectLater(
+            alignment
+                .alignBook(
+                  restored.book,
+                  model: choice.model,
+                  performance: choice.performance,
+                )
+                .toList(),
+            throwsA(isA<StateError>()),
+          );
+        }
       },
     );
 

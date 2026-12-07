@@ -9,6 +9,7 @@ enum TranscriptionModel {
   standard(
     modelIdentifier: standardModelIdentifier,
     modelName: 'base.en',
+    approximateDownloadMb: 161,
     directoryName: 'sherpa_onnx_whisper_base_en',
     huggingFaceRoot:
         'https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en/resolve/main',
@@ -22,6 +23,7 @@ enum TranscriptionModel {
   fast(
     modelIdentifier: fastModelIdentifier,
     modelName: 'tiny.en',
+    approximateDownloadMb: 104,
     directoryName: 'sherpa_onnx_whisper_tiny_en',
     huggingFaceRoot:
         'https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny.en/resolve/main',
@@ -32,10 +34,12 @@ enum TranscriptionModel {
 
   static const standardModelIdentifier = 'sherpa-onnx-whisper-base.en-int8';
   static const fastModelIdentifier = 'sherpa-onnx-whisper-tiny.en-int8';
+  static const appleFastModelIdentifier = 'openai_whisper-tiny.en';
 
   const TranscriptionModel({
     required this.modelIdentifier,
     required this.modelName,
+    required this.approximateDownloadMb,
     required this.directoryName,
     required this.huggingFaceRoot,
     required this.encoderFileName,
@@ -49,6 +53,17 @@ enum TranscriptionModel {
 
   /// Short Whisper model name used in download status labels.
   final String modelName;
+
+  /// Approximate one-time download size in MB, shown before first use.
+  final int approximateDownloadMb;
+
+  /// Human-readable one-time download size label, e.g. `~161 MB`.
+  String get downloadSizeLabel => '~$approximateDownloadMb MB';
+
+  /// True when [identifier] belongs to the fast model on either platform.
+  static bool isFastModelIdentifier(String? identifier) =>
+      identifier == fastModelIdentifier ||
+      identifier == appleFastModelIdentifier;
 
   /// Subdirectory under Application Support where the model files live.
   /// [standard] keeps the pre-existing `sherpa_onnx_whisper_base_en` name

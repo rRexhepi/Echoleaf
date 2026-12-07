@@ -9,8 +9,8 @@ import '../reader/page_turn_mode.dart';
 import '../reader/read_along_tracker.dart';
 import '../reader/reader_settings.dart';
 import '../theme.dart';
+import '../whisper/alignment_choice.dart';
 import '../whisper/transcription_model.dart';
-import '../whisper/whisper_config.dart';
 import '../widgets/app_header.dart';
 import '../widgets/app_list.dart';
 import '../widgets/app_scaffold.dart';
@@ -38,11 +38,8 @@ class SettingsScreen extends StatelessWidget {
   final ValueChanged<bool> onSwipeToFlipChanged;
   final ReadAlongMode readAlongMode;
   final ValueChanged<ReadAlongMode> onReadAlongModeChanged;
-  final TranscriptionPerformance transcriptionPerformance;
-  final ValueChanged<TranscriptionPerformance>
-      onTranscriptionPerformanceChanged;
-  final TranscriptionModel transcriptionModel;
-  final ValueChanged<TranscriptionModel>? onTranscriptionModelChanged;
+  final AlignmentChoice alignmentChoice;
+  final ValueChanged<AlignmentChoice>? onAlignmentChoiceChanged;
   final ExternalUrlLauncher urlLauncher;
 
   const SettingsScreen({
@@ -57,10 +54,8 @@ class SettingsScreen extends StatelessWidget {
     required this.onSwipeToFlipChanged,
     required this.readAlongMode,
     required this.onReadAlongModeChanged,
-    required this.transcriptionPerformance,
-    required this.onTranscriptionPerformanceChanged,
-    this.transcriptionModel = TranscriptionModel.standard,
-    this.onTranscriptionModelChanged,
+    this.alignmentChoice = AlignmentChoice.normal,
+    this.onAlignmentChoiceChanged,
     this.urlLauncher = launchUrl,
   });
 
@@ -105,63 +100,6 @@ class SettingsScreen extends StatelessWidget {
         return 'Word (approximate)';
       case ReadAlongMode.sentence:
         return 'Sentence';
-    }
-  }
-
-  static String _modelLabel(TranscriptionModel m) {
-    switch (m) {
-      case TranscriptionModel.standard:
-        return 'Standard (more accurate)';
-      case TranscriptionModel.fast:
-        return 'Fast (less accurate)';
-    }
-  }
-
-  static String _modelSubtitle(TranscriptionModel m) {
-    switch (m) {
-      case TranscriptionModel.standard:
-        return 'Default. Uses Whisper base.en for stronger word matching.';
-      case TranscriptionModel.fast:
-        return 'Uses Whisper tiny.en for quicker alignment on slower devices. '
-            'You can re-align a book with Standard later.';
-    }
-  }
-
-  static String _perfLabel(TranscriptionPerformance p) {
-    switch (p) {
-      case TranscriptionPerformance.max:
-        return 'Max';
-      case TranscriptionPerformance.balanced:
-        return 'Balanced';
-      case TranscriptionPerformance.light:
-        return 'Low CPU';
-    }
-  }
-
-  static String _deviceSummary() {
-    final cores = Platform.numberOfProcessors;
-    final ram = WhisperConfig.totalRamMb;
-    if (ram == null) return 'Detected: $cores cores.';
-    final gb = (ram / 1024).toStringAsFixed(ram >= 4000 ? 0 : 1);
-    return 'Detected: $cores cores, $gb GB RAM.';
-  }
-
-  static String _perfSubtitle(TranscriptionPerformance p) {
-    final cfg = WhisperConfig.forLevel(p);
-    final totalThreads = cfg.workerCount * cfg.threadsPerWorker;
-    final workers = cfg.workerCount == 1
-        ? '1 worker'
-        : '${cfg.workerCount} workers';
-    switch (p) {
-      case TranscriptionPerformance.max:
-        return 'Most CPU ($workers × ${cfg.threadsPerWorker} threads). '
-            'Finishes sooner, but the device runs warmer.';
-      case TranscriptionPerformance.balanced:
-        return 'Moderate CPU ($totalThreads threads, $workers). '
-            'Keeps the device responsive.';
-      case TranscriptionPerformance.light:
-        return 'Fewest threads ($totalThreads threads). Slower, and leaves '
-            'headroom for other apps.';
     }
   }
 
@@ -309,66 +247,36 @@ class SettingsScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
-          const AppSectionHeader('Transcription'),
-          AppListTile(
-            title: const Text('Transcription model'),
-            subtitle: Text(
-              'Downloaded on first use. Takes effect on the next alignment.',
-              style: TextStyle(color: colors.inkMuted),
+          const AppSectionHeader('Alignment'),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+              'Models download on first use '
+              '(${TranscriptionModel.standard.downloadSizeLabel} for Normal and Light, '
+              '${TranscriptionModel.fast.downloadSizeLabel} for Fast and Light and fast). '
+              'Takes effect on the next alignment.',
+              style: TextStyle(color: colors.inkMuted, fontSize: 12),
             ),
           ),
-          RadioGroup<TranscriptionModel>(
-            groupValue: transcriptionModel,
+          RadioGroup<AlignmentChoice>(
+            groupValue: alignmentChoice,
             onChanged: (v) {
-              if (v != null) onTranscriptionModelChanged?.call(v);
+              if (v != null) onAlignmentChoiceChanged?.call(v);
             },
             child: Column(
               children: [
-                for (final m in TranscriptionModel.values)
+                for (final choice in AlignmentChoice.values)
                   AppListTile(
-                    leading: Radio<TranscriptionModel>(
-                      value: m,
+                    leading: Radio<AlignmentChoice>(
+                      value: choice,
                       activeColor: colors.accent,
                     ),
-                    title: Text(_modelLabel(m)),
+                    title: Text(choice.title),
                     subtitle: Text(
-                      _modelSubtitle(m),
+                      choice.note,
                       style: TextStyle(color: colors.inkMuted),
                     ),
-                    onTap: () => onTranscriptionModelChanged?.call(m),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
-          AppListTile(
-            title: const Text('CPU usage'),
-            subtitle: Text(
-              '${_deviceSummary()} '
-              'Controls how many CPU threads Whisper uses during alignment. '
-              'Independent of the model above.',
-              style: TextStyle(color: colors.inkMuted),
-            ),
-          ),
-          RadioGroup<TranscriptionPerformance>(
-            groupValue: transcriptionPerformance,
-            onChanged: (v) {
-              if (v != null) onTranscriptionPerformanceChanged(v);
-            },
-            child: Column(
-              children: [
-                for (final p in TranscriptionPerformance.values)
-                  AppListTile(
-                    leading: Radio<TranscriptionPerformance>(
-                      value: p,
-                      activeColor: colors.accent,
-                    ),
-                    title: Text(_perfLabel(p)),
-                    subtitle: Text(
-                      _perfSubtitle(p),
-                      style: TextStyle(color: colors.inkMuted),
-                    ),
-                    onTap: () => onTranscriptionPerformanceChanged(p),
+                    onTap: () => onAlignmentChoiceChanged?.call(choice),
                   ),
               ],
             ),

@@ -112,6 +112,26 @@ void main() {
     }
   });
 
+  testWidgets('onboarding references the four alignment choices', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        home: OnboardingScreen(onDone: () {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('Normal, Fast, Light, or Light and fast'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('bundled mark exposes 1x, 2x, and 3x resolution-aware variants', (
     tester,
   ) async {

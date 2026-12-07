@@ -17,6 +17,7 @@ import 'reader/reader_screen.dart';
 import 'reader/reader_settings.dart';
 import 'state/library_store.dart';
 import 'theme.dart';
+import 'whisper/alignment_choice.dart';
 import 'whisper/transcription_model.dart';
 import 'whisper/whisper_config.dart';
 
@@ -26,6 +27,7 @@ const _kOnboardedPref = 'inkandecho.hasCompletedOnboarding';
 const _kHighlightColorPref = 'inkandecho.defaultHighlightColor';
 const _kSwipeToFlipPref = 'inkandecho.swipeToFlipEnabled';
 const kReadAlongModePref = 'inkandecho.readAlongMode';
+const kAlignmentChoicePref = 'inkandecho.alignmentChoice';
 const kTranscriptionPerfPref = 'inkandecho.transcriptionPerformance';
 const kTranscriptionModelPref = 'inkandecho.transcriptionModel';
 
@@ -42,24 +44,38 @@ Future<void> saveReadAlongMode(
   ReadAlongMode mode,
 ) => prefs.setString(kReadAlongModePref, mode.name);
 
-TranscriptionPerformance loadTranscriptionPerformance(
-  SharedPreferences? prefs,
-) => TranscriptionPerformanceCodec.parse(
-  prefs?.getString(kTranscriptionPerfPref),
-);
+/// Loads [AlignmentChoice] from [prefs], migrating legacy separate
+/// [kTranscriptionModelPref] + [kTranscriptionPerfPref] keys when
+/// [kAlignmentChoicePref] is absent:
+/// - `standard` + `light` -> [AlignmentChoice.light]
+/// - `standard` + `balanced` or `max` -> [AlignmentChoice.normal]
+/// - `fast` + `light` -> [AlignmentChoice.lightFast]
+/// - `fast` + `balanced` or `max` -> [AlignmentChoice.fast]
+/// - Brand-new installs default to [AlignmentChoice.normal].
+AlignmentChoice loadAlignmentChoice(SharedPreferences? prefs) {
+  if (prefs == null) return AlignmentChoice.normal;
+  final raw = prefs.getString(kAlignmentChoicePref);
+  if (raw != null) {
+    return AlignmentChoice.tryParse(raw) ?? AlignmentChoice.normal;
+  }
+  final legacyModelRaw = prefs.getString(kTranscriptionModelPref);
+  final legacyPerfRaw = prefs.getString(kTranscriptionPerfPref);
+  if (legacyModelRaw == null && legacyPerfRaw == null) {
+    return AlignmentChoice.normal;
+  }
+  return AlignmentChoice.migrateFromLegacy(
+    model: TranscriptionModel.parse(legacyModelRaw),
+    performance: TranscriptionPerformanceCodec.parse(
+      legacyPerfRaw,
+      fallback: TranscriptionPerformance.balanced,
+    ),
+  );
+}
 
-Future<void> saveTranscriptionPerformance(
+Future<void> saveAlignmentChoice(
   SharedPreferences prefs,
-  TranscriptionPerformance level,
-) => prefs.setString(kTranscriptionPerfPref, level.name);
-
-TranscriptionModel loadTranscriptionModel(SharedPreferences? prefs) =>
-    TranscriptionModel.parse(prefs?.getString(kTranscriptionModelPref));
-
-Future<void> saveTranscriptionModel(
-  SharedPreferences prefs,
-  TranscriptionModel model,
-) => prefs.setString(kTranscriptionModelPref, model.name);
+  AlignmentChoice choice,
+) => prefs.setString(kAlignmentChoicePref, choice.name);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -112,9 +128,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
   HighlightColor _defaultHighlightColor = HighlightColor.amber;
   bool _swipeToFlipEnabled = true;
   ReadAlongMode _readAlongMode = ReadAlongMode.sentence;
-  TranscriptionPerformance _transcriptionPerformance =
-      WhisperConfig.defaultForHost;
-  TranscriptionModel _transcriptionModel = TranscriptionModel.standard;
+  AlignmentChoice _alignmentChoice = AlignmentChoice.normal;
   String? _lastBookId;
 
   @override
@@ -151,10 +165,10 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     _readAlongMode = loadReadAlongMode(prefs);
     activeReadAlongMode.value = _readAlongMode;
     activeReaderSettings.value = loadReaderSettings(prefs);
-    _transcriptionPerformance = loadTranscriptionPerformance(prefs);
-    activeTranscriptionPerformance.value = _transcriptionPerformance;
-    _transcriptionModel = loadTranscriptionModel(prefs);
-    _store.setTranscriptionModel(_transcriptionModel);
+    _alignmentChoice = loadAlignmentChoice(prefs);
+    activeAlignmentChoice.value = _alignmentChoice;
+    activeTranscriptionPerformance.value = _alignmentChoice.performance;
+    _store.setAlignmentChoice(_alignmentChoice);
     if (!mounted) return;
     setState(() {
       _theme = choice;
@@ -195,24 +209,17 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     await saveReadAlongMode(prefs, mode);
   }
 
-  Future<void> setTranscriptionPerformance(
-    TranscriptionPerformance level,
-  ) async {
-    setState(() => _transcriptionPerformance = level);
-    activeTranscriptionPerformance.value = level;
-    // Dispose the existing worker pool so the next transcribe respawns
-    // with the new thread/worker counts. No-op if the user hasn't run
-    // alignment yet this session.
+  Future<void> setAlignmentChoice(AlignmentChoice choice) async {
+    setState(() => _alignmentChoice = choice);
+    activeAlignmentChoice.value = choice;
+    activeTranscriptionPerformance.value = choice.performance;
+    _store.setAlignmentChoice(choice);
+    // Retire the existing worker pool so the next transcribe respawns
+    // with the new model/thread/worker counts. No-op if the user hasn't
+    // run alignment yet this session.
     await _store.alignment.resetTranscriberPool();
     final prefs = await SharedPreferences.getInstance();
-    await saveTranscriptionPerformance(prefs, level);
-  }
-
-  Future<void> setTranscriptionModel(TranscriptionModel model) async {
-    setState(() => _transcriptionModel = model);
-    _store.setTranscriptionModel(model);
-    final prefs = await SharedPreferences.getInstance();
-    await saveTranscriptionModel(prefs, model);
+    await saveAlignmentChoice(prefs, choice);
   }
 
   Future<void> rememberLastBook(String? id) async {
@@ -277,10 +284,8 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
               onSwipeToFlipChanged: setSwipeToFlipEnabled,
               readAlongMode: _readAlongMode,
               onReadAlongModeChanged: setReadAlongMode,
-              transcriptionPerformance: _transcriptionPerformance,
-              onTranscriptionPerformanceChanged: setTranscriptionPerformance,
-              transcriptionModel: _transcriptionModel,
-              onTranscriptionModelChanged: setTranscriptionModel,
+              alignmentChoice: _alignmentChoice,
+              onAlignmentChoiceChanged: setAlignmentChoice,
               onOpenBook: rememberLastBook,
             ),
     );
@@ -301,11 +306,8 @@ class _Boot extends StatefulWidget {
   final ValueChanged<bool> onSwipeToFlipChanged;
   final ReadAlongMode readAlongMode;
   final ValueChanged<ReadAlongMode> onReadAlongModeChanged;
-  final TranscriptionPerformance transcriptionPerformance;
-  final ValueChanged<TranscriptionPerformance>
-  onTranscriptionPerformanceChanged;
-  final TranscriptionModel transcriptionModel;
-  final ValueChanged<TranscriptionModel> onTranscriptionModelChanged;
+  final AlignmentChoice alignmentChoice;
+  final ValueChanged<AlignmentChoice> onAlignmentChoiceChanged;
   final ValueChanged<String?> onOpenBook;
 
   const _Boot({
@@ -322,10 +324,8 @@ class _Boot extends StatefulWidget {
     required this.onSwipeToFlipChanged,
     required this.readAlongMode,
     required this.onReadAlongModeChanged,
-    required this.transcriptionPerformance,
-    required this.onTranscriptionPerformanceChanged,
-    required this.transcriptionModel,
-    required this.onTranscriptionModelChanged,
+    required this.alignmentChoice,
+    required this.onAlignmentChoiceChanged,
     required this.onOpenBook,
   });
 
@@ -383,11 +383,8 @@ class _BootState extends State<_Boot> {
           onSwipeToFlipChanged: widget.onSwipeToFlipChanged,
           readAlongMode: widget.readAlongMode,
           onReadAlongModeChanged: widget.onReadAlongModeChanged,
-          transcriptionPerformance: widget.transcriptionPerformance,
-          onTranscriptionPerformanceChanged:
-              widget.onTranscriptionPerformanceChanged,
-          transcriptionModel: widget.transcriptionModel,
-          onTranscriptionModelChanged: widget.onTranscriptionModelChanged,
+          alignmentChoice: widget.alignmentChoice,
+          onAlignmentChoiceChanged: widget.onAlignmentChoiceChanged,
           onOpenBook: widget.onOpenBook,
         );
       },

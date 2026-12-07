@@ -10,6 +10,7 @@ import 'package:ink_and_echo/alignment/alignment_service.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/alignment/transcript_cache.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
+import 'package:ink_and_echo/whisper/alignment_choice.dart';
 import 'package:ink_and_echo/whisper/transcription_model.dart';
 import 'package:ink_and_echo/whisper/whisper_config.dart';
 import 'package:ink_and_echo/whisper/whisper_isolate.dart';
@@ -144,6 +145,7 @@ class _RecordingTranscriber extends WhisperTranscriber {
   final Map<TranscriptionModel, List<AudioWord>> wordsByModel;
   final List<TranscriptionModel> downloadedModels = [];
   final List<TranscriptionModel> transcribedModels = [];
+  final List<TranscriptionPerformance?> transcribedPerformances = [];
 
   @override
   Stream<TranscribeProgress> downloadModel({
@@ -157,10 +159,12 @@ class _RecordingTranscriber extends WhisperTranscriber {
   Stream<TranscribeProgress> transcribeChunked(
     File audio, {
     TranscriptionModel model = TranscriptionModel.standard,
+    TranscriptionPerformance? performance,
     int chunkSeconds = 28,
     int overlapSeconds = 2,
   }) async* {
     transcribedModels.add(model);
+    transcribedPerformances.add(performance);
     final words = wordsByModel[model] ?? const [];
     yield TranscribeProgress(
       'Transcribed ${words.length} words.',
@@ -1524,6 +1528,175 @@ void main() {
         // Fast mode must ignore the legacy unkeyed cache and transcribe with tiny.en.
         await service.alignBook(book, model: TranscriptionModel.fast).toList();
         expect(fake.transcribedModels, [TranscriptionModel.fast]);
+      },
+    );
+
+    test(
+      'alignBook reuses cached transcripts between Normal and Light, and between Fast and Light and fast',
+      () async {
+        final book = await createBook();
+        final fake = _RecordingTranscriber(
+          wordsByModel: {
+            TranscriptionModel.standard: const [
+              AudioWord(
+                text: 'Ishmael',
+                startSeconds: 1.0,
+                endSeconds: 1.5,
+                confidence: 1,
+              ),
+              AudioWord(
+                text: 'westward',
+                startSeconds: 2.0,
+                endSeconds: 2.5,
+                confidence: 1,
+              ),
+            ],
+            TranscriptionModel.fast: const [
+              AudioWord(
+                text: 'Ishmael',
+                startSeconds: 1.2,
+                endSeconds: 1.6,
+                confidence: 1,
+              ),
+            ],
+          },
+        );
+        final service = AlignmentService(
+          storage: storage,
+          transcriptCache: cache,
+          transcriber: fake,
+        );
+        final bookDir = await storage.bookDir(book.id);
+        final alignedBook = book.copyWith(
+          alignmentPath: '${bookDir.path}/alignment.json',
+        );
+
+        // Normal populates the base.en cache using balanced performance.
+        await service
+            .alignBook(
+              book,
+              model: AlignmentChoice.normal.model,
+              performance: AlignmentChoice.normal.performance,
+            )
+            .toList();
+        expect(fake.transcribedModels, [TranscriptionModel.standard]);
+        expect(fake.transcribedPerformances, [
+          TranscriptionPerformance.balanced,
+        ]);
+
+        // Light reuses Normal's base.en cache without re-transcribing.
+        final lightStages = await service
+            .alignBook(
+              book,
+              model: AlignmentChoice.light.model,
+              performance: AlignmentChoice.light.performance,
+            )
+            .toList();
+        expect(
+          lightStages.any((s) => s.label.startsWith('Loaded cached transcript')),
+          isTrue,
+        );
+        expect(fake.transcribedModels, [TranscriptionModel.standard]);
+        expect(
+          (await storage.loadAlignment(alignedBook))!.modelIdentifier,
+          TranscriptionModel.standardModelIdentifier,
+        );
+
+        // Fast transcribes with tiny.en and max performance.
+        await service
+            .alignBook(
+              book,
+              model: AlignmentChoice.fast.model,
+              performance: AlignmentChoice.fast.performance,
+            )
+            .toList();
+        expect(fake.transcribedModels, [
+          TranscriptionModel.standard,
+          TranscriptionModel.fast,
+        ]);
+        expect(fake.transcribedPerformances, [
+          TranscriptionPerformance.balanced,
+          TranscriptionPerformance.max,
+        ]);
+
+        // Light and fast reuses Fast's tiny.en cache without re-transcribing.
+        final lightFastStages = await service
+            .alignBook(
+              book,
+              model: AlignmentChoice.lightFast.model,
+              performance: AlignmentChoice.lightFast.performance,
+            )
+            .toList();
+        expect(
+          lightFastStages.any(
+            (s) => s.label.startsWith('Loaded cached transcript'),
+          ),
+          isTrue,
+        );
+        expect(fake.transcribedModels, [
+          TranscriptionModel.standard,
+          TranscriptionModel.fast,
+        ]);
+        expect(
+          (await storage.loadAlignment(alignedBook))!.modelIdentifier,
+          TranscriptionModel.fastModelIdentifier,
+        );
+      },
+    );
+
+    test(
+      'WhisperTranscriber spawns pool using explicit per-job performance instead of global notifier',
+      () async {
+        final spawnedConfigs = <({int count, int threads})>[];
+        final prevPerf = activeTranscriptionPerformance.value;
+        addTearDown(() => activeTranscriptionPerformance.value = prevPerf);
+        activeTranscriptionPerformance.value = TranscriptionPerformance.max;
+
+        final transcriber = WhisperTranscriber(
+          applicationSupportDirectoryProvider: () async => temp,
+          poolSpawner:
+              ({
+                required encoderPath,
+                required decoderPath,
+                required tokensPath,
+                required useNNAPI,
+                required count,
+                required numThreadsPerWorker,
+              }) async {
+                spawnedConfigs.add((
+                  count: count,
+                  threads: numThreadsPerWorker,
+                ));
+                return _FakePool(tag: '$count:$numThreadsPerWorker');
+              },
+        );
+        addTearDown(transcriber.dispose);
+
+        await transcriber.transcribeSamples(
+          Float32List(16),
+          16000,
+          model: TranscriptionModel.standard,
+          performance: TranscriptionPerformance.light,
+        );
+        final lightCfg = WhisperConfig.forLevel(TranscriptionPerformance.light);
+        expect(spawnedConfigs, [
+          (count: lightCfg.workerCount, threads: lightCfg.threadsPerWorker),
+        ]);
+
+        // Subsequent job with explicit balanced performance respawns with balanced config.
+        await transcriber.transcribeSamples(
+          Float32List(16),
+          16000,
+          model: TranscriptionModel.standard,
+          performance: TranscriptionPerformance.balanced,
+        );
+        final balancedCfg = WhisperConfig.forLevel(
+          TranscriptionPerformance.balanced,
+        );
+        expect(spawnedConfigs.last, (
+          count: balancedCfg.workerCount,
+          threads: balancedCfg.threadsPerWorker,
+        ));
       },
     );
   });

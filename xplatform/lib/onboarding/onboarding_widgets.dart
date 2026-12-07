@@ -32,7 +32,10 @@ const List<OnboardingSlide> kOnboardingSlides = [
   OnboardingSlide(
     kicker: 'How it works',
     title: 'Three steps',
-    body: 'Import an EPUB. Attach an audiobook. Run alignment once and the reader marries page to narration.',
+    body:
+        'Import an EPUB. Attach an audiobook. Run alignment once and the reader '
+        'marries page to narration. Pick Normal, Fast, Light, or Light and fast '
+        'in Settings.',
     icon: Icons.auto_awesome,
   ),
   OnboardingSlide(

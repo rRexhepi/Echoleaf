@@ -9,8 +9,6 @@ import 'package:ink_and_echo/reader/read_along_tracker.dart';
 import 'package:ink_and_echo/settings/settings_screen.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
-import 'package:ink_and_echo/whisper/transcription_model.dart';
-import 'package:ink_and_echo/whisper/whisper_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _EmptyLibraryStorage extends LibraryStorage {
@@ -105,8 +103,6 @@ void main() {
               onSwipeToFlipChanged: (_) {},
               readAlongMode: ReadAlongMode.sentence,
               onReadAlongModeChanged: (_) {},
-              transcriptionPerformance: TranscriptionPerformance.balanced,
-              onTranscriptionPerformanceChanged: (_) {},
             ),
           ),
         ),
@@ -157,10 +153,6 @@ void main() {
             onSwipeToFlipChanged: (_) {},
             readAlongMode: ReadAlongMode.sentence,
             onReadAlongModeChanged: (_) {},
-            transcriptionPerformance: TranscriptionPerformance.balanced,
-            onTranscriptionPerformanceChanged: (_) {},
-            transcriptionModel: TranscriptionModel.standard,
-            onTranscriptionModelChanged: (_) {},
             onOpenBook: (_) {},
           ),
         ),

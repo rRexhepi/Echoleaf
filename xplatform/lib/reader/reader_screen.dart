@@ -30,7 +30,9 @@ import '../persistence/library_storage.dart';
 import '../platform/form_factor.dart';
 import '../state/library_store.dart';
 import '../theme.dart';
+import '../whisper/alignment_choice.dart';
 import '../whisper/transcription_model.dart';
+import '../whisper/whisper_config.dart';
 import '../widgets/app_dialog.dart';
 import '../widgets/app_file_io.dart';
 import 'audio_sheet.dart';
@@ -1527,11 +1529,83 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _aligning ||
       widget.store.isAudioBusy(_book.id);
 
-  bool get _alignedWithFast =>
-      _alignment?.modelIdentifier == TranscriptionModel.fast.modelIdentifier;
+  AlignmentChoice get _savedAlignmentChoice => widget.store.alignmentChoice;
 
-  bool get _isFastSetting =>
-      widget.store.transcriptionModel == TranscriptionModel.fast;
+  bool get _alignedWithFast =>
+      TranscriptionModel.isFastModelIdentifier(_alignment?.modelIdentifier);
+
+  bool get _savedChoiceUsesFast =>
+      _savedAlignmentChoice.model == TranscriptionModel.fast;
+
+  String _realignWithNormalSubtitle() {
+    if (_savedChoiceUsesFast) {
+      final saved = _savedAlignmentChoice.title;
+      return _alignedWithFast
+          ? 'Currently aligned with the fast model. Keeps $saved as your default.'
+          : 'More accurate. Keeps $saved as your default.';
+    }
+    if (_savedAlignmentChoice != AlignmentChoice.normal) {
+      return 'Currently aligned with the fast model. '
+          'Keeps ${_savedAlignmentChoice.title} as your default.';
+    }
+    return 'Currently aligned with the fast model.';
+  }
+
+  List<Widget> _buildAlignmentActionTiles({
+    required BuildContext sheet,
+    required Color accent,
+    required Color muted,
+  }) {
+    if (_book.audioPath == null) return const [];
+    final showExplicitNormal =
+        _alignment != null && (_alignedWithFast || _savedChoiceUsesFast);
+    final showGenericAlign =
+        _alignment == null ||
+        !_alignedWithFast ||
+        _savedAlignmentChoice != AlignmentChoice.normal;
+    return [
+      if (showGenericAlign)
+        ListTile(
+          leading: Icon(
+            _alignment == null ? Icons.auto_awesome : Icons.refresh,
+            color: accent,
+          ),
+          title: Text(
+            _alignment == null
+                ? 'Align audio with text'
+                : 'Re-align audio with text',
+            style: TextStyle(color: accent),
+          ),
+          onTap: _audioActionsBusy
+              ? null
+              : () {
+                  Navigator.of(sheet).pop();
+                  _runAlign();
+                },
+        ),
+      if (showExplicitNormal)
+        ListTile(
+          leading: Icon(
+            _savedChoiceUsesFast ? Icons.auto_awesome : Icons.refresh,
+            color: accent,
+          ),
+          title: Text(
+            'Re-align with Normal',
+            style: TextStyle(color: accent),
+          ),
+          subtitle: Text(
+            _realignWithNormalSubtitle(),
+            style: TextStyle(color: muted),
+          ),
+          onTap: _audioActionsBusy
+              ? null
+              : () {
+                  Navigator.of(sheet).pop();
+                  _runAlign(choice: AlignmentChoice.normal);
+                },
+        ),
+    ];
+  }
 
   void _showAudioMessage(String message) {
     if (mounted) {
@@ -1693,12 +1767,21 @@ class _ReaderScreenState extends State<ReaderScreen> {
         );
       });
 
-  Future<void> _runAlign({TranscriptionModel? model}) async {
+  Future<void> _runAlign({
+    AlignmentChoice? choice,
+    TranscriptionModel? model,
+    TranscriptionPerformance? performance,
+  }) async {
     if (_audioActionsBusy) {
       _showAudioMessage('An audio sync operation is already in progress.');
       return;
     }
-    final job = widget.store.startAlignment(_book, model: model);
+    final job = widget.store.startAlignment(
+      _book,
+      choice: choice,
+      model: model,
+      performance: performance,
+    );
     // First-run shows the fullscreen overlay; re-aligns surface inline
     // since the user is already in the middle of reading.
     _attachToAlignmentJob(job, showFullscreen: _alignment == null);
@@ -1728,7 +1811,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
             content: Text('Alignment failed: $e'),
             action: SnackBarAction(
               label: 'Retry',
-              onPressed: () => _runAlign(model: job.model),
+              onPressed: () =>
+                  _runAlign(model: job.model, performance: job.performance),
             ),
           ),
         );
@@ -1769,7 +1853,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 "Alignment finished but no anchors landed. The audiobook may not match this EPUB."),
             action: SnackBarAction(
               label: 'Retry',
-              onPressed: () => _runAlign(model: job.model),
+              onPressed: () =>
+                  _runAlign(model: job.model, performance: job.performance),
             ),
           ));
         } else {
@@ -1887,53 +1972,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   }
                 },
               ),
-              if (_book.audioPath != null &&
-                  (_alignment == null || !_alignedWithFast || _isFastSetting))
-                ListTile(
-                  leading: Icon(
-                    _alignment == null ? Icons.auto_awesome : Icons.refresh,
-                    color: accent,
-                  ),
-                  title: Text(
-                    _alignment == null
-                        ? 'Align audio with text'
-                        : 'Re-align audio with text',
-                    style: TextStyle(color: accent),
-                  ),
-                  onTap: _audioActionsBusy
-                      ? null
-                      : () {
-                          Navigator.of(sheet).pop();
-                          _runAlign();
-                        },
-                ),
-              if (_book.audioPath != null &&
-                  _alignment != null &&
-                  (_alignedWithFast || _isFastSetting))
-                ListTile(
-                  leading: Icon(
-                    _isFastSetting ? Icons.auto_awesome : Icons.refresh,
-                    color: accent,
-                  ),
-                  title: Text(
-                    'Re-align with Standard',
-                    style: TextStyle(color: accent),
-                  ),
-                  subtitle: Text(
-                    _isFastSetting
-                        ? (_alignedWithFast
-                              ? 'Currently aligned with Fast. Keeps Fast as your default.'
-                              : 'More accurate. Keeps Fast as your default.')
-                        : 'Currently aligned with Fast.',
-                    style: TextStyle(color: muted),
-                  ),
-                  onTap: _audioActionsBusy
-                      ? null
-                      : () {
-                          Navigator.of(sheet).pop();
-                          _runAlign(model: TranscriptionModel.standard);
-                        },
-                ),
+              ..._buildAlignmentActionTiles(
+                sheet: sheet,
+                accent: accent,
+                muted: muted,
+              ),
               if (_book.audioPath != null && _alignment != null)
                 ListTile(
                   leading: Icon(Icons.ios_share, color: inkSoft),
@@ -2522,6 +2565,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       builder: (sheet) {
         final ink = activePalette.ink;
         final inkSoft = activePalette.ink.withValues(alpha: 0.8);
+        final muted = activePalette.muted;
         final accent = activePalette.accent;
         return SafeArea(
           child: ListView(
@@ -2546,23 +2590,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   _showAnnotations(modalCtx);
                 },
               ),
-              if (_book.audioPath != null)
-                ListTile(
-                  leading: Icon(
-                    _alignment == null ? Icons.auto_awesome : Icons.refresh,
-                    color: accent,
-                  ),
-                  title: Text(
-                    _alignment == null
-                        ? 'Align audio with text'
-                        : 'Re-align audio with text',
-                    style: TextStyle(color: accent),
-                  ),
-                  onTap: () {
-                    Navigator.of(sheet).pop();
-                    _runAlign();
-                  },
-                ),
+              ..._buildAlignmentActionTiles(
+                sheet: sheet,
+                accent: accent,
+                muted: muted,
+              ),
             ],
           ),
         );
