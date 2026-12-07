@@ -137,6 +137,11 @@ class SettingsScreen extends StatefulWidget {
     }
   }
 
+  static String get readerThemesNote =>
+      'Try ${ReaderTheme.sage.label} or ${ReaderTheme.midnight.label}. '
+      'Use ${ReaderTheme.system.label} to follow your device’s appearance, '
+      'or choose ${ReaderTheme.custom.label} to set your own colors.';
+
   static String pageTurnLabel(PageTurnMode m) {
     switch (m) {
       case PageTurnMode.curl:
@@ -470,6 +475,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   List<Widget> _buildAppearanceFolder(BuildContext context) {
     final colors = context.colors;
+    final noteStyle = TextStyle(color: colors.inkMuted, fontSize: 13);
     return [
       _ControlBlock(
         label: 'App theme',
@@ -484,9 +490,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
       Divider(height: 24, indent: 16, endIndent: 16, color: colors.hairline),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        child: Text(
-          'Fonts, text size, and reading themes are in the reader’s Aa menu.',
-          style: TextStyle(color: colors.inkMuted, fontSize: 13),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Fonts, text size, and reading themes are in the reader’s Aa menu.',
+              style: noteStyle,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              SettingsScreen.readerThemesNote,
+              style: noteStyle,
+            ),
+          ],
         ),
       ),
     ];

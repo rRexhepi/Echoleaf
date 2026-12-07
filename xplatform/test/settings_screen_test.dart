@@ -452,14 +452,35 @@ void main() {
       // Default wide viewport selects Appearance first.
       expect(find.text('App theme'), findsOneWidget);
       expect(
+        tester
+            .widget<AppSegmentedControl<AppThemeChoice>>(
+              find.byType(AppSegmentedControl<AppThemeChoice>),
+            )
+            .values,
+        SettingsScreen.themeDisplayOrder,
+      );
+      expect(
         find.text(SettingsScreen.themeNote(AppThemeChoice.system)),
         findsOneWidget,
       );
+      final aaMenuNote = find.text(
+        'Fonts, text size, and reading themes are in the reader’s Aa menu.',
+      );
+      final readerThemesNote = find.text(
+        'Try Pale Sage or Midnight Blue. Use Match Device to follow your '
+        'device’s appearance, or choose Custom to set your own colors.',
+      );
+      expect(aaMenuNote, findsOneWidget);
+      expect(readerThemesNote, findsOneWidget);
       expect(
-        find.text(
-          'Fonts, text size, and reading themes are in the reader’s Aa menu.',
-        ),
-        findsOneWidget,
+        SettingsScreen.readerThemesNote,
+        'Try ${ReaderTheme.sage.label} or ${ReaderTheme.midnight.label}. '
+        'Use ${ReaderTheme.system.label} to follow your device’s appearance, '
+        'or choose ${ReaderTheme.custom.label} to set your own colors.',
+      );
+      expect(
+        tester.getTopLeft(readerThemesNote).dy,
+        greaterThan(tester.getBottomLeft(aaMenuNote).dy),
       );
 
       await tester.tap(find.text('Light'));
