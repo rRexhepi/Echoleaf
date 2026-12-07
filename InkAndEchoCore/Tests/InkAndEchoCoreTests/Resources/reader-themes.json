@@ -314,10 +314,50 @@
           "line": "5E5154FF",
           "accent": "9C8B92FF",
           "onAccent": "312428FF",
-          "chrome": "3F3337F2",
+          "chrome": "312428F2",
           "wordTint": "5A4B50FF",
           "wordInk": "EDDFE1FF",
           "sentenceUnderline": "A8999FFF",
+          "isDark": true
+        }
+      },
+      {
+        "name": "light gray ink with distinct tint",
+        "storage": "FFFFFF:666666",
+        "status": "good",
+        "canSave": true,
+        "fixedText": "666666",
+        "palette": {
+          "background": "FFFFFFFF",
+          "ink": "666666FF",
+          "muted": "666666FF",
+          "line": "DADADAFF",
+          "accent": "875B31FF",
+          "onAccent": "FFFFFFFF",
+          "chrome": "F5F5F5F2",
+          "wordTint": "D1C1B1FF",
+          "wordInk": "515151FF",
+          "sentenceUnderline": "77502BFF",
+          "isDark": false
+        }
+      },
+      {
+        "name": "dark gray ink with distinct tint",
+        "storage": "000000:777777",
+        "status": "good",
+        "canSave": true,
+        "fixedText": "777777",
+        "palette": {
+          "background": "000000FF",
+          "ink": "777777FF",
+          "muted": "777777FF",
+          "line": "1D1D1DFF",
+          "accent": "DFBA77FF",
+          "onAccent": "000000FF",
+          "chrome": "050505F2",
+          "wordTint": "55472DFF",
+          "wordInk": "B7B7B7FF",
+          "sentenceUnderline": "E3C287FF",
           "isDark": true
         }
       },
@@ -334,9 +374,9 @@
           "line": "DEDEDEFF",
           "accent": "895D33FF",
           "onAccent": "FFFFFFFF",
-          "chrome": "F5F5F5F2",
-          "wordTint": "030303FF",
-          "wordInk": "767676FF",
+          "chrome": "FFFFFFF2",
+          "wordTint": "D2C1B1FF",
+          "wordInk": "515151FF",
           "sentenceUnderline": "79522DFF",
           "isDark": false
         }
@@ -354,9 +394,9 @@
           "line": "DEDEDEFF",
           "accent": "895D33FF",
           "onAccent": "FFFFFFFF",
-          "chrome": "F5F5F5F2",
-          "wordTint": "050505FF",
-          "wordInk": "777777FF",
+          "chrome": "FFFFFFF2",
+          "wordTint": "D2C1B1FF",
+          "wordInk": "515151FF",
           "sentenceUnderline": "79522DFF",
           "isDark": false
         }
@@ -374,9 +414,9 @@
           "line": "E5E5E5FF",
           "accent": "8C6036FF",
           "onAccent": "FFFFFFFF",
-          "chrome": "F5F5F5F2",
-          "wordTint": "2B2B2BFF",
-          "wordInk": "949494FF",
+          "chrome": "FFFFFFF2",
+          "wordTint": "D3C3B3FF",
+          "wordInk": "515151FF",
           "sentenceUnderline": "7B5430FF",
           "isDark": false
         }
@@ -394,9 +434,9 @@
           "line": "DEDEDEFF",
           "accent": "895D33FF",
           "onAccent": "FFFFFFFF",
-          "chrome": "F5F5F5F2",
-          "wordTint": "030303FF",
-          "wordInk": "767676FF",
+          "chrome": "FFFFFFF2",
+          "wordTint": "D2C1B1FF",
+          "wordInk": "515151FF",
           "sentenceUnderline": "79522DFF",
           "isDark": false
         }
@@ -414,9 +454,9 @@
           "line": "9B93A1FF",
           "accent": "5B3D20FF",
           "onAccent": "B6ADBDFF",
-          "chrome": "AFA6B5F2",
-          "wordTint": "CAC3CFFF",
-          "wordInk": "454248FF",
+          "chrome": "B6ADBDF2",
+          "wordTint": "938281FF",
+          "wordInk": "201E21FF",
           "sentenceUnderline": "50361CFF",
           "isDark": false
         }
