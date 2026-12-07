@@ -36,7 +36,7 @@ class ReaderHeader extends StatelessWidget {
     return Container(
       height: height,
       decoration: BoxDecoration(
-        color: palette.chrome,
+        color: readerSurfaceChrome(palette),
         border: Border(
           bottom: BorderSide(color: palette.line, width: 0.5),
         ),

@@ -157,4 +157,64 @@ void main() {
       }
     });
   });
+
+  testWidgets(
+    'onboarding fits landscape phone viewport with display cutouts across all slides',
+    (tester) async {
+      const landscapeSize = Size(997, 448);
+      const cutoutInsets = EdgeInsets.fromLTRB(32, 24, 32, 24);
+      final oldSize = tester.view.physicalSize;
+      final oldDpr = tester.view.devicePixelRatio;
+      tester.view.physicalSize = landscapeSize;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.physicalSize = oldSize;
+        tester.view.devicePixelRatio = oldDpr;
+      });
+
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: landscapeSize,
+            padding: cutoutInsets,
+            viewPadding: cutoutInsets,
+          ),
+          child: MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: OnboardingScreen(onDone: () {}),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      for (var i = 0; i < kOnboardingSlides.length; i++) {
+        final slide = kOnboardingSlides[i];
+        expect(tester.takeException(), isNull, reason: 'slide $i overflow');
+
+        final titleRect = tester.getRect(find.text(slide.title));
+        final bodyRect = tester.getRect(find.text(slide.body));
+        final pageViewRect = tester.getRect(find.byType(PageView));
+        final ctaLabel = i == kOnboardingSlides.length - 1 ? 'Start' : 'Continue';
+        final ctaRect = tester.getRect(find.text(ctaLabel));
+        final skipRect = tester.getRect(find.text('Skip'));
+
+        expect(titleRect.top, greaterThanOrEqualTo(cutoutInsets.top));
+        expect(bodyRect.bottom, lessThanOrEqualTo(pageViewRect.bottom));
+        expect(ctaRect.left, greaterThanOrEqualTo(cutoutInsets.left));
+        expect(
+          ctaRect.right,
+          lessThanOrEqualTo(landscapeSize.width - cutoutInsets.right),
+        );
+        expect(
+          skipRect.bottom,
+          lessThanOrEqualTo(landscapeSize.height - cutoutInsets.bottom),
+        );
+
+        if (i < kOnboardingSlides.length - 1) {
+          await tester.tap(find.text('Continue'));
+          await tester.pumpAndSettle();
+        }
+      }
+    },
+  );
 }

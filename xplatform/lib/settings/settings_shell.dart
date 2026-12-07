@@ -49,7 +49,6 @@ class SettingsShell extends StatelessWidget {
   final VoidCallback onExitSettings;
   final Widget Function(BuildContext context, bool isWide) folderListBuilder;
   final Widget Function(BuildContext context, bool isWide) detailBuilder;
-  @visibleForTesting
   final bool? mobileFormFactorOverride;
 
   const SettingsShell({
@@ -59,7 +58,7 @@ class SettingsShell extends StatelessWidget {
     required this.onExitSettings,
     required this.folderListBuilder,
     required this.detailBuilder,
-    @visibleForTesting this.mobileFormFactorOverride,
+    this.mobileFormFactorOverride,
   });
 
   @override
@@ -83,6 +82,7 @@ class SettingsShell extends StatelessWidget {
   Widget _buildWide(BuildContext context) {
     final colors = context.colors;
     return AppScaffold(
+      mobileFormFactorOverride: mobileFormFactorOverride,
       header: AppHeader(
         title: rootTitle,
         leading: AppHeaderAction(
@@ -135,6 +135,7 @@ class SettingsShell extends StatelessWidget {
 
   Widget _buildNarrowRoot(BuildContext context) {
     return AppScaffold(
+      mobileFormFactorOverride: mobileFormFactorOverride,
       header: AppHeader(
         title: rootTitle,
         leading: AppHeaderAction(
@@ -158,7 +159,6 @@ class SettingsDetailRoutePage extends StatefulWidget {
   final String title;
   final Listenable revision;
   final Widget Function(BuildContext context) bodyBuilder;
-  @visibleForTesting
   final bool? mobileFormFactorOverride;
 
   const SettingsDetailRoutePage({
@@ -166,7 +166,7 @@ class SettingsDetailRoutePage extends StatefulWidget {
     required this.title,
     required this.revision,
     required this.bodyBuilder,
-    @visibleForTesting this.mobileFormFactorOverride,
+    this.mobileFormFactorOverride,
   });
 
   @override
@@ -207,6 +207,7 @@ class _SettingsDetailRoutePageState extends State<SettingsDetailRoutePage> {
         // Keep rendering the narrow page until the route is actually popped so
         // any open popup menu above it never sits over a blank screen.
         return AppScaffold(
+          mobileFormFactorOverride: widget.mobileFormFactorOverride,
           header: AppHeader(
             title: widget.title,
             leading: AppHeaderAction(

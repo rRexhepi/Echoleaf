@@ -83,6 +83,7 @@ Future<void> showReaderChapterSheet({
     context: context,
     backgroundColor: Colors.transparent,
     isScrollControlled: true,
+    useSafeArea: true,
     builder: (sheet) => Theme(
       data: readerTheme,
       child: _ChapterDrawer(
@@ -130,7 +131,9 @@ class _ChapterDrawer extends StatelessWidget {
           borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
           border: Border(top: BorderSide(color: colors.hairline)),
         ),
-        child: Column(
+        child: SafeArea(
+          top: false,
+          child: Column(
           children: [
             const SizedBox(height: 8),
             Container(
@@ -231,6 +234,7 @@ class _ChapterDrawer extends StatelessWidget {
               ),
             ),
           ],
+        ),
         ),
       ),
     );
