@@ -27,6 +27,7 @@ import '../formats/supported_formats.dart';
 import '../import/epub_reader_presentation.dart';
 import '../main.dart' show activeReadAlongMode, saveReadAlongMode;
 import '../persistence/library_storage.dart';
+import '../persistence/reading_progress.dart';
 import '../platform/form_factor.dart';
 import '../state/library_store.dart';
 import '../theme.dart';
@@ -128,6 +129,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // Segment-local `tokenizeWords` anchor preserved across spread/scale/resize
   // round-trips without drift; only updated on explicit navigation.
   int _anchorWordIndex = 0;
+  List<int> _wordOffsets = const [0];
+  int _totalWordCount = 0;
+  int _progressEpoch = 0;
+  bool _desktopAudioHydrating = false;
   final PaginationCache _paginationCache = PaginationCache();
   final Map<String, List<SegmentParagraph>> _parsedParagraphsBySegment = {};
   final Map<String, ChapterOpeningData> _chapterOpeningsBySegment = {};
@@ -276,6 +281,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
       coordinator.addListener(_onCoordinatorChanged);
     }
     _book = widget.store.latestBook(widget.book);
+    _progressEpoch = widget.store.progressEpochFor(_book.id);
+    _refreshWordMetrics();
+    _desktopAudioHydrating = _coordinator == null && _book.audioPath != null;
     _annotations =
         widget.annotationStore ??
         AnnotationStore(storage: widget.store.storage, book: _book);
@@ -291,6 +299,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       // numbers with the old 110/170 word budget when `currentWordIndex` is
       // absent), then defer actual TextPainter pagination to the page-area
       // `LayoutBuilder` where real constraints and TextScaler are known.
+      _pageInChapter = _book.currentPageInChapter;
       _anchorWordIndex = _resolveInitialWordAnchor();
       _flushSegmentOffsets();
       _pageController = CurlPageController(initialPage: 0);
@@ -309,6 +318,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
             _book.segments.isEmpty ? 0 : _globalIndex(_segmentIndex, saved),
       );
     }
+    unawaited(
+      widget.store.markBookOpened(
+        _book,
+        globalWordIndex: _visibleFirstGlobalWordIndex(),
+        totalWordCount: _totalWordCount,
+        openedAt: _now(),
+        expectedProgressEpoch: _progressEpoch,
+      ),
+    );
     if (widget.initialAlignment != null) {
       _alignment = widget.initialAlignment;
       _rebuildTracker(allowFollow: false);
@@ -373,6 +391,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       setState(() {
         _book = current;
         if (textChanged) {
+          _refreshWordMetrics();
           _readerPresentation = const {};
           _paginationCache.invalidateAll();
           _parsedParagraphsBySegment.clear();
@@ -439,6 +458,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       if (coordinator != null) {
         unawaited(coordinator.presentBook(opened));
       } else {
+        _desktopAudioHydrating = true;
         unawaited(
           _player
               .loadFile(
@@ -447,14 +467,22 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 title: opened.title,
                 author: opened.author,
               )
-              .then((_) {
-                final seconds = opened.currentAudioSeconds;
-                if (mounted && identical(_book, opened) && seconds != null) {
-                  return _player.seekSeconds(seconds);
+              .then((_) async {
+                final latest = widget.store.latestBook(opened);
+                final seconds = latest.currentAudioSeconds;
+                if (mounted && _book.id == opened.id && seconds != null) {
+                  await _player.seekSeconds(seconds);
+                }
+              })
+              .whenComplete(() {
+                if (mounted && _book.id == opened.id) {
+                  _desktopAudioHydrating = false;
                 }
               }),
         );
       }
+    } else {
+      _desktopAudioHydrating = false;
     }
     if (opened.alignmentPath == null) return;
     try {
@@ -470,19 +498,147 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
   }
 
+  void _refreshWordMetrics() {
+    _wordOffsets = bookWordOffsets(_book.segments);
+    _totalWordCount = _wordOffsets.last;
+  }
+
+  /// First word of the currently visible page (for progress percent and sync
+  /// backup export), while `_anchorWordIndex` stays pinned as the exact local
+  /// resume anchor across reflows.
+  int _visibleFirstLocalWordIndex() {
+    if (_book.segments.isEmpty) return 0;
+    if (_scrollMode) return _anchorWordIndex;
+    final segIdx = _segmentIndex.clamp(0, _book.segments.length - 1);
+    final pages = segIdx < _activeSegmentPages.length
+        ? _activeSegmentPages[segIdx]
+        : null;
+    if (pages == null || pages.isEmpty) return _anchorWordIndex;
+    final pageIdx = _pageInChapter.clamp(0, pages.length - 1);
+    return pages[pageIdx].firstWordIndex ?? _anchorWordIndex;
+  }
+
+  int _visibleFirstGlobalWordIndex() => globalWordIndexFor(
+    _book.segments,
+    segmentIndex: _segmentIndex,
+    wordIndex: _visibleFirstLocalWordIndex(),
+    wordOffsets: _wordOffsets,
+  );
+
   Future<void> _persistProgress() async {
     if (!mounted) return;
-    final shouldSaveAudio =
-        _coordinator == null || (_isActiveAudioBook && _player.isReady);
+    if (_audioOperationInProgress || widget.store.isAudioBusy(_book.id)) return;
+    if (widget.store.progressEpochFor(_book.id) != _progressEpoch) return;
+    final hasAudio = _book.audioPath != null;
+    final canSaveAudio =
+        hasAudio &&
+        (_coordinator != null
+            ? (_isActiveAudioBook &&
+                  !_coordinator!.isSwitching &&
+                  _player.isReady &&
+                  _player.currentPath == _book.audioPath)
+            : (!_desktopAudioHydrating && _player.isReady));
+    double? audioSeconds;
+    if (canSaveAudio) {
+      final posSeconds = _player.position.inMilliseconds / 1000.0;
+      final latestAudio = widget.store.latestBook(_book).currentAudioSeconds;
+      if (posSeconds >= 0.001 || _player.isPlaying || latestAudio != null) {
+        audioSeconds = posSeconds;
+      }
+    }
     await widget.store.updateProgress(
       _book,
       segmentIndex: _segmentIndex,
       pageInChapter: _pageInChapter,
       wordIndex: _anchorWordIndex,
-      audioSeconds: shouldSaveAudio
-          ? _player.position.inMilliseconds / 1000.0
-          : null,
+      globalWordIndex: _visibleFirstGlobalWordIndex(),
+      totalWordCount: _totalWordCount,
+      audioSeconds: audioSeconds,
+      now: _now(),
+      expectedProgressEpoch: _progressEpoch,
     );
+  }
+
+  void _applyRestoredProgress(StoredBook restored) {
+    _book = restored;
+    _progressEpoch = widget.store.progressEpochFor(restored.id);
+    _refreshWordMetrics();
+    if (_book.segments.isEmpty) return;
+    final targetSeg = restored.currentSegmentIndex.clamp(
+      0,
+      _book.segments.length - 1,
+    );
+    final targetWord = restored.currentWordIndex ?? 0;
+    _followTurnGen++;
+    _pendingFollowTurn = null;
+    if (_scrollMode) {
+      _scrollState.prepareForAnchor(
+        segmentIndex: targetSeg,
+        wordIndex: targetWord,
+        alignFraction: 0.0,
+      );
+      setState(() {
+        _segmentIndex = targetSeg;
+        _pageInChapter = 0;
+        _anchorWordIndex = targetWord;
+      });
+      _scrollState.notifyProgressChanged(
+        segmentIndex: _segmentIndex,
+        wordIndex: _anchorWordIndex,
+      );
+      return;
+    }
+    if (_useMeasuredPagination && _activeMetrics == null) {
+      setState(() {
+        _segmentIndex = targetSeg;
+        _pageInChapter = 0;
+        _anchorWordIndex = targetWord;
+      });
+      return;
+    }
+    final pages = _ensureSegmentMeasured(targetSeg);
+    final targetPage = pageIndexForWord(pages, targetWord).clamp(
+      0,
+      pages.length - 1,
+    );
+    _ensureWindowAround(targetSeg, targetPage, preserveSpreadParity: false);
+    final globalIdx = _globalIndex(targetSeg, targetPage);
+    final targetAnchor = _spreadMode ? (globalIdx & ~1) : globalIdx;
+    setState(() {
+      _segmentIndex = targetSeg;
+      _pageInChapter = targetPage;
+      _anchorWordIndex = targetWord;
+      _pageController.resetToPageSilently(targetAnchor);
+    });
+    _scrollState.notifyProgressChanged(
+      segmentIndex: _segmentIndex,
+      wordIndex: _anchorWordIndex,
+    );
+  }
+
+  Future<void> _syncRestoredAudioPosition(StoredBook restored) async {
+    if (restored.audioPath == null) return;
+    final coordinator = _coordinator;
+    if (coordinator != null) {
+      if (coordinator.isLoaded(restored.id)) {
+        await coordinator.syncRestoredPosition(restored);
+      }
+      return;
+    }
+    if (!_player.isReady) return;
+    final target = restored.currentAudioSeconds ?? 0.0;
+    _desktopAudioHydrating = true;
+    try {
+      if (_player.isPlaying) {
+        await _player.pause();
+      }
+      if (!mounted || _book.id != restored.id) return;
+      await _player.seekSeconds(target);
+    } finally {
+      if (mounted && _book.id == restored.id) {
+        _desktopAudioHydrating = false;
+      }
+    }
   }
 
   ({int page, int pages}) _resolvePaginatedPageProgress() {
@@ -523,6 +679,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (!mounted) return;
     final coordinator = _coordinator;
     if (coordinator == null) return;
+    final wasOwner = _lastObservedLoadedBookId == _book.id;
     final loadedId = coordinator.loadedBookId;
     final loadedTitle = coordinator.loadedTitle;
     final playing = coordinator.player.isPlaying;
@@ -534,6 +691,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _lastObservedLoadedBookId = loadedId;
     _lastObservedLoadedTitle = loadedTitle;
     _lastObservedActivePlaying = playing;
+    if (ownershipChanged && wasOwner && !_isActiveAudioBook) {
+      unawaited(_persistProgress());
+    }
     if (ownershipChanged || switchBarChanged) {
       setState(() {});
     }
@@ -1621,6 +1781,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
         !identical(activeJob, _alignJob)) {
       _attachToAlignmentJob(activeJob);
     }
+    final epoch = widget.store.progressEpochFor(_book.id);
+    if (epoch != _progressEpoch) {
+      final fresh = widget.store.latestBook(_book);
+      _applyRestoredProgress(fresh);
+      unawaited(_syncRestoredAudioPosition(fresh));
+    }
     final rev = widget.store.alignmentRevision;
     if (rev != _lastObservedAlignmentRevision) {
       _lastObservedAlignmentRevision = rev;
@@ -1755,12 +1921,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
             );
           }
         } else {
-          await _player.loadFile(
-            updated.audioPath!,
-            bookId: _book.id,
-            title: _book.title,
-            author: _book.author,
-          );
+          _desktopAudioHydrating = true;
+          try {
+            await _player.loadFile(
+              updated.audioPath!,
+              bookId: _book.id,
+              title: _book.title,
+              author: _book.author,
+            );
+          } finally {
+            if (mounted && _book.id == updated.id) {
+              _desktopAudioHydrating = false;
+            }
+          }
         }
       });
 
