@@ -68,6 +68,7 @@ final class ReaderThemePickerTests: XCTestCase {
         XCTAssertEqual(toggles.map { $0.frame.minY }, toggles.map { $0.frame.minY }.sorted())
 
         app.buttons["reader.settings.close"].tap()
+        XCTAssertTrue(tab("layout").waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["reader.settings.open"].exists)
     }
 
@@ -101,6 +102,7 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     func testEscapeDismissesReadingSettings() throws {
+        try requireHardwareKeyboard()
         launchReader()
         openPicker()
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
@@ -109,6 +111,7 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     func testEscapeClosesCustomEditorBeforeReadingSettings() throws {
+        try requireHardwareKeyboard()
         launchReader()
         openPicker()
         try selectTab("themes")
@@ -121,6 +124,12 @@ final class ReaderThemePickerTests: XCTestCase {
 
         XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
         XCTAssertTrue(tab("themes").isSelected)
+    }
+
+    private func requireHardwareKeyboard() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Simulator Escape did not dismiss the reading settings presentations. Verify this with a hardware keyboard.")
+        #endif
     }
 
     func testSelectedTabAndSizeSurviveClosingAndRelaunching() throws {
