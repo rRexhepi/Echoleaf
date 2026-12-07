@@ -406,6 +406,8 @@ private struct WatchNowPlaying: View {
             .padding(.horizontal, 6)
             .padding(.bottom, 12)
         }
+        // Scrolled content stops below the clock. It still runs to the bottom edge.
+        .mask { Rectangle().ignoresSafeArea(edges: .bottom) }
         .sheet(item: $control) { selection in
             NavigationStack {
                 List {
