@@ -799,7 +799,10 @@ struct ReaderView: View {
             Text(noteEditingExisting == nil ? "Add Note" : "Edit Note")
                 .font(.system(.title2, design: .serif))
                 .accessibilityAddTraits(.isHeader)
-            TextField("Your note", text: $noteText, axis: .vertical)
+            TextField(
+                "Your note", text: $noteText,
+                prompt: Text("Your note").foregroundStyle(readerPalette.muted), axis: .vertical
+            )
                 .lineLimit(3...6)
                 .padding(12)
                 .background(readerPalette.chrome, in: RoundedRectangle(cornerRadius: 8))
@@ -811,8 +814,15 @@ struct ReaderView: View {
                 }
                 .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Save", action: saveNote)
-                    .buttonStyle(.borderedProminent)
+                Button(action: saveNote) {
+                    Text("Save")
+                        .fontWeight(.semibold)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 44)
+                        .foregroundStyle(readerPalette.onAccent)
+                        .background(readerPalette.accent, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(24)
