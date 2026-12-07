@@ -1,0 +1,187 @@
+{
+  "alignment": {
+    "audioWordStarts": [
+      0.25,
+      0.5,
+      0.75,
+      1.75,
+      2.25,
+      2.75
+    ],
+    "createdAt": "2026-05-07T17:42:57Z",
+    "modelIdentifier": "openai_whisper-base.en",
+    "sentences": [
+      {
+        "endSeconds": 1.25,
+        "segmentId": "chapter-1",
+        "sentenceIndex": 0,
+        "startSeconds": 0.25
+      },
+      {
+        "endSeconds": 3.25,
+        "segmentId": "appendix-🌿",
+        "sentenceIndex": 0,
+        "startSeconds": 1.75
+      }
+    ],
+    "wordTimes": [
+      {
+        "matchedFraction": 1,
+        "segmentId": "chapter-1",
+        "starts": [
+          0.25,
+          0.5,
+          0.75
+        ],
+        "wordIndices": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "matchedFraction": 1,
+        "segmentId": "appendix-🌿",
+        "starts": [
+          1.75,
+          2.25,
+          2.75
+        ],
+        "wordIndices": [
+          0,
+          1,
+          2
+        ]
+      }
+    ],
+    "words": [
+      {
+        "audioIndex": 2,
+        "confidence": 1,
+        "endSeconds": 1.25,
+        "segmentId": "chapter-1",
+        "startSeconds": 0.75,
+        "wordIndex": 2
+      },
+      {
+        "audioIndex": 3,
+        "confidence": 1,
+        "endSeconds": 2.25,
+        "segmentId": "appendix-🌿",
+        "startSeconds": 1.75,
+        "wordIndex": 0
+      }
+    ]
+  },
+  "annotations": [
+    {
+      "color": "sage",
+      "createdAt": "2026-12-06T18:30:00.000Z",
+      "id": "6F1B2C34-9A1D-4E5B-8C7F-0123456789AB",
+      "kind": "highlight",
+      "note": null,
+      "paragraphIndex": 0,
+      "quote": "me",
+      "quoteEnd": 7,
+      "quoteStart": 5,
+      "segmentId": "chapter-1"
+    },
+    {
+      "color": "rose",
+      "createdAt": "2026-12-06T18:31:00.250Z",
+      "id": "lq3f9k2note",
+      "kind": "note",
+      "note": "Opening line, with \"quotes\" and an em dash — kept.",
+      "paragraphIndex": 0,
+      "quote": "Call me Ishmael.",
+      "quoteEnd": null,
+      "quoteStart": null,
+      "segmentId": "chapter-1"
+    },
+    {
+      "color": "amber",
+      "createdAt": "2026-12-06T18:32:00.500Z",
+      "id": "B0000000-0000-4000-8000-000000000003",
+      "kind": "bookmark",
+      "note": null,
+      "paragraphIndex": 0,
+      "quote": "Café déjà vu.",
+      "quoteEnd": null,
+      "quoteStart": null,
+      "segmentId": "appendix-🌿"
+    },
+    {
+      "color": "plum",
+      "createdAt": "2026-12-06T18:33:00.750Z",
+      "id": "lq3f9k2range",
+      "kind": "highlight",
+      "note": null,
+      "paragraphIndex": 0,
+      "quote": "déjà vu.",
+      "quoteEnd": 13,
+      "quoteStart": 5,
+      "segmentId": "appendix-🌿"
+    }
+  ],
+  "app": {
+    "platform": "ios",
+    "version": "0.2.2"
+  },
+  "audio": {
+    "durationSeconds": 3.5,
+    "originalFileName": "Fixture.m4b",
+    "partsSha256": [
+      "1d731f7cc5e0f60e06ee6cf1c7ece3e71610f69591fb35230a6c80be598818f7",
+      "5f17509f8a020dd210a4d7c9a9b2295aaa70e4fa8d6f835604c188d56a4c3f3e"
+    ],
+    "sha256": "924d76feaef3acfd453ceb9eaa5e56aae4b1ba1c22d6eca419895ec6430f9747"
+  },
+  "book": {
+    "author": "Test Author",
+    "title": "Fixture",
+    "wordListSha256": "bc1dce8dad34af1c2461dc3f70ac596d3fb701cb521c4184ed794f0dc7300d3c"
+  },
+  "createdAt": "2026-05-07T17:42:57Z",
+  "format": 1,
+  "progress": {
+    "audioSeconds": null,
+    "percent": 33,
+    "updatedAt": "2026-12-07T13:15:00.123Z",
+    "wordIndex": 2
+  },
+  "transcript": {
+    "modelIdentifier": "openai_whisper-base.en",
+    "words": [
+      [
+        "Call",
+        0.25,
+        0.5
+      ],
+      [
+        "me",
+        0.5,
+        0.75
+      ],
+      [
+        "Ishmael.",
+        0.75,
+        1.25
+      ],
+      [
+        "Café",
+        1.75,
+        2.25
+      ],
+      [
+        "déjà",
+        2.25,
+        2.75
+      ],
+      [
+        "vu.",
+        2.75,
+        3.25
+      ]
+    ]
+  }
+}
