@@ -12,6 +12,7 @@ import 'package:ink_and_echo/onboarding/onboarding_screen.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart';
+import 'package:ink_and_echo/reader/reader_settings_sheet.dart';
 import 'package:ink_and_echo/reader/reader_theme.dart';
 import 'package:ink_and_echo/settings/settings_screen.dart';
 import 'package:ink_and_echo/state/library_store.dart';
@@ -151,10 +152,10 @@ void main() {
       },
     );
 
-    test('preserves explicit persisted Light and Dark across launches', () async {
+    test('preserves explicit persisted Light and Dark across launches and captures legacy reader theme before switching to Match Device', () async {
       for (final entry in const [
-        ('light', AppThemeChoice.light),
-        ('dark', AppThemeChoice.dark),
+        ('light', AppThemeChoice.light, ReaderTheme.paper),
+        ('dark', AppThemeChoice.dark, ReaderTheme.dark),
       ]) {
         SharedPreferences.setMockInitialValues({
           kAppThemePref: entry.$1,
@@ -168,9 +169,13 @@ void main() {
         // Second launch still preserves explicit choice.
         expect(await migrateAndLoadAppThemeChoice(prefs), entry.$2);
 
-        // Subsequent explicit switch to Match Device persists across launches.
+        // Subsequent explicit switch to Match Device persists across launches
+        // and captures the legacy reader theme so the reader stays on its
+        // migrated theme instead of resetting to Paper on the next boot.
         await saveAppThemeChoice(prefs, AppThemeChoice.system);
         expect(await migrateAndLoadAppThemeChoice(prefs), AppThemeChoice.system);
+        expect(prefs.getString(kReaderThemePref), entry.$3.name);
+        expect(loadReaderSettings(prefs).theme, entry.$3);
       }
     });
 
@@ -334,15 +339,106 @@ void main() {
         await tester.tapAt(const Offset(5, 5));
         await tester.pumpAndSettle();
 
-        // Open About > Licences and verify LicensePage inherits Midnight Blue.
+        // Open About > Licences and verify LicensePage inherits Midnight Blue,
+        // including ThemeData.cardColor used directly by Flutter's LicensePage.
         await tester.tap(find.text('About'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Licences'));
         await tester.pumpAndSettle();
         final licenceCtx = tester.element(find.byType(LicensePage));
         expect(Theme.of(licenceCtx).scaffoldBackgroundColor, expectedBg);
+        expect(Theme.of(licenceCtx).cardColor, expectedChrome);
         expect(Theme.of(licenceCtx).colorScheme.surface, expectedBg);
         expect(Theme.of(licenceCtx).colorScheme.primary, expectedAccent);
+        final cardMaterials = tester
+            .widgetList<Material>(
+              find.descendant(
+                of: find.byType(LicensePage),
+                matching: find.byType(Material),
+              ),
+            )
+            .where((m) => m.color == expectedChrome);
+        expect(cardMaterials, isNotEmpty);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'changing reading theme inside the Aa sheet updates Library and root theme live',
+      (tester) async {
+        tester.view.physicalSize = const Size(900, 700);
+        tester.view.devicePixelRatio = 1.0;
+        tester.platformDispatcher.platformBrightnessTestValue =
+            Brightness.light;
+        addTearDown(() {
+          tester.view.reset();
+          tester.platformDispatcher.clearPlatformBrightnessTestValue();
+        });
+
+        SharedPreferences.setMockInitialValues({
+          'inkandecho.hasCompletedOnboarding': true,
+          kReaderThemePref: 'paper',
+        });
+
+        final book = _sampleBook();
+        final store = LibraryStore(storage: _InMemoryLibraryStorage([book]));
+        addTearDown(store.dispose);
+
+        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpAndSettle();
+
+        // Starts in Parchment via Match reading theme.
+        expect(
+          tester.element(find.byType(LibraryScreen)).colors.canvas,
+          ReaderPalette.paper.background,
+        );
+
+        // Open the book, reveal header chrome, open Aa sheet, pick Midnight Blue.
+        await tester.tap(find.byType(BookTile));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        final readerSize = tester.getSize(find.byType(ReaderScreen));
+        await tester.tapAt(
+          Offset(readerSize.width / 2, readerSize.height / 2),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('Reading settings'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ReaderSettingsSheet), findsOneWidget);
+
+        final midnightBtn = find.byKey(
+          const ValueKey<String>('reader_theme_button_midnight'),
+        );
+        await tester.ensureVisible(midnightBtn);
+        await tester.tap(midnightBtn);
+        await tester.pumpAndSettle();
+        await flushReaderSettingsSaves();
+
+        // Dismiss Aa sheet and return to Library -> Library and root overlay
+        // updated live to Midnight Blue.
+        Navigator.of(tester.element(find.byType(ReaderSettingsSheet))).pop();
+        await tester.pumpAndSettle();
+        Navigator.of(tester.element(find.byType(ReaderScreen))).pop();
+        await tester.pumpAndSettle();
+
+        final libCtx = tester.element(find.byType(LibraryScreen));
+        expect(libCtx.colors.canvas, ReaderPalette.midnight.background);
+        expect(libCtx.colors.accent, ReaderPalette.midnight.accent);
+        expect(
+          Theme.of(libCtx).cardColor,
+          readerSurfaceChrome(ReaderPalette.midnight),
+        );
+        final overlay = tester.widget<AnnotatedRegion<SystemUiOverlayStyle>>(
+          find.byType(AnnotatedRegion<SystemUiOverlayStyle>).first,
+        );
+        expect(overlay.value.statusBarIconBrightness, Brightness.light);
+        expect(
+          overlay.value.systemNavigationBarColor,
+          ReaderPalette.midnight.background,
+        );
 
         await tester.pumpWidget(const SizedBox.shrink());
       },

@@ -160,6 +160,7 @@ ThemeData buildTheme(Brightness brightness) {
     extensions: <ThemeExtension<dynamic>>[c],
     scaffoldBackgroundColor: c.canvas,
     canvasColor: c.canvas,
+    cardColor: c.canvasCool,
     colorScheme: base.colorScheme.copyWith(
       primary: c.accent,
       onPrimary: c.onAccent,

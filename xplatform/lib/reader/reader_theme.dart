@@ -75,6 +75,7 @@ ThemeData buildReaderThemeData(
     extensions: <ThemeExtension<dynamic>>[colors],
     scaffoldBackgroundColor: palette.background,
     canvasColor: palette.background,
+    cardColor: surfaceChrome,
     dividerColor: palette.line,
     hoverColor: palette.ink.withValues(alpha: isDark ? 0.08 : 0.05),
     focusColor: palette.accent.withValues(alpha: 0.14),
