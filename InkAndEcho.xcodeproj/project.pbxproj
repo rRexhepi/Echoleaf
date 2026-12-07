@@ -28,6 +28,7 @@
 		45FF9CDE7B4B003B0232A0CB /* WatchTransferLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B3602FAEE6BFE82F0A1E27E /* WatchTransferLedger.swift */; };
 		4AB062B7747EFD39B188E710 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = E54D88B42ACC5D4E2EBA8949 /* PrivacyInfo.xcprivacy */; };
 		4E3A94365039323463866205 /* WatchOfflinePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 162FF60789A1560C3E06BFC3 /* WatchOfflinePlayer.swift */; };
+		5AF21D5DE5FECCC536706961 /* reader-themes.json in Resources */ = {isa = PBXBuildFile; fileRef = BF229452783B9E4DD6A93164 /* reader-themes.json */; };
 		5E96FA23A911C3C6CCA1BA9E /* AudioCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D6E262A776A2E4ACE1BCF0 /* AudioCoordinator.swift */; };
 		5EF665364E3FEF5CFA0EC471 /* SettingsFoldersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBF61971376A45A8766103AD /* SettingsFoldersTests.swift */; };
 		61A21CB47905B76C6460534A /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14329D86D5C34C7CAD4F8039 /* CarPlaySceneDelegate.swift */; };
@@ -42,12 +43,14 @@
 		79AD8477A481F21592381EDE /* PhoneWatchTransfers.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD65D61F4EDF1AEFBCC31CF0 /* PhoneWatchTransfers.swift */; };
 		7D73A1512EB94D3568557F4A /* WatchListeningLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B4FA18638A22170DAB8053E /* WatchListeningLedger.swift */; };
 		813DA1362D6E45FAECE12905 /* WatchDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EEC22F7D68203DE274B43FF /* WatchDownloads.swift */; };
+		814354B310D892DD4619765B /* ReaderThemePickerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5387DDD2A5C7084959F84DB7 /* ReaderThemePickerTests.swift */; };
 		83493AB04F81741E3B677C28 /* ReaderAudioControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED1F87893402DF7AC4110A5B /* ReaderAudioControls.swift */; };
 		879B357CC8C9D0EB9E7E077E /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A9DFB6DC24420D6E9F7D75B /* LibraryView.swift */; };
 		87ED2358D0C5DF5E559CA729 /* ReaderTypographySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69C3608EC889E5E785DDFB60 /* ReaderTypographySheet.swift */; };
 		92397F78C3543D47FD8E186A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F7928B5D999DB81270C9E98F /* Assets.xcassets */; };
 		9B4722EF46335CE8C0313329 /* WatchRemoteConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6ABD175DE7EF03A98AB0C1C6 /* WatchRemoteConnection.swift */; };
 		9C54CC672A25631C8516E2CC /* Literata-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 67FC28A768C35F3E4B857563 /* Literata-Variable.ttf */; };
+		A1048FECDBAF1E7D04AFF801 /* ReaderThemeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E4ADD33CEDEB1F128ABA8D /* ReaderThemeTests.swift */; };
 		A5CB97442BE2C18B90C57766 /* ReaderBookLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A419AE1CDBC22DC316CFC8 /* ReaderBookLayout.swift */; };
 		A6E2A5C12483EA2C0C69D98F /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6795E880D72A9C9046D31CF3 /* Theme.swift */; };
 		A758C17FD26325288B782C58 /* MigrationGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 876E66FBA08225DB00568605 /* MigrationGate.swift */; };
@@ -71,6 +74,7 @@
 		E2E3653DDE4DE2A61136804E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F3A872832608CF8CDE642DBB /* Assets.xcassets */; };
 		E30334F8FAF90446B2260AD8 /* AlignmentService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFF009345723E68F5306F679 /* AlignmentService.swift */; };
 		E94BC66FEAB13FE123A368C8 /* MigrationImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2072F1CE4A465B80C6DCA2D2 /* MigrationImporter.swift */; };
+		EB42A38F6FB37193CD8D71F2 /* reader-themes.json in Resources */ = {isa = PBXBuildFile; fileRef = BF229452783B9E4DD6A93164 /* reader-themes.json */; };
 		EF8C6F5F258452E57B32EE3C /* SourceGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 016A11D605E9562005C66C88 /* SourceGuideView.swift */; };
 		F0BB089054BBA228D1F7CCA9 /* demo-alignment.json in Resources */ = {isa = PBXBuildFile; fileRef = C999311600A16689F34C89C8 /* demo-alignment.json */; };
 		F517A9E5763B8149575C6E5A /* PlatformImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03A1AB50F8D3B4289C8EAEE6 /* PlatformImage.swift */; };
@@ -78,6 +82,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		28BD08BB498D5723215B58E5 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = CB8B66E9A5E4B5B17B508F33 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 378FFC3A3A62E54F06C23281;
+			remoteInfo = InkAndEchoiOS;
+		};
 		99175D1E0552436273EED1A3 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = CB8B66E9A5E4B5B17B508F33 /* Project object */;
@@ -132,12 +143,15 @@
 		4074DBB1CFAB9DC9D10C6C0E /* InkAndEchoiOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = InkAndEchoiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		418FCE68125418C6205A2B9B /* InfoiOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = InfoiOS.plist; sourceTree = "<group>"; };
 		4EEC22F7D68203DE274B43FF /* WatchDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchDownloads.swift; sourceTree = "<group>"; };
+		5387DDD2A5C7084959F84DB7 /* ReaderThemePickerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderThemePickerTests.swift; sourceTree = "<group>"; };
 		5C5D5D80FFB5D2ACC25C578B /* Licences */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Licences; path = App/ReaderFonts/Licences; sourceTree = SOURCE_ROOT; };
 		5C60C585E8FD45A105C1FE19 /* WatchDownloadPackage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchDownloadPackage.swift; sourceTree = "<group>"; };
 		5D6D732825890C6C364C9CCC /* AnnotationsListSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnnotationsListSheet.swift; sourceTree = "<group>"; };
 		5E587A903EC7FBE4A60E22E4 /* WatchOfflineMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchOfflineMessages.swift; sourceTree = "<group>"; };
+		62F138372F5DBF746E75A101 /* InkAndEchoiOSTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = InkAndEchoiOSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		6375515AC3F41DBA03C0DA29 /* AudioBarTouchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioBarTouchView.swift; sourceTree = "<group>"; };
 		6436C546AA6B5F71AD4DA8FE /* TipJar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TipJar.swift; sourceTree = "<group>"; };
+		66E4ADD33CEDEB1F128ABA8D /* ReaderThemeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderThemeTests.swift; sourceTree = "<group>"; };
 		6795E880D72A9C9046D31CF3 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		67FC28A768C35F3E4B857563 /* Literata-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Literata-Variable.ttf"; sourceTree = "<group>"; };
 		69C3608EC889E5E785DDFB60 /* ReaderTypographySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderTypographySheet.swift; sourceTree = "<group>"; };
@@ -165,6 +179,7 @@
 		B0E2DB8A049B04A59D26C49A /* PhoneWatchTransferView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneWatchTransferView.swift; sourceTree = "<group>"; };
 		B27F5A67C21DCC397551DB0A /* PhoneWatchListeningSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneWatchListeningSync.swift; sourceTree = "<group>"; };
 		B8E646D13633AD0006FB1286 /* InkAndEchoCarPlay.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = InkAndEchoCarPlay.entitlements; sourceTree = "<group>"; };
+		BF229452783B9E4DD6A93164 /* reader-themes.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "reader-themes.json"; sourceTree = "<group>"; };
 		BF9B040D2CD9908F3A66FE34 /* PhoneWatchConnectivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneWatchConnectivity.swift; sourceTree = "<group>"; };
 		C1B14FAA2C38A4DB3FA4FCBA /* InkAndEchoCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = InkAndEchoCore; path = InkAndEchoCore; sourceTree = SOURCE_ROOT; };
 		C391830B8EE268E10678DC1F /* EcholeafWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EcholeafWatchApp.swift; sourceTree = "<group>"; };
@@ -201,6 +216,7 @@
 			isa = PBXGroup;
 			children = (
 				4074DBB1CFAB9DC9D10C6C0E /* InkAndEchoiOS.app */,
+				62F138372F5DBF746E75A101 /* InkAndEchoiOSTests.xctest */,
 				A8F2BCBEFC1E3615B6216348 /* InkAndEchoiOSUITests.xctest */,
 				F917EF9AB0BF07B0DB623728 /* InkAndEchoWatch.app */,
 			);
@@ -242,12 +258,28 @@
 			name = Packages;
 			sourceTree = "<group>";
 		};
+		7724A4D5A999B31193234DDE /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				BF229452783B9E4DD6A93164 /* reader-themes.json */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
 		85B60CC0255E382FA9DF8558 /* Sources */ = {
 			isa = PBXGroup;
 			children = (
 				F1224B4273C735A0F5CBE436 /* InkAndEchoCore */,
 			);
 			path = Sources;
+			sourceTree = "<group>";
+		};
+		AFBC65E5E3C5EA37C48B0D8E /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				F332761BF53D4AFAF1F898C6 /* InkAndEchoCoreTests */,
+			);
+			path = Tests;
 			sourceTree = "<group>";
 		};
 		B493CF1AFDA2962C61048F71 /* Components */ = {
@@ -264,6 +296,7 @@
 			isa = PBXGroup;
 			children = (
 				85B60CC0255E382FA9DF8558 /* Sources */,
+				AFBC65E5E3C5EA37C48B0D8E /* Tests */,
 			);
 			path = InkAndEchoCore;
 			sourceTree = "<group>";
@@ -338,6 +371,7 @@
 		F02FD90C6C998A41268DFCDE /* AppUITests */ = {
 			isa = PBXGroup;
 			children = (
+				5387DDD2A5C7084959F84DB7 /* ReaderThemePickerTests.swift */,
 				DBF61971376A45A8766103AD /* SettingsFoldersTests.swift */,
 			);
 			path = AppUITests;
@@ -361,10 +395,27 @@
 			path = DemoBook;
 			sourceTree = "<group>";
 		};
+		F332761BF53D4AFAF1F898C6 /* InkAndEchoCoreTests */ = {
+			isa = PBXGroup;
+			children = (
+				7724A4D5A999B31193234DDE /* Resources */,
+			);
+			path = InkAndEchoCoreTests;
+			sourceTree = "<group>";
+		};
+		FAF50BF98006703A688862A8 /* AppTests */ = {
+			isa = PBXGroup;
+			children = (
+				66E4ADD33CEDEB1F128ABA8D /* ReaderThemeTests.swift */,
+			);
+			path = AppTests;
+			sourceTree = "<group>";
+		};
 		FF7EC0F5A4D49172744C0D14 = {
 			isa = PBXGroup;
 			children = (
 				EA24A5E23B06205CF609B11A /* App */,
+				FAF50BF98006703A688862A8 /* AppTests */,
 				F02FD90C6C998A41268DFCDE /* AppUITests */,
 				BC1BC93A35C76A14373EC019 /* InkAndEchoCore */,
 				75CD81C2D968BE09AC042BBE /* Packages */,
@@ -416,11 +467,31 @@
 			productReference = 4074DBB1CFAB9DC9D10C6C0E /* InkAndEchoiOS.app */;
 			productType = "com.apple.product-type.application";
 		};
+		9D5E8F449B4FA8E6BD4B255E /* InkAndEchoiOSTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E75B064FE26B97A77C2BD218 /* Build configuration list for PBXNativeTarget "InkAndEchoiOSTests" */;
+			buildPhases = (
+				CF3F6FF969345EBF031E5190 /* Sources */,
+				284F89467DF19D8CE0B47A34 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				BAA2AD46884C752D3E3858E6 /* PBXTargetDependency */,
+			);
+			name = InkAndEchoiOSTests;
+			packageProductDependencies = (
+			);
+			productName = InkAndEchoiOSTests;
+			productReference = 62F138372F5DBF746E75A101 /* InkAndEchoiOSTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 		C436BEC1A2E54704D261B128 /* InkAndEchoiOSUITests */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = D6871C92755C3820CCA9B501 /* Build configuration list for PBXNativeTarget "InkAndEchoiOSUITests" */;
 			buildPhases = (
 				939398EF80746F33D54193DC /* Sources */,
+				667FB8A8B3C1C1978B0C3B73 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -475,12 +546,29 @@
 			targets = (
 				018BD2852B5A393C636CA854 /* InkAndEchoWatch */,
 				378FFC3A3A62E54F06C23281 /* InkAndEchoiOS */,
+				9D5E8F449B4FA8E6BD4B255E /* InkAndEchoiOSTests */,
 				C436BEC1A2E54704D261B128 /* InkAndEchoiOSUITests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		284F89467DF19D8CE0B47A34 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EB42A38F6FB37193CD8D71F2 /* reader-themes.json in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		667FB8A8B3C1C1978B0C3B73 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5AF21D5DE5FECCC536706961 /* reader-themes.json in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		815501DE0BF98422751E04EA /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -516,6 +604,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				814354B310D892DD4619765B /* ReaderThemePickerTests.swift in Sources */,
 				5EF665364E3FEF5CFA0EC471 /* SettingsFoldersTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -534,6 +623,14 @@
 				9B4722EF46335CE8C0313329 /* WatchRemoteConnection.swift in Sources */,
 				226A7BD9D3AF185A3A7357E1 /* WatchRemoteState.swift in Sources */,
 				45FF9CDE7B4B003B0232A0CB /* WatchTransferLedger.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CF3F6FF969345EBF031E5190 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1048FECDBAF1E7D04AFF801 /* ReaderThemeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -601,6 +698,11 @@
 			target = 018BD2852B5A393C636CA854 /* InkAndEchoWatch */;
 			targetProxy = B0D34EA14096782926B1A736 /* PBXContainerItemProxy */;
 		};
+		BAA2AD46884C752D3E3858E6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 378FFC3A3A62E54F06C23281 /* InkAndEchoiOS */;
+			targetProxy = 28BD08BB498D5723215B58E5 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -639,6 +741,25 @@
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = InkAndEchoiOS;
+			};
+			name = Release;
+		};
+		433B3B800DE54F42D8993986 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.rexhep.InkAndEchoiOSTests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/InkAndEcho.app/InkAndEcho";
 			};
 			name = Release;
 		};
@@ -800,6 +921,25 @@
 			};
 			name = Debug;
 		};
+		85276279B54BC9B1ED1DC123 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.rexhep.InkAndEchoiOSTests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/InkAndEcho.app/InkAndEcho";
+			};
+			name = Debug;
+		};
 		85C4F43622FC5687520A47A1 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -895,6 +1035,15 @@
 			buildConfigurations = (
 				CABB5D7845E648855B26D7E2 /* Debug */,
 				13D10811560F6269692C10FD /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		E75B064FE26B97A77C2BD218 /* Build configuration list for PBXNativeTarget "InkAndEchoiOSTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				85276279B54BC9B1ED1DC123 /* Debug */,
+				433B3B800DE54F42D8993986 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

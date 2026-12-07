@@ -44,6 +44,17 @@
             parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "9D5E8F449B4FA8E6BD4B255E"
+               BuildableName = "InkAndEchoiOSTests.xctest"
+               BlueprintName = "InkAndEchoiOSTests"
+               ReferencedContainer = "container:InkAndEcho.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "C436BEC1A2E54704D261B128"
                BuildableName = "InkAndEchoiOSUITests.xctest"
                BlueprintName = "InkAndEchoiOSUITests"

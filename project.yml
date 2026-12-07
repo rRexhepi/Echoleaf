@@ -213,11 +213,30 @@ targets:
         # ARM-Mac path we don't want shipping alongside the Catalyst build.
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
 
+  InkAndEchoiOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - AppTests
+      - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/reader-themes.json
+        buildPhase: resources
+    dependencies:
+      - target: InkAndEchoiOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/InkAndEcho.app/InkAndEcho"
+
   InkAndEchoiOSUITests:
     type: bundle.ui-testing
     platform: iOS
     deploymentTarget: "17.0"
-    sources: [AppUITests]
+    sources:
+      - AppUITests
+      - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/reader-themes.json
+        buildPhase: resources
     dependencies:
       - target: InkAndEchoiOS
     settings:
@@ -268,6 +287,7 @@ schemes:
     test:
       config: Debug
       targets:
+        - InkAndEchoiOSTests
         - InkAndEchoiOSUITests
     archive:
       config: Release

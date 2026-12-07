@@ -8,6 +8,7 @@ struct ReaderTypographySheet: View {
     @Environment(\.colorScheme) private var inheritedScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var sceneScheme: ColorScheme?
+    @ScaledMetric(relativeTo: .caption) private var themeLabelSize = 12.0
     @ScaledMetric(relativeTo: .body) private var fontPreviewSize = 17.0
 
     private var systemScheme: ColorScheme { sceneScheme ?? inheritedScheme }
@@ -60,9 +61,13 @@ struct ReaderTypographySheet: View {
     }
 
     private var themePicker: some View {
-        let columns = dynamicTypeSize.isAccessibilitySize
-            ? [GridItem(.adaptive(minimum: 145), spacing: 8, alignment: .top)]
-            : Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: 4)
+        let font = UIFont.systemFont(ofSize: themeLabelSize)
+        let widestWord = ReaderTheme.allCases
+            .flatMap { $0.title.split(separator: " ") }
+            .map { (String($0) as NSString).size(withAttributes: [.font: font]).width }
+            .max() ?? 0
+        let minimum = max(75, ceil(widestWord) + 8)
+        let columns = [GridItem(.adaptive(minimum: minimum), spacing: 8, alignment: .top)]
         return LazyVGrid(columns: columns, spacing: 12) {
             ForEach(ReaderTheme.allCases) { theme in
                 let sample = ReaderPalette(theme: theme, scheme: systemScheme)
@@ -81,7 +86,7 @@ struct ReaderTypographySheet: View {
                             .padding(2)
                             .overlay { Circle().strokeBorder(colors.accent, lineWidth: selected ? 2 : 0) }
                         Text(theme.title)
-                            .font(.caption)
+                            .font(.system(size: themeLabelSize))
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
