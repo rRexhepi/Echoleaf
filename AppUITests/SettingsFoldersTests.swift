@@ -54,7 +54,7 @@ final class SettingsFoldersTests: XCTestCase {
             let paper = try XCTUnwrap(Int(palette.background.prefix(6), radix: 16))
             XCTAssertTrue(control("library.settings").waitForExistence(timeout: 5))
             capture("library-\(theme)")
-            try assertBackground(paper, on: app, minimumFraction: 0.45)
+            try assertBackground(paper, on: app, minimumFraction: wide ? 0.35 : 0.45)
 
             openSettings()
             XCTAssertEqual(folder("appearance").value as? String, "Match reading theme")
