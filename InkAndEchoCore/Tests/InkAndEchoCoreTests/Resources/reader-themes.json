@@ -1,0 +1,221 @@
+{
+  "themes": [
+    {
+      "value": "paper",
+      "label": "Parchment",
+      "lightPalette": "paper",
+      "darkPalette": "paper"
+    },
+    {
+      "value": "white",
+      "label": "Fresh Snow",
+      "lightPalette": "white",
+      "darkPalette": "white"
+    },
+    {
+      "value": "sepia",
+      "label": "Deep Sepia",
+      "lightPalette": "sepia",
+      "darkPalette": "sepia"
+    },
+    {
+      "value": "sage",
+      "label": "Pale Sage",
+      "lightPalette": "sage",
+      "darkPalette": "sage"
+    },
+    {
+      "value": "mist",
+      "label": "Silver Mist",
+      "lightPalette": "mist",
+      "darkPalette": "mist"
+    },
+    {
+      "value": "blush",
+      "label": "Dusty Rose",
+      "lightPalette": "blush",
+      "darkPalette": "blush"
+    },
+    {
+      "value": "slate",
+      "label": "Blue Slate",
+      "lightPalette": "slate",
+      "darkPalette": "slate"
+    },
+    {
+      "value": "midnight",
+      "label": "Midnight Blue",
+      "lightPalette": "midnight",
+      "darkPalette": "midnight"
+    },
+    {
+      "value": "amberNight",
+      "label": "Amber Night",
+      "lightPalette": "amberNight",
+      "darkPalette": "amberNight"
+    },
+    {
+      "value": "dark",
+      "label": "Warm Charcoal",
+      "lightPalette": "dark",
+      "darkPalette": "dark"
+    },
+    {
+      "value": "black",
+      "label": "Pitch Black",
+      "lightPalette": "black",
+      "darkPalette": "black"
+    },
+    {
+      "value": "system",
+      "label": "Match Device",
+      "lightPalette": "paper",
+      "darkPalette": "dark"
+    }
+  ],
+  "palettes": {
+    "paper": {
+      "background": "F4EFE6FF",
+      "ink": "1F1A14FF",
+      "muted": "6B6253FF",
+      "line": "1F1A141F",
+      "accent": "8B5A2BFF",
+      "onAccent": "F4EFE6FF",
+      "chrome": "F4EFE6F0",
+      "wordTint": "EBD39CFF",
+      "wordInk": "1F1A14FF",
+      "sentenceUnderline": "A67626FF",
+      "isDark": false
+    },
+    "white": {
+      "background": "FFFFFFFF",
+      "ink": "1A1A1AFF",
+      "muted": "5F5F5FFF",
+      "line": "0000001A",
+      "accent": "8B5A2BFF",
+      "onAccent": "FFFFFFFF",
+      "chrome": "FFFFFFF0",
+      "wordTint": "F1E2BFFF",
+      "wordInk": "1A1A1AFF",
+      "sentenceUnderline": "9E6E20FF",
+      "isDark": false
+    },
+    "sepia": {
+      "background": "EADCC8FF",
+      "ink": "2B2118FF",
+      "muted": "5E4F40FF",
+      "line": "2B211824",
+      "accent": "7A4B22FF",
+      "onAccent": "EADCC8FF",
+      "chrome": "EADCC8F2",
+      "wordTint": "DCC08FFF",
+      "wordInk": "2B2118FF",
+      "sentenceUnderline": "8C5E18FF",
+      "isDark": false
+    },
+    "sage": {
+      "background": "E0EADBFF",
+      "ink": "202A22FF",
+      "muted": "465849FF",
+      "line": "BCCDB7FF",
+      "accent": "42603CFF",
+      "onAccent": "E0EADBFF",
+      "chrome": "DAE6D4F2",
+      "wordTint": "C8B4D5FF",
+      "wordInk": "202A22FF",
+      "sentenceUnderline": "6B527DFF",
+      "isDark": false
+    },
+    "mist": {
+      "background": "E2E7ECFF",
+      "ink": "212936FF",
+      "muted": "4C5867FF",
+      "line": "BFC8D1FF",
+      "accent": "3B566EFF",
+      "onAccent": "E2E7ECFF",
+      "chrome": "DCE2E8F2",
+      "wordTint": "A9BDCFFF",
+      "wordInk": "212936FF",
+      "sentenceUnderline": "4B677DFF",
+      "isDark": false
+    },
+    "blush": {
+      "background": "F1E2E6FF",
+      "ink": "34242BFF",
+      "muted": "69515BFF",
+      "line": "D8BBC4FF",
+      "accent": "804C5DFF",
+      "onAccent": "F1E2E6FF",
+      "chrome": "ECDDE1F2",
+      "wordTint": "D7AAB8FF",
+      "wordInk": "34242BFF",
+      "sentenceUnderline": "8C4C64FF",
+      "isDark": false
+    },
+    "slate": {
+      "background": "363E49FF",
+      "ink": "EBE6DBFF",
+      "muted": "C3C4C6FF",
+      "line": "58616DFF",
+      "accent": "F0C174FF",
+      "onAccent": "363E49FF",
+      "chrome": "3F4854F2",
+      "wordTint": "715932FF",
+      "wordInk": "EBE6DBFF",
+      "sentenceUnderline": "F4C779FF",
+      "isDark": true
+    },
+    "midnight": {
+      "background": "14243EFF",
+      "ink": "DEEBFAFF",
+      "muted": "ACBED7FF",
+      "line": "3A4D6DFF",
+      "accent": "EBC177FF",
+      "onAccent": "14243EFF",
+      "chrome": "1D2E49F2",
+      "wordTint": "6C532EFF",
+      "wordInk": "DEEBFAFF",
+      "sentenceUnderline": "EFC478FF",
+      "isDark": true
+    },
+    "amberNight": {
+      "background": "2A170BFF",
+      "ink": "F4C986FF",
+      "muted": "CFAB7AFF",
+      "line": "563C26FF",
+      "accent": "F9CB7DFF",
+      "onAccent": "2A170BFF",
+      "chrome": "342011F2",
+      "wordTint": "694A21FF",
+      "wordInk": "F4C986FF",
+      "sentenceUnderline": "FFD382FF",
+      "isDark": true
+    },
+    "dark": {
+      "background": "141210FF",
+      "ink": "E6DFD5FF",
+      "muted": "A09689FF",
+      "line": "E6DFD524",
+      "accent": "D4A15AFF",
+      "onAccent": "141210FF",
+      "chrome": "1C1916F2",
+      "wordTint": "5A4622FF",
+      "wordInk": "E6DFD5FF",
+      "sentenceUnderline": "E0B05BFF",
+      "isDark": true
+    },
+    "black": {
+      "background": "000000FF",
+      "ink": "DCD5CAFF",
+      "muted": "8E867BFF",
+      "line": "DCD5CA24",
+      "accent": "D4A15AFF",
+      "onAccent": "000000FF",
+      "chrome": "12100EF5",
+      "wordTint": "4A3A1CFF",
+      "wordInk": "DCD5CAFF",
+      "sentenceUnderline": "E0B05BFF",
+      "isDark": true
+    }
+  }
+}
