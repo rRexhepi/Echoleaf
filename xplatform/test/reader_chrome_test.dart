@@ -1372,13 +1372,14 @@ void main() {
       }
 
       // 3. With tall top cutout (56 dp), side cutouts (48 dp), and a large
-      // bottom inset (80 dp) in a mobile-width viewport, opening AudioSheet and
-      // showReaderChapterSheet through ReaderScreen keeps their top edges clear
-      // of padding.top, side content clear of left/right cutouts, and
-      // scrolled-to-end controls clear of the 80 dp bottom inset.
+      // bottom inset (80 dp) in a short mobile viewport (340 dp tall, forcing
+      // AudioSheet to scroll), opening AudioSheet and showReaderChapterSheet
+      // through ReaderScreen keeps their top edges clear of padding.top when
+      // expanded, side content clear of left/right cutouts, and scrolled-to-end
+      // controls clear of the 80 dp bottom inset.
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
-      const narrowShortSize = Size(448, 448);
+      const narrowShortSize = Size(448, 340);
       const largeInsets = EdgeInsets.fromLTRB(48, 56, 48, 80);
       tester.view.physicalSize = narrowShortSize;
       await tester.pumpWidget(
@@ -1423,6 +1424,7 @@ void main() {
       final audioScroll = tester.state<ScrollableState>(
         find.descendant(of: audioSurface, matching: find.byType(Scrollable)),
       );
+      expect(audioScroll.position.maxScrollExtent, greaterThan(0));
       audioScroll.position.jumpTo(audioScroll.position.maxScrollExtent);
       await tester.pumpAndSettle();
 
@@ -1446,13 +1448,16 @@ void main() {
         const ValueKey<String>('reader_chapters_sheet_surface'),
       );
       expect(chaptersSurface, findsOneWidget);
-      // Drag the chapter sheet up to maxChildSize and scroll to Chapter 20.
+      final initialChaptersHeight = tester.getRect(chaptersSurface).height;
+      // Drag the chapter ListView (bound to DraggableScrollableSheet's
+      // ScrollController) upward to expand the sheet to maxChildSize.
       await tester.drag(
-        find.descendant(of: chaptersSurface, matching: find.text('CHAPTERS')),
+        find.descendant(of: chaptersSurface, matching: find.byType(ListView)),
         const Offset(0, -300),
       );
       await tester.pumpAndSettle();
       final chaptersRect = tester.getRect(chaptersSurface);
+      expect(chaptersRect.height, greaterThan(initialChaptersHeight));
       expect(chaptersRect.top, greaterThanOrEqualTo(largeInsets.top));
       final chaptersLabelRect = tester.getRect(
         find.descendant(of: chaptersSurface, matching: find.text('CHAPTERS')),
