@@ -2872,14 +2872,14 @@ extension ReaderView {
                     audio.applyBackupPlayhead(seconds, for: book)
                 }
                 alignment.alignmentFileChanged(for: bookID)
-                if restored.progress.failed, let notice = restored.progress.notice {
-                    alignment.showBackupNotice(bookTitle: book.title, message: notice, failed: true)
-                    return
-                }
                 guard readerIsVisible else {
                     if let notice = restored.progress.notice {
-                        alignment.showBackupNotice(bookTitle: book.title, message: notice)
+                        alignment.showBackupNotice(bookTitle: book.title, message: notice, failed: restored.progress.failed)
                     }
+                    return
+                }
+                if restored.progress.failed {
+                    syncBackupError = restored.progress.notice
                     return
                 }
                 restoreChangedTextPosition()
