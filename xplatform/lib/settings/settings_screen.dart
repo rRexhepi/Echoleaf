@@ -254,8 +254,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } else if (_selectedFolder == SettingsFolder.readAlongAndAudio &&
         _modelDownloaded[widget.alignmentChoice.model] != true &&
         !_cacheCheckInFlight) {
-      // Re-check when a parent rebuild (e.g. LibraryStore progress/completion)
-      // happens while Read-along & Audio is open and the model isn't cached yet.
+      // Re-check when a parent rebuild (e.g. LibraryStore alignment start/end
+      // notifications) happens while Read-along & Audio is open and the model
+      // isn't cached yet.
       unawaited(_refreshModelCacheStatus());
     }
     if (_detailRouteOpen) {

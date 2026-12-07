@@ -888,7 +888,7 @@ void main() {
     );
 
     testWidgets(
-      'Alignment model cache status refreshes when reopening Read-along & Audio or rebuilding after download',
+      'Alignment model cache status refreshes when reopening Read-along & Audio after download',
       (tester) async {
         tester.view.physicalSize = const Size(900, 700);
         tester.view.devicePixelRatio = 1.0;
