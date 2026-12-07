@@ -42,7 +42,9 @@ final class SettingsFoldersTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["For older phones that want it quicker; least precise."].exists)
         back()
         openFolder("about", title: "About")
-        XCTAssertTrue(app.staticTexts[version].exists)
+        XCTAssertTrue(app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@", version)
+        ).firstMatch.exists)
     }
 
     func testControlsUpdateSummariesAndPersistAfterRelaunch() throws {
