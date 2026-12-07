@@ -499,26 +499,27 @@ struct ReaderView: View {
         }
     }
 
-    @ViewBuilder
     var typographyButton: some View {
-        let button = Button(action: openTypography) {
+        Button(action: openTypography) {
             Image(systemName: "textformat.size")
         }
         .focused($typographyFocused)
         .accessibilityLabel("Reading settings")
         .accessibilityIdentifier("reader.settings.open")
         .help("Reading settings")
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            button
-        } else {
-            button.popover(isPresented: $showTypographyPopover, arrowEdge: .top) {
+    }
+
+    var typographyPopoverAnchor: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .popover(isPresented: $showTypographyPopover, arrowEdge: .top) {
                 let height: CGFloat = dynamicTypeSize.isAccessibilitySize ? 580 : 374
                 ReaderTypographySheet(preferences: readerPreferences)
                     .frame(idealWidth: 392, maxWidth: 392, idealHeight: height, maxHeight: height)
                     .presentationCompactAdaptation(.popover)
                     .onDisappear(perform: returnTypographyFocus)
             }
-        }
     }
 
     private func openTypography() {
