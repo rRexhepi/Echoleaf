@@ -37,10 +37,22 @@ final class AnnotationTransferTests: XCTestCase {
         XCTAssertEqual(book.annotations.count, 4)
         XCTAssertEqual(try stored(for: book).count, 4)
         let exporter = AnnotationExporter(book: book, segments: input.segments)
+        // Writing again reuses the same two paths.
         let written = try await exporter.jsonFileURL()
         let rewritten = try await exporter.jsonFileURL()
-        XCTAssertNotEqual(written, rewritten)
+        XCTAssertEqual(written, rewritten)
         XCTAssertEqual(written.lastPathComponent, "Fixture annotations.json")
+        XCTAssertEqual(try exporter.markdownFileURL(), try exporter.markdownFileURL())
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: written.deletingLastPathComponent().path).count, 2
+        )
+        // A replaced run writes nothing over the newer file.
+        try Data("newer".utf8).write(to: written)
+        let replaced = Task { @MainActor in try await exporter.jsonFileURL() }
+        replaced.cancel()
+        let result = await replaced.result
+        XCTAssertThrowsError(try result.get())
+        XCTAssertEqual(try Data(contentsOf: written), Data("newer".utf8))
         let exported = try await exporter.jsonData()
         XCTAssertEqual(try items(exported), try items(Data(contentsOf: file)))
 
@@ -176,29 +188,42 @@ final class AnnotationTransferTests: XCTestCase {
         let files = AnnotationExportFiles()
         let old = URL(fileURLWithPath: "/tmp/old")
         let new = URL(fileURLWithPath: "/tmp/new")
-        await files.prepare(markdown: { old }, json: { old })
-        XCTAssertEqual(files.json, old)
+        await files.prepare(for: ["a"], markdown: { old }, json: { old })
+        XCTAssertEqual(files.files(for: ["a"])?.json, old)
+        // The marks changed, even before anything was rewritten.
+        XCTAssertNil(files.files(for: ["a", "b"]))
 
         // Hold the next JSON back, as hashing a long book would.
         let (held, release) = AsyncStream<URL>.makeStream()
         let (started, signal) = AsyncStream<Void>.makeStream()
         let slow = Task { @MainActor in
-            await files.prepare(markdown: { old }, json: {
+            await files.prepare(for: ["a", "b"], markdown: { old }, json: {
                 signal.yield()
                 var urls = held.makeAsyncIterator()
                 return await urls.next()
             })
         }
         for await _ in started { break }
-        XCTAssertNil(files.json)
-        XCTAssertNil(files.markdown)
+        XCTAssertNil(files.files(for: ["a", "b"]))
 
         // A newer run finishes first, and the older one must not replace it.
-        await files.prepare(markdown: { new }, json: { new })
+        await files.prepare(for: ["c"], markdown: { new }, json: { new })
         release.yield(old)
         await slow.value
-        XCTAssertEqual(files.json, new)
-        XCTAssertEqual(files.markdown, new)
+        XCTAssertEqual(files.files(for: ["c"]), .init(markdown: new, json: new))
+    }
+
+    func testARestoreFromElsewhereChangesWhatTheExportIsMadeFrom() async throws {
+        let book = try makeBook("a")
+        let empty = AnnotationExporter.contents(of: book.annotations)
+        _ = try await AlignmentService(modelContext: context).importSyncBackup(
+            from: fixtureURL("sync-backup-annotations.inkecho-sync"), for: book, input: input
+        )
+        let restored = AnnotationExporter.contents(of: book.annotations)
+        XCTAssertNotEqual(restored, empty)
+        XCTAssertEqual(AnnotationExporter.contents(of: book.annotations.reversed()), restored)
+        try XCTUnwrap(book.annotations.first { $0.kind == .note }).note = "edited"
+        XCTAssertNotEqual(AnnotationExporter.contents(of: book.annotations), restored)
     }
 
     private func backup(_ name: String, edit: (inout [String: Any]) -> Void) throws -> URL {

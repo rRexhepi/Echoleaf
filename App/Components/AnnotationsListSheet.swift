@@ -36,7 +36,6 @@ struct AnnotationsListSheet: View {
     @State private var importResult: String?
     @State private var importing = false
     @State private var exports = AnnotationExportFiles()
-    @State private var exportRevision = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -92,7 +91,8 @@ struct AnnotationsListSheet: View {
         .background(palette.paper)
         .presentationBackground(palette.paper)
         .readerAppearance(palette)
-        .task(id: exportRevision) { await prepareExports() }
+        // Any change to the marks, from here or elsewhere, rewrites the files.
+        .task(id: exportContents) { await prepareExports() }
         #if targetEnvironment(macCatalyst)
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { @Sendable result in
             Task { @MainActor in importPicked(result) }
@@ -141,14 +141,17 @@ struct AnnotationsListSheet: View {
         .padding(.vertical, 32)
     }
 
+    private var exportContents: [String] { AnnotationExporter.contents(of: book.annotations) }
+
     private var exportMenu: some View {
-        Menu {
-            if let markdownURL = exports.markdown {
+        let files = exports.files(for: exportContents)
+        return Menu {
+            if let markdownURL = files?.markdown {
                 ShareLink(item: markdownURL) {
                     Label("Export Markdown", systemImage: "doc.text")
                 }
             }
-            if let jsonURL = exports.json {
+            if let jsonURL = files?.json {
                 ShareLink(item: jsonURL) {
                     Label("Export JSON", systemImage: "curlybraces")
                 }
@@ -157,7 +160,7 @@ struct AnnotationsListSheet: View {
             headerIcon("square.and.arrow.up")
         }
         .menuStyle(.borderlessButton)
-        .disabled(exports.markdown == nil && exports.json == nil)
+        .disabled(files == nil)
         .accessibilityLabel("Export highlights and notes")
         .accessibilityIdentifier("annotations.export")
     }
@@ -186,6 +189,7 @@ struct AnnotationsListSheet: View {
         guard !book.annotations.isEmpty else { return }
         let exporter = AnnotationExporter(book: book, segments: segments)
         await exports.prepare(
+            for: exportContents,
             markdown: { try? exporter.markdownFileURL() },
             json: { try? await exporter.jsonFileURL() }
         )
@@ -200,9 +204,7 @@ struct AnnotationsListSheet: View {
                 let service = AnnotationTransferService(modelContext: modelContext)
                 let summary = try await service.importFile(from: result.get(), for: book, segments: segments)
                 importResult = summary.message
-                exports.invalidate()
                 onImported()
-                exportRevision &+= 1
             } catch {
                 importResult = error.localizedDescription
             }
@@ -217,29 +219,29 @@ struct AnnotationsListSheet: View {
     }
 }
 
-/// The two files the export menu offers.
+/// The two files the export menu offers, tied to the marks they were made from.
 @MainActor @Observable
 final class AnnotationExportFiles {
-    private(set) var markdown: URL?
-    private(set) var json: URL?
-    private var generation = 0
-
-    /// The list changed, so what was written no longer matches it.
-    func invalidate() {
-        generation += 1
-        markdown = nil
-        json = nil
+    struct Files: Equatable {
+        let markdown: URL?
+        let json: URL?
     }
 
-    /// Offers nothing until both files are written, and drops a run that a
-    /// newer one has replaced.
-    func prepare(markdown: () -> URL?, json: () async -> URL?) async {
-        invalidate()
-        let current = generation
-        let files = (markdown: markdown(), json: await json())
-        guard current == generation else { return }
-        self.markdown = files.markdown
-        self.json = files.json
+    private var contents: [String] = []
+    private var written: Files?
+
+    /// Nil while the files for these marks are still being written.
+    func files(for current: [String]) -> Files? {
+        current == contents ? written : nil
+    }
+
+    func prepare(for current: [String], markdown: () -> URL?, json: () async -> URL?) async {
+        written = nil
+        contents = current
+        let files = Files(markdown: markdown(), json: await json())
+        // A newer run replaced this one while the JSON was being made.
+        guard !Task.isCancelled, contents == current else { return }
+        written = files
     }
 }
 
@@ -251,6 +253,11 @@ struct AnnotationExporter {
     let book: Book
     let segments: [TextSegment]
 
+    /// Changes whenever anything an export contains does.
+    static func contents(of annotations: [Annotation]) -> [String] {
+        annotations.map { "\($0.id) \($0.cfiStart) \($0.cfiEnd) \($0.colorRaw) \($0.note)" }.sorted()
+    }
+
     /// Markdown export written to tmp, for ShareLink.
     func markdownFileURL() throws -> URL {
         let safeTitle = book.title
@@ -261,7 +268,10 @@ struct AnnotationExporter {
 
     /// JSON export written to tmp, for ShareLink.
     func jsonFileURL() async throws -> URL {
-        try write(await jsonData(), name: AnnotationFile.fileName(for: book.title))
+        let data = try await jsonData()
+        // A replaced run must not overwrite the newer file at the same path.
+        try Task.checkCancellation()
+        return try write(data, name: AnnotationFile.fileName(for: book.title))
     }
 
     // MARK: - Markdown
@@ -337,8 +347,9 @@ struct AnnotationExporter {
     }
 
     private func write(_ data: Data, name: String) throws -> URL {
-        // A folder per export: a slower, older write never lands on a newer file.
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        // One folder per book, so opening the list again reuses its files.
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("annotation-exports/\(book.id.uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent(name)
         try data.write(to: url, options: .atomic)

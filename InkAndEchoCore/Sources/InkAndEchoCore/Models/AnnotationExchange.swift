@@ -369,18 +369,27 @@ public extension Annotation {
         return (first.segmentID, first.paragraphIndex, first.wordIndex...last)
     }
 
-    /// The highlight one removal at this word takes: the narrowest, so a
-    /// single-word mark goes before a range over it. Newest breaks a tie.
-    static func wordHighlight(
-        in annotations: [Annotation], segmentID: String, paragraphIndex: Int, covering word: Int
-    ) -> Annotation? {
-        annotations.compactMap { annotation -> (row: Annotation, width: Int)? in
+    /// The highlight shown on each word of a paragraph, which is also the one
+    /// a removal there takes. The narrowest wins, so a single-word mark sits
+    /// on top of a range over it. Newest breaks a tie.
+    static func wordHighlights(
+        in annotations: [Annotation], segmentID: String, paragraphIndex: Int
+    ) -> [Int: Annotation] {
+        let marks = annotations.compactMap { annotation -> (row: Annotation, words: ClosedRange<Int>)? in
             guard annotation.kind == .highlight, let span = annotation.wordSpan,
-                  span.segmentID == segmentID, span.paragraphIndex == paragraphIndex,
-                  span.words.contains(word) else { return nil }
-            return (annotation, span.words.count)
+                  span.segmentID == segmentID, span.paragraphIndex == paragraphIndex else { return nil }
+            return (annotation, span.words)
         }
-        .min { ($0.width, $1.row.createdAt) < ($1.width, $0.row.createdAt) }?.row
+        // Painted widest and oldest first, so the winner lands last.
+        .sorted {
+            ($1.words.count, $0.row.createdAt, $0.row.id.uuidString)
+                < ($0.words.count, $1.row.createdAt, $1.row.id.uuidString)
+        }
+        var shown: [Int: Annotation] = [:]
+        for mark in marks {
+            for word in mark.words { shown[word] = mark.row }
+        }
+        return shown
     }
 
     /// The bookmark one removal takes: a plain mark before one that carries a

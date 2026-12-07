@@ -771,9 +771,9 @@ struct ReaderView: View {
     /// Tap → toggle a word-level highlight (amber by default). Drag/paint
     /// goes through `paintWordHighlight`, which only adds.
     func toggleWordHighlight(segmentID: String, paragraphIndex: Int, wordIndex: Int) {
-        if let existing = Annotation.wordHighlight(
-            in: book.annotations, segmentID: segmentID, paragraphIndex: paragraphIndex, covering: wordIndex
-        ) {
+        if let existing = Annotation.wordHighlights(
+            in: book.annotations, segmentID: segmentID, paragraphIndex: paragraphIndex
+        )[wordIndex] {
             modelContext.delete(existing)
         } else {
             let locator = Annotation.locator(
@@ -797,9 +797,9 @@ struct ReaderView: View {
     /// exists. Toggling mid-drag would erase highlights as the finger crossed
     /// them, which reads as a glitch.
     func paintWordHighlight(segmentID: String, paragraphIndex: Int, wordIndex: Int) {
-        if Annotation.wordHighlight(
-            in: book.annotations, segmentID: segmentID, paragraphIndex: paragraphIndex, covering: wordIndex
-        ) != nil {
+        if Annotation.wordHighlights(
+            in: book.annotations, segmentID: segmentID, paragraphIndex: paragraphIndex
+        )[wordIndex] != nil {
             return
         }
         let locator = Annotation.locator(

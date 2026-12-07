@@ -169,12 +169,31 @@ struct AnnotationExchangeTests {
         let single = Annotation(cfiStart: "c#p0w2", cfiEnd: "c#p0w2")
         let elsewhere = Annotation(cfiStart: "c#p1w2", cfiEnd: "c#p1w2")
         func removed(_ word: Int, from rows: [Annotation]) -> [UUID] {
-            Annotation.wordHighlight(in: rows, segmentID: "c", paragraphIndex: 0, covering: word).map { [$0.id] } ?? []
+            // What a removal takes is what is drawn on that word.
+            Annotation.wordHighlights(in: rows, segmentID: "c", paragraphIndex: 0)[word].map { [$0.id] } ?? []
         }
         #expect(removed(2, from: [range, single, elsewhere]) == [single.id])
         #expect(removed(2, from: [single, range]) == [single.id])
         #expect(removed(3, from: [range, single]) == [range.id])
         #expect(removed(9, from: [range, single]) == [])
+    }
+
+    @Test func overlappingHighlightsShowTheNarrowestThenNewest() {
+        func mark(_ first: Int, _ last: Int, at time: Double) -> Annotation {
+            Annotation(
+                cfiStart: "c#p0w\(first)", cfiEnd: "c#p0w\(last)", createdAt: Date(timeIntervalSince1970: time)
+            )
+        }
+        let wide = mark(0, 5, at: 9)
+        let older = mark(2, 3, at: 1)
+        let newer = mark(3, 4, at: 2)
+        let expected: [UUID?] = [wide.id, wide.id, older.id, newer.id, newer.id, wide.id]
+        let orders: [[Annotation]] = [[wide, older, newer], [newer, older, wide], [older, wide, newer]]
+        for rows in orders {
+            let shown = Annotation.wordHighlights(in: rows, segmentID: "c", paragraphIndex: 0)
+            let ids: [UUID?] = (0...5).map { shown[$0]?.id }
+            #expect(ids == expected)
+        }
     }
 
     @Test func oneRemovalTakesOneBookmark() {
