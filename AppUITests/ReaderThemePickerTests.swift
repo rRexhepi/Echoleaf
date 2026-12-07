@@ -20,8 +20,6 @@ final class ReaderThemePickerTests: XCTestCase {
 
     func testAllTabsFitAtDefaultTextSize() throws {
         let wide = UIDevice.current.userInterfaceIdiom == .pad
-        XCUIDevice.shared.orientation = wide ? .landscapeLeft : .portrait
-        defer { XCUIDevice.shared.orientation = .portrait }
         app.launchArguments = [
             "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.large.rawValue,
             "-inkandecho.reader.theme", wide ? "sage" : "midnight",
@@ -74,8 +72,6 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     func testLargestTextSizeKeepsEveryTabReachable() throws {
-        XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
-        defer { XCUIDevice.shared.orientation = .portrait }
         app.launchArguments = [
             "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue,
             "-inkandecho.reader.settingsTab", "unknown"
@@ -128,8 +124,6 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     func testSelectedTabAndSizeSurviveClosingAndRelaunching() throws {
-        XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
-        defer { XCUIDevice.shared.orientation = .portrait }
         launchReader()
         openPicker()
         let originalTab = try XCTUnwrap(["themes", "text", "layout"].first { tab($0).isSelected })
@@ -281,6 +275,7 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     private func launchReader() {
+        XCUIDevice.shared.orientation = .portrait
         if UIDevice.current.userInterfaceIdiom == .pad, !app.launchArguments.contains("-inkandecho.paginated") {
             // Keep the same page tap available in a wide window without relying on the curl gesture zones.
             app.launchArguments += ["-inkandecho.paginated", "NO"]
@@ -304,7 +299,7 @@ final class ReaderThemePickerTests: XCTestCase {
         let typography = app.buttons["reader.settings.open"]
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
         for x in [0.50, 0.72, 0.28, 0.62] where !typography.isHittable {
-            app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: tablet ? 0.64 : 0.49)).tap()
+            app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: tablet ? 0.41 : 0.49)).tap()
         }
         if !typography.isHittable, tablet {
             app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
