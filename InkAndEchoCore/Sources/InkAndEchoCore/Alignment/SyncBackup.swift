@@ -9,6 +9,9 @@ public struct SyncBackup: Codable, Sendable {
         public let alignment: AlignmentMap
         public let transcriptCacheFailed: Bool
         public let progress: Progress?
+        /// Nil when the backup carries none. Independent of the book hash.
+        public let annotations: SharedAnnotationList?
+        public let sameBook: Bool
     }
 
     public struct Progress: Codable, Sendable, Equatable {
@@ -36,8 +39,7 @@ public struct SyncBackup: Codable, Sendable {
             let timestamp = try values.decode(String.self, forKey: .updatedAt)
             guard wordIndex >= 0, (0...100).contains(percent),
                   audioSeconds.map({ $0.isFinite && $0 >= 0 }) != false,
-                  let date = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(timestamp))
-                    ?? (try? Date.ISO8601FormatStyle().parse(timestamp)) else {
+                  let date = WireDate.parse(timestamp) else {
                 throw SyncBackupError.invalidProgress
             }
             updatedAt = date
@@ -48,26 +50,15 @@ public struct SyncBackup: Codable, Sendable {
             try values.encode(wordIndex, forKey: .wordIndex)
             try values.encode(audioSeconds, forKey: .audioSeconds)
             try values.encode(percent, forKey: .percent)
-            let milliseconds = Self.wireMilliseconds(updatedAt)
-            let fraction = (milliseconds % 1000 + 1000) % 1000
-            let seconds = (milliseconds - fraction) / 1000
-            let whole = Date(timeIntervalSince1970: Double(seconds)).formatted(.iso8601)
-            let timestamp = String(whole.dropLast()) + String(format: ".%03dZ", Int32(fraction))
-            try values.encode(timestamp, forKey: .updatedAt)
+            try values.encode(WireDate.string(updatedAt), forKey: .updatedAt)
         }
 
         /// Keep equal exported timestamps idempotent across devices and decoders.
         public func compareUpdatedAt(to localDate: Date) -> ComparisonResult {
-            let incoming = Self.wireMilliseconds(updatedAt)
-            let local = Self.wireMilliseconds(localDate)
+            let incoming = WireDate.milliseconds(updatedAt)
+            let local = WireDate.milliseconds(localDate)
             if incoming == local { return .orderedSame }
             return incoming < local ? .orderedAscending : .orderedDescending
-        }
-
-        private static func wireMilliseconds(_ date: Date) -> Int64 {
-            // Allow one floating-point step for a parsed millisecond that lands
-            // just below its integer when Date converts to the Unix epoch.
-            Int64((date.timeIntervalSince1970 * 1000).nextUp.rounded(.down))
         }
     }
 
@@ -144,9 +135,10 @@ public struct SyncBackup: Codable, Sendable {
     public let alignment: AlignmentMap
     public let book: Book
     public let progress: Progress?
+    public let annotations: SharedAnnotationList?
 
     private enum CodingKeys: String, CodingKey {
-        case format, createdAt, app, audio, transcript, alignment, book, progress
+        case format, createdAt, app, audio, transcript, alignment, book, progress, annotations
     }
 
     public static func make(
@@ -159,12 +151,13 @@ public struct SyncBackup: Codable, Sendable {
         title: String,
         author: String,
         input: AlignmentInput,
-        progress: Progress? = nil
+        progress: Progress? = nil,
+        annotations: [SharedAnnotation] = []
     ) throws -> SyncBackup {
         try make(
             app: app, audioURL: audioURL, durationSeconds: durationSeconds, originalFileName: originalFileName,
             partsSha256: partsSha256, alignment: alignment, title: title, author: author, input: input,
-            progress: progress, cache: TranscriptCache()
+            progress: progress, annotations: annotations, cache: TranscriptCache()
         )
     }
 
@@ -179,6 +172,7 @@ public struct SyncBackup: Codable, Sendable {
         author: String,
         input: AlignmentInput,
         progress: Progress? = nil,
+        annotations: [SharedAnnotation] = [],
         cache: TranscriptCache
     ) throws -> SyncBackup {
         let digest = try sha256(ofFileAt: audioURL)
@@ -196,7 +190,8 @@ public struct SyncBackup: Codable, Sendable {
             transcript: cached.map { Transcript(modelIdentifier: $0.model, words: $0.words.map(Word.init)) },
             alignment: alignment,
             book: Book(title: title, author: author, wordListSha256: wordListSHA256(input.segments)),
-            progress: progress
+            progress: progress,
+            annotations: annotations.isEmpty ? nil : SharedAnnotationList(annotations)
         )
     }
 
@@ -213,6 +208,11 @@ public struct SyncBackup: Codable, Sendable {
     }
 
     public static func fileName(for title: String) -> String {
+        "\(fileStem(for: title)).inkecho-sync.json"
+    }
+
+    /// A book title made safe as a file name on every platform.
+    static func fileStem(for title: String) -> String {
         let forbidden = CharacterSet(charactersIn: "<>:\"/\\|?*")
         var name = ""
         var bytes = 0
@@ -227,7 +227,7 @@ public struct SyncBackup: Codable, Sendable {
         let stem = name.split(separator: ".", maxSplits: 1).first?.uppercased() ?? ""
         let reserved = ["CON", "PRN", "AUX", "NUL"] + (1...9).flatMap { ["COM\($0)", "LPT\($0)"] }
         if reserved.contains(stem) { name = "_" + name }
-        return "\(name.isEmpty ? "Book" : name).inkecho-sync.json"
+        return name.isEmpty ? "Book" : name
     }
 
     public func restore(forAudioAt url: URL, input: AlignmentInput) throws -> Restoration {
@@ -248,7 +248,7 @@ public struct SyncBackup: Codable, Sendable {
         }
 
         let audioWords = transcript?.words.map(\.audioWord) ?? []
-        let sameBook = Self.wordListSHA256(input.segments) == book.wordListSha256
+        let sameBook = matchesBook(input.segments)
         let map = try restoredAlignment(for: input, audioWords: audioWords, sameBook: sameBook)
         try Task.checkCancellation()
         var transcriptCacheFailed = false
@@ -262,7 +262,10 @@ public struct SyncBackup: Codable, Sendable {
                 transcriptCacheFailed = true
             }
         }
-        return Restoration(alignment: map, transcriptCacheFailed: transcriptCacheFailed, progress: sameBook ? progress : nil)
+        return Restoration(
+            alignment: map, transcriptCacheFailed: transcriptCacheFailed, progress: sameBook ? progress : nil,
+            annotations: annotations.flatMap { $0.isEmpty ? nil : $0 }, sameBook: sameBook
+        )
     }
 
     private func verifyMultipartAudio(at url: URL) throws {
@@ -312,6 +315,11 @@ public struct SyncBackup: Codable, Sendable {
         return map
     }
 
+    /// Whether the backup was made against exactly these words.
+    public func matchesBook(_ segments: [TextSegment]) -> Bool {
+        Self.wordListSHA256(segments) == book.wordListSha256
+    }
+
     static func wordListSHA256(_ segments: [TextSegment]) -> String {
         var hasher = SHA256()
         for segment in segments {
@@ -348,6 +356,8 @@ extension SyncBackup {
         }
         alignment = try values.decode(AlignmentMap.self, forKey: .alignment)
         progress = try values.decodeIfPresent(Progress.self, forKey: .progress)
+        // A damaged annotations value never costs the user their sync.
+        annotations = try? values.decodeIfPresent(SharedAnnotationList.self, forKey: .annotations)
     }
 }
 
@@ -361,6 +371,15 @@ public enum SyncBackupError: LocalizedError, Equatable {
     case legacyMultipartAudio
     case bookMismatchWithoutTranscript
     case unusableTranscript
+
+    /// The recording matched and only the sync could not be rebuilt for this
+    /// text, so highlights and notes can still be placed.
+    public var leavesAnnotationsImportable: Bool {
+        switch self {
+        case .bookMismatchWithoutTranscript, .invalidAlignment, .unusableTranscript: true
+        default: false
+        }
+    }
 
     public var errorDescription: String? {
         switch self {

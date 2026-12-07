@@ -494,6 +494,7 @@ struct ReaderView: View {
                     jump(to: annotation)
                     showAnnotationsSheet = false
                 },
+                onImported: { annotationRevision &+= 1 },
                 onDismiss: { showAnnotationsSheet = false }
             )
         }
@@ -749,7 +750,7 @@ struct ReaderView: View {
 
     func toggleBookmark(segmentID: String, paragraphIndex: Int) {
         let locator = Annotation.locator(segmentID: segmentID, paragraphIndex: paragraphIndex)
-        if let existing = book.annotations.first(where: { $0.cfiStart == locator && $0.kind == .bookmark }) {
+        if let existing = Annotation.bookmark(in: book.annotations, at: locator) {
             modelContext.delete(existing)
         } else {
             let annotation = Annotation(
@@ -782,16 +783,16 @@ struct ReaderView: View {
     /// Tap → toggle a word-level highlight (amber by default). Drag/paint
     /// goes through `paintWordHighlight`, which only adds.
     func toggleWordHighlight(segmentID: String, paragraphIndex: Int, wordIndex: Int) {
-        let locator = Annotation.locator(
-            segmentID: segmentID,
-            paragraphIndex: paragraphIndex,
-            wordIndex: wordIndex
-        )
-        if let existing = book.annotations.first(where: {
-            $0.cfiStart == locator && $0.kind == .highlight
-        }) {
+        if let existing = Annotation.wordHighlights(
+            in: book.annotations, segmentID: segmentID, paragraphIndex: paragraphIndex
+        )[wordIndex] {
             modelContext.delete(existing)
         } else {
+            let locator = Annotation.locator(
+                segmentID: segmentID,
+                paragraphIndex: paragraphIndex,
+                wordIndex: wordIndex
+            )
             insertAnnotation(Annotation(
                 book: book,
                 cfiStart: locator,
@@ -808,14 +809,16 @@ struct ReaderView: View {
     /// exists. Toggling mid-drag would erase highlights as the finger crossed
     /// them, which reads as a glitch.
     func paintWordHighlight(segmentID: String, paragraphIndex: Int, wordIndex: Int) {
+        if Annotation.wordHighlights(
+            in: book.annotations, segmentID: segmentID, paragraphIndex: paragraphIndex
+        )[wordIndex] != nil {
+            return
+        }
         let locator = Annotation.locator(
             segmentID: segmentID,
             paragraphIndex: paragraphIndex,
             wordIndex: wordIndex
         )
-        if book.annotations.contains(where: { $0.cfiStart == locator && $0.kind == .highlight }) {
-            return
-        }
         insertAnnotation(Annotation(
             book: book,
             cfiStart: locator,
@@ -1810,8 +1813,10 @@ struct ReaderView: View {
 
     func showSeekNotice(_ message: String) {
         seekNotice = message
+        // Several lines need longer than one.
+        let seconds = 3 * UInt64(min(3, message.split(separator: "\n").count))
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
             if seekNotice == message { seekNotice = nil }
         }
     }
@@ -2178,7 +2183,7 @@ struct ReaderView: View {
             Text(message)
                 .font(.callout)
                 .foregroundStyle(readerPalette.ink)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
@@ -2885,21 +2890,21 @@ extension ReaderView {
                 let restored = try await service.importSyncBackup(from: source, for: book, input: input) { seconds in
                     audio.applyBackupPlayhead(seconds, for: book)
                 }
-                alignment.alignmentFileChanged(for: bookID)
+                if restored.syncError == nil { alignment.alignmentFileChanged(for: bookID) }
                 guard readerIsVisible else {
-                    if let notice = restored.progress.notice {
-                        alignment.showBackupNotice(bookTitle: book.title, message: notice, failed: restored.progress.failed)
+                    if restored.hasDetails {
+                        alignment.showBackupNotice(bookTitle: book.title, message: restored.notice, failed: restored.failed)
                     }
                     return
                 }
-                if restored.progress.failed {
-                    syncBackupError = restored.progress.notice
+                if restored.annotations != nil { annotationRevision &+= 1 }
+                if restored.failed {
+                    syncBackupError = restored.notice
+                    if !restored.progress.failed { restoreChangedTextPosition() }
                     return
                 }
                 restoreChangedTextPosition()
-                showSeekNotice(restored.progress.notice ?? (restored.transcriptCacheFailed
-                    ? "Sync restored. The transcript could not be cached."
-                    : "Sync backup restored."))
+                showSeekNotice(restored.notice)
             } catch {
                 if readerIsVisible {
                     syncBackupError = error.localizedDescription

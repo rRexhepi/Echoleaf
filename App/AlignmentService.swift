@@ -27,9 +27,43 @@ struct AlignmentService {
         }
     }
 
+    enum AnnotationRestoreResult: Equatable {
+        case merged(AnnotationImportSummary)
+        case saveFailed(String)
+
+        var notice: String {
+            switch self {
+            case .merged(let summary): summary.message
+            case .saveFailed(let message): "Highlights and notes could not be saved. \(message)"
+            }
+        }
+    }
+
     struct BackupRestoreResult {
         let transcriptCacheFailed: Bool
         let progress: ProgressRestoreResult
+        /// Nil when the backup carried no highlights or notes.
+        let annotations: AnnotationRestoreResult?
+        /// Why the sync itself was not restored, when only annotations were.
+        var syncError: String? = nil
+
+        var failed: Bool {
+            if case .saveFailed = annotations { return true }
+            return progress.failed || syncError != nil
+        }
+
+        /// Whether there is something to say beyond "restored".
+        var hasDetails: Bool { progress.notice != nil || annotations != nil }
+
+        /// Every line that applies. None replaces another.
+        var notice: String {
+            let restored = transcriptCacheFailed
+                ? "Sync restored. The transcript could not be cached."
+                : "Sync backup restored."
+            // A failed progress line already opens with "Sync restored."
+            return [syncError ?? (progress.failed ? nil : restored), progress.notice, annotations?.notice]
+                .compactMap { $0 }.joined(separator: "\n")
+        }
     }
 
     private struct ReadingPlace: Sendable {
@@ -137,12 +171,7 @@ struct AlignmentService {
     func exportSyncBackup(for book: Book, input: AlignmentInput) async throws -> Data {
         guard let audioURL = book.resolvedAudiobookURL else { throw AlignmentServiceError.missingFiles }
         guard let mapURL = book.resolvedAlignmentMapURL else { throw AlignmentServiceError.missingAlignment }
-        #if targetEnvironment(macCatalyst) || os(macOS)
-        let platform: SyncBackup.Platform = .macos
-        #else
-        let platform: SyncBackup.Platform = .ios
-        #endif
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let annotations = Annotation.shared(book.annotations, segments: input.segments)
         let savedPlace: SavedPlace? = book.consolidatedProgress().flatMap {
             guard let updatedAt = $0.savedPositionDate else { return nil }
             return SavedPlace(
@@ -151,15 +180,16 @@ struct AlignmentService {
             )
         }
         return try await Self.encodeBackup(
-            app: .init(platform: platform, version: version), audioURL: audioURL,
+            app: .current, audioURL: audioURL,
             duration: book.totalDurationSeconds, mapURL: mapURL, title: book.title, author: book.author,
-            input: input, savedPlace: savedPlace
+            input: input, savedPlace: savedPlace, annotations: annotations
         )
     }
 
     nonisolated private static func encodeBackup(
         app: SyncBackup.App, audioURL: URL, duration: Double, mapURL: URL,
-        title: String, author: String, input: AlignmentInput, savedPlace: SavedPlace?
+        title: String, author: String, input: AlignmentInput, savedPlace: SavedPlace?,
+        annotations: [SharedAnnotation]
     ) async throws -> Data {
         let map = try decodeAlignmentMap(at: mapURL)
         let chaptersURL = AudiobookChapters.sidecar(in: audioURL.deletingLastPathComponent())
@@ -184,7 +214,8 @@ struct AlignmentService {
             app: app, audioURL: audioURL, durationSeconds: duration,
             originalFileName: AudiobookSourceName.read(beside: audioURL),
             partsSha256: chapters?.validatedPartsSha256,
-            alignment: map, title: title, author: author, input: input, progress: progress
+            alignment: map, title: title, author: author, input: input, progress: progress,
+            annotations: annotations
         )
         return try backup.encoded()
     }
@@ -196,7 +227,19 @@ struct AlignmentService {
         guard let ebookURL = book.resolvedEbookURL, let audioURL = book.resolvedAudiobookURL else {
             throw AlignmentServiceError.missingFiles
         }
-        let (restored, place) = try await Self.restoreBackup(at: source, audioURL: audioURL, input: input)
+        let restored: SyncBackup.Restoration
+        let place: ReadingPlace?
+        switch try await Self.restoreBackup(at: source, audioURL: audioURL, input: input) {
+        case .synced(let restoration, let restoredPlace):
+            (restored, place) = (restoration, restoredPlace)
+        case .annotationsOnly(let incoming, let sameBook, let reason):
+            try Task.checkCancellation()
+            return BackupRestoreResult(
+                transcriptCacheFailed: false, progress: .unchanged,
+                annotations: mergeAnnotations(incoming, sameBook: sameBook, into: book, input: input),
+                syncError: reason.localizedDescription
+            )
+        }
         let data = try await Self.encodeAlignmentMap(restored.alignment)
         try Task.checkCancellation()
         try publish(data, for: book, beside: ebookURL)
@@ -207,12 +250,34 @@ struct AlignmentService {
         } catch {
             progress = .saveFailed(error.localizedDescription)
         }
-        return BackupRestoreResult(transcriptCacheFailed: restored.transcriptCacheFailed, progress: progress)
+        // Independent of the reading place: a kept or failed one never stops this.
+        let annotations = restored.annotations.map {
+            mergeAnnotations($0, sameBook: restored.sameBook, into: book, input: input)
+        }
+        return BackupRestoreResult(
+            transcriptCacheFailed: restored.transcriptCacheFailed, progress: progress, annotations: annotations
+        )
+    }
+
+    private func mergeAnnotations(
+        _ incoming: SharedAnnotationList, sameBook: Bool, into book: Book, input: AlignmentInput
+    ) -> AnnotationRestoreResult {
+        do {
+            return .merged(try AnnotationTransferService(modelContext: modelContext)
+                .merge(incoming, sameBook: sameBook, into: book, segments: input.segments))
+        } catch {
+            return .saveFailed(error.localizedDescription)
+        }
+    }
+
+    private enum RestoredBackup: Sendable {
+        case synced(SyncBackup.Restoration, ReadingPlace?)
+        case annotationsOnly(SharedAnnotationList, sameBook: Bool, reason: SyncBackupError)
     }
 
     nonisolated private static func restoreBackup(
         at source: URL, audioURL: URL, input: AlignmentInput
-    ) async throws -> (SyncBackup.Restoration, ReadingPlace?) {
+    ) async throws -> RestoredBackup {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: source, options: .mappedIfSafe)
@@ -222,9 +287,13 @@ struct AlignmentService {
         } catch is DecodingError {
             throw AlignmentServiceError.invalidBackup
         }
-        let restored = try backup.restore(forAudioAt: audioURL, input: input)
-        let place = restored.progress.flatMap { restoredPlace(at: $0.wordIndex, in: input) }
-        return (restored, place)
+        do {
+            let restored = try backup.restore(forAudioAt: audioURL, input: input)
+            return .synced(restored, restored.progress.flatMap { restoredPlace(at: $0.wordIndex, in: input) })
+        } catch let error as SyncBackupError where error.leavesAnnotationsImportable {
+            guard let annotations = backup.annotations, !annotations.isEmpty else { throw error }
+            return .annotationsOnly(annotations, sameBook: backup.matchesBook(input.segments), reason: error)
+        }
     }
 
     nonisolated private static func restoredPlace(at word: Int, in input: AlignmentInput) -> ReadingPlace? {
