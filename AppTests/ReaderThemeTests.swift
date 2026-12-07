@@ -152,12 +152,20 @@ final class ReaderThemeTests: XCTestCase {
         XCTAssertEqual(ReaderPreferences().savedCustomTheme, .defaultValue)
     }
 
-    func testCustomPreviewUsesTheReaderFontAndAlreadyScaledSize() throws {
+    func testCustomPreviewUsesTheReaderFontAndAlreadyScaledSize() async throws {
         let palette = ReaderCustomTheme.defaultValue.palette
         let preview = ReaderCustomThemePreview(palette: palette, font: .atkinson, scaledSize: 38)
         let controller = UIHostingController(rootView: preview.environment(\.dynamicTypeSize, .accessibility2))
-        controller.view.frame = CGRect(x: 0, y: 0, width: 280, height: 600)
-        controller.view.layoutIfNeeded()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+        for _ in 0..<20 {
+            window.layoutIfNeeded()
+            if previewTextView(in: controller.view)?.textStorage.length ?? 0 > 0 { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
 
         let textView = try XCTUnwrap(previewTextView(in: controller.view))
         let text = textView.textStorage.string
