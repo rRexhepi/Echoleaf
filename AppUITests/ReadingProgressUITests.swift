@@ -28,9 +28,13 @@ final class ReadingProgressUITests: XCTestCase {
         let chapterStart = showPageNumber()
         let page = app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.69))
         let above = app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.27))
-        page.press(forDuration: 0.08, thenDragTo: above)
-        page.press(forDuration: 0.08, thenDragTo: above)
-        let scrolled = showPageNumber()
+        // One drag moves less than a screen. How far past it depends on
+        // momentum, so keep going until the page number changes.
+        var scrolled = chapterStart
+        for _ in 0..<5 where scrolled == chapterStart {
+            page.press(forDuration: 0.08, thenDragTo: above)
+            scrolled = showPageNumber()
+        }
         XCTAssertNotEqual(scrolled, chapterStart)
         closeBook()
         open(a)
