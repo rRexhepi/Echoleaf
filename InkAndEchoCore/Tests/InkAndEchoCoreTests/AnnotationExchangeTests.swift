@@ -128,13 +128,38 @@ struct AnnotationExchangeTests {
         let list = SharedAnnotationList([
             whole,
             item(id: "no-segment", segment: "nowhere", quote: "Call me Ishmael."),
-            item(id: "no-paragraph", segment: "chapter-1", paragraph: 4, quote: "Call me Ishmael."),
+            item(id: "no-paragraph", segment: "chapter-1", paragraph: 4, quote: "Gone."),
         ])
         // Same words: the anchor is trusted. Different words: the text must match.
         #expect(plan(list).summary == AnnotationImportSummary(added: 1, alreadyHere: 0, unplaced: 2))
         #expect(plan(list, sameBook: false).summary == AnnotationImportSummary(added: 0, alreadyHere: 0, unplaced: 3))
         let matching = SharedAnnotationList([item(segment: "chapter-1", quote: "Call  me Ishmael.")])
         #expect(plan(matching, sameBook: false).summary.added == 1)
+    }
+
+    @Test(arguments: [true, false])
+    func aShiftedParagraphIndexFollowsTheQuote(sameBook: Bool) {
+        let local = [TextSegment(id: "c", text: "Alpha one.\n\nBeta two.\n\nGamma three.\n\nBeta two.")]
+        func landed(_ paragraph: Int, _ quote: String, _ start: Int? = nil, _ end: Int? = nil) -> [Int?]? {
+            AnnotationMerge.plan(
+                SharedAnnotationList([item(segment: "c", paragraph: paragraph, quote: quote, start: start, end: end)]),
+                existing: [], existingIDs: [], segments: local, sameBook: sameBook
+            ).additions.first.map { [$0.paragraphIndex, $0.quoteStart, $0.quoteEnd] }
+        }
+        // Off by one in either direction, for a whole paragraph and a range.
+        #expect(landed(1, "Gamma three.") == [2, nil, nil])
+        #expect(landed(3, "Gamma three.") == [2, nil, nil])
+        #expect(landed(1, "three", 6, 11) == [2, 6, 11])
+        #expect(landed(1, "three", 0, 5) == [2, 6, 11])
+        // The closest of two matches, the earlier one on a tie.
+        #expect(landed(2, "Beta two.") == [1, nil, nil])
+        #expect(landed(9, "Beta two.") == [3, nil, nil])
+        // The indexed paragraph wins when it matches.
+        #expect(landed(3, "Beta two.") == [3, nil, nil])
+        // Found nowhere: only a whole paragraph of the same book keeps its place.
+        #expect(landed(0, "Nowhere.") == (sameBook ? [0, nil, nil] : nil))
+        #expect(landed(0, "Nowhere", 0, 7) == nil)
+        #expect(landed(9, "Nowhere.") == nil)
     }
 
     @Test func mergeSkipsMatchingIDsAndMatchingAnchors() throws {

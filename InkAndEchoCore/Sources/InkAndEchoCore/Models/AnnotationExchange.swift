@@ -269,12 +269,30 @@ public enum AnnotationMerge {
         )
     }
 
+    /// The platforms can split paragraphs differently around unusual blank
+    /// lines, so the quote decides and `paragraphIndex` only says where to
+    /// look first. Then the closest paragraph of the segment that holds it.
     static func place(_ item: SharedAnnotation, in paragraphs: [String], sameBook: Bool) -> SharedAnnotation? {
-        guard paragraphs.indices.contains(item.paragraphIndex) else { return nil }
-        let paragraph = Array(paragraphs[item.paragraphIndex].utf16)
         let wanted = collapsed(Array(item.quote.utf16)).units
+        let nearest = paragraphs.indices.sorted {
+            (abs($0 - item.paragraphIndex), $0) < (abs($1 - item.paragraphIndex), $1)
+        }
+        for index in nearest {
+            if var placed = matching(item, wanted: wanted, in: paragraphs[index]) {
+                placed.paragraphIndex = index
+                return placed
+            }
+        }
+        // The same words, and a whole paragraph: trust the anchor.
+        let wholeParagraph = item.quoteStart == nil
+        return sameBook && wholeParagraph && paragraphs.indices.contains(item.paragraphIndex) ? item : nil
+    }
+
+    /// The item as it sits in this paragraph, or nil when its quote is not here.
+    private static func matching(_ item: SharedAnnotation, wanted: [UInt16], in text: String) -> SharedAnnotation? {
+        let paragraph = Array(text.utf16)
         guard let start = item.quoteStart, let end = item.quoteEnd else {
-            return sameBook || collapsed(paragraph).units == wanted ? item : nil
+            return collapsed(paragraph).units == wanted ? item : nil
         }
         // A quote without a word has nothing to anchor to.
         guard wanted.contains(where: { $0 != 32 }) else { return nil }
