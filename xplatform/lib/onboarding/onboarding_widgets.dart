@@ -60,57 +60,85 @@ class OnboardingSlideView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 36),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          if (slide.markAsset != null)
-            _OnboardingMark(assetPath: slide.markAsset!, colors: colors)
-          else
-            Container(
-              width: 92,
-              height: 92,
-              decoration: BoxDecoration(
-                color: colors.canvasCool,
-                shape: BoxShape.circle,
-                border: Border.all(color: colors.hairline),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxHeight < 280;
+        final iconSize = compact ? 68.0 : 92.0;
+        final markSize = compact ? 72.0 : 96.0;
+        final verticalPad = compact ? 8.0 : 16.0;
+        return SingleChildScrollView(
+          padding: EdgeInsets.symmetric(
+            horizontal: 36,
+            vertical: verticalPad,
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: (constraints.maxHeight - verticalPad * 2).clamp(
+                0.0,
+                double.infinity,
               ),
-              child: Icon(slide.icon!, size: 44, color: colors.accent),
+              minWidth: double.infinity,
             ),
-          const SizedBox(height: 32),
-          Text(
-            slide.kicker.toUpperCase(),
-            style: TextStyle(
-              color: colors.inkMuted,
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 1.5,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (slide.markAsset != null)
+                  _OnboardingMark(
+                    assetPath: slide.markAsset!,
+                    colors: colors,
+                    size: markSize,
+                  )
+                else
+                  Container(
+                    width: iconSize,
+                    height: iconSize,
+                    decoration: BoxDecoration(
+                      color: colors.canvasCool,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: colors.hairline),
+                    ),
+                    child: Icon(
+                      slide.icon!,
+                      size: compact ? 32 : 44,
+                      color: colors.accent,
+                    ),
+                  ),
+                SizedBox(height: compact ? 14 : 32),
+                Text(
+                  slide.kicker.toUpperCase(),
+                  style: TextStyle(
+                    color: colors.inkMuted,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 1.5,
+                  ),
+                ),
+                SizedBox(height: compact ? 6 : 10),
+                Text(
+                  slide.title,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: colors.ink,
+                    fontSize: compact ? 24 : 28,
+                    fontWeight: FontWeight.w600,
+                    height: 1.15,
+                  ),
+                ),
+                SizedBox(height: compact ? 8 : 16),
+                Text(
+                  slide.body,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: colors.inkMuted,
+                    fontSize: 15,
+                    height: 1.45,
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 10),
-          Text(
-            slide.title,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: colors.ink,
-              fontSize: 28,
-              fontWeight: FontWeight.w600,
-              height: 1.15,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            slide.body,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: colors.inkMuted,
-              fontSize: 15,
-              height: 1.45,
-            ),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }
@@ -118,15 +146,20 @@ class OnboardingSlideView extends StatelessWidget {
 class _OnboardingMark extends StatelessWidget {
   final String assetPath;
   final InkAndEchoColors colors;
+  final double size;
 
-  const _OnboardingMark({required this.assetPath, required this.colors});
+  const _OnboardingMark({
+    required this.assetPath,
+    required this.colors,
+    this.size = 96,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(22);
+    final radius = BorderRadius.circular(size * (22 / 96));
     return Container(
-      width: 96,
-      height: 96,
+      width: size,
+      height: size,
       decoration: BoxDecoration(
         borderRadius: radius,
         boxShadow: [
@@ -145,8 +178,8 @@ class _OnboardingMark extends StatelessWidget {
         borderRadius: radius,
         child: Image.asset(
           assetPath,
-          width: 96,
-          height: 96,
+          width: size,
+          height: size,
           fit: BoxFit.cover,
           excludeFromSemantics: true,
         ),

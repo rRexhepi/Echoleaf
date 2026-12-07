@@ -84,6 +84,8 @@ class SettingsScreen extends StatefulWidget {
   /// [WhisperTranscriber.isModelCachedOnDisk].
   final AlignmentModelDownloadedChecker? modelDownloadedChecker;
   final UpdateController? updateController;
+  @visibleForTesting
+  final bool? mobileFormFactorOverride;
 
   const SettingsScreen({
     super.key,
@@ -105,6 +107,7 @@ class SettingsScreen extends StatefulWidget {
     this.appVersionLoader,
     this.modelDownloadedChecker,
     this.updateController,
+    @visibleForTesting this.mobileFormFactorOverride,
   });
 
   static const List<AppThemeChoice> themeDisplayOrder = [
@@ -425,6 +428,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             builder: (_) => SettingsDetailRoutePage(
               title: folder.title,
               revision: _detailRevision,
+              mobileFormFactorOverride: widget.mobileFormFactorOverride,
               bodyBuilder: (routeContext) {
                 if (!mounted) return const SizedBox.shrink();
                 return _buildFolderDetail(routeContext, false, folder: folder);
@@ -463,6 +467,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       onExitSettings: () => Navigator.of(context).pop(),
       folderListBuilder: _buildFolderList,
       detailBuilder: (context, isWide) => _buildFolderDetail(context, isWide),
+      mobileFormFactorOverride: widget.mobileFormFactorOverride,
     );
   }
 
