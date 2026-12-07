@@ -90,7 +90,7 @@ final class ReaderSurfaceTests: XCTestCase {
     }
 
     func testFileActionsOpenFromTheReaderOptions() throws {
-        try launchReader(theme: "midnight", seconds: 30)
+        try launchReader(theme: "midnight", appAppearance: "readingTheme", seconds: 30)
         for action in ["Replace audiobook…", "Import sync backup"] {
             showControls()
             app.buttons["Reader options"].tap()
@@ -120,13 +120,13 @@ final class ReaderSurfaceTests: XCTestCase {
         capture("native-sync-export")
     }
 
-    private func launchReader(theme: String, seconds: Int) throws {
+    private func launchReader(theme: String, appAppearance: String = "light", seconds: Int) throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = [
             "-inkandecho.reader.theme", theme,
             "-inkandecho.reader.customColors", "D9D2F0:21173F:513A75",
-            "-inkandecho.theme", "light",
+            "-inkandecho.theme", appAppearance,
             "-inkandecho.reader.paginated", "NO"
         ]
         app.launchEnvironment["ECHOLEAF_TEST_ALIGNMENT_SECONDS"] = String(seconds)

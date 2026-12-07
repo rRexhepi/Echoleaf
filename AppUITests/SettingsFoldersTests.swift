@@ -24,6 +24,10 @@ final class SettingsFoldersTests: XCTestCase {
     }
 
     private let app = XCUIApplication()
+    private let libraryLaunchArguments = [
+        "-inkandecho.hasCompletedOnboarding", "YES",
+        "-inkandecho.lastOpenedBookID", "none"
+    ]
 
     override func setUp() {
         continueAfterFailure = false
@@ -40,9 +44,7 @@ final class SettingsFoldersTests: XCTestCase {
         let custom = try XCTUnwrap(fixture.custom.examples.first { $0.name == "light page with accent override" })
 
         for (theme, palette) in [("midnight", midnight), ("sage", sage), ("custom", custom.palette)] {
-            app.launchArguments = [
-                "-inkandecho.hasCompletedOnboarding", "YES",
-                "-inkandecho.lastOpenedBookID", "none",
+            app.launchArguments = libraryLaunchArguments + [
                 "-inkandecho.theme", "readingTheme",
                 "-inkandecho.reader.theme", theme,
                 "-inkandecho.reader.customColors", custom.storage
@@ -78,9 +80,7 @@ final class SettingsFoldersTests: XCTestCase {
 
     func testAppearanceSwitchUpdatesOpenSettingsAndPersistsExplicitMatchDevice() throws {
         try requirePhone()
-        app.launchArguments = [
-            "-inkandecho.hasCompletedOnboarding", "YES",
-            "-inkandecho.lastOpenedBookID", "none",
+        app.launchArguments = libraryLaunchArguments + [
             "-inkandecho.reader.theme", "midnight"
         ]
         app.launch()
@@ -108,8 +108,7 @@ final class SettingsFoldersTests: XCTestCase {
 
     func testFiveFoldersSummarizeExistingPreferences() throws {
         try requirePhone()
-        app.launchArguments = [
-            "-inkandecho.hasCompletedOnboarding", "YES",
+        app.launchArguments = libraryLaunchArguments + [
             "-inkandecho.theme", "dark",
             "-inkandecho.animationsEnabled", "NO",
             "-inkandecho.defaultHighlightColor", "sage",
@@ -153,7 +152,7 @@ final class SettingsFoldersTests: XCTestCase {
         #if !targetEnvironment(simulator)
         throw XCTSkip("Run the preference persistence check on a disposable simulator.")
         #endif
-        app.launchArguments = ["-inkandecho.hasCompletedOnboarding", "YES"]
+        app.launchArguments = libraryLaunchArguments
         app.launch()
         openSettings()
 
@@ -209,7 +208,7 @@ final class SettingsFoldersTests: XCTestCase {
 
     func testSupportAndAboutActionsAreReachable() throws {
         try requirePhone()
-        app.launchArguments = ["-inkandecho.hasCompletedOnboarding", "YES"]
+        app.launchArguments = libraryLaunchArguments
         app.launch()
         openSettings()
 
@@ -232,7 +231,7 @@ final class SettingsFoldersTests: XCTestCase {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
-        app.launchArguments = ["-inkandecho.hasCompletedOnboarding", "YES"]
+        app.launchArguments = libraryLaunchArguments
         app.launch()
         openSettings()
 
