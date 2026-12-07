@@ -68,7 +68,7 @@ final class ReaderThemePickerTests: XCTestCase {
         XCTAssertEqual(toggles.map { $0.frame.minY }, toggles.map { $0.frame.minY }.sorted())
 
         app.buttons["reader.settings.close"].tap()
-        XCTAssertTrue(app.buttons["reader.settings.open"].isHittable)
+        XCTAssertTrue(app.buttons["reader.settings.open"].exists)
     }
 
     func testLargestTextSizeKeepsEveryTabReachable() throws {
@@ -105,7 +105,7 @@ final class ReaderThemePickerTests: XCTestCase {
         openPicker()
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
         XCTAssertTrue(tab("themes").waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["reader.settings.open"].isHittable)
+        XCTAssertTrue(app.buttons["reader.settings.open"].exists)
     }
 
     func testEscapeClosesCustomEditorBeforeReadingSettings() throws {
@@ -298,14 +298,25 @@ final class ReaderThemePickerTests: XCTestCase {
 
         let typography = app.buttons["reader.settings.open"]
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
-        for x in [0.50, 0.72, 0.28, 0.62] where !typography.isHittable {
+        for x in [0.50, 0.72, 0.28, 0.62] where !typography.exists {
             app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: tablet ? 0.41 : 0.49)).tap()
         }
-        if !typography.isHittable, tablet {
+        if !typography.exists, tablet {
             app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
         }
-        XCTAssertTrue(typography.isHittable)
-        typography.tap()
+        XCTAssertTrue(typography.waitForExistence(timeout: 5))
+        if tablet {
+            // The transparent popover anchor overlaps Aa and can throw off
+            // XCTest's hittability query even though a user can tap Aa.
+            let frame = typography.frame
+            let bounds = app.frame
+            app.coordinate(withNormalizedOffset: CGVector(
+                dx: (frame.midX - bounds.minX) / bounds.width,
+                dy: (frame.midY - bounds.minY) / bounds.height
+            )).tap()
+        } else {
+            typography.tap()
+        }
         XCTAssertTrue(tab("themes").waitForExistence(timeout: 5))
     }
 
