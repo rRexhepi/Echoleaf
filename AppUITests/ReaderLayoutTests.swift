@@ -10,10 +10,9 @@ final class ReaderLayoutTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
-    /// The software keyboard only appears on a simulator that has not received
-    /// synthesized hardware keys since it booted. Reboot it before trusting a pass.
     func testPlayerMenusOpenWithoutAKeyboard() throws {
         launchReader(theme: "paper")
+        try requireSoftwareKeyboard()
         for (menu, item) in [("Playback speed", "1.5×"), ("Read-along", "Sentence"), ("Sleep timer", "End of chapter")] {
             let button = app.buttons[menu]
             XCTAssertTrue(button.waitForExistence(timeout: 10))
@@ -37,6 +36,7 @@ final class ReaderLayoutTests: XCTestCase {
             launchReader(theme: theme)
             XCTAssertTrue(app.buttons["Sleep timer"].waitForExistence(timeout: 10))
             capture("player-\(theme)")
+            try assertBlankBesideTransport()
             app.terminate()
         }
     }
@@ -68,6 +68,18 @@ final class ReaderLayoutTests: XCTestCase {
                 XCTAssertFalse(markers.isEmpty, name)
                 for icon in markers {
                     XCTAssertGreaterThanOrEqual(icon.frame.minX, sidebarEdge, name)
+                }
+                if orientation == .landscapeLeft {
+                    // The first spread's left leaf is the cover. Turn once so text sits beside the sidebar.
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.4))
+                        .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4)))
+                    Thread.sleep(forTimeInterval: 2)
+                    capture(name + "-turned")
+                    let turned = app.textViews.allElementsBoundByIndex.filter(\.isHittable)
+                    XCTAssertFalse(turned.isEmpty, name)
+                    for text in turned {
+                        XCTAssertGreaterThanOrEqual(text.frame.minX, sidebarEdge, name + "-turned")
+                    }
                 }
                 app.terminate()
             }
@@ -142,6 +154,55 @@ final class ReaderLayoutTests: XCTestCase {
         app.buttons["Save"].tap()
         XCTAssertTrue(buttons.firstMatch.waitForExistence(timeout: 5))
         return buttons
+    }
+
+    /// A simulator that has received hardware keys never shows the software
+    /// keyboard, which would let the menu checks pass for the wrong reason.
+    private func requireSoftwareKeyboard() throws {
+        // A body paragraph, below the chapter's heading and byline.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.45)).press(forDuration: 0.9)
+        let addNote = app.descendants(matching: .any)["Add Note…"].firstMatch
+        // The iPhone edit menu is paged: its arrow sits just past the last item shown.
+        let highlight = app.descendants(matching: .any)["Highlight"].firstMatch
+        if !addNote.waitForExistence(timeout: 3), highlight.exists {
+            highlight.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                .withOffset(CGVector(dx: 24, dy: 0)).tap()
+        }
+        XCTAssertTrue(addNote.waitForExistence(timeout: 5))
+        addNote.tap()
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue == 'Your note'")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        let appeared = app.keyboards.firstMatch.waitForExistence(timeout: 5)
+        app.buttons["Cancel"].tap()
+        try XCTSkipUnless(appeared, "No software keyboard here. Reboot the simulator and run again.")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        showControls()
+    }
+
+    /// The strip left of the transport buttons holds no controls, so page text
+    /// showing through the player is the only thing that could vary there.
+    private func assertBlankBesideTransport() throws {
+        // The floating capsule has a hidden twin of this button.
+        let buttons = app.buttons.matching(identifier: "Back 15 seconds").allElementsBoundByIndex
+        let back = try XCTUnwrap(buttons.first(where: \.isHittable))
+        let image = XCUIScreen.main.screenshot().image
+        let area = CGRect(x: 4, y: back.frame.minY, width: back.frame.minX - 12, height: back.frame.height)
+        let scale = image.scale
+        let crop = try XCTUnwrap(image.cgImage?.cropping(to: area.applying(.init(scaleX: scale, y: scale))))
+        var pixels = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
+        try pixels.withUnsafeMutableBytes { bytes in
+            let context = try XCTUnwrap(CGContext(
+                data: bytes.baseAddress, width: crop.width, height: crop.height, bitsPerComponent: 8,
+                bytesPerRow: crop.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+        }
+        for channel in 0..<3 {
+            let values = stride(from: channel, to: pixels.count, by: 4).map { Int(pixels[$0]) }
+            XCTAssertLessThanOrEqual(values.max()! - values.min()!, 3, "Page text shows through the player")
+        }
     }
 
     private func capture(_ name: String) {
