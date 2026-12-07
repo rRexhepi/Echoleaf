@@ -124,6 +124,12 @@ bool Win32Window::Create(const std::wstring& title,
                          const Point& origin,
                          const Size& size) {
   Destroy();
+  geometry_persistence_enabled_ = false;
+  is_shown_ = false;
+  initial_maximized_ = false;
+  in_size_move_ = false;
+  geometry_saved_on_close_ = false;
+  is_fullscreen_ = false;
 
   const wchar_t* window_class =
       WindowClassRegistrar::GetInstance()->GetWindowClass();
@@ -149,8 +155,134 @@ bool Win32Window::Create(const std::wstring& title,
   return OnCreate();
 }
 
+bool Win32Window::CreateWithSavedGeometry(const std::wstring& title) {
+  Destroy();
+  is_shown_ = false;
+  in_size_move_ = false;
+  geometry_saved_on_close_ = false;
+  is_fullscreen_ = false;
+
+  const wchar_t* window_class =
+      WindowClassRegistrar::GetInstance()->GetWindowClass();
+
+  const echoleaf::WindowGeometry initial =
+      echoleaf::ResolveInitialWindowGeometry();
+  last_normal_geometry_ = initial;
+  initial_maximized_ = initial.maximized;
+  geometry_persistence_enabled_ = true;
+
+  HWND window = CreateWindow(
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
+      initial.x, initial.y, initial.width, initial.height,
+      nullptr, nullptr, GetModuleHandle(nullptr), this);
+
+  if (!window) {
+    geometry_persistence_enabled_ = false;
+    return false;
+  }
+
+  UpdateTheme(window);
+
+  return OnCreate();
+}
+
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+  const int show_cmd = initial_maximized_ ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+  initial_maximized_ = false;
+  const bool result = ShowWindow(window_handle_, show_cmd) != FALSE;
+  is_shown_ = true;
+  return result;
+}
+
+void Win32Window::ToggleFullscreen() {
+  if (window_handle_ == nullptr || ::IsWindow(window_handle_) == FALSE) {
+    return;
+  }
+  if (!is_fullscreen_) {
+    CaptureAndSaveGeometry(window_handle_, /*save=*/false);
+    pre_fullscreen_style_ = ::GetWindowLongPtr(window_handle_, GWL_STYLE);
+    pre_fullscreen_ex_style_ = ::GetWindowLongPtr(window_handle_, GWL_EXSTYLE);
+    pre_fullscreen_placement_ = WINDOWPLACEMENT{};
+    pre_fullscreen_placement_.length = sizeof(WINDOWPLACEMENT);
+    ::GetWindowPlacement(window_handle_, &pre_fullscreen_placement_);
+
+    HMONITOR monitor =
+        ::MonitorFromWindow(window_handle_, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (::GetMonitorInfoW(monitor, &mi) == FALSE) {
+      return;
+    }
+
+    is_fullscreen_ = true;
+    ::SetWindowLongPtr(
+        window_handle_, GWL_STYLE,
+        pre_fullscreen_style_ &
+            ~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE));
+    ::SetWindowLongPtr(
+        window_handle_, GWL_EXSTYLE,
+        pre_fullscreen_ex_style_ &
+            ~static_cast<LONG_PTR>(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE |
+                                   WS_EX_CLIENTEDGE | WS_EX_STATICEDGE));
+    ::SetWindowPos(window_handle_, HWND_TOP, mi.rcMonitor.left,
+                   mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                   mi.rcMonitor.bottom - mi.rcMonitor.top,
+                   SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+  } else {
+    ::SetWindowLongPtr(
+        window_handle_, GWL_STYLE,
+        pre_fullscreen_style_ & ~static_cast<LONG_PTR>(WS_MAXIMIZE));
+    ::SetWindowLongPtr(window_handle_, GWL_EXSTYLE, pre_fullscreen_ex_style_);
+    ::SetWindowPlacement(window_handle_, &pre_fullscreen_placement_);
+    ::SetWindowPos(window_handle_, nullptr, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER |
+                       SWP_FRAMECHANGED);
+    is_fullscreen_ = false;
+  }
+}
+
+void Win32Window::CaptureAndSaveGeometry(HWND hwnd, bool save) {
+  if (!geometry_persistence_enabled_ || hwnd == nullptr ||
+      ::IsWindow(hwnd) == FALSE) {
+    return;
+  }
+  if (is_fullscreen_ || ::IsIconic(hwnd) != FALSE) {
+    if (save) {
+      SaveGeometryIfEnabled();
+    }
+    return;
+  }
+  if (::IsZoomed(hwnd) != FALSE) {
+    last_normal_geometry_.maximized = true;
+    if (save) {
+      SaveGeometryIfEnabled();
+    }
+    return;
+  }
+
+  RECT rect{};
+  if (::GetWindowRect(hwnd, &rect) != FALSE) {
+    const int width = static_cast<int>(rect.right - rect.left);
+    const int height = static_cast<int>(rect.bottom - rect.top);
+    if (width > 0 && height > 0) {
+      last_normal_geometry_.x = static_cast<int>(rect.left);
+      last_normal_geometry_.y = static_cast<int>(rect.top);
+      last_normal_geometry_.width = width;
+      last_normal_geometry_.height = height;
+      last_normal_geometry_.has_position = true;
+      last_normal_geometry_.maximized = false;
+    }
+  }
+  if (save) {
+    SaveGeometryIfEnabled();
+  }
+}
+
+void Win32Window::SaveGeometryIfEnabled() {
+  if (!geometry_persistence_enabled_) {
+    return;
+  }
+  echoleaf::SaveWindowGeometry(last_normal_geometry_);
 }
 
 // static
@@ -179,7 +311,46 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
+    case WM_GETMINMAXINFO: {
+      if (!is_fullscreen_ && lparam != 0) {
+        auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
+        HMONITOR monitor =
+            ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        const UINT dpi =
+            monitor ? FlutterDesktopGetDpiForMonitor(monitor) : 96u;
+        mmi->ptMinTrackSize.x =
+            echoleaf::ScaleForDpi(echoleaf::kMinWindowWidth, dpi);
+        mmi->ptMinTrackSize.y =
+            echoleaf::ScaleForDpi(echoleaf::kMinWindowHeight, dpi);
+        return 0;
+      }
+      break;
+    }
+
+    case WM_ENTERSIZEMOVE:
+      in_size_move_ = true;
+      break;
+
+    case WM_EXITSIZEMOVE:
+      in_size_move_ = false;
+      CaptureAndSaveGeometry(hwnd, /*save=*/true);
+      break;
+
+    case WM_MOVE:
+      if (is_shown_ && !is_fullscreen_) {
+        CaptureAndSaveGeometry(hwnd, /*save=*/false);
+      }
+      break;
+
+    case WM_CLOSE:
+      CaptureAndSaveGeometry(hwnd, /*save=*/true);
+      geometry_saved_on_close_ = true;
+      break;
+
     case WM_DESTROY:
+      if (!geometry_saved_on_close_) {
+        SaveGeometryIfEnabled();
+      }
       window_handle_ = nullptr;
       Destroy();
       if (quit_on_close_) {
@@ -188,6 +359,19 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
 
     case WM_DPICHANGED: {
+      if (is_fullscreen_) {
+        HMONITOR monitor =
+            ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (::GetMonitorInfoW(monitor, &mi) != FALSE) {
+          SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                       mi.rcMonitor.right - mi.rcMonitor.left,
+                       mi.rcMonitor.bottom - mi.rcMonitor.top,
+                       SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+          return 0;
+        }
+      }
       auto newRectSize = reinterpret_cast<RECT*>(lparam);
       LONG newWidth = newRectSize->right - newRectSize->left;
       LONG newHeight = newRectSize->bottom - newRectSize->top;
@@ -203,6 +387,14 @@ Win32Window::MessageHandler(HWND hwnd,
         // Size and position the child window.
         MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
                    rect.bottom - rect.top, TRUE);
+      }
+      if (is_shown_ && !is_fullscreen_) {
+        if (wparam == SIZE_MAXIMIZED) {
+          last_normal_geometry_.maximized = true;
+          SaveGeometryIfEnabled();
+        } else if (wparam == SIZE_RESTORED) {
+          CaptureAndSaveGeometry(hwnd, /*save=*/!in_size_move_);
+        }
       }
       return 0;
     }
