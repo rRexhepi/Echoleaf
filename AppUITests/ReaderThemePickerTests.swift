@@ -106,8 +106,9 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     private func choosePreset(_ value: String) {
-        app.descendants(matching: .any)["reader.custom.startFrom"].firstMatch.tap()
-        let option = app.buttons["reader.custom.startFrom.\(value)"]
+        app.buttons["reader.custom.startFrom"].tap()
+        XCTAssertTrue(app.navigationBars["Start from"].waitForExistence(timeout: 5))
+        let option = app.buttons["reader.custom.preset.\(value)"]
         XCTAssertTrue(option.waitForExistence(timeout: 5))
         option.tap()
     }

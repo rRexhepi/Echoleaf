@@ -4,6 +4,7 @@ import UIKit
 struct ReaderCustomThemeSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: ReaderCustomTheme
+    @State private var showingPresets = false
     let onApply: (ReaderCustomTheme) -> Void
 
     init(draft: ReaderCustomTheme, onApply: @escaping (ReaderCustomTheme) -> Void) {
@@ -20,7 +21,7 @@ struct ReaderCustomThemeSheet: View {
                         .listRowInsets(EdgeInsets())
                 }
                 Section("Colors") {
-                    startFromMenu
+                    startFromButton
                     ColorPicker("Page", selection: colorBinding(\.page), supportsOpacity: false)
                         .accessibilityIdentifier("reader.custom.page")
                     ColorPicker("Text", selection: colorBinding(\.text), supportsOpacity: false)
@@ -58,6 +59,7 @@ struct ReaderCustomThemeSheet: View {
             }
             .navigationTitle("Custom Theme")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(isPresented: $showingPresets) { presets }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -74,18 +76,34 @@ struct ReaderCustomThemeSheet: View {
         }
     }
 
-    private var startFromMenu: some View {
-        LabeledContent("Start from") {
-            Menu("Choose Theme") {
-                ForEach(ReaderTheme.allCases.filter { $0 != .system && $0 != .custom }) { theme in
-                    Button(theme.title) {
-                        draft = ReaderCustomTheme(startingFrom: ReaderPalette(theme: theme, scheme: .light))
-                    }
-                    .accessibilityIdentifier("reader.custom.startFrom.\(theme.rawValue)")
-                }
+    private var startFromButton: some View {
+        Button {
+            showingPresets = true
+        } label: {
+            HStack {
+                Text("Start from")
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 12)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
+            .contentShape(Rectangle())
         }
         .accessibilityIdentifier("reader.custom.startFrom")
+    }
+
+    private var presets: some View {
+        List(ReaderTheme.allCases.filter { $0 != .system && $0 != .custom }) { theme in
+            Button(theme.title) {
+                draft = ReaderCustomTheme(startingFrom: ReaderPalette(theme: theme, scheme: .light))
+                showingPresets = false
+            }
+            .accessibilityIdentifier("reader.custom.preset.\(theme.rawValue)")
+        }
+        .navigationTitle("Start from")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func colorBinding(_ keyPath: WritableKeyPath<ReaderCustomTheme, UInt32>) -> Binding<Color> {
