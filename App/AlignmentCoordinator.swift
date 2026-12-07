@@ -158,8 +158,8 @@ final class AlignmentCoordinator {
         try? store?.dismissNotice(id)
     }
 
-    func showBackupNotice(bookTitle: String, message: String) {
-        backupNotice = AlignmentNotice(bookTitle: bookTitle, message: message, failed: false)
+    func showBackupNotice(bookTitle: String, message: String, failed: Bool = false) {
+        backupNotice = AlignmentNotice(bookTitle: bookTitle, message: message, failed: failed)
     }
 
     func setSceneActive(_ active: Bool, modelContext: ModelContext) {

@@ -2872,6 +2872,10 @@ extension ReaderView {
                     audio.applyBackupPlayhead(seconds, for: book)
                 }
                 alignment.alignmentFileChanged(for: bookID)
+                if restored.progress.failed, let notice = restored.progress.notice {
+                    alignment.showBackupNotice(bookTitle: book.title, message: notice, failed: true)
+                    return
+                }
                 guard readerIsVisible else {
                     if let notice = restored.progress.notice {
                         alignment.showBackupNotice(bookTitle: book.title, message: notice)
@@ -2883,7 +2887,11 @@ extension ReaderView {
                     ? "Sync restored. The transcript could not be cached."
                     : "Sync backup restored."))
             } catch {
-                if readerIsVisible { syncBackupError = error.localizedDescription }
+                if readerIsVisible {
+                    syncBackupError = error.localizedDescription
+                } else {
+                    alignment.showBackupNotice(bookTitle: book.title, message: error.localizedDescription, failed: true)
+                }
             }
         }
     }

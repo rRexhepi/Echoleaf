@@ -20,6 +20,11 @@ struct AlignmentService {
             default: nil
             }
         }
+
+        var failed: Bool {
+            if case .saveFailed = self { return true }
+            return false
+        }
     }
 
     struct BackupRestoreResult {

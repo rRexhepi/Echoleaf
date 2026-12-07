@@ -123,7 +123,8 @@ struct AlignmentResultBanner: View {
                 .foregroundStyle(palette.accent)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(notice.failed ? "Alignment failed" : notice.bookTitle).font(.headline)
+                Text(notice.failed ? (isBackup ? "Sync backup issue" : "Alignment failed") : notice.bookTitle)
+                    .font(.headline)
                 if notice.failed { Text(notice.bookTitle).foregroundStyle(palette.muted) }
                 Text(notice.message).foregroundStyle(palette.muted)
             }
