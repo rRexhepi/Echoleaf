@@ -230,7 +230,8 @@ final class AnnotationExportFiles {
     private var contents: [String] = []
     private var written: Files?
 
-    /// Nil while the files for these marks are still being written.
+    /// Nil while the files for these marks are still being written, and when
+    /// neither could be.
     func files(for current: [String]) -> Files? {
         current == contents ? written : nil
     }
@@ -240,7 +241,7 @@ final class AnnotationExportFiles {
         contents = current
         let files = Files(markdown: markdown(), json: await json())
         // A newer run replaced this one while the JSON was being made.
-        guard !Task.isCancelled, contents == current else { return }
+        guard !Task.isCancelled, contents == current, files != Files(markdown: nil, json: nil) else { return }
         written = files
     }
 }

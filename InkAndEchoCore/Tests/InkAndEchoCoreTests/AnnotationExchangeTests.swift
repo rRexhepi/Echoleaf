@@ -162,6 +162,25 @@ struct AnnotationExchangeTests {
         #expect(landed(9, "Nowhere.") == nil)
     }
 
+    @Test func manyUnmatchedItemsInOneLongSegmentStillResolve() {
+        let text = (0..<1500).map { "Paragraph number \($0) of a long book." }.joined(separator: "\n\n")
+        var items = (0..<300).map { index in
+            index.isMultiple(of: 2)
+                ? item(id: "lost-\(index)", segment: "c", paragraph: index, quote: "Not in this book \(index).")
+                : item(id: "gone-\(index)", segment: "c", paragraph: index, quote: "absent \(index)", start: 0, end: 8)
+        }
+        // Found from far away, from inside and from past the end.
+        items.append(item(id: "far", segment: "c", paragraph: 0, quote: "number 1499 ", start: 0, end: 12))
+        items.append(item(id: "past", segment: "c", paragraph: 2_000_000_000, quote: "Paragraph number 3 of a long book."))
+        let plan = AnnotationMerge.plan(
+            SharedAnnotationList(items), existing: [], existingIDs: [],
+            segments: [TextSegment(id: "c", text: text)], sameBook: false
+        )
+        #expect(plan.summary == AnnotationImportSummary(added: 2, alreadyHere: 0, unplaced: 300))
+        #expect(plan.additions.map(\.paragraphIndex) == [1499, 3])
+        #expect(plan.additions.first?.quoteStart == 10)
+    }
+
     @Test func mergeSkipsMatchingIDsAndMatchingAnchors() throws {
         let incoming = try AnnotationFile.read(fixture("annotations-shared")).annotations
         #expect(plan(incoming).summary == AnnotationImportSummary(added: 4, alreadyHere: 0, unplaced: 0))

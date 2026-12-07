@@ -250,7 +250,7 @@ public enum AnnotationMerge {
         for item in incoming.items {
             if ids.contains(item.id) {
                 alreadyHere += 1
-            } else if let placed = place(item, in: paragraphs.of(item.segmentId), sameBook: sameBook) {
+            } else if let placed = place(item, in: paragraphs.collapsed(item.segmentId), sameBook: sameBook) {
                 // Seen even when its anchor is already here, so a later item
                 // reusing the id is not added somewhere else.
                 ids.insert(placed.id)
@@ -271,16 +271,21 @@ public enum AnnotationMerge {
 
     /// The platforms can split paragraphs differently around unusual blank
     /// lines, so the quote decides and `paragraphIndex` only says where to
-    /// look first. Then the closest paragraph of the segment that holds it.
-    static func place(_ item: SharedAnnotation, in paragraphs: [String], sameBook: Bool) -> SharedAnnotation? {
-        let wanted = collapsed(Array(item.quote.utf16)).units
-        let nearest = paragraphs.indices.sorted {
-            (abs($0 - item.paragraphIndex), $0) < (abs($1 - item.paragraphIndex), $1)
-        }
-        for index in nearest {
-            if var placed = matching(item, wanted: wanted, in: paragraphs[index]) {
-                placed.paragraphIndex = index
-                return placed
+    /// look first. Then outward to the closest paragraph that holds it.
+    static func place(
+        _ item: SharedAnnotation, in paragraphs: [CollapsedText], sameBook: Bool
+    ) -> SharedAnnotation? {
+        let wanted = CollapsedText(item.quote).units
+        // An index past the end searches back from the last paragraph.
+        let pivot = min(item.paragraphIndex, paragraphs.count)
+        for distance in 0...paragraphs.count {
+            // The lower index first, so it wins a tie.
+            for index in distance == 0 ? [pivot] : [pivot - distance, pivot + distance]
+            where paragraphs.indices.contains(index) {
+                if var placed = matching(item, wanted: wanted, in: paragraphs[index]) {
+                    placed.paragraphIndex = index
+                    return placed
+                }
             }
         }
         // The same words, and a whole paragraph: trust the anchor.
@@ -289,32 +294,70 @@ public enum AnnotationMerge {
     }
 
     /// The item as it sits in this paragraph, or nil when its quote is not here.
-    private static func matching(_ item: SharedAnnotation, wanted: [UInt16], in text: String) -> SharedAnnotation? {
-        let paragraph = Array(text.utf16)
+    private static func matching(
+        _ item: SharedAnnotation, wanted: [UInt16], in paragraph: CollapsedText
+    ) -> SharedAnnotation? {
         guard let start = item.quoteStart, let end = item.quoteEnd else {
-            return collapsed(paragraph).units == wanted ? item : nil
+            return paragraph.units == wanted ? item : nil
         }
         // A quote without a word has nothing to anchor to.
-        guard wanted.contains(where: { $0 != 32 }) else { return nil }
-        if end <= paragraph.count, collapsed(Array(paragraph[start..<end])).units == wanted { return item }
-
-        let local = collapsed(paragraph)
-        guard local.units.count >= wanted.count else { return nil }
-        let closest = (0...(local.units.count - wanted.count))
-            .filter { local.units[$0..<($0 + wanted.count)].elementsEqual(wanted) }
-            .min { abs(local.starts[$0] - start) < abs(local.starts[$1] - start) }
+        guard wanted.contains(where: { $0 != 32 }), paragraph.units.count >= wanted.count else { return nil }
+        var closest: Int?
+        for offset in 0...(paragraph.units.count - wanted.count) where paragraph.units[offset] == wanted[0] {
+            guard paragraph.units[offset..<(offset + wanted.count)].elementsEqual(wanted) else { continue }
+            if closest.map({ abs(paragraph.starts[offset] - start) < abs(paragraph.starts[$0] - start) }) != false {
+                closest = offset
+            }
+        }
         guard let closest else { return nil }
+        // Offsets that already hold the quote stay exactly as they came.
+        if end <= paragraph.source.count,
+           CollapsedText(Array(paragraph.source[start..<end])).units == wanted { return item }
         var moved = item
-        moved.quoteStart = local.starts[closest]
-        moved.quoteEnd = local.ends[closest + wanted.count - 1]
+        moved.quoteStart = paragraph.starts[closest]
+        moved.quoteEnd = paragraph.ends[closest + wanted.count - 1]
         return moved
     }
+}
 
-    /// Every whitespace run becomes one space, keeping each unit's source range.
-    private static func collapsed(_ source: [UInt16]) -> (units: [UInt16], starts: [Int], ends: [Int]) {
-        var units: [UInt16] = []
-        var starts: [Int] = []
-        var ends: [Int] = []
+/// Splits only the segments that annotations actually point into, once each.
+final class AnnotationParagraphs {
+    private let text: [String: String]
+    private var split: [String: [String]] = [:]
+    private var collapsedSplit: [String: [CollapsedText]] = [:]
+
+    init(_ segments: [TextSegment]) {
+        text = Dictionary(segments.map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func of(_ segmentID: String) -> [String] {
+        if let paragraphs = split[segmentID] { return paragraphs }
+        let paragraphs = text[segmentID].map(ReadAlongText.paragraphs) ?? []
+        split[segmentID] = paragraphs
+        return paragraphs
+    }
+
+    /// Collapsed once per merge, however many items search the segment.
+    func collapsed(_ segmentID: String) -> [CollapsedText] {
+        if let paragraphs = collapsedSplit[segmentID] { return paragraphs }
+        let paragraphs = of(segmentID).map(CollapsedText.init)
+        collapsedSplit[segmentID] = paragraphs
+        return paragraphs
+    }
+}
+
+/// Text with every whitespace run turned into one space, keeping the source
+/// range of each unit.
+struct CollapsedText {
+    let source: [UInt16]
+    private(set) var units: [UInt16] = []
+    private(set) var starts: [Int] = []
+    private(set) var ends: [Int] = []
+
+    init(_ text: String) { self.init(Array(text.utf16)) }
+
+    init(_ source: [UInt16]) {
+        self.source = source
         var inRun = false
         for (offset, unit) in source.enumerated() {
             let space = isWordSeparator(unit)
@@ -327,24 +370,6 @@ public enum AnnotationMerge {
             }
             inRun = space
         }
-        return (units, starts, ends)
-    }
-}
-
-/// Splits only the segments that annotations actually point into, once each.
-final class AnnotationParagraphs {
-    private let text: [String: String]
-    private var split: [String: [String]] = [:]
-
-    init(_ segments: [TextSegment]) {
-        text = Dictionary(segments.map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
-    }
-
-    func of(_ segmentID: String) -> [String] {
-        if let paragraphs = split[segmentID] { return paragraphs }
-        let paragraphs = text[segmentID].map(ReadAlongText.paragraphs) ?? []
-        split[segmentID] = paragraphs
-        return paragraphs
     }
 }
 

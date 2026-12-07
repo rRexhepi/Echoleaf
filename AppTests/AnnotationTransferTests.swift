@@ -211,6 +211,12 @@ final class AnnotationTransferTests: XCTestCase {
         release.yield(old)
         await slow.value
         XCTAssertEqual(files.files(for: ["c"]), .init(markdown: new, json: new))
+
+        // Neither file could be written: there is nothing to offer.
+        await files.prepare(for: ["d"], markdown: { nil }, json: { nil })
+        XCTAssertNil(files.files(for: ["d"]))
+        await files.prepare(for: ["e"], markdown: { new }, json: { nil })
+        XCTAssertEqual(files.files(for: ["e"]), .init(markdown: new, json: nil))
     }
 
     func testARestoreFromElsewhereChangesWhatTheExportIsMadeFrom() async throws {
