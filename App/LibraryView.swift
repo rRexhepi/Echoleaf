@@ -991,10 +991,9 @@ private struct BookCard: View {
     @ViewBuilder
     private var cover: some View {
         if let data = book.coverImageData, let image = Image(platformData: data) {
-            image
-                .resizable()
-                .aspectRatio(contentMode: .fill)
+            Color.clear
                 .aspectRatio(2.0/3.0, contentMode: .fit)
+                .overlay { image.resizable().scaledToFill() }
                 .clipShape(RoundedRectangle(cornerRadius: 4))
                 .shadow(color: Color.black.opacity(0.18), radius: 8, x: 0, y: 4)
         } else {
