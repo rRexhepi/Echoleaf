@@ -13,6 +13,7 @@ import 'package:ink_and_echo/reader/curl_page_view.dart';
 import 'package:ink_and_echo/reader/page_turn_mode.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart';
+import 'package:ink_and_echo/reader/reader_theme.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
 import 'package:just_audio/just_audio.dart' as ja;
@@ -624,6 +625,90 @@ void main() {
 
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'hover paragraph actions button paints opaque readerSurfaceChrome across themes',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final previousSettings = activeReaderSettings.value;
+      addTearDown(() => activeReaderSettings.value = previousSettings);
+
+      final book = _makeDenseBook();
+      final storage = _InMemoryStorage();
+      addTearDown(storage.cleanUp);
+      await storage.save(book);
+      final store = LibraryStore(storage: storage);
+      await store.load();
+      final player = _StubPlayer();
+      addTearDown(() {
+        store.dispose();
+        player.dispose();
+      });
+
+      const customColors = CustomReaderThemeColors(
+        page: Color(0xFFF0F6FB),
+        text: Color(0xFF1D3046),
+        accent: Color(0xFF31728A),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store,
+            book: book,
+            player: player,
+            pageTurnMode: PageTurnMode.none,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+
+      for (final entry in [
+        (
+          settings: const ReaderSettings(theme: ReaderTheme.paper),
+          palette: ReaderPalette.paper,
+        ),
+        (
+          settings: const ReaderSettings(theme: ReaderTheme.midnight),
+          palette: ReaderPalette.midnight,
+        ),
+        (
+          settings: const ReaderSettings(
+            theme: ReaderTheme.custom,
+            customColors: customColors,
+          ),
+          palette: customColors.derivePalette(),
+        ),
+      ]) {
+        activeReaderSettings.value = entry.settings;
+        await tester.pumpAndSettle();
+
+        final textRect = tester.getRect(find.byType(SelectableText).first);
+        await mouse.moveTo(textRect.center);
+        await tester.pump();
+
+        final buttonFinder = find.byTooltip('Paragraph actions');
+        expect(buttonFinder, findsOneWidget);
+        final material = tester.widget<Material>(
+          find
+              .descendant(of: buttonFinder, matching: find.byType(Material))
+              .first,
+        );
+        expect(material.color, readerSurfaceChrome(entry.palette));
+        expect(material.color!.a, 1.0);
+      }
+
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

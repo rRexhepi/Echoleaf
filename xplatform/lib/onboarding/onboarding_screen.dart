@@ -39,38 +39,46 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     return Scaffold(
       backgroundColor: colors.canvas,
       body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: PageView.builder(
-                controller: _controller,
-                itemCount: kOnboardingSlides.length,
-                onPageChanged: (i) => setState(() => _index = i),
-                itemBuilder: (_, i) => OnboardingSlideView(
-                  slide: kOnboardingSlides[i],
-                  colors: colors,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compactHeight = constraints.maxHeight < 460;
+            return Column(
+              children: [
+                Expanded(
+                  child: PageView.builder(
+                    controller: _controller,
+                    itemCount: kOnboardingSlides.length,
+                    onPageChanged: (i) => setState(() => _index = i),
+                    itemBuilder: (_, i) => OnboardingSlideView(
+                      slide: kOnboardingSlides[i],
+                      colors: colors,
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            _PageDots(count: kOnboardingSlides.length, index: _index),
-            const SizedBox(height: 28),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 28),
-              child: SizedBox(
-                width: double.infinity,
-                child: _PrimaryPill(
-                  label: isLast ? 'Start' : 'Continue',
-                  onTap: _advance,
+                SizedBox(height: compactHeight ? 8 : 12),
+                _PageDots(count: kOnboardingSlides.length, index: _index),
+                SizedBox(height: compactHeight ? 12 : 28),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 28),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: _PrimaryPill(
+                      label: isLast ? 'Start' : 'Continue',
+                      onTap: _advance,
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            TextButton(
-              onPressed: widget.onDone,
-              child: Text('Skip',
-                  style: TextStyle(color: colors.inkMuted)),
-            ),
-            const SizedBox(height: 12),
-          ],
+                TextButton(
+                  onPressed: widget.onDone,
+                  child: Text(
+                    'Skip',
+                    style: TextStyle(color: colors.inkMuted),
+                  ),
+                ),
+                SizedBox(height: compactHeight ? 4 : 12),
+              ],
+            );
+          },
         ),
       ),
     );

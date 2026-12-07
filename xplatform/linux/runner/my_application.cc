@@ -8,12 +8,14 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "reader_color_picker.h"
 #include "window_chrome.h"
+#include "window_geometry.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
   ReaderColorPicker* color_picker;
   DesktopWindowChrome* window_chrome;
+  DesktopWindowGeometry* window_geometry;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -63,7 +65,8 @@ static void my_application_activate(GApplication* application) {
   // with pop-icon-theme's "palimpsest" (GNOME Disks legacy).
   gtk_window_set_icon_name(window, "com.rexhep.inkandecho");
 
-  gtk_window_set_default_size(window, 1280, 720);
+  g_clear_pointer(&self->window_geometry, desktop_window_geometry_free);
+  self->window_geometry = desktop_window_geometry_attach(window);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(
@@ -138,6 +141,7 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  g_clear_pointer(&self->window_geometry, desktop_window_geometry_free);
   g_clear_pointer(&self->window_chrome, desktop_window_chrome_free);
   g_clear_pointer(&self->color_picker, reader_color_picker_free);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);

@@ -389,7 +389,7 @@ class _ReaderFloatingAudioControlState
               width: metrics.pillWidth,
               padding: const EdgeInsets.symmetric(horizontal: 8),
               decoration: BoxDecoration(
-                color: palette.chrome,
+                color: readerSurfaceChrome(palette),
                 borderRadius: BorderRadius.circular(metrics.pillHeight / 2.0),
                 border: Border.all(color: palette.line, width: 0.5),
                 boxShadow: [
@@ -609,7 +609,7 @@ class _FloatingSwitchToAudiobookBar extends StatelessWidget {
               child: DecoratedBox(
                 key: const ValueKey<String>('reader-floating-switch-bar'),
                 decoration: BoxDecoration(
-                  color: palette.chrome,
+                  color: readerSurfaceChrome(palette),
                   borderRadius: radius,
                   border: Border.all(
                     color: palette.line,
@@ -719,7 +719,8 @@ class _SwitchToAudiobookBar extends StatelessWidget {
       button: true,
       label: 'Play this audiobook',
       child: Material(
-        color: palette.chrome,
+        key: const ValueKey<String>('reader-switch-audio-bar'),
+        color: readerSurfaceChrome(palette),
         child: InkWell(
           onTap: onTap,
           child: Container(
@@ -773,8 +774,9 @@ class _AttachAudiobookBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
+      key: const ValueKey<String>('reader-attach-audio-bar'),
       decoration: BoxDecoration(
-        color: palette.chrome,
+        color: readerSurfaceChrome(palette),
         border: Border(top: BorderSide(color: palette.line, width: 0.5)),
       ),
       child: SingleChildScrollView(
@@ -881,9 +883,10 @@ class _FullAudioPanel extends StatelessWidget {
         final valMs = pos.inMilliseconds.clamp(0, maxMs);
 
         return Container(
+          key: const ValueKey<String>('reader-full-audio-panel'),
           width: double.infinity,
           decoration: BoxDecoration(
-            color: palette.chrome,
+            color: readerSurfaceChrome(palette),
             border: Border(top: BorderSide(color: palette.line, width: 0.5)),
           ),
           child: LayoutBuilder(
