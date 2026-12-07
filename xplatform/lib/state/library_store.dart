@@ -2286,7 +2286,10 @@ class LibraryStore extends ChangeNotifier {
       final currentIndex = _books.indexWhere((entry) => entry.id == book.id);
       if (currentIndex >= 0) {
         final live = _books[currentIndex];
-        final committed = identical(live, before) ? updated : update(live);
+        // If an exclusive audio operation ended during `storage.save(updated)`
+        // and a newer optimistic progress update already mutated `_books`, keep
+        // `live` rather than re-applying older values over it.
+        final committed = identical(live, before) ? updated : live;
         _books[currentIndex] = committed;
         final shouldNotify =
             notifyMode == _ProgressNotifyMode.alwaysCatalog ||

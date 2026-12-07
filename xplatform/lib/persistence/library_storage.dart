@@ -241,7 +241,11 @@ class LibraryStorage {
           as Map<String, dynamic>;
       final book = StoredBook.fromJson(j);
       if (book.progressUpdatedAt == null && book.hasLegacyProgress) {
-        final migratedStamp = truncateToUtcMillis(book.lastPlayedAt ?? mtime);
+        final playedAt = book.lastPlayedAt?.toUtc();
+        final latestLegacy = (playedAt != null && playedAt.isAfter(mtime))
+            ? playedAt
+            : mtime;
+        final migratedStamp = truncateToUtcMillis(latestLegacy);
         final migrated = book.copyWith(progressUpdatedAt: migratedStamp);
         try {
           await save(migrated);

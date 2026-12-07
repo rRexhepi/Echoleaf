@@ -52,6 +52,14 @@ class AudioCoordinator extends ChangeNotifier {
   bool get _isSwitching => _activeSwitchGeneration != null;
   bool get isSwitching => _isSwitching;
 
+  /// True while an externally restored audio position is pending or still
+  /// seeking in [player], so callers (such as `ReaderScreen._persistProgress`)
+  /// do not write the stale pre-seek playhead back to disk.
+  bool isRestoringPositionFor(String bookId) =>
+      _loadedBookId == bookId &&
+      (_pendingRestoredAudioSeek != null ||
+          store.audioProgressEpochFor(bookId) != _loadedAudioProgressEpoch);
+
   AudioCoordinator({
     required this.store,
     InkAndEchoAudioPlayer? player,
@@ -209,6 +217,7 @@ class AudioCoordinator extends ChangeNotifier {
     List<AudiobookChapter>? preloadedChapters,
   }) async {
     final current = store.latestBook(book);
+    final epochForLoad = store.audioProgressEpochFor(current.id);
     final audioPath = current.audioPath;
     if (audioPath == null || audioPath.isEmpty || !_fileExists(audioPath)) {
       return false;
@@ -302,7 +311,6 @@ class AudioCoordinator extends ChangeNotifier {
         player.setSleepTimer(null);
       }
 
-      final epochForLoad = store.audioProgressEpochFor(current.id);
       final target = startSeconds ?? current.currentAudioSeconds ?? 0.0;
       if (target > 0) {
         await player.seekSeconds(target);
@@ -588,8 +596,7 @@ class AudioCoordinator extends ChangeNotifier {
   Future<void> _applyRestoredAudioEpoch(String bookId) {
     final existing = _pendingRestoredAudioSeek;
     if (existing != null) return existing;
-    late final Future<void> task;
-    task = () async {
+    final task = () async {
       try {
         while (!_disposed &&
             _loadedBookId == bookId &&
@@ -621,13 +628,17 @@ class AudioCoordinator extends ChangeNotifier {
         }
       } finally {
         _applyingAudioProgressEpoch = null;
-        if (identical(_pendingRestoredAudioSeek, task)) {
-          _pendingRestoredAudioSeek = null;
-        }
         if (!_disposed) notifyListeners();
       }
     }();
     _pendingRestoredAudioSeek = task;
+    unawaited(
+      task.whenComplete(() {
+        if (identical(_pendingRestoredAudioSeek, task)) {
+          _pendingRestoredAudioSeek = null;
+        }
+      }),
+    );
     return task;
   }
 

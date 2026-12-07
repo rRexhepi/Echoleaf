@@ -48,6 +48,8 @@ class _StubAudioPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   String? _currentPath;
   final List<double> seekCalls = [];
   Completer<void>? pauseSeekGate;
+  Completer<void>? pauseLoadGate;
+  bool failNextLoad = false;
 
   @override
   bool get isReady => _ready;
@@ -97,6 +99,15 @@ class _StubAudioPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
     String? title,
     String? author,
   }) async {
+    final gate = pauseLoadGate;
+    if (gate != null && !gate.isCompleted) {
+      await gate.future;
+    }
+    if (failNextLoad) {
+      failNextLoad = false;
+      _ready = false;
+      return;
+    }
     _currentPath = path;
     _ready = true;
     notifyListeners();
@@ -689,6 +700,34 @@ void main() {
           progressUpdatedAt: null,
         );
         await storage.save(legacyPlayed);
+        // Set book.json mtime earlier than lastPlayedAt so lastPlayedAt wins.
+        await File(
+          '${dir1.path}/book.json',
+        ).setLastModified(DateTime.utc(2026, 12, 5, 10, 0, 0));
+
+        // Book 1b (L1): lastPlayedAt is older (Nov 15) while text was read more recently
+        // (book.json mtime Dec 8 15:00) -> later of the two (mtime) must win!
+        final dir1b = await storage.bookDir('played-older');
+        final audio1b = await File(
+          '${dir1b.path}/audiobook.m4b',
+        ).writeAsString('fixture audio');
+        final olderPlayedAt = DateTime.utc(2026, 11, 15, 10, 0, 0);
+        final newerMtime = DateTime.utc(2026, 12, 8, 15, 0, 0);
+        final legacyPlayedOlder = StoredBook(
+          id: 'played-older',
+          title: 'Fixture',
+          author: 'Test Author',
+          segments: _fixtureSegments,
+          audioPath: audio1b.path,
+          addedAt: DateTime.utc(2026, 11, 1),
+          currentSegmentIndex: 1,
+          currentWordIndex: 2,
+          currentAudioSeconds: 1.5,
+          lastPlayedAt: olderPlayedAt,
+          progressUpdatedAt: null,
+        );
+        await storage.save(legacyPlayedOlder);
+        await File('${dir1b.path}/book.json').setLastModified(newerMtime);
 
         // Book 2: pre-update book with NO lastPlayedAt and NO progressUpdatedAt,
         // whose book.json mtime is Dec 7 14:00 (newer than Apple 13:15, older than Dec 9).
@@ -717,6 +756,9 @@ void main() {
 
         final loadedPlayed = store.bookById('played')!;
         expect(loadedPlayed.progressUpdatedAt, playedAt);
+
+        final loadedPlayedOlder = store.bookById('played-older')!;
+        expect(loadedPlayedOlder.progressUpdatedAt, newerMtime);
 
         final loadedMtime = store.bookById('mtime')!;
         expect(loadedMtime.progressUpdatedAt, mtimeStamp);
@@ -1051,5 +1093,287 @@ void main() {
         'A newer backup restored an earlier place',
       );
     });
+  });
+
+  group('Re-review follow-ups (N1, L2, L3)', () {
+    test(
+      'N1: _applyRestoredAudioEpoch does not throw LateInitializationError or stick when import commits during a failing switch',
+      () async {
+        final temp = await Directory.systemTemp.createTemp('echoleaf_n1_');
+        addTearDown(() => temp.delete(recursive: true));
+
+        final storage = LibraryStorage(root: Directory('${temp.path}/Books'));
+        final cache = TranscriptCache(
+          directory: Directory('${temp.path}/transcript_cache'),
+        );
+        final alignment = AlignmentService(
+          storage: storage,
+          transcriptCache: cache,
+          transcriberFactory: () =>
+              throw StateError('Whisper must not be opened'),
+        );
+        final store = LibraryStore(
+          alignment: alignment,
+          audioProbe: (_, {fileName}) async => const AudioProbeResult.playable(),
+        );
+        addTearDown(store.dispose);
+
+        final dirA = await storage.bookDir('a');
+        final audioA = await File(
+          '${dirA.path}/audiobook.m4b',
+        ).writeAsString('fixture audio');
+        final dirB = await storage.bookDir('b');
+        final audioB = await File(
+          '${dirB.path}/audiobook.m4b',
+        ).writeAsString('other audio');
+        final bookA = StoredBook(
+          id: 'a',
+          title: 'Book A',
+          author: 'Author',
+          segments: _fixtureSegments,
+          audioPath: audioA.path,
+          addedAt: DateTime.utc(2026),
+          currentAudioSeconds: 0.5,
+          progressUpdatedAt: DateTime.utc(2026, 12, 7, 10, 0),
+        );
+        final bookB = StoredBook(
+          id: 'b',
+          title: 'Book B',
+          author: 'Author',
+          segments: _fixtureSegments,
+          audioPath: audioB.path,
+          addedAt: DateTime.utc(2026),
+        );
+        await storage.save(bookA);
+        await storage.save(bookB);
+        await store.load();
+
+        final player = _StubAudioPlayer();
+        final coordinator = AudioCoordinator(
+          store: store,
+          player: player,
+          chapterLoader: AudiobookChapterLoader(
+            storage: storage,
+            readEmbedded: (_) async => const [],
+          ),
+          progressPersistInterval: const Duration(minutes: 5),
+          fileExists: (_) => true,
+        );
+        addTearDown(coordinator.dispose);
+
+        await coordinator.switchToBook(store.latestBook(bookA), autoPlay: false);
+        expect(coordinator.loadedBookId, 'a');
+
+        // Start switching to Book B and pause loadFile so _isSwitching is true.
+        final loadGate = Completer<void>();
+        player.pauseLoadGate = loadGate;
+        player.failNextLoad = true;
+        final switchFuture = coordinator.switchToBook(
+          store.latestBook(bookB),
+          autoPlay: false,
+        );
+        expect(coordinator.isSwitching, isTrue);
+
+        // Import for Book A commits while _isSwitching is true!
+        // Previously this threw LateInitializationError and stuck _pendingRestoredAudioSeek.
+        await store.importSyncBackup(
+          store.latestBook(bookA),
+          _androidProgressFixture,
+        );
+
+        // Fail the switch to B and restore readiness on A, then syncRestoredPosition must still work!
+        loadGate.complete();
+        expect(await switchFuture, isFalse);
+        await player.loadFile(audioA.path);
+        await coordinator.syncRestoredPosition(store.latestBook(bookA));
+        expect(player.position.inMilliseconds, 2250);
+        expect(coordinator.isRestoringPositionFor('a'), isFalse);
+      },
+    );
+
+    test(
+      'L2: import committing during switchToBook loadFile still triggers post-switch re-seek to restored position',
+      () async {
+        final temp = await Directory.systemTemp.createTemp('echoleaf_l2_');
+        addTearDown(() => temp.delete(recursive: true));
+
+        final storage = LibraryStorage(root: Directory('${temp.path}/Books'));
+        final cache = TranscriptCache(
+          directory: Directory('${temp.path}/transcript_cache'),
+        );
+        final alignment = AlignmentService(
+          storage: storage,
+          transcriptCache: cache,
+          transcriberFactory: () =>
+              throw StateError('Whisper must not be opened'),
+        );
+        final store = LibraryStore(
+          alignment: alignment,
+          audioProbe: (_, {fileName}) async => const AudioProbeResult.playable(),
+        );
+        addTearDown(store.dispose);
+
+        final dir = await storage.bookDir('l2');
+        final audio = await File(
+          '${dir.path}/audiobook.m4b',
+        ).writeAsString('fixture audio');
+        final book = StoredBook(
+          id: 'l2',
+          title: 'Fixture',
+          author: 'Author',
+          segments: _fixtureSegments,
+          audioPath: audio.path,
+          addedAt: DateTime.utc(2026),
+          currentAudioSeconds: 0.4,
+          progressUpdatedAt: DateTime.utc(2026, 12, 7, 10, 0),
+        );
+        await storage.save(book);
+        await store.load();
+
+        final player = _StubAudioPlayer();
+        final coordinator = AudioCoordinator(
+          store: store,
+          player: player,
+          chapterLoader: AudiobookChapterLoader(
+            storage: storage,
+            readEmbedded: (_) async => const [],
+          ),
+          progressPersistInterval: const Duration(minutes: 5),
+          fileExists: (_) => true,
+        );
+        addTearDown(coordinator.dispose);
+
+        final loadGate = Completer<void>();
+        player.pauseLoadGate = loadGate;
+        final switchFuture = coordinator.switchToBook(
+          store.latestBook(book),
+          autoPlay: false,
+        );
+
+        // Import commits while switchToBook is awaiting loadFile!
+        await store.importSyncBackup(
+          store.latestBook(book),
+          _androidProgressFixture,
+        );
+
+        loadGate.complete();
+        expect(await switchFuture, isTrue);
+
+        // Because epochForLoad was captured before loadFile, post-switch check re-seeks to 2.25s!
+        expect(player.position.inMilliseconds, 2250);
+        expect(coordinator.isRestoringPositionFor('l2'), isFalse);
+      },
+    );
+
+    testWidgets(
+      'L3: reader tick while coordinator restored seek is still in flight does not overwrite restored audioSeconds',
+      (tester) async {
+        final temp = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('echoleaf_l3_'),
+        );
+        addTearDown(() => temp!.delete(recursive: true));
+
+        final storage = LibraryStorage(root: Directory('${temp!.path}/Books'));
+        final cache = TranscriptCache(
+          directory: Directory('${temp.path}/transcript_cache'),
+        );
+        final alignment = AlignmentService(
+          storage: storage,
+          transcriptCache: cache,
+          transcriberFactory: () =>
+              throw StateError('Whisper must not be opened'),
+        );
+        final store = LibraryStore(
+          alignment: alignment,
+          audioProbe: (_, {fileName}) async => const AudioProbeResult.playable(),
+        );
+        addTearDown(store.dispose);
+
+        final dir = await tester.runAsync(() => storage.bookDir('l3'));
+        final audio = await tester.runAsync(
+          () => File('${dir!.path}/audiobook.m4b').writeAsString('fixture audio'),
+        );
+        final book = StoredBook(
+          id: 'l3',
+          title: 'Fixture',
+          author: 'Author',
+          segments: _fixtureSegments,
+          audioPath: audio!.path,
+          addedAt: DateTime.utc(2026),
+          currentAudioSeconds: 0.5,
+          progressUpdatedAt: DateTime.utc(2026, 12, 7, 10, 0),
+        );
+        await tester.runAsync(() async {
+          await storage.save(book);
+          await store.load();
+        });
+
+        final player = _StubAudioPlayer();
+        final coordinator = AudioCoordinator(
+          store: store,
+          player: player,
+          chapterLoader: AudiobookChapterLoader(
+            storage: storage,
+            readEmbedded: (_) async => const [],
+          ),
+          progressPersistInterval: const Duration(minutes: 5),
+          fileExists: (_) => true,
+        );
+        addTearDown(coordinator.dispose);
+
+        await tester.binding.setSurfaceSize(const Size(412, 860));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: ReaderScreen(
+              store: store,
+              book: store.latestBook(book),
+              audioCoordinator: coordinator,
+              pageTurnMode: PageTurnMode.none,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump();
+
+        // Hold the coordinator's restored seek open while import commits!
+        final seekGate = Completer<void>();
+        player.pauseSeekGate = seekGate;
+        await tester.runAsync(
+          () => store.importSyncBackup(
+            store.latestBook(book),
+            _androidProgressFixture,
+          ),
+        );
+        await tester.pump();
+
+        // Advance FakeAsync by 2s so ReaderScreen's periodic _persistProgress fires mid-seek!
+        expect(coordinator.isRestoringPositionFor('l3'), isTrue);
+        await tester.pump(const Duration(seconds: 2));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump();
+
+        // Restored audio 2.25s and its timestamp must NOT have been overwritten by 0.5s!
+        expect(store.latestBook(book).currentAudioSeconds, closeTo(2.25, 0.01));
+        expect(
+          store.latestBook(book).progressUpdatedAt,
+          DateTime.utc(2026, 12, 7, 13, 15, 1, 456),
+        );
+
+        seekGate.complete();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump();
+        expect(player.position.inMilliseconds, 2250);
+      },
+    );
   });
 }

@@ -549,6 +549,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         (_coordinator != null
             ? (_isActiveAudioBook &&
                   !_coordinator!.isSwitching &&
+                  !_coordinator!.isRestoringPositionFor(_book.id) &&
                   _player.isReady &&
                   _player.currentPath == _book.audioPath)
             : (!_desktopAudioHydrating && _player.isReady));
