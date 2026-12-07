@@ -25,6 +25,8 @@ final class ReaderThemePickerTests: XCTestCase {
         app.launchArguments = [
             "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.large.rawValue,
             "-inkandecho.reader.theme", wide ? "sage" : "midnight",
+            "-inkandecho.reader.customColors", "F0F6FB:1D3046:31728A",
+            "-inkandecho.reader.size", "18",
             "-inkandecho.theme", "readingTheme"
         ]
         app.launch()
@@ -46,6 +48,7 @@ final class ReaderThemePickerTests: XCTestCase {
         }
         XCTAssertEqual(Set(presetTiles.map { $0.frame.midX }).count, 4)
         assertFits(app.buttons["reader.theme.custom"])
+        assertFits(app.buttons["reader.theme.custom.edit"])
 
         try selectTab("text")
         capture("aa-text")
