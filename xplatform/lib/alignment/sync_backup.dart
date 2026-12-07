@@ -4,6 +4,7 @@ import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 
+import '../annotations/annotation_exchange.dart';
 import '../persistence/json_file.dart';
 import 'aligner.dart';
 import 'alignment_types.dart';
@@ -169,6 +170,7 @@ class SyncBackup {
   final Map<String, dynamic> alignment;
   final ({String title, String author, String wordListSha256}) book;
   final SyncBackupProgress? progress;
+  final SharedAnnotationList? annotations;
 
   const SyncBackup({
     required this.createdAt,
@@ -179,6 +181,7 @@ class SyncBackup {
     required this.alignment,
     required this.book,
     this.progress,
+    this.annotations,
   });
 
   factory SyncBackup.fromJson(Map<String, dynamic> json) {
@@ -225,6 +228,13 @@ class SyncBackup {
       }
       final transcript = json['transcript'] as Map<String, dynamic>?;
       final progress = json['progress'] as Map<String, dynamic>?;
+      final rawAnnotations = json['annotations'];
+      if (rawAnnotations != null && rawAnnotations is! List<dynamic>) {
+        throw const FormatException('Invalid sync backup data.');
+      }
+      final annotations = rawAnnotations == null
+          ? null
+          : SharedAnnotationList.fromJsonList(rawAnnotations as List<dynamic>);
       return SyncBackup(
         createdAt: createdAt,
         app: (platform: platform, version: version),
@@ -246,6 +256,7 @@ class SyncBackup {
         progress: progress == null
             ? null
             : SyncBackupProgress.fromJson(progress),
+        annotations: annotations,
       );
     } on TypeError {
       throw const FormatException('Invalid sync backup data.');
@@ -281,6 +292,7 @@ class SyncBackup {
   Map<String, dynamic> toJson() {
     final transcript = this.transcript;
     final progress = this.progress;
+    final annotations = this.annotations;
     return {
       'format': 1,
       'createdAt': iso8601UtcSeconds(createdAt),
@@ -303,6 +315,8 @@ class SyncBackup {
         'wordListSha256': book.wordListSha256,
       },
       if (progress != null) 'progress': progress.toJson(),
+      if (annotations != null && annotations.items.isNotEmpty)
+        'annotations': annotations.toJsonList(),
     };
   }
 
@@ -468,7 +482,7 @@ final _windowsDeviceName = RegExp(
   caseSensitive: false,
 );
 
-String syncBackupFileName(String title) {
+String syncBackupFileStem(String title) {
   final sanitized = title
       .replaceAll(_edgeDotsAndSpace, '')
       .replaceAll(_invalidFileName, '_');
@@ -483,5 +497,8 @@ String syncBackupFileName(String title) {
   var stem = truncated.toString().replaceAll(_edgeDotsAndSpace, '');
   if (stem.isEmpty) stem = 'Book';
   if (_windowsDeviceName.hasMatch(stem)) stem = '_$stem';
-  return '$stem.inkecho-sync.json';
+  return stem;
 }
+
+String syncBackupFileName(String title) =>
+    '${syncBackupFileStem(title)}.inkecho-sync.json';

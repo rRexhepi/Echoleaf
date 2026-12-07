@@ -19,6 +19,7 @@ import '../alignment/aligner.dart' show isWordSeparatorCodeUnit, tokenizeWords;
 import '../alignment/alignment_service.dart';
 import '../alignment/alignment_types.dart';
 import '../alignment/sync_backup.dart';
+import '../annotations/annotation_exchange.dart';
 import '../annotations/annotation_store.dart';
 import '../annotations/annotation_types.dart';
 import '../audio/audio_coordinator.dart';
@@ -96,6 +97,24 @@ class ReaderScreen extends StatefulWidget {
   final int? wordsPerPageOverride;
   @visibleForTesting
   final ValueChanged<String>? onSegmentPaginated;
+  @visibleForTesting
+  final Future<AppFileExportOutcome> Function({
+    required BuildContext context,
+    required String dialogTitle,
+    required String fileName,
+    required String mimeType,
+    required List<String> allowedExtensions,
+    required Future<void> Function(File destination) writeFile,
+  })?
+  exportFileOverride;
+  @visibleForTesting
+  final Future<File?> Function({
+    required String dialogTitle,
+    required List<String> allowedExtensions,
+  })?
+  pickFileOverride;
+  @visibleForTesting
+  final String? appVersionOverride;
 
   const ReaderScreen({
     super.key,
@@ -113,6 +132,9 @@ class ReaderScreen extends StatefulWidget {
     this.clock,
     this.wordsPerPageOverride,
     this.onSegmentPaginated,
+    this.exportFileOverride,
+    this.pickFileOverride,
+    this.appVersionOverride,
   });
 
   @override
@@ -1984,6 +2006,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return duration.inMicroseconds / Duration.microsecondsPerSecond;
   }
 
+  Future<String> _resolveAppVersion() async {
+    final override = widget.appVersionOverride;
+    if (override != null) return override;
+    try {
+      return (await PackageInfo.fromPlatform()).version;
+    } catch (_) {
+      return '0.0.0';
+    }
+  }
+
   Future<void> _exportSyncBackup() async {
     await _persistProgress();
     if (!mounted) return;
@@ -1994,9 +2026,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
           'Audiobook duration is not available yet. Try again in a moment.',
         );
       }
-      final appVersion = (await PackageInfo.fromPlatform()).version;
+      final appVersion = await _resolveAppVersion();
       if (!mounted) return;
-      final outcome = await shareOrSaveAppFile(
+      final exporter = widget.exportFileOverride ?? shareOrSaveAppFile;
+      final outcome = await exporter(
         context: context,
         dialogTitle: 'Export sync backup',
         fileName: syncBackupFileName(_book.title),
@@ -2007,6 +2040,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           destination,
           appVersion: appVersion,
           durationSeconds: durationSeconds,
+          annotationStore: _annotations,
         ),
       );
       if (outcome == AppFileExportOutcome.saved && mounted) {
@@ -2017,39 +2051,117 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _importSyncBackup() =>
       _performAudioAction('Could not import sync backup', () async {
-        final file = await pickAppFile(
+        final picker = widget.pickFileOverride ?? pickAppFile;
+        final file = await picker(
           dialogTitle: 'Import sync backup',
           allowedExtensions: const ['json'],
         );
         if (file == null || !mounted) return;
-        final restored = await widget.store.importSyncBackup(
-          _book,
-          file,
-          attachedDurationSeconds: _readyAudioDurationSeconds,
-        );
-        if (!mounted) return;
-        final progressApplied =
-            restored.progressOutcome == SyncProgressOutcome.applied ||
-            restored.progressOutcome == SyncProgressOutcome.appliedEarlier;
-        setState(() {
-          _book = restored.book;
-          _alignment = restored.map;
-        });
-        if (progressApplied) {
-          _applyRestoredProgress(restored.book);
-          if (restored.restoredAudioSeconds != null) {
-            await _syncRestoredAudioPosition(restored.book);
-            if (!mounted) return;
+        try {
+          final restored = await widget.store.importSyncBackup(
+            _book,
+            file,
+            attachedDurationSeconds: _readyAudioDurationSeconds,
+            annotationStore: _annotations,
+          );
+          if (!mounted) return;
+          final progressApplied =
+              restored.progressOutcome == SyncProgressOutcome.applied ||
+              restored.progressOutcome == SyncProgressOutcome.appliedEarlier;
+          setState(() {
+            _book = restored.book;
+            _alignment = restored.map;
+          });
+          if (progressApplied) {
+            _applyRestoredProgress(restored.book);
+            if (restored.restoredAudioSeconds != null) {
+              await _syncRestoredAudioPosition(restored.book);
+              if (!mounted) return;
+            }
           }
+          _rebuildTracker(allowFollow: true);
+          _showAudioMessage(
+            formatSyncBackupRestoreNotice(
+              transcriptCacheFailed: restored.transcriptCacheFailed,
+              progressOutcome: restored.progressOutcome,
+              progressError: restored.progressError,
+              annotationSummary: restored.annotationSummary,
+              annotationError: restored.annotationError,
+            ),
+          );
+        } on SyncBackupPartialImportException catch (partial) {
+          if (!mounted) return;
+          _showAudioMessage(
+            formatSyncBackupRestoreNotice(
+              transcriptCacheFailed: false,
+              progressOutcome: SyncProgressOutcome.none,
+              alignmentError: partial.alignmentError,
+              annotationSummary: partial.annotationSummary,
+              annotationError: partial.annotationError,
+            ),
+          );
         }
-        _rebuildTracker(allowFollow: true);
-        _showAudioMessage(
-          formatSyncBackupRestoreNotice(
-            transcriptCacheFailed: restored.transcriptCacheFailed,
-            progressOutcome: restored.progressOutcome,
-          ),
-        );
       });
+
+  Future<String?> _exportAnnotations() async {
+    try {
+      await _annotations.flushPendingWrites();
+      if (_annotations.items.isEmpty || !mounted) return null;
+      final appVersion = await _resolveAppVersion();
+      if (!mounted) return null;
+      final exporter = widget.exportFileOverride ?? shareOrSaveAppFile;
+      final outcome = await exporter(
+        context: context,
+        dialogTitle: 'Export annotations',
+        fileName: annotationsFileName(_book.title),
+        mimeType: 'application/json',
+        allowedExtensions: const ['json'],
+        writeFile: (destination) async {
+          await _annotations.flushPendingWrites();
+          final payload = SharedAnnotationFile.forBook(
+            platform: Platform.operatingSystem,
+            version: appVersion,
+            title: _book.title,
+            author: _book.author,
+            segments: _book.segments,
+            annotations: _annotations.items,
+            exportedAt: _now(),
+          );
+          await payload.writeToFile(destination);
+        },
+      );
+      if (outcome == AppFileExportOutcome.saved) {
+        return 'Annotations exported.';
+      }
+      return null;
+    } on FormatException catch (error) {
+      return 'Could not export annotations. ${error.message}';
+    } catch (error) {
+      return 'Could not export annotations. $error';
+    }
+  }
+
+  Future<String?> _importAnnotations() async {
+    try {
+      final picker = widget.pickFileOverride ?? pickAppFile;
+      final file = await picker(
+        dialogTitle: 'Import annotations',
+        allowedExtensions: const ['json'],
+      );
+      if (file == null || !mounted) return null;
+      final contents = await SharedAnnotationFile.readFile(file);
+      if (!mounted) return null;
+      final summary = await _annotations.mergeImported(
+        contents.annotations,
+        sameBook: contents.isSameBook(_book.segments),
+      );
+      return summary.message;
+    } on FormatException catch (error) {
+      return error.message;
+    } catch (error) {
+      return 'Could not import annotations. $error';
+    }
+  }
 
   Future<void> _runAlign({
     AlignmentChoice? choice,
@@ -2363,6 +2475,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
             final i = _book.segments.indexWhere((s) => s.id == a.segmentId);
             if (i >= 0) _goToSegment(i);
           },
+          onExport: _exportAnnotations,
+          onImport: _importAnnotations,
         ),
       ),
     );
@@ -2777,6 +2891,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
           if (i >= 0) _goToSegment(i);
         },
         onSettings: () => _openSettingsSheet(themedCtx, palette),
+        onExportAnnotations: _exportAnnotations,
+        onImportAnnotations: _importAnnotations,
       );
 
   void _openSettingsSheet([BuildContext? ctx, ReaderPalette? palette]) {

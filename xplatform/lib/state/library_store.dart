@@ -12,6 +12,8 @@ import '../alignment/alignment_types.dart';
 import '../alignment/sync_backup.dart';
 import '../alignment/transcript_cache.dart';
 import '../alignment/transcription_task_handler.dart';
+import '../annotations/annotation_exchange.dart';
+import '../annotations/annotation_store.dart';
 import '../formats/audio_format_probe.dart';
 import '../formats/supported_formats.dart';
 import '../import/ebook_importer.dart';
@@ -56,25 +58,59 @@ enum SyncProgressOutcome {
 String formatSyncBackupRestoreNotice({
   required bool transcriptCacheFailed,
   required SyncProgressOutcome progressOutcome,
+  String? alignmentError,
+  String? progressError,
+  AnnotationImportSummary? annotationSummary,
+  String? annotationError,
   String? annotationNotice,
 }) {
-  final lines = <String>[
-    transcriptCacheFailed
-        ? 'Sync restored. The transcript could not be cached.'
-        : 'Sync backup restored.',
-  ];
-  switch (progressOutcome) {
-    case SyncProgressOutcome.keptLocalNewer:
-      lines.add('Kept your place on this device, it was newer');
-    case SyncProgressOutcome.appliedEarlier:
-      lines.add('A newer backup restored an earlier place');
-    case SyncProgressOutcome.none:
-    case SyncProgressOutcome.applied:
-    case SyncProgressOutcome.unchanged:
-    case SyncProgressOutcome.skippedBookMismatch:
-      break;
+  final lines = <String>[];
+  if (alignmentError != null && alignmentError.isNotEmpty) {
+    lines.add('Could not import sync backup. $alignmentError');
+    if (annotationError != null && annotationError.isNotEmpty) {
+      lines.add('Highlights and notes could not be saved. $annotationError');
+    } else if (annotationSummary != null) {
+      lines.add(annotationSummary.message);
+    } else if (annotationNotice != null && annotationNotice.isNotEmpty) {
+      lines.add(annotationNotice);
+    }
+    return lines.join('\n');
   }
-  if (annotationNotice != null && annotationNotice.isNotEmpty) {
+
+  final hasSaveFailure =
+      (progressError != null && progressError.isNotEmpty) ||
+      (annotationError != null && annotationError.isNotEmpty);
+  if (!hasSaveFailure) {
+    lines.add(
+      transcriptCacheFailed
+          ? 'Sync restored. The transcript could not be cached.'
+          : 'Sync backup restored.',
+    );
+  }
+  if (progressError != null && progressError.isNotEmpty) {
+    lines.add(
+      'Sync restored. Reading progress could not be saved. $progressError',
+    );
+  } else {
+    switch (progressOutcome) {
+      case SyncProgressOutcome.keptLocalNewer:
+        lines.add('Kept your place on this device, it was newer');
+      case SyncProgressOutcome.appliedEarlier:
+        lines.add('A newer backup restored an earlier place');
+      case SyncProgressOutcome.none:
+      case SyncProgressOutcome.applied:
+      case SyncProgressOutcome.unchanged:
+      case SyncProgressOutcome.skippedBookMismatch:
+        break;
+    }
+  }
+  if (annotationError != null && annotationError.isNotEmpty) {
+    lines.add(
+      'Sync restored. Highlights and notes could not be saved. $annotationError',
+    );
+  } else if (annotationSummary != null) {
+    lines.add(annotationSummary.message);
+  } else if (annotationNotice != null && annotationNotice.isNotEmpty) {
     lines.add(annotationNotice);
   }
   return lines.join('\n');
@@ -1186,6 +1222,7 @@ class LibraryStore extends ChangeNotifier {
     File destination, {
     required String appVersion,
     required double durationSeconds,
+    AnnotationStore? annotationStore,
   }) => _withAudioOperation(book, (current) async {
     final pendingWrite = _bookWrites[current.id];
     if (pendingWrite != null) await pendingWrite;
@@ -1194,6 +1231,17 @@ class LibraryStore extends ChangeNotifier {
       fresh,
       clock: _clock,
     );
+    List<SharedAnnotation>? annotations;
+    if (annotationStore != null) {
+      await annotationStore.flushPendingWrites();
+      final sourceItems = annotationStore.isLoaded
+          ? annotationStore.items
+          : await AnnotationStore.readForBookBestEffort(storage, fresh.id);
+      annotations = SharedAnnotationFile.exportItems(
+        sourceItems,
+        fresh.segments,
+      );
+    }
     await alignment.exportSyncBackup(
       fresh,
       destination,
@@ -1201,6 +1249,7 @@ class LibraryStore extends ChangeNotifier {
       durationSeconds: durationSeconds,
       progress: progress,
       includeBookProgress: false,
+      annotations: annotations,
     );
   });
 
@@ -1211,30 +1260,80 @@ class LibraryStore extends ChangeNotifier {
       bool transcriptCacheFailed,
       SyncProgressOutcome progressOutcome,
       double? restoredAudioSeconds,
+      String? progressError,
+      AnnotationImportSummary? annotationSummary,
+      String? annotationError,
     })
   >
   importSyncBackup(
     StoredBook book,
     File source, {
     double? attachedDurationSeconds,
+    AnnotationStore? annotationStore,
   }) => _withAudioOperation(book, (current) async {
+    Future<({AnnotationImportSummary? summary, String? error})>
+    mergeAnnotations(
+      StoredBook targetBook,
+      SharedAnnotationList incoming, {
+      required bool sameBook,
+    }) async {
+      try {
+        final summary = annotationStore != null
+            ? await annotationStore.mergeImported(incoming, sameBook: sameBook)
+            : await AnnotationStore.mergeIntoBookOnDisk(
+                storage: storage,
+                book: targetBook,
+                incoming: incoming,
+                sameBook: sameBook,
+              );
+        return (summary: summary, error: null);
+      } on FormatException catch (error) {
+        return (summary: null, error: error.message);
+      } catch (error) {
+        return (summary: null, error: '$error');
+      }
+    }
+
     final hadAlignment = current.alignmentPath != null;
     final restored = await alignment.importSyncBackup(
       current,
       source,
       attachedDurationSeconds: attachedDurationSeconds,
     );
+
+    if (restored.alignmentError != null) {
+      AnnotationImportSummary? annotationSummary;
+      String? annotationError;
+      if (restored.annotations != null) {
+        final merged = await mergeAnnotations(
+          current,
+          restored.annotations!,
+          sameBook: restored.matchesBook,
+        );
+        annotationSummary = merged.summary;
+        annotationError = merged.error;
+      }
+      throw SyncBackupPartialImportException(
+        alignmentError: restored.alignmentError!,
+        annotationSummary: annotationSummary,
+        annotationError: annotationError,
+      );
+    }
+
+    final restoredPath = restored.path!;
+    final restoredMap = restored.map!;
     var outcome = SyncProgressOutcome.none;
     var appliedProgress = false;
     double? appliedAudioSeconds;
-    final StoredBook updated;
+    StoredBook updated = current;
+    String? progressError;
     try {
       updated = await _updateBook(
         current,
         (latest) {
-          var next = latest.alignmentPath == restored.path
+          var next = latest.alignmentPath == restoredPath
               ? latest
-              : latest.copyWith(alignmentPath: restored.path);
+              : latest.copyWith(alignmentPath: restoredPath);
           final backupProgress = restored.progress;
           if (backupProgress == null) {
             outcome = SyncProgressOutcome.none;
@@ -1326,21 +1425,52 @@ class LibraryStore extends ChangeNotifier {
           }
         },
       );
-    } catch (_) {
+    } catch (error) {
       if (!hadAlignment) {
         try {
-          final f = File(restored.path);
+          final f = File(restoredPath);
           if (await f.exists()) await f.delete();
         } catch (_) {}
+        if (restored.annotations == null) rethrow;
+        // A progress/book save failure must not stop the annotation merge.
+        final merged = await mergeAnnotations(
+          current,
+          restored.annotations!,
+          sameBook: restored.matchesBook,
+        );
+        throw SyncBackupPartialImportException(
+          alignmentError: '$error',
+          annotationSummary: merged.summary,
+          annotationError: merged.error,
+        );
       }
-      rethrow;
+      if (restored.annotations == null) rethrow;
+      outcome = SyncProgressOutcome.none;
+      appliedAudioSeconds = null;
+      progressError = '$error';
     }
+
+    AnnotationImportSummary? annotationSummary;
+    String? annotationError;
+    if (restored.annotations != null) {
+      final merged = await mergeAnnotations(
+        updated,
+        restored.annotations!,
+        sameBook: restored.matchesBook,
+      );
+      annotationSummary = merged.summary;
+      annotationError = merged.error;
+    }
+
     return (
       book: updated,
-      map: restored.map,
+      map: restoredMap,
       transcriptCacheFailed: restored.transcriptCacheFailed,
       progressOutcome: outcome,
       restoredAudioSeconds: appliedAudioSeconds,
+      progressError: progressError,
+      annotationSummary: annotationSummary,
+      annotationError: annotationError,
     );
   });
 
