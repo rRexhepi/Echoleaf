@@ -312,7 +312,10 @@ struct SettingsView: View {
                 settingNote(animationsEnabled ? "Animates page changes." : "Changes pages instantly.")
             }
         } footer: {
-            Text("Find fonts, text size and reading themes in the reader’s Aa menu.")
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Find fonts, text size and reading themes in the reader’s Aa menu.")
+                Text("Try \(ReaderTheme.sage.title) or \(ReaderTheme.midnight.title). Use \(ReaderTheme.system.title) to follow your device’s appearance, or choose \(ReaderTheme.custom.title) to set your own colors.")
+            }
         }
     }
 
