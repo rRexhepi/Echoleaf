@@ -251,8 +251,10 @@ public enum AnnotationMerge {
             if ids.contains(item.id) {
                 alreadyHere += 1
             } else if let placed = place(item, in: paragraphs.of(item.segmentId), sameBook: sameBook) {
+                // Seen even when its anchor is already here, so a later item
+                // reusing the id is not added somewhere else.
+                ids.insert(placed.id)
                 if anchors.insert(Anchor(placed)).inserted {
-                    ids.insert(placed.id)
                     additions.append(placed)
                 } else {
                     alreadyHere += 1
@@ -365,6 +367,28 @@ public extension Annotation {
             last = max(last, end.wordIndex)
         }
         return (first.segmentID, first.paragraphIndex, first.wordIndex...last)
+    }
+
+    /// The highlight one removal at this word takes: the narrowest, so a
+    /// single-word mark goes before a range over it. Newest breaks a tie.
+    static func wordHighlight(
+        in annotations: [Annotation], segmentID: String, paragraphIndex: Int, covering word: Int
+    ) -> Annotation? {
+        annotations.compactMap { annotation -> (row: Annotation, width: Int)? in
+            guard annotation.kind == .highlight, let span = annotation.wordSpan,
+                  span.segmentID == segmentID, span.paragraphIndex == paragraphIndex,
+                  span.words.contains(word) else { return nil }
+            return (annotation, span.words.count)
+        }
+        .min { ($0.width, $1.row.createdAt) < ($1.width, $0.row.createdAt) }?.row
+    }
+
+    /// The bookmark one removal takes: a plain mark before one that carries a
+    /// note or a quote from another device. Newest breaks a tie.
+    static func bookmark(in annotations: [Annotation], at locator: String) -> Annotation? {
+        func detail(_ row: Annotation) -> Int { row.note.isEmpty && row.quoteStart == nil ? 0 : 1 }
+        return annotations.filter { $0.cfiStart == locator && $0.kind == .bookmark }
+            .min { (detail($0), $1.createdAt) < (detail($1), $0.createdAt) }
     }
 
     /// Nil when the anchor does not resolve in these segments.

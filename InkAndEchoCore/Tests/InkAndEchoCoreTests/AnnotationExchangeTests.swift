@@ -164,6 +164,42 @@ struct AnnotationExchangeTests {
         #expect(hidden.summary.alreadyHere == 1)
     }
 
+    @Test func oneRemovalTakesOneWordHighlight() {
+        let range = Annotation(cfiStart: "c#p0w1", cfiEnd: "c#p0w4")
+        let single = Annotation(cfiStart: "c#p0w2", cfiEnd: "c#p0w2")
+        let elsewhere = Annotation(cfiStart: "c#p1w2", cfiEnd: "c#p1w2")
+        func removed(_ word: Int, from rows: [Annotation]) -> [UUID] {
+            Annotation.wordHighlight(in: rows, segmentID: "c", paragraphIndex: 0, covering: word).map { [$0.id] } ?? []
+        }
+        #expect(removed(2, from: [range, single, elsewhere]) == [single.id])
+        #expect(removed(2, from: [single, range]) == [single.id])
+        #expect(removed(3, from: [range, single]) == [range.id])
+        #expect(removed(9, from: [range, single]) == [])
+    }
+
+    @Test func oneRemovalTakesOneBookmark() {
+        let noted = Annotation(
+            cfiStart: "c#p0", cfiEnd: "c#p0", kind: .bookmark, note: "keep me", createdAt: Date(timeIntervalSince1970: 2)
+        )
+        let plain = Annotation(
+            cfiStart: "c#p0", cfiEnd: "c#p0", kind: .bookmark, createdAt: Date(timeIntervalSince1970: 1)
+        )
+        #expect(Annotation.bookmark(in: [noted, plain], at: "c#p0")?.id == plain.id)
+        #expect(Annotation.bookmark(in: [plain, noted], at: "c#p0")?.id == plain.id)
+        #expect(Annotation.bookmark(in: [noted], at: "c#p0")?.id == noted.id)
+    }
+
+    @Test func anIDSkippedForItsAnchorStaysSeen() throws {
+        let incoming = try AnnotationFile.read(fixture("annotations-shared")).annotations.items
+        var twin = incoming[0]
+        twin.id = "other-device"
+        var reused = incoming[2]
+        reused.id = "other-device"
+        let merged = plan(SharedAnnotationList([twin, reused]), existing: [incoming[0]])
+        #expect(merged.additions.isEmpty)
+        #expect(merged.summary == AnnotationImportSummary(added: 0, alreadyHere: 2, unplaced: 0))
+    }
+
     @Test func theResultLineMatchesTheSharedWording() {
         func line(_ added: Int, _ here: Int, _ lost: Int) -> String {
             AnnotationImportSummary(added: added, alreadyHere: here, unplaced: lost).message

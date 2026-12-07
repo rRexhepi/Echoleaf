@@ -738,10 +738,8 @@ struct ReaderView: View {
 
     func toggleBookmark(segmentID: String, paragraphIndex: Int) {
         let locator = Annotation.locator(segmentID: segmentID, paragraphIndex: paragraphIndex)
-        let existing = book.annotations.filter { $0.cfiStart == locator && $0.kind == .bookmark }
-        if !existing.isEmpty {
-            // An import can leave two on one paragraph. Remove means both.
-            existing.forEach(modelContext.delete)
+        if let existing = Annotation.bookmark(in: book.annotations, at: locator) {
+            modelContext.delete(existing)
         } else {
             let annotation = Annotation(
                 book: book,
@@ -770,20 +768,13 @@ struct ReaderView: View {
         }
     }
 
-    /// Word-level highlights covering one word. An imported one can span several.
-    private func highlights(segmentID: String, paragraphIndex: Int, covering word: Int) -> [Annotation] {
-        book.annotations.filter {
-            guard $0.kind == .highlight, let span = $0.wordSpan else { return false }
-            return span.segmentID == segmentID && span.paragraphIndex == paragraphIndex && span.words.contains(word)
-        }
-    }
-
     /// Tap → toggle a word-level highlight (amber by default). Drag/paint
     /// goes through `paintWordHighlight`, which only adds.
     func toggleWordHighlight(segmentID: String, paragraphIndex: Int, wordIndex: Int) {
-        let existing = highlights(segmentID: segmentID, paragraphIndex: paragraphIndex, covering: wordIndex)
-        if !existing.isEmpty {
-            existing.forEach(modelContext.delete)
+        if let existing = Annotation.wordHighlight(
+            in: book.annotations, segmentID: segmentID, paragraphIndex: paragraphIndex, covering: wordIndex
+        ) {
+            modelContext.delete(existing)
         } else {
             let locator = Annotation.locator(
                 segmentID: segmentID,
@@ -806,7 +797,9 @@ struct ReaderView: View {
     /// exists. Toggling mid-drag would erase highlights as the finger crossed
     /// them, which reads as a glitch.
     func paintWordHighlight(segmentID: String, paragraphIndex: Int, wordIndex: Int) {
-        if !highlights(segmentID: segmentID, paragraphIndex: paragraphIndex, covering: wordIndex).isEmpty {
+        if Annotation.wordHighlight(
+            in: book.annotations, segmentID: segmentID, paragraphIndex: paragraphIndex, covering: wordIndex
+        ) != nil {
             return
         }
         let locator = Annotation.locator(
