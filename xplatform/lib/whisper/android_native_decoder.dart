@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 
 import '../formats/audio_format_probe.dart';
@@ -8,6 +11,14 @@ import '../formats/audio_format_probe.dart';
 class AndroidNativeDecoder {
   static const _channel = MethodChannel('inkandecho/native_decoder');
   static const _streamChannel = EventChannel('inkandecho/native_decoder_stream');
+  static const _ackStreamMethod = 'ackStream';
+  static int _nextStreamId = 1;
+
+  /// Default batch ACK threshold for a bounded credit window of
+  /// [maxInFlightEvents] 64 KiB events (50% watermark, clamped to >= 1).
+  @visibleForTesting
+  static int defaultAckBatchSize(int maxInFlightEvents) =>
+      maxInFlightEvents <= 1 ? 1 : maxInFlightEvents ~/ 2;
 
   /// Decode (a range of) [sourcePath] into a 16-bit signed-little-endian
   /// WAV at [outputPath], downmixed to [channels] and resampled to
@@ -35,18 +46,144 @@ class AndroidNativeDecoder {
   /// mono. Each event is a `Uint8List` of PCM bytes. The stream completes
   /// when the file is fully decoded. Mirrors the shape of desktop's
   /// ffmpeg stdout streaming so the transcriber can use one code path.
+  ///
+  /// When [maxInFlightEvents] is null or `<= 0`, uses stock unbounded
+  /// EventChannel delivery. When positive, activates a per-stream credit
+  /// window on native Android and sends batched `ackStream` credits once Dart
+  /// has consumed [ackBatchSize] events (defaulting to half the window).
   static Stream<Uint8List> streamDecode({
     required String sourcePath,
     int sampleRate = 16000,
     int channels = 1,
+    int? maxInFlightEvents,
+    int? ackBatchSize,
   }) {
-    return _streamChannel
-        .receiveBroadcastStream({
-          'source': sourcePath,
-          'sampleRate': sampleRate,
-          'channels': channels,
-        })
-        .map((data) => data as Uint8List);
+    if (maxInFlightEvents == null || maxInFlightEvents <= 0) {
+      return _streamChannel
+          .receiveBroadcastStream({
+            'source': sourcePath,
+            'sampleRate': sampleRate,
+            'channels': channels,
+          })
+          .map((data) => data as Uint8List);
+    }
+    final batchSize = (ackBatchSize ?? defaultAckBatchSize(maxInFlightEvents))
+        .clamp(1, maxInFlightEvents);
+    return _boundedStreamDecode(
+      sourcePath: sourcePath,
+      sampleRate: sampleRate,
+      channels: channels,
+      maxInFlightEvents: maxInFlightEvents,
+      ackBatchSize: batchSize,
+    );
+  }
+
+  static Stream<Uint8List> _boundedStreamDecode({
+    required String sourcePath,
+    required int sampleRate,
+    required int channels,
+    required int maxInFlightEvents,
+    required int ackBatchSize,
+  }) {
+    late final StreamController<Uint8List> controller;
+    StreamSubscription<dynamic>? sub;
+    var cancelled = false;
+    var done = false;
+    var consumedEvents = 0;
+    var lastAckedEvents = 0;
+
+    void sendAck(int streamId, int watermark) {
+      unawaited(
+        _channel
+            .invokeMethod<void>(_ackStreamMethod, {
+              'streamId': streamId,
+              'consumedEvents': watermark,
+            })
+            .catchError((Object error, StackTrace stackTrace) {
+              if (cancelled || done || controller.isClosed) return;
+              cancelled = true;
+              final activeSub = sub;
+              sub = null;
+              if (activeSub != null) {
+                unawaited(activeSub.cancel().catchError((_) {}));
+              }
+              controller.addError(error, stackTrace);
+              unawaited(controller.close());
+            }),
+      );
+    }
+
+    controller = StreamController<Uint8List>(
+      sync: true,
+      onListen: () {
+        final streamId = _nextStreamId++;
+        sub = _streamChannel
+            .receiveBroadcastStream({
+              'source': sourcePath,
+              'sampleRate': sampleRate,
+              'channels': channels,
+              'streamId': streamId,
+              'maxInFlightEvents': maxInFlightEvents,
+            })
+            .listen(
+              (dynamic data) {
+                if (cancelled || done) return;
+                final Uint8List chunk;
+                try {
+                  chunk = data as Uint8List;
+                } catch (error, stackTrace) {
+                  cancelled = true;
+                  final activeSub = sub;
+                  sub = null;
+                  if (activeSub != null) {
+                    unawaited(activeSub.cancel().catchError((_) {}));
+                  }
+                  if (!controller.isClosed) {
+                    controller.addError(error, stackTrace);
+                    unawaited(controller.close());
+                  }
+                  return;
+                }
+                controller.add(chunk);
+                if (cancelled || done) return;
+                consumedEvents++;
+                if (consumedEvents - lastAckedEvents >= ackBatchSize) {
+                  lastAckedEvents = consumedEvents;
+                  sendAck(streamId, consumedEvents);
+                }
+              },
+              onError: (Object error, StackTrace stackTrace) {
+                if (cancelled || done) return;
+                if (!controller.isClosed) {
+                  controller.addError(error, stackTrace);
+                }
+              },
+              onDone: () {
+                if (cancelled || done) return;
+                done = true;
+                if (!controller.isClosed) {
+                  unawaited(controller.close());
+                }
+              },
+            );
+      },
+      onPause: () {
+        sub?.pause();
+      },
+      onResume: () {
+        sub?.resume();
+      },
+      onCancel: () async {
+        cancelled = true;
+        final activeSub = sub;
+        sub = null;
+        if (activeSub != null) {
+          await activeSub.cancel();
+        }
+      },
+    );
+
+    return controller.stream;
   }
 
   /// Total media duration in seconds via `MediaMetadataRetriever`. Returns

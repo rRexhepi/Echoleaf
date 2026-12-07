@@ -49,6 +49,7 @@ class WhisperConfig {
     required this.useNNAPI,
     this.preferCpuProvider = false,
     this.sessionOptions = WhisperSessionOptions.defaults,
+    this.androidPcmMaxInFlightEvents,
   });
 
   /// Measured ONNX Runtime session flags for Light / Light and fast budgets.
@@ -57,6 +58,11 @@ class WhisperConfig {
         enableMemPattern: false,
         enableCpuMemArena: false,
       );
+
+  /// Bounded Android native PCM EventChannel window for mobile Light / Light
+  /// and fast budgets (8 × 64 KiB = 512 KiB in flight; batch ACK every 4
+  /// events = 256 KiB). Null on Normal/Fast keeps stock delivery unchanged.
+  static const int lightAndroidPcmMaxInFlightEvents = 8;
 
   /// Isolate workers, each holding its own `OfflineRecognizer`.
   final int workerCount;
@@ -82,12 +88,17 @@ class WhisperConfig {
   /// `provider:config_file` syntax.
   final WhisperSessionOptions sessionOptions;
 
+  /// Optional bounded credit window for Android's native PCM EventChannel
+  /// stream (in 64 KiB events). `null` leaves stock unbounded delivery active.
+  final int? androidPcmMaxInFlightEvents;
+
   WhisperConfig copyWith({
     int? workerCount,
     int? threadsPerWorker,
     bool? useNNAPI,
     bool? preferCpuProvider,
     WhisperSessionOptions? sessionOptions,
+    int? androidPcmMaxInFlightEvents,
   }) {
     return WhisperConfig(
       workerCount: workerCount ?? this.workerCount,
@@ -95,6 +106,8 @@ class WhisperConfig {
       useNNAPI: useNNAPI ?? this.useNNAPI,
       preferCpuProvider: preferCpuProvider ?? this.preferCpuProvider,
       sessionOptions: sessionOptions ?? this.sessionOptions,
+      androidPcmMaxInFlightEvents:
+          androidPcmMaxInFlightEvents ?? this.androidPcmMaxInFlightEvents,
     );
   }
 
@@ -157,6 +170,7 @@ class WhisperConfig {
           useNNAPI: false,
           preferCpuProvider: true,
           sessionOptions: lightSessionOptions,
+          androidPcmMaxInFlightEvents: lightAndroidPcmMaxInFlightEvents,
         );
     }
   }

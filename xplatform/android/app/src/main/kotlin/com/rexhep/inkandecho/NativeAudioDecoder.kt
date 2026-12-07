@@ -7,6 +7,7 @@ import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.BufferedOutputStream
@@ -16,6 +17,9 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 // Android audio decoder slot — replaces the ffmpeg-kit dependency on this
 // platform. Uses MediaExtractor + MediaCodec to probe and decode any audio
@@ -31,6 +35,7 @@ import java.util.concurrent.Executors
 object NativeAudioDecoder {
     const val CHANNEL = "inkandecho/native_decoder"
     const val STREAM_CHANNEL = "inkandecho/native_decoder_stream"
+    const val METHOD_ACK_STREAM = "ackStream"
     private const val TIMEOUT_US = 10_000L
     private const val STREAM_BUFFER_BYTES = 64 * 1024
     private val workerPool = Executors.newCachedThreadPool()
@@ -263,167 +268,327 @@ object NativeAudioDecoder {
         }
     }
 
-    fun createStreamHandler(): io.flutter.plugin.common.EventChannel.StreamHandler {
-        return object : io.flutter.plugin.common.EventChannel.StreamHandler {
-            @Volatile private var cancelled = false
-            private var thread: Thread? = null
+    /**
+     * Per-stream credit window guarding native-to-Dart PCM event emission.
+     *
+     * When [maxCredits] <= 0 (stock delivery), [acquireCredit] returns
+     * immediately without blocking so Normal/Fast behavior stays unchanged.
+     * When [maxCredits] > 0, at most [maxCredits] unacknowledged 64 KiB events
+     * (`emittedEvents - ackedEvents <= maxCredits`) may be in flight at once;
+     * [cancel] wakes and interrupts any blocked decode thread immediately, and
+     * [acknowledge] uses a monotonic cumulative `consumedEvents` watermark
+     * clamped to [emittedEvents] so duplicated or out-of-order same-stream ACKs
+     * are strictly idempotent.
+     */
+    internal class ActiveStream(
+        val streamId: Long?,
+        val maxCredits: Int,
+        val sink: EventChannel.EventSink,
+    ) {
+        private val cancelled = AtomicBoolean(false)
+        private val creditLock = ReentrantLock()
+        private val creditCondition = creditLock.newCondition()
+        private var emittedEvents: Long = 0L
+        private var ackedEvents: Long = 0L
+        private var terminated: Boolean = false
+        private var thread: Thread? = null
 
-            override fun onListen(arguments: Any?, events: io.flutter.plugin.common.EventChannel.EventSink?) {
-                if (events == null || arguments == null) return
-                val args = arguments as Map<*, *>
-                val source = args["source"] as String
-                val sampleRate = (args["sampleRate"] as? Number)?.toInt() ?: 16000
-                val channels = (args["channels"] as? Number)?.toInt() ?: 1
-                cancelled = false
+        fun isCancelled(): Boolean = cancelled.get()
 
-                thread = Thread {
-                    try {
-                        streamDecode(source, sampleRate, channels, events)
-                    } catch (e: Exception) {
-                        if (!cancelled) {
-                            mainHandler.post {
-                                events.error("stream_failed", e.message, e.stackTraceToString())
-                            }
-                        }
-                    }
-                }.also { it.start() }
-            }
-
-            override fun onCancel(arguments: Any?) {
-                cancelled = true
-                thread?.interrupt()
-                thread = null
-            }
-
-            private fun streamDecode(
-                sourcePath: String,
-                targetSampleRate: Int,
-                targetChannels: Int,
-                sink: io.flutter.plugin.common.EventChannel.EventSink,
-            ) {
-                require(targetChannels == 1)
-
-                val extractor = MediaExtractor()
-                var codec: MediaCodec? = null
-                var started = false
-                try {
-                    extractor.setDataSource(sourcePath)
-
-                    val trackIndex = (0 until extractor.trackCount).firstOrNull { i ->
-                        extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-                    } ?: throw IllegalArgumentException("No audio track in $sourcePath")
-                    extractor.selectTrack(trackIndex)
-                    val inputFormat = extractor.getTrackFormat(trackIndex)
-                    val mime = inputFormat.getString(MediaFormat.KEY_MIME)!!
-
-                    val dec = MediaCodec.createDecoderByType(mime)
-                    codec = dec
-                    dec.configure(inputFormat, null, null, 0)
-                    dec.start()
-                    started = true
-
-                    var sourceSampleRate = if (inputFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                        maxOf(1, inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE))
-                    } else {
-                        48000
-                    }
-                    var sourceChannels = if (inputFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                        maxOf(1, inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
-                    } else {
-                        1
-                    }
-                    var ratio = sourceSampleRate.toDouble() / targetSampleRate.toDouble()
-                    var srcAccum = 0.0
-
-                    val bufferInfo = MediaCodec.BufferInfo()
-                    var doneInput = false
-                    var doneOutput = false
-
-                    val emit = ByteBuffer.allocate(STREAM_BUFFER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
-
-                    while (!doneOutput && !cancelled) {
-                        if (!doneInput) {
-                            val inIdx = dec.dequeueInputBuffer(TIMEOUT_US)
-                            if (inIdx >= 0) {
-                                val inBuf = dec.getInputBuffer(inIdx)!!
-                                val size = extractor.readSampleData(inBuf, 0)
-                                if (size < 0) {
-                                    dec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                    doneInput = true
-                                } else {
-                                    dec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
-                                    extractor.advance()
-                                }
-                            }
-                        }
-
-                        val outIdx = dec.dequeueOutputBuffer(bufferInfo, TIMEOUT_US)
-                        when {
-                            outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                                val newFormat = dec.outputFormat
-                                if (newFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                                    sourceSampleRate = maxOf(1, newFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE))
-                                }
-                                if (newFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                                    sourceChannels = maxOf(1, newFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
-                                }
-                                ratio = sourceSampleRate.toDouble() / targetSampleRate.toDouble()
-                            }
-                            outIdx >= 0 -> {
-                                if (bufferInfo.size > 0) {
-                                    val outBuf = dec.getOutputBuffer(outIdx)!!
-                                    outBuf.position(bufferInfo.offset)
-                                    outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                                    val shorts = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                                    val frames = shorts.remaining() / sourceChannels
-                                    for (f in 0 until frames) {
-                                        var sum = 0
-                                        for (c in 0 until sourceChannels) {
-                                            sum += shorts.get(f * sourceChannels + c).toInt()
-                                        }
-                                        val mono = (sum / sourceChannels).toShort()
-                                        srcAccum += 1.0
-                                        while (srcAccum >= ratio) {
-                                            srcAccum -= ratio
-                                            if (emit.remaining() < 2) {
-                                                val chunk = ByteArray(emit.position())
-                                                emit.flip()
-                                                emit.get(chunk)
-                                                emit.clear()
-                                                if (!cancelled) {
-                                                    mainHandler.post { sink.success(chunk) }
-                                                }
-                                            }
-                                            emit.putShort(mono)
-                                        }
-                                    }
-                                }
-                                dec.releaseOutputBuffer(outIdx, false)
-                                if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                                    doneOutput = true
-                                }
-                            }
-                            outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {}
-                        }
-                    }
-
-                    if (!cancelled) {
-                        if (emit.position() > 0) {
-                            val tail = ByteArray(emit.position())
-                            emit.flip()
-                            emit.get(tail)
-                            mainHandler.post { sink.success(tail) }
-                        }
-                        mainHandler.post { sink.endOfStream() }
-                    }
-                } finally {
-                    if (started) {
-                        try { codec?.stop() } catch (_: Exception) {}
-                    }
-                    try { codec?.release() } catch (_: Exception) {}
-                    try { extractor.release() } catch (_: Exception) {}
+        fun attachThread(decodeThread: Thread) {
+            creditLock.withLock {
+                thread = decodeThread
+                if (cancelled.get()) {
+                    decodeThread.interrupt()
                 }
             }
+        }
+
+        fun acquireCredit(): Boolean {
+            if (maxCredits <= 0) return !cancelled.get()
+            val window = maxCredits.toLong()
+            creditLock.withLock {
+                while ((emittedEvents - ackedEvents) >= window && !cancelled.get()) {
+                    try {
+                        creditCondition.await()
+                    } catch (_: InterruptedException) {
+                        if (cancelled.get()) return false
+                    }
+                }
+                if (cancelled.get()) return false
+                emittedEvents += 1L
+                return true
+            }
+        }
+
+        fun acknowledge(consumedEvents: Long) {
+            if (maxCredits <= 0 || consumedEvents <= 0L) return
+            creditLock.withLock {
+                if (cancelled.get() || terminated) return
+                val boundedWatermark = minOf(consumedEvents, emittedEvents)
+                if (boundedWatermark <= ackedEvents) return
+                ackedEvents = boundedWatermark
+                creditCondition.signalAll()
+            }
+        }
+
+        fun markTerminated() {
+            creditLock.withLock {
+                terminated = true
+                creditCondition.signalAll()
+            }
+        }
+
+        fun cancel() {
+            cancelled.set(true)
+            creditLock.withLock {
+                creditCondition.signalAll()
+                thread?.interrupt()
+            }
+        }
+    }
+
+    /**
+     * Per-plugin [EventChannel.StreamHandler] with scoped `ackStream` routing.
+     *
+     * Each FlutterEngine registers its own [NativeAudioDecoderPlugin], so
+     * stream state and ACKs stay isolated per engine and per [ActiveStream.streamId].
+     */
+    class StreamSessionHandler internal constructor() : EventChannel.StreamHandler {
+        private val stateLock = Any()
+        private var activeStream: ActiveStream? = null
+
+        override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+            if (events == null || arguments == null) return
+            val args = arguments as? Map<*, *> ?: run {
+                events.error("invalid_args", "Expected map arguments for streamDecode", null)
+                return
+            }
+            val source = args["source"] as? String
+            if (source.isNullOrEmpty()) {
+                events.error("invalid_args", "Missing source path", null)
+                return
+            }
+            val sampleRate = (args["sampleRate"] as? Number)?.toInt() ?: 16000
+            val channels = (args["channels"] as? Number)?.toInt() ?: 1
+            val streamId = (args["streamId"] as? Number)?.toLong()
+            val maxInFlightEvents = (args["maxInFlightEvents"] as? Number)?.toInt() ?: 0
+            if (maxInFlightEvents > 0 && streamId == null) {
+                events.error("invalid_args", "Bounded stream requires streamId", null)
+                return
+            }
+
+            val stream = ActiveStream(
+                streamId = streamId,
+                maxCredits = if (maxInFlightEvents > 0) maxInFlightEvents else 0,
+                sink = events,
+            )
+            val previous: ActiveStream?
+            synchronized(stateLock) {
+                previous = activeStream
+                activeStream = stream
+            }
+            previous?.cancel()
+
+            val decodeThread = Thread({
+                try {
+                    streamDecode(source, sampleRate, channels, stream)
+                } catch (e: Exception) {
+                    if (!stream.isCancelled()) {
+                        mainHandler.post {
+                            if (!stream.isCancelled()) {
+                                stream.sink.error("stream_failed", e.message, e.stackTraceToString())
+                            }
+                        }
+                    }
+                } finally {
+                    stream.markTerminated()
+                    synchronized(stateLock) {
+                        if (activeStream === stream) {
+                            activeStream = null
+                        }
+                    }
+                }
+            }, "NativeAudioDecoder-stream")
+            stream.attachThread(decodeThread)
+            decodeThread.start()
+        }
+
+        override fun onCancel(arguments: Any?) {
+            val current: ActiveStream?
+            synchronized(stateLock) {
+                current = activeStream
+                activeStream = null
+            }
+            current?.cancel()
+        }
+
+        fun handleAck(call: MethodCall, result: MethodChannel.Result) {
+            val streamId = call.argument<Number>("streamId")?.toLong()
+            val consumedEvents = call.argument<Number>("consumedEvents")?.toLong() ?: 0L
+            if (streamId != null && consumedEvents > 0L) {
+                val current = synchronized(stateLock) { activeStream }
+                if (current != null && current.streamId == streamId) {
+                    current.acknowledge(consumedEvents)
+                }
+            }
+            result.success(null)
+        }
+    }
+
+    fun createStreamHandler(): StreamSessionHandler = StreamSessionHandler()
+
+    private fun streamDecode(
+        sourcePath: String,
+        targetSampleRate: Int,
+        targetChannels: Int,
+        stream: ActiveStream,
+    ) {
+        require(targetChannels == 1)
+
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        var started = false
+        try {
+            extractor.setDataSource(sourcePath)
+
+            val trackIndex = (0 until extractor.trackCount).firstOrNull { i ->
+                extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+            } ?: throw IllegalArgumentException("No audio track in $sourcePath")
+            extractor.selectTrack(trackIndex)
+            val inputFormat = extractor.getTrackFormat(trackIndex)
+            val mime = inputFormat.getString(MediaFormat.KEY_MIME)!!
+
+            val dec = MediaCodec.createDecoderByType(mime)
+            codec = dec
+            dec.configure(inputFormat, null, null, 0)
+            dec.start()
+            started = true
+
+            var sourceSampleRate = if (inputFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                maxOf(1, inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE))
+            } else {
+                48000
+            }
+            var sourceChannels = if (inputFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                maxOf(1, inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
+            } else {
+                1
+            }
+            var ratio = sourceSampleRate.toDouble() / targetSampleRate.toDouble()
+            var srcAccum = 0.0
+
+            val bufferInfo = MediaCodec.BufferInfo()
+            var doneInput = false
+            var doneOutput = false
+
+            val emit = ByteBuffer.allocate(STREAM_BUFFER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+
+            while (!doneOutput && !stream.isCancelled()) {
+                if (!doneInput) {
+                    val inIdx = dec.dequeueInputBuffer(TIMEOUT_US)
+                    if (inIdx >= 0) {
+                        val inBuf = dec.getInputBuffer(inIdx)!!
+                        val size = extractor.readSampleData(inBuf, 0)
+                        if (size < 0) {
+                            dec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            doneInput = true
+                        } else {
+                            dec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+
+                val outIdx = dec.dequeueOutputBuffer(bufferInfo, TIMEOUT_US)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val newFormat = dec.outputFormat
+                        if (newFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            sourceSampleRate = maxOf(1, newFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE))
+                        }
+                        if (newFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            sourceChannels = maxOf(1, newFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
+                        }
+                        ratio = sourceSampleRate.toDouble() / targetSampleRate.toDouble()
+                    }
+                    outIdx >= 0 -> {
+                        try {
+                            if (bufferInfo.size > 0) {
+                                val outBuf = dec.getOutputBuffer(outIdx)!!
+                                outBuf.position(bufferInfo.offset)
+                                outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                                val shorts = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                                val frames = shorts.remaining() / sourceChannels
+                                frameLoop@ for (f in 0 until frames) {
+                                    var sum = 0
+                                    for (c in 0 until sourceChannels) {
+                                        sum += shorts.get(f * sourceChannels + c).toInt()
+                                    }
+                                    val mono = (sum / sourceChannels).toShort()
+                                    srcAccum += 1.0
+                                    while (srcAccum >= ratio) {
+                                        srcAccum -= ratio
+                                        if (emit.remaining() < 2) {
+                                            if (!stream.acquireCredit()) {
+                                                break@frameLoop
+                                            }
+                                            val chunk = ByteArray(emit.position())
+                                            emit.flip()
+                                            emit.get(chunk)
+                                            emit.clear()
+                                            if (!stream.isCancelled()) {
+                                                mainHandler.post {
+                                                    if (!stream.isCancelled()) {
+                                                        stream.sink.success(chunk)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        emit.putShort(mono)
+                                    }
+                                }
+                            }
+                        } finally {
+                            dec.releaseOutputBuffer(outIdx, false)
+                        }
+                        if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                            doneOutput = true
+                        }
+                    }
+                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {}
+                }
+            }
+
+            if (!stream.isCancelled()) {
+                if (emit.position() > 0) {
+                    if (stream.acquireCredit()) {
+                        val tail = ByteArray(emit.position())
+                        emit.flip()
+                        emit.get(tail)
+                        if (!stream.isCancelled()) {
+                            mainHandler.post {
+                                if (!stream.isCancelled()) {
+                                    stream.sink.success(tail)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!stream.isCancelled()) {
+                    mainHandler.post {
+                        if (!stream.isCancelled()) {
+                            stream.sink.endOfStream()
+                        }
+                    }
+                }
+            }
+        } finally {
+            if (started) {
+                try { codec?.stop() } catch (_: Exception) {}
+            }
+            try { codec?.release() } catch (_: Exception) {}
+            try { extractor.release() } catch (_: Exception) {}
         }
     }
 

@@ -325,10 +325,14 @@ class FfmpegRunner {
 
   /// Start a streaming decode of [inputPath] on Android via EventChannel.
   /// Returns a stream of raw s16le PCM bytes, same shape as ffmpeg stdout.
+  /// When [maxInFlightEvents] is positive, enables bounded credit-window
+  /// backpressure on the native decoder.
   Stream<Uint8List> startNativeStream({
     required String inputPath,
     int sampleRate = 16000,
     int channels = 1,
+    int? maxInFlightEvents,
+    int? ackBatchSize,
   }) {
     if (!useNativeAndroid) {
       throw UnsupportedError('startNativeStream is Android-only.');
@@ -337,6 +341,8 @@ class FfmpegRunner {
       sourcePath: inputPath,
       sampleRate: sampleRate,
       channels: channels,
+      maxInFlightEvents: maxInFlightEvents,
+      ackBatchSize: ackBatchSize,
     );
   }
 

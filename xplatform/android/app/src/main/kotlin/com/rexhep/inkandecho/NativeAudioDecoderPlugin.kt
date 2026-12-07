@@ -15,15 +15,21 @@ import io.flutter.plugin.common.MethodChannel
 class NativeAudioDecoderPlugin : FlutterPlugin {
     private var methodChannel: MethodChannel? = null
     private var eventChannel: EventChannel? = null
-    private var streamHandler: EventChannel.StreamHandler? = null
+    private var streamHandler: NativeAudioDecoder.StreamSessionHandler? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         val messenger = binding.binaryMessenger
-        methodChannel = MethodChannel(messenger, NativeAudioDecoder.CHANNEL).apply {
-            setMethodCallHandler { call, result -> NativeAudioDecoder.handle(call, result) }
-        }
         val handler = NativeAudioDecoder.createStreamHandler()
         streamHandler = handler
+        methodChannel = MethodChannel(messenger, NativeAudioDecoder.CHANNEL).apply {
+            setMethodCallHandler { call, result ->
+                if (call.method == NativeAudioDecoder.METHOD_ACK_STREAM) {
+                    handler.handleAck(call, result)
+                } else {
+                    NativeAudioDecoder.handle(call, result)
+                }
+            }
+        }
         eventChannel = EventChannel(messenger, NativeAudioDecoder.STREAM_CHANNEL).apply {
             setStreamHandler(handler)
         }

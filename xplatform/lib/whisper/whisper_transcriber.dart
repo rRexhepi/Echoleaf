@@ -487,7 +487,7 @@ class WhisperTranscriber {
   /// Returns `null` if [cancelSignal] fires before a pool is acquired.
   /// Throws [TimeoutException] if a retired pool's native shutdown stalls
   /// past [_poolShutdownTimeout] without allocating a replacement pool.
-  Future<(_ManagedPool, WhisperInferencePool)?> _acquirePool(
+  Future<(_ManagedPool, WhisperInferencePool, WhisperConfig)?> _acquirePool(
     TranscriptionModel model, {
     TranscriptionPerformance? performance,
     Future<void>? cancelSignal,
@@ -518,7 +518,7 @@ class WhisperTranscriber {
           if (existing.disposed || _disposeEpoch != epoch) {
             throw StateError('WhisperTranscriber is disposed');
           }
-          return (existing, pool);
+          return (existing, pool, config);
         } catch (_) {
           _releasePool(existing);
           rethrow;
@@ -576,7 +576,7 @@ class WhisperTranscriber {
         if (managed.disposed || _disposeEpoch != epoch) {
           throw StateError('WhisperTranscriber is disposed');
         }
-        return (managed, pool);
+        return (managed, pool, config);
       } catch (_) {
         _releasePool(managed);
         rethrow;
@@ -809,9 +809,12 @@ class WhisperTranscriber {
     final stderrBuf = StringBuffer();
 
     yield* _transcribePcmStream(
-      () async {
+      (config) async {
         if (runner.useNativeAndroid) {
-          return runner.startNativeStream(inputPath: audio.path);
+          return runner.startNativeStream(
+            inputPath: audio.path,
+            maxInFlightEvents: config.androidPcmMaxInFlightEvents,
+          );
         }
         proc = await runner.startFfmpeg([
           '-nostdin',
@@ -867,7 +870,7 @@ class WhisperTranscriber {
     int overlapSeconds = 2,
     void Function()? onOpenPcmStream,
   }) => _transcribePcmStream(
-    () async {
+    (_) async {
       onOpenPcmStream?.call();
       return pcmStream;
     },
@@ -879,7 +882,7 @@ class WhisperTranscriber {
   );
 
   Stream<TranscribeProgress> _transcribePcmStream(
-    Future<Stream<List<int>>> Function() openPcmStream, {
+    Future<Stream<List<int>>> Function(WhisperConfig config) openPcmStream, {
     required TranscriptionModel model,
     TranscriptionPerformance? performance,
     required double totalSeconds,
@@ -926,11 +929,11 @@ class WhisperTranscriber {
           },
         );
         if (acquired == null) return;
-        final (acquiredManaged, pool) = acquired;
+        final (acquiredManaged, pool, config) = acquired;
         managedPool = acquiredManaged;
         if (cancelCompleter.isCompleted) return;
 
-        final pcmStream = await openPcmStream();
+        final pcmStream = await openPcmStream(config);
         if (cancelCompleter.isCompleted) return;
 
         final acc = BytesBuilder(copy: false);
@@ -995,7 +998,7 @@ class WhisperTranscriber {
             final all = acc.takeBytes();
             final chunkPiece = Uint8List.sublistView(all, 0, chunkBytes);
             if (all.length > chunkBytes) {
-              acc.add(Uint8List.sublistView(all, chunkBytes));
+              acc.add(Uint8List.fromList(Uint8List.sublistView(all, chunkBytes)));
             }
             dispatchChunk(chunkPiece, isLast: false);
 
@@ -1140,7 +1143,7 @@ class WhisperTranscriber {
     TranscriptionPerformance? performance,
   }) async {
     final acquired = await _acquirePool(model, performance: performance);
-    final (managedPool, pool) = acquired!;
+    final (managedPool, pool, _) = acquired!;
     try {
       return await pool.transcribe(samples, sampleRate);
     } finally {
