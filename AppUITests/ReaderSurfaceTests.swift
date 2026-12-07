@@ -90,7 +90,15 @@ final class ReaderSurfaceTests: XCTestCase {
     }
 
     func testFileActionsOpenFromTheReaderOptions() throws {
-        try launchReader(theme: "midnight", appAppearance: "readingTheme", seconds: 30)
+        try checkFileActions(appAppearance: "light")
+    }
+
+    func testFileActionsOpenWhileMatchingTheReadingTheme() throws {
+        try checkFileActions(appAppearance: "readingTheme")
+    }
+
+    private func checkFileActions(appAppearance: String) throws {
+        try launchReader(theme: "midnight", appAppearance: appAppearance, seconds: 30)
         for action in ["Replace audiobook…", "Import sync backup"] {
             showControls()
             app.buttons["Reader options"].tap()
@@ -99,7 +107,8 @@ final class ReaderSurfaceTests: XCTestCase {
             option.tap()
             let browse = app.descendants(matching: .any)["Browse"].firstMatch
             XCTAssertTrue(browse.waitForExistence(timeout: 20))
-            capture(action.hasPrefix("Replace") ? "native-audio-import" : "native-sync-import")
+            let panel = action.hasPrefix("Replace") ? "native-audio-import" : "native-sync-import"
+            capture("\(panel)-\(appAppearance)")
             let cancel = app.buttons["Cancel"]
             let close = app.buttons["Close"]
             if cancel.isHittable {
@@ -117,7 +126,7 @@ final class ReaderSurfaceTests: XCTestCase {
         XCTAssertTrue(export.waitForExistence(timeout: 5))
         export.tap()
         XCTAssertTrue(app.descendants(matching: .any)["Copy"].firstMatch.waitForExistence(timeout: 20))
-        capture("native-sync-export")
+        capture("native-sync-export-\(appAppearance)")
     }
 
     private func launchReader(theme: String, appAppearance: String = "light", seconds: Int) throws {
