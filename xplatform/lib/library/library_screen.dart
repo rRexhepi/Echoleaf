@@ -6,8 +6,15 @@ import 'package:flutter/material.dart';
 import '../annotations/annotation_types.dart';
 import '../audio/audio_coordinator.dart';
 import '../formats/supported_formats.dart';
-import '../main.dart' show AppThemeChoice, activeReadAlongMode;
+import '../main.dart'
+    show
+        AppThemeChoice,
+        activeAppThemeChoice,
+        activeDefaultHighlightColor,
+        activeReadAlongMode,
+        activeSwipeToFlipEnabled;
 import '../persistence/library_storage.dart';
+import '../platform/form_factor.dart';
 import '../reader/page_turn_mode.dart';
 import '../reader/read_along_tracker.dart';
 import '../reader/reader_screen.dart';
@@ -169,20 +176,24 @@ class _LibraryScreenState extends State<LibraryScreen> {
         builder: (_) => ListenableBuilder(
           listenable: Listenable.merge([
             widget.store,
+            activeAppThemeChoice,
+            activeDefaultHighlightColor,
+            activeSwipeToFlipEnabled,
             activeAlignmentChoice,
             activePageTurnMode,
             activeReadAlongMode,
           ]),
           builder: (_, _) => SettingsScreen(
-            currentTheme: widget.currentTheme,
+            currentTheme: activeAppThemeChoice.value,
             onThemeChanged: widget.onThemeChanged,
             pageTurnMode: activePageTurnMode.value,
             onPageTurnModeChanged: widget.onPageTurnModeChanged,
-            defaultHighlightColor: widget.defaultHighlightColor,
+            defaultHighlightColor: activeDefaultHighlightColor.value,
             onDefaultHighlightColorChanged:
                 widget.onDefaultHighlightColorChanged,
-            swipeToFlipEnabled: widget.swipeToFlipEnabled,
+            swipeToFlipEnabled: activeSwipeToFlipEnabled.value,
             onSwipeToFlipChanged: widget.onSwipeToFlipChanged,
+            supportsSwipeToFlip: isDesktop,
             readAlongMode: activeReadAlongMode.value,
             onReadAlongModeChanged: widget.onReadAlongModeChanged,
             alignmentChoice: widget.store.alignmentChoice,

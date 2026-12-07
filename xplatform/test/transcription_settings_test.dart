@@ -20,6 +20,7 @@ import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/settings/settings_screen.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
+import 'package:ink_and_echo/widgets/app_choice_controls.dart';
 import 'package:ink_and_echo/whisper/alignment_choice.dart';
 import 'package:ink_and_echo/whisper/transcription_model.dart';
 import 'package:ink_and_echo/whisper/whisper_config.dart';
@@ -462,35 +463,20 @@ void main() {
         await tester.tap(find.byTooltip('Settings'));
         await tester.pumpAndSettle();
 
-        final scrollable = find
-            .descendant(
-              of: find.byType(SettingsScreen),
-              matching: find.byType(Scrollable),
-            )
-            .first;
-        await tester.scrollUntilVisible(
-          find.text('Light and fast'),
-          200,
-          scrollable: scrollable,
-        );
+        await tester.tap(find.text('Read-along & Audio'));
         await tester.pumpAndSettle();
 
-        final alignmentGroup = find.byType(RadioGroup<AlignmentChoice>);
-        // Rapid consecutive taps without settling between them.
-        await tester.tap(
-          find.descendant(of: alignmentGroup, matching: find.text('Fast')),
-        );
+        // Open the real menu once, then fire back-to-back rapid selections
+        // without settling between them so overlapping saves stay serialized.
+        await tester.tap(find.byType(AppChoicePicker<AlignmentChoice>));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(AlignmentChoice.fast.title).last);
         await tester.pump();
-        await tester.tap(
-          find.descendant(of: alignmentGroup, matching: find.text('Light')),
+        final picker = tester.widget<AppChoicePicker<AlignmentChoice>>(
+          find.byType(AppChoicePicker<AlignmentChoice>),
         );
-        await tester.pump();
-        await tester.tap(
-          find.descendant(
-            of: alignmentGroup,
-            matching: find.text('Light and fast'),
-          ),
-        );
+        picker.onChanged(AlignmentChoice.light);
+        picker.onChanged(AlignmentChoice.lightFast);
         await tester.pumpAndSettle();
 
         expect(alignment.resetCalls, 3);
@@ -657,7 +643,7 @@ void main() {
 
   group('SettingsScreen Alignment controls', () {
     testWidgets(
-      'renders single Alignment section with exact four choices, notes, and first-use download sizes',
+      'renders Alignment picker inside Read-along & Audio with all four choices, notes, and model cache state',
       (tester) async {
         var choice = AlignmentChoice.normal;
 
@@ -678,69 +664,53 @@ void main() {
                 onReadAlongModeChanged: (_) {},
                 alignmentChoice: choice,
                 onAlignmentChoiceChanged: (v) => setState(() => choice = v),
+                modelDownloadedChecker: (model) async =>
+                    model == TranscriptionModel.fast,
               ),
             ),
           ),
         );
-
-        final scrollable = find
-            .descendant(
-              of: find.byType(SettingsScreen),
-              matching: find.byType(Scrollable),
-            )
-            .first;
-
-        await tester.scrollUntilVisible(
-          find.text('ALIGNMENT'),
-          200,
-          scrollable: scrollable,
-        );
         await tester.pumpAndSettle();
 
-        expect(find.text('ALIGNMENT'), findsOneWidget);
+        await tester.tap(find.text('Read-along & Audio'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Alignment'), findsOneWidget);
         expect(find.text('TRANSCRIPTION'), findsNothing);
         expect(find.text('Transcription model'), findsNothing);
         expect(find.text('CPU usage'), findsNothing);
         expect(find.text('Low CPU'), findsNothing);
         expect(find.text('Standard (more accurate)'), findsNothing);
         expect(find.text('Fast (less accurate)'), findsNothing);
+        expect(find.text(AlignmentChoice.normal.note), findsOneWidget);
         expect(find.textContaining('~161 MB'), findsOneWidget);
-        expect(find.textContaining('~104 MB'), findsOneWidget);
 
-        await tester.scrollUntilVisible(
-          find.text('Light and fast'),
-          200,
-          scrollable: scrollable,
-        );
+        // Open menu and verify all four choices with their notes are listed.
+        await tester.tap(find.byType(AppChoicePicker<AlignmentChoice>));
         await tester.pumpAndSettle();
-
-        final alignmentGroup = find.byType(RadioGroup<AlignmentChoice>);
         for (final c in AlignmentChoice.values) {
-          expect(
-            find.descendant(of: alignmentGroup, matching: find.text(c.title)),
-            findsOneWidget,
-          );
-          expect(
-            find.descendant(of: alignmentGroup, matching: find.text(c.note)),
-            findsOneWidget,
-          );
+          expect(find.text(c.title), findsWidgets);
+          expect(find.text(c.note), findsWidgets);
         }
 
+        // Select Fast (mocked as cached on disk -> shows downloaded status).
+        await tester.tap(find.text(AlignmentChoice.fast.title).last);
+        await tester.pumpAndSettle();
+        expect(choice, AlignmentChoice.fast);
+        expect(find.text(AlignmentChoice.fast.note), findsOneWidget);
+        expect(find.textContaining('Alignment model downloaded'), findsOneWidget);
+
         for (final next in [
-          AlignmentChoice.fast,
           AlignmentChoice.light,
           AlignmentChoice.lightFast,
           AlignmentChoice.normal,
         ]) {
-          final option = find.descendant(
-            of: alignmentGroup,
-            matching: find.text(next.title),
-          );
-          await tester.ensureVisible(option);
+          await tester.tap(find.byType(AppChoicePicker<AlignmentChoice>));
           await tester.pumpAndSettle();
-          await tester.tap(option);
-          await tester.pump();
+          await tester.tap(find.text(next.title).last);
+          await tester.pumpAndSettle();
           expect(choice, next);
+          expect(find.text(next.note), findsOneWidget);
         }
       },
     );
@@ -766,11 +736,13 @@ void main() {
           ),
         );
 
-        await tester.scrollUntilVisible(find.text('Light and fast'), 200);
-        final group = tester.widget<RadioGroup<AlignmentChoice>>(
-          find.byType(RadioGroup<AlignmentChoice>),
+        await tester.tap(find.text('Read-along & Audio'));
+        await tester.pumpAndSettle();
+
+        final picker = tester.widget<AppChoicePicker<AlignmentChoice>>(
+          find.byType(AppChoicePicker<AlignmentChoice>),
         );
-        expect(group.groupValue, AlignmentChoice.normal);
+        expect(picker.selected, AlignmentChoice.normal);
       },
     );
 
@@ -811,28 +783,20 @@ void main() {
         await tester.tap(find.byTooltip('Settings'));
         await tester.pumpAndSettle();
 
-        final scrollable = find
-            .descendant(
-              of: find.byType(SettingsScreen),
-              matching: find.byType(Scrollable),
-            )
-            .first;
-
-        await tester.scrollUntilVisible(
-          find.text('Light and fast'),
-          200,
-          scrollable: scrollable,
-        );
-        await tester.ensureVisible(find.text('Light and fast'));
+        await tester.tap(find.text('Read-along & Audio'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Light and fast'));
-        await tester.pump();
 
-        final group = tester.widget<RadioGroup<AlignmentChoice>>(
-          find.byType(RadioGroup<AlignmentChoice>),
+        await tester.tap(find.byType(AppChoicePicker<AlignmentChoice>));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Light and fast').last);
+        await tester.pumpAndSettle();
+
+        final picker = tester.widget<AppChoicePicker<AlignmentChoice>>(
+          find.byType(AppChoicePicker<AlignmentChoice>),
         );
-        expect(group.groupValue, AlignmentChoice.lightFast);
+        expect(picker.selected, AlignmentChoice.lightFast);
         expect(store.alignmentChoice, AlignmentChoice.lightFast);
+        expect(find.text('Sentence · Light and fast'), findsOneWidget);
       },
     );
   });
