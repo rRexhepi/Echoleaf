@@ -490,7 +490,9 @@ void main() {
         prefs.getString(kReaderCustomColorsPref),
         'F0F6FB:1D3046:31728A',
       );
-      expect(loadReaderSettings(prefs).customColors, customWithAccent);
+      final loadedCustom = loadReaderSettings(prefs);
+      expect(loadedCustom.customColors, customWithAccent);
+      expect(loadedCustom.hasSavedCustomColors, isTrue);
 
       // Switching to a built-in theme retains saved custom colors.
       await saveReaderSettings(
@@ -508,9 +510,47 @@ void main() {
       final afterSwitch = loadReaderSettings(prefs);
       expect(afterSwitch.theme, ReaderTheme.sage);
       expect(afterSwitch.customColors, customWithAccent);
+      expect(afterSwitch.hasSavedCustomColors, isTrue);
+
+      // Applying default Parchment colours persists hex storage without adding
+      // any new preference key and survives switching to a built-in theme.
+      SharedPreferences.setMockInitialValues({});
+      final defaultCustomPrefs = await SharedPreferences.getInstance();
+      final fresh = loadReaderSettings(defaultCustomPrefs);
+      expect(fresh.hasSavedCustomColors, isFalse);
+      await saveReaderSettings(
+        defaultCustomPrefs,
+        fresh.copyWith(
+          theme: ReaderTheme.custom,
+          customColors: CustomReaderThemeColors.defaultColors,
+        ),
+      );
+      expect(defaultCustomPrefs.getString(kReaderCustomColorsPref), 'F4EFE6:1F1A14');
+      expect(
+        defaultCustomPrefs.getKeys(),
+        everyElement(
+          isIn(const {
+            kReaderThemePref,
+            kReaderCustomColorsPref,
+            kReaderFontPref,
+            kReaderSizePref,
+            kReaderLineSpacingPref,
+            kReaderMarginsPref,
+            kReaderJustifyPref,
+            kReaderIndentPref,
+            kReaderScrollPref,
+            kReaderDropCapPref,
+          }),
+        ),
+      );
+      await saveReaderSettings(
+        defaultCustomPrefs,
+        loadReaderSettings(defaultCustomPrefs).copyWith(theme: ReaderTheme.sage),
+      );
+      expect(loadReaderSettings(defaultCustomPrefs).hasSavedCustomColors, isTrue);
 
       // Lowercase hex reads cleanly; invalid or < 3:1 stored strings fall back
-      // to default F4EFE6:1F1A14.
+      // to default F4EFE6:1F1A14 and remain unset even after saving other prefs.
       SharedPreferences.setMockInitialValues({
         kReaderThemePref: 'custom',
         kReaderCustomColorsPref: '18283c:dce7f5',
@@ -518,6 +558,7 @@ void main() {
       final lowerPrefs = await SharedPreferences.getInstance();
       final lowerLoaded = loadReaderSettings(lowerPrefs);
       expect(lowerLoaded.theme, ReaderTheme.custom);
+      expect(lowerLoaded.hasSavedCustomColors, isTrue);
       expect(lowerLoaded.customColors.toStorageString(), '18283C:DCE7F5');
 
       for (final invalid in const ['', 'FFFFFF', 'FFFFFF:FFFFFF', '#F4EFE6:1F1A14']) {
@@ -526,11 +567,22 @@ void main() {
           kReaderCustomColorsPref: invalid,
         });
         final badPrefs = await SharedPreferences.getInstance();
+        final badLoaded = loadReaderSettings(badPrefs);
         expect(
-          loadReaderSettings(badPrefs).customColors,
+          badLoaded.customColors,
           CustomReaderThemeColors.defaultColors,
           reason: 'invalid customColors "$invalid"',
         );
+        expect(
+          badLoaded.hasSavedCustomColors,
+          isFalse,
+          reason: 'invalid customColors "$invalid" must be treated as unset',
+        );
+        await saveReaderSettings(
+          badPrefs,
+          badLoaded.copyWith(theme: ReaderTheme.sepia),
+        );
+        expect(loadReaderSettings(badPrefs).hasSavedCustomColors, isFalse);
       }
 
       // Unknown stored reader theme falls back to Paper even if legacy theme
@@ -1481,7 +1533,40 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Tap Custom -> opens editor; Cancel leaves Sage intact.
+      // Before first save, Custom swatch shows palette icon in active theme
+      // page/ink instead of placeholder Parchment Aa.
+      final customSwatch = find.byKey(
+        const ValueKey<String>('reader_theme_swatch_custom'),
+      );
+      expect(
+        find.descendant(
+          of: customSwatch,
+          matching: find.byIcon(Icons.palette_outlined),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: customSwatch, matching: find.text('Aa')),
+        findsNothing,
+      );
+      expect(
+        (tester.widget<Container>(customSwatch).decoration! as BoxDecoration)
+            .color,
+        ReaderPalette.sage.background,
+      );
+      expect(
+        tester
+            .widget<Icon>(
+              find.descendant(
+                of: customSwatch,
+                matching: find.byIcon(Icons.palette_outlined),
+              ),
+            )
+            .color,
+        ReaderPalette.sage.ink,
+      );
+
+      // Tap Custom -> opens editor; Cancel leaves Sage intact and swatch unset.
       final customButton = find.byKey(
         const ValueKey<String>('reader_theme_button_custom'),
       );
@@ -1502,14 +1587,23 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(CustomThemeEditorSheet), findsNothing);
       expect(activeReaderSettings.value.theme, ReaderTheme.sage);
+      expect(activeReaderSettings.value.hasSavedCustomColors, isFalse);
       expect(
         activeReaderSettings.value.customColors,
         CustomReaderThemeColors.defaultColors,
       );
       expect(prefs.getString(kReaderCustomColorsPref), isNull);
+      expect(
+        find.descendant(
+          of: customSwatch,
+          matching: find.byIcon(Icons.palette_outlined),
+        ),
+        findsOneWidget,
+      );
 
       // Tap Custom again -> Start from Midnight Blue (copies page, text, and
-      // accent override) -> Apply switches to Custom and persists colors.
+      // accent override) -> Apply switches to Custom, updates swatch sample,
+      // and persists colors.
       await tester.ensureVisible(customButton);
       await tester.tap(customButton);
       await tester.pumpAndSettle();
@@ -1540,12 +1634,34 @@ void main() {
       await flushReaderSettingsSaves();
 
       expect(activeReaderSettings.value.theme, ReaderTheme.custom);
+      expect(activeReaderSettings.value.hasSavedCustomColors, isTrue);
       expect(
         activeReaderSettings.value.customColors.toStorageString(),
         '14243E:DEEBFA',
       );
       expect(prefs.getString(kReaderCustomColorsPref), '14243E:DEEBFA');
       expect(prefs.getString(kReaderThemePref), 'custom');
+      expect(
+        find.descendant(
+          of: customSwatch,
+          matching: find.byIcon(Icons.palette_outlined),
+        ),
+        findsNothing,
+      );
+      expect(
+        (tester.widget<Container>(customSwatch).decoration! as BoxDecoration)
+            .color,
+        const Color(0xFF14243E),
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.descendant(of: customSwatch, matching: find.text('Aa')),
+            )
+            .style
+            ?.color,
+        const Color(0xFFDEEBFA),
+      );
 
       // Tapping Custom again while ALREADY selected still opens the editor to
       // refine the saved draft.
@@ -1601,6 +1717,7 @@ void main() {
                 text: Color(0xFF777777),
               ),
               font: ReaderFont.literata,
+              fontSize: 18.0,
               colorPicker: fakePicker,
             ),
           ),
@@ -1693,6 +1810,7 @@ void main() {
                 accent: Color(0xFF51343F),
               ),
               font: ReaderFont.literata,
+              fontSize: 18.0,
               colorPicker: fakePicker,
             ),
           ),
@@ -1833,6 +1951,7 @@ void main() {
                   accent: Color(0xFF31728A),
                 ),
                 font: ReaderFont.literata,
+                fontSize: 28.0,
               ),
             ),
           ),
@@ -1972,9 +2091,260 @@ void main() {
           find.byKey(const ValueKey<String>('custom_color_picker_dialog')),
           findsNothing,
         );
+
+        // Large-font + 2.5x scaled editor remains scrollable down to the last
+        // Start from preset and back to the preview without overflow.
+        final editorScrollable = tester.state<ScrollableState>(
+          find.descendant(
+            of: find.byKey(
+              const ValueKey<String>('custom_theme_editor_surface'),
+            ),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        expect(editorScrollable.position.maxScrollExtent, greaterThan(0));
+        final lastPreset = find.byKey(
+          const ValueKey<String>('custom_theme_start_from_black'),
+        );
+        await tester.ensureVisible(lastPreset);
+        await tester.pumpAndSettle();
+        expect(editorScrollable.position.pixels, greaterThan(0));
+        expect(tester.takeException(), isNull);
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('custom_theme_live_preview')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
       } finally {
         semanticsHandle.dispose();
       }
+    });
+
+    testWidgets(
+        'mounted Aa editor passes effective font/size with single scaling and updates swatch after applying default colours or malformed storage',
+        (tester) async {
+      final previous = activeReaderSettings.value;
+      addTearDown(() => activeReaderSettings.value = previous);
+      addTearDown(tester.view.reset);
+
+      SharedPreferences.setMockInitialValues({kReaderThemePref: 'midnight'});
+      final prefs = await SharedPreferences.getInstance();
+
+      Future<void> pumpSheet({
+        required Size viewport,
+        required TargetPlatform platform,
+        required double textScale,
+        required String keyTag,
+      }) async {
+        tester.view.physicalSize = viewport;
+        tester.view.devicePixelRatio = 1.0;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey<String>(keyTag),
+            theme: buildTheme(Brightness.light).copyWith(platform: platform),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: TextScaler.linear(textScale),
+              ),
+              child: child!,
+            ),
+            home: Scaffold(body: ReaderSettingsSheet(prefs: prefs)),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Future<double> measureMountedPreview({
+        required double expectedLogicalSize,
+        required ReaderFont expectedFont,
+        required double expectedScale,
+        bool checkLivePresetUpdate = false,
+      }) async {
+        final customButton = find.byKey(
+          const ValueKey<String>('reader_theme_button_custom'),
+        );
+        await tester.ensureVisible(customButton);
+        await tester.tap(customButton);
+        await tester.pumpAndSettle();
+
+        final proseFinder = find.byKey(
+          const ValueKey<String>('custom_theme_preview_prose'),
+        );
+        final proseText = tester.widget<Text>(proseFinder);
+        expect(proseText.textScaler, isNull);
+        final rootSpan = proseText.textSpan! as TextSpan;
+        expect(rootSpan.style?.fontFamily, expectedFont.family);
+        expect(rootSpan.style?.fontSize, expectedLogicalSize);
+        final wordSpan = rootSpan.children!
+            .whereType<TextSpan>()
+            .singleWhere((s) => s.text == 'garden');
+        final initialPalette =
+            activeReaderSettings.value.customColors.derivePalette();
+        expect(wordSpan.style?.fontSize, expectedLogicalSize);
+        expect(wordSpan.style?.backgroundColor, initialPalette.word);
+        expect(wordSpan.style?.decorationColor, initialPalette.underline);
+
+        final renderParagraph = tester.renderObject<RenderParagraph>(proseFinder);
+        expect(renderParagraph.textScaler, TextScaler.linear(expectedScale));
+        final plain = rootSpan.toPlainText();
+        final offset = plain.lastIndexOf('garden');
+        final box = renderParagraph
+            .getBoxesForSelection(
+              TextSelection(baseOffset: offset, extentOffset: offset + 6),
+            )
+            .first;
+
+        if (checkLivePresetUpdate) {
+          final midnightChip = find.byKey(
+            const ValueKey<String>('custom_theme_start_from_midnight'),
+          );
+          await tester.ensureVisible(midnightChip);
+          await tester.tap(midnightChip);
+          await tester.pumpAndSettle();
+          final derived = CustomReaderThemeColors.fromBuiltIn(
+            ReaderPalette.midnight,
+          ).derivePalette();
+          final updatedWord =
+              (tester.widget<Text>(proseFinder).textSpan! as TextSpan)
+                  .children!
+                  .whereType<TextSpan>()
+                  .singleWhere((s) => s.text == 'garden');
+          expect(updatedWord.style?.fontFamily, expectedFont.family);
+          expect(updatedWord.style?.fontSize, expectedLogicalSize);
+          expect(updatedWord.style?.backgroundColor, derived.word);
+          expect(updatedWord.style?.decorationColor, derived.underline);
+        }
+
+        final cancelBtn = find.byKey(
+          const ValueKey<String>('custom_theme_cancel'),
+        );
+        await tester.ensureVisible(cancelBtn);
+        await tester.tap(cancelBtn);
+        await tester.pumpAndSettle();
+        return box.bottom - box.top;
+      }
+
+      // 1. Non-default font + size scales once (1.0x vs 1.5x) and preserves
+      // live read-along word tint and underline across preset updates.
+      activeReaderSettings.value = const ReaderSettings(
+        theme: ReaderTheme.midnight,
+        font: ReaderFont.atkinson,
+        size: 24.0,
+      );
+      await pumpSheet(
+        viewport: const Size(390, 844),
+        platform: TargetPlatform.android,
+        textScale: 1.0,
+        keyTag: 'scale_1x',
+      );
+      final height1x = await measureMountedPreview(
+        expectedLogicalSize: 24.0,
+        expectedFont: ReaderFont.atkinson,
+        expectedScale: 1.0,
+        checkLivePresetUpdate: true,
+      );
+      await pumpSheet(
+        viewport: const Size(390, 844),
+        platform: TargetPlatform.android,
+        textScale: 1.5,
+        keyTag: 'scale_15x',
+      );
+      final height15x = await measureMountedPreview(
+        expectedLogicalSize: 24.0,
+        expectedFont: ReaderFont.atkinson,
+        expectedScale: 1.5,
+      );
+      expect(height15x / height1x, closeTo(1.5, 0.15));
+
+      // Adaptive default size (size == null) passes 19 pt on desktop.
+      activeReaderSettings.value = const ReaderSettings(
+        theme: ReaderTheme.midnight,
+        font: ReaderFont.sourceSerif,
+      );
+      await pumpSheet(
+        viewport: const Size(900, 700),
+        platform: TargetPlatform.linux,
+        textScale: 1.0,
+        keyTag: 'desktop_adaptive',
+      );
+      await measureMountedPreview(
+        expectedLogicalSize: 19.0,
+        expectedFont: ReaderFont.sourceSerif,
+        expectedScale: 1.0,
+      );
+
+      // 2. Applying default Parchment colours transitions swatch from palette
+      // icon to actual Parchment sample and survives switch + reload.
+      final customSwatch = find.byKey(
+        const ValueKey<String>('reader_theme_swatch_custom'),
+      );
+      final customButton = find.byKey(
+        const ValueKey<String>('reader_theme_button_custom'),
+      );
+      expect(
+        find.descendant(
+          of: customSwatch,
+          matching: find.byIcon(Icons.palette_outlined),
+        ),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(customButton);
+      await tester.tap(customButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('custom_theme_apply')));
+      await tester.pumpAndSettle();
+      await flushReaderSettingsSaves();
+
+      expect(prefs.getString(kReaderCustomColorsPref), 'F4EFE6:1F1A14');
+      expect(
+        find.descendant(of: customSwatch, matching: find.text('Aa')),
+        findsOneWidget,
+      );
+      expect(
+        (tester.widget<Container>(customSwatch).decoration! as BoxDecoration)
+            .color,
+        const Color(0xFFF4EFE6),
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('reader_theme_button_sage')),
+      );
+      await tester.pumpAndSettle();
+      await flushReaderSettingsSaves();
+
+      activeReaderSettings.value = loadReaderSettings(prefs);
+      await pumpSheet(
+        viewport: const Size(390, 844),
+        platform: TargetPlatform.android,
+        textScale: 1.0,
+        keyTag: 'reloaded_default_custom',
+      );
+      expect(
+        find.descendant(of: customSwatch, matching: find.text('Aa')),
+        findsOneWidget,
+      );
+
+      // Malformed hex storage renders as unset (palette icon).
+      SharedPreferences.setMockInitialValues({
+        kReaderThemePref: 'dark',
+        kReaderCustomColorsPref: 'FFFFFF:FFFFFF',
+      });
+      activeReaderSettings.value = loadReaderSettings(
+        await SharedPreferences.getInstance(),
+      );
+      await pumpSheet(
+        viewport: const Size(390, 844),
+        platform: TargetPlatform.android,
+        textScale: 1.0,
+        keyTag: 'malformed_custom',
+      );
+      expect(
+        find.descendant(
+          of: customSwatch,
+          matching: find.byIcon(Icons.palette_outlined),
+        ),
+        findsOneWidget,
+      );
     });
   });
 }

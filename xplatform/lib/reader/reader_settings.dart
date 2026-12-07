@@ -853,7 +853,7 @@ class ReaderSettings {
   static const List<double> lineSpacingOptions = [1.2, 1.5, 1.7, 2.0];
 
   final ReaderTheme theme;
-  final CustomReaderThemeColors customColors;
+  final CustomReaderThemeColors? _savedCustomColors;
   final ReaderFont font;
 
   /// Explicit body font size in logical points (`14..32`), or `null` to use
@@ -869,7 +869,7 @@ class ReaderSettings {
 
   const ReaderSettings({
     this.theme = ReaderTheme.paper,
-    this.customColors = CustomReaderThemeColors.defaultColors,
+    CustomReaderThemeColors? customColors,
     this.font = ReaderFont.literata,
     this.size,
     this.lineSpacing = defaultLineSpacing,
@@ -878,7 +878,17 @@ class ReaderSettings {
     this.indent = true,
     this.scroll = false,
     this.dropCap = false,
-  });
+  }) : _savedCustomColors = customColors;
+
+  /// Whether a valid custom theme palette has been saved (including an
+  /// explicit Apply of the default Parchment colours).
+  bool get hasSavedCustomColors => _savedCustomColors != null;
+
+  /// Effective custom theme colours used when editing or rendering
+  /// [ReaderTheme.custom] (falls back to
+  /// [CustomReaderThemeColors.defaultColors] before the first save).
+  CustomReaderThemeColors get customColors =>
+      _savedCustomColors ?? CustomReaderThemeColors.defaultColors;
 
   /// Resolves the active [ReaderPalette] for these settings under [brightness].
   ReaderPalette resolvePalette(Brightness brightness) => resolveReaderPalette(
@@ -930,7 +940,7 @@ class ReaderSettings {
   }) {
     return ReaderSettings(
       theme: theme ?? this.theme,
-      customColors: customColors ?? this.customColors,
+      customColors: customColors ?? _savedCustomColors,
       font: font ?? this.font,
       size: clearSize ? null : (size != null ? normalizeFontSize(size) : this.size),
       lineSpacing: lineSpacing != null
@@ -949,7 +959,7 @@ class ReaderSettings {
       identical(this, other) ||
       other is ReaderSettings &&
           theme == other.theme &&
-          customColors == other.customColors &&
+          _savedCustomColors == other._savedCustomColors &&
           font == other.font &&
           size == other.size &&
           lineSpacing == other.lineSpacing &&
@@ -962,7 +972,7 @@ class ReaderSettings {
   @override
   int get hashCode => Object.hash(
         theme,
-        customColors,
+        _savedCustomColors,
         font,
         size,
         lineSpacing,
@@ -975,7 +985,7 @@ class ReaderSettings {
 
   @override
   String toString() =>
-      'ReaderSettings(theme: ${theme.name}, customColors: ${customColors.toStorageString()}, '
+      'ReaderSettings(theme: ${theme.name}, customColors: ${_savedCustomColors?.toStorageString() ?? 'unset'}, '
       'font: ${font.name}, size: $size, lineSpacing: $lineSpacing, '
       'margins: ${margins.name}, justify: $justify, indent: $indent, '
       'scroll: $scroll, dropCap: $dropCap)';
@@ -1030,11 +1040,9 @@ ReaderSettings loadReaderSettings(SharedPreferences? prefs) {
     }
   }
 
-  final customColors =
-      CustomReaderThemeColors.tryParse(
-        _readString(prefs, kReaderCustomColorsPref),
-      ) ??
-      CustomReaderThemeColors.defaultColors;
+  final savedCustomColors = CustomReaderThemeColors.tryParse(
+    _readString(prefs, kReaderCustomColorsPref),
+  );
   final font =
       ReaderFont.tryParse(_readString(prefs, kReaderFontPref)) ??
       ReaderFont.literata;
@@ -1054,7 +1062,7 @@ ReaderSettings loadReaderSettings(SharedPreferences? prefs) {
 
   return ReaderSettings(
     theme: theme,
-    customColors: customColors,
+    customColors: savedCustomColors,
     font: font,
     size: size,
     lineSpacing: lineSpacing,
@@ -1069,7 +1077,7 @@ ReaderSettings loadReaderSettings(SharedPreferences? prefs) {
 /// Persists all fields of [settings] into [prefs].
 ///
 /// Commits [kReaderCustomColorsPref] before [kReaderThemePref] whenever custom
-/// colours are active or saved so switching to [ReaderTheme.custom] never
+/// colours have been saved so switching to [ReaderTheme.custom] never
 /// exposes an uncommitted colour set, and preserves [kReaderCustomColorsPref]
 /// when switching back to a built-in theme. Leaves legacy [kLegacyAppThemePref]
 /// and all book/reading-position data untouched.
@@ -1077,12 +1085,7 @@ Future<void> saveReaderSettings(
   SharedPreferences prefs,
   ReaderSettings settings,
 ) async {
-  final hasStoredCustom = prefs.containsKey(kReaderCustomColorsPref);
-  final shouldPersistCustom =
-      settings.theme == ReaderTheme.custom ||
-      settings.customColors != CustomReaderThemeColors.defaultColors ||
-      hasStoredCustom;
-  if (shouldPersistCustom && settings.customColors.canSave) {
+  if (settings.hasSavedCustomColors && settings.customColors.canSave) {
     await prefs.setString(
       kReaderCustomColorsPref,
       settings.customColors.toStorageString(),

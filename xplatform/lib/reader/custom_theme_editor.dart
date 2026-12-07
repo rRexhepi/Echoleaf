@@ -458,6 +458,7 @@ Future<CustomReaderThemeColors?> showCustomThemeEditor(
   BuildContext context, {
   required CustomReaderThemeColors initialColors,
   required ReaderFont font,
+  required double fontSize,
   ReaderColorPickerCallback? colorPicker,
 }) {
   return showModalBottomSheet<CustomReaderThemeColors>(
@@ -469,6 +470,7 @@ Future<CustomReaderThemeColors?> showCustomThemeEditor(
     builder: (sheetContext) => CustomThemeEditorSheet(
       initialColors: initialColors,
       font: font,
+      fontSize: fontSize,
       colorPicker: colorPicker,
     ),
   );
@@ -480,12 +482,14 @@ Future<CustomReaderThemeColors?> showCustomThemeEditor(
 class CustomThemeEditorSheet extends StatefulWidget {
   final CustomReaderThemeColors initialColors;
   final ReaderFont font;
+  final double fontSize;
   final ReaderColorPickerCallback? colorPicker;
 
   const CustomThemeEditorSheet({
     super.key,
     required this.initialColors,
     required this.font,
+    required this.fontSize,
     this.colorPicker,
   });
 
@@ -524,6 +528,9 @@ class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final effectiveFontSize =
+        ReaderSettings.normalizeFontSize(widget.fontSize) ??
+        ReaderSettings.defaultCompactFontSize;
     final previewPalette = _draft.derivePalette();
     final status = _draft.contrastStatus;
     final canSave = _draft.canSave;
@@ -653,6 +660,7 @@ class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
                   _CustomThemePreviewCard(
                     palette: previewPalette,
                     font: widget.font,
+                    fontSize: effectiveFontSize,
                     pageHex: CustomReaderThemeColors.formatRgbHex(_draft.page),
                   ),
                   const SizedBox(height: 12),
@@ -810,11 +818,13 @@ class _EditorSectionLabel extends StatelessWidget {
 class _CustomThemePreviewCard extends StatelessWidget {
   final ReaderPalette palette;
   final ReaderFont font;
+  final double fontSize;
   final String pageHex;
 
   const _CustomThemePreviewCard({
     required this.palette,
     required this.font,
+    required this.fontSize,
     required this.pageHex,
   });
 
@@ -823,7 +833,7 @@ class _CustomThemePreviewCard extends StatelessWidget {
     final proseStyle = TextStyle(
       fontFamily: font.family,
       fontFamilyFallback: font.fallbackFamilies,
-      fontSize: 16,
+      fontSize: fontSize,
       height: 1.6,
       color: palette.ink,
     );

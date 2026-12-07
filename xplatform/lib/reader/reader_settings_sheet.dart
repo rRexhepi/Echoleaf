@@ -69,12 +69,14 @@ class ReaderSettingsSheet extends StatelessWidget {
 
   Future<void> _openCustomThemeEditor(
     BuildContext context,
-    ReaderSettings settings,
-  ) async {
+    ReaderSettings settings, {
+    required bool compact,
+  }) async {
     final result = await showCustomThemeEditor(
       context,
       initialColors: settings.customColors,
       font: settings.font,
+      fontSize: settings.fontSize(compact: compact),
       colorPicker: colorPicker,
     );
     if (result == null) return;
@@ -145,13 +147,20 @@ class ReaderSettingsSheet extends StatelessWidget {
                       _ThemeSwatchRow(
                         selected: settings.theme,
                         customColors: settings.customColors,
+                        hasSavedCustomColors: settings.hasSavedCustomColors,
                         fontFamily: settings.font.family,
                         fontFamilyFallback: settings.font.fallbackFamilies,
                         palette: palette,
                         platformBrightness: platformBrightness,
                         onSelected: (theme) {
                           if (theme == ReaderTheme.custom) {
-                            unawaited(_openCustomThemeEditor(context, settings));
+                            unawaited(
+                              _openCustomThemeEditor(
+                                context,
+                                settings,
+                                compact: compact,
+                              ),
+                            );
                           } else {
                             _commit(settings.copyWith(theme: theme));
                           }
@@ -335,6 +344,7 @@ class _SectionHeading extends StatelessWidget {
 class _ThemeSwatchRow extends StatelessWidget {
   final ReaderTheme selected;
   final CustomReaderThemeColors customColors;
+  final bool hasSavedCustomColors;
   final String fontFamily;
   final List<String> fontFamilyFallback;
   final ReaderPalette palette;
@@ -344,6 +354,7 @@ class _ThemeSwatchRow extends StatelessWidget {
   const _ThemeSwatchRow({
     required this.selected,
     required this.customColors,
+    required this.hasSavedCustomColors,
     required this.fontFamily,
     required this.fontFamilyFallback,
     required this.palette,
@@ -419,6 +430,7 @@ class _ThemeSwatchRow extends StatelessWidget {
                 child: _ThemeSwatch(
                   theme: theme,
                   customColors: customColors,
+                  hasSavedCustomColors: hasSavedCustomColors,
                   selected: theme == selected,
                   diameter: diameter,
                   fontFamily: fontFamily,
@@ -438,6 +450,7 @@ class _ThemeSwatchRow extends StatelessWidget {
 class _ThemeSwatch extends StatelessWidget {
   final ReaderTheme theme;
   final CustomReaderThemeColors customColors;
+  final bool hasSavedCustomColors;
   final bool selected;
   final double diameter;
   final String fontFamily;
@@ -449,6 +462,7 @@ class _ThemeSwatch extends StatelessWidget {
   const _ThemeSwatch({
     required this.theme,
     required this.customColors,
+    required this.hasSavedCustomColors,
     required this.selected,
     required this.diameter,
     required this.fontFamily,
@@ -460,6 +474,8 @@ class _ThemeSwatch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isUnsetCustom =
+        theme == ReaderTheme.custom && !hasSavedCustomColors;
     final preview = resolveReaderPalette(
       theme,
       platformBrightness,
@@ -472,7 +488,7 @@ class _ThemeSwatch extends StatelessWidget {
       height: diameter,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: preview.background,
+        color: isUnsetCustom ? activePalette.background : preview.background,
         shape: BoxShape.circle,
         border: Border.all(
           color: activePalette.isDark
@@ -480,17 +496,23 @@ class _ThemeSwatch extends StatelessWidget {
               : const Color.fromRGBO(0, 0, 0, 0.14),
         ),
       ),
-      child: Text(
-        'Aa',
-        textScaler: TextScaler.noScaling,
-        style: TextStyle(
-          fontFamily: fontFamily,
-          fontFamilyFallback: fontFamilyFallback,
-          fontSize: 16,
-          fontWeight: FontWeight.w500,
-          color: preview.ink,
-        ),
-      ),
+      child: isUnsetCustom
+          ? Icon(
+              Icons.palette_outlined,
+              size: (diameter * 0.48).clamp(16.0, 20.0),
+              color: activePalette.ink,
+            )
+          : Text(
+              'Aa',
+              textScaler: TextScaler.noScaling,
+              style: TextStyle(
+                fontFamily: fontFamily,
+                fontFamilyFallback: fontFamilyFallback,
+                fontSize: 16,
+                fontWeight: FontWeight.w500,
+                color: preview.ink,
+              ),
+            ),
     );
 
     return Semantics(
