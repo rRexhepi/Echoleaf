@@ -544,7 +544,7 @@ class AnnotationMerge {
         alreadyHere++;
         continue;
       }
-      final placed = place(
+      final placed = _place(
         item,
         paragraphs: paragraphCache.of(item.segmentId),
         sameBook: sameBook,
@@ -577,6 +577,16 @@ class AnnotationMerge {
     SharedAnnotation item, {
     required List<String> paragraphs,
     required bool sameBook,
+  }) => _place(
+    item,
+    paragraphs: _SegmentParagraphs(paragraphs),
+    sameBook: sameBook,
+  );
+
+  static SharedAnnotation? _place(
+    SharedAnnotation item, {
+    required _SegmentParagraphs paragraphs,
+    required bool sameBook,
   }) {
     if (paragraphs.isEmpty) return null;
     final inRange =
@@ -588,24 +598,16 @@ class AnnotationMerge {
     if (start == null || end == null) {
       if (inRange &&
           _unitsEqual(
-            _collapseWhitespace(paragraphs[item.paragraphIndex]).units,
+            paragraphs.collapsedAt(item.paragraphIndex).units,
             wanted,
           )) {
         return item;
       }
-      int? bestPara;
-      var bestDist = 0x7fffffff;
-      for (var i = 0; i < paragraphs.length; i++) {
-        if (i == item.paragraphIndex) continue;
-        if (!_unitsEqual(_collapseWhitespace(paragraphs[i]).units, wanted)) {
-          continue;
-        }
-        final dist = (i - item.paragraphIndex).abs();
-        if (dist < bestDist) {
-          bestDist = dist;
-          bestPara = i;
-        }
-      }
+      final bestPara = _searchOutward<int>(
+        paragraphs.length,
+        item.paragraphIndex,
+        (i) => _unitsEqual(paragraphs.collapsedAt(i).units, wanted) ? i : null,
+      );
       if (bestPara != null) {
         return item.withLocation(
           paragraphIndex: bestPara,
@@ -621,12 +623,20 @@ class AnnotationMerge {
     if (!wanted.any((u) => u != 0x20)) return null;
 
     if (inRange) {
-      final rangeInSame = _findRangeInParagraph(
-        paragraphs[item.paragraphIndex],
+      final paragraph = paragraphs.raw[item.paragraphIndex];
+      if (start >= 0 &&
+          end <= paragraph.length &&
+          start < end &&
+          _unitsEqual(
+            _collapseWhitespace(paragraph.substring(start, end)).units,
+            wanted,
+          )) {
+        return item;
+      }
+      final rangeInSame = _findRangeInCollapsed(
+        paragraphs.collapsedAt(item.paragraphIndex),
         wanted,
         targetStart: start,
-        targetEnd: end,
-        tryExactFirst: true,
       );
       if (rangeInSame != null) {
         if (rangeInSame.start == start && rangeInSame.end == end) {
@@ -639,62 +649,84 @@ class AnnotationMerge {
       }
     }
 
-    int? bestPara;
-    ({int start, int end})? bestRange;
-    var bestDist = 0x7fffffff;
-    for (var i = 0; i < paragraphs.length; i++) {
-      if (i == item.paragraphIndex) continue;
-      final found = _findRangeInParagraph(
-        paragraphs[i],
-        wanted,
-        targetStart: start,
-        targetEnd: end,
-        tryExactFirst: false,
-      );
-      if (found == null) continue;
-      final dist = (i - item.paragraphIndex).abs();
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestPara = i;
-        bestRange = found;
-      }
-    }
-    if (bestPara != null && bestRange != null) {
+    final found = _searchOutward<({int paragraphIndex, int start, int end})>(
+      paragraphs.length,
+      item.paragraphIndex,
+      (i) {
+        final range = _findRangeInCollapsed(
+          paragraphs.collapsedAt(i),
+          wanted,
+          targetStart: start,
+        );
+        if (range == null) return null;
+        return (paragraphIndex: i, start: range.start, end: range.end);
+      },
+    );
+    if (found != null) {
       return item.withLocation(
-        paragraphIndex: bestPara,
-        quoteStart: bestRange.start,
-        quoteEnd: bestRange.end,
+        paragraphIndex: found.paragraphIndex,
+        quoteStart: found.start,
+        quoteEnd: found.end,
       );
     }
     return null;
   }
 
-  static ({int start, int end})? _findRangeInParagraph(
-    String paragraph,
+  /// Visits every valid index in `[0, length)` other than [target] in order of
+  /// increasing distance from [target], breaking ties in favour of the lower
+  /// index, and returns the first non-null result from [match].
+  static T? _searchOutward<T>(
+    int length,
+    int target,
+    T? Function(int index) match,
+  ) {
+    if (target < 0) {
+      for (var i = 0; i < length; i++) {
+        final hit = match(i);
+        if (hit != null) return hit;
+      }
+      return null;
+    }
+    if (target >= length) {
+      for (var i = length - 1; i >= 0; i--) {
+        final hit = match(i);
+        if (hit != null) return hit;
+      }
+      return null;
+    }
+    final maxOffset = target > (length - 1 - target)
+        ? target
+        : (length - 1 - target);
+    for (var offset = 1; offset <= maxOffset; offset++) {
+      final lower = target - offset;
+      if (lower >= 0) {
+        final hit = match(lower);
+        if (hit != null) return hit;
+      }
+      final upper = target + offset;
+      if (upper < length) {
+        final hit = match(upper);
+        if (hit != null) return hit;
+      }
+    }
+    return null;
+  }
+
+  static ({int start, int end})? _findRangeInCollapsed(
+    _CollapsedText local,
     List<int> wanted, {
     required int targetStart,
-    required int targetEnd,
-    required bool tryExactFirst,
   }) {
-    if (tryExactFirst &&
-        targetStart >= 0 &&
-        targetEnd <= paragraph.length &&
-        targetStart < targetEnd &&
-        _unitsEqual(
-          _collapseWhitespace(paragraph.substring(targetStart, targetEnd)).units,
-          wanted,
-        )) {
-      return (start: targetStart, end: targetEnd);
-    }
-    final local = _collapseWhitespace(paragraph);
     if (local.units.length < wanted.length) return null;
 
     int? bestIdx;
     var bestDistance = 0x7fffffff;
     final maxStart = local.units.length - wanted.length;
+    final firstWanted = wanted[0];
     for (var i = 0; i <= maxStart; i++) {
+      if (local.units[i] != firstWanted) continue;
       var matches = true;
-      for (var j = 0; j < wanted.length; j++) {
+      for (var j = 1; j < wanted.length; j++) {
         if (local.units[i + j] != wanted[j]) {
           matches = false;
           break;
@@ -717,8 +749,7 @@ class AnnotationMerge {
   /// Collapses every run of shared word-separator whitespace (including U+00A0
   /// and U+2009) to a single ASCII space while tracking each collapsed unit's
   /// UTF-16 `[start, end)` range in [source].
-  static ({List<int> units, List<int> starts, List<int> ends})
-  _collapseWhitespace(String source) {
+  static _CollapsedText _collapseWhitespace(String source) {
     final units = <int>[];
     final starts = <int>[];
     final ends = <int>[];
@@ -747,20 +778,37 @@ class AnnotationMerge {
   }
 }
 
+typedef _CollapsedText = ({List<int> units, List<int> starts, List<int> ends});
+
+class _SegmentParagraphs {
+  final List<String> raw;
+  final List<_CollapsedText?> _collapsed;
+
+  _SegmentParagraphs(this.raw)
+    : _collapsed = List<_CollapsedText?>.filled(raw.length, null);
+
+  int get length => raw.length;
+  bool get isEmpty => raw.isEmpty;
+
+  _CollapsedText collapsedAt(int index) =>
+      _collapsed[index] ??= AnnotationMerge._collapseWhitespace(raw[index]);
+}
+
 class _SegmentParagraphCache {
   final Map<String, String> _textById;
-  final Map<String, List<String>> _split = {};
+  final Map<String, _SegmentParagraphs> _bySegmentId = {};
+  static final _empty = _SegmentParagraphs(const []);
 
   _SegmentParagraphCache(List<TextSegment> segments)
     : _textById = {
         for (final segment in segments) segment.id: segment.text,
       };
 
-  List<String> of(String segmentId) {
-    return _split.putIfAbsent(segmentId, () {
+  _SegmentParagraphs of(String segmentId) {
+    return _bySegmentId.putIfAbsent(segmentId, () {
       final text = _textById[segmentId];
-      if (text == null) return const [];
-      return splitSegmentParagraphs(text);
+      if (text == null) return _empty;
+      return _SegmentParagraphs(splitSegmentParagraphs(text));
     });
   }
 }

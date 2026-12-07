@@ -486,6 +486,174 @@ void main() {
       );
     });
 
+    test('outward search breaks equidistant ties to lower index and handles out-of-range indices', () {
+      const paragraphs = [
+        'Repeated line here.',
+        'Repeated line here.',
+        'Different middle paragraph.',
+        'Repeated line here.',
+        'Repeated line here.',
+      ];
+
+      // Equidistant tie (1 vs 3 around target 2) -> lower index (1) wins.
+      final wholeTie = AnnotationMerge.place(
+        SharedAnnotation(
+          id: 'whole-tie',
+          kind: AnnotationKind.bookmark,
+          color: HighlightColor.amber,
+          note: null,
+          quote: 'Repeated line here.',
+          segmentId: 'ch1',
+          paragraphIndex: 2,
+          quoteStart: null,
+          quoteEnd: null,
+          createdAt: DateTime.utc(2026, 12, 7),
+        ),
+        paragraphs: paragraphs,
+        sameBook: false,
+      );
+      expect(wholeTie?.paragraphIndex, 1);
+
+      final rangeTie = AnnotationMerge.place(
+        SharedAnnotation(
+          id: 'range-tie',
+          kind: AnnotationKind.highlight,
+          color: HighlightColor.sage,
+          note: null,
+          quote: 'Repeated line',
+          segmentId: 'ch1',
+          paragraphIndex: 2,
+          quoteStart: 0,
+          quoteEnd: 13,
+          createdAt: DateTime.utc(2026, 12, 7),
+        ),
+        paragraphs: paragraphs,
+        sameBook: false,
+      );
+      expect(rangeTie?.paragraphIndex, 1);
+      expect(rangeTie?.quoteStart, 0);
+      expect(rangeTie?.quoteEnd, 13);
+
+      // Negative paragraphIndex searches upward from 0 -> picks 0.
+      final belowRange = AnnotationMerge.place(
+        SharedAnnotation(
+          id: 'below-range',
+          kind: AnnotationKind.highlight,
+          color: HighlightColor.sage,
+          note: null,
+          quote: 'Repeated line',
+          segmentId: 'ch1',
+          paragraphIndex: -5,
+          quoteStart: 0,
+          quoteEnd: 13,
+          createdAt: DateTime.utc(2026, 12, 7),
+        ),
+        paragraphs: paragraphs,
+        sameBook: false,
+      );
+      expect(belowRange?.paragraphIndex, 0);
+
+      // Past-end paragraphIndex searches downward from end -> picks 4.
+      final aboveRange = AnnotationMerge.place(
+        SharedAnnotation(
+          id: 'above-range',
+          kind: AnnotationKind.bookmark,
+          color: HighlightColor.amber,
+          note: null,
+          quote: 'Repeated line here.',
+          segmentId: 'ch1',
+          paragraphIndex: 99,
+          quoteStart: null,
+          quoteEnd: null,
+          createdAt: DateTime.utc(2026, 12, 7),
+        ),
+        paragraphs: paragraphs,
+        sameBook: false,
+      );
+      expect(aboveRange?.paragraphIndex, 4);
+    });
+
+    test('exact-offset check returns at once when given offsets match', () {
+      const p = 'whale one, whale two, whale three';
+      final secondStart = p.indexOf('whale', 6);
+      final secondEnd = secondStart + 'whale'.length;
+      final item = SharedAnnotation(
+        id: 'exact-hit',
+        kind: AnnotationKind.highlight,
+        color: HighlightColor.rose,
+        note: null,
+        quote: 'whale',
+        segmentId: 'ch1',
+        paragraphIndex: 1,
+        quoteStart: secondStart,
+        quoteEnd: secondEnd,
+        createdAt: DateTime.utc(2026, 12, 7),
+      );
+
+      final placed = AnnotationMerge.place(
+        item,
+        paragraphs: const ['whale zero', p, 'whale four'],
+        sameBook: true,
+      );
+      expect(identical(placed, item), isTrue);
+    });
+
+    test('large one-segment merge caches collapsed paragraphs and places off-by-one items', () {
+      final paragraphs = List<String>.generate(
+        600,
+        (i) => 'Paragraph number $i with unique marker token_$i and filler prose.',
+      );
+      final segments = [
+        TextSegment(
+          id: 'novel',
+          title: 'Novel',
+          text: paragraphs.join('\n\n'),
+        ),
+      ];
+      final incoming = <SharedAnnotation>[
+        for (var i = 0; i < 250; i++)
+          SharedAnnotation(
+            id: 'miss-$i',
+            kind: AnnotationKind.highlight,
+            color: HighlightColor.amber,
+            note: null,
+            quote: 'nonexistent phrase $i',
+            segmentId: 'novel',
+            paragraphIndex: i,
+            quoteStart: 0,
+            quoteEnd: 10,
+            createdAt: DateTime.utc(2026, 12, 7),
+          ),
+        for (var i = 0; i < 10; i++)
+          SharedAnnotation(
+            id: 'shift-$i',
+            kind: AnnotationKind.highlight,
+            color: HighlightColor.sage,
+            note: null,
+            quote: 'marker token_${i * 50 + 25}',
+            segmentId: 'novel',
+            paragraphIndex: i * 50 + 24, // off by 1
+            quoteStart: 0,
+            quoteEnd: 10,
+            createdAt: DateTime.utc(2026, 12, 7),
+          ),
+      ];
+
+      final plan = AnnotationMerge.plan(
+        incoming: SharedAnnotationList(incoming),
+        existing: const [],
+        segments: segments,
+        sameBook: false,
+      );
+      expect(
+        plan.summary,
+        const AnnotationImportSummary(added: 10, alreadyHere: 0, unplaced: 250),
+      );
+      for (var i = 0; i < 10; i++) {
+        expect(plan.additions[i].paragraphIndex, i * 50 + 25);
+      }
+    });
+
     test('counts line singular and plural forms match spec word-for-word', () {
       expect(
         const AnnotationImportSummary(
