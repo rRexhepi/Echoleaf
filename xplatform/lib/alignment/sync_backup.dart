@@ -229,12 +229,9 @@ class SyncBackup {
       final transcript = json['transcript'] as Map<String, dynamic>?;
       final progress = json['progress'] as Map<String, dynamic>?;
       final rawAnnotations = json['annotations'];
-      if (rawAnnotations != null && rawAnnotations is! List<dynamic>) {
-        throw const FormatException('Invalid sync backup data.');
-      }
-      final annotations = rawAnnotations == null
-          ? null
-          : SharedAnnotationList.fromJsonList(rawAnnotations as List<dynamic>);
+      final annotations = rawAnnotations is List<dynamic>
+          ? SharedAnnotationList.fromJsonList(rawAnnotations)
+          : null;
       return SyncBackup(
         createdAt: createdAt,
         app: (platform: platform, version: version),

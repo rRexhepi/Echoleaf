@@ -77,17 +77,16 @@ String formatSyncBackupRestoreNotice({
     return lines.join('\n');
   }
 
-  final hasSaveFailure =
-      (progressError != null && progressError.isNotEmpty) ||
-      (annotationError != null && annotationError.isNotEmpty);
-  if (!hasSaveFailure) {
+  final hasProgressFailure =
+      progressError != null && progressError.isNotEmpty;
+  if (!hasProgressFailure) {
     lines.add(
       transcriptCacheFailed
           ? 'Sync restored. The transcript could not be cached.'
           : 'Sync backup restored.',
     );
   }
-  if (progressError != null && progressError.isNotEmpty) {
+  if (hasProgressFailure) {
     lines.add(
       'Sync restored. Reading progress could not be saved. $progressError',
     );
@@ -105,9 +104,7 @@ String formatSyncBackupRestoreNotice({
     }
   }
   if (annotationError != null && annotationError.isNotEmpty) {
-    lines.add(
-      'Sync restored. Highlights and notes could not be saved. $annotationError',
-    );
+    lines.add('Highlights and notes could not be saved. $annotationError');
   } else if (annotationSummary != null) {
     lines.add(annotationSummary.message);
   } else if (annotationNotice != null && annotationNotice.isNotEmpty) {
@@ -1231,17 +1228,15 @@ class LibraryStore extends ChangeNotifier {
       fresh,
       clock: _clock,
     );
-    List<SharedAnnotation>? annotations;
-    if (annotationStore != null) {
-      await annotationStore.flushPendingWrites();
-      final sourceItems = annotationStore.isLoaded
-          ? annotationStore.items
-          : await AnnotationStore.readForBookBestEffort(storage, fresh.id);
-      annotations = SharedAnnotationFile.exportItems(
-        sourceItems,
-        fresh.segments,
-      );
-    }
+    await AnnotationStore.flushQueueFor(storage, fresh.id);
+    final sourceItems = await AnnotationStore.readForBookBestEffort(
+      storage,
+      fresh.id,
+    );
+    final annotations = SharedAnnotationFile.exportItems(
+      sourceItems,
+      fresh.segments,
+    );
     await alignment.exportSyncBackup(
       fresh,
       destination,
@@ -1278,14 +1273,12 @@ class LibraryStore extends ChangeNotifier {
       required bool sameBook,
     }) async {
       try {
-        final summary = annotationStore != null
-            ? await annotationStore.mergeImported(incoming, sameBook: sameBook)
-            : await AnnotationStore.mergeIntoBookOnDisk(
-                storage: storage,
-                book: targetBook,
-                incoming: incoming,
-                sameBook: sameBook,
-              );
+        final summary = await AnnotationStore.mergeIntoBookOnDisk(
+          storage: storage,
+          book: targetBook,
+          incoming: incoming,
+          sameBook: sameBook,
+        );
         return (summary: summary, error: null);
       } on FormatException catch (error) {
         return (summary: null, error: error.message);

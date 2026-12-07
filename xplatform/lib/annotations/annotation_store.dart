@@ -10,17 +10,28 @@ import 'annotation_types.dart';
 
 /// One-file-per-book annotations store. Lives at
 /// `<bookDir>/annotations.json`. Loaded into memory on first use and written
-/// atomically through a serialized per-store write queue.
+/// atomically through a per-book serialized write queue shared across all
+/// store instances and sync backup merges.
 class AnnotationStore extends ChangeNotifier {
+  static final Map<String, Future<void>> _bookQueues = {};
+  static final Map<String, Set<AnnotationStore>> _activeStores = {};
+
   final LibraryStorage storage;
   final StoredBook book;
+  @visibleForTesting
+  final Future<void> Function(File file, Object value)? writeJsonOverride;
   final List<Annotation> _items = [];
   bool _loaded = false;
   bool _corruptOnLoad = false;
+  bool _disposed = false;
   int _revision = 0;
-  Future<void>? _pendingWrite;
+  String? _registeredPath;
 
-  AnnotationStore({required this.storage, required this.book});
+  AnnotationStore({
+    required this.storage,
+    required this.book,
+    this.writeJsonOverride,
+  });
 
   bool get isLoaded => _loaded;
   bool get hasCorruptFile => _corruptOnLoad;
@@ -36,7 +47,29 @@ class AnnotationStore extends ChangeNotifier {
       )
       .toList();
 
-  Future<File> _file() => annotationsFileFor(storage, book.id);
+  Future<File> _file() async {
+    final f = await annotationsFileFor(storage, book.id);
+    _registerPath(f.path);
+    return f;
+  }
+
+  void _registerPath(String path) {
+    if (_disposed || _registeredPath == path) return;
+    _unregisterPath();
+    _registeredPath = path;
+    _activeStores.putIfAbsent(path, () => <AnnotationStore>{}).add(this);
+  }
+
+  void _unregisterPath() {
+    final path = _registeredPath;
+    if (path == null) return;
+    _registeredPath = null;
+    final set = _activeStores[path];
+    if (set != null) {
+      set.remove(this);
+      if (set.isEmpty) _activeStores.remove(path);
+    }
+  }
 
   static Future<File> annotationsFileFor(
     LibraryStorage storage,
@@ -44,6 +77,35 @@ class AnnotationStore extends ChangeNotifier {
   ) async {
     final dir = await storage.bookDir(bookId);
     return File('${dir.path}/annotations.json');
+  }
+
+  static Future<T> _queueForPath<T>(
+    String path,
+    Future<T> Function() action,
+  ) async {
+    final previous = _bookQueues[path];
+    final run = () async {
+      await previous;
+      return action();
+    }();
+    final tail = run.then<void>((_) {}, onError: (Object _) {});
+    _bookQueues[path] = tail;
+    try {
+      return await run;
+    } finally {
+      if (identical(_bookQueues[path], tail)) _bookQueues.remove(path);
+    }
+  }
+
+  /// Waits for all queued annotation disk writes for [bookId] to finish.
+  static Future<void> flushQueueFor(
+    LibraryStorage storage,
+    String bookId,
+  ) async {
+    final f = await annotationsFileFor(storage, bookId);
+    while (_bookQueues[f.path] != null) {
+      await _bookQueues[f.path];
+    }
   }
 
   /// Parses `<bookDir>/annotations.json` strictly, returning an empty list
@@ -94,58 +156,88 @@ class AnnotationStore extends ChangeNotifier {
     }
   }
 
-  /// Merges [incoming] into `<bookDir>/annotations.json` directly on disk
-  /// without ever overwriting a corrupt file.
+  static void _broadcastExternalAdditions(
+    String path,
+    List<Annotation> additions,
+  ) {
+    final stores = _activeStores[path];
+    if (stores == null || stores.isEmpty || additions.isEmpty) return;
+    for (final store in List<AnnotationStore>.of(stores)) {
+      if (store._disposed) continue;
+      store._applyExternalAdditions(additions);
+    }
+  }
+
+  void _applyExternalAdditions(List<Annotation> additions) {
+    var addedAny = false;
+    final existingIds = {for (final a in _items) a.id};
+    for (final a in additions) {
+      if (existingIds.add(a.id)) {
+        _items.add(a);
+        addedAny = true;
+      }
+    }
+    if (addedAny) {
+      _corruptOnLoad = false;
+      _revision++;
+      notifyListeners();
+    }
+  }
+
+  /// Merges [incoming] into `<bookDir>/annotations.json` inside the shared
+  /// per-book write queue using the on-disk file as the authoritative baseline,
+  /// without ever overwriting a corrupt file, and refreshes every live
+  /// [AnnotationStore] open for this book.
   static Future<AnnotationImportSummary> mergeIntoBookOnDisk({
     required LibraryStorage storage,
     required StoredBook book,
     required SharedAnnotationList incoming,
     required bool sameBook,
+    Future<void> Function(File file, Object value)? writeJsonOverride,
   }) async {
     final file = await annotationsFileFor(storage, book.id);
-    final existing = await readFileStrict(file);
-    final plan = AnnotationMerge.plan(
-      incoming: incoming,
-      existing: existing,
-      segments: book.segments,
-      sameBook: sameBook,
-    );
-    if (plan.additions.isNotEmpty) {
-      final combined = <Annotation>[
-        ...existing,
-        for (final added in plan.additions) added.toAnnotation(),
-      ];
-      await writeJsonFileAtomically(
-        file,
-        combined.map((a) => a.toJson()).toList(growable: false),
+    return _queueForPath(file.path, () async {
+      final List<Annotation> baseline;
+      try {
+        baseline = await readFileStrict(file);
+      } on FormatException {
+        final stores = _activeStores[file.path];
+        if (stores != null) {
+          for (final s in stores) {
+            s._corruptOnLoad = true;
+          }
+        }
+        throw const FormatException(
+          'Could not save annotations because the existing annotations file is unreadable.',
+        );
+      }
+      final plan = AnnotationMerge.plan(
+        incoming: incoming,
+        existing: baseline,
+        segments: book.segments,
+        sameBook: sameBook,
       );
-    }
-    return plan.summary;
+      if (plan.additions.isNotEmpty) {
+        final additions = [
+          for (final item in plan.additions) item.toAnnotation(),
+        ];
+        final combined = <Annotation>[...baseline, ...additions];
+        final writer = writeJsonOverride ?? writeJsonFileAtomically;
+        await writer(
+          file,
+          combined.map((a) => a.toJson()).toList(growable: false),
+        );
+        _broadcastExternalAdditions(file.path, additions);
+      }
+      return plan.summary;
+    });
   }
 
-  Future<void> flushPendingWrites() async {
-    while (_pendingWrite != null) {
-      await _pendingWrite;
-    }
-  }
-
-  Future<T> _queueWrite<T>(Future<T> Function() action) async {
-    final previous = _pendingWrite;
-    final run = () async {
-      await previous;
-      return action();
-    }();
-    final tail = run.then<void>((_) {}, onError: (Object _) {});
-    _pendingWrite = tail;
-    try {
-      return await run;
-    } finally {
-      if (identical(_pendingWrite, tail)) _pendingWrite = null;
-    }
-  }
+  Future<void> flushPendingWrites() => flushQueueFor(storage, book.id);
 
   Future<void> load() async {
     final f = await _file();
+    if (_disposed) return;
     if (!f.existsSync()) {
       _corruptOnLoad = false;
       _loaded = true;
@@ -155,13 +247,16 @@ class AnnotationStore extends ChangeNotifier {
     }
     try {
       final parsed = await readFileStrict(f);
+      if (_disposed) return;
       _items
         ..clear()
         ..addAll(parsed);
       _corruptOnLoad = false;
     } catch (_) {
+      if (_disposed) return;
       // Corrupt store — start empty in memory rather than refusing to open the
-      // book, while remembering the file is corrupt so imports never overwrite it.
+      // book, while remembering the file is corrupt so imports never overwrite
+      // it and a user edit renames it aside first.
       _corruptOnLoad = true;
     }
     _loaded = true;
@@ -171,81 +266,50 @@ class AnnotationStore extends ChangeNotifier {
 
   Future<void> reload() async {
     await flushPendingWrites();
-    await load();
+    if (!_disposed) await load();
   }
 
-  Future<void> _save() => _queueWrite(() async {
-    final f = await _file();
-    await writeJsonFileAtomically(
-      f,
-      _items.map((a) => a.toJson()).toList(growable: false),
-    );
+  Future<void> _preserveCorruptFileIfNeeded(File file) async {
+    if (!_corruptOnLoad || !file.existsSync()) return;
+    var backup = File('${file.parent.path}/annotations.json.corrupt');
+    if (backup.existsSync()) {
+      backup = File(
+        '${file.parent.path}/annotations.json.corrupt.${DateTime.now().toUtc().millisecondsSinceEpoch}',
+      );
+    }
+    await file.rename(backup.path);
     _corruptOnLoad = false;
-  });
+  }
 
-  /// Merges [incoming] annotations into this store and persists atomically.
-  ///
-  /// Refuses to overwrite a corrupt `annotations.json` on disk. Existing items
-  /// are never modified or deleted.
+  Future<void> _save() async {
+    final f = await _file();
+    await _queueForPath(f.path, () async {
+      await _preserveCorruptFileIfNeeded(f);
+      final writer = writeJsonOverride ?? writeJsonFileAtomically;
+      await writer(
+        f,
+        _items.map((a) => a.toJson()).toList(growable: false),
+      );
+      _corruptOnLoad = false;
+    });
+  }
+
+  /// Merges [incoming] annotations against the authoritative on-disk file
+  /// inside the shared per-book queue, persists atomically, and appends the
+  /// additions to the live list (preserving any concurrent edits).
   Future<AnnotationImportSummary> mergeImported(
     SharedAnnotationList incoming, {
     required bool sameBook,
-  }) => _queueWrite(() async {
-    if (_corruptOnLoad) {
-      throw const FormatException(
-        'Could not save annotations because the existing annotations file is unreadable.',
-      );
-    }
-    final f = await _file();
-    final List<Annotation> baseline;
-    if (f.existsSync()) {
-      try {
-        baseline = await readFileStrict(f);
-      } on FormatException {
-        _corruptOnLoad = true;
-        throw const FormatException(
-          'Could not save annotations because the existing annotations file is unreadable.',
-        );
-      }
-      if (!_loaded) {
-        _items
-          ..clear()
-          ..addAll(baseline);
-        _loaded = true;
-      }
-    } else {
-      if (!_loaded) _loaded = true;
-      baseline = _items;
-    }
-
-    // Merge against both in-memory items and validated on-disk items.
-    final existing = _items.isEmpty && baseline.isNotEmpty ? baseline : _items;
-    final plan = AnnotationMerge.plan(
+  }) async {
+    await _file();
+    return mergeIntoBookOnDisk(
+      storage: storage,
+      book: book,
       incoming: incoming,
-      existing: existing,
-      segments: book.segments,
       sameBook: sameBook,
+      writeJsonOverride: writeJsonOverride,
     );
-    if (plan.additions.isEmpty) {
-      return plan.summary;
-    }
-
-    final additions = [
-      for (final item in plan.additions) item.toAnnotation(),
-    ];
-    final combined = <Annotation>[...existing, ...additions];
-    await writeJsonFileAtomically(
-      f,
-      combined.map((a) => a.toJson()).toList(growable: false),
-    );
-    _corruptOnLoad = false;
-    _items
-      ..clear()
-      ..addAll(combined);
-    _revision++;
-    notifyListeners();
-    return plan.summary;
-  });
+  }
 
   Future<Annotation> add(Annotation a) async {
     _items.add(a);
@@ -278,5 +342,12 @@ class AnnotationStore extends ChangeNotifier {
     _revision++;
     notifyListeners();
     await _save();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _unregisterPath();
+    super.dispose();
   }
 }
