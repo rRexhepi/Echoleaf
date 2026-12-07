@@ -41,6 +41,11 @@ class AudioSheet extends StatelessWidget {
     final chipBg = colors.canvasCool;
 
     final isShortViewport = MediaQuery.sizeOf(context).height < 500;
+    final handleGap = isShortViewport ? 10.0 : 18.0;
+    final authorGap = isShortViewport ? 8.0 : 22.0;
+    final transportGap = isShortViewport ? 8.0 : 14.0;
+    final pillsGap = isShortViewport ? 12.0 : 22.0;
+    final bottomGap = isShortViewport ? 12.0 : 24.0;
 
     return Theme(
       data: buildReaderThemeData(
@@ -48,11 +53,12 @@ class AudioSheet extends StatelessWidget {
         platform: Theme.of(context).platform,
       ),
       child: DraggableScrollableSheet(
-      initialChildSize: isShortViewport ? 0.78 : 0.55,
+      initialChildSize: isShortViewport ? 0.88 : 0.55,
       minChildSize: 0.40,
-      maxChildSize: 0.90,
+      maxChildSize: isShortViewport ? 0.96 : 0.90,
       expand: false,
       builder: (_, scroll) => Container(
+        key: const ValueKey<String>('reader_audio_sheet_surface'),
         decoration: BoxDecoration(
           color: bg,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
@@ -80,7 +86,7 @@ class AudioSheet extends StatelessWidget {
                       borderRadius: BorderRadius.circular(2),
                     ),
                   ),
-                  const SizedBox(height: 18),
+                  SizedBox(height: handleGap),
                   Text(
                     book.title,
                     maxLines: 1,
@@ -98,7 +104,7 @@ class AudioSheet extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: muted, fontSize: 12),
                   ),
-                  const SizedBox(height: 22),
+                  SizedBox(height: authorGap),
                   SliderTheme(
                     data: SliderTheme.of(context).copyWith(
                       activeTrackColor: accent,
@@ -127,7 +133,7 @@ class AudioSheet extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  SizedBox(height: transportGap),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                     children: [
@@ -154,7 +160,7 @@ class AudioSheet extends StatelessWidget {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 22),
+                  SizedBox(height: pillsGap),
                   Wrap(
                     spacing: 10,
                     runSpacing: 8,
@@ -186,7 +192,7 @@ class AudioSheet extends StatelessWidget {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 24),
+                  SizedBox(height: bottomGap),
                 ],
               ),
             );

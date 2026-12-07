@@ -12,7 +12,6 @@ class AppScaffold extends StatelessWidget {
   final Widget body;
   final Widget? primaryAction;
   final Widget? bottomBar;
-  @visibleForTesting
   final bool? mobileFormFactorOverride;
 
   const AppScaffold({
@@ -21,7 +20,7 @@ class AppScaffold extends StatelessWidget {
     required this.body,
     this.primaryAction,
     this.bottomBar,
-    @visibleForTesting this.mobileFormFactorOverride,
+    this.mobileFormFactorOverride,
   });
 
   @override
@@ -31,7 +30,7 @@ class AppScaffold extends StatelessWidget {
       return Scaffold(
         backgroundColor: colors.canvas,
         appBar: header,
-        body: SafeArea(top: false, child: body),
+        body: SafeArea(top: false, bottom: false, child: body),
         floatingActionButton: primaryAction,
         bottomNavigationBar: bottomBar,
       );

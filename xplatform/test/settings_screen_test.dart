@@ -43,6 +43,7 @@ Widget _buildTestSettings({
   String? appVersion = '0.2.2',
   AppVersionLoader? appVersionLoader,
   AlignmentModelDownloadedChecker? modelDownloadedChecker,
+  bool? mobileFormFactorOverride,
 }) {
   return MaterialApp(
     theme: buildTheme(Brightness.light),
@@ -67,6 +68,7 @@ Widget _buildTestSettings({
       appVersionLoader: appVersionLoader,
       modelDownloadedChecker:
           modelDownloadedChecker ?? (_) async => false,
+      mobileFormFactorOverride: mobileFormFactorOverride,
     ),
   );
 }
@@ -1106,6 +1108,58 @@ void main() {
           await tester.tap(find.byTooltip('Back'));
           await tester.pumpAndSettle();
         }
+      },
+    );
+
+    testWidgets(
+      'mobile Settings list clears side cutouts without doubling a 48 bottom inset',
+      (tester) async {
+        const viewportSize = Size(448, 320);
+        const insets = EdgeInsets.fromLTRB(32, 24, 32, 48);
+        tester.view.physicalSize = viewportSize;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(
+              size: viewportSize,
+              padding: insets,
+              viewPadding: insets,
+            ),
+            child: _buildTestSettings(
+              supportsSwipeToFlip: false,
+              mobileFormFactorOverride: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Scrollable list fills to the bottom edge (no dead strip) while
+        // clearing left/right display cutouts.
+        final listRect = tester.getRect(find.byType(ListView));
+        expect(listRect.left, greaterThanOrEqualTo(insets.left));
+        expect(
+          listRect.right,
+          lessThanOrEqualTo(viewportSize.width - insets.right),
+        );
+        expect(listRect.bottom, viewportSize.height);
+
+        // Scroll to the end of the folder list and check that About has only a
+        // single 16 + 48 = 64 bottom padding (not doubled to 112).
+        final scrollable = tester.state<ScrollableState>(
+          find.byType(Scrollable).first,
+        );
+        scrollable.position.jumpTo(scrollable.position.maxScrollExtent);
+        await tester.pumpAndSettle();
+
+        final aboutTile = find.ancestor(
+          of: find.text('About'),
+          matching: find.byType(AppFolderTile),
+        );
+        final aboutRect = tester.getRect(aboutTile);
+        final trailingSpace = viewportSize.height - aboutRect.bottom;
+        expect(trailingSpace, closeTo(64.0, 1.0));
       },
     );
   });

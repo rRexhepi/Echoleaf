@@ -7,12 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart' as ja;
 import 'package:ink_and_echo/alignment/alignment_types.dart';
-import 'package:ink_and_echo/annotations/annotation_store.dart';
 import 'package:ink_and_echo/audio/audio_coordinator.dart';
 import 'package:ink_and_echo/audio/audio_player.dart';
 import 'package:ink_and_echo/main.dart' show activeReadAlongMode;
 import 'package:ink_and_echo/persistence/library_storage.dart';
-import 'package:ink_and_echo/reader/audio_sheet.dart';
 import 'package:ink_and_echo/reader/curl_page_view.dart';
 import 'package:ink_and_echo/reader/page_turn_mode.dart';
 import 'package:ink_and_echo/reader/read_along_tracker.dart';
@@ -1258,29 +1256,23 @@ void main() {
   );
 
   testWidgets(
-    'AudioSheet, chapter sheet, and mobile AppScaffold respect landscape cutout and nav bar safe areas',
+    'reader audio sheet, chapter sheet, and mobile AppScaffold respect cutout and nav bar safe areas',
     (tester) async {
       const landscapeSize = Size(997, 448);
-      const cutoutInsets = EdgeInsets.fromLTRB(32, 24, 32, 24);
+      const landscapeInsets = EdgeInsets.fromLTRB(32, 24, 32, 24);
       tester.view.physicalSize = landscapeSize;
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      final player = _FakePlayer();
-      final book = _makeBook(withAudio: true);
-      final annotations = AnnotationStore(
-        storage: _InMemoryStorage(),
-        book: book,
-      );
-      addTearDown(player.dispose);
 
-      // 1. Mobile AppScaffold body clears left/right cutouts and bottom nav bar.
+      // 1. Mobile AppScaffold clears left/right cutouts while allowing lists to
+      // scroll edge-to-edge under the bottom gesture bar (no double bottom inset).
       await tester.pumpWidget(
         MediaQuery(
           data: const MediaQueryData(
             size: landscapeSize,
-            padding: cutoutInsets,
-            viewPadding: cutoutInsets,
+            padding: landscapeInsets,
+            viewPadding: landscapeInsets,
           ),
           child: MaterialApp(
             theme: buildTheme(Brightness.light),
@@ -1298,86 +1290,193 @@ void main() {
       final bodyRect = tester.getRect(
         find.byKey(const ValueKey<String>('mobile-body-probe')),
       );
-      expect(bodyRect.left, greaterThanOrEqualTo(cutoutInsets.left));
+      expect(bodyRect.left, greaterThanOrEqualTo(landscapeInsets.left));
       expect(
         bodyRect.right,
-        lessThanOrEqualTo(landscapeSize.width - cutoutInsets.right),
+        lessThanOrEqualTo(landscapeSize.width - landscapeInsets.right),
       );
-      expect(
-        bodyRect.bottom,
-        lessThanOrEqualTo(landscapeSize.height - cutoutInsets.bottom),
-      );
+      expect(bodyRect.bottom, landscapeSize.height);
 
-      // 2. AudioSheet and showReaderChapterSheet stay inside safe area in landscape.
-      late BuildContext hostContext;
+      // Build a multi-chapter book with attached audio opened via ReaderScreen.
+      final manyChapterBook = StoredBook(
+        id: 'many-chapters',
+        title: 'The Selfish Giant',
+        author: 'Oscar Wilde',
+        segments: [
+          for (var i = 1; i <= 20; i++)
+            TextSegment(
+              id: 'ch$i',
+              title: 'Chapter $i',
+              text:
+                  'Every afternoon, as they were coming from school, the '
+                  'children used to go and play in the Giant’s garden.',
+            ),
+        ],
+        audioPath: '/virtual/selfish-giant/demo.m4b',
+        addedAt: DateTime.utc(2026, 12, 1),
+      );
+      final storage = _InMemoryStorage();
+      await storage.save(manyChapterBook);
+      final store = LibraryStore(storage: storage);
+      await store.ensureLoaded();
+      final player = _FakePlayer();
+      addTearDown(() {
+        store.dispose();
+        player.dispose();
+      });
+
+      // 2. On Pixel landscape (997x448), opening AudioSheet through ReaderScreen
+      // shows the speed, Sleep, and Align pills completely without clipping on open.
       await tester.pumpWidget(
         MediaQuery(
           data: const MediaQueryData(
             size: landscapeSize,
-            padding: cutoutInsets,
-            viewPadding: cutoutInsets,
+            padding: landscapeInsets,
+            viewPadding: landscapeInsets,
           ),
           child: MaterialApp(
-            theme: buildReaderThemeData(ReaderPalette.paper),
-            home: Builder(
-              builder: (ctx) {
-                hostContext = ctx;
-                return const Scaffold(body: SizedBox.expand());
-              },
+            theme: buildTheme(Brightness.light).copyWith(
+              platform: TargetPlatform.android,
+            ),
+            home: ReaderScreen(
+              store: store,
+              book: manyChapterBook,
+              player: player,
+              pageTurnMode: PageTurnMode.none,
+              wordsPerPageOverride: 100,
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
+      await _tapPageSurface(tester);
+      await tester.tap(find.byTooltip('More options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Audio controls'));
+      await tester.pumpAndSettle();
 
-      unawaited(
-        showModalBottomSheet<void>(
-          context: hostContext,
-          backgroundColor: Colors.transparent,
-          isScrollControlled: true,
-          useSafeArea: true,
-          builder: (_) => AudioSheet(
-            player: player,
-            book: book,
-            hasAlignment: false,
-            isAligning: false,
-            palette: ReaderPalette.paper,
-            onAlign: () {},
+      final audioSurface = find.byKey(
+        const ValueKey<String>('reader_audio_sheet_surface'),
+      );
+      expect(audioSurface, findsOneWidget);
+      final openLimitBottom = landscapeSize.height - landscapeInsets.bottom;
+      for (final label in const ['1.0x', 'Sleep', 'Align']) {
+        final pillRect = tester.getRect(
+          find.descendant(of: audioSurface, matching: find.text(label)),
+        );
+        expect(
+          pillRect.bottom,
+          lessThanOrEqualTo(openLimitBottom),
+          reason: '$label pill must be fully visible above nav bar on landscape open',
+        );
+      }
+
+      // 3. With tall top cutout (56 dp), side cutouts (48 dp), and a large
+      // bottom inset (80 dp) in a mobile-width viewport, opening AudioSheet and
+      // showReaderChapterSheet through ReaderScreen keeps their top edges clear
+      // of padding.top, side content clear of left/right cutouts, and
+      // scrolled-to-end controls clear of the 80 dp bottom inset.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      const narrowShortSize = Size(448, 448);
+      const largeInsets = EdgeInsets.fromLTRB(48, 56, 48, 80);
+      tester.view.physicalSize = narrowShortSize;
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: narrowShortSize,
+            padding: largeInsets,
+            viewPadding: largeInsets,
+          ),
+          child: MaterialApp(
+            theme: buildTheme(Brightness.light).copyWith(
+              platform: TargetPlatform.android,
+            ),
+            home: ReaderScreen(
+              store: store,
+              book: manyChapterBook,
+              player: player,
+              pageTurnMode: PageTurnMode.none,
+              wordsPerPageOverride: 100,
+            ),
           ),
         ),
       );
       await tester.pumpAndSettle();
-      final playButtonRect = tester.getRect(find.byIcon(Icons.play_arrow));
-      expect(
-        playButtonRect.bottom,
-        lessThanOrEqualTo(landscapeSize.height - cutoutInsets.bottom),
-      );
-      final sheetScrollRect = tester.getRect(find.byType(SingleChildScrollView));
-      expect(sheetScrollRect.left, greaterThanOrEqualTo(cutoutInsets.left));
-      expect(
-        sheetScrollRect.right,
-        lessThanOrEqualTo(landscapeSize.width - cutoutInsets.right),
-      );
-      Navigator.of(hostContext).pop();
+      await _tapPageSurface(tester);
+
+      // Open AudioSheet via ReaderScreen overflow menu, drag to max height,
+      // and scroll to the end.
+      await tester.tap(find.byTooltip('More options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Audio controls'));
       await tester.pumpAndSettle();
 
-      unawaited(
-        showReaderChapterSheet(
-          context: hostContext,
-          book: book,
-          annotations: annotations,
-          currentSegmentIndex: 0,
-          palette: ReaderPalette.paper,
-          onPickChapter: (_) {},
-        ),
+      await tester.drag(
+        find.descendant(of: audioSurface, matching: find.text('The Selfish Giant')),
+        const Offset(0, -300),
       );
       await tester.pumpAndSettle();
-      final chaptersSurface = tester.getRect(
-        find.byKey(const ValueKey<String>('reader_chapters_sheet_surface')),
+      final audioSheetRect = tester.getRect(audioSurface);
+      expect(audioSheetRect.top, greaterThanOrEqualTo(largeInsets.top));
+
+      final audioScroll = tester.state<ScrollableState>(
+        find.descendant(of: audioSurface, matching: find.byType(Scrollable)),
       );
-      expect(chaptersSurface.top, greaterThanOrEqualTo(cutoutInsets.top));
-      final chapterTitleRect = tester.getRect(find.text('CHAPTERS'));
-      expect(chapterTitleRect.left, greaterThanOrEqualTo(cutoutInsets.left));
+      audioScroll.position.jumpTo(audioScroll.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+
+      final alignPillRect = tester.getRect(
+        find.descendant(of: audioSurface, matching: find.text('Align')),
+      );
+      expect(
+        alignPillRect.bottom,
+        lessThanOrEqualTo(narrowShortSize.height - largeInsets.bottom),
+      );
+
+      // Dismiss AudioSheet and open chapter sheet via ReaderScreen Contents button.
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(audioSurface, findsNothing);
+
+      await tester.tap(find.byTooltip('Contents'));
+      await tester.pumpAndSettle();
+
+      final chaptersSurface = find.byKey(
+        const ValueKey<String>('reader_chapters_sheet_surface'),
+      );
+      expect(chaptersSurface, findsOneWidget);
+      // Drag the chapter sheet up to maxChildSize and scroll to Chapter 20.
+      await tester.drag(
+        find.descendant(of: chaptersSurface, matching: find.text('CHAPTERS')),
+        const Offset(0, -300),
+      );
+      await tester.pumpAndSettle();
+      final chaptersRect = tester.getRect(chaptersSurface);
+      expect(chaptersRect.top, greaterThanOrEqualTo(largeInsets.top));
+      final chaptersLabelRect = tester.getRect(
+        find.descendant(of: chaptersSurface, matching: find.text('CHAPTERS')),
+      );
+      expect(chaptersLabelRect.left, greaterThanOrEqualTo(largeInsets.left));
+
+      final chapterScroll = tester.state<ScrollableState>(
+        find.descendant(of: chaptersSurface, matching: find.byType(Scrollable)),
+      );
+      chapterScroll.position.jumpTo(chapterScroll.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+
+      final lastChapterRect = tester.getRect(
+        find.descendant(
+          of: chaptersSurface,
+          matching: find.text('Chapter 20'),
+        ),
+      );
+      expect(
+        lastChapterRect.bottom,
+        lessThanOrEqualTo(narrowShortSize.height - largeInsets.bottom),
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 }
