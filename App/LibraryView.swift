@@ -992,13 +992,14 @@ private struct BookCard: View {
             ($0 ^ UInt64($1)) &* 1_099_511_628_211
         }
         let hue = Double(digest % 360)
+        let colors = theme.readerPalette.map { [$0.chrome, $0.paper] } ?? [
+            Color(hue: hue / 360, saturation: 0.35, brightness: 0.45),
+            Color(hue: hue / 360, saturation: 0.45, brightness: 0.30)
+        ]
         return GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 LinearGradient(
-                    colors: [
-                        Color(hue: hue / 360, saturation: 0.35, brightness: 0.45),
-                        Color(hue: hue / 360, saturation: 0.45, brightness: 0.30),
-                    ],
+                    colors: colors,
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
@@ -1006,13 +1007,13 @@ private struct BookCard: View {
                     Text(book.title)
                         .font(.system(size: 14, design: .serif))
                         .fontWeight(.semibold)
-                        .foregroundStyle(Color.white.opacity(0.95))
+                        .foregroundStyle(theme.readerPalette?.ink ?? Color.white.opacity(0.95))
                         .lineLimit(3)
                     Spacer()
                     Text(book.author)
                         .font(.system(size: 9, design: .serif))
                         .italic()
-                        .foregroundStyle(Color.white.opacity(0.75))
+                        .foregroundStyle(theme.readerPalette?.muted ?? Color.white.opacity(0.75))
                         .lineLimit(1)
                 }
                 .padding(14)

@@ -31,6 +31,7 @@ struct AppTheme {
     var accent: Color { readerPalette?.accent ?? Theme.accent }
     var onAccent: Color { readerPalette?.onAccent ?? Theme.onAccent }
     var warning: Color { readerPalette?.accent ?? Theme.warning }
+    var primary: AnyShapeStyle { readerPalette.map { AnyShapeStyle($0.ink) } ?? AnyShapeStyle(.primary) }
     var secondary: AnyShapeStyle { readerPalette.map { AnyShapeStyle($0.muted) } ?? AnyShapeStyle(.secondary) }
 }
 
@@ -152,23 +153,32 @@ extension View {
     func appListSurface(_ theme: AppTheme) -> some View {
         scrollContentBackground(theme.readerPalette == nil ? .automatic : .hidden)
             .background { theme.readerPalette?.paper.ignoresSafeArea() }
-            .foregroundStyle(theme.readerPalette.map { AnyShapeStyle($0.ink) } ?? AnyShapeStyle(.primary))
+            .foregroundStyle(theme.primary)
     }
 
-    func appListRows(_ theme: AppTheme) -> some View {
-        listRowBackground(theme.readerPalette?.chrome)
+    func appListRows(_ theme: AppTheme, selected: Bool = false) -> some View {
+        listRowBackground(selected ? theme.readerPalette?.accent : theme.readerPalette?.chrome)
             .listRowSeparatorTint(theme.readerPalette?.line)
             .listSectionSeparatorTint(theme.readerPalette?.line)
     }
 
     func appNavigationBar(_ theme: AppTheme) -> some View {
-        toolbarBackground(theme.readerPalette.map { AnyShapeStyle($0.paper) } ?? AnyShapeStyle(.bar), for: .navigationBar)
-            .toolbarBackground(theme.readerPalette == nil ? .automatic : .visible, for: .navigationBar)
-            .toolbarColorScheme(theme.readerPalette?.colorScheme, for: .navigationBar)
+        background {
+            if let palette = theme.readerPalette {
+                Color.clear
+                    .toolbarBackground(palette.paper, for: .navigationBar)
+                    .toolbarBackground(.visible, for: .navigationBar)
+                    .toolbarColorScheme(palette.colorScheme, for: .navigationBar)
+            }
+        }
     }
 
     func appPresentationSurface(_ theme: AppTheme) -> some View {
-        tint(theme.readerPalette?.accent)
-            .presentationBackground(theme.readerPalette.map { AnyShapeStyle($0.paper) } ?? AnyShapeStyle(.regularMaterial))
+        background {
+            if let palette = theme.readerPalette {
+                palette.paper.ignoresSafeArea()
+                    .presentationBackground(palette.paper)
+            }
+        }
     }
 }

@@ -171,8 +171,9 @@ struct SettingsView: View {
     private var splitNavigation: some View {
         NavigationSplitView(columnVisibility: .constant(.all)) {
             List(selection: $wideSelection) {
-                folderLinks
+                folderLinks(selected: wideSelection ?? .appearance)
             }
+            .accessibilityIdentifier("settings.root")
             .appListSurface(appTheme)
             .appNavigationBar(appTheme)
             .navigationTitle("Settings")
@@ -190,8 +191,9 @@ struct SettingsView: View {
     private var stackNavigation: some View {
         NavigationStack(path: $path) {
             List {
-                folderLinks
+                folderLinks()
             }
+            .accessibilityIdentifier("settings.root")
             .listStyle(.insetGrouped)
             .appListSurface(appTheme)
             .appNavigationBar(appTheme)
@@ -206,30 +208,32 @@ struct SettingsView: View {
         }
     }
 
-    private var folderLinks: some View {
+    private func folderLinks(selected: SettingsFolder? = nil) -> some View {
         ForEach(SettingsFolder.allCases, id: \.self) { folder in
             let values = summary(for: folder)
+            let selectedInk = selected == folder ? appTheme.readerPalette?.onAccent : nil
             NavigationLink(value: folder) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Image(systemName: folder.icon)
                         .font(.body)
                         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                         .frame(width: 24)
-                        .foregroundStyle(appTheme.accent)
+                        .foregroundStyle(selectedInk ?? appTheme.accent)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(folder.title)
+                            .foregroundStyle(selectedInk.map { AnyShapeStyle($0) } ?? appTheme.primary)
                         if !values.isEmpty {
                             Text(values.joined(separator: " · "))
                                 .font(.subheadline)
-                                .foregroundStyle(appTheme.secondary)
+                                .foregroundStyle(selectedInk.map { AnyShapeStyle($0) } ?? appTheme.secondary)
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.vertical, 2)
             }
-            .appListRows(appTheme)
+            .appListRows(appTheme, selected: selected == folder)
             .accessibilityLabel(folder.title)
             .accessibilityValue(values.joined(separator: ", "))
             .accessibilityIdentifier("settings.folder.\(folder.rawValue)")
@@ -257,6 +261,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .accessibilityIdentifier("settings.page.\(folder.rawValue)")
         .appListSurface(appTheme)
         .appNavigationBar(appTheme)
         .tint(appTheme.accent)
@@ -496,6 +501,7 @@ private struct FontLicencesView: View {
             }
         }
         .appPresentationSurface(appTheme)
+        .tint(appTheme.readerPalette?.accent)
         .frame(idealWidth: 540, idealHeight: 520)
     }
 
@@ -541,16 +547,19 @@ private struct TipJarSheet: View {
                         .textCase(nil)
                         .foregroundStyle(appTheme.secondary)
                 } footer: {
-                    switch feedback {
-                    case .thankYou:
-                        Text("Thank you for your tip!")
-                    case .pending:
-                        Text("Your tip is pending and will complete once approved.")
-                    case .failed:
-                        Text("We couldn’t confirm your tip.")
-                    case nil:
-                        EmptyView()
+                    Group {
+                        switch feedback {
+                        case .thankYou:
+                            Text("Thank you for your tip!")
+                        case .pending:
+                            Text("Your tip is pending and will complete once approved.")
+                        case .failed:
+                            Text("We couldn’t confirm your tip.")
+                        case nil:
+                            EmptyView()
+                        }
                     }
+                    .foregroundStyle(appTheme.secondary)
                 }
             }
             .formStyle(.grouped)

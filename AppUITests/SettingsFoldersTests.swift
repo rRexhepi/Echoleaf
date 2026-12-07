@@ -6,6 +6,7 @@ final class SettingsFoldersTests: XCTestCase {
     private struct ThemeFixture: Decodable {
         struct Palette: Decodable {
             let background: String
+            let accent: String
         }
 
         struct Custom: Decodable {
@@ -28,14 +29,17 @@ final class SettingsFoldersTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testLibraryAndSettingsUseMidnightBlueAndCustomReadingPaper() throws {
-        try requirePhone()
+    func testLibraryAndSettingsUseTheReadingPalette() throws {
+        let wide = UIDevice.current.userInterfaceIdiom == .pad
+        XCUIDevice.shared.orientation = wide ? .landscapeLeft : .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reader-themes", withExtension: "json"))
         let fixture = try JSONDecoder().decode(ThemeFixture.self, from: Data(contentsOf: url))
         let midnight = try XCTUnwrap(fixture.palettes["midnight"])
+        let sage = try XCTUnwrap(fixture.palettes["sage"])
         let custom = try XCTUnwrap(fixture.custom.examples.first { $0.name == "light page with accent override" })
 
-        for (theme, palette) in [("midnight", midnight), ("custom", custom.palette)] {
+        for (theme, palette) in [("midnight", midnight), ("sage", sage), ("custom", custom.palette)] {
             app.launchArguments = [
                 "-inkandecho.hasCompletedOnboarding", "YES",
                 "-inkandecho.lastOpenedBookID", "none",
@@ -47,17 +51,59 @@ final class SettingsFoldersTests: XCTestCase {
 
             let paper = try XCTUnwrap(Int(palette.background.prefix(6), radix: 16))
             XCTAssertTrue(control("library.settings").waitForExistence(timeout: 5))
+            capture("library-\(theme)")
             try assertBackground(paper, on: app, minimumFraction: 0.45)
 
             openSettings()
             XCTAssertEqual(folder("appearance").value as? String, "Match reading theme")
-            try assertBackground(paper, on: app, minimumFraction: 0.30)
+            capture("settings-\(theme)")
+            try assertBackground(paper, on: control("settings.root"), minimumFraction: 0.25)
 
-            openFolder("appearance", title: "Appearance")
+            if wide {
+                let accent = try XCTUnwrap(Int(palette.accent.prefix(6), radix: 16))
+                try assertBackground(accent, on: folder("appearance"), minimumFraction: 0.25)
+                folder("reading").tap()
+                XCTAssertTrue(control("settings.highlightColor").waitForExistence(timeout: 5))
+                try assertBackground(accent, on: folder("reading"), minimumFraction: 0.25)
+                folder("appearance").tap()
+            } else {
+                openFolder("appearance", title: "Appearance")
+            }
             XCTAssertTrue(control("settings.theme").isHittable)
-            try assertBackground(paper, on: app, minimumFraction: 0.45)
+            capture("appearance-\(theme)")
+            try assertBackground(paper, on: control("settings.page.appearance"), minimumFraction: 0.45)
             app.terminate()
         }
+    }
+
+    func testAppearanceSwitchUpdatesOpenSettingsAndPersistsExplicitMatchDevice() throws {
+        try requirePhone()
+        app.launchArguments = [
+            "-inkandecho.hasCompletedOnboarding", "YES",
+            "-inkandecho.lastOpenedBookID", "none",
+            "-inkandecho.reader.theme", "midnight"
+        ]
+        app.launch()
+        openSettings()
+        let original = try XCTUnwrap(folder("appearance").value as? String)
+        openFolder("appearance", title: "Appearance")
+        choose("Match reading theme", in: "settings.theme")
+        try assertBackground(0x14243E, on: control("settings.page.appearance"), minimumFraction: 0.45)
+        choose("Light", in: "settings.theme")
+        XCTAssertTrue(control("settings.theme").isHittable)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(control("library.settings").waitForExistence(timeout: 5))
+        try assertBackground(0xF4EFE6, on: app, minimumFraction: 0.45)
+
+        openSettings()
+        openFolder("appearance", title: "Appearance")
+        choose("Match Device", in: "settings.theme")
+        app.terminate()
+        app.launch()
+        openSettings()
+        XCTAssertEqual(folder("appearance").value as? String, "Match Device")
+        openFolder("appearance", title: "Appearance")
+        choose(original, in: "settings.theme")
     }
 
     func testFiveFoldersSummarizeExistingPreferences() throws {
@@ -251,5 +297,12 @@ final class SettingsFoldersTests: XCTestCase {
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         XCTAssertEqual(toggle.value as? String, value)
         return value
+    }
+
+    private func capture(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

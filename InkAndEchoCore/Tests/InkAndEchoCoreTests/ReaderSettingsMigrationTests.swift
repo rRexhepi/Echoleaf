@@ -26,8 +26,10 @@ struct ReaderSettingsMigrationTests {
             #expect(defaults.string(forKey: preference.storageKey) == preference.readingTheme.rawValue)
 
             defaults.set(preference.matchDevice.rawValue, forKey: preference.storageKey)
+            ReaderSettingsMigration.migrate(in: defaults)
             preference.migrate(in: defaults)
 
+            #expect(defaults.string(forKey: ReaderSettingsMigration.themeKey) == "system")
             #expect(defaults.string(forKey: preference.storageKey) == preference.matchDevice.rawValue)
         }
     }
