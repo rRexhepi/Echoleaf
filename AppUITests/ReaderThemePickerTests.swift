@@ -84,8 +84,8 @@ final class ReaderThemePickerTests: XCTestCase {
         let editor = app.navigationBars["Custom Theme"]
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         if size == .large {
-            let contrast = app.staticTexts["reader.custom.contrast"]
-            choosePreset("Pale Sage")
+            let contrast = app.descendants(matching: .any)["reader.custom.contrast"].firstMatch
+            choosePreset("sage")
             let savedContrast = contrast.label
             XCTAssertTrue(savedContrast.contains("Good"))
             app.buttons["Apply"].tap()
@@ -93,7 +93,7 @@ final class ReaderThemePickerTests: XCTestCase {
 
             choice.tap()
             XCTAssertTrue(editor.waitForExistence(timeout: 5))
-            choosePreset("Blue Slate")
+            choosePreset("slate")
             XCTAssertNotEqual(contrast.label, savedContrast)
             app.buttons["Cancel"].tap()
             XCTAssertTrue(choice.isSelected)
@@ -105,9 +105,9 @@ final class ReaderThemePickerTests: XCTestCase {
         app.buttons["Cancel"].tap()
     }
 
-    private func choosePreset(_ title: String) {
-        app.buttons["Choose Theme"].tap()
-        let option = app.buttons[title]
+    private func choosePreset(_ value: String) {
+        app.descendants(matching: .any)["reader.custom.startFrom"].firstMatch.tap()
+        let option = app.buttons["reader.custom.startFrom.\(value)"]
         XCTAssertTrue(option.waitForExistence(timeout: 5))
         option.tap()
     }

@@ -68,17 +68,19 @@ struct ReaderCustomTheme: Equatable {
         let ink = canSave ? text : fixedText
         let isDark = Self.luminance(page) < 0.18
         let neutral = Self.bestInk(against: page)
-        let muted = Self.mix(ink, page, by: 25)
+        let mutedCandidate = Self.mix(ink, page, by: 25)
+        let muted = Self.contrast(mutedCandidate, page) >= min(4.5, Self.contrast(ink, page)) ? mutedCandidate : ink
         let accentCandidate = accent ?? Self.mix(isDark ? 0xEBC177 : 0x8B5A2B, ink, by: 10)
         let effectiveAccent = Self.readable(accentCandidate, against: page)
-        let chrome = Self.mix(page, neutral, by: isDark ? 7 : 4)
+        let chrome = Self.chrome(on: page, ink: ink, muted: muted, accent: effectiveAccent, isDark: isDark)
+        let word = Self.wordColors(on: page, ink: ink, accent: effectiveAccent)
         return ReaderPalette(
-            paper: page, ink: ink,
-            muted: Self.contrast(muted, page) >= min(4.5, Self.contrast(ink, page)) ? muted : ink,
+            paper: page, ink: ink, muted: muted,
             accent: effectiveAccent,
             chrome: chrome << 8 | 0xF2,
             line: Self.mix(page, ink, by: 24) << 8 | 0xFF,
-            word: Self.wordTint(on: page, ink: ink, accent: effectiveAccent),
+            word: word.tint,
+            wordInk: word.ink == ink ? nil : word.ink,
             underline: Self.readable(Self.mix(effectiveAccent, neutral, by: 12), against: page),
             isDark: isDark
         )
@@ -138,23 +140,31 @@ struct ReaderCustomTheme: Equatable {
         return endpoint
     }
 
-    private static func wordTint(on page: UInt32, ink: UInt32, accent: UInt32) -> UInt32 {
-        func isDistinctAndReadable(_ tint: UInt32) -> Bool {
-            contrast(tint, ink) >= 4.5 && contrast(tint, page) >= 1.25
+    private static func chrome(on page: UInt32, ink: UInt32, muted: UInt32, accent: UInt32, isDark: Bool) -> UInt32 {
+        let endpoint = bestInk(against: page)
+        let bodyMinimum = min(4.5, contrast(ink, page))
+        let mutedMinimum = min(4.5, contrast(muted, page))
+        for percent in stride(from: isDark ? 7 : 4, through: 0, by: -1) {
+            let color = mix(page, endpoint, by: UInt32(percent))
+            if contrast(accent, color) >= 4.5,
+               contrast(ink, color) >= bodyMinimum,
+               contrast(muted, color) >= mutedMinimum {
+                return color
+            }
         }
+        return page
+    }
+
+    private static func wordColors(on page: UInt32, ink: UInt32, accent: UInt32) -> (tint: UInt32, ink: UInt32) {
         for percent: UInt32 in [38, 29, 21, 13, 6] {
             let tint = mix(page, accent, by: percent)
-            if isDistinctAndReadable(tint) { return tint }
+            if contrast(tint, ink) >= 4.5, contrast(tint, page) >= 1.25 { return (tint, ink) }
         }
-        let endpoint = bestInk(against: ink)
-        for percent in UInt32(12)...100 {
-            let tint = mix(page, endpoint, by: percent)
-            if isDistinctAndReadable(tint) { return tint }
+        // The accent itself meets 4.5:1, so the search can repair the word's ink on a visible tint.
+        for percent in UInt32(38)..<100 {
+            let tint = mix(page, accent, by: percent)
+            if contrast(tint, page) >= 1.25 { return (tint, readable(ink, against: tint)) }
         }
-        for percent in UInt32(6)...100 {
-            let tint = mix(page, endpoint, by: percent)
-            if contrast(tint, ink) >= 4.5 { return tint }
-        }
-        return endpoint
+        return (accent, readable(ink, against: accent))
     }
 }

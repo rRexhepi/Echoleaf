@@ -111,7 +111,7 @@ struct ReaderPalette {
     init(
         paper: UInt32, ink: UInt32, muted: UInt32, accent: UInt32,
         chrome: UInt32, line: UInt32,
-        word: UInt32, underline: UInt32, isDark: Bool = false
+        word: UInt32, wordInk: UInt32? = nil, underline: UInt32, isDark: Bool = false
     ) {
         self.paper = Color(uiColor: Self.uiColor(paper))
         self.ink = Color(uiColor: Self.uiColor(ink))
@@ -121,7 +121,7 @@ struct ReaderPalette {
         self.line = Color(uiColor: Self.uiColor(line >> 8, alpha: line & 0xFF))
         self.onAccent = self.paper
         self.wordTint = Self.uiColor(word)
-        self.wordInk = isDark ? Self.uiColor(ink) : nil
+        self.wordInk = (wordInk ?? (isDark ? ink : nil)).map { Self.uiColor($0) }
         self.sentenceUnderline = Self.uiColor(underline)
         self.isDark = isDark
     }

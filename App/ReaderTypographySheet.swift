@@ -58,6 +58,8 @@ struct ReaderTypographySheet: View {
         .background { ReaderSystemAppearanceObserver { sceneScheme = $0 } }
         .sheet(isPresented: $showCustomTheme) {
             ReaderCustomThemeSheet(draft: preferences.customTheme, onApply: preferences.applyCustomTheme)
+                .environment(\.colorScheme, systemScheme)
+                .tint(Theme.accent)
         }
         .environment(\.colorScheme, colors.isDark ? .dark : .light)
         .tint(colors.accent)

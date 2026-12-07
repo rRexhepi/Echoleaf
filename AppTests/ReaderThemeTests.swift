@@ -109,10 +109,17 @@ final class ReaderThemeTests: XCTestCase {
             try assertPalette(palette, matches: entry.palette, name: entry.name)
             let page = UIColor(palette.paper)
             let ink = UIColor(palette.ink)
+            let muted = UIColor(palette.muted)
+            let accent = UIColor(palette.accent)
+            let chrome = UIColor(palette.chrome)
             XCTAssertGreaterThanOrEqual(contrast(ink, page), draft.status == .low ? 3 : 4.5, entry.name)
+            XCTAssertGreaterThanOrEqual(contrast(palette.wordTint, page), 1.25, entry.name)
             XCTAssertGreaterThanOrEqual(contrast(palette.wordInk ?? ink, palette.wordTint), 4.5, entry.name)
             XCTAssertGreaterThanOrEqual(contrast(palette.sentenceUnderline, page), 4.5, entry.name)
-            XCTAssertGreaterThanOrEqual(contrast(UIColor(palette.accent), page), 4.5, entry.name)
+            XCTAssertGreaterThanOrEqual(contrast(accent, page), 4.5, entry.name)
+            XCTAssertGreaterThanOrEqual(contrast(accent, chrome), 4.5, entry.name)
+            XCTAssertGreaterThanOrEqual(contrast(ink, chrome), min(4.5, contrast(ink, page)), entry.name)
+            XCTAssertGreaterThanOrEqual(contrast(muted, chrome), min(4.5, contrast(muted, page)), entry.name)
         }
         for invalid in fixture.invalidStorage {
             XCTAssertEqual(ReaderCustomTheme.load(invalid), .defaultValue, invalid)

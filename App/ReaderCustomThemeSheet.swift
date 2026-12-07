@@ -45,8 +45,8 @@ struct ReaderCustomThemeSheet: View {
                 Section("Readability") {
                     LabeledContent("Text contrast") {
                         Text("\(draft.status.label) · \(draft.contrast.formatted(.number.precision(.fractionLength(2)).rounded(rule: .down))):1")
-                            .accessibilityIdentifier("reader.custom.contrast")
                     }
+                    .accessibilityIdentifier("reader.custom.contrast")
                     if draft.status != .good {
                         Text(draft.status == .low
                              ? "These colors may be difficult to read."
@@ -81,9 +81,11 @@ struct ReaderCustomThemeSheet: View {
                     Button(theme.title) {
                         draft = ReaderCustomTheme(startingFrom: ReaderPalette(theme: theme, scheme: .light))
                     }
+                    .accessibilityIdentifier("reader.custom.startFrom.\(theme.rawValue)")
                 }
             }
         }
+        .accessibilityIdentifier("reader.custom.startFrom")
     }
 
     private func colorBinding(_ keyPath: WritableKeyPath<ReaderCustomTheme, UInt32>) -> Binding<Color> {
@@ -133,7 +135,7 @@ private struct ReaderCustomThemePreview: UIViewRepresentable {
             .foregroundColor: UIColor(palette.ink)
         ])
         let text = excerpt as NSString
-        view.apply(body, backgrounds: [], activeWord: text.range(of: "garden"),
+        view.apply(body, backgrounds: [], activeWord: text.range(of: "garden", options: .backwards),
                    wordTint: palette.wordTint, wordInk: palette.wordInk,
                    sentence: text.range(of: "It was a large lovely garden, with soft green grass."),
                    sentenceColor: palette.sentenceUnderline)
