@@ -131,12 +131,21 @@ void ReaderColorPicker::HandleMethodCall(
   dialog.lpCustColors = custom_colors_.data();
   dialog.Flags = CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR;
 
-  if (::ChooseColorW(&dialog) != FALSE) {
+  const BOOL accepted = ::ChooseColorW(&dialog);
+  const DWORD error_code = accepted != FALSE ? 0 : ::CommDlgExtendedError();
+
+  // An external WM_CLOSE during ChooseColorW's modal loop can re-enter
+  // OnDestroy(), unregister this channel, and tear down the Flutter engine.
+  // Drop the response if the messenger was already detached.
+  if (messenger_ == nullptr) {
+    return;
+  }
+
+  if (accepted != FALSE) {
     result->Success(flutter::EncodableValue(ColorRefToRgb24(dialog.rgbResult)));
     return;
   }
 
-  const DWORD error_code = ::CommDlgExtendedError();
   if (error_code == 0) {
     result->Success();
     return;
