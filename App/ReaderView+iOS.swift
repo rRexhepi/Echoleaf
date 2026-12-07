@@ -54,13 +54,7 @@ extension ReaderView {
                 toggleReaderChrome()
             }
         }
-        .sheet(isPresented: $iosShowSettings) {
-            #if targetEnvironment(macCatalyst)
-            MacSettingsSheet(tipJar: tipJar)
-            #else
-            iosSettingsSheet
-            #endif
-        }
+        .modifier(SettingsPresentation(isPresented: $iosShowSettings))
         .sheet(isPresented: $iosShowChapterSheet) {
             readerContentsSheet
                 .presentationDetents([.medium, .large])
@@ -489,20 +483,6 @@ extension ReaderView {
             palette: readerPalette, loadedTitle: audio.loadedTitle, immersive: immersive,
             onSwitch: activateThisBookAudio
         )
-    }
-
-    private var iosSettingsSheet: some View {
-        NavigationStack {
-            IOSSettingsView()
-                .navigationTitle("Settings")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done") { iosShowSettings = false }
-                            .keyboardShortcut(.cancelAction)
-                    }
-                }
-        }
     }
 }
 

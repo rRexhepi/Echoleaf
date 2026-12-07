@@ -18,7 +18,6 @@ struct ReaderView: View {
     @Environment(PhoneWatchTransfers.self) private var watchTransfers: PhoneWatchTransfers?
     #endif
     #if targetEnvironment(macCatalyst)
-    @Environment(TipJar.self) var tipJar
     @Environment(MacAudiobookHandoff.self) private var audiobookHandoff: MacAudiobookHandoff?
     @State private var finishedLoadingBookID: UUID?
     #endif

@@ -39,6 +39,17 @@
          </BuildableReference>
       </MacroExpansion>
       <Testables>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "C436BEC1A2E54704D261B128"
+               BuildableName = "InkAndEchoiOSUITests.xctest"
+               BlueprintName = "InkAndEchoiOSUITests"
+               ReferencedContainer = "container:InkAndEcho.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
       <CommandLineArguments>
       </CommandLineArguments>

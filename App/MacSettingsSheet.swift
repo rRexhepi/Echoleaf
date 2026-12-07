@@ -7,13 +7,6 @@ struct MacSettingsSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("Settings")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-            Divider()
             SettingsView()
                 .environment(tipJar)
             Divider()
@@ -24,7 +17,7 @@ struct MacSettingsSheet: View {
                 .padding(.vertical, 12)
         }
         .controlSize(.small)
-        .frame(idealWidth: 540, idealHeight: 520)
+        .frame(idealWidth: 780, idealHeight: 520)
     }
 }
 #endif

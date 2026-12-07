@@ -85,7 +85,36 @@ enum AppSettings {
     }
 }
 
+private enum SettingsFolder: String, CaseIterable {
+    case appearance
+    case reading
+    case audio
+    case support
+    case about
+
+    var title: String {
+        switch self {
+        case .appearance: "Appearance"
+        case .reading: "Reading"
+        case .audio: "Read-along & Audio"
+        case .support: "Support"
+        case .about: "About"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .appearance: "circle.lefthalf.filled"
+        case .reading: "book"
+        case .audio: "headphones"
+        case .support: "questionmark.circle"
+        case .about: "info.circle"
+        }
+    }
+}
+
 struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(TipJar.self) private var tipJar
     @AppStorage(AppSettings.themeKey) private var themeRaw: String = ThemeChoice.system.rawValue
     @AppStorage(AppSettings.animationsEnabledKey) private var animationsEnabled: Bool = true
@@ -93,6 +122,8 @@ struct SettingsView: View {
     @AppStorage(AppSettings.readAlongModeKey) private var readAlongModeRaw: String = AppSettings.initialReadAlongModeRaw()
     @AppStorage(AppSettings.backgroundAudioKey) private var backgroundAudioEnabled: Bool = false
     @AppStorage(AppSettings.alignmentChoiceKey) private var alignmentChoice: AlignmentChoice = .normal
+    @State private var path: [SettingsFolder] = []
+    @State private var wideSelection: SettingsFolder? = .appearance
     @State private var showSourceGuide = false
     @State private var showTipJar = false
     @State private var showLicences = false
@@ -117,117 +148,26 @@ struct SettingsView: View {
         )
     }
 
+    private var highlightColor: Binding<AnnotationColor> {
+        Binding(
+            get: { AnnotationColor(rawValue: defaultHighlightColorRaw) ?? .amber },
+            set: { defaultHighlightColorRaw = $0.rawValue }
+        )
+    }
+
+    private var version: String {
+        let number = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        return "v\(number)"
+    }
+
     var body: some View {
-        Form {
-            Section("Appearance") {
-                Picker("Theme", selection: theme) {
-                    ForEach(ThemeChoice.allCases) { choice in
-                        Text(choice.label).tag(choice)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                Toggle("Page-turn animations", isOn: $animationsEnabled)
-                Text("Turn off if you prefer instant page changes.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Highlights") {
-                highlightColorRow
-                Text("Select words, then choose Highlight Selection.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Read-along") {
-                Picker("Follow the narration", selection: readAlongMode) {
-                    ForEach(ReadAlongMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                Text("Word tints each spoken word; Sentence underlines the sentence being read. Needs an aligned audiobook.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-            }
-
-            Section("Alignment") {
-                ForEach(AlignmentChoice.allCases) { choice in
-                    Button {
-                        alignmentChoice = choice
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(choice.title)
-                                    .foregroundStyle(.primary)
-                                Text(choice.note)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if alignmentChoice == choice {
-                                Image(systemName: "checkmark")
-                                    .foregroundStyle(Theme.accent)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(alignmentChoice == choice ? .isSelected : [])
-                }
-                modelPrefetchRow
-                if let error = modelDownloadError, error.variant == alignmentChoice.modelIdentifier {
-                    Text(error.message)
-                        .font(.caption)
-                        .foregroundStyle(Theme.warning)
-                }
-            }
-
-            Section("Playback") {
-                Toggle("Keep playing across books", isOn: $backgroundAudioEnabled)
-                Text("Audiobooks keep playing when you leave a book. On: opening another book leaves the current one playing in the background. Off: opening another audiobook switches to it.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Support") {
-                Button {
-                    showSourceGuide = true
-                } label: {
-                    Label("Where to find books & audiobooks", systemImage: "books.vertical")
-                }
-                .tint(Theme.accent)
-                if !tipJar.products.isEmpty {
-                    Button {
-                        showTipJar = true
-                    } label: {
-                        Label("Leave a tip", systemImage: "heart")
-                    }
-                    .tint(Theme.accent)
-                }
-                Link(destination: SupportLinks.privacy) {
-                    Label("Privacy Policy", systemImage: "hand.raised")
-                }
-                .tint(Theme.accent)
-                Link(destination: SupportLinks.report) {
-                    Label("Report a problem", systemImage: "ladybug")
-                }
-                .tint(Theme.accent)
-                Link(destination: SupportLinks.email) {
-                    Label("Email the developer", systemImage: "envelope")
-                }
-                .tint(Theme.accent)
-            }
-
-            Section("About") {
-                Button("Licences") { showLicences = true }
-                    .tint(Theme.accent)
+        GeometryReader { geometry in
+            if geometry.size.width >= 700 {
+                splitNavigation
+            } else {
+                stackNavigation
             }
         }
-        .formStyle(.grouped)
         .sheet(isPresented: $showSourceGuide) {
             SourceGuideView()
         }
@@ -238,9 +178,233 @@ struct SettingsView: View {
             FontLicencesView()
         }
         .onAppear { tipJar.loadProductsIfNeeded() }
-        #if os(macOS)
-        .frame(width: 460, height: 220)
+    }
+
+    private var splitNavigation: some View {
+        NavigationSplitView(columnVisibility: .constant(.all)) {
+            List(selection: $wideSelection) {
+                folderLinks
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationSplitViewColumnWidth(min: 245, ideal: 268, max: 300)
+        } detail: {
+            let folder = wideSelection ?? .appearance
+            folderPage(folder)
+                .id(folder)
+        }
+        .navigationSplitViewStyle(.balanced)
+        .toolbar(removing: .sidebarToggle)
+    }
+
+    private var stackNavigation: some View {
+        NavigationStack(path: $path) {
+            List {
+                folderLinks
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { doneToolbar }
+            .navigationDestination(for: SettingsFolder.self) { folder in
+                folderPage(folder)
+            }
+        }
+    }
+
+    private var folderLinks: some View {
+        ForEach(SettingsFolder.allCases, id: \.self) { folder in
+            let values = summary(for: folder)
+            NavigationLink(value: folder) {
+                Label {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(folder.title)
+                        if !values.isEmpty {
+                            Text(values.joined(separator: " · "))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                } icon: {
+                    Image(systemName: folder.icon)
+                        .foregroundStyle(Theme.accent)
+                        .accessibilityHidden(true)
+                }
+            }
+            .accessibilityLabel(folder.title)
+            .accessibilityValue(values.joined(separator: ", "))
+            .accessibilityIdentifier("settings.folder.\(folder.rawValue)")
+        }
+    }
+
+    private func summary(for folder: SettingsFolder) -> [String] {
+        switch folder {
+        case .appearance: [theme.wrappedValue.label]
+        case .reading: [highlightColor.wrappedValue.rawValue.capitalized]
+        case .audio: [readAlongMode.wrappedValue.label, alignmentChoice.title]
+        case .support: []
+        case .about: [version]
+        }
+    }
+
+    private func folderPage(_ folder: SettingsFolder) -> some View {
+        Form {
+            switch folder {
+            case .appearance: appearance
+            case .reading: reading
+            case .audio: readAlongAndAudio
+            case .support: support
+            case .about: about
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle(folder.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { doneToolbar }
+    }
+
+    @ToolbarContentBuilder
+    private var doneToolbar: some ToolbarContent {
+        #if !targetEnvironment(macCatalyst)
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Done") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+        }
         #endif
+    }
+
+    private var appearance: some View {
+        Section {
+            Picker("Theme", selection: theme) {
+                ForEach(ThemeChoice.allCases) { choice in
+                    Text(choice.label).tag(choice)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("settings.theme")
+
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Page-turn animations", isOn: $animationsEnabled)
+                    .accessibilityIdentifier("settings.animations")
+                settingNote(animationsEnabled ? "Animates page changes." : "Changes pages instantly.")
+            }
+        } footer: {
+            Text("Find fonts, text size and reading themes in the reader’s Aa menu.")
+        }
+    }
+
+    private var reading: some View {
+        Section {
+            Picker(selection: highlightColor) {
+                ForEach(AnnotationColor.allCases, id: \.self) { color in
+                    Text(color.rawValue.capitalized).tag(color)
+                }
+            } label: {
+                Label {
+                    Text("Default highlight color")
+                } icon: {
+                    Circle()
+                        .fill(highlightColor.wrappedValue.swatch)
+                        .frame(width: 14, height: 14)
+                        .accessibilityHidden(true)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("settings.highlightColor")
+        } footer: {
+            Text("Select words in the reader, then choose Highlight Selection.")
+        }
+    }
+
+    private var readAlongAndAudio: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Picker("Follow the narration", selection: readAlongMode) {
+                    ForEach([ReadAlongMode.word, .sentence, .off]) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("settings.readAlong")
+                settingNote(readAlongNote)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Picker("Alignment", selection: $alignmentChoice) {
+                    ForEach(AlignmentChoice.allCases) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("settings.alignment")
+                settingNote(alignmentChoice.note)
+            }
+
+            modelPrefetchRow
+            if let error = modelDownloadError, error.variant == alignmentChoice.modelIdentifier {
+                Text(error.message)
+                    .font(.caption)
+                    .foregroundStyle(Theme.warning)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Keep playing across books", isOn: $backgroundAudioEnabled)
+                    .accessibilityIdentifier("settings.backgroundAudio")
+                settingNote(backgroundAudioEnabled
+                    ? "Opening another book leaves the current audiobook playing."
+                    : "Opening another audiobook switches playback to it.")
+            }
+        }
+    }
+
+    private var readAlongNote: String {
+        switch readAlongMode.wrappedValue {
+        case .word: "Tints each spoken word in an aligned audiobook."
+        case .sentence: "Underlines the current sentence in an aligned audiobook."
+        case .off: "Leaves text unmarked during narration."
+        }
+    }
+
+    private func settingNote(_ note: String) -> some View {
+        Text(note)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    private var support: some View {
+        Section {
+            Button {
+                showSourceGuide = true
+            } label: {
+                Label("Where to find books & audiobooks", systemImage: "books.vertical")
+            }
+            if !tipJar.products.isEmpty {
+                Button {
+                    showTipJar = true
+                } label: {
+                    Label("Leave a tip", systemImage: "heart")
+                }
+            }
+            Link(destination: SupportLinks.report) {
+                Label("Report a problem", systemImage: "ladybug")
+            }
+            Link(destination: SupportLinks.email) {
+                Label("Email the developer", systemImage: "envelope")
+            }
+            Link(destination: SupportLinks.privacy) {
+                Label("Privacy Policy", systemImage: "hand.raised")
+            }
+        }
+        .tint(Theme.accent)
+    }
+
+    private var about: some View {
+        Section {
+            LabeledContent("Version", value: version)
+            Button("Licences") { showLicences = true }
+                .tint(Theme.accent)
+        }
     }
 
     /// One row, three states: downloaded / downloading (live progress) /
@@ -288,35 +452,6 @@ struct SettingsView: View {
         }
     }
 
-    private var highlightColorRow: some View {
-        HStack(spacing: 14) {
-            Text("Default color")
-            Spacer()
-            ForEach(AnnotationColor.allCases, id: \.self) { color in
-                Button {
-                    defaultHighlightColorRaw = color.rawValue
-                } label: {
-                    Circle()
-                        .fill(color.swatch)
-                        .overlay(
-                            Circle().stroke(
-                                color.rawValue == defaultHighlightColorRaw ? Theme.ink : Theme.hairline,
-                                lineWidth: color.rawValue == defaultHighlightColorRaw ? 2 : 1
-                            )
-                        )
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(color.rawValue.capitalized)
-            }
-        }
-    }
-
-    // The old "Restart now" prompt (with `exit(0)`) is gone: the claim that
-    // iOS can't refresh an open app's theme was stale — `InkAndEchoApp`'s
-    // `applyTheme` pushes `overrideUserInterfaceStyle` to every window with
-    // a cross-dissolve, live, the moment the picker changes. Programmatic
-    // termination is also an App Review flag.
 }
 
 private struct FontLicencesView: View {
@@ -432,13 +567,36 @@ private struct TipGroup: View {
     }
 }
 
-#if os(iOS)
-/// iOS-specific Settings surface. Same form fields as the macOS Settings
-/// scene, but rendered without the fixed frame so it sits naturally inside
-/// a `NavigationStack` form sheet pushed from the reader / library.
-struct IOSSettingsView: View {
-    var body: some View {
-        SettingsView()
+struct SettingsPresentation: ViewModifier {
+    @Binding var isPresented: Bool
+    #if targetEnvironment(macCatalyst)
+    @Environment(TipJar.self) private var tipJar
+    #else
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+
+    func body(content: Content) -> some View {
+        #if targetEnvironment(macCatalyst)
+        content.sheet(isPresented: $isPresented) {
+            MacSettingsSheet(tipJar: tipJar)
+        }
+        #else
+        if #available(iOS 18, *) {
+            content.sheet(isPresented: $isPresented) {
+                SettingsView()
+                    .presentationSizing(.page)
+            }
+        } else if horizontalSizeClass == .regular {
+            // iPadOS 17 lacks presentation sizing, and its sheet can be
+            // narrower than both columns even in a wide window.
+            content.fullScreenCover(isPresented: $isPresented) {
+                SettingsView()
+            }
+        } else {
+            content.sheet(isPresented: $isPresented) {
+                SettingsView()
+            }
+        }
+        #endif
     }
 }
-#endif

@@ -48,7 +48,6 @@ struct LibraryView: View {
     @AppStorage("inkandecho.demoBookID") private var demoBookID: String = ""
     #if targetEnvironment(macCatalyst)
     @Environment(MacFileOpenRouter.self) private var fileOpenRouter: MacFileOpenRouter?
-    @Environment(TipJar.self) private var tipJar
     @State private var dropIsTargeted = false
     @State private var processingFileOpen = false
     @State private var audiobookHandoff = MacAudiobookHandoff()
@@ -123,22 +122,7 @@ struct LibraryView: View {
                     }
                 )
             }
-            .sheet(isPresented: $showSettings) {
-                #if targetEnvironment(macCatalyst)
-                MacSettingsSheet(tipJar: tipJar)
-                #else
-                NavigationStack {
-                    IOSSettingsView()
-                        .navigationTitle("Settings")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button("Done") { showSettings = false }
-                            }
-                        }
-                }
-                #endif
-            }
+            .modifier(SettingsPresentation(isPresented: $showSettings))
             #if targetEnvironment(macCatalyst)
             .alert(
                 "Attach Audiobook?",
@@ -291,6 +275,7 @@ struct LibraryView: View {
                             #endif
                         }
                         .tint(Theme.inkSoft)
+                        .accessibilityLabel("Settings")
                     }
                 }
         }

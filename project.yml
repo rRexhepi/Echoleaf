@@ -213,6 +213,19 @@ targets:
         # ARM-Mac path we don't want shipping alongside the Catalyst build.
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
 
+  InkAndEchoiOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [AppUITests]
+    dependencies:
+      - target: InkAndEchoiOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
+        TEST_TARGET_NAME: InkAndEchoiOS
+
   InkAndEchoWatch:
     type: application
     platform: watchOS
@@ -254,6 +267,8 @@ schemes:
       storeKitConfiguration: InkAndEcho.storekit
     test:
       config: Debug
+      targets:
+        - InkAndEchoiOSUITests
     archive:
       config: Release
   InkAndEchoWatch:
