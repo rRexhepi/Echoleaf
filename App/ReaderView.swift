@@ -236,6 +236,8 @@ struct ReaderView: View {
         #endif
     }
 
+    var showCustomTypographyEditorActive: Bool { showCustomTypographyEditor }
+
     /// A modal owns its keyboard shortcuts while it is presented.
     var readerPresentationActive: Bool {
         libraryPresentationActive || readerHasModal
@@ -253,7 +255,7 @@ struct ReaderView: View {
         #if targetEnvironment(macCatalyst)
         return showSyncBackupExporter || showChapterPicker || showSleepTimer
         #else
-        return syncBackupShare != nil
+        return syncBackupShare != nil || watchTransfers?.presentedBook != nil
         #endif
     }
 

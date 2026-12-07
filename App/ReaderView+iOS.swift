@@ -317,7 +317,9 @@ extension ReaderView {
             }
             Button("Toggle reader controls") { _ = handleReaderEscape() }
                 .keyboardShortcut(.escape, modifiers: [])
-                .disabled(readerPresentationActive && !showTypographyPopover)
+                // The custom theme editor is a modal over the reading settings and
+                // handles its own Escape.
+                .disabled(showCustomTypographyEditorActive || (readerPresentationActive && !showTypographyPopover))
             Button("Play or pause") {
                 if canToggleReaderPlayback { audio.toggleReaderPlayback() }
                 else { _ = turnPage(for: .space) }
