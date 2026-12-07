@@ -8,7 +8,6 @@ struct ReaderTypographySheet: View {
     @Environment(\.colorScheme) private var inheritedScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var sceneScheme: ColorScheme?
-    @ScaledMetric(relativeTo: .caption2) private var themeCellWidth = 46.0
     @ScaledMetric(relativeTo: .body) private var fontPreviewSize = 17.0
 
     private var systemScheme: ColorScheme { sceneScheme ?? inheritedScheme }
@@ -17,7 +16,7 @@ struct ReaderTypographySheet: View {
     var body: some View {
         if UIDevice.current.userInterfaceIdiom == .phone {
             content
-                .presentationDetents([.medium, .large])
+                .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         } else {
             content
@@ -39,6 +38,7 @@ struct ReaderTypographySheet: View {
                 .padding(.vertical, 16)
                 .frame(maxWidth: .infinity)
             }
+            .accessibilityIdentifier("reader.textSettings.scroll")
             .background(colors.paper)
             .foregroundStyle(colors.ink)
             .navigationTitle("Text Settings")
@@ -60,7 +60,10 @@ struct ReaderTypographySheet: View {
     }
 
     private var themePicker: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: themeCellWidth), spacing: 8)], spacing: 10) {
+        let columns = dynamicTypeSize.isAccessibilitySize
+            ? [GridItem(.adaptive(minimum: 145), spacing: 8, alignment: .top)]
+            : Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: 4)
+        return LazyVGrid(columns: columns, spacing: 12) {
             ForEach(ReaderTheme.allCases) { theme in
                 let sample = ReaderPalette(theme: theme, scheme: systemScheme)
                 let selected = preferences.theme == theme
@@ -78,14 +81,17 @@ struct ReaderTypographySheet: View {
                             .padding(2)
                             .overlay { Circle().strokeBorder(colors.accent, lineWidth: selected ? 2 : 0) }
                         Text(theme.title)
-                            .font(.caption2)
+                            .font(.caption)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(theme.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("reader.theme.\(theme.rawValue)")
             }
         }
     }

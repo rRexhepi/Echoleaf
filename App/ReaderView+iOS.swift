@@ -276,7 +276,7 @@ extension ReaderView {
                 .overlay(alignment: isLeft ? .trailing : .leading) {
                     if useSpread {
                         LinearGradient(
-                            colors: [.clear, readerPalette.ink.opacity(0.12)],
+                            colors: [.clear, readerPalette.line],
                             startPoint: isLeft ? .leading : .trailing,
                             endPoint: isLeft ? .trailing : .leading
                         )

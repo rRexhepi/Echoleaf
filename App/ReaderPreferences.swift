@@ -3,10 +3,25 @@ import SwiftUI
 import UIKit
 
 enum ReaderTheme: String, CaseIterable, Identifiable {
-    case paper, white, sepia, dark, black, system
+    case paper, white, sepia, sage, mist, blush, slate, midnight, amberNight, dark, black, system
 
     var id: String { rawValue }
-    var title: String { rawValue.capitalized }
+    var title: String {
+        switch self {
+        case .paper: "Parchment"
+        case .white: "Fresh Snow"
+        case .sepia: "Deep Sepia"
+        case .sage: "Pale Sage"
+        case .mist: "Silver Mist"
+        case .blush: "Dusty Rose"
+        case .slate: "Blue Slate"
+        case .midnight: "Midnight Blue"
+        case .amberNight: "Amber Night"
+        case .dark: "Warm Charcoal"
+        case .black: "Pitch Black"
+        case .system: "Match Device"
+        }
+    }
 }
 
 enum ReaderFont: String, CaseIterable, Identifiable {
