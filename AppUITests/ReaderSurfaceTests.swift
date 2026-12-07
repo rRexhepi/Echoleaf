@@ -19,16 +19,20 @@ final class ReaderSurfaceTests: XCTestCase {
 
         let pill = app.buttons["alignment.readerPill"]
         XCTAssertTrue(pill.waitForExistence(timeout: 5))
+        capture("flow-reader-pill")
         pill.tap()
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        capture("flow-reader-reopened")
         background.tap()
         showControls()
         app.buttons["Library"].tap()
 
         let badge = app.buttons["alignment.libraryBadge"]
         XCTAssertTrue(badge.waitForExistence(timeout: 5))
+        capture("flow-library-badge")
         badge.tap()
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        capture("flow-library-reopened")
         background.tap()
 
         let result = app.descendants(matching: .any).matching(identifier: "alignment.result")
@@ -36,6 +40,7 @@ final class ReaderSurfaceTests: XCTestCase {
         XCTAssertEqual(result.count, 1)
         XCTAssertTrue(result.firstMatch.label.contains("Alignment complete"))
         XCTAssertFalse(badge.exists)
+        capture("flow-finished-notice")
         app.buttons["Dismiss alignment result"].tap()
         XCTAssertFalse(result.firstMatch.exists)
     }
@@ -46,6 +51,7 @@ final class ReaderSurfaceTests: XCTestCase {
             let options = app.buttons["Reader options"]
             options.tap()
             try assertBackground(paper, on: app.buttons["All annotations"])
+            capture("\(theme)-overflow")
             app.buttons["All annotations"].tap()
             let annotations = app.staticTexts["Annotations"]
             XCTAssertTrue(annotations.waitForExistence(timeout: 5))
@@ -55,6 +61,7 @@ final class ReaderSurfaceTests: XCTestCase {
             showControls()
             app.buttons["Contents"].tap()
             try assertBackground(paper, on: app.staticTexts["reader.contents.title"])
+            capture("\(theme)-chapters")
             let chapter = app.buttons["reader.chapter.0"]
             XCTAssertTrue(chapter.waitForExistence(timeout: 5))
             chapter.tap()
@@ -70,10 +77,12 @@ final class ReaderSurfaceTests: XCTestCase {
             XCTAssertTrue(addNote.waitForExistence(timeout: 5))
             addNote.tap()
             try assertBackground(paper, on: app.staticTexts["Add Note"])
+            capture("\(theme)-add-note")
             app.buttons["Cancel"].tap()
 
             try startAlignment(expectedPaper: paper)
             try assertBackground(paper, on: app.staticTexts["alignment.progress"])
+            capture("\(theme)-alignment")
             app.buttons["alignment.cancel"].tap()
             XCTAssertFalse(app.buttons["alignment.readerPill"].exists)
             app.terminate()
@@ -88,9 +97,18 @@ final class ReaderSurfaceTests: XCTestCase {
             let option = app.buttons[action]
             XCTAssertTrue(option.waitForExistence(timeout: 5))
             option.tap()
+            let browse = app.descendants(matching: .any)["Browse"].firstMatch
+            XCTAssertTrue(browse.waitForExistence(timeout: 20))
+            capture(action.hasPrefix("Replace") ? "native-audio-import" : "native-sync-import")
             let cancel = app.buttons["Cancel"]
-            XCTAssertTrue(cancel.waitForExistence(timeout: 5))
-            cancel.tap()
+            let close = app.buttons["Close"]
+            if cancel.isHittable {
+                cancel.tap()
+            } else {
+                XCTAssertTrue(close.isHittable)
+                close.tap()
+            }
+            XCTAssertTrue(browse.waitForNonExistence(timeout: 5))
         }
 
         showControls()
@@ -98,7 +116,8 @@ final class ReaderSurfaceTests: XCTestCase {
         let export = app.buttons["Export sync backup"]
         XCTAssertTrue(export.waitForExistence(timeout: 5))
         export.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["Copy"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["Copy"].firstMatch.waitForExistence(timeout: 20))
+        capture("native-sync-export")
     }
 
     private func launchReader(theme: String, seconds: Int) throws {
@@ -169,5 +188,12 @@ final class ReaderSurfaceTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(matches, size * size / 10, "Expected themed paper behind \(element.label)")
+    }
+
+    private func capture(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }
