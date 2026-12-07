@@ -9,6 +9,10 @@ struct AlignmentProgressTests {
         #expect(WhisperAligner.transcriptionPreview(partial) == #"the Giant's heart melted as he looked out. "How selfish I have been," he said."#)
     }
 
+    @Test func previewSeparatesWordsThatOnlyATokenDivided() {
+        #expect(WhisperAligner.transcriptionPreview("looked out.<|15.40|><|15.40|>How\nselfish") == "looked out. How selfish")
+    }
+
     @Test func previewKeepsWholeWordThatStartsAtTheCutoff() {
         let preview = String(repeating: "Long ", count: 15) + "story"
         #expect(WhisperAligner.transcriptionPreview("Earlier \(preview)<|30.00|>") == preview)

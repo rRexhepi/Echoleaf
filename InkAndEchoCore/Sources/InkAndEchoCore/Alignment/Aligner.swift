@@ -398,8 +398,9 @@ public struct WhisperAligner: AudioTextAligner {
     static func transcriptionPreview(_ rawText: String) -> String? {
         // WhisperKit emits timestamps and control tokens in the live decode.
         // Strip them before cropping so they never consume the preview budget.
-        let text = rawText.replacingOccurrences(of: #"<\|[^\s<>|]+\|>"#, with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // A token can be all that separates two words, so it becomes a space.
+        let text = rawText.replacingOccurrences(of: #"<\|[^\s<>|]+\|>"#, with: " ", options: .regularExpression)
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let tail = text.suffix(80)
         let startsAtWordBoundary = tail.startIndex == text.startIndex
             || text[text.index(before: tail.startIndex)].isWhitespace
