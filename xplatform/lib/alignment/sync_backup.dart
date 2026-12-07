@@ -9,6 +9,153 @@ import 'aligner.dart';
 import 'alignment_types.dart';
 import 'transcript_cache.dart';
 
+class SyncBackupProgress {
+  static final _iso8601UtcPattern = RegExp(
+    r'^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?Z$',
+  );
+
+  final int wordIndex;
+  final double? audioSeconds;
+  final int percent;
+  final DateTime updatedAt;
+
+  const SyncBackupProgress({
+    required this.wordIndex,
+    required this.audioSeconds,
+    required this.percent,
+    required this.updatedAt,
+  });
+
+  factory SyncBackupProgress.fromJson(Map<String, dynamic> json) {
+    if (!json.containsKey('wordIndex') ||
+        !json.containsKey('audioSeconds') ||
+        !json.containsKey('percent') ||
+        !json.containsKey('updatedAt')) {
+      throw const FormatException('Invalid sync backup progress.');
+    }
+    final wordIndex = json['wordIndex'];
+    final rawAudioSeconds = json['audioSeconds'];
+    final percent = json['percent'];
+    final rawUpdatedAt = json['updatedAt'];
+
+    if (wordIndex is! int || wordIndex < 0) {
+      throw const FormatException('Invalid sync backup progress.');
+    }
+    double? audioSeconds;
+    if (rawAudioSeconds != null) {
+      if (rawAudioSeconds is! num) {
+        throw const FormatException('Invalid sync backup progress.');
+      }
+      final parsedAudio = rawAudioSeconds.toDouble();
+      if (!parsedAudio.isFinite || parsedAudio < 0) {
+        throw const FormatException('Invalid sync backup progress.');
+      }
+      audioSeconds = parsedAudio == 0 ? 0.0 : parsedAudio;
+    }
+    if (percent is! int || percent < 0 || percent > 100) {
+      throw const FormatException('Invalid sync backup progress.');
+    }
+    if (rawUpdatedAt is! String) {
+      throw const FormatException('Invalid sync backup progress.');
+    }
+    final updatedAt = _parseIso8601Utc(rawUpdatedAt);
+    if (updatedAt == null) {
+      throw const FormatException('Invalid sync backup progress.');
+    }
+
+    return SyncBackupProgress(
+      wordIndex: wordIndex,
+      audioSeconds: audioSeconds,
+      percent: percent,
+      updatedAt: updatedAt,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'wordIndex': wordIndex,
+    'audioSeconds': audioSeconds == 0 ? 0.0 : audioSeconds,
+    'percent': percent,
+    'updatedAt': _iso8601UtcMilliseconds(updatedAt),
+  };
+
+  static DateTime? _parseIso8601Utc(String value) {
+    final match = _iso8601UtcPattern.firstMatch(value);
+    if (match == null) return null;
+    final year = int.parse(match.group(1)!);
+    final month = int.parse(match.group(2)!);
+    final day = int.parse(match.group(3)!);
+    final hour = int.parse(match.group(4)!);
+    final minute = int.parse(match.group(5)!);
+    final second = int.parse(match.group(6)!);
+    if (month < 1 ||
+        month > 12 ||
+        day < 1 ||
+        day > 31 ||
+        hour > 23 ||
+        minute > 59 ||
+        second > 59) {
+      return null;
+    }
+    final fraction = match.group(7);
+    var millisecond = 0;
+    var microsecond = 0;
+    if (fraction != null) {
+      final padded = fraction.length >= 6
+          ? fraction.substring(0, 6)
+          : fraction.padRight(6, '0');
+      millisecond = int.parse(padded.substring(0, 3));
+      microsecond = int.parse(padded.substring(3, 6));
+    }
+    final dateTime = DateTime.utc(
+      year,
+      month,
+      day,
+      hour,
+      minute,
+      second,
+      millisecond,
+      microsecond,
+    );
+    if (dateTime.year != year ||
+        dateTime.month != month ||
+        dateTime.day != day ||
+        dateTime.hour != hour ||
+        dateTime.minute != minute ||
+        dateTime.second != second ||
+        dateTime.millisecond != millisecond ||
+        dateTime.microsecond != microsecond) {
+      return null;
+    }
+    return dateTime;
+  }
+
+  static String _iso8601UtcMilliseconds(DateTime dt) {
+    final u = dt.toUtc();
+    String two(int n) => n.toString().padLeft(2, '0');
+    String three(int n) => n.toString().padLeft(3, '0');
+    return '${u.year.toString().padLeft(4, '0')}-${two(u.month)}-${two(u.day)}'
+        'T${two(u.hour)}:${two(u.minute)}:${two(u.second)}.${three(u.millisecond)}Z';
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SyncBackupProgress &&
+          wordIndex == other.wordIndex &&
+          audioSeconds == other.audioSeconds &&
+          percent == other.percent &&
+          updatedAt.toUtc() == other.updatedAt.toUtc();
+
+  @override
+  int get hashCode =>
+      Object.hash(wordIndex, audioSeconds, percent, updatedAt.toUtc());
+
+  @override
+  String toString() =>
+      'SyncBackupProgress(wordIndex: $wordIndex, audioSeconds: $audioSeconds, '
+      'percent: $percent, updatedAt: ${_iso8601UtcMilliseconds(updatedAt)})';
+}
+
 class SyncBackup {
   static const _platforms = {'ios', 'macos', 'android', 'linux', 'windows'};
 
@@ -21,6 +168,7 @@ class SyncBackup {
   // Keep the nested JSON as stored, including fields Flutter doesn't use.
   final Map<String, dynamic> alignment;
   final ({String title, String author, String wordListSha256}) book;
+  final SyncBackupProgress? progress;
 
   const SyncBackup({
     required this.createdAt,
@@ -30,14 +178,13 @@ class SyncBackup {
     this.transcript,
     required this.alignment,
     required this.book,
+    this.progress,
   });
 
   factory SyncBackup.fromJson(Map<String, dynamic> json) {
     final format = json['format'];
     if (format is! int) {
-      throw const FormatException(
-        'This file is not an Echoleaf sync backup.',
-      );
+      throw const FormatException('This file is not an Echoleaf sync backup.');
     }
     if (format != 1) {
       throw const FormatException('Unsupported sync backup format.');
@@ -77,6 +224,7 @@ class SyncBackup {
         throw const FormatException('Invalid sync backup metadata.');
       }
       final transcript = json['transcript'] as Map<String, dynamic>?;
+      final progress = json['progress'] as Map<String, dynamic>?;
       return SyncBackup(
         createdAt: createdAt,
         app: (platform: platform, version: version),
@@ -95,6 +243,9 @@ class SyncBackup {
           author: book['author'] as String,
           wordListSha256: bookHash,
         ),
+        progress: progress == null
+            ? null
+            : SyncBackupProgress.fromJson(progress),
       );
     } on TypeError {
       throw const FormatException('Invalid sync backup data.');
@@ -129,6 +280,7 @@ class SyncBackup {
 
   Map<String, dynamic> toJson() {
     final transcript = this.transcript;
+    final progress = this.progress;
     return {
       'format': 1,
       'createdAt': iso8601UtcSeconds(createdAt),
@@ -150,6 +302,7 @@ class SyncBackup {
         'author': book.author,
         'wordListSha256': book.wordListSha256,
       },
+      if (progress != null) 'progress': progress.toJson(),
     };
   }
 
@@ -214,18 +367,12 @@ class SyncBackup {
     try {
       decoded = await readJsonFile(file);
     } on FormatException {
-      throw const FormatException(
-        'This file is not an Echoleaf sync backup.',
-      );
+      throw const FormatException('This file is not an Echoleaf sync backup.');
     } on StateError {
-      throw const FormatException(
-        'This file is not an Echoleaf sync backup.',
-      );
+      throw const FormatException('This file is not an Echoleaf sync backup.');
     }
     if (decoded is! Map<String, dynamic>) {
-      throw const FormatException(
-        'This file is not an Echoleaf sync backup.',
-      );
+      throw const FormatException('This file is not an Echoleaf sync backup.');
     }
     return SyncBackup.fromJson(decoded);
   }
@@ -233,7 +380,8 @@ class SyncBackup {
   static Future<SyncBackup> read(File file) =>
       Isolate.run(() => readFromFile(file));
 
-  Future<void> writeToFile(File file) => writeJsonFileAtomically(file, toJson());
+  Future<void> writeToFile(File file) =>
+      writeJsonFileAtomically(file, toJson());
 
   Future<void> write(File file) => Isolate.run(() => writeToFile(file));
 }
