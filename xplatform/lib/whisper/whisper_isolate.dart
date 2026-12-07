@@ -67,6 +67,7 @@ class _WorkerInit {
     required this.decoderPath,
     required this.tokensPath,
     required this.useNNAPI,
+    required this.preferCpuProvider,
     required this.numThreads,
     required this.sessionOptions,
     required this.providerConfigDirs,
@@ -78,6 +79,7 @@ class _WorkerInit {
   final String decoderPath;
   final String tokensPath;
   final bool useNNAPI;
+  final bool preferCpuProvider;
   final int numThreads;
   final WhisperSessionOptions sessionOptions;
   final List<String> providerConfigDirs;
@@ -155,6 +157,20 @@ class WhisperWorker {
     }
   }
 
+  /// Resolves the base sherpa-onnx execution provider name before any optional
+  /// `:config_file` suffix is attached.
+  @visibleForTesting
+  static String resolveBaseProvider({
+    required bool useNNAPI,
+    required bool preferCpuProvider,
+    @visibleForTesting bool? isAndroidOverride,
+  }) {
+    if (useNNAPI) return 'nnapi';
+    if (preferCpuProvider) return 'cpu';
+    final isAndroid = isAndroidOverride ?? Platform.isAndroid;
+    return isAndroid ? 'xnnpack' : 'cpu';
+  }
+
   /// Spawn the worker and wait for it to load the model. Throws if the
   /// recognizer fails to initialise.
   static Future<WhisperWorker> spawn({
@@ -163,6 +179,7 @@ class WhisperWorker {
     required String tokensPath,
     required bool useNNAPI,
     required int numThreads,
+    bool preferCpuProvider = false,
     WhisperSessionOptions sessionOptions = WhisperSessionOptions.defaults,
     List<String> providerConfigDirs = const [],
     @visibleForTesting WhisperRecognizerFactory? recognizerFactory,
@@ -229,6 +246,7 @@ class WhisperWorker {
           decoderPath: decoderPath,
           tokensPath: tokensPath,
           useNNAPI: useNNAPI,
+          preferCpuProvider: preferCpuProvider,
           numThreads: numThreads,
           sessionOptions: sessionOptions,
           providerConfigDirs: List<String>.unmodifiable(providerConfigDirs),
@@ -334,6 +352,7 @@ class WhisperWorkerPool implements WhisperInferencePool {
     required bool useNNAPI,
     required int count,
     required int numThreadsPerWorker,
+    bool preferCpuProvider = false,
     WhisperSessionOptions sessionOptions = WhisperSessionOptions.defaults,
     List<String> providerConfigDirs = const [],
     @visibleForTesting WhisperRecognizerFactory? recognizerFactory,
@@ -349,6 +368,7 @@ class WhisperWorkerPool implements WhisperInferencePool {
           decoderPath: decoderPath,
           tokensPath: tokensPath,
           useNNAPI: useNNAPI,
+          preferCpuProvider: preferCpuProvider,
           numThreads: numThreadsPerWorker,
           sessionOptions: sessionOptions,
           providerConfigDirs: providerConfigDirs,
@@ -430,11 +450,12 @@ class WhisperWorkerPool implements WhisperInferencePool {
 void _entry(_WorkerInit init) {
   // XNNPACK is the same numerical precision as the default CPU EP
   // (no NNAPI-style int8 drift) but its hand-tuned NEON kernels give
-  // ~30-50% faster matmul on ARM. Keep desktop on the stock CPU EP
-  // where ORT's MKL/oneDNN path is already well-optimized.
-  final baseProvider = init.useNNAPI
-      ? 'nnapi'
-      : (Platform.isAndroid ? 'xnnpack' : 'cpu');
+  // ~30-50% faster matmul on ARM. Mobile Light budgets can opt into `cpu`
+  // via `preferCpuProvider` to trade speed for lower peak RSS.
+  final baseProvider = WhisperWorker.resolveBaseProvider(
+    useNNAPI: init.useNNAPI,
+    preferCpuProvider: init.preferCpuProvider,
+  );
   final providerConfigFile = WhisperProviderConfigFile.tryCreate(
     candidateDirs: init.providerConfigDirs,
     options: init.sessionOptions,

@@ -11,7 +11,6 @@ class WhisperSessionOptions {
   const WhisperSessionOptions({
     this.enableMemPattern,
     this.enableCpuMemArena,
-    this.graphOptimizationLevel,
   });
 
   static const defaults = WhisperSessionOptions();
@@ -22,14 +21,8 @@ class WhisperSessionOptions {
   /// Maps to `EnableCpuMemArena=0|1` in sherpa-onnx's provider config file.
   final bool? enableCpuMemArena;
 
-  /// Maps to `GraphOptimizationLevel=<int>` (`0`=disable, `1`=basic,
-  /// `2`=extended, `99`=all).
-  final int? graphOptimizationLevel;
-
   bool get isEmpty =>
-      enableMemPattern == null &&
-      enableCpuMemArena == null &&
-      graphOptimizationLevel == null;
+      enableMemPattern == null && enableCpuMemArena == null;
 
   String toConfigFileContents() {
     final buf = StringBuffer();
@@ -39,9 +32,6 @@ class WhisperSessionOptions {
     if (enableCpuMemArena != null) {
       buf.writeln('EnableCpuMemArena=${enableCpuMemArena! ? 1 : 0}');
     }
-    if (graphOptimizationLevel != null) {
-      buf.writeln('GraphOptimizationLevel=$graphOptimizationLevel');
-    }
     return buf.toString();
   }
 
@@ -49,18 +39,15 @@ class WhisperSessionOptions {
   bool operator ==(Object other) =>
       other is WhisperSessionOptions &&
       other.enableMemPattern == enableMemPattern &&
-      other.enableCpuMemArena == enableCpuMemArena &&
-      other.graphOptimizationLevel == graphOptimizationLevel;
+      other.enableCpuMemArena == enableCpuMemArena;
 
   @override
-  int get hashCode =>
-      Object.hash(enableMemPattern, enableCpuMemArena, graphOptimizationLevel);
+  int get hashCode => Object.hash(enableMemPattern, enableCpuMemArena);
 
   @override
   String toString() =>
       'WhisperSessionOptions(enableMemPattern: $enableMemPattern, '
-      'enableCpuMemArena: $enableCpuMemArena, '
-      'graphOptimizationLevel: $graphOptimizationLevel)';
+      'enableCpuMemArena: $enableCpuMemArena)';
 }
 
 /// Optional Windows short-path resolver override for unit tests.

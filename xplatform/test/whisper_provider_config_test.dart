@@ -106,18 +106,16 @@ void main() {
       const custom = WhisperSessionOptions(
         enableMemPattern: false,
         enableCpuMemArena: true,
-        graphOptimizationLevel: 1,
       );
       expect(
         custom.toConfigFileContents(),
-        'EnableMemPattern=0\nEnableCpuMemArena=1\nGraphOptimizationLevel=1\n',
+        'EnableMemPattern=0\nEnableCpuMemArena=1\n',
       );
       expect(
         custom,
         const WhisperSessionOptions(
           enableMemPattern: false,
           enableCpuMemArena: true,
-          graphOptimizationLevel: 1,
         ),
       );
       expect(custom, isNot(WhisperConfig.lightSessionOptions));
@@ -369,15 +367,70 @@ void main() {
     );
 
     test(
-      'WhisperTranscriber forwards Light sessionOptions and fences pools when sessionOptions change',
+      'resolveBaseProvider selects cpu override on Android only when requested without changing Normal/Fast',
+      () {
+        // Android Normal / Fast stay on xnnpack.
+        expect(
+          WhisperWorker.resolveBaseProvider(
+            useNNAPI: false,
+            preferCpuProvider: false,
+            isAndroidOverride: true,
+          ),
+          'xnnpack',
+        );
+        // Android Light / Light and fast opt into stock cpu EP.
+        expect(
+          WhisperWorker.resolveBaseProvider(
+            useNNAPI: false,
+            preferCpuProvider: true,
+            isAndroidOverride: true,
+          ),
+          'cpu',
+        );
+        // Desktop always uses cpu regardless of preferCpuProvider.
+        expect(
+          WhisperWorker.resolveBaseProvider(
+            useNNAPI: false,
+            preferCpuProvider: false,
+            isAndroidOverride: false,
+          ),
+          'cpu',
+        );
+        expect(
+          WhisperWorker.resolveBaseProvider(
+            useNNAPI: false,
+            preferCpuProvider: true,
+            isAndroidOverride: false,
+          ),
+          'cpu',
+        );
+        // Explicit NNAPI still wins when enabled.
+        expect(
+          WhisperWorker.resolveBaseProvider(
+            useNNAPI: true,
+            preferCpuProvider: true,
+            isAndroidOverride: true,
+          ),
+          'nnapi',
+        );
+      },
+    );
+
+    test(
+      'WhisperTranscriber forwards Light sessionOptions, skips temp-dir lookup for Normal/Fast, and fences pools when options change',
       () async {
         final recordedOptions = <WhisperSessionOptions>[];
+        final recordedPreferCpu = <bool>[];
         final recordedDirs = <List<String>>[];
         final pools = <_CapturingPool>[];
+        var tempDirCalls = 0;
 
         final transcriber = WhisperTranscriber(
           applicationSupportDirectoryProvider: () async => temp,
-          temporaryDirectoryProvider: () async => cfgDir,
+          temporaryDirectoryProvider: () async {
+            tempDirCalls++;
+            return cfgDir;
+          },
           poolSpawner:
               ({
                 required encoderPath,
@@ -386,11 +439,13 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                bool preferCpuProvider = false,
                 WhisperSessionOptions sessionOptions =
                     WhisperSessionOptions.defaults,
                 List<String> providerConfigDirs = const [],
               }) async {
                 recordedOptions.add(sessionOptions);
+                recordedPreferCpu.add(preferCpuProvider);
                 recordedDirs.add(providerConfigDirs);
                 final pool = _CapturingPool();
                 pools.add(pool);
@@ -406,12 +461,18 @@ void main() {
           performance: TranscriptionPerformance.light,
         );
         expect(recordedOptions, [WhisperConfig.lightSessionOptions]);
+        expect(recordedPreferCpu, [
+          WhisperConfig.forLevel(TranscriptionPerformance.light)
+              .preferCpuProvider,
+        ]);
         expect(recordedDirs.single.first, cfgDir.path);
+        expect(tempDirCalls, 1);
         // Light retires its pool when idle.
         await Future<void>.delayed(Duration.zero);
         expect(pools.single.disposed, isTrue);
 
-        // Normal (balanced) uses default ORT session options and keeps pool resident.
+        // Normal (balanced) uses default ORT session options, skips temp-dir
+        // lookup entirely, and keeps pool resident.
         await transcriber.transcribeSamples(
           Float32List(16),
           16000,
@@ -422,6 +483,9 @@ void main() {
           WhisperConfig.lightSessionOptions,
           WhisperSessionOptions.defaults,
         ]);
+        expect(recordedPreferCpu.last, isFalse);
+        expect(recordedDirs.last, isEmpty);
+        expect(tempDirCalls, 1);
         await Future<void>.delayed(Duration.zero);
         expect(pools.last.disposed, isFalse);
 
@@ -434,6 +498,49 @@ void main() {
         );
         expect(pools[1].disposed, isTrue);
         expect(recordedOptions.last, WhisperConfig.lightSessionOptions);
+        expect(tempDirCalls, 2);
+      },
+    );
+
+    test(
+      'WhisperTranscriber forwards preferCpuProvider override cleanly when explicitly configured',
+      () async {
+        final recordedPreferCpu = <bool>[];
+        final transcriber = WhisperTranscriber(
+          config: const WhisperConfig(
+            workerCount: 1,
+            threadsPerWorker: 2,
+            useNNAPI: false,
+            preferCpuProvider: true,
+            sessionOptions: WhisperConfig.lightSessionOptions,
+          ),
+          applicationSupportDirectoryProvider: () async => temp,
+          temporaryDirectoryProvider: () async => cfgDir,
+          poolSpawner:
+              ({
+                required encoderPath,
+                required decoderPath,
+                required tokensPath,
+                required useNNAPI,
+                required count,
+                required numThreadsPerWorker,
+                bool preferCpuProvider = false,
+                WhisperSessionOptions sessionOptions =
+                    WhisperSessionOptions.defaults,
+                List<String> providerConfigDirs = const [],
+              }) async {
+                recordedPreferCpu.add(preferCpuProvider);
+                return _CapturingPool();
+              },
+        );
+        addTearDown(transcriber.dispose);
+
+        await transcriber.transcribeSamples(
+          Float32List(16),
+          16000,
+          model: TranscriptionModel.standard,
+        );
+        expect(recordedPreferCpu, [true]);
       },
     );
   });

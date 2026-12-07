@@ -47,10 +47,11 @@ class WhisperConfig {
     required this.workerCount,
     required this.threadsPerWorker,
     required this.useNNAPI,
+    this.preferCpuProvider = false,
     this.sessionOptions = WhisperSessionOptions.defaults,
   });
 
-  /// Candidate ONNX Runtime session flags for Light / Light and fast budgets.
+  /// Measured ONNX Runtime session flags for Light / Light and fast budgets.
   static const WhisperSessionOptions lightSessionOptions =
       WhisperSessionOptions(
         enableMemPattern: false,
@@ -70,6 +71,12 @@ class WhisperConfig {
   /// reference.
   final bool useNNAPI;
 
+  /// When true, forces ONNX Runtime's stock `cpu` execution provider instead
+  /// of Android's `xnnpack` EP (ignored if [useNNAPI] is true). Used by
+  /// mobile Light / Light and fast budgets to avoid XNNPACK's extra weight
+  /// repacking RSS while leaving Normal and Fast on XNNPACK.
+  final bool preferCpuProvider;
+
   /// Optional per-session ONNX Runtime flags passed through sherpa-onnx's
   /// `provider:config_file` syntax.
   final WhisperSessionOptions sessionOptions;
@@ -78,12 +85,14 @@ class WhisperConfig {
     int? workerCount,
     int? threadsPerWorker,
     bool? useNNAPI,
+    bool? preferCpuProvider,
     WhisperSessionOptions? sessionOptions,
   }) {
     return WhisperConfig(
       workerCount: workerCount ?? this.workerCount,
       threadsPerWorker: threadsPerWorker ?? this.threadsPerWorker,
       useNNAPI: useNNAPI ?? this.useNNAPI,
+      preferCpuProvider: preferCpuProvider ?? this.preferCpuProvider,
       sessionOptions: sessionOptions ?? this.sessionOptions,
     );
   }
@@ -145,6 +154,7 @@ class WhisperConfig {
           workerCount: 1,
           threadsPerWorker: 2,
           useNNAPI: false,
+          preferCpuProvider: true,
           sessionOptions: lightSessionOptions,
         );
     }

@@ -140,6 +140,7 @@ class _RecordingTranscriber extends WhisperTranscriber {
               required useNNAPI,
               required count,
               required numThreadsPerWorker,
+              bool preferCpuProvider = false,
               WhisperSessionOptions sessionOptions =
                   WhisperSessionOptions.defaults,
               List<String> providerConfigDirs = const [],
@@ -195,6 +196,7 @@ Future<String> _downloadFastInIsolate(String tempPath, String tinyRoot) =>
               required useNNAPI,
               required count,
               required numThreadsPerWorker,
+              bool preferCpuProvider = false,
               WhisperSessionOptions sessionOptions =
                   WhisperSessionOptions.defaults,
               List<String> providerConfigDirs = const [],
@@ -264,6 +266,7 @@ void main() {
             required useNNAPI,
             required count,
             required numThreadsPerWorker,
+            bool preferCpuProvider = false,
             WhisperSessionOptions sessionOptions =
                 WhisperSessionOptions.defaults,
             List<String> providerConfigDirs = const [],
@@ -421,6 +424,7 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                bool preferCpuProvider = false,
                 WhisperSessionOptions sessionOptions =
                     WhisperSessionOptions.defaults,
                 List<String> providerConfigDirs = const [],
@@ -703,6 +707,7 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                bool preferCpuProvider = false,
                 WhisperSessionOptions sessionOptions =
                     WhisperSessionOptions.defaults,
                 List<String> providerConfigDirs = const [],
@@ -789,6 +794,7 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                bool preferCpuProvider = false,
                 WhisperSessionOptions sessionOptions =
                     WhisperSessionOptions.defaults,
                 List<String> providerConfigDirs = const [],
@@ -892,6 +898,7 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                bool preferCpuProvider = false,
                 WhisperSessionOptions sessionOptions =
                     WhisperSessionOptions.defaults,
                 List<String> providerConfigDirs = const [],
@@ -972,6 +979,7 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                bool preferCpuProvider = false,
                 WhisperSessionOptions sessionOptions =
                     WhisperSessionOptions.defaults,
                 List<String> providerConfigDirs = const [],
@@ -1046,6 +1054,7 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                bool preferCpuProvider = false,
                 WhisperSessionOptions sessionOptions =
                     WhisperSessionOptions.defaults,
                 List<String> providerConfigDirs = const [],
@@ -1115,6 +1124,7 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                bool preferCpuProvider = false,
                 WhisperSessionOptions sessionOptions =
                     WhisperSessionOptions.defaults,
                 List<String> providerConfigDirs = const [],
@@ -1199,6 +1209,7 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                bool preferCpuProvider = false,
                 WhisperSessionOptions sessionOptions =
                     WhisperSessionOptions.defaults,
                 List<String> providerConfigDirs = const [],
@@ -1303,6 +1314,7 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                bool preferCpuProvider = false,
                 WhisperSessionOptions sessionOptions =
                     WhisperSessionOptions.defaults,
                 List<String> providerConfigDirs = const [],
@@ -1392,6 +1404,7 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                bool preferCpuProvider = false,
                 WhisperSessionOptions sessionOptions =
                     WhisperSessionOptions.defaults,
                 List<String> providerConfigDirs = const [],
@@ -1726,6 +1739,7 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                bool preferCpuProvider = false,
                 WhisperSessionOptions sessionOptions =
                     WhisperSessionOptions.defaults,
                 List<String> providerConfigDirs = const [],
@@ -1785,6 +1799,7 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                bool preferCpuProvider = false,
                 WhisperSessionOptions sessionOptions =
                     WhisperSessionOptions.defaults,
                 List<String> providerConfigDirs = const [],

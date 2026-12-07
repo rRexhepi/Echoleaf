@@ -21,6 +21,7 @@ typedef WhisperPoolSpawner =
       required bool useNNAPI,
       required int count,
       required int numThreadsPerWorker,
+      bool preferCpuProvider,
       WhisperSessionOptions sessionOptions,
       List<String> providerConfigDirs,
     });
@@ -460,7 +461,9 @@ class WhisperTranscriber {
     WhisperConfig config,
   ) async {
     final dir = await _modelDir(model);
-    final providerConfigDirs = await _resolveProviderConfigDirs(dir);
+    final providerConfigDirs = config.sessionOptions.isEmpty
+        ? const <String>[]
+        : await _resolveProviderConfigDirs(dir);
     final spawner = _poolSpawner ?? WhisperWorkerPool.spawn;
     return spawner(
       encoderPath: '${dir.path}/${model.encoderFileName}',
@@ -469,6 +472,7 @@ class WhisperTranscriber {
       useNNAPI: config.useNNAPI,
       count: config.workerCount,
       numThreadsPerWorker: config.threadsPerWorker,
+      preferCpuProvider: config.preferCpuProvider,
       sessionOptions: config.sessionOptions,
       providerConfigDirs: providerConfigDirs,
     );
@@ -502,6 +506,7 @@ class WhisperTranscriber {
         workerCount: config.workerCount,
         threadsPerWorker: config.threadsPerWorker,
         useNNAPI: config.useNNAPI,
+        preferCpuProvider: config.preferCpuProvider,
         retireWhenIdle: retireWhenIdle,
         sessionOptions: config.sessionOptions,
       );
@@ -1297,6 +1302,7 @@ class _PoolKey {
     required this.workerCount,
     required this.threadsPerWorker,
     required this.useNNAPI,
+    required this.preferCpuProvider,
     required this.retireWhenIdle,
     required this.sessionOptions,
   });
@@ -1305,6 +1311,7 @@ class _PoolKey {
   final int workerCount;
   final int threadsPerWorker;
   final bool useNNAPI;
+  final bool preferCpuProvider;
   final bool retireWhenIdle;
   final WhisperSessionOptions sessionOptions;
 
@@ -1315,6 +1322,7 @@ class _PoolKey {
       other.workerCount == workerCount &&
       other.threadsPerWorker == threadsPerWorker &&
       other.useNNAPI == useNNAPI &&
+      other.preferCpuProvider == preferCpuProvider &&
       other.retireWhenIdle == retireWhenIdle &&
       other.sessionOptions == sessionOptions;
 
@@ -1324,6 +1332,7 @@ class _PoolKey {
     workerCount,
     threadsPerWorker,
     useNNAPI,
+    preferCpuProvider,
     retireWhenIdle,
     sessionOptions,
   );
