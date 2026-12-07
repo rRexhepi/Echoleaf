@@ -69,6 +69,10 @@ int ScaleForDpi(int logical_px, UINT dpi) {
       std::lround(logical_px * (static_cast<double>(safe_dpi) / 96.0)));
 }
 
+int GetMonitorDpi(HMONITOR monitor) {
+  return static_cast<int>(QueryDpiForMonitor(monitor));
+}
+
 bool GetMonitorWorkArea(HMONITOR monitor, MonitorWorkArea* out) {
   if (monitor == nullptr || out == nullptr) {
     return false;

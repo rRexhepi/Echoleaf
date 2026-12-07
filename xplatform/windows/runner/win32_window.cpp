@@ -276,7 +276,15 @@ void Win32Window::CaptureAndSaveGeometry(HWND hwnd, bool save) {
           int min_w = 0;
           int min_h = 0;
           echoleaf::ComputeCappedMinTrackSize(current_monitor, &min_w, &min_h);
+          const int from_dpi = saved_monitor != nullptr
+                                   ? echoleaf::GetMonitorDpi(saved_monitor)
+                                   : echoleaf::GetMonitorDpi(current_monitor);
+          const int to_dpi = echoleaf::GetMonitorDpi(current_monitor);
           echoleaf::WindowGeometry relocated = last_normal_geometry_;
+          relocated.width = echoleaf::ScaleExtentBetweenDpis(
+              relocated.width, from_dpi, to_dpi);
+          relocated.height = echoleaf::ScaleExtentBetweenDpis(
+              relocated.height, from_dpi, to_dpi);
           relocated.has_position = false;
           relocated = echoleaf::ClampWindowGeometryToMonitors(
               relocated, {work_area}, min_w, min_h);

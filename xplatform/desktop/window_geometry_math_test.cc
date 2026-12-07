@@ -16,6 +16,7 @@ using echoleaf::kMinWindowHeight;
 using echoleaf::kMinWindowWidth;
 using echoleaf::MonitorWorkArea;
 using echoleaf::ParseWindowGeometryIni;
+using echoleaf::ScaleExtentBetweenDpis;
 using echoleaf::SerializeWindowGeometryIni;
 using echoleaf::WindowGeometry;
 
@@ -282,6 +283,25 @@ void TestClampDisconnectedAndMultiMonitor() {
   assert(rescued.height == 700);
 }
 
+void TestScaleExtentBetweenDpis() {
+  // Moving a maximized window from a 150% monitor (144 DPI) to a 100% monitor
+  // (96 DPI) must rescale its 1440x960 normal restore size to 960x640 rather
+  // than restoring 1.5x too large.
+  assert(ScaleExtentBetweenDpis(1440, 144, 96) == 960);
+  assert(ScaleExtentBetweenDpis(960, 144, 96) == 640);
+
+  // Reverse direction (100% -> 150%) and mixed fractional scales (125% -> 150%).
+  assert(ScaleExtentBetweenDpis(960, 96, 144) == 1440);
+  assert(ScaleExtentBetweenDpis(640, 96, 144) == 960);
+  assert(ScaleExtentBetweenDpis(1200, 120, 144) == 1440);
+  assert(ScaleExtentBetweenDpis(800, 120, 144) == 960);
+
+  // Equal or invalid DPI leaves the extent unchanged.
+  assert(ScaleExtentBetweenDpis(1000, 96, 96) == 1000);
+  assert(ScaleExtentBetweenDpis(1000, 0, 96) == 1000);
+  assert(ScaleExtentBetweenDpis(1000, 96, 0) == 1000);
+}
+
 void TestTinyMonitorAndCentering() {
   std::vector<MonitorWorkArea> tiny_monitors = {
       MonitorWorkArea{0, 0, 400, 300},
@@ -313,6 +333,7 @@ int main() {
   TestMinTrackSizeCappedToWorkArea();
   TestClampMinimumOversizedAndUnreachable();
   TestClampDisconnectedAndMultiMonitor();
+  TestScaleExtentBetweenDpis();
   TestTinyMonitorAndCentering();
   std::puts("window_geometry_math_test: ALL PASSED");
   return 0;

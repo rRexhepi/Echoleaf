@@ -64,6 +64,23 @@ inline void ClampMinTrackSizeToWorkArea(int desired_min_w,
   }
 }
 
+inline int ScaleExtentBetweenDpis(int extent, int from_dpi, int to_dpi) {
+  if (extent <= 0 || from_dpi <= 0 || to_dpi <= 0 || from_dpi == to_dpi) {
+    return extent;
+  }
+  const int64_t scaled =
+      (static_cast<int64_t>(extent) * static_cast<int64_t>(to_dpi) +
+       static_cast<int64_t>(from_dpi) / 2) /
+      static_cast<int64_t>(from_dpi);
+  if (scaled < 1) {
+    return 1;
+  }
+  if (scaled > kMaxWindowExtent) {
+    return kMaxWindowExtent;
+  }
+  return static_cast<int>(scaled);
+}
+
 inline std::string TrimAsciiWhitespace(const std::string& input) {
   size_t start = 0;
   while (start < input.size() &&

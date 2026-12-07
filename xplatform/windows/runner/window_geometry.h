@@ -13,6 +13,9 @@ namespace echoleaf {
 // Scales a logical pixel length (at 96 DPI) to physical pixels for |dpi|.
 int ScaleForDpi(int logical_px, UINT dpi);
 
+// Returns the effective DPI for |monitor|, defaulting to 96 if unavailable.
+int GetMonitorDpi(HMONITOR monitor);
+
 // Queries the work area of |monitor| in virtual-screen coordinates.
 bool GetMonitorWorkArea(HMONITOR monitor, MonitorWorkArea* out);
 
