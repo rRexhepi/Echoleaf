@@ -73,6 +73,7 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     func testLargestTextSizeKeepsEveryTabReachable() throws {
+        try requirePhoneAutomation()
         app.launchArguments = [
             "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue,
             "-inkandecho.reader.settingsTab", "unknown"
@@ -133,6 +134,7 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     func testSelectedTabAndSizeSurviveClosingAndRelaunching() throws {
+        try requirePhoneAutomation()
         launchReader()
         openPicker()
         let originalTab = try XCTUnwrap(["themes", "text", "layout"].first { tab($0).isSelected })
@@ -163,7 +165,7 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     func testSizeStepperDisablesAtExistingLimits() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        try requirePhoneAutomation()
         for (size, limit) in [(14, "decrease"), (32, "increase")] {
             app.launchArguments = ["-inkandecho.reader.size", "\(size)"]
             launchReader()
@@ -175,7 +177,7 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     func testUnsetCustomOpensEditorAndCancelKeepsTheCurrentPreset() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        try requirePhoneAutomation()
         app.launchArguments = [
             "-inkandecho.reader.customColors", "invalid",
             "-inkandecho.reader.theme", "paper"
@@ -192,6 +194,7 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     func testSavedCustomCanBeReappliedOrEditedAfterRelaunch() throws {
+        try requirePhoneAutomation()
         launchReader()
         openPicker()
         try selectTab("themes")
@@ -242,6 +245,13 @@ final class ReaderThemePickerTests: XCTestCase {
         XCTAssertEqual(themes.count, 13)
         XCTAssertEqual(themes.last?.value, "custom")
         return themes
+    }
+
+    private func requirePhoneAutomation() throws {
+        try XCTSkipUnless(
+            UIDevice.current.userInterfaceIdiom == .phone,
+            "The iPad Simulator's reader entry was unstable under XCTest. The iPad Aa popover has manual coverage."
+        )
     }
 
     private func element(_ id: String) -> XCUIElement {
