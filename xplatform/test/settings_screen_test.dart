@@ -26,7 +26,7 @@ class _EmptyLibraryStorage extends LibraryStorage {
 }
 
 Widget _buildTestSettings({
-  AppThemeChoice currentTheme = AppThemeChoice.system,
+  AppThemeChoice currentTheme = AppThemeChoice.reading,
   ValueChanged<AppThemeChoice>? onThemeChanged,
   PageTurnMode pageTurnMode = PageTurnMode.slide,
   ValueChanged<PageTurnMode>? onPageTurnModeChanged,
@@ -83,7 +83,8 @@ void main() {
   });
 
   tearDown(() {
-    activeAppThemeChoice.value = AppThemeChoice.system;
+    activeAppThemeChoice.value = AppThemeChoice.reading;
+    activeReaderSettings.value = const ReaderSettings();
     activeDefaultHighlightColor.value = HighlightColor.amber;
     activeSwipeToFlipEnabled.value = true;
     activePageTurnMode.value = PageTurnMode.defaultForPlatform();
@@ -120,7 +121,7 @@ void main() {
           expect(
             folderTiles.map((t) => t.summary).toList(),
             [
-              'System',
+              'Match reading theme',
               'Slide · Amber',
               'Sentence · Normal',
               null,
@@ -141,7 +142,7 @@ void main() {
           // Verify screen reader labels speak each folder with its summary
           // and retain actionable tap semantics.
           final expectedLabels = [
-            'Appearance, System',
+            'Appearance, Match reading theme',
             'Reading, Slide, Amber',
             'Read-along & Audio, Sentence, Normal',
             'Support',
@@ -369,9 +370,12 @@ void main() {
         await tester.pumpAndSettle();
 
         // Appearance -> Dark
-        await tester.tap(find.text('Dark'));
+        await tester.tap(find.byType(AppChoicePicker<AppThemeChoice>));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Dark').last);
         await tester.pumpAndSettle();
         expect(prefs.getString(kLegacyAppThemePref), 'dark');
+        expect(prefs.getBool(kAppThemeMatchReadingMigratedPref), isTrue);
         final appearanceTile = tester.widget<AppFolderTile>(
           find.byType(AppFolderTile).at(0),
         );
@@ -428,7 +432,7 @@ void main() {
   group('Folder contents and capabilities', () {
     testWidgets('Appearance shows theme control, selected note, and reader Aa note',
         (tester) async {
-      var theme = AppThemeChoice.system;
+      var theme = AppThemeChoice.reading;
       await tester.pumpWidget(
         MaterialApp(
           theme: buildTheme(Brightness.light),
@@ -451,16 +455,21 @@ void main() {
 
       // Default wide viewport selects Appearance first.
       expect(find.text('App theme'), findsOneWidget);
+      final picker = tester.widget<AppChoicePicker<AppThemeChoice>>(
+        find.byType(AppChoicePicker<AppThemeChoice>),
+      );
+      expect(picker.values, [
+        AppThemeChoice.reading,
+        AppThemeChoice.light,
+        AppThemeChoice.dark,
+        AppThemeChoice.system,
+      ]);
       expect(
-        tester
-            .widget<AppSegmentedControl<AppThemeChoice>>(
-              find.byType(AppSegmentedControl<AppThemeChoice>),
-            )
-            .values,
-        SettingsScreen.themeDisplayOrder,
+        picker.values.map(SettingsScreen.themeLabel).toList(),
+        ['Match reading theme', 'Light', 'Dark', 'Match Device'],
       );
       expect(
-        find.text(SettingsScreen.themeNote(AppThemeChoice.system)),
+        find.text(SettingsScreen.themeNote(AppThemeChoice.reading)),
         findsOneWidget,
       );
       final aaMenuNote = find.text(
@@ -483,19 +492,37 @@ void main() {
         greaterThan(tester.getBottomLeft(aaMenuNote).dy),
       );
 
-      await tester.tap(find.text('Light'));
-      await tester.pump();
+      await tester.tap(find.byType(AppChoicePicker<AppThemeChoice>));
+      await tester.pumpAndSettle();
+      expect(find.text('Match reading theme'), findsWidgets);
+      expect(find.text('Light'), findsOneWidget);
+      expect(find.text('Dark'), findsOneWidget);
+      expect(find.text('Match Device'), findsOneWidget);
+      await tester.tap(find.text('Light').last);
+      await tester.pumpAndSettle();
       expect(theme, AppThemeChoice.light);
       expect(
         find.text(SettingsScreen.themeNote(AppThemeChoice.light)),
         findsOneWidget,
       );
 
-      await tester.tap(find.text('Dark'));
-      await tester.pump();
+      await tester.tap(find.byType(AppChoicePicker<AppThemeChoice>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Dark').last);
+      await tester.pumpAndSettle();
       expect(theme, AppThemeChoice.dark);
       expect(
         find.text(SettingsScreen.themeNote(AppThemeChoice.dark)),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byType(AppChoicePicker<AppThemeChoice>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Match Device').last);
+      await tester.pumpAndSettle();
+      expect(theme, AppThemeChoice.system);
+      expect(
+        find.text(SettingsScreen.themeNote(AppThemeChoice.system)),
         findsOneWidget,
       );
     });

@@ -64,8 +64,9 @@ class AppContextMenu<T> extends StatelessWidget {
     final picked = await showModalBottomSheet<T>(
       context: context,
       backgroundColor: colors.canvas,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: colors.hairline),
       ),
       builder: (sheet) => SafeArea(
         child: Column(

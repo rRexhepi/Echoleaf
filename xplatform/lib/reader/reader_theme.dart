@@ -51,45 +51,57 @@ InkAndEchoColors readerColorsFromPalette(ReaderPalette palette) =>
       onAccent: palette.onAccent,
     );
 
-/// System status/navigation bar styling matching [palette] for full-screen
-/// book-scoped views.
+/// System status/navigation bar styling matching [palette]'s page luminance.
 SystemUiOverlayStyle readerSystemUiOverlayStyle(ReaderPalette palette) =>
-    (palette.isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
-        .copyWith(
-          statusBarColor: Colors.transparent,
-          systemNavigationBarColor: palette.background,
-          systemNavigationBarIconBrightness: palette.isDark
-              ? Brightness.light
-              : Brightness.dark,
-        );
+    appSystemUiOverlayStyle(palette.background);
 
 /// Builds a complete Material [ThemeData] scoped to [palette], including the
 /// [InkAndEchoColors] extension, color scheme, selection handles, input fields,
-/// popups, sheets, dialogs, and snackbars.
+/// popups, sheets, dialogs, switches, cards, tooltips, and snackbars.
 ThemeData buildReaderThemeData(
   ReaderPalette palette, {
   TargetPlatform? platform,
 }) {
-  final brightness = palette.isDark ? Brightness.dark : Brightness.light;
+  final isDark = isDarkPageColor(palette.background);
+  final brightness = isDark ? Brightness.dark : Brightness.light;
   final base = buildTheme(brightness);
   final colors = readerColorsFromPalette(palette);
   final surfaceChrome = colors.canvasCool;
+  final overlayStyle = readerSystemUiOverlayStyle(palette);
 
   return base.copyWith(
     platform: platform ?? base.platform,
+    primaryColor: palette.accent,
     extensions: <ThemeExtension<dynamic>>[colors],
     scaffoldBackgroundColor: palette.background,
     canvasColor: palette.background,
     dividerColor: palette.line,
+    hoverColor: palette.ink.withValues(alpha: isDark ? 0.08 : 0.05),
+    focusColor: palette.accent.withValues(alpha: 0.14),
+    highlightColor: palette.accent.withValues(alpha: 0.10),
+    splashColor: palette.accent.withValues(alpha: 0.14),
     colorScheme: base.colorScheme.copyWith(
       brightness: brightness,
       primary: palette.accent,
       onPrimary: palette.onAccent,
+      primaryContainer: surfaceChrome,
+      onPrimaryContainer: palette.ink,
       secondary: palette.accent,
       onSecondary: palette.onAccent,
+      secondaryContainer: surfaceChrome,
+      onSecondaryContainer: palette.ink,
+      tertiary: palette.accent,
+      onTertiary: palette.onAccent,
+      tertiaryContainer: surfaceChrome,
+      onTertiaryContainer: palette.ink,
       surface: palette.background,
       onSurface: palette.ink,
       onSurfaceVariant: palette.muted,
+      surfaceContainerLowest: palette.background,
+      surfaceContainerLow: palette.background,
+      surfaceContainer: surfaceChrome,
+      surfaceContainerHigh: surfaceChrome,
+      surfaceContainerHighest: colors.canvasDeep,
       outline: palette.line,
       outlineVariant: palette.line,
       surfaceTint: Colors.transparent,
@@ -113,6 +125,44 @@ ThemeData buildReaderThemeData(
       focusedBorder: UnderlineInputBorder(
         borderSide: BorderSide(color: palette.accent, width: 1.5),
       ),
+    ),
+    cardTheme: CardThemeData(
+      color: surfaceChrome,
+      surfaceTintColor: Colors.transparent,
+    ),
+    listTileTheme: ListTileThemeData(
+      textColor: palette.ink,
+      iconColor: colors.inkSoft,
+      selectedColor: palette.accent,
+      selectedTileColor: surfaceChrome,
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return palette.accent;
+        return palette.muted;
+      }),
+      trackColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) {
+          return palette.accent.withValues(alpha: 0.35);
+        }
+        return colors.canvasDeep;
+      }),
+      trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return palette.accent;
+        return palette.line;
+      }),
+    ),
+    floatingActionButtonTheme: FloatingActionButtonThemeData(
+      backgroundColor: palette.accent,
+      foregroundColor: palette.onAccent,
+    ),
+    tooltipTheme: TooltipThemeData(
+      decoration: BoxDecoration(
+        color: surfaceChrome,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: palette.line),
+      ),
+      textStyle: TextStyle(color: palette.ink, fontSize: 12),
     ),
     popupMenuTheme: PopupMenuThemeData(
       color: palette.background,
@@ -154,10 +204,31 @@ ThemeData buildReaderThemeData(
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(foregroundColor: palette.accent),
     ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: palette.ink,
+        side: BorderSide(color: palette.line),
+      ),
+    ),
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: palette.accent,
+        foregroundColor: palette.onAccent,
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        backgroundColor: palette.accent,
+        foregroundColor: palette.onAccent,
+      ),
+    ),
     appBarTheme: base.appBarTheme.copyWith(
       backgroundColor: palette.background,
       foregroundColor: palette.ink,
       surfaceTintColor: Colors.transparent,
+      systemOverlayStyle: overlayStyle,
+      iconTheme: IconThemeData(color: colors.inkSoft),
+      actionsIconTheme: IconThemeData(color: colors.inkSoft),
       titleTextStyle: TextStyle(
         color: palette.ink,
         fontSize: 17,
