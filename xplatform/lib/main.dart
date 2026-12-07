@@ -77,6 +77,29 @@ Future<void> saveAlignmentChoice(
   AlignmentChoice choice,
 ) => prefs.setString(kAlignmentChoicePref, choice.name);
 
+/// Loads [AlignmentChoice] and, on first boot after upgrading from legacy
+/// separate keys, persists the migrated choice under [kAlignmentChoicePref]
+/// while keeping the legacy keys intact. Persistence failures are swallowed so
+/// startup and the effective migrated choice are preserved.
+Future<AlignmentChoice> migrateAndLoadAlignmentChoice(
+  SharedPreferences? prefs, {
+  Future<void> Function(SharedPreferences prefs, AlignmentChoice choice)?
+  persist,
+}) async {
+  final choice = loadAlignmentChoice(prefs);
+  if (prefs != null &&
+      prefs.getString(kAlignmentChoicePref) == null &&
+      (prefs.getString(kTranscriptionModelPref) != null ||
+          prefs.getString(kTranscriptionPerfPref) != null)) {
+    try {
+      await (persist ?? saveAlignmentChoice)(prefs, choice);
+    } catch (e, st) {
+      debugPrint('alignment choice migration save failed: $e\n$st');
+    }
+  }
+  return choice;
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   registerBundledFontLicenses();
@@ -166,7 +189,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     _readAlongMode = loadReadAlongMode(prefs);
     activeReadAlongMode.value = _readAlongMode;
     activeReaderSettings.value = loadReaderSettings(prefs);
-    _alignmentChoice = loadAlignmentChoice(prefs);
+    _alignmentChoice = await migrateAndLoadAlignmentChoice(prefs);
     activeAlignmentChoice.value = _alignmentChoice;
     activeTranscriptionPerformance.value = _alignmentChoice.performance;
     _store.setAlignmentChoice(_alignmentChoice);

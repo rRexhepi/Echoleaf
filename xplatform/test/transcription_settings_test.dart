@@ -581,6 +581,64 @@ void main() {
         expect(loadAlignmentChoice(prefs), AlignmentChoice.normal);
       },
     );
+
+    test(
+      'migrateAndLoadAlignmentChoice persists migrated choice once while keeping legacy keys, skips fresh installs, and survives save failures',
+      () async {
+        // Fresh install: no legacy keys -> does not write kAlignmentChoicePref.
+        SharedPreferences.setMockInitialValues({});
+        final freshPrefs = await SharedPreferences.getInstance();
+        expect(
+          await migrateAndLoadAlignmentChoice(freshPrefs),
+          AlignmentChoice.normal,
+        );
+        expect(freshPrefs.getString(kAlignmentChoicePref), isNull);
+
+        // Legacy upgrade: fast + light -> persists lightFast and keeps legacy keys.
+        SharedPreferences.setMockInitialValues({
+          kTranscriptionModelPref: 'fast',
+          kTranscriptionPerfPref: 'light',
+        });
+        final legacyPrefs = await SharedPreferences.getInstance();
+        expect(
+          await migrateAndLoadAlignmentChoice(legacyPrefs),
+          AlignmentChoice.lightFast,
+        );
+        expect(legacyPrefs.getString(kAlignmentChoicePref), 'lightFast');
+        expect(legacyPrefs.getString(kTranscriptionModelPref), 'fast');
+        expect(legacyPrefs.getString(kTranscriptionPerfPref), 'light');
+
+        // Already migrated: does not overwrite explicit kAlignmentChoicePref.
+        await saveAlignmentChoice(legacyPrefs, AlignmentChoice.normal);
+        var persistCalls = 0;
+        expect(
+          await migrateAndLoadAlignmentChoice(
+            legacyPrefs,
+            persist: (p, c) async {
+              persistCalls++;
+              await saveAlignmentChoice(p, c);
+            },
+          ),
+          AlignmentChoice.normal,
+        );
+        expect(persistCalls, 0);
+
+        // Persistence failure preserves effective migrated choice without throwing.
+        SharedPreferences.setMockInitialValues({
+          kTranscriptionModelPref: 'standard',
+          kTranscriptionPerfPref: 'light',
+        });
+        final failingPrefs = await SharedPreferences.getInstance();
+        expect(
+          await migrateAndLoadAlignmentChoice(
+            failingPrefs,
+            persist: (_, _) async => throw StateError('disk full'),
+          ),
+          AlignmentChoice.light,
+        );
+        expect(failingPrefs.getString(kAlignmentChoicePref), isNull);
+      },
+    );
   });
 
   group('SettingsScreen Alignment controls', () {
