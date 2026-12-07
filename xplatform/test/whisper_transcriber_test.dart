@@ -112,6 +112,7 @@ WhisperRecognizerHandle _testRecognizerFactory({
   required String tokensPath,
   required bool useNNAPI,
   required int numThreads,
+  required String provider,
 }) {
   if (tokensPath == 'fail') {
     throw StateError('simulated recognizer init failure');
@@ -139,6 +140,9 @@ class _RecordingTranscriber extends WhisperTranscriber {
               required useNNAPI,
               required count,
               required numThreadsPerWorker,
+              WhisperSessionOptions sessionOptions =
+                  WhisperSessionOptions.defaults,
+              List<String> providerConfigDirs = const [],
             }) async => _FakePool(tag: 'unused'),
       );
 
@@ -191,6 +195,9 @@ Future<String> _downloadFastInIsolate(String tempPath, String tinyRoot) =>
               required useNNAPI,
               required count,
               required numThreadsPerWorker,
+              WhisperSessionOptions sessionOptions =
+                  WhisperSessionOptions.defaults,
+              List<String> providerConfigDirs = const [],
             }) async => _FakePool(tag: encoderPath),
         downloadRootForModel: (_) => tinyRoot,
         useWindowsCurlForDownloads: false,
@@ -257,6 +264,9 @@ void main() {
             required useNNAPI,
             required count,
             required numThreadsPerWorker,
+            WhisperSessionOptions sessionOptions =
+                WhisperSessionOptions.defaults,
+            List<String> providerConfigDirs = const [],
           }) async => _FakePool(tag: encoderPath),
       downloadRootForModel: (model) {
         final slug = model == TranscriptionModel.standard ? 'base' : 'tiny';
@@ -411,6 +421,9 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                WhisperSessionOptions sessionOptions =
+                    WhisperSessionOptions.defaults,
+                List<String> providerConfigDirs = const [],
               }) async => _FakePool(tag: encoderPath),
           downloadRootForModel: (_) =>
               'http://${truncServer.address.address}:${truncServer.port}',
@@ -690,6 +703,9 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                WhisperSessionOptions sessionOptions =
+                    WhisperSessionOptions.defaults,
+                List<String> providerConfigDirs = const [],
               }) async {
                 final pool = _FakePool(tag: encoderPath);
                 spawns.add(
@@ -773,6 +789,9 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                WhisperSessionOptions sessionOptions =
+                    WhisperSessionOptions.defaults,
+                List<String> providerConfigDirs = const [],
               }) async {
                 final isFirst = spawns.isEmpty;
                 livePools++;
@@ -873,6 +892,9 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                WhisperSessionOptions sessionOptions =
+                    WhisperSessionOptions.defaults,
+                List<String> providerConfigDirs = const [],
               }) async {
                 final pool = _FakePool(
                   tag: 'shared',
@@ -950,6 +972,9 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                WhisperSessionOptions sessionOptions =
+                    WhisperSessionOptions.defaults,
+                List<String> providerConfigDirs = const [],
               }) async {
                 cancelPool = _FakePool(
                   tag: 'cancel-test',
@@ -1021,6 +1046,9 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                WhisperSessionOptions sessionOptions =
+                    WhisperSessionOptions.defaults,
+                List<String> providerConfigDirs = const [],
               }) async {
                 errPool = _FakePool(
                   tag: 'err-test',
@@ -1087,6 +1115,9 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                WhisperSessionOptions sessionOptions =
+                    WhisperSessionOptions.defaults,
+                List<String> providerConfigDirs = const [],
               }) async {
                 final pool = _FakePool(
                   tag: encoderPath,
@@ -1168,6 +1199,9 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                WhisperSessionOptions sessionOptions =
+                    WhisperSessionOptions.defaults,
+                List<String> providerConfigDirs = const [],
               }) async {
                 final isFirst = spawns.isEmpty;
                 final pool = _FakePool(
@@ -1269,6 +1303,9 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                WhisperSessionOptions sessionOptions =
+                    WhisperSessionOptions.defaults,
+                List<String> providerConfigDirs = const [],
               }) async {
                 final isFirst = spawns.isEmpty;
                 final pool = _FakePool(
@@ -1355,6 +1392,9 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                WhisperSessionOptions sessionOptions =
+                    WhisperSessionOptions.defaults,
+                List<String> providerConfigDirs = const [],
               }) => spawnGate.future,
         );
 
@@ -1686,6 +1726,9 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                WhisperSessionOptions sessionOptions =
+                    WhisperSessionOptions.defaults,
+                List<String> providerConfigDirs = const [],
               }) async {
                 spawnedConfigs.add((
                   count: count,
@@ -1742,6 +1785,9 @@ void main() {
                 required useNNAPI,
                 required count,
                 required numThreadsPerWorker,
+                WhisperSessionOptions sessionOptions =
+                    WhisperSessionOptions.defaults,
+                List<String> providerConfigDirs = const [],
               }) async {
                 late final _FakePool pool;
                 pool = _FakePool(

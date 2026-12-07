@@ -1,0 +1,440 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ink_and_echo/alignment/aligner.dart';
+import 'package:ink_and_echo/whisper/transcription_model.dart';
+import 'package:ink_and_echo/whisper/whisper_config.dart';
+import 'package:ink_and_echo/whisper/whisper_isolate.dart';
+import 'package:ink_and_echo/whisper/whisper_provider_config.dart';
+import 'package:ink_and_echo/whisper/whisper_transcriber.dart';
+
+class _NoopRecognizer implements WhisperRecognizerHandle {
+  const _NoopRecognizer();
+
+  @override
+  List<AudioWord> decode(Float32List samples, int sampleRate) => const [];
+
+  @override
+  void free() {}
+}
+
+class _CapturingPool implements WhisperInferencePool {
+  bool disposed = false;
+
+  @override
+  int get size => 1;
+
+  @override
+  Future<List<AudioWord>> transcribe(
+    Float32List samples,
+    int sampleRate,
+  ) async => const [
+    AudioWord(text: 'ok', startSeconds: 0, endSeconds: 0.5, confidence: 1),
+  ];
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+  }
+}
+
+/// Top-level factory sendable across `Isolate.spawn`.
+///
+/// Records the resolved `provider` string and live config-file contents (if a
+/// `:configPath` suffix is present) into a marker file inside `decoderPath`.
+/// Throws when `tokensPath == 'fail'` so cleanup-on-init-error can be verified.
+WhisperRecognizerHandle _recordingProviderFactory({
+  required String encoderPath,
+  required String decoderPath,
+  required String tokensPath,
+  required bool useNNAPI,
+  required int numThreads,
+  required String provider,
+}) {
+  final colon = provider.indexOf(':');
+  String configContents = '';
+  bool configExistedDuringInit = false;
+  String configPath = '';
+  if (colon >= 0) {
+    configPath = provider.substring(colon + 1);
+    final f = File(configPath);
+    configExistedDuringInit = f.existsSync();
+    if (configExistedDuringInit) {
+      configContents = f.readAsStringSync();
+    }
+  }
+  final stamp = DateTime.now().microsecondsSinceEpoch;
+  File(
+    '$decoderPath/init-$stamp-${provider.hashCode}.log',
+  ).writeAsStringSync(
+    'provider=$provider\n'
+    'configPath=$configPath\n'
+    'existed=$configExistedDuringInit\n'
+    'contents=$configContents',
+  );
+  if (tokensPath == 'fail') {
+    throw StateError('simulated recognizer init failure');
+  }
+  return const _NoopRecognizer();
+}
+
+void main() {
+  group('WhisperSessionOptions & WhisperProviderConfigFile', () {
+    late Directory temp;
+
+    setUp(() async {
+      temp = await Directory.systemTemp.createTemp('inkecho-ort-cfg-test-');
+    });
+
+    tearDown(() async {
+      if (temp.existsSync()) {
+        await temp.delete(recursive: true);
+      }
+    });
+
+    test('formats ORT session options and respects empty defaults', () {
+      expect(WhisperSessionOptions.defaults.isEmpty, isTrue);
+      expect(WhisperSessionOptions.defaults.toConfigFileContents(), isEmpty);
+
+      expect(WhisperConfig.lightSessionOptions.isEmpty, isFalse);
+      expect(
+        WhisperConfig.lightSessionOptions.toConfigFileContents(),
+        'EnableMemPattern=0\nEnableCpuMemArena=0\n',
+      );
+
+      const custom = WhisperSessionOptions(
+        enableMemPattern: false,
+        enableCpuMemArena: true,
+        graphOptimizationLevel: 1,
+      );
+      expect(
+        custom.toConfigFileContents(),
+        'EnableMemPattern=0\nEnableCpuMemArena=1\nGraphOptimizationLevel=1\n',
+      );
+      expect(
+        custom,
+        const WhisperSessionOptions(
+          enableMemPattern: false,
+          enableCpuMemArena: true,
+          graphOptimizationLevel: 1,
+        ),
+      );
+      expect(custom, isNot(WhisperConfig.lightSessionOptions));
+    });
+
+    test(
+      'creates unique config files per call and removes them cleanly on dispose',
+      () {
+        final cwdBefore = Directory.current.path;
+        final cfg1 = WhisperProviderConfigFile.tryCreate(
+          candidateDirs: [temp.path],
+          options: WhisperConfig.lightSessionOptions,
+          isWindowsOverride: false,
+        );
+        final cfg2 = WhisperProviderConfigFile.tryCreate(
+          candidateDirs: [temp.path],
+          options: WhisperConfig.lightSessionOptions,
+          isWindowsOverride: false,
+        );
+        expect(cfg1, isNotNull);
+        expect(cfg2, isNotNull);
+        expect(cfg1!.nativePath, isNot(cfg2!.nativePath));
+        expect(
+          File(cfg1.nativePath).readAsStringSync(),
+          'EnableMemPattern=0\nEnableCpuMemArena=0\n',
+        );
+        expect(
+          cfg1.providerStringFor('xnnpack'),
+          'xnnpack:${cfg1.nativePath}',
+        );
+        expect(Directory.current.path, cwdBefore);
+
+        cfg1.dispose();
+        cfg1.dispose(); // idempotent
+        cfg2.dispose();
+        expect(File(cfg1.nativePath).existsSync(), isFalse);
+        expect(File(cfg2.nativePath).existsSync(), isFalse);
+        expect(temp.listSync(), isEmpty);
+      },
+    );
+
+    test('falls back cleanly when candidate directories fail creation', () {
+      final missing = '${temp.path}/does-not-exist';
+      final fileNotDir = File('${temp.path}/not-a-dir')..writeAsStringSync('x');
+
+      // On Android, missing/invalid candidates must NOT probe Directory.systemTemp.
+      final androidFallback = WhisperProviderConfigFile.tryCreate(
+        candidateDirs: [missing, fileNotDir.path],
+        options: WhisperConfig.lightSessionOptions,
+        isWindowsOverride: false,
+        isAndroidOverride: true,
+      );
+      expect(androidFallback, isNull);
+
+      // Falls through bad candidates to a later valid candidate.
+      final validDir = Directory('${temp.path}/valid')..createSync();
+      final recovered = WhisperProviderConfigFile.tryCreate(
+        candidateDirs: [missing, fileNotDir.path, validDir.path],
+        options: WhisperConfig.lightSessionOptions,
+        isWindowsOverride: false,
+        isAndroidOverride: true,
+      );
+      expect(recovered, isNotNull);
+      expect(recovered!.nativePath.startsWith(validDir.path), isTrue);
+      recovered.dispose();
+      expect(validDir.listSync(), isEmpty);
+    });
+
+    test(
+      'Windows non-ASCII paths probe short-path resolver and fall back safely if unrepresentable',
+      () {
+        final nonAsciiDir = Directory('${temp.path}/Jos\u00e9')..createSync();
+        final asciiAliasDir = Directory('${temp.path}/short-alias')
+          ..createSync();
+
+        // Case 1: Resolver cannot produce an ASCII short path -> returns null and cleans up.
+        var resolverCalls = 0;
+        final unrepresentable = WhisperProviderConfigFile.tryCreate(
+          candidateDirs: [nonAsciiDir.path],
+          options: WhisperConfig.lightSessionOptions,
+          isWindowsOverride: true,
+          windowsShortPathResolver: (longPath) {
+            resolverCalls++;
+            return longPath; // Still non-ASCII (e.g. 8.3 disabled on NTFS).
+          },
+        );
+        expect(resolverCalls, 1);
+        expect(unrepresentable, isNull);
+        expect(nonAsciiDir.listSync(), isEmpty);
+
+        // Case 2: Resolver returns an ASCII path that points to the real file -> succeeds.
+        final shortResolved = WhisperProviderConfigFile.tryCreate(
+          candidateDirs: [nonAsciiDir.path],
+          options: WhisperConfig.lightSessionOptions,
+          isWindowsOverride: true,
+          windowsShortPathResolver: (longPath) {
+            final link = Link('${asciiAliasDir.path}/s.cfg');
+            if (link.existsSync()) link.deleteSync();
+            link.createSync(longPath);
+            return link.path;
+          },
+        );
+        expect(shortResolved, isNotNull);
+        expect(
+          WhisperProviderConfigFile.isStrictAsciiPath(
+            shortResolved!.nativePath,
+          ),
+          isTrue,
+        );
+        expect(
+          File(shortResolved.nativePath).readAsStringSync(),
+          'EnableMemPattern=0\nEnableCpuMemArena=0\n',
+        );
+        shortResolved.dispose();
+        expect(nonAsciiDir.listSync(), isEmpty);
+
+        // Case 3: Non-ASCII primary falls through to an ASCII secondary candidate.
+        final asciiFallback = WhisperProviderConfigFile.tryCreate(
+          candidateDirs: [nonAsciiDir.path, asciiAliasDir.path],
+          options: WhisperConfig.lightSessionOptions,
+          isWindowsOverride: true,
+          windowsShortPathResolver: (_) => null,
+        );
+        expect(asciiFallback, isNotNull);
+        expect(asciiFallback!.nativePath.startsWith(asciiAliasDir.path), isTrue);
+        asciiFallback.dispose();
+        expect(nonAsciiDir.listSync(), isEmpty);
+      },
+    );
+
+    test('rejects hostile paths with whitespace padding or control chars', () {
+      expect(
+        WhisperProviderConfigFile.isSafeNativeConfigPath(' /tmp/a.cfg'),
+        isFalse,
+      );
+      expect(
+        WhisperProviderConfigFile.isSafeNativeConfigPath('/tmp/a.cfg '),
+        isFalse,
+      );
+      expect(
+        WhisperProviderConfigFile.isSafeNativeConfigPath('/tmp/a\nb.cfg'),
+        isFalse,
+      );
+      expect(
+        WhisperProviderConfigFile.isStrictAsciiPath(r'C:\Users\Jose\s.cfg'),
+        isTrue,
+      );
+      expect(
+        WhisperProviderConfigFile.isStrictAsciiPath('C:\\Users\\Jos\u00e9\\s.cfg'),
+        isFalse,
+      );
+    });
+  });
+
+  group('WhisperWorker & WhisperTranscriber session-option integration', () {
+    late Directory temp;
+    late Directory markerDir;
+    late Directory cfgDir;
+
+    setUp(() async {
+      temp = await Directory.systemTemp.createTemp('inkecho-worker-ort-');
+      markerDir = Directory('${temp.path}/markers')..createSync();
+      cfgDir = Directory('${temp.path}/cfg')..createSync();
+    });
+
+    tearDown(() async {
+      if (temp.existsSync()) {
+        await temp.delete(recursive: true);
+      }
+    });
+
+    test(
+      'parallel workers each get an isolated provider config file that is deleted after init (and on init error)',
+      () async {
+        final pool = await WhisperWorkerPool.spawn(
+          encoderPath: 'unused',
+          decoderPath: markerDir.path,
+          tokensPath: 'ok',
+          useNNAPI: false,
+          count: 2,
+          numThreadsPerWorker: 1,
+          sessionOptions: WhisperConfig.lightSessionOptions,
+          providerConfigDirs: [cfgDir.path],
+          recognizerFactory: _recordingProviderFactory,
+        );
+        await pool.dispose();
+
+        final logs = markerDir.listSync().whereType<File>().toList();
+        expect(logs, hasLength(2));
+        final seenPaths = <String>{};
+        for (final log in logs) {
+          final text = log.readAsStringSync();
+          expect(text, contains('existed=true'));
+          expect(
+            text,
+            contains('contents=EnableMemPattern=0\nEnableCpuMemArena=0\n'),
+          );
+          final pathLine = text
+              .split('\n')
+              .firstWhere((l) => l.startsWith('configPath='));
+          final path = pathLine.substring('configPath='.length);
+          expect(path, startsWith(cfgDir.path));
+          expect(File(path).existsSync(), isFalse);
+          seenPaths.add(path);
+        }
+        // Each worker used its own unique ephemeral path.
+        expect(seenPaths, hasLength(2));
+        expect(cfgDir.listSync(), isEmpty);
+
+        // Init failure must also remove its ephemeral config directory.
+        await expectLater(
+          WhisperWorker.spawn(
+            encoderPath: 'unused',
+            decoderPath: markerDir.path,
+            tokensPath: 'fail',
+            useNNAPI: false,
+            numThreads: 1,
+            sessionOptions: WhisperConfig.lightSessionOptions,
+            providerConfigDirs: [cfgDir.path],
+            recognizerFactory: _recordingProviderFactory,
+          ),
+          throwsA(isA<StateError>()),
+        );
+        expect(cfgDir.listSync(), isEmpty);
+      },
+    );
+
+    test(
+      'empty session options pass plain base provider without creating config files',
+      () async {
+        final worker = await WhisperWorker.spawn(
+          encoderPath: 'unused',
+          decoderPath: markerDir.path,
+          tokensPath: 'ok',
+          useNNAPI: false,
+          numThreads: 1,
+          sessionOptions: WhisperSessionOptions.defaults,
+          providerConfigDirs: [cfgDir.path],
+          recognizerFactory: _recordingProviderFactory,
+        );
+        await worker.dispose();
+
+        final log = markerDir.listSync().whereType<File>().single;
+        final text = log.readAsStringSync();
+        expect(text, contains('provider=cpu\n'));
+        expect(text, contains('configPath=\n'));
+        expect(cfgDir.listSync(), isEmpty);
+      },
+    );
+
+    test(
+      'WhisperTranscriber forwards Light sessionOptions and fences pools when sessionOptions change',
+      () async {
+        final recordedOptions = <WhisperSessionOptions>[];
+        final recordedDirs = <List<String>>[];
+        final pools = <_CapturingPool>[];
+
+        final transcriber = WhisperTranscriber(
+          applicationSupportDirectoryProvider: () async => temp,
+          temporaryDirectoryProvider: () async => cfgDir,
+          poolSpawner:
+              ({
+                required encoderPath,
+                required decoderPath,
+                required tokensPath,
+                required useNNAPI,
+                required count,
+                required numThreadsPerWorker,
+                WhisperSessionOptions sessionOptions =
+                    WhisperSessionOptions.defaults,
+                List<String> providerConfigDirs = const [],
+              }) async {
+                recordedOptions.add(sessionOptions);
+                recordedDirs.add(providerConfigDirs);
+                final pool = _CapturingPool();
+                pools.add(pool);
+                return pool;
+              },
+        );
+        addTearDown(transcriber.dispose);
+
+        await transcriber.transcribeSamples(
+          Float32List(16),
+          16000,
+          model: TranscriptionModel.standard,
+          performance: TranscriptionPerformance.light,
+        );
+        expect(recordedOptions, [WhisperConfig.lightSessionOptions]);
+        expect(recordedDirs.single.first, cfgDir.path);
+        // Light retires its pool when idle.
+        await Future<void>.delayed(Duration.zero);
+        expect(pools.single.disposed, isTrue);
+
+        // Normal (balanced) uses default ORT session options and keeps pool resident.
+        await transcriber.transcribeSamples(
+          Float32List(16),
+          16000,
+          model: TranscriptionModel.standard,
+          performance: TranscriptionPerformance.balanced,
+        );
+        expect(recordedOptions, [
+          WhisperConfig.lightSessionOptions,
+          WhisperSessionOptions.defaults,
+        ]);
+        await Future<void>.delayed(Duration.zero);
+        expect(pools.last.disposed, isFalse);
+
+        // Switching back to Light disposes the balanced pool before spawning Light.
+        await transcriber.transcribeSamples(
+          Float32List(16),
+          16000,
+          model: TranscriptionModel.standard,
+          performance: TranscriptionPerformance.light,
+        );
+        expect(pools[1].disposed, isTrue);
+        expect(recordedOptions.last, WhisperConfig.lightSessionOptions);
+      },
+    );
+  });
+}

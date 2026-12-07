@@ -369,6 +369,7 @@ void main() {
         totalRamMb: 3072,
       );
       expect((oldNormal.workerCount, oldNormal.threadsPerWorker), (1, 4));
+      expect(oldNormal.sessionOptions, WhisperSessionOptions.defaults);
 
       final oldFast = WhisperConfig.forHostSpecs(
         level: AlignmentChoice.fast.performance,
@@ -377,6 +378,7 @@ void main() {
         totalRamMb: 3072,
       );
       expect((oldFast.workerCount, oldFast.threadsPerWorker), (1, 4));
+      expect(oldFast.sessionOptions, WhisperSessionOptions.defaults);
 
       final oldLight = WhisperConfig.forHostSpecs(
         level: AlignmentChoice.light.performance,
@@ -385,6 +387,7 @@ void main() {
         totalRamMb: 3072,
       );
       expect((oldLight.workerCount, oldLight.threadsPerWorker), (1, 2));
+      expect(oldLight.sessionOptions, WhisperConfig.lightSessionOptions);
 
       final oldLightFast = WhisperConfig.forHostSpecs(
         level: AlignmentChoice.lightFast.performance,
@@ -393,6 +396,7 @@ void main() {
         totalRamMb: 3072,
       );
       expect((oldLightFast.workerCount, oldLightFast.threadsPerWorker), (1, 2));
+      expect(oldLightFast.sessionOptions, WhisperConfig.lightSessionOptions);
 
       // 8-core, 8 GB modern phone.
       final modernFast = WhisperConfig.forHostSpecs(
@@ -411,6 +415,7 @@ void main() {
         totalRamMb: 16384,
       );
       expect((desktopNormal.workerCount, desktopNormal.threadsPerWorker), (1, 4));
+      expect(desktopNormal.sessionOptions, WhisperSessionOptions.defaults);
       final desktopFast = WhisperConfig.forHostSpecs(
         level: AlignmentChoice.fast.performance,
         isMobile: false,
@@ -418,6 +423,7 @@ void main() {
         totalRamMb: 16384,
       );
       expect((desktopFast.workerCount, desktopFast.threadsPerWorker), (2, 4));
+      expect(desktopFast.sessionOptions, WhisperSessionOptions.defaults);
       final desktopLight = WhisperConfig.forHostSpecs(
         level: AlignmentChoice.light.performance,
         isMobile: false,
@@ -425,6 +431,7 @@ void main() {
         totalRamMb: 16384,
       );
       expect((desktopLight.workerCount, desktopLight.threadsPerWorker), (1, 2));
+      expect(desktopLight.sessionOptions, WhisperConfig.lightSessionOptions);
     });
   });
 

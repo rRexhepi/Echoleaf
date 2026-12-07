@@ -21,6 +21,8 @@ typedef WhisperPoolSpawner =
       required bool useNNAPI,
       required int count,
       required int numThreadsPerWorker,
+      WhisperSessionOptions sessionOptions,
+      List<String> providerConfigDirs,
     });
 
 class TranscribeProgress {
@@ -70,6 +72,8 @@ class WhisperTranscriber {
     WhisperConfig? config,
     @visibleForTesting
     Future<Directory> Function()? applicationSupportDirectoryProvider,
+    @visibleForTesting
+    Future<Directory> Function()? temporaryDirectoryProvider,
     @visibleForTesting WhisperPoolSpawner? poolSpawner,
     @visibleForTesting
     String Function(TranscriptionModel model)? downloadRootForModel,
@@ -79,6 +83,7 @@ class WhisperTranscriber {
        _appSupportDirProvider =
            applicationSupportDirectoryProvider ??
            getApplicationSupportDirectory,
+       _tempDirProvider = temporaryDirectoryProvider ?? getTemporaryDirectory,
        _poolSpawner = poolSpawner,
        _downloadRootForModel = downloadRootForModel,
        _useWindowsCurlForDownloads = useWindowsCurlForDownloads,
@@ -93,6 +98,7 @@ class WhisperTranscriber {
   /// snapshotted performance level (falling back to [WhisperConfig.forHost]).
   final WhisperConfig? _configOverride;
   final Future<Directory> Function() _appSupportDirProvider;
+  final Future<Directory> Function() _tempDirProvider;
   final WhisperPoolSpawner? _poolSpawner;
   final String Function(TranscriptionModel model)? _downloadRootForModel;
   final bool? _useWindowsCurlForDownloads;
@@ -435,11 +441,26 @@ class WhisperTranscriber {
     return blockLength;
   }
 
+  Future<List<String>> _resolveProviderConfigDirs(Directory modelDir) async {
+    final dirs = <String>[];
+    try {
+      final tmp = await _tempDirProvider();
+      if (tmp.path.isNotEmpty) {
+        dirs.add(tmp.path);
+      }
+    } catch (_) {}
+    if (modelDir.path.isNotEmpty && !dirs.contains(modelDir.path)) {
+      dirs.add(modelDir.path);
+    }
+    return dirs;
+  }
+
   Future<WhisperInferencePool> _spawnPool(
     TranscriptionModel model,
     WhisperConfig config,
   ) async {
     final dir = await _modelDir(model);
+    final providerConfigDirs = await _resolveProviderConfigDirs(dir);
     final spawner = _poolSpawner ?? WhisperWorkerPool.spawn;
     return spawner(
       encoderPath: '${dir.path}/${model.encoderFileName}',
@@ -448,6 +469,8 @@ class WhisperTranscriber {
       useNNAPI: config.useNNAPI,
       count: config.workerCount,
       numThreadsPerWorker: config.threadsPerWorker,
+      sessionOptions: config.sessionOptions,
+      providerConfigDirs: providerConfigDirs,
     );
   }
 
@@ -480,6 +503,7 @@ class WhisperTranscriber {
         threadsPerWorker: config.threadsPerWorker,
         useNNAPI: config.useNNAPI,
         retireWhenIdle: retireWhenIdle,
+        sessionOptions: config.sessionOptions,
       );
 
       final existing = _currentPool;
@@ -1274,6 +1298,7 @@ class _PoolKey {
     required this.threadsPerWorker,
     required this.useNNAPI,
     required this.retireWhenIdle,
+    required this.sessionOptions,
   });
 
   final TranscriptionModel model;
@@ -1281,6 +1306,7 @@ class _PoolKey {
   final int threadsPerWorker;
   final bool useNNAPI;
   final bool retireWhenIdle;
+  final WhisperSessionOptions sessionOptions;
 
   @override
   bool operator ==(Object other) =>
@@ -1289,7 +1315,8 @@ class _PoolKey {
       other.workerCount == workerCount &&
       other.threadsPerWorker == threadsPerWorker &&
       other.useNNAPI == useNNAPI &&
-      other.retireWhenIdle == retireWhenIdle;
+      other.retireWhenIdle == retireWhenIdle &&
+      other.sessionOptions == sessionOptions;
 
   @override
   int get hashCode => Object.hash(
@@ -1298,6 +1325,7 @@ class _PoolKey {
     threadsPerWorker,
     useNNAPI,
     retireWhenIdle,
+    sessionOptions,
   );
 }
 

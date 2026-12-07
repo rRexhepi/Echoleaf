@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sherpa_onnx/sherpa_onnx.dart' as so;
 
 import '../alignment/aligner.dart';
+import 'whisper_provider_config.dart';
 
 /// Minimal native recognizer handle owned by a worker isolate. Extracted so
 /// unit tests can exercise real [Isolate.spawn] lifecycle and shutdown paths
@@ -25,6 +26,7 @@ typedef WhisperRecognizerFactory =
       required String tokensPath,
       required bool useNNAPI,
       required int numThreads,
+      required String provider,
     });
 
 class _SherpaRecognizerHandle implements WhisperRecognizerHandle {
@@ -66,6 +68,8 @@ class _WorkerInit {
     required this.tokensPath,
     required this.useNNAPI,
     required this.numThreads,
+    required this.sessionOptions,
+    required this.providerConfigDirs,
     this.recognizerFactory,
   });
 
@@ -75,6 +79,8 @@ class _WorkerInit {
   final String tokensPath;
   final bool useNNAPI;
   final int numThreads;
+  final WhisperSessionOptions sessionOptions;
+  final List<String> providerConfigDirs;
   final WhisperRecognizerFactory? recognizerFactory;
 }
 
@@ -157,6 +163,8 @@ class WhisperWorker {
     required String tokensPath,
     required bool useNNAPI,
     required int numThreads,
+    WhisperSessionOptions sessionOptions = WhisperSessionOptions.defaults,
+    List<String> providerConfigDirs = const [],
     @visibleForTesting WhisperRecognizerFactory? recognizerFactory,
   }) async {
     final worker = WhisperWorker._();
@@ -222,6 +230,8 @@ class WhisperWorker {
           tokensPath: tokensPath,
           useNNAPI: useNNAPI,
           numThreads: numThreads,
+          sessionOptions: sessionOptions,
+          providerConfigDirs: List<String>.unmodifiable(providerConfigDirs),
           recognizerFactory: recognizerFactory,
         ),
         onExit: worker._exitPort.sendPort,
@@ -324,6 +334,8 @@ class WhisperWorkerPool implements WhisperInferencePool {
     required bool useNNAPI,
     required int count,
     required int numThreadsPerWorker,
+    WhisperSessionOptions sessionOptions = WhisperSessionOptions.defaults,
+    List<String> providerConfigDirs = const [],
     @visibleForTesting WhisperRecognizerFactory? recognizerFactory,
   }) async {
     final spawned = <WhisperWorker>[];
@@ -338,6 +350,8 @@ class WhisperWorkerPool implements WhisperInferencePool {
           tokensPath: tokensPath,
           useNNAPI: useNNAPI,
           numThreads: numThreadsPerWorker,
+          sessionOptions: sessionOptions,
+          providerConfigDirs: providerConfigDirs,
           recognizerFactory: recognizerFactory,
         ).then(
           spawned.add,
@@ -414,42 +428,54 @@ class WhisperWorkerPool implements WhisperInferencePool {
 // --- Worker isolate entry point ------------------------------------------
 
 void _entry(_WorkerInit init) {
+  // XNNPACK is the same numerical precision as the default CPU EP
+  // (no NNAPI-style int8 drift) but its hand-tuned NEON kernels give
+  // ~30-50% faster matmul on ARM. Keep desktop on the stock CPU EP
+  // where ORT's MKL/oneDNN path is already well-optimized.
+  final baseProvider = init.useNNAPI
+      ? 'nnapi'
+      : (Platform.isAndroid ? 'xnnpack' : 'cpu');
+  final providerConfigFile = WhisperProviderConfigFile.tryCreate(
+    candidateDirs: init.providerConfigDirs,
+    options: init.sessionOptions,
+  );
+  final effectiveProvider =
+      providerConfigFile?.providerStringFor(baseProvider) ?? baseProvider;
+
   final WhisperRecognizerHandle recognizer;
   try {
-    final factory = init.recognizerFactory;
-    if (factory != null) {
-      recognizer = factory(
-        encoderPath: init.encoderPath,
-        decoderPath: init.decoderPath,
-        tokensPath: init.tokensPath,
-        useNNAPI: init.useNNAPI,
-        numThreads: init.numThreads,
-      );
-    } else {
-      so.initBindings();
-      final whisper = so.OfflineWhisperModelConfig(
-        encoder: init.encoderPath,
-        decoder: init.decoderPath,
-        language: 'en',
-        task: 'transcribe',
-        enableTokenTimestamps: true,
-      );
-      // XNNPACK is the same numerical precision as the default CPU EP
-      // (no NNAPI-style int8 drift) but its hand-tuned NEON kernels give
-      // ~30-50% faster matmul on ARM. Keep desktop on the stock CPU EP
-      // where ORT's MKL/oneDNN path is already well-optimized.
-      final provider = init.useNNAPI
-          ? 'nnapi'
-          : (Platform.isAndroid ? 'xnnpack' : 'cpu');
-      final modelConfig = so.OfflineModelConfig(
-        whisper: whisper,
-        tokens: init.tokensPath,
-        modelType: 'whisper',
-        numThreads: init.numThreads,
-        provider: provider,
-      );
-      final config = so.OfflineRecognizerConfig(model: modelConfig);
-      recognizer = _SherpaRecognizerHandle(so.OfflineRecognizer(config));
+    try {
+      final factory = init.recognizerFactory;
+      if (factory != null) {
+        recognizer = factory(
+          encoderPath: init.encoderPath,
+          decoderPath: init.decoderPath,
+          tokensPath: init.tokensPath,
+          useNNAPI: init.useNNAPI,
+          numThreads: init.numThreads,
+          provider: effectiveProvider,
+        );
+      } else {
+        so.initBindings();
+        final whisper = so.OfflineWhisperModelConfig(
+          encoder: init.encoderPath,
+          decoder: init.decoderPath,
+          language: 'en',
+          task: 'transcribe',
+          enableTokenTimestamps: true,
+        );
+        final modelConfig = so.OfflineModelConfig(
+          whisper: whisper,
+          tokens: init.tokensPath,
+          modelType: 'whisper',
+          numThreads: init.numThreads,
+          provider: effectiveProvider,
+        );
+        final config = so.OfflineRecognizerConfig(model: modelConfig);
+        recognizer = _SherpaRecognizerHandle(so.OfflineRecognizer(config));
+      }
+    } finally {
+      providerConfigFile?.dispose();
     }
   } catch (e) {
     init.mainPort.send(_InitError(e.toString()));

@@ -2,6 +2,10 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'whisper_provider_config.dart';
+
+export 'whisper_provider_config.dart' show WhisperSessionOptions;
+
 /// User-selectable CPU budget for the Whisper transcription pipeline.
 /// Stored in SharedPreferences and read at pool-spawn time.
 enum TranscriptionPerformance {
@@ -43,7 +47,15 @@ class WhisperConfig {
     required this.workerCount,
     required this.threadsPerWorker,
     required this.useNNAPI,
+    this.sessionOptions = WhisperSessionOptions.defaults,
   });
+
+  /// Candidate ONNX Runtime session flags for Light / Light and fast budgets.
+  static const WhisperSessionOptions lightSessionOptions =
+      WhisperSessionOptions(
+        enableMemPattern: false,
+        enableCpuMemArena: false,
+      );
 
   /// Isolate workers, each holding its own `OfflineRecognizer`.
   final int workerCount;
@@ -58,15 +70,21 @@ class WhisperConfig {
   /// reference.
   final bool useNNAPI;
 
+  /// Optional per-session ONNX Runtime flags passed through sherpa-onnx's
+  /// `provider:config_file` syntax.
+  final WhisperSessionOptions sessionOptions;
+
   WhisperConfig copyWith({
     int? workerCount,
     int? threadsPerWorker,
     bool? useNNAPI,
+    WhisperSessionOptions? sessionOptions,
   }) {
     return WhisperConfig(
       workerCount: workerCount ?? this.workerCount,
       threadsPerWorker: threadsPerWorker ?? this.threadsPerWorker,
       useNNAPI: useNNAPI ?? this.useNNAPI,
+      sessionOptions: sessionOptions ?? this.sessionOptions,
     );
   }
 
@@ -127,6 +145,7 @@ class WhisperConfig {
           workerCount: 1,
           threadsPerWorker: 2,
           useNNAPI: false,
+          sessionOptions: lightSessionOptions,
         );
     }
   }
@@ -165,6 +184,7 @@ class WhisperConfig {
           workerCount: 1,
           threadsPerWorker: 2,
           useNNAPI: false,
+          sessionOptions: lightSessionOptions,
         );
     }
   }
