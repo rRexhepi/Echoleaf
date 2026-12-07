@@ -19,6 +19,12 @@ extension InkAndEchoSchemaV3 {
         public var kindRaw: String
         public var note: String
         public var createdAt: Date
+        /// The id an imported item arrived with, re-exported unchanged.
+        public var sharedID: String?
+        /// UTF-16 offsets an imported item arrived with, so it round-trips
+        /// exactly even where its anchor here is coarser.
+        public var quoteStart: Int?
+        public var quoteEnd: Int?
 
         public var color: AnnotationColor {
             get { AnnotationColor(rawValue: colorRaw) ?? .amber }
@@ -81,7 +87,11 @@ public extension Annotation {
     /// Decode a word-level locator. Returns nil for paragraph-level
     /// annotations (they have no word component).
     var wordLocation: (segmentID: String, paragraphIndex: Int, wordIndex: Int)? {
-        let parts = cfiStart.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        Self.wordLocation(of: cfiStart)
+    }
+
+    internal static func wordLocation(of locator: String) -> (segmentID: String, paragraphIndex: Int, wordIndex: Int)? {
+        let parts = locator.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2 else { return nil }
         let fragment = parts[1]
         guard fragment.hasPrefix("p") else { return nil }
