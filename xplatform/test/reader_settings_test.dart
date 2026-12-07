@@ -824,11 +824,16 @@ void main() {
     });
 
     testWidgets(
-        'showReaderSettingsSheet updates activeReaderSettings and persists changes',
+        'showReaderSettingsSheet updates activeReaderSettings and persists changes across Themes, Text, and Layout tabs',
         (tester) async {
       final previous = activeReaderSettings.value;
-      addTearDown(() => activeReaderSettings.value = previous);
+      final previousTab = activeReaderSettingsTab.value;
+      addTearDown(() {
+        activeReaderSettings.value = previous;
+        activeReaderSettingsTab.value = previousTab;
+      });
       activeReaderSettings.value = const ReaderSettings();
+      activeReaderSettingsTab.value = ReaderSettingsTab.themes;
 
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -858,23 +863,37 @@ void main() {
       await tester.tap(find.text('Open Aa'));
       await tester.pumpAndSettle();
 
-      // Verify all themes, fonts, size, line spacing, margins, and layout toggles.
+      // Header shows Reading settings, 18 pt readout, A-/A+ stepper, and Close.
+      expect(find.text('Reading settings'), findsOneWidget);
+      expect(find.text('18 pt'), findsOneWidget);
+      expect(find.byTooltip('Close'), findsOneWidget);
+
+      // Tabs appear in exact order: Themes, Text, Layout, starting on Themes.
+      final themesTab = find.byKey(
+        const ValueKey<String>('reader_settings_tab_themes'),
+      );
+      final textTab = find.byKey(
+        const ValueKey<String>('reader_settings_tab_text'),
+      );
+      final layoutTab = find.byKey(
+        const ValueKey<String>('reader_settings_tab_layout'),
+      );
+      expect(
+        tester.getTopLeft(textTab).dx,
+        greaterThan(tester.getTopLeft(themesTab).dx),
+      );
+      expect(
+        tester.getTopLeft(layoutTab).dx,
+        greaterThan(tester.getTopLeft(textTab).dx),
+      );
+
+      // Themes tab shows all 12 named presets plus Custom row.
       for (final theme in ReaderTheme.values) {
         expect(find.text(theme.label), findsOneWidget);
       }
-      expect(find.text('Literata'), findsOneWidget);
-      expect(find.text('Source Serif'), findsOneWidget);
-      expect(find.text('Atkinson'), findsOneWidget);
-      expect(find.text('18 pt'), findsOneWidget);
 
-      // Font cards and swatch/size previews use bundled reading faces; chrome
-      // keeps the system UI font with no serif fallback.
-      final literataText = tester.widget<Text>(find.text('Literata'));
-      final sourceSerifText = tester.widget<Text>(find.text('Source Serif'));
-      final atkinsonText = tester.widget<Text>(find.text('Atkinson'));
-      final themeHeading = tester.widget<Text>(find.text('THEME'));
+      // Swatch previews use bundled reading faces; chrome labels keep system UI font.
       final paperLabel = tester.widget<Text>(find.text('Parchment'));
-      final narrowLabel = tester.widget<Text>(find.text('Narrow'));
       final swatchPreview = tester.widget<Text>(
         find
             .descendant(
@@ -883,90 +902,110 @@ void main() {
             )
             .first,
       );
-      expect(literataText.style?.fontFamily, 'Literata');
-      expect(literataText.style?.fontFamilyFallback, ReaderFont.literata.fallbackFamilies);
-      expect(sourceSerifText.style?.fontFamily, 'Source Serif 4');
-      expect(sourceSerifText.style?.fontFamilyFallback, ReaderFont.sourceSerif.fallbackFamilies);
-      expect(atkinsonText.style?.fontFamily, 'Atkinson Hyperlegible Next');
-      expect(atkinsonText.style?.fontFamilyFallback, ReaderFont.atkinson.fallbackFamilies);
       expect(swatchPreview.style?.fontFamily, 'Literata');
-      expect(swatchPreview.style?.fontFamilyFallback, ReaderFont.literata.fallbackFamilies);
-      expect(themeHeading.style?.fontFamily, isNull);
-      expect(themeHeading.style?.fontFamilyFallback, isNull);
+      expect(
+        swatchPreview.style?.fontFamilyFallback,
+        ReaderFont.literata.fallbackFamilies,
+      );
       expect(paperLabel.style?.fontFamily, isNull);
       expect(paperLabel.style?.fontFamilyFallback, isNull);
-      expect(narrowLabel.style?.fontFamily, isNull);
-      expect(narrowLabel.style?.fontFamilyFallback, isNull);
-
-      // Default 1.0x mockup keeps Line spacing and Margins side-by-side.
-      final spacingRect = tester.getRect(
-        find.byKey(const ValueKey<String>('reader_line_spacing_section')),
-      );
-      final marginsRect = tester.getRect(
-        find.byKey(const ValueKey<String>('reader_margins_section')),
-      );
-      expect(marginsRect.top, closeTo(spacingRect.top, 1.0));
-      expect(marginsRect.left, greaterThan(spacingRect.right));
 
       // Change theme -> Deep Sepia.
       await tester.tap(find.text('Deep Sepia'));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.theme, ReaderTheme.sepia);
 
-      // Change font -> Source Serif 4.
-      await tester.tap(find.text('Source Serif'));
-      await tester.pumpAndSettle();
-      expect(activeReaderSettings.value.font, ReaderFont.sourceSerif);
-
-      // Increase size via '+' A button -> 19 pt.
-      await tester.ensureVisible(find.bySemanticsLabel('Increase text size'));
-      await tester.tap(find.bySemanticsLabel('Increase text size'));
+      // Increase size via header A+ stepper -> 19 pt.
+      await tester.tap(find.byKey(const ValueKey<String>('reader_size_increase_button')));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.size, 19.0);
       expect(find.text('19 pt'), findsOneWidget);
 
-      // Change line spacing -> 1.7 and margins -> Wide.
-      await tester.ensureVisible(find.text('1.7'));
+      // Switch to Text tab -> verify bundled font cards and Line spacing.
+      await tester.tap(textTab);
+      await tester.pumpAndSettle();
+      await flushReaderSettingsTabSaves();
+      expect(activeReaderSettingsTab.value, ReaderSettingsTab.text);
+      expect(prefs.getString(kReaderSettingsTabPref), 'text');
+
+      final literataText = tester.widget<Text>(find.text('Literata'));
+      final sourceSerifText = tester.widget<Text>(find.text('Source Serif 4'));
+      final atkinsonText = tester.widget<Text>(
+        find.text('Atkinson Hyperlegible Next'),
+      );
+      expect(literataText.style?.fontFamily, 'Literata');
+      expect(literataText.style?.fontFamilyFallback, ReaderFont.literata.fallbackFamilies);
+      expect(sourceSerifText.style?.fontFamily, 'Source Serif 4');
+      expect(sourceSerifText.style?.fontFamilyFallback, ReaderFont.sourceSerif.fallbackFamilies);
+      expect(atkinsonText.style?.fontFamily, 'Atkinson Hyperlegible Next');
+      expect(atkinsonText.style?.fontFamilyFallback, ReaderFont.atkinson.fallbackFamilies);
+
+      // Change font -> Source Serif 4 and line spacing -> 1.7.
+      await tester.tap(find.text('Source Serif 4'));
+      await tester.pumpAndSettle();
+      expect(activeReaderSettings.value.font, ReaderFont.sourceSerif);
+
       await tester.tap(find.text('1.7'));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.lineSpacing, 1.7);
 
-      await tester.ensureVisible(find.text('Wide'));
+      // Switch to Layout tab -> verify Margins + 4 toggles in exact spec order.
+      await tester.tap(layoutTab);
+      await tester.pumpAndSettle();
+      await flushReaderSettingsTabSaves();
+      expect(activeReaderSettingsTab.value, ReaderSettingsTab.layout);
+      expect(prefs.getString(kReaderSettingsTabPref), 'layout');
+
+      final narrowLabel = tester.widget<Text>(find.text('Narrow'));
+      expect(narrowLabel.style?.fontFamily, isNull);
+      expect(narrowLabel.style?.fontFamilyFallback, isNull);
+
+      final justifyTop = tester.getTopLeft(find.text('Justify and hyphenate')).dy;
+      final indentTop = tester.getTopLeft(find.text('Indent paragraphs')).dy;
+      final dropCapTop =
+          tester.getTopLeft(find.text('Drop caps at chapter openings')).dy;
+      final scrollTop =
+          tester.getTopLeft(find.text('Scroll instead of pages')).dy;
+      expect(indentTop, greaterThan(justifyTop));
+      expect(dropCapTop, greaterThan(indentTop));
+      expect(scrollTop, greaterThan(dropCapTop));
+
       await tester.tap(find.text('Wide'));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.margins, ReaderMargins.wide);
 
-      // Toggle layout switches.
-      await tester.ensureVisible(find.text('Justify and hyphenate'));
       await tester.tap(find.text('Justify and hyphenate'));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.justify, isTrue);
 
-      await tester.ensureVisible(find.text('Indent paragraphs (book style)'));
-      await tester.tap(find.text('Indent paragraphs (book style)'));
+      await tester.tap(find.text('Indent paragraphs'));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.indent, isFalse);
 
-      await tester.ensureVisible(find.text('Scroll instead of pages'));
+      await tester.tap(find.text('Drop caps at chapter openings'));
+      await tester.pumpAndSettle();
+      expect(activeReaderSettings.value.dropCap, isTrue);
+
       await tester.tap(find.text('Scroll instead of pages'));
       await tester.pumpAndSettle();
       expect(activeReaderSettings.value.scroll, isTrue);
 
-      await tester.ensureVisible(find.text('Drop cap at chapter openings'));
-      await tester.tap(find.text('Drop cap at chapter openings'));
-      await tester.pumpAndSettle();
-      expect(activeReaderSettings.value.dropCap, isTrue);
-
+      await flushReaderSettingsSaves();
       // Persisted state matches notifier.
       expect(loadReaderSettings(prefs), activeReaderSettings.value);
     });
 
     testWidgets(
-        'showReaderSettingsSheet uses 19 pt on short desktop window (<600 height)',
+        'showReaderSettingsSheet uses 19 pt on short desktop window (<600 height) as top-right popover with bounded size stepper',
         (tester) async {
       final previous = activeReaderSettings.value;
-      addTearDown(() => activeReaderSettings.value = previous);
+      final previousTab = activeReaderSettingsTab.value;
+      addTearDown(() {
+        activeReaderSettings.value = previous;
+        activeReaderSettingsTab.value = previousTab;
+      });
       activeReaderSettings.value = const ReaderSettings();
+      activeReaderSettingsTab.value = ReaderSettingsTab.themes;
 
       SharedPreferences.setMockInitialValues({});
       tester.view.physicalSize = const Size(900, 500);
@@ -992,21 +1031,54 @@ void main() {
       await tester.tap(find.text('Open Aa'));
       await tester.pumpAndSettle();
 
+      // Desktop uses top-right popover keeping the left book viewport clear.
+      final popoverRect = tester.getRect(
+        find.byKey(const ValueKey<String>('reader_settings_popover_container')),
+      );
+      expect(popoverRect.right, greaterThan(850));
+      expect(popoverRect.left, greaterThan(450));
+
       expect(find.text('19 pt'), findsOneWidget);
-      await tester.ensureVisible(find.bySemanticsLabel('Decrease text size'));
-      await tester.tap(find.bySemanticsLabel('Decrease text size'));
+      final decreaseBtn = find.byKey(
+        const ValueKey<String>('reader_size_decrease_button'),
+      );
+      final increaseBtn = find.byKey(
+        const ValueKey<String>('reader_size_increase_button'),
+      );
+      await tester.tap(decreaseBtn);
       await tester.pumpAndSettle();
+      await flushReaderSettingsSaves();
       expect(activeReaderSettings.value.size, 18.0);
       expect(find.text('18 pt'), findsOneWidget);
 
-      // Drag slider to preview and commit on change-end.
       final prefs = await SharedPreferences.getInstance();
-      final slider = find.byType(Slider);
-      await tester.ensureVisible(slider);
-      await tester.drag(slider, const Offset(120, 0));
+      expect(loadReaderSettings(prefs).size, 18.0);
+
+      // Stepper clamps at min (14 pt) and max (32 pt).
+      activeReaderSettings.value = const ReaderSettings(
+        size: ReaderSettings.minFontSize,
+      );
       await tester.pumpAndSettle();
-      expect(activeReaderSettings.value.size, greaterThan(18.0));
-      expect(loadReaderSettings(prefs).size, activeReaderSettings.value.size);
+      expect(find.text('14 pt'), findsOneWidget);
+      await tester.tap(decreaseBtn);
+      await tester.pumpAndSettle();
+      expect(activeReaderSettings.value.size, ReaderSettings.minFontSize);
+
+      activeReaderSettings.value = const ReaderSettings(
+        size: ReaderSettings.maxFontSize,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('32 pt'), findsOneWidget);
+      await tester.tap(increaseBtn);
+      await tester.pumpAndSettle();
+      expect(activeReaderSettings.value.size, ReaderSettings.maxFontSize);
+
+      // Close button dismisses cleanly.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('reader_settings_close_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderSettingsSheet), findsNothing);
     });
 
     testWidgets(
@@ -1131,20 +1203,26 @@ void main() {
     });
 
     testWidgets(
-        'showReaderSettingsSheet scales and stacks segmented rows at large accessibility text sizes without FittedBox',
+        'showReaderSettingsSheet scales and remains reachable across all three tabs up to 3.0x text scale without FittedBox',
         (tester) async {
       final previous = activeReaderSettings.value;
-      addTearDown(() => activeReaderSettings.value = previous);
+      final previousTab = activeReaderSettingsTab.value;
+      addTearDown(() {
+        activeReaderSettings.value = previous;
+        activeReaderSettingsTab.value = previousTab;
+      });
       activeReaderSettings.value = const ReaderSettings(
         font: ReaderFont.atkinson,
       );
+      activeReaderSettingsTab.value = ReaderSettingsTab.themes;
 
       SharedPreferences.setMockInitialValues({});
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
-      for (final scale in [2.0, 2.5]) {
+      for (final scale in [2.0, 2.5, 3.0]) {
+        activeReaderSettingsTab.value = ReaderSettingsTab.themes;
         await tester.pumpWidget(
           MaterialApp(
             theme: buildTheme(Brightness.dark).copyWith(
@@ -1163,22 +1241,10 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(tester.takeException(), isNull, reason: 'scale=$scale');
+        expect(tester.takeException(), isNull, reason: 'Themes scale=$scale');
         expect(find.byType(FittedBox), findsNothing, reason: 'scale=$scale');
 
-        final spacingRect = tester.getRect(
-          find.byKey(const ValueKey<String>('reader_line_spacing_section')),
-        );
-        final marginsRect = tester.getRect(
-          find.byKey(const ValueKey<String>('reader_margins_section')),
-        );
-        expect(
-          marginsRect.top,
-          greaterThan(spacingRect.bottom - 1),
-          reason: 'Line spacing and Margins should stack at scale=$scale',
-        );
-
-        // Selected reading face still previews inside Aa swatch and size buttons.
+        // Selected reading face still previews inside Aa swatch.
         final swatchPreview = tester.widget<Text>(
           find
               .descendant(
@@ -1195,25 +1261,46 @@ void main() {
           ReaderFont.atkinson.fallbackFamilies,
         );
 
-        // Segment height grows past the 34 px default minimum instead of shrinking.
+        // Switch to Text tab and verify line spacing reaches and scales cleanly.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('reader_settings_tab_text')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'Text scale=$scale');
+        expect(find.byType(FittedBox), findsNothing, reason: 'Text scale=$scale');
+
+        await tester.ensureVisible(find.text('1.7'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('1.7'));
+        await tester.pumpAndSettle();
+        expect(activeReaderSettings.value.lineSpacing, 1.7);
+
+        // Switch to Layout tab and verify margins + final toggle are reachable.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('reader_settings_tab_layout')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'Layout scale=$scale');
+
         final narrowHeight = tester.getSize(find.text('Narrow')).height;
         expect(
           narrowHeight,
           greaterThan(22.0),
           reason: 'Margins label should render at scaled size at scale=$scale',
         );
+
+        await tester.ensureVisible(find.text('Wide'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Wide'));
+        await tester.pumpAndSettle();
+        expect(activeReaderSettings.value.margins, ReaderMargins.wide);
+
+        await tester.ensureVisible(find.text('Scroll instead of pages'));
+        await tester.pumpAndSettle();
+        expect(find.text('Scroll instead of pages'), findsOneWidget);
       }
-
-      // Segmented controls remain interactive at 2.5x text scale.
-      await tester.ensureVisible(find.text('1.7'));
-      await tester.tap(find.text('1.7'));
-      await tester.pumpAndSettle();
-      expect(activeReaderSettings.value.lineSpacing, 1.7);
-
-      await tester.ensureVisible(find.text('Wide'));
-      await tester.tap(find.text('Wide'));
-      await tester.pumpAndSettle();
-      expect(activeReaderSettings.value.margins, ReaderMargins.wide);
+      await flushReaderSettingsTabSaves();
+      await flushReaderSettingsSaves();
     });
 
     testWidgets(
@@ -1452,8 +1539,8 @@ void main() {
         }
       }
 
-      // Verify up to 6 columns are used when measured label width fits (such as
-      // proportional desktop/tablet fonts inside the 480 px sheet).
+      // Verify the 12 named presets stay in a 4-column x 3-row grid at normal
+      // phone/popover widths, with the full-width Custom row separated below.
       tester.view.physicalSize = const Size(900, 700);
       tester.view.devicePixelRatio = 1.0;
       await tester.pumpWidget(
@@ -1464,8 +1551,6 @@ void main() {
           home: const MediaQuery(
             data: MediaQueryData(
               size: Size(900, 700),
-              // Simulate proportional label glyph width (~6 px/char vs 11 px
-              // square Ahem) so 6 columns fit inside the 436 px sheet width.
               textScaler: TextScaler.linear(0.55),
             ),
             child: Scaffold(
@@ -1477,8 +1562,7 @@ void main() {
       await tester.pumpAndSettle();
 
       final desktopRowTops = <double>{};
-      for (final theme in ReaderTheme.values) {
-        if (theme == ReaderTheme.custom) continue;
+      for (final theme in kNamedReaderThemePresets) {
         final rect = tester.getRect(
           find.byKey(ValueKey<String>('reader_theme_button_${theme.name}')),
         );
@@ -1486,8 +1570,15 @@ void main() {
       }
       expect(
         desktopRowTops.length,
-        2,
-        reason: '12 built-in themes should sit in 2 rows of 6 when width permits',
+        3,
+        reason: '12 named presets should sit in a 4-column x 3-row grid',
+      );
+      final customRowRect = tester.getRect(
+        find.byKey(const ValueKey<String>('reader_theme_custom_row')),
+      );
+      expect(
+        customRowRect.top,
+        greaterThan(desktopRowTops.reduce((a, b) => a > b ? a : b)),
       );
       } finally {
         semanticsHandle.dispose();
@@ -1495,13 +1586,18 @@ void main() {
     });
 
     testWidgets(
-        'Custom swatch opens live editor, Cancel preserves state, Apply commits customColors before theme, and re-tapping edits',
+        'Custom row opens editor when unset, applies saved palette on tap, and opens editor via Edit while keeping Themes tab',
         (tester) async {
       final previous = activeReaderSettings.value;
-      addTearDown(() => activeReaderSettings.value = previous);
+      final previousTab = activeReaderSettingsTab.value;
+      addTearDown(() {
+        activeReaderSettings.value = previous;
+        activeReaderSettingsTab.value = previousTab;
+      });
       activeReaderSettings.value = const ReaderSettings(
         theme: ReaderTheme.sage,
       );
+      activeReaderSettingsTab.value = ReaderSettingsTab.themes;
 
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -1564,6 +1660,12 @@ void main() {
             )
             .color,
         ReaderPalette.sage.ink,
+      );
+
+      // Unset Custom row hides Edit action until a palette has been saved.
+      expect(
+        find.byKey(const ValueKey<String>('reader_theme_custom_edit_button')),
+        findsNothing,
       );
 
       // Tap Custom -> opens editor; Cancel leaves Sage intact and swatch unset.
@@ -1663,13 +1765,32 @@ void main() {
         const Color(0xFFDEEBFA),
       );
 
-      // Tapping Custom again while ALREADY selected still opens the editor to
-      // refine the saved draft.
-      queuedPick = const Color(0xFF31728A);
+      // Once saved, switching away to another preset and tapping the Custom row
+      // applies the saved Custom palette directly without opening the editor.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('reader_theme_button_sage')),
+      );
+      await tester.pumpAndSettle();
+      expect(activeReaderSettings.value.theme, ReaderTheme.sage);
+
       await tester.ensureVisible(customButton);
       await tester.tap(customButton);
       await tester.pumpAndSettle();
+      expect(find.byType(CustomThemeEditorSheet), findsNothing);
+      expect(activeReaderSettings.value.theme, ReaderTheme.custom);
+
+      // Tapping Edit opens the editor to refine the saved draft while keeping
+      // Themes as the active tab before and after editing.
+      final editBtn = find.byKey(
+        const ValueKey<String>('reader_theme_custom_edit_button'),
+      );
+      expect(editBtn, findsOneWidget);
+      queuedPick = const Color(0xFF31728A);
+      await tester.ensureVisible(editBtn);
+      await tester.tap(editBtn);
+      await tester.pumpAndSettle();
       expect(find.byType(CustomThemeEditorSheet), findsOneWidget);
+      expect(activeReaderSettingsTab.value, ReaderSettingsTab.themes);
 
       final pickAccent = find.byKey(
         const ValueKey<String>('custom_theme_pick_accent'),
@@ -1685,10 +1806,374 @@ void main() {
       await tester.pumpAndSettle();
       await flushReaderSettingsSaves();
 
+      expect(activeReaderSettingsTab.value, ReaderSettingsTab.themes);
       expect(
         prefs.getString(kReaderCustomColorsPref),
         '14243E:DEEBFA:31728A',
       );
+    });
+
+    testWidgets(
+        'Aa remembered tab persists across close/reopen/bootstrap, keeps one stable phone sheet height, dismisses on tap above sheet, and fits with real safe-area insets',
+        (tester) async {
+      final previous = activeReaderSettings.value;
+      final previousTab = activeReaderSettingsTab.value;
+      addTearDown(() {
+        activeReaderSettings.value = previous;
+        activeReaderSettingsTab.value = previousTab;
+        tester.view.reset();
+      });
+
+      // Unknown or absent persisted tab defaults to Themes.
+      SharedPreferences.setMockInitialValues({});
+      var prefs = await SharedPreferences.getInstance();
+      expect(loadReaderSettingsTab(prefs), ReaderSettingsTab.themes);
+
+      SharedPreferences.setMockInitialValues({
+        kReaderSettingsTabPref: 'unknown_future_tab',
+      });
+      prefs = await SharedPreferences.getInstance();
+      expect(loadReaderSettingsTab(prefs), ReaderSettingsTab.themes);
+
+      // Fresh phone launch opens on Themes and fits every tab at 1.0x scale
+      // without scrolling on 390x844 with real view-level safe-area insets
+      // (inherited by modal routes above home).
+      SharedPreferences.setMockInitialValues({});
+      prefs = await SharedPreferences.getInstance();
+      activeReaderSettings.value = const ReaderSettings();
+      activeReaderSettingsTab.value = loadReaderSettingsTab(prefs);
+
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.padding = const FakeViewPadding(top: 54, bottom: 34);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light).copyWith(
+            platform: TargetPlatform.android,
+          ),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: ElevatedButton(
+                  onPressed: () => showReaderSettingsSheet(
+                    context,
+                    prefs: prefs,
+                  ),
+                  child: const Text('Open Aa'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open Aa'));
+      await tester.pumpAndSettle();
+
+      // Verify all three tabs fit without vertical scroll AND keep one stable
+      // sheet height & pinned tab-strip Y coordinate across switches.
+      Rect? firstSheetRect;
+      Rect? firstTabStripRect;
+      for (final tab in ReaderSettingsTab.values) {
+        await tester.tap(
+          find.byKey(ValueKey<String>('reader_settings_tab_${tab.name}')),
+        );
+        await tester.pumpAndSettle();
+
+        final sheetRect = tester.getRect(
+          find.byKey(const ValueKey<String>('reader_settings_sheet_surface')),
+        );
+        final tabStripRect = tester.getRect(
+          find.byKey(const ValueKey<String>('reader_settings_tab_strip')),
+        );
+        firstSheetRect ??= sheetRect;
+        firstTabStripRect ??= tabStripRect;
+        expect(
+          sheetRect.top,
+          closeTo(firstSheetRect.top, 0.5),
+          reason: '${tab.label} tab must keep stable phone sheet top',
+        );
+        expect(
+          sheetRect.height,
+          closeTo(firstSheetRect.height, 0.5),
+          reason: '${tab.label} tab must keep stable phone sheet height',
+        );
+        expect(
+          tabStripRect.top,
+          closeTo(firstTabStripRect.top, 0.5),
+          reason: '${tab.label} tab strip must stay pinned without jumping',
+        );
+
+        final scrollState = tester.state<ScrollableState>(
+          find.descendant(
+            of: find.byKey(
+              const ValueKey<String>('reader_settings_tab_body_scroll'),
+            ),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        expect(
+          scrollState.position.maxScrollExtent,
+          0.0,
+          reason: '${tab.label} tab should fit 390x844 phone with safe insets without scrolling',
+        );
+      }
+
+      // Tapping the book region above the phone sheet dismisses the modal cleanly.
+      expect(firstSheetRect!.top, greaterThan(150.0));
+      await tester.tapAt(const Offset(195, 100));
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderSettingsSheet), findsNothing);
+
+      // Leave on Layout persisted, then boot a fresh InkAndEchoApp to verify
+      // real bootstrap restoration of kReaderSettingsTabPref.
+      await flushReaderSettingsTabSaves();
+      expect(prefs.getString(kReaderSettingsTabPref), 'layout');
+
+      activeReaderSettingsTab.value = ReaderSettingsTab.themes;
+      final store = LibraryStore(storage: _EmptyLibraryStorage());
+      addTearDown(store.dispose);
+      await tester.pumpWidget(InkAndEchoApp(store: store));
+      await tester.pumpAndSettle();
+      expect(activeReaderSettingsTab.value, ReaderSettingsTab.layout);
+
+      // Clean unmount of app before testing Escape dismiss.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light).copyWith(
+            platform: TargetPlatform.android,
+          ),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: ElevatedButton(
+                  onPressed: () => showReaderSettingsSheet(
+                    context,
+                    prefs: prefs,
+                  ),
+                  child: const Text('Open Aa'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open Aa'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('reader_layout_tab_body')),
+        findsOneWidget,
+      );
+      expect(find.text('Drop caps at chapter openings'), findsOneWidget);
+
+      // Switch to Text, close via Escape -> persists 'text'.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('reader_settings_tab_text')),
+      );
+      await tester.pumpAndSettle();
+      await flushReaderSettingsTabSaves();
+      expect(prefs.getString(kReaderSettingsTabPref), 'text');
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderSettingsSheet), findsNothing);
+    });
+
+    testWidgets(
+        'keyboard traversal exposes focusable/focused Semantics, distinct focus ring, preserves focus at size caps, and resets scroll on tab switch',
+        (tester) async {
+      final previous = activeReaderSettings.value;
+      final previousTab = activeReaderSettingsTab.value;
+      addTearDown(() {
+        activeReaderSettings.value = previous;
+        activeReaderSettingsTab.value = previousTab;
+        tester.view.reset();
+      });
+
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      // Start at 15 pt so one Enter press on A- hits the 14 pt cap.
+      activeReaderSettings.value = const ReaderSettings(
+        theme: ReaderTheme.midnight,
+        size: 15.0,
+      );
+      activeReaderSettingsTab.value = ReaderSettingsTab.themes;
+
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+
+      final semantics = tester.ensureSemantics();
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light).copyWith(
+              platform: TargetPlatform.android,
+            ),
+            home: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(390, 844),
+                textScaler: TextScaler.linear(2.5),
+              ),
+              child: Scaffold(
+                body: ReaderSettingsSheet(prefs: prefs),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Tab to A- button and verify focusable + focused semantics.
+        final decreaseFinder = find.byKey(
+          const ValueKey<String>('reader_size_decrease_button'),
+        );
+        // Before focusing, A- is focusable (Tristate.isFalse, not Tristate.none).
+        final initialDecreaseSem = tester
+            .getSemantics(decreaseFinder)
+            .getSemanticsData();
+        expect(
+          initialDecreaseSem.flagsCollection.isFocused,
+          Tristate.isFalse,
+          reason: 'A- must expose focusable semantics before focus',
+        );
+        var landedOnDecrease = false;
+        for (var i = 0; i < 8; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pumpAndSettle();
+          final semData = tester
+              .getSemantics(decreaseFinder)
+              .getSemanticsData();
+          if (semData.flagsCollection.isFocused == Tristate.isTrue) {
+            landedOnDecrease = true;
+            break;
+          }
+        }
+        expect(
+          landedOnDecrease,
+          isTrue,
+          reason: 'Keyboard Tab traversal must reach A- with focused semantics',
+        );
+
+        // Activate A- via Enter to reach the 14 pt cap -> focus MUST remain on A-.
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(activeReaderSettings.value.size, ReaderSettings.minFontSize);
+        final cappedSem = tester
+            .getSemantics(decreaseFinder)
+            .getSemanticsData();
+        expect(
+          cappedSem.flagsCollection.isFocused,
+          Tristate.isTrue,
+          reason: 'Focus must stay on A- when hitting the 14 pt lower cap',
+        );
+        expect(cappedSem.flagsCollection.isEnabled, Tristate.isFalse);
+
+        // Move focus to A+ and verify Android D-pad select and gamepad A both
+        // activate the stepper via default ActivateIntent bindings.
+        final increaseFinder = find.byKey(
+          const ValueKey<String>('reader_size_increase_button'),
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .getSemantics(increaseFinder)
+              .getSemanticsData()
+              .flagsCollection
+              .isFocused,
+          Tristate.isTrue,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        await tester.pumpAndSettle();
+        expect(activeReaderSettings.value.size, 15.0);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonA);
+        await tester.pumpAndSettle();
+        expect(activeReaderSettings.value.size, 16.0);
+
+        // Scroll down inside Themes at 2.5x scale, then switch to Layout ->
+        // scroll offset resets to 0.0 (keyed per tab).
+        final themesScroll = tester.state<ScrollableState>(
+          find.descendant(
+            of: find.byKey(
+              const ValueKey<String>('reader_settings_tab_body_scroll'),
+            ),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        expect(themesScroll.position.maxScrollExtent, greaterThan(0.0));
+        themesScroll.position.jumpTo(120.0);
+        await tester.pumpAndSettle();
+        expect(themesScroll.position.pixels, greaterThan(100.0));
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('reader_settings_tab_layout')),
+        );
+        await tester.pumpAndSettle();
+
+        final layoutScroll = tester.state<ScrollableState>(
+          find.descendant(
+            of: find.byKey(
+              const ValueKey<String>('reader_settings_tab_body_scroll'),
+            ),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        expect(
+          layoutScroll.position.pixels,
+          0.0,
+          reason: 'Switching tabs must reset body scroll position to top',
+        );
+
+        // Walk Tab into the selected Normal margin segment and verify distinct
+        // onAccent focus border + focused semantics.
+        final normalSegment = find.bySemanticsLabel('Normal margins');
+        expect(
+          tester
+              .getSemantics(normalSegment)
+              .getSemanticsData()
+              .flagsCollection
+              .isFocused,
+          Tristate.isFalse,
+          reason: 'Normal margins must expose focusable semantics before focus',
+        );
+        var landedOnNormal = false;
+        for (var i = 0; i < 12; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pumpAndSettle();
+          final semData = tester
+              .getSemantics(normalSegment)
+              .getSemanticsData();
+          if (semData.flagsCollection.isFocused == Tristate.isTrue) {
+            landedOnNormal = true;
+            expect(semData.flagsCollection.isSelected, Tristate.isTrue);
+            final container = tester.widget<Container>(
+              find
+                  .descendant(
+                    of: normalSegment,
+                    matching: find.byType(Container),
+                  )
+                  .first,
+            );
+            final border =
+                (container.decoration! as BoxDecoration).border! as Border;
+            expect(border.top.color, ReaderPalette.midnight.onAccent);
+            break;
+          }
+        }
+        expect(
+          landedOnNormal,
+          isTrue,
+          reason: 'Selected margin segment must receive visible contrasting focus',
+        );
+
+        await flushReaderSettingsTabSaves();
+        await flushReaderSettingsSaves();
+      } finally {
+        semantics.dispose();
+      }
     });
 
     testWidgets(

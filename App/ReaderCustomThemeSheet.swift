@@ -93,6 +93,13 @@ struct ReaderCustomThemeSheet: View {
         }
         .readerAppearance(palette)
         .presentationBackground(palette.paper)
+        .onKeyPress(.escape) {
+            if showingPresets { showingPresets = false } else { dismiss() }
+            return .handled
+        }
+        .accessibilityAction(.escape) {
+            if showingPresets { showingPresets = false } else { dismiss() }
+        }
     }
 
     private var startFromButton: some View {

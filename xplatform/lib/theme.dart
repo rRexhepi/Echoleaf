@@ -1,4 +1,32 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'reader/reader_settings.dart' show readerRelativeLuminance;
+
+/// WCAG 2.1 relative luminance cutoff separating dark page backgrounds from
+/// light ones (shared with [CustomReaderThemeColors.derivePalette]).
+const double kDarkPageLuminanceThreshold = 0.18;
+
+/// Returns whether [background] is dark by WCAG 2.1 relative luminance
+/// (`< 0.18`), used for light/dark system chrome and surface contrast.
+bool isDarkPageColor(Color background) =>
+    readerRelativeLuminance(background) < kDarkPageLuminanceThreshold;
+
+/// System status and navigation bar styling derived from [background]'s page
+/// luminance, tinting the navigation bar to [background] where supported.
+SystemUiOverlayStyle appSystemUiOverlayStyle(Color background) {
+  final isDark = isDarkPageColor(background);
+  final iconBrightness = isDark ? Brightness.light : Brightness.dark;
+  return (isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
+      .copyWith(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: iconBrightness,
+        statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+        systemNavigationBarColor: background,
+        systemNavigationBarIconBrightness: iconBrightness,
+        systemNavigationBarDividerColor: Colors.transparent,
+      );
+}
 
 /// Color tokens ported from App/Theme.swift on the Apple build. Hex values
 /// are the brand. Saddle accent (#8B5A2B light / #C99A6A dark), parchment
@@ -125,15 +153,24 @@ ThemeData buildTheme(Brightness brightness) {
       ? ThemeData.dark(useMaterial3: true)
       : ThemeData.light(useMaterial3: true);
 
+  final overlayStyle = appSystemUiOverlayStyle(c.canvas);
+
   return base.copyWith(
+    primaryColor: c.accent,
     extensions: <ThemeExtension<dynamic>>[c],
     scaffoldBackgroundColor: c.canvas,
     canvasColor: c.canvas,
+    cardColor: c.canvasCool,
     colorScheme: base.colorScheme.copyWith(
       primary: c.accent,
       onPrimary: c.onAccent,
+      secondary: c.accent,
+      onSecondary: c.onAccent,
       surface: c.canvas,
       onSurface: c.ink,
+      onSurfaceVariant: c.inkMuted,
+      outline: c.hairline,
+      outlineVariant: c.hairline,
       surfaceTint: c.canvas,
     ),
     appBarTheme: AppBarTheme(
@@ -141,6 +178,7 @@ ThemeData buildTheme(Brightness brightness) {
       foregroundColor: c.ink,
       elevation: 0,
       surfaceTintColor: c.canvas,
+      systemOverlayStyle: overlayStyle,
       centerTitle: true,
       titleTextStyle: TextStyle(
         color: c.ink,

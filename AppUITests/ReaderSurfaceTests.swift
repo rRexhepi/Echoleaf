@@ -90,7 +90,15 @@ final class ReaderSurfaceTests: XCTestCase {
     }
 
     func testFileActionsOpenFromTheReaderOptions() throws {
-        try launchReader(theme: "midnight", seconds: 30)
+        try checkFileActions(appAppearance: "light")
+    }
+
+    func testFileActionsOpenWhileMatchingTheReadingTheme() throws {
+        try checkFileActions(appAppearance: "readingTheme")
+    }
+
+    private func checkFileActions(appAppearance: String) throws {
+        try launchReader(theme: "midnight", appAppearance: appAppearance, seconds: 30)
         for action in ["Replace audiobook…", "Import sync backup"] {
             showControls()
             app.buttons["Reader options"].tap()
@@ -99,7 +107,8 @@ final class ReaderSurfaceTests: XCTestCase {
             option.tap()
             let browse = app.descendants(matching: .any)["Browse"].firstMatch
             XCTAssertTrue(browse.waitForExistence(timeout: 20))
-            capture(action.hasPrefix("Replace") ? "native-audio-import" : "native-sync-import")
+            let panel = action.hasPrefix("Replace") ? "native-audio-import" : "native-sync-import"
+            capture("\(panel)-\(appAppearance)")
             let cancel = app.buttons["Cancel"]
             let close = app.buttons["Close"]
             if cancel.isHittable {
@@ -117,16 +126,16 @@ final class ReaderSurfaceTests: XCTestCase {
         XCTAssertTrue(export.waitForExistence(timeout: 5))
         export.tap()
         XCTAssertTrue(app.descendants(matching: .any)["Copy"].firstMatch.waitForExistence(timeout: 20))
-        capture("native-sync-export")
+        capture("native-sync-export-\(appAppearance)")
     }
 
-    private func launchReader(theme: String, seconds: Int) throws {
+    private func launchReader(theme: String, appAppearance: String = "light", seconds: Int) throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = [
             "-inkandecho.reader.theme", theme,
             "-inkandecho.reader.customColors", "D9D2F0:21173F:513A75",
-            "-inkandecho.theme", "light",
+            "-inkandecho.theme", appAppearance,
             "-inkandecho.reader.paginated", "NO"
         ]
         app.launchEnvironment["ECHOLEAF_TEST_ALIGNMENT_SECONDS"] = String(seconds)
@@ -169,7 +178,20 @@ final class ReaderSurfaceTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["alignment.progress"].waitForExistence(timeout: 5))
     }
 
-    private func assertBackground(_ rgb: Int, on element: XCUIElement) throws {
+    private func capture(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
+
+extension XCTestCase {
+    @MainActor
+    func assertBackground(
+        _ rgb: Int, on element: XCUIElement, minimumFraction: Double = 0.10,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
         XCTAssertTrue(element.waitForExistence(timeout: 5))
         let image = try XCTUnwrap(UIImage(data: element.screenshot().pngRepresentation)?.cgImage)
         let size = 32
@@ -187,13 +209,9 @@ final class ReaderSurfaceTests: XCTestCase {
                 components.indices.allSatisfy { abs(Int(bytes[offset + $0]) - components[$0]) <= 3 }
             }
         }
-        XCTAssertGreaterThan(matches, size * size / 10, "Expected themed paper behind \(element.label)")
-    }
-
-    private func capture(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        XCTAssertGreaterThan(
+            Double(matches) / Double(size * size), minimumFraction,
+            "Expected themed paper behind \(element.label)", file: file, line: line
+        )
     }
 }

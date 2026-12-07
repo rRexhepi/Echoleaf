@@ -1,11 +1,9 @@
 import SwiftUI
 import SwiftData
-import UIKit
 import InkAndEchoCore
 
 @main
 struct InkAndEchoApp: App {
-    @AppStorage(AppSettings.themeKey) private var themeRaw: String = ThemeChoice.system.rawValue
     /// One alignment job per app session. Outlives any single `ReaderView`
     /// so backing out of a book mid-alignment doesn't cancel the work or
     /// hide its progress.
@@ -26,6 +24,7 @@ struct InkAndEchoApp: App {
 
     init() {
         ReaderPreferences.migrateIfNeeded()
+        AppAppearancePreference.migrate(in: .standard)
         let alignment = AlignmentCoordinator()
         _alignment = State(initialValue: alignment)
         #if os(iOS) && !targetEnvironment(macCatalyst)
@@ -39,26 +38,19 @@ struct InkAndEchoApp: App {
     /// had to. Static because recovery runs before any view exists.
     private static var storeRecoveryBackupURL: URL?
 
-    private var theme: ThemeChoice {
-        ThemeChoice(rawValue: themeRaw) ?? .system
-    }
-
     var body: some Scene {
         WindowGroup("Echoleaf") {
-            librarySceneContent
-                .onAppear {
-                    applyTheme(theme)
-                    showStoreRecoveryNotice = Self.storeRecoveryBackupURL != nil
-                }
-                .onChange(of: themeRaw) { _, newRaw in
-                    let newChoice = ThemeChoice(rawValue: newRaw) ?? .system
-                    applyTheme(newChoice)
-                }
-                .sheet(isPresented: $showStoreRecoveryNotice) {
-                    if let url = Self.storeRecoveryBackupURL {
-                        StoreRecoveryNotice(backupURL: url)
+            AppAppearance {
+                librarySceneContent
+                    .onAppear {
+                        showStoreRecoveryNotice = Self.storeRecoveryBackupURL != nil
                     }
-                }
+                    .sheet(isPresented: $showStoreRecoveryNotice) {
+                        if let url = Self.storeRecoveryBackupURL {
+                            StoreRecoveryNotice(backupURL: url)
+                        }
+                    }
+            }
         }
         .modelContainer(Self.container)
         #if targetEnvironment(macCatalyst)
@@ -178,20 +170,21 @@ private struct MacFileOpenWindow<Content: View>: View {
 private struct StoreRecoveryNotice: View {
     let backupURL: URL
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         VStack(spacing: 14) {
             Image(systemName: "externaldrive.badge.exclamationmark")
                 .font(.system(size: 34, weight: .light))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(theme.accent)
                 .padding(.top, 32)
             Text("Your library was reset")
                 .font(.system(.title3, design: .serif))
                 .fontWeight(.semibold)
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(theme.ink)
             Text("The library database couldn't be opened, so a fresh one was created. Book and audio files are untouched, but annotations and reading positions from the old database live in a backup file — save it somewhere safe if you want to attempt recovery.")
                 .font(.system(.callout, design: .serif))
-                .foregroundStyle(Theme.inkSoft)
+                .foregroundStyle(theme.inkSoft)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 28)
             ShareLink(item: backupURL) {
@@ -199,50 +192,20 @@ private struct StoreRecoveryNotice: View {
                     .font(.system(size: 14, weight: .medium))
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
-                    .background(Theme.accent)
-                    .foregroundStyle(Theme.onAccent)
+                    .background(theme.accent)
+                    .foregroundStyle(theme.onAccent)
                     .clipShape(Capsule())
             }
             .padding(.top, 6)
             Button("Continue") { dismiss() }
                 .font(.system(size: 14))
-                .foregroundStyle(Theme.inkMuted)
+                .foregroundStyle(theme.inkMuted)
                 .padding(.bottom, 28)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity)
-        .background(Theme.canvas)
+        .background(theme.canvas)
+        .appPresentationSurface(theme)
         .presentationDetents([.medium])
-    }
-}
-
-/// Push the chosen theme down to every UIWindow's
-/// `overrideUserInterfaceStyle`. SwiftUI's `.preferredColorScheme` modifier
-/// is unreliable mid-session: changes to `@AppStorage` re-evaluate the
-/// modifier, but UIKit caches the appearance trait and the surface only
-/// flips on next scene presentation. Walking the windows directly forces
-/// every presented sheet, navigation stack, and reader chrome to update on
-/// the same runloop turn the theme picker fires. Works the same way under
-/// Mac Catalyst — Catalyst's NSWindow wraps a UIWindow that responds to
-/// `overrideUserInterfaceStyle` exactly like iOS.
-@MainActor
-fileprivate func applyTheme(_ choice: ThemeChoice) {
-    let style: UIUserInterfaceStyle
-    switch choice {
-    case .system: style = .unspecified
-    case .light:  style = .light
-    case .dark:   style = .dark
-    }
-    for scene in UIApplication.shared.connectedScenes {
-        guard let windowScene = scene as? UIWindowScene else { continue }
-        for window in windowScene.windows {
-            UIView.transition(
-                with: window,
-                duration: 0.25,
-                options: .transitionCrossDissolve,
-                animations: { window.overrideUserInterfaceStyle = style },
-                completion: nil
-            )
-        }
     }
 }

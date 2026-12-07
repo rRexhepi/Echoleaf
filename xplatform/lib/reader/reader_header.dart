@@ -11,6 +11,7 @@ class ReaderHeader extends StatelessWidget {
   final ReaderPalette palette;
   final VoidCallback onBack;
   final VoidCallback onReaderSettings;
+  final FocusNode? readerSettingsFocusNode;
   final VoidCallback onChapters;
   final VoidCallback onOverflow;
 
@@ -20,6 +21,7 @@ class ReaderHeader extends StatelessWidget {
     required this.palette,
     required this.onBack,
     required this.onReaderSettings,
+    this.readerSettingsFocusNode,
     required this.onChapters,
     required this.onOverflow,
   });
@@ -76,6 +78,7 @@ class ReaderHeader extends StatelessWidget {
                   tooltip: 'Reading settings',
                   size: btnSize,
                   palette: palette,
+                  focusNode: readerSettingsFocusNode,
                   onTap: onReaderSettings,
                   child: Text(
                     'Aa',
@@ -117,6 +120,7 @@ class _HeaderActionBtn extends StatelessWidget {
   final String tooltip;
   final double size;
   final ReaderPalette palette;
+  final FocusNode? focusNode;
   final VoidCallback onTap;
 
   const _HeaderActionBtn({
@@ -124,6 +128,7 @@ class _HeaderActionBtn extends StatelessWidget {
     required this.tooltip,
     required this.size,
     required this.palette,
+    this.focusNode,
     required this.onTap,
   });
 
@@ -139,6 +144,7 @@ class _HeaderActionBtn extends StatelessWidget {
           color: Colors.transparent,
           shape: const CircleBorder(),
           child: InkWell(
+            focusNode: focusNode,
             customBorder: const CircleBorder(),
             onTap: onTap,
             child: SizedBox(

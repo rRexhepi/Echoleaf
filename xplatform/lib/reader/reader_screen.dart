@@ -237,6 +237,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // Desktop rail state — same model as iOS `iosSidebarVisible` / `sidebarTab`.
   bool _railExpanded = false;
   ReaderSidebarTab _railTab = ReaderSidebarTab.chapters;
+  final FocusNode _aaButtonFocusNode = FocusNode(debugLabel: 'reader_aa_button');
 
   void _setRailExpanded(bool v) => setState(() => _railExpanded = v);
   void _setRailTab(ReaderSidebarTab t) => setState(() => _railTab = t);
@@ -565,6 +566,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _alignJob = null;
     _pageController.dispose();
     _scrollState.dispose();
+    _aaButtonFocusNode.dispose();
     if (_ownsPlayer) _player.dispose();
     _annotations.dispose();
     super.dispose();
@@ -2477,7 +2479,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
       // Pass outer `context` so ReaderTheme.system inside the Aa sheet
       // resolves against the true app/platform brightness rather than our
       // local reader Theme override.
-      onReaderSettings: () => unawaited(showReaderSettingsSheet(context)),
+      readerSettingsFocusNode: _aaButtonFocusNode,
+      onReaderSettings: () => unawaited(
+        showReaderSettingsSheet(context).whenComplete(() {
+          if (mounted && _chromeShown) {
+            _aaButtonFocusNode.requestFocus();
+          }
+        }),
+      ),
       onChapters: () => _openContents(themedCtx, palette),
       onOverflow: () => _showOverflowMenu(themedCtx, palette),
     );

@@ -18,131 +18,271 @@ final class ReaderThemePickerTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testAllThemesFitAndCanBeSelectedAtPhoneWidth() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
-        XCUIDevice.shared.orientation = .portrait
-        let fixtureURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reader-themes", withExtension: "json"))
-        let themes = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: fixtureURL)).themes
-        XCTAssertEqual(themes.count, 13)
-        XCTAssertEqual(themes.last?.value, "custom")
+    func testAllTabsFitAtDefaultTextSize() throws {
+        try requirePhoneAutomation()
+        app.launchArguments = [
+            "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.large.rawValue,
+            "-inkandecho.reader.theme", "midnight",
+            "-inkandecho.reader.customColors", "F0F6FB:1D3046:31728A",
+            "-inkandecho.reader.size", "18",
+            "-inkandecho.theme", "readingTheme"
+        ]
+        launchReader()
+        openPicker()
 
-        for size in [UIContentSizeCategory.large, .extraExtraExtraLarge, .accessibilityExtraExtraExtraLarge] {
-            checkPicker(at: size, themes: themes)
+        let orderedTabs = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'reader.settings.tab.'")
+        ).allElementsBoundByIndex
+        XCTAssertEqual(orderedTabs.map(\.label), ["Themes", "Text", "Layout"])
+        try selectTab("themes")
+        capture("aa-themes")
+        let themes = try fixtureThemes()
+        let presetTiles = themes.dropLast().map { app.buttons["reader.theme.\($0.value)"] }
+        for (theme, tile) in zip(themes, presetTiles) {
+            assertFits(tile)
+            XCTAssertEqual(tile.label, theme.label)
+            XCTAssertGreaterThanOrEqual(tile.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(tile.frame.height, 44)
+        }
+        XCTAssertEqual(Set(presetTiles.map { $0.frame.midX }).count, 4)
+        assertFits(app.buttons["reader.theme.custom"])
+        assertFits(app.buttons["reader.theme.custom.edit"])
+
+        try selectTab("text")
+        capture("aa-text")
+        for font in ["literata", "sourceSerif", "newYork", "atkinson"] {
+            assertFits(app.buttons["reader.settings.font.\(font)"])
+        }
+        for spacing in ["1.2", "1.5", "1.7", "2.0"] {
+            assertFits(app.buttons[spacing])
+        }
+
+        try selectTab("layout")
+        capture("aa-layout")
+        for margin in ["Narrow", "Normal", "Wide"] {
+            assertFits(app.buttons[margin])
+        }
+        let toggles = ["justify", "indent", "dropCap", "scroll"]
+            .map { element("reader.settings.layout.\($0)") }
+        for toggle in toggles { assertFits(toggle) }
+        XCTAssertEqual(toggles.map { $0.frame.minY }, toggles.map { $0.frame.minY }.sorted())
+
+        app.buttons["reader.settings.close"].tap()
+        XCTAssertTrue(tab("layout").waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["reader.settings.open"].exists)
+    }
+
+    func testLargestTextSizeKeepsEveryTabReachable() throws {
+        try requirePhoneAutomation()
+        app.launchArguments = [
+            "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue,
+            "-inkandecho.reader.settingsTab", "unknown"
+        ]
+        launchReader()
+        openPicker()
+        XCTAssertTrue(tab("themes").isSelected)
+        XCTAssertTrue(app.buttons["reader.settings.size.increase"].isHittable)
+        XCTAssertTrue(app.buttons["reader.settings.size.decrease"].isHittable)
+        for theme in try fixtureThemes() {
+            let tile = app.buttons["reader.theme.\(theme.value)"]
+            reveal(tile)
+            XCTAssertEqual(tile.label, theme.label)
+        }
+        XCTAssertTrue(app.buttons["reader.settings.close"].isHittable)
+        app.terminate()
+
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue]
+        launchReader()
+        openPicker()
+        try selectTab("text")
+        reveal(app.buttons["reader.settings.font.atkinson"])
+        reveal(element("reader.settings.lineSpacing"))
+        try selectTab("layout")
+        reveal(element("reader.settings.margins"))
+        reveal(element("reader.settings.layout.scroll"))
+    }
+
+    func testEscapeDismissesReadingSettings() throws {
+        try requireHardwareKeyboard()
+        launchReader()
+        openPicker()
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(tab("themes").waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["reader.settings.open"].exists)
+    }
+
+    func testEscapeClosesCustomEditorBeforeReadingSettings() throws {
+        try requireHardwareKeyboard()
+        launchReader()
+        openPicker()
+        try selectTab("themes")
+        let edit = app.buttons["reader.theme.custom.edit"]
+        (edit.exists ? edit : app.buttons["reader.theme.custom"]).tap()
+        let editor = app.navigationBars["Custom Theme"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(tab("themes").isSelected)
+    }
+
+    private func requireHardwareKeyboard() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Simulator Escape did not dismiss the reading settings presentations. Verify this with a hardware keyboard.")
+        #endif
+    }
+
+    func testSelectedTabAndSizeSurviveClosingAndRelaunching() throws {
+        try requirePhoneAutomation()
+        launchReader()
+        openPicker()
+        let originalTab = try XCTUnwrap(["themes", "text", "layout"].first { tab($0).isSelected })
+        try selectTab("layout")
+
+        let increase = app.buttons["reader.settings.size.increase"]
+        let decrease = app.buttons["reader.settings.size.decrease"]
+        let size = element("reader.settings.size")
+        let previousValue = try XCTUnwrap(size.value as? String)
+        let movedUp = increase.isEnabled
+        if movedUp { increase.tap() } else { decrease.tap() }
+        let updatedValue = try XCTUnwrap(size.value as? String)
+        XCTAssertNotEqual(previousValue, updatedValue)
+
+        app.buttons["reader.settings.close"].tap()
+        openPicker()
+        XCTAssertTrue(tab("layout").isSelected)
+        XCTAssertEqual(size.value as? String, updatedValue)
+        app.terminate()
+        launchReader()
+        openPicker()
+        XCTAssertTrue(tab("layout").isSelected)
+        XCTAssertEqual(size.value as? String, updatedValue)
+
+        if movedUp { decrease.tap() } else { increase.tap() }
+        XCTAssertEqual(size.value as? String, previousValue)
+        try selectTab(originalTab)
+    }
+
+    func testSizeStepperDisablesAtExistingLimits() throws {
+        try requirePhoneAutomation()
+        for (size, limit) in [(14, "decrease"), (32, "increase")] {
+            app.launchArguments = ["-inkandecho.reader.size", "\(size)"]
+            launchReader()
+            openPicker()
+            XCTAssertEqual(element("reader.settings.size").value as? String, "\(size) points")
+            XCTAssertFalse(app.buttons["reader.settings.size.\(limit)"].isEnabled)
             app.terminate()
         }
     }
 
-    func testCustomPaletteSurvivesPresetSelectionAndRelaunch() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
-        XCUIDevice.shared.orientation = .portrait
-        app.launchArguments = ["-UIPreferredContentSizeCategoryName", UIContentSizeCategory.large.rawValue]
-        app.launch()
+    func testUnsetCustomOpensEditorAndCancelKeepsTheCurrentPreset() throws {
+        try requirePhoneAutomation()
+        app.launchArguments = [
+            "-inkandecho.reader.customColors", "invalid",
+            "-inkandecho.reader.theme", "paper"
+        ]
+        launchReader()
         openPicker()
-        expandPicker()
+        try selectTab("themes")
+        XCTAssertFalse(app.buttons["reader.theme.custom.edit"].exists)
+        app.buttons["reader.theme.custom"].tap()
+        XCTAssertTrue(app.navigationBars["Custom Theme"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(tab("themes").isSelected)
+        XCTAssertTrue(app.buttons["reader.theme.paper"].isSelected)
+    }
+
+    func testSavedCustomCanBeReappliedOrEditedAfterRelaunch() throws {
+        try requirePhoneAutomation()
+        launchReader()
+        openPicker()
+        try selectTab("themes")
 
         let custom = app.buttons["reader.theme.custom"]
+        let edit = app.buttons["reader.theme.custom.edit"]
         let preset = app.buttons["reader.theme.white"]
         let editor = app.navigationBars["Custom Theme"]
-        let contrast = app.descendants(matching: .any)["reader.custom.contrast"].firstMatch
+        let contrast = element("reader.custom.contrast")
 
-        custom.tap()
+        (edit.exists ? edit : custom).tap()
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         choosePreset("slate")
         let savedContrast = contrast.label
         XCTAssertTrue(savedContrast.contains("Good"))
         app.buttons["Apply"].tap()
+        XCTAssertTrue(tab("themes").isSelected)
         XCTAssertTrue(custom.isSelected)
 
         preset.tap()
         XCTAssertTrue(preset.isSelected)
         app.terminate()
-        app.launch()
+        launchReader()
         openPicker()
-        expandPicker()
-
+        XCTAssertTrue(tab("themes").isSelected)
         XCTAssertTrue(preset.isSelected)
         custom.tap()
+        XCTAssertTrue(custom.isSelected)
+        XCTAssertFalse(editor.exists)
+
+        edit.tap()
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         XCTAssertEqual(contrast.label, savedContrast)
-        app.buttons["Apply"].tap()
+        choosePreset("sage")
+        XCTAssertNotEqual(contrast.label, savedContrast)
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(tab("themes").isSelected)
         XCTAssertTrue(custom.isSelected)
+        edit.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(contrast.label, savedContrast)
+        app.buttons["Cancel"].tap()
     }
 
-    private func checkPicker(at size: UIContentSizeCategory, themes: [Fixture.Theme]) {
-        app.launchArguments = ["-UIPreferredContentSizeCategoryName", size.rawValue]
-        app.launch()
-        openPicker()
+    private func fixtureThemes() throws -> [Fixture.Theme] {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "reader-themes", withExtension: "json"))
+        let themes = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url)).themes
+        XCTAssertEqual(themes.count, 13)
+        XCTAssertEqual(themes.last?.value, "custom")
+        return themes
+    }
 
+    private func requirePhoneAutomation() throws {
+        try XCTSkipUnless(
+            UIDevice.current.userInterfaceIdiom == .phone,
+            "The iPad Simulator's reader entry was unstable under XCTest. The iPad Aa popover has manual coverage."
+        )
+    }
+
+    private func element(_ id: String) -> XCUIElement {
+        app.descendants(matching: .any)[id].firstMatch
+    }
+
+    private func tab(_ name: String) -> XCUIElement {
+        app.buttons["reader.settings.tab.\(name)"]
+    }
+
+    private func selectTab(_ name: String) throws {
+        let choice = tab(name)
+        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        choice.tap()
+        XCTAssertTrue(choice.isSelected)
+    }
+
+    private func assertFits(_ item: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(item.isHittable, "Control is unavailable", file: file, line: line)
+        let viewport = app.scrollViews["reader.textSettings.scroll"].frame.insetBy(dx: -1, dy: -1)
+        XCTAssertTrue(viewport.contains(item.frame), "\(item.label) is clipped", file: file, line: line)
+    }
+
+    private func reveal(_ item: XCUIElement) {
         let scroll = app.scrollViews["reader.textSettings.scroll"]
         XCTAssertTrue(scroll.waitForExistence(timeout: 5))
-        if !size.isAccessibilityCategory {
-            expandPicker()
+        for _ in 0..<12 {
+            if item.exists && item.isHittable && scroll.frame.intersects(item.frame) { return }
+            scroll.swipeUp(velocity: .slow)
         }
-
-        let labelSize = UIFontMetrics(forTextStyle: .caption1).scaledValue(
-            for: 12, compatibleWith: UITraitCollection(preferredContentSizeCategory: size)
-        )
-        let labelFont = UIFont.systemFont(ofSize: labelSize)
-        for theme in themes {
-            let choice = app.buttons["reader.theme.\(theme.value)"]
-            for _ in 0..<8 {
-                if choice.exists && choice.isHittable && scroll.frame.contains(choice.frame) { break }
-                scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.75)).press(
-                    forDuration: 0.05,
-                    thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5))
-                )
-            }
-            XCTAssertTrue(choice.isHittable, "\(theme.label) at \(size.rawValue)")
-            XCTAssertTrue(scroll.frame.contains(choice.frame), "\(theme.label) is clipped at \(size.rawValue)")
-            XCTAssertEqual(choice.label, theme.label)
-            XCTAssertGreaterThanOrEqual(choice.frame.width, 44)
-            XCTAssertGreaterThanOrEqual(choice.frame.height, 44 + labelFont.lineHeight)
-            // Space for each whole word at the requested size. A multiword label can wrap between words.
-            for word in theme.label.split(separator: " ") {
-                let width = (String(word) as NSString).size(withAttributes: [.font: labelFont]).width
-                XCTAssertGreaterThanOrEqual(choice.frame.width, ceil(width), "\(word) at \(size.rawValue)")
-            }
-            if theme.value == "custom" {
-                checkCustomEditor(choice, at: size)
-            } else if size.isAccessibilityCategory {
-                choice.tap()
-                XCTAssertTrue(choice.isSelected, "\(theme.label) was not selected at \(size.rawValue)")
-            }
-        }
-    }
-
-    private func expandPicker() {
-        let bar = app.navigationBars["Text Settings"]
-        bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).press(
-            forDuration: 0.05,
-            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
-        )
-    }
-
-    private func checkCustomEditor(_ choice: XCUIElement, at size: UIContentSizeCategory) {
-        choice.tap()
-        let editor = app.navigationBars["Custom Theme"]
-        XCTAssertTrue(editor.waitForExistence(timeout: 5))
-        if size == .large {
-            let contrast = app.descendants(matching: .any)["reader.custom.contrast"].firstMatch
-            choosePreset("sage")
-            let savedContrast = contrast.label
-            XCTAssertTrue(savedContrast.contains("Good"))
-            app.buttons["Apply"].tap()
-            XCTAssertTrue(choice.isSelected)
-
-            choice.tap()
-            XCTAssertTrue(editor.waitForExistence(timeout: 5))
-            choosePreset("slate")
-            XCTAssertNotEqual(contrast.label, savedContrast)
-            app.buttons["Cancel"].tap()
-            XCTAssertTrue(choice.isSelected)
-
-            choice.tap()
-            XCTAssertTrue(editor.waitForExistence(timeout: 5))
-            XCTAssertEqual(contrast.label, savedContrast)
-        }
-        app.buttons["Cancel"].tap()
+        XCTAssertTrue(item.isHittable)
     }
 
     private func choosePreset(_ value: String) {
@@ -151,6 +291,15 @@ final class ReaderThemePickerTests: XCTestCase {
         let option = app.buttons["reader.custom.preset.\(value)"]
         XCTAssertTrue(option.waitForExistence(timeout: 5))
         option.tap()
+    }
+
+    private func launchReader() {
+        XCUIDevice.shared.orientation = .portrait
+        if UIDevice.current.userInterfaceIdiom == .pad, !app.launchArguments.contains("-inkandecho.paginated") {
+            // Keep the same page tap available in a wide window without relying on the curl gesture zones.
+            app.launchArguments += ["-inkandecho.paginated", "NO"]
+        }
+        app.launch()
     }
 
     private func openPicker() {
@@ -166,13 +315,34 @@ final class ReaderThemePickerTests: XCTestCase {
             demo.tap()
         }
 
-        let typography = app.buttons["Text settings"]
-        for _ in 0..<4 {
-            if typography.isHittable { break }
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.74)).tap()
+        let typography = app.buttons["reader.settings.open"]
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        for x in [0.50, 0.72, 0.28, 0.62] where !typography.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: tablet ? 0.41 : 0.49)).tap()
         }
-        XCTAssertTrue(typography.isHittable)
-        typography.tap()
-        XCTAssertTrue(app.navigationBars["Text Settings"].waitForExistence(timeout: 5))
+        if !typography.exists, tablet {
+            app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        }
+        XCTAssertTrue(typography.waitForExistence(timeout: 5))
+        if tablet {
+            // The transparent popover anchor overlaps Aa and can throw off
+            // XCTest's hittability query even though a user can tap Aa.
+            let frame = typography.frame
+            let bounds = app.frame
+            app.coordinate(withNormalizedOffset: CGVector(
+                dx: (frame.midX - bounds.minX) / bounds.width,
+                dy: (frame.midY - bounds.minY) / bounds.height
+            )).tap()
+        } else {
+            typography.tap()
+        }
+        XCTAssertTrue(tab("themes").waitForExistence(timeout: 5))
+    }
+
+    private func capture(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

@@ -28,6 +28,15 @@ extension ReaderView {
                                 .accessibilitySortPriority(1)
                         }
                     }
+                    .overlay(alignment: .topTrailing) {
+                        if readerUsesRail {
+                            // Align with Aa, before Contents and Reader options.
+                            typographyPopoverAnchor
+                                .frame(width: readerToolbarButtonSize, height: readerToolbarButtonSize)
+                                .padding(.trailing, readerTitleBarInset + 2 * readerToolbarButtonSize)
+                                .padding(.top, (readerTitleBarHeight - readerToolbarButtonSize) / 2)
+                        }
+                    }
                     .overlay(alignment: .bottom) {
                         readerBottomOverlay(canExpandRail: canExpandRail, compactPanel: compactPanel)
                     }
@@ -75,6 +84,8 @@ extension ReaderView {
     }
 
     private var readerTitleBarHeight: CGFloat { 50 }
+    private var readerTitleBarInset: CGFloat { 10 }
+    private var readerToolbarButtonSize: CGFloat { 44 }
 
     /// Measure the unpadded slot. UIKit's child views change size during
     /// a curl and must never drive repagination.
@@ -112,7 +123,14 @@ extension ReaderView {
             return iosFlipController?(forward) == true ? .handled : .ignored
         }
         .onKeyPress(keys: [.escape]) { press in
-            guard !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
+            guard isUnmodifiedReaderKey(press) else { return .ignored }
+            // The phone's compact sheet leaves the page interactive and the
+            // page can retain hardware focus while the sheet is on screen.
+            if showTypographyPopover {
+                dismissTypographyLevel()
+                return .handled
+            }
+            guard !readerPresentationActive else { return .ignored }
             toggleReaderChrome()
             return .handled
         }
@@ -302,12 +320,12 @@ extension ReaderView {
                 .frame(maxWidth: .infinity)
                 .accessibilityAddTraits(.isHeader)
             typographyButton
-                .buttonStyle(ReaderTypographyToolbarStyle(palette: readerPalette))
-            readerIconButton("list.bullet", label: "Contents") {
+                .buttonStyle(ReaderTypographyToolbarStyle(palette: readerPalette, size: readerToolbarButtonSize))
+            readerIconButton("list.bullet", label: "Contents", size: readerToolbarButtonSize) {
                 if canExpandRail { iosSidebarVisible.toggle() }
                 else { iosShowChapterSheet = true }
             }
-            readerIconButton("ellipsis", label: "Reader options") { showReaderOptions = true }
+            readerIconButton("ellipsis", label: "Reader options", size: readerToolbarButtonSize) { showReaderOptions = true }
                 .popover(isPresented: $showReaderOptions, arrowEdge: .top) {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
@@ -339,7 +357,7 @@ extension ReaderView {
                     }
                 }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, readerTitleBarInset)
         .frame(height: readerTitleBarHeight)
         .background(readerPalette.chrome)
         .overlay(alignment: .bottom) { readerChromeRule.frame(height: 1) }
@@ -529,12 +547,13 @@ private struct ReaderSlot: Equatable {
 
 private struct ReaderTypographyToolbarStyle: ButtonStyle {
     let palette: ReaderPalette
+    let size: CGFloat
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 16, weight: .semibold))
             .foregroundStyle(palette.accent)
-            .frame(width: 44, height: 44)
+            .frame(width: size, height: size)
             .contentShape(Rectangle())
     }
 }

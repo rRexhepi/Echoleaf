@@ -10,7 +10,9 @@ struct ReaderView: View {
     let book: Book
 
     @Environment(\.modelContext) var modelContext
-    @Environment(\.colorScheme) var colorScheme
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.deviceColorScheme) private var deviceScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.libraryPresentationActive) private var libraryPresentationActive
@@ -104,8 +106,7 @@ struct ReaderView: View {
 
     private var readerPreferences = ReaderPreferences()
     var paginated: Bool { !(readerGeometry?.scroll ?? readerPreferences.scroll) }
-    @State private var readerSystemScheme: ColorScheme?
-    private var readerScheme: ColorScheme { readerSystemScheme ?? colorScheme }
+    private var readerScheme: ColorScheme { deviceScheme ?? colorScheme }
     var readerPalette: ReaderPalette { readerPreferences.palette(scheme: readerScheme) }
     var readerPaletteKey: String {
         switch readerPreferences.theme {
@@ -124,6 +125,8 @@ struct ReaderView: View {
     @AppStorage(AppSettings.backgroundAudioKey) var backgroundAudioEnabled: Bool = false
     @AppStorage(AppSettings.animationsEnabledKey) var animationsEnabled: Bool = true
     @State var showTypographyPopover = false
+    @State private var showCustomTypographyEditor = false
+    @FocusState private var typographyFocused: Bool
     @State var showReaderOptions = false
     @State var readerOptionAction: (@MainActor () -> Void)?
     @State var readerOptionsHeight: CGFloat = 360
@@ -216,7 +219,7 @@ struct ReaderView: View {
     #endif
     var body: some View {
         let dialog = readerDialog
-        let reader = applySyncBackupPanels(to: applySheets(to: readerEventLayer))
+        let reader = presentPhoneTypography(on: applySyncBackupPanels(to: applySheets(to: readerEventLayer)))
             .allowsHitTesting(dialog == nil)
             .accessibilityHidden(dialog != nil)
             .overlay { if let dialog { dialog } }
@@ -267,7 +270,6 @@ struct ReaderView: View {
     /// the full chain in one expression exceeds the type-checker's budget.
     private var readerEventLayer: some View {
         readerLayout
-            .background { ReaderSystemAppearanceObserver { readerSystemScheme = $0 } }
             .navigationTitle(book.title)
         .background {
             // Engine ticks `currentTime` at 30 Hz; isolating the read
@@ -469,9 +471,6 @@ struct ReaderView: View {
                 noteViewSheet(for: annotation)
             }
         }
-        .sheet(isPresented: $showTypographyPopover) {
-            ReaderTypographySheet(preferences: readerPreferences, inheritedScheme: readerScheme)
-        }
         .sheet(isPresented: $showAnnotationsSheet) {
             AnnotationsListSheet(
                 book: book,
@@ -486,14 +485,61 @@ struct ReaderView: View {
         }
     }
 
+    @ViewBuilder
+    private func presentPhoneTypography(on content: some View) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            content.sheet(isPresented: $showTypographyPopover, onDismiss: returnTypographyFocus) {
+                let compactDetent = ReaderTypographySheet.compactDetent
+                ReaderTypographySheet(preferences: readerPreferences, showCustomTheme: $showCustomTypographyEditor)
+                    .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [compactDetent, .large])
+                    .presentationBackgroundInteraction(.enabled(upThrough: compactDetent))
+                    .presentationDragIndicator(.visible)
+            }
+        } else {
+            content
+        }
+    }
+
     var typographyButton: some View {
-        Button {
-            showTypographyPopover = true
-        } label: {
+        Button(action: openTypography) {
             Image(systemName: "textformat.size")
         }
-        .accessibilityLabel("Text settings")
-        .help("Text settings")
+        .focused($typographyFocused)
+        .accessibilityLabel("Reading settings")
+        .accessibilityIdentifier("reader.settings.open")
+        .help("Reading settings")
+    }
+
+    var typographyPopoverAnchor: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .popover(isPresented: $showTypographyPopover, arrowEdge: .top) {
+                let height: CGFloat = dynamicTypeSize.isAccessibilitySize ? 580 : 374
+                ReaderTypographySheet(preferences: readerPreferences, showCustomTheme: $showCustomTypographyEditor)
+                    .frame(idealWidth: 392, maxWidth: 392, idealHeight: height, maxHeight: height)
+                    .presentationCompactAdaptation(.popover)
+                    .onDisappear(perform: returnTypographyFocus)
+            }
+    }
+
+    private func openTypography() {
+        typographyFocused = false
+        iosChromeHidden = false
+        showTypographyPopover = true
+    }
+
+    private func returnTypographyFocus() {
+        showCustomTypographyEditor = false
+        typographyFocused = true
+    }
+
+    func dismissTypographyLevel() {
+        if showCustomTypographyEditor {
+            showCustomTypographyEditor = false
+        } else {
+            showTypographyPopover = false
+        }
     }
 
     func toggleReaderChrome() {
@@ -523,7 +569,7 @@ struct ReaderView: View {
         if hasText {
             commands.goToChapter = { showChapterPicker = true }
             commands.cyclePageTurn = switchPageTurnMode
-            commands.openTypography = { showTypographyPopover = true }
+            commands.openTypography = openTypography
             commands.toggleControls = toggleReaderChrome
             if readerPreferences.size < 32 {
                 commands.increaseTextSize = { readerPreferences.size += 1 }

@@ -20,13 +20,12 @@ struct PhoneWatchBookAction: View {
 struct PhoneWatchTransferSheet: ViewModifier {
     @Bindable var transfers: PhoneWatchTransfers
     @Environment(\.colorScheme) private var appScheme
-    @State private var systemScheme: ColorScheme?
+    @Environment(\.deviceColorScheme) private var deviceScheme
     private var preferences = ReaderPreferences()
 
     func body(content: Content) -> some View {
-        let palette = preferences.palette(scheme: systemScheme ?? appScheme)
-        content.background { ReaderSystemAppearanceObserver { systemScheme = $0 } }
-        .sheet(item: $transfers.presentedBook) { book in
+        let palette = preferences.palette(scheme: deviceScheme ?? appScheme)
+        content.sheet(item: $transfers.presentedBook) { book in
             NavigationStack {
                 Form {
                     Section {
@@ -45,6 +44,7 @@ struct PhoneWatchTransferSheet: ViewModifier {
                 .background(palette.paper)
                 .navigationTitle("Apple Watch")
                 .navigationBarTitleDisplayMode(.inline)
+                .appNavigationBar(AppTheme(readerPalette: palette))
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done") { transfers.presentedBook = nil }

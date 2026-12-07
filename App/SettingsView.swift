@@ -9,22 +9,6 @@ enum SupportLinks {
     static let email = URL(string: "mailto:rexhep.rexhepi.5@gmail.com?subject=Echoleaf%20feedback")!
 }
 
-enum ThemeChoice: String, CaseIterable, Identifiable {
-    case system
-    case light
-    case dark
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .system: return "System"
-        case .light:  return "Light"
-        case .dark:   return "Dark"
-        }
-    }
-}
-
 /// Read-along granularity while an aligned audiobook narrates. Raw value
 /// persists under `AppSettings.readAlongModeKey`; readers of the key default
 /// through `AppSettings.initialReadAlongModeRaw()`, which migrates the old
@@ -49,7 +33,6 @@ enum ReadAlongMode: String, CaseIterable, Identifiable {
 /// the property wrappers in any view; writes go straight to `UserDefaults`
 /// and propagate through SwiftUI automatically.
 enum AppSettings {
-    static let themeKey = ReaderSettingsMigration.legacyThemeKey
     static let animationsEnabledKey = "inkandecho.animationsEnabled"
     /// Color applied when the user taps / drags to highlight a word.
     static let defaultHighlightColorKey = "inkandecho.defaultHighlightColor"
@@ -118,7 +101,8 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(TipJar.self) private var tipJar
-    @AppStorage(AppSettings.themeKey) private var themeRaw: String = ThemeChoice.system.rawValue
+    @Environment(\.appTheme) private var appTheme
+    @AppStorage(AppAppearancePreference.storageKey) private var appearanceChoice: AppAppearancePreference = .defaultValue
     @AppStorage(AppSettings.animationsEnabledKey) private var animationsEnabled: Bool = true
     @AppStorage(AppSettings.defaultHighlightColorKey) private var defaultHighlightColorRaw: String = AnnotationColor.amber.rawValue
     @AppStorage(AppSettings.readAlongModeKey) private var readAlongModeRaw: String = AppSettings.initialReadAlongModeRaw()
@@ -131,17 +115,6 @@ struct SettingsView: View {
     @State private var showLicences = false
     @State private var modelDownload: (id: UUID, variant: String, progress: Double)?
     @State private var modelDownloadError: (variant: String, message: String)?
-
-    private var theme: Binding<ThemeChoice> {
-        Binding(
-            get: { ThemeChoice(rawValue: themeRaw) ?? .system },
-            set: {
-                // Capture the old reader appearance before the app theme is edited.
-                ReaderPreferences.migrateIfNeeded()
-                themeRaw = $0.rawValue
-            }
-        )
-    }
 
     private var readAlongMode: Binding<ReadAlongMode> {
         Binding(
@@ -191,14 +164,18 @@ struct SettingsView: View {
         .sheet(isPresented: $showLicences) {
             FontLicencesView()
         }
+        .appPresentationSurface(appTheme)
         .onAppear { tipJar.loadProductsIfNeeded() }
     }
 
     private var splitNavigation: some View {
         NavigationSplitView(columnVisibility: .constant(.all)) {
             List(selection: $wideSelection) {
-                folderLinks
+                folderLinks(selected: wideSelection ?? .appearance)
             }
+            .accessibilityIdentifier("settings.root")
+            .appListSurface(appTheme)
+            .appNavigationBar(appTheme)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .navigationSplitViewColumnWidth(min: 245, ideal: 268, max: 300)
@@ -214,9 +191,12 @@ struct SettingsView: View {
     private var stackNavigation: some View {
         NavigationStack(path: $path) {
             List {
-                folderLinks
+                folderLinks()
             }
+            .accessibilityIdentifier("settings.root")
             .listStyle(.insetGrouped)
+            .appListSurface(appTheme)
+            .appNavigationBar(appTheme)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             #if !targetEnvironment(macCatalyst)
@@ -228,29 +208,32 @@ struct SettingsView: View {
         }
     }
 
-    private var folderLinks: some View {
+    private func folderLinks(selected: SettingsFolder? = nil) -> some View {
         ForEach(SettingsFolder.allCases, id: \.self) { folder in
             let values = summary(for: folder)
+            let selectedInk = selected == folder ? appTheme.readerPalette?.onAccent : nil
             NavigationLink(value: folder) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Image(systemName: folder.icon)
                         .font(.body)
                         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                         .frame(width: 24)
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(selectedInk ?? appTheme.accent)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(folder.title)
+                            .foregroundStyle(selectedInk.map { AnyShapeStyle($0) } ?? appTheme.primary)
                         if !values.isEmpty {
                             Text(values.joined(separator: " · "))
                                 .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(selectedInk.map { AnyShapeStyle($0) } ?? appTheme.secondary)
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.vertical, 2)
             }
+            .appListRows(appTheme, selected: selected == folder)
             .accessibilityLabel(folder.title)
             .accessibilityValue(values.joined(separator: ", "))
             .accessibilityIdentifier("settings.folder.\(folder.rawValue)")
@@ -259,7 +242,7 @@ struct SettingsView: View {
 
     private func summary(for folder: SettingsFolder) -> [String] {
         switch folder {
-        case .appearance: [theme.wrappedValue.label]
+        case .appearance: [appearanceChoice.label]
         case .reading: [highlightColor.wrappedValue.rawValue.capitalized]
         case .audio: [readAlongMode.wrappedValue.label, alignmentChoice.title]
         case .support: []
@@ -278,7 +261,10 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .tint(Theme.accent)
+        .accessibilityIdentifier("settings.page.\(folder.rawValue)")
+        .appListSurface(appTheme)
+        .appNavigationBar(appTheme)
+        .tint(appTheme.accent)
         .navigationTitle(folder.title)
         .navigationBarTitleDisplayMode(.inline)
         #if !targetEnvironment(macCatalyst)
@@ -298,8 +284,8 @@ struct SettingsView: View {
 
     private var appearance: some View {
         Section {
-            Picker("Theme", selection: theme) {
-                ForEach(ThemeChoice.allCases) { choice in
+            Picker("Theme", selection: $appearanceChoice) {
+                ForEach(AppAppearancePreference.allCases) { choice in
                     Text(choice.label).tag(choice)
                 }
             }
@@ -316,7 +302,9 @@ struct SettingsView: View {
                 Text("Find fonts, text size and reading themes in the reader’s Aa menu.")
                 Text("Try \(ReaderTheme.sage.title) or \(ReaderTheme.midnight.title). Use \(ReaderTheme.system.title) to follow your device’s appearance, or choose \(ReaderTheme.custom.title) to make your own theme.")
             }
+            .foregroundStyle(appTheme.secondary)
         }
+        .appListRows(appTheme)
     }
 
     private var reading: some View {
@@ -339,7 +327,9 @@ struct SettingsView: View {
             .accessibilityIdentifier("settings.highlightColor")
         } footer: {
             Text("Select words in the reader, then choose Highlight Selection.")
+                .foregroundStyle(appTheme.secondary)
         }
+        .appListRows(appTheme)
     }
 
     private var readAlongAndAudio: some View {
@@ -370,7 +360,7 @@ struct SettingsView: View {
             if let error = modelDownloadError, error.variant == alignmentChoice.modelIdentifier {
                 Text(error.message)
                     .font(.caption)
-                    .foregroundStyle(Theme.warning)
+                    .foregroundStyle(appTheme.warning)
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -381,6 +371,7 @@ struct SettingsView: View {
                     : "Opening another audiobook switches playback to it.")
             }
         }
+        .appListRows(appTheme)
     }
 
     private var readAlongNote: String {
@@ -394,7 +385,7 @@ struct SettingsView: View {
     private func settingNote(_ note: String) -> some View {
         Text(note)
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(appTheme.secondary)
     }
 
     private var support: some View {
@@ -421,15 +412,17 @@ struct SettingsView: View {
                 Label("Privacy Policy", systemImage: "hand.raised")
             }
         }
-        .tint(Theme.accent)
+        .appListRows(appTheme)
+        .tint(appTheme.accent)
     }
 
     private var about: some View {
         Section {
             LabeledContent("Version", value: version)
             Button("Licences") { showLicences = true }
-                .tint(Theme.accent)
+                .tint(appTheme.accent)
         }
+        .appListRows(appTheme)
     }
 
     /// One row, three states: downloaded / downloading (live progress) /
@@ -442,11 +435,11 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Downloading alignment model…")
                 ProgressView(value: download.progress)
-                    .tint(Theme.accent)
+                    .tint(appTheme.accent)
             }
         } else if WhisperAligner.isModelDownloaded(variant: variant) {
             Label("Alignment model downloaded", systemImage: "checkmark.circle")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(appTheme.secondary)
         } else {
             Button {
                 downloadModel(variant: variant)
@@ -454,7 +447,7 @@ struct SettingsView: View {
                 Label("Download alignment model (\(alignmentChoice.modelDownloadSize))", systemImage: "arrow.down.circle")
             }
             .disabled(modelDownload != nil)
-            .tint(Theme.accent)
+            .tint(appTheme.accent)
         }
     }
 
@@ -480,6 +473,7 @@ struct SettingsView: View {
 }
 
 private struct FontLicencesView: View {
+    @Environment(\.appTheme) private var appTheme
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -491,10 +485,13 @@ private struct FontLicencesView: View {
                             NavigationLink(font.title) {
                                 licence(font.title, folder: folder)
                             }
+                            .appListRows(appTheme)
                         }
                     }
                 }
             }
+            .appListSurface(appTheme)
+            .appNavigationBar(appTheme)
             .navigationTitle("Licences")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -503,6 +500,8 @@ private struct FontLicencesView: View {
                 }
             }
         }
+        .appPresentationSurface(appTheme)
+        .tint(appTheme.readerPalette?.accent)
         .frame(idealWidth: 540, idealHeight: 520)
     }
 
@@ -515,12 +514,15 @@ private struct FontLicencesView: View {
                 .frame(maxWidth: 650, alignment: .leading)
                 .padding()
         }
+        .appListSurface(appTheme)
+        .appNavigationBar(appTheme)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
     }
 }
 
 private struct TipJarSheet: View {
+    @Environment(\.appTheme) private var appTheme
     let tipJar: TipJar
     @Environment(\.dismiss) private var dismiss
     @State private var feedback: TipJar.PurchaseFeedback?
@@ -538,24 +540,31 @@ private struct TipJarSheet: View {
                             }
                         }
                         .disabled(tipJar.isPurchasing)
+                        .appListRows(appTheme)
                     }
                 } header: {
                     Text("Thanks for helping keep Echoleaf free.")
                         .textCase(nil)
+                        .foregroundStyle(appTheme.secondary)
                 } footer: {
-                    switch feedback {
-                    case .thankYou:
-                        Text("Thank you for your tip!")
-                    case .pending:
-                        Text("Your tip is pending and will complete once approved.")
-                    case .failed:
-                        Text("We couldn’t confirm your tip.")
-                    case nil:
-                        EmptyView()
+                    Group {
+                        switch feedback {
+                        case .thankYou:
+                            Text("Thank you for your tip!")
+                        case .pending:
+                            Text("Your tip is pending and will complete once approved.")
+                        case .failed:
+                            Text("We couldn’t confirm your tip.")
+                        case nil:
+                            EmptyView()
+                        }
                     }
+                    .foregroundStyle(appTheme.secondary)
                 }
             }
             .formStyle(.grouped)
+            .appListSurface(appTheme)
+            .appNavigationBar(appTheme)
             .navigationTitle("Leave a tip")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -564,7 +573,8 @@ private struct TipJarSheet: View {
                 }
             }
         }
-        .tint(Theme.accent)
+        .appPresentationSurface(appTheme)
+        .tint(appTheme.accent)
         .presentationDetents([.medium, .large])
     }
 }

@@ -104,6 +104,7 @@ class SettingsScreen extends StatefulWidget {
   });
 
   static const List<AppThemeChoice> themeDisplayOrder = [
+    AppThemeChoice.reading,
     AppThemeChoice.light,
     AppThemeChoice.dark,
     AppThemeChoice.system,
@@ -117,23 +118,27 @@ class SettingsScreen extends StatefulWidget {
 
   static String themeLabel(AppThemeChoice c) {
     switch (c) {
-      case AppThemeChoice.system:
-        return 'System';
+      case AppThemeChoice.reading:
+        return 'Match reading theme';
       case AppThemeChoice.light:
         return 'Light';
       case AppThemeChoice.dark:
         return 'Dark';
+      case AppThemeChoice.system:
+        return 'Match Device';
     }
   }
 
   static String themeNote(AppThemeChoice c) {
     switch (c) {
-      case AppThemeChoice.system:
-        return 'Matches your device appearance.';
+      case AppThemeChoice.reading:
+        return 'Follows your current reading theme across the app.';
       case AppThemeChoice.light:
         return 'Always use the light appearance.';
       case AppThemeChoice.dark:
         return 'Always use the dark appearance.';
+      case AppThemeChoice.system:
+        return 'Matches your device appearance.';
     }
   }
 
@@ -477,15 +482,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final colors = context.colors;
     final noteStyle = TextStyle(color: colors.inkMuted, fontSize: 13);
     return [
-      _ControlBlock(
+      AppChoicePicker<AppThemeChoice>(
         label: 'App theme',
-        control: AppSegmentedControl<AppThemeChoice>(
-          values: SettingsScreen.themeDisplayOrder,
-          selected: widget.currentTheme,
-          labelOf: SettingsScreen.themeLabel,
-          onChanged: widget.onThemeChanged,
+        values: SettingsScreen.themeDisplayOrder,
+        selected: widget.currentTheme,
+        titleOf: SettingsScreen.themeLabel,
+        noteOf: SettingsScreen.themeNote,
+        onChanged: widget.onThemeChanged,
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: Text(
+          SettingsScreen.themeNote(widget.currentTheme),
+          style: TextStyle(color: colors.inkMuted, fontSize: 12),
         ),
-        note: SettingsScreen.themeNote(widget.currentTheme),
       ),
       Divider(height: 24, indent: 16, endIndent: 16, color: colors.hairline),
       Padding(

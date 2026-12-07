@@ -5,6 +5,7 @@ import SwiftUI
 /// never name or link shadow libraries here, in the app, or on the landing
 /// page (App Store 3.1.1 + contributory-infringement exposure).
 struct SourceGuideView: View {
+    @Environment(\.appTheme) private var theme
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -56,12 +57,13 @@ struct SourceGuideView: View {
                 }
                 Text("Echoleaf reads the files you own: .epub, .mobi, or .pdf for the text, .m4b or .mp3 for the narration.")
                     .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(theme.inkMuted)
                     .padding(.top, 4)
             }
             .padding(24)
         }
-        .background(Theme.canvas)
+        .background(theme.canvas.ignoresSafeArea())
+        .appPresentationSurface(theme)
     }
 
     private var header: some View {
@@ -71,11 +73,11 @@ struct SourceGuideView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .tracking(1.2)
                     .textCase(.uppercase)
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(theme.inkMuted)
                 Text("Where books and audiobooks come from")
                     .font(.system(size: 22, design: .serif))
                     .fontWeight(.semibold)
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(theme.ink)
             }
             Spacer(minLength: 12)
             Button {
@@ -83,9 +85,9 @@ struct SourceGuideView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.inkMuted)
+                    .foregroundStyle(theme.inkMuted)
                     .frame(width: 32, height: 32)
-                    .background(Theme.canvasDeep.opacity(0.5))
+                    .background(theme.canvasDeep.opacity(0.5))
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
@@ -105,22 +107,22 @@ struct SourceGuideView: View {
             HStack(spacing: 8) {
                 Image(systemName: icon)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(tone == .warning ? Theme.warning : Theme.accent)
+                    .foregroundStyle(tone == .warning ? theme.warning : theme.accent)
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
                     .tracking(0.8)
                     .textCase(.uppercase)
-                    .foregroundStyle(Theme.inkSoft)
+                    .foregroundStyle(theme.inkSoft)
             }
             VStack(alignment: .leading, spacing: 14) {
                 rows()
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.canvasCool)
+            .background(theme.canvasCool)
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
-                    .stroke(Theme.hairline, lineWidth: 1)
+                    .stroke(theme.hairline, lineWidth: 1)
             )
             .clipShape(RoundedRectangle(cornerRadius: 10))
         }
@@ -133,14 +135,14 @@ struct SourceGuideView: View {
                     Text(title)
                         .font(.system(size: 15, design: .serif))
                         .fontWeight(.semibold)
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(theme.accent)
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Theme.accent.opacity(0.7))
+                        .foregroundStyle(theme.accent.opacity(0.7))
                 }
                 Text(detail)
                     .font(.system(size: 13, design: .serif))
-                    .foregroundStyle(Theme.inkSoft)
+                    .foregroundStyle(theme.inkSoft)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -154,10 +156,10 @@ struct SourceGuideView: View {
             Text(title)
                 .font(.system(size: 15, design: .serif))
                 .fontWeight(.semibold)
-                .foregroundStyle(Theme.ink)
+                .foregroundStyle(theme.ink)
             Text(detail)
                 .font(.system(size: 13, design: .serif))
-                .foregroundStyle(Theme.inkSoft)
+                .foregroundStyle(theme.inkSoft)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

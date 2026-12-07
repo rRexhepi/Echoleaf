@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart' as ja;
 import 'package:ink_and_echo/alignment/alignment_types.dart';
@@ -502,14 +503,31 @@ void main() {
         ReaderPalette.dark,
       );
 
-      // Tap Aa -> opens ReaderSettingsSheet.
+      // Tap Aa -> opens top-right popover without changing book layout, and
+      // Escape returns focus to the Aa button.
+      final pageRectBefore = tester.getRect(find.byType(ReaderScreen));
       await tester.tap(find.byTooltip('Reading settings'));
       await tester.pumpAndSettle();
       expect(find.byType(ReaderSettingsSheet), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('reader_settings_popover_container')),
+        findsOneWidget,
+      );
+      expect(tester.getRect(find.byType(ReaderScreen)), pageRectBefore);
 
-      // Dismiss Aa sheet.
-      await tester.tapAt(const Offset(10, 10));
+      // Dismiss Aa popover with Escape -> focus returns to the Aa button.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
+      expect(find.byType(ReaderSettingsSheet), findsNothing);
+      final aaInkWell = tester.widget<InkWell>(
+        find
+            .descendant(
+              of: find.byTooltip('Reading settings'),
+              matching: find.byType(InkWell),
+            )
+            .first,
+      );
+      expect(aaInkWell.focusNode?.hasFocus, isTrue);
 
       // Tap overflow -> preserves existing annotations, audio, align, backup, replace actions.
       await tester.tap(find.byTooltip('More options'));

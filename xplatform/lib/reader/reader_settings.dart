@@ -16,6 +16,7 @@ import 'en_us_hyphenation_patterns.dart';
 const kLegacyAppThemePref = 'inkandecho.theme';
 
 const kReaderThemePref = 'inkandecho.reader.theme';
+const kReaderSettingsTabPref = 'inkandecho.reader.settingsTab';
 const kReaderCustomColorsPref = 'inkandecho.reader.customColors';
 const kReaderFontPref = 'inkandecho.reader.font';
 const kReaderSizePref = 'inkandecho.reader.size';
@@ -991,10 +992,103 @@ class ReaderSettings {
       'scroll: $scroll, dropCap: $dropCap)';
 }
 
+/// Top-level tabs inside the `Aa` Reading settings sheet/popover.
+///
+/// Persisted under [kReaderSettingsTabPref] as `themes`, `text`, or `layout`.
+enum ReaderSettingsTab {
+  themes,
+  text,
+  layout;
+
+  String get label {
+    switch (this) {
+      case ReaderSettingsTab.themes:
+        return 'Themes';
+      case ReaderSettingsTab.text:
+        return 'Text';
+      case ReaderSettingsTab.layout:
+        return 'Layout';
+    }
+  }
+
+  static ReaderSettingsTab parse(String? raw) {
+    if (raw == null) return ReaderSettingsTab.themes;
+    for (final value in ReaderSettingsTab.values) {
+      if (value.name == raw) return value;
+    }
+    return ReaderSettingsTab.themes;
+  }
+}
+
 /// Process-wide notifier mirroring the active [ReaderSettings] so the reader,
 /// `Aa` sheet, and bootstrap stay in sync.
 final ValueNotifier<ReaderSettings> activeReaderSettings =
     ValueNotifier<ReaderSettings>(const ReaderSettings());
+
+/// Process-wide notifier mirroring the last selected `Aa` top-level tab across
+/// close, books, and app launches.
+final ValueNotifier<ReaderSettingsTab> activeReaderSettingsTab =
+    ValueNotifier<ReaderSettingsTab>(ReaderSettingsTab.themes);
+
+/// Loads the remembered `Aa` tab from [prefs], defaulting to
+/// [ReaderSettingsTab.themes] when absent or unrecognized.
+ReaderSettingsTab loadReaderSettingsTab(SharedPreferences? prefs) =>
+    ReaderSettingsTab.parse(
+      prefs == null ? null : _readString(prefs, kReaderSettingsTabPref),
+    );
+
+/// Persists [tab] under [kReaderSettingsTabPref].
+Future<void> saveReaderSettingsTab(
+  SharedPreferences prefs,
+  ReaderSettingsTab tab,
+) => prefs.setString(kReaderSettingsTabPref, tab.name);
+
+ReaderSettingsTab? _pendingSaveTab;
+SharedPreferences? _pendingSaveTabPrefs;
+Future<void>? _activeTabSaveDrain;
+
+/// Serializes [saveReaderSettingsTab] writes and coalesces superseded tab
+/// selections so rapid tab switches never interleave stale values onto disk.
+Future<void> enqueueReaderSettingsTabSave(
+  ReaderSettingsTab tab, {
+  SharedPreferences? prefs,
+}) {
+  _pendingSaveTab = tab;
+  _pendingSaveTabPrefs = prefs;
+  return _activeTabSaveDrain ??= _drainReaderSettingsTabSaves();
+}
+
+Future<void> _drainReaderSettingsTabSaves() async {
+  try {
+    while (_pendingSaveTab != null) {
+      final tab = _pendingSaveTab!;
+      final prefs = _pendingSaveTabPrefs;
+      _pendingSaveTab = null;
+      _pendingSaveTabPrefs = null;
+      try {
+        final target = prefs ?? await SharedPreferences.getInstance();
+        if (_pendingSaveTab != null) continue;
+        await saveReaderSettingsTab(target, tab);
+      } catch (_) {}
+    }
+  } finally {
+    _activeTabSaveDrain = null;
+  }
+}
+
+/// Completes once any queued [ReaderSettingsTab] persistence write has finished.
+Future<void> flushReaderSettingsTabSaves() =>
+    _activeTabSaveDrain ?? Future<void>.value();
+
+/// Updates [activeReaderSettingsTab] immediately and queues a serialized
+/// persistence write of [tab] to [SharedPreferences].
+Future<void> updateReaderSettingsTab(
+  ReaderSettingsTab tab, {
+  SharedPreferences? prefs,
+}) {
+  activeReaderSettingsTab.value = tab;
+  return enqueueReaderSettingsTabSave(tab, prefs: prefs);
+}
 
 double? _readNumAsDouble(SharedPreferences prefs, String key) {
   final raw = prefs.get(key);

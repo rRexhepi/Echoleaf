@@ -2,6 +2,7 @@ import 'dart:async' show unawaited;
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,18 +12,23 @@ import 'audio/echoleaf_audio_handler.dart';
 import 'audio/embedded_audio_chapters.dart';
 import 'library/library_screen.dart';
 import 'onboarding/onboarding_screen.dart';
+import 'platform/desktop_window_chrome.dart';
 import 'reader/alignment_notice_host.dart';
 import 'reader/page_turn_mode.dart';
 import 'reader/read_along_tracker.dart';
 import 'reader/reader_screen.dart';
 import 'reader/reader_settings.dart';
+import 'reader/reader_theme.dart';
 import 'state/library_store.dart';
 import 'theme.dart';
 import 'whisper/alignment_choice.dart';
 import 'whisper/transcription_model.dart';
 import 'whisper/whisper_config.dart';
 
-const _kThemePref = kLegacyAppThemePref;
+const kAppThemePref = kLegacyAppThemePref;
+const kAppThemeMatchReadingMigratedPref =
+    'inkandecho.didMigrateThemeToMatchReading';
+const _kThemePref = kAppThemePref;
 const _kLastBookPref = 'inkandecho.lastOpenedBookID';
 const _kOnboardedPref = 'inkandecho.hasCompletedOnboarding';
 const _kHighlightColorPref = 'inkandecho.defaultHighlightColor';
@@ -35,7 +41,7 @@ const kTranscriptionModelPref = 'inkandecho.transcriptionModel';
 /// Process-wide notifiers mirroring persisted settings so an open Settings
 /// route reflects changes immediately without relying on route rebuilds.
 final ValueNotifier<AppThemeChoice> activeAppThemeChoice =
-    ValueNotifier<AppThemeChoice>(AppThemeChoice.system);
+    ValueNotifier<AppThemeChoice>(AppThemeChoice.reading);
 
 final ValueNotifier<HighlightColor> activeDefaultHighlightColor =
     ValueNotifier<HighlightColor>(HighlightColor.amber);
@@ -140,7 +146,80 @@ Future<void> main() async {
   );
 }
 
-enum AppThemeChoice { system, light, dark }
+enum AppThemeChoice { reading, light, dark, system }
+
+/// Loads [AppThemeChoice] from [prefs], defaulting to [AppThemeChoice.reading].
+///
+/// A legacy persisted `system` value recorded before
+/// [kAppThemeMatchReadingMigratedPref] was set is treated as
+/// [AppThemeChoice.reading] once; explicit `light` and `dark` are preserved.
+/// Once migrated, an explicit `system` (Match Device) persists across launches.
+AppThemeChoice loadAppThemeChoice(SharedPreferences? prefs) {
+  if (prefs == null) return AppThemeChoice.reading;
+  final raw = prefs.getString(_kThemePref);
+  if (raw == null) return AppThemeChoice.reading;
+  final didMigrate = prefs.getBool(kAppThemeMatchReadingMigratedPref) ?? false;
+  if (raw == AppThemeChoice.system.name && !didMigrate) {
+    return AppThemeChoice.reading;
+  }
+  return AppThemeChoice.values.where((t) => t.name == raw).firstOrNull ??
+      AppThemeChoice.reading;
+}
+
+/// Persists [choice] under [kAppThemePref] and marks the one-time legacy
+/// `system` -> `reading` migration complete so a subsequent explicit
+/// [AppThemeChoice.system] (Match Device) survives restarts.
+///
+/// Captures the reader's migrated theme under [kReaderThemePref] first when
+/// absent so editing app appearance never alters the reader theme on the next
+/// launch.
+Future<void> saveAppThemeChoice(
+  SharedPreferences prefs,
+  AppThemeChoice choice,
+) async {
+  if (prefs.getString(kReaderThemePref) == null) {
+    final migratedReaderTheme = loadReaderSettings(prefs).theme;
+    await prefs.setString(kReaderThemePref, migratedReaderTheme.name);
+  }
+  await prefs.setString(_kThemePref, choice.name);
+  await prefs.setBool(kAppThemeMatchReadingMigratedPref, true);
+}
+
+/// Loads [AppThemeChoice] and migrates a pre-existing persisted `system` value
+/// once to [AppThemeChoice.reading], preserving explicit `light` or `dark`.
+///
+/// Persistence failures are swallowed so startup and the effective choice are
+/// preserved.
+Future<AppThemeChoice> migrateAndLoadAppThemeChoice(
+  SharedPreferences? prefs, {
+  Future<void> Function(SharedPreferences prefs, AppThemeChoice choice)?
+  persist,
+}) async {
+  final choice = loadAppThemeChoice(prefs);
+  if (prefs != null) {
+    final didMigrate =
+        prefs.getBool(kAppThemeMatchReadingMigratedPref) ?? false;
+    if (!didMigrate) {
+      final raw = prefs.getString(_kThemePref);
+      try {
+        if (raw == AppThemeChoice.system.name) {
+          if (prefs.getString(kReaderThemePref) == null) {
+            await prefs.setString(kReaderThemePref, ReaderTheme.system.name);
+          }
+          if (persist != null) {
+            await persist(prefs, AppThemeChoice.reading);
+          } else {
+            await prefs.setString(_kThemePref, AppThemeChoice.reading.name);
+          }
+        }
+        await prefs.setBool(kAppThemeMatchReadingMigratedPref, true);
+      } catch (e, st) {
+        debugPrint('app theme migration save failed: $e\n$st');
+      }
+    }
+  }
+  return choice;
+}
 
 class InkAndEchoApp extends StatefulWidget {
   final LibraryStore? store;
@@ -155,7 +234,17 @@ class InkAndEchoApp extends StatefulWidget {
 class _InkAndEchoAppState extends State<InkAndEchoApp> {
   late final LibraryStore _store;
   late final bool _ownsStore;
-  AppThemeChoice _theme = AppThemeChoice.system;
+  AppThemeChoice _theme = AppThemeChoice.reading;
+  late ReaderTheme _readerTheme;
+  late CustomReaderThemeColors _readerCustomColors;
+  ({
+    bool bootstrapped,
+    AppThemeChoice choice,
+    ReaderTheme? readerTheme,
+    CustomReaderThemeColors? customColors,
+  })? _cachedThemeKey;
+  ({ThemeData light, ThemeData dark, ThemeMode mode})? _cachedThemeBundle;
+  Future<void> _themeSaveChain = Future<void>.value();
   bool _bootstrapped = false;
   bool _onboarded = true;
   PageTurnMode _pageTurnMode = PageTurnMode.defaultForPlatform();
@@ -172,7 +261,24 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     registerBundledFontLicenses();
     _ownsStore = widget.store == null;
     _store = widget.store ?? LibraryStore();
+    _readerTheme = activeReaderSettings.value.theme;
+    _readerCustomColors = activeReaderSettings.value.customColors;
+    activeReaderSettings.addListener(_onReaderSettingsChanged);
     _bootstrap();
+  }
+
+  void _onReaderSettingsChanged() {
+    final next = activeReaderSettings.value;
+    final themeChanged = next.theme != _readerTheme;
+    final customChanged =
+        next.theme == ReaderTheme.custom &&
+        next.customColors != _readerCustomColors;
+    _readerTheme = next.theme;
+    _readerCustomColors = next.customColors;
+    if (!themeChanged && !customChanged) return;
+    if (_bootstrapped && _theme == AppThemeChoice.reading) {
+      setState(() {});
+    }
   }
 
   Future<void> _bootstrap() async {
@@ -180,11 +286,12 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     try {
       prefs = await SharedPreferences.getInstance();
     } catch (_) {}
-    final raw = prefs?.getString(_kThemePref);
-    final choice =
-        AppThemeChoice.values.where((t) => t.name == raw).firstOrNull ??
-        AppThemeChoice.system;
-    activeAppThemeChoice.value = choice;
+    // Load reader settings BEFORE app theme migration so any legacy
+    // `inkandecho.theme` value is read prior to one-time `system` -> `reading`
+    // migration, but defer publishing them until app theme state is ready so
+    // the pre-bootstrap loading frame never flashes a mismatched theme.
+    final loadedReaderSettings = loadReaderSettings(prefs);
+    final choice = await migrateAndLoadAppThemeChoice(prefs);
     _lastBookId = prefs?.getString(_kLastBookPref);
     _onboarded = prefs?.getBool(_kOnboardedPref) ?? false;
     _pageTurnMode = loadPageTurnMode(prefs);
@@ -200,14 +307,20 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
         Platform.isWindows || Platform.isLinux || Platform.isMacOS;
     _swipeToFlipEnabled = prefs?.getBool(_kSwipeToFlipPref) ?? !isDesktop;
     activeSwipeToFlipEnabled.value = _swipeToFlipEnabled;
+    if (mounted) {
+      activeReaderSettingsTab.value = loadReaderSettingsTab(prefs);
+    }
     _readAlongMode = loadReadAlongMode(prefs);
     activeReadAlongMode.value = _readAlongMode;
-    activeReaderSettings.value = loadReaderSettings(prefs);
     _alignmentChoice = await migrateAndLoadAlignmentChoice(prefs);
     activeAlignmentChoice.value = _alignmentChoice;
     activeTranscriptionPerformance.value = _alignmentChoice.performance;
     _store.setAlignmentChoice(_alignmentChoice);
     if (!mounted) return;
+    _readerTheme = loadedReaderSettings.theme;
+    _readerCustomColors = loadedReaderSettings.customColors;
+    activeReaderSettings.value = loadedReaderSettings;
+    activeAppThemeChoice.value = choice;
     setState(() {
       _theme = choice;
       _bootstrapped = true;
@@ -215,11 +328,17 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     await _store.ensureLoaded();
   }
 
-  Future<void> setTheme(AppThemeChoice choice) async {
+  Future<void> setTheme(AppThemeChoice choice) {
     setState(() => _theme = choice);
     activeAppThemeChoice.value = choice;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kThemePref, choice.name);
+    return _themeSaveChain = _themeSaveChain
+        .catchError((Object _) {})
+        .then((_) async {
+          if (_theme != choice) return;
+          final prefs = await SharedPreferences.getInstance();
+          if (_theme != choice) return;
+          await saveAppThemeChoice(prefs, choice);
+        });
   }
 
   Future<void> setPageTurnMode(PageTurnMode mode) async {
@@ -293,37 +412,108 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
 
   @override
   void dispose() {
+    activeReaderSettings.removeListener(_onReaderSettingsChanged);
     if (_ownsStore) _store.dispose();
     super.dispose();
   }
 
-  ThemeMode get _themeMode {
-    switch (_theme) {
-      case AppThemeChoice.light:
-        return ThemeMode.light;
-      case AppThemeChoice.dark:
-        return ThemeMode.dark;
-      case AppThemeChoice.system:
-        return ThemeMode.system;
+  ({ThemeData light, ThemeData dark, ThemeMode mode}) _resolveThemeBundle() {
+    final effectiveChoice = _bootstrapped ? _theme : AppThemeChoice.system;
+    final useReadingPalette =
+        _bootstrapped && effectiveChoice == AppThemeChoice.reading;
+    final key = (
+      bootstrapped: _bootstrapped,
+      choice: effectiveChoice,
+      readerTheme: useReadingPalette ? _readerTheme : null,
+      customColors:
+          useReadingPalette && _readerTheme == ReaderTheme.custom
+              ? _readerCustomColors
+              : null,
+    );
+    final cached = _cachedThemeBundle;
+    if (cached != null && _cachedThemeKey == key) {
+      return cached;
     }
+
+    final ThemeData lightTheme;
+    final ThemeData darkTheme;
+    final ThemeMode themeMode;
+    switch (effectiveChoice) {
+      case AppThemeChoice.reading:
+        lightTheme = buildReaderThemeData(
+          resolveReaderPalette(
+            _readerTheme,
+            Brightness.light,
+            customColors: _readerCustomColors,
+          ),
+        );
+        darkTheme = buildReaderThemeData(
+          resolveReaderPalette(
+            _readerTheme,
+            Brightness.dark,
+            customColors: _readerCustomColors,
+          ),
+        );
+        themeMode = ThemeMode.system;
+      case AppThemeChoice.light:
+        lightTheme = buildTheme(Brightness.light);
+        darkTheme = buildTheme(Brightness.dark);
+        themeMode = ThemeMode.light;
+      case AppThemeChoice.dark:
+        lightTheme = buildTheme(Brightness.light);
+        darkTheme = buildTheme(Brightness.dark);
+        themeMode = ThemeMode.dark;
+      case AppThemeChoice.system:
+        lightTheme = buildTheme(Brightness.light);
+        darkTheme = buildTheme(Brightness.dark);
+        themeMode = ThemeMode.system;
+    }
+
+    final bundle = (light: lightTheme, dark: darkTheme, mode: themeMode);
+    _cachedThemeKey = key;
+    _cachedThemeBundle = bundle;
+    return bundle;
   }
 
   @override
   Widget build(BuildContext context) {
+    final themeBundle = _resolveThemeBundle();
+
     return MaterialApp(
       title: 'Echoleaf',
       debugShowCheckedModeBanner: false,
-      theme: buildTheme(Brightness.light),
-      darkTheme: buildTheme(Brightness.dark),
-      themeMode: _themeMode,
-      builder: (context, child) => AlignmentNoticeHost(
-        store: _store,
-        child: child ?? const SizedBox.shrink(),
-      ),
+      theme: themeBundle.light,
+      darkTheme: themeBundle.dark,
+      themeMode: themeBundle.mode,
+      builder: (context, child) {
+        final overlayStyle = appSystemUiOverlayStyle(
+          Theme.of(context).scaffoldBackgroundColor,
+        );
+        final desktopChrome =
+            _bootstrapped && _theme == AppThemeChoice.reading
+                ? DesktopWindowChromeSpec.fromPalette(
+                    resolveReaderPalette(
+                      _readerTheme,
+                      MediaQuery.platformBrightnessOf(context),
+                      customColors: _readerCustomColors,
+                    ),
+                  )
+                : null;
+        return DesktopWindowChromeScope(
+          active: _bootstrapped,
+          spec: desktopChrome,
+          child: AnnotatedRegion<SystemUiOverlayStyle>(
+            value: overlayStyle,
+            child: AlignmentNoticeHost(
+              store: _store,
+              child: child ?? const SizedBox.shrink(),
+            ),
+          ),
+        );
+      },
       home: !_bootstrapped
-          ? Scaffold(
-              backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-              body: const Center(child: CircularProgressIndicator()),
+          ? const Scaffold(
+              body: Center(child: CircularProgressIndicator()),
             )
           : !_onboarded
           ? OnboardingScreen(onDone: _completeOnboarding)
