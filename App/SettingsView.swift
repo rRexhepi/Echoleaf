@@ -164,7 +164,9 @@ struct SettingsView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let showsSplit = horizontalSizeClass == .regular && geometry.size.width >= 700
+            let showsSplit = UIDevice.current.userInterfaceIdiom != .phone
+                && horizontalSizeClass == .regular
+                && geometry.size.width >= 700
             ZStack {
                 if showsSplit {
                     splitNavigation
