@@ -378,16 +378,24 @@ struct ReaderView: View {
             if let id { receiveIncomingAudiobook(id: id) }
         }
         #endif
-        .sheet(isPresented: $showAudioImporter) {
-            ReaderFileImporter(
-                contentTypes: audioContentTypes, allowsMultipleSelection: true, palette: readerPalette,
-                onPick: { urls in
-                    showAudioImporter = false
-                    handleAudioPicked(.success(urls))
-                },
-                onCancel: { showAudioImporter = false }
-            )
+        #if targetEnvironment(macCatalyst)
+        .fileImporter(
+            isPresented: $showAudioImporter,
+            allowedContentTypes: audioContentTypes,
+            allowsMultipleSelection: true
+        ) { result in
+            handleAudioPicked(result)
         }
+        #else
+        .background {
+            ReaderFileImporter(
+                isPresented: $showAudioImporter, contentTypes: audioContentTypes,
+                allowsMultipleSelection: true, palette: readerPalette
+            ) { urls in
+                handleAudioPicked(.success(urls))
+            }
+        }
+        #endif
     }
 
     private var readerDialog: ReaderDialog? {
@@ -2028,7 +2036,7 @@ struct ReaderView: View {
                 HStack(spacing: 10) {
                     Image(systemName: alignment.isPaused ? "pause.circle" : "waveform")
                         .foregroundStyle(readerPalette.accent)
-                    Text(alignment.isPaused ? "Waiting to resume…" : alignmentStage.displayText)
+                    Text(alignment.progressDescription)
                         .foregroundStyle(readerPalette.ink)
                         .lineLimit(1)
                     Spacer(minLength: 8)
@@ -2066,7 +2074,7 @@ struct ReaderView: View {
         .background(readerPalette.paper)
         .overlay(alignment: .top) { readerPalette.line.frame(height: 1) }
         .accessibilityLabel("Show alignment progress")
-        .accessibilityValue(alignment.isPaused ? "Waiting to resume" : alignmentStage.displayText)
+        .accessibilityValue(alignment.progressDescription)
         .accessibilityHint(alignment.lowMatchWarning == nil ? "" : "Very few matches. Open progress to check or cancel.")
         .accessibilityIdentifier("alignment.readerPill")
     }
@@ -2668,16 +2676,19 @@ extension ReaderView {
 
     @ViewBuilder
     private func applySyncBackupPanels(to content: some View) -> some View {
-        let reader = content.sheet(isPresented: $showSyncBackupImporter) {
-            ReaderFileImporter(
-                contentTypes: [.json], palette: readerPalette,
-                onPick: { urls in
-                    showSyncBackupImporter = false
-                    if let url = urls.first { handleSyncBackupPicked(.success(url)) }
-                },
-                onCancel: { showSyncBackupImporter = false }
-            )
+        #if targetEnvironment(macCatalyst)
+        let reader = content.background {
+            Color.clear.fileImporter(isPresented: $showSyncBackupImporter, allowedContentTypes: [.json]) { @Sendable result in
+                Task { @MainActor in handleSyncBackupPicked(result) }
+            }
         }
+        #else
+        let reader = content.background {
+            ReaderFileImporter(isPresented: $showSyncBackupImporter, contentTypes: [.json], palette: readerPalette) { urls in
+                if let url = urls.first { handleSyncBackupPicked(.success(url)) }
+            }
+        }
+        #endif
         #if os(iOS) && !targetEnvironment(macCatalyst)
         reader.sheet(item: $syncBackupShare) { item in
             SyncBackupShareSheet(url: item.url, palette: readerPalette) { error in

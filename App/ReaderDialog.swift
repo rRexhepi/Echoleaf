@@ -66,45 +66,55 @@ struct ReaderDialog: View {
     }
 }
 
+#if !targetEnvironment(macCatalyst)
 struct ReaderFileImporter: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
     let contentTypes: [UTType]
     var allowsMultipleSelection = false
     let palette: ReaderPalette
     let onPick: ([URL]) -> Void
-    let onCancel: () -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onPick: onPick, onCancel: onCancel)
+    func makeUIViewController(context: Context) -> Presenter { Presenter() }
+
+    func updateUIViewController(_ presenter: Presenter, context: Context) {
+        presenter.request = isPresented ? self : nil
+        Task { @MainActor [weak presenter] in presenter?.presentPickerIfNeeded() }
     }
 
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: false)
-        picker.allowsMultipleSelection = allowsMultipleSelection
-        picker.delegate = context.coordinator
-        return picker
-    }
+    final class Presenter: UIViewController, UIDocumentPickerDelegate {
+        var request: ReaderFileImporter?
+        private weak var picker: UIDocumentPickerViewController?
 
-    func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {
-        picker.overrideUserInterfaceStyle = palette.interfaceStyle
-        picker.view.tintColor = UIColor(palette.accent)
-    }
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            presentPickerIfNeeded()
+        }
 
-    @MainActor
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPick: ([URL]) -> Void
-        let onCancel: () -> Void
-
-        init(onPick: @escaping ([URL]) -> Void, onCancel: @escaping () -> Void) {
-            self.onPick = onPick
-            self.onCancel = onCancel
+        func presentPickerIfNeeded() {
+            guard let request, viewIfLoaded?.window != nil, picker == nil else { return }
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: request.contentTypes, asCopy: false)
+            picker.allowsMultipleSelection = request.allowsMultipleSelection
+            picker.overrideUserInterfaceStyle = request.palette.interfaceStyle
+            picker.view.tintColor = UIColor(request.palette.accent)
+            picker.delegate = self
+            self.picker = picker
+            present(picker, animated: true)
         }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            onPick(urls)
+            finish()?.onPick(urls)
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            onCancel()
+            _ = finish()
+        }
+
+        private func finish() -> ReaderFileImporter? {
+            let finished = request
+            request = nil
+            finished?.isPresented = false
+            return finished
         }
     }
 }
+#endif

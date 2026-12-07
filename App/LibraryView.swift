@@ -71,12 +71,13 @@ struct LibraryView: View {
                     AlignmentProgressView(alignment: alignment, palette: alignmentPalette)
                 }
             }
-            .overlay(alignment: .bottom) {
+            .overlay(alignment: .top) {
                 if !alignment.showsProgress, scenePhase == .active, let notice = alignment.notice {
                     AlignmentResultBanner(notice: notice, palette: alignmentPalette) {
                         alignment.dismissNotice(notice.id)
                     }
-                    .padding(12)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 52)
                     .onAppear {
                         guard announcedAlignmentNotice != notice.id else { return }
                         announcedAlignmentNotice = notice.id
@@ -459,7 +460,7 @@ struct LibraryView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Show alignment progress")
-        .accessibilityValue(alignment.isPaused ? "Waiting to resume" : alignment.stage?.displayText ?? "Preparing")
+        .accessibilityValue(alignment.progressDescription)
         .accessibilityIdentifier("alignment.libraryBadge")
     }
 

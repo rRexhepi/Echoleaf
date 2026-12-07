@@ -81,8 +81,16 @@ struct AlignmentProgressView: View {
     @ViewBuilder
     private var actions: some View {
         if alignment.requiresManualResume {
-            Button("Resume alignment") { alignment.resumeManually(modelContext: modelContext) }
-                .buttonStyle(.borderedProminent)
+            Button {
+                alignment.resumeManually(modelContext: modelContext)
+            } label: {
+                Text("Resume alignment")
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .foregroundStyle(palette.onAccent)
+                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
         }
         Button(action: alignment.continueInBackground) {
             Text("Continue in background")

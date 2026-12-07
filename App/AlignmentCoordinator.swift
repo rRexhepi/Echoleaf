@@ -38,6 +38,12 @@ final class AlignmentCoordinator {
 
     var isRunning: Bool { currentBookID != nil }
 
+    var progressDescription: String {
+        if requiresManualResume { return "Paused. Open progress to resume." }
+        if isPaused { return "Waiting to resume" }
+        return stage?.displayText ?? "Preparing"
+    }
+
     func isRunning(for bookID: UUID) -> Bool { currentBookID == bookID }
 
     @ObservationIgnored private var task: Task<Void, Never>?
