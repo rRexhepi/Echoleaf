@@ -209,8 +209,8 @@ final class PhoneWatchListeningSync {
     private func apply(_ position: WatchListeningPosition, to book: Book, source: PhoneWatchAudioSource) throws {
         let seconds = book.totalDurationSeconds > 0 ? min(position.seconds, book.totalDurationSeconds) : position.seconds
         let existing = book.progress
-        if let existing, existing.audioPositionIsImported == true,
-           position.listenedAt <= existing.savedPositionDate { return }
+        if let existing, existing.audioPositionIsImported == true, let date = existing.savedPositionDate,
+           position.listenedAt <= date { return }
         let progress = existing ?? ReadingProgress(book: book, lastReadAt: position.listenedAt)
         let oldAudio = (progress.currentAudioSeconds, progress.audioPositionRecorded, progress.audioPositionIsImported)
         let oldDates = (progress.lastReadAt, progress.positionUpdatedAt)
@@ -225,7 +225,7 @@ final class PhoneWatchListeningSync {
                 progress.currentAudioSeconds = seconds
                 progress.audioPositionRecorded = true
                 progress.audioPositionIsImported = false
-                progress.positionUpdatedAt = max(progress.savedPositionDate, position.listenedAt)
+                progress.positionUpdatedAt = max(progress.savedPositionDate ?? position.listenedAt, position.listenedAt)
             } else if progress.positionUpdatedAt == nil {
                 progress.positionUpdatedAt = oldDate
             }

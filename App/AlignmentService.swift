@@ -9,10 +9,16 @@ struct AlignmentService {
     enum ProgressRestoreResult: Equatable {
         case unchanged
         case keptLocal
-        case applied(audioSeconds: Double?)
+        case applied(audioSeconds: Double?, movedBackward: Bool)
+        case saveFailed(String)
 
         var notice: String? {
-            self == .keptLocal ? "Kept your place on this device, it was newer" : nil
+            switch self {
+            case .keptLocal: "Kept your place on this device, it was newer"
+            case .applied(_, true): "A newer backup restored an earlier place"
+            case .saveFailed(let message): "Sync restored. Reading progress could not be saved. \(message)"
+            default: nil
+            }
         }
     }
 
@@ -132,10 +138,11 @@ struct AlignmentService {
         let platform: SyncBackup.Platform = .ios
         #endif
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        let savedPlace = book.consolidatedProgress().map {
-            SavedPlace(
+        let savedPlace: SavedPlace? = book.consolidatedProgress().flatMap {
+            guard let updatedAt = $0.savedPositionDate else { return nil }
+            return SavedPlace(
                 segmentID: $0.currentCFI, segmentWord: $0.firstWordIndex, visibleBookWord: $0.bookWordIndex,
-                audioSeconds: $0.savedAudioSeconds, updatedAt: $0.savedPositionDate
+                audioSeconds: $0.savedAudioSeconds, updatedAt: updatedAt
             )
         }
         return try await Self.encodeBackup(
@@ -162,7 +169,7 @@ struct AlignmentService {
                 }
                 total += count
             }
-            guard let word = anchor ?? place.visibleBookWord,
+            guard let word = place.visibleBookWord ?? anchor,
                   let percent = ReadingProgress.percent(position: word, total: total) else { return nil }
             return SyncBackup.Progress(
                 wordIndex: min(word, total), audioSeconds: place.audioSeconds, percent: percent, updatedAt: place.updatedAt
@@ -177,7 +184,10 @@ struct AlignmentService {
         return try backup.encoded()
     }
 
-    func importSyncBackup(from source: URL, for book: Book, input: AlignmentInput) async throws -> BackupRestoreResult {
+    func importSyncBackup(
+        from source: URL, for book: Book, input: AlignmentInput,
+        onPlayheadRestored: (TimeInterval?) -> Void = { _ in }
+    ) async throws -> BackupRestoreResult {
         guard let ebookURL = book.resolvedEbookURL, let audioURL = book.resolvedAudiobookURL else {
             throw AlignmentServiceError.missingFiles
         }
@@ -185,7 +195,13 @@ struct AlignmentService {
         let data = try await Self.encodeAlignmentMap(restored.alignment)
         try Task.checkCancellation()
         try publish(data, for: book, beside: ebookURL)
-        let progress = try applyBackupProgress(restored.progress, at: place, to: book)
+        let progress: ProgressRestoreResult
+        do {
+            progress = try applyBackupProgress(restored.progress, at: place, to: book)
+            if case .applied(let seconds, _) = progress { onPlayheadRestored(seconds) }
+        } catch {
+            progress = .saveFailed(error.localizedDescription)
+        }
         return BackupRestoreResult(transcriptCacheFailed: restored.transcriptCacheFailed, progress: progress)
     }
 
@@ -226,8 +242,8 @@ struct AlignmentService {
     ) throws -> ProgressRestoreResult {
         guard let incoming, let place else { return .unchanged }
         let existing = book.consolidatedProgress()
-        if let existing {
-            switch incoming.compareUpdatedAt(to: existing.savedPositionDate) {
+        if let localDate = existing?.savedPositionDate {
+            switch incoming.compareUpdatedAt(to: localDate) {
             case .orderedAscending: return .keptLocal
             case .orderedSame: return .unchanged
             case .orderedDescending: break
@@ -253,6 +269,8 @@ struct AlignmentService {
         let restoredSeconds = incoming.audioSeconds.map { seconds in
             book.totalDurationSeconds > 0 ? min(seconds, book.totalDurationSeconds) : seconds
         }
+        let movedBackward = (previousText.3 ?? 0) > place.bookWord
+            || restoredSeconds.map { $0 < previousAudio.0 } == true
         if let restoredSeconds {
             progress.currentAudioSeconds = restoredSeconds
             progress.audioPositionRecorded = true
@@ -272,7 +290,7 @@ struct AlignmentService {
             }
             throw error
         }
-        return .applied(audioSeconds: restoredSeconds)
+        return .applied(audioSeconds: restoredSeconds, movedBackward: movedBackward)
     }
 
     private func publish(_ data: Data, for book: Book, beside ebookURL: URL) throws {

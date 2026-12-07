@@ -213,6 +213,8 @@ struct ReaderView: View {
     @State private var paginationTask: Task<Void, Never>?
     @State private var readerPages: [String: [PageContent]] = [:]
     @State private var readingAnchor: (segmentID: String, pageIndex: Int, word: Int)?
+    @State private var readerIsVisible = false
+    @State private var savedTextPosition: SavedTextPosition?
     #if targetEnvironment(macCatalyst)
     @State private var showChapterPicker = false
     @State private var showSleepTimer = false
@@ -280,6 +282,13 @@ struct ReaderView: View {
             AudioTimeWatcher(engine: engine) {
                 refreshActiveWord()
             }
+        }
+        .onAppear {
+            readerIsVisible = true
+            restoreChangedTextPosition()
+        }
+        .onChange(of: persistedTextPosition) { _, _ in
+            restoreChangedTextPosition()
         }
         .onChange(of: selectedSegmentID) { _, _ in
             if readingAnchor?.segmentID != selectedSegmentID {
@@ -362,6 +371,8 @@ struct ReaderView: View {
             paginationTask?.cancel()
             scrollSaveTask?.cancel()
             saveReadingPosition()
+            readerIsVisible = false
+            syncBackupWorkingMessage = nil
             if audioIsThisBook { audio.checkpointPlayingProgress() }
             #if targetEnvironment(macCatalyst)
             audiobookHandoff?.setReaderModal(false, for: book.id)
@@ -2256,6 +2267,7 @@ struct ReaderView: View {
         guard readerDataLoaded, !flatPageBoundaries.isEmpty, !didRestoreProgress else { return }
         restoreProgress()
         didRestoreProgress = true
+        savedTextPosition = persistedTextPosition
         saveReadingPosition(opening: true)
     }
 
@@ -2382,6 +2394,31 @@ struct ReaderView: View {
 
     // MARK: - Reading progress
 
+    private struct SavedTextPosition: Equatable {
+        let segmentID: String
+        let word: Int
+        let page: Int
+    }
+
+    private var persistedTextPosition: SavedTextPosition? {
+        book.progress.map {
+            SavedTextPosition(segmentID: $0.currentCFI, word: $0.firstWordIndex, page: $0.currentPageIndex)
+        }
+    }
+
+    private func restoreChangedTextPosition() {
+        guard readerIsVisible, didRestoreProgress, let persistedTextPosition,
+              persistedTextPosition != savedTextPosition else { return }
+        scrollSaveTask?.cancel()
+        scrollPosition.reset()
+        scrollTargetWord = nil
+        scrollFollowTarget = nil
+        followState.suspendedUntil = Date().addingTimeInterval(4)
+        savedTextPosition = persistedTextPosition
+        restoreProgress(preferCarPlay: false)
+        saveReadingPosition()
+    }
+
     func restoreProgress(preferCarPlay: Bool = true) {
         #if os(iOS) && !targetEnvironment(macCatalyst)
         if preferCarPlay, audioIsThisBook, audio.isCarPlayPlayback, readAlongMode != .off,
@@ -2422,19 +2459,15 @@ struct ReaderView: View {
     }
 
     private func saveReadingPosition(wordOverride: Int? = nil, opening: Bool = false) {
-        guard didRestoreProgress, let segmentID = selectedSegmentID,
-              let chapter = readerChapters[segmentID], !book.isDeleted else { return }
+        guard readerIsVisible, didRestoreProgress, let segmentID = selectedSegmentID,
+              let chapter = readerChapters[segmentID], !book.isDeleted,
+              persistedTextPosition == savedTextPosition else { return }
 
         let progress: ReadingProgress
         if let existing = book.progress {
             progress = existing
         } else {
-            let new = ReadingProgress(
-                book: book,
-                currentCFI: segmentID,
-                currentPageIndex: currentPageIndex,
-                lastReadAt: .now
-            )
+            let new = ReadingProgress(book: book)
             modelContext.insert(new)
             // Force the inverse — SwiftData doesn't reliably populate
             // `book.progress` from `progress.book = book` until the next
@@ -2447,23 +2480,16 @@ struct ReaderView: View {
         let firstWord = wordOverride ?? (paginated ? (stableReadingWord ?? currentPageFirstWord()) : currentScrollWord())
         let scrollPage = firstWord.flatMap { word in currentSegment.flatMap { pageIndex(forWordIndex: word, in: $0) } }
         let savedPage = paginated ? currentPageIndex : (scrollPage ?? currentPageIndex)
-        let anchorChanged = progress.currentCFI != segmentID || progress.firstWordIndex != (firstWord ?? -1)
-            || (firstWord == nil && savedPage != progress.currentPageIndex)
-        if !opening && anchorChanged {
-            progress.positionUpdatedAt = .now
-        } else if progress.positionUpdatedAt == nil {
-            progress.positionUpdatedAt = progress.lastReadAt
-        }
-        if opening || anchorChanged { progress.lastReadAt = .now }
-        progress.currentCFI = segmentID
-        progress.currentPageIndex = savedPage
-        progress.firstWordIndex = firstWord ?? -1
         // The resume anchor may be inside a reflowed page. The library's
         // percentage comes from the visible page start at the current budget.
         let pageWord = paginated ? currentPageFirstWord() : firstWord
         // The text reader has no physical page location for scanned PDFs.
-        progress.bookWordIndex = bookWordCount > 0 ? chapter.bookStartWord + (pageWord ?? 0) : nil
-        progress.bookWordCount = bookWordCount > 0 ? bookWordCount : nil
+        progress.recordReadingPosition(
+            segmentID: segmentID, page: savedPage, word: firstWord,
+            visibleBookWord: bookWordCount > 0 ? chapter.bookStartWord + (pageWord ?? 0) : nil,
+            wordCount: bookWordCount > 0 ? bookWordCount : nil, opening: opening
+        )
+        savedTextPosition = persistedTextPosition
         if modelContext.hasChanges { saveOrReport() }
     }
 
@@ -2837,25 +2863,21 @@ extension ReaderView {
         Task { @MainActor in
             defer {
                 alignment.endBookFileOperation(for: bookID)
-                syncBackupWorkingMessage = nil
+                if readerIsVisible { syncBackupWorkingMessage = nil }
             }
             do {
                 let service = AlignmentService(modelContext: modelContext)
-                let restored = try await service.importSyncBackup(from: source, for: book, input: input)
-                if case .applied(let seconds) = restored.progress {
-                    scrollSaveTask?.cancel()
-                    scrollFollowTarget = nil
-                    followState.suspendedUntil = Date().addingTimeInterval(4)
+                let restored = try await service.importSyncBackup(from: source, for: book, input: input) { seconds in
                     audio.applyBackupPlayhead(seconds, for: book)
-                    restoreProgress(preferCarPlay: false)
-                    saveReadingPosition()
                 }
                 alignment.alignmentFileChanged(for: bookID)
+                guard readerIsVisible else { return }
+                restoreChangedTextPosition()
                 showSeekNotice(restored.progress.notice ?? (restored.transcriptCacheFailed
                     ? "Sync restored. The transcript could not be cached."
                     : "Sync backup restored."))
             } catch {
-                syncBackupError = error.localizedDescription
+                if readerIsVisible { syncBackupError = error.localizedDescription }
             }
         }
     }

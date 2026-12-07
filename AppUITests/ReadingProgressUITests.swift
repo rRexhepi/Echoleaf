@@ -21,7 +21,27 @@ final class ReadingProgressUITests: XCTestCase {
         capture("iphone-progress-dark")
     }
 
-    private func checkSwitchAndRelaunch(playing: Bool, theme: String) throws {
+    func testContinuousReaderKeepsScrolledPlaceOnImmediateCloseAndRelaunch() throws {
+        try launchLibrary(theme: "paper", paginated: false)
+        open(a)
+        openLaterChapter()
+        let chapterStart = showPageNumber()
+        let page = app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.69))
+        let above = app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.27))
+        page.press(forDuration: 0.08, thenDragTo: above)
+        page.press(forDuration: 0.08, thenDragTo: above)
+        let scrolled = showPageNumber()
+        XCTAssertNotEqual(scrolled, chapterStart)
+        closeBook()
+        open(a)
+        XCTAssertEqual(showPageNumber(), scrolled)
+        app.terminate()
+        app.launch()
+        open(a)
+        XCTAssertEqual(showPageNumber(), scrolled)
+    }
+
+    private func launchLibrary(theme: String, paginated: Bool) throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         XCUIDevice.shared.orientation = .portrait
         let epub = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "front_matter_sample", withExtension: "epub"))
@@ -33,21 +53,20 @@ final class ReadingProgressUITests: XCTestCase {
             "-inkandecho.lastOpenedBookID", "library",
             "-inkandecho.reader.theme", theme,
             "-inkandecho.theme", "readingTheme",
-            "-inkandecho.paginated", "YES",
+            "-inkandecho.paginated", paginated ? "YES" : "NO",
             "-inkandecho.readAlongMode", "off",
             "-inkandecho.backgroundAudio", "NO",
         ]
         app.launch()
         XCTAssertTrue(book(named: a).waitForExistence(timeout: 12))
+    }
+
+    private func checkSwitchAndRelaunch(playing: Bool, theme: String) throws {
+        try launchLibrary(theme: theme, paginated: true)
         XCTAssertFalse(book(named: a).label.contains("percent read"))
         XCTAssertFalse(book(named: b).label.contains("percent read"))
         open(a)
-        showControls()
-        app.buttons["Contents"].tap()
-        let laterChapter = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Chapter 2")).firstMatch
-        if !laterChapter.isHittable { app.swipeUp() }
-        XCTAssertTrue(laterChapter.waitForExistence(timeout: 8))
-        laterChapter.tap()
+        openLaterChapter()
         _ = showPageNumber()
         let pageA = turnPage()
 
@@ -93,6 +112,15 @@ final class ReadingProgressUITests: XCTestCase {
         XCTAssertTrue(lastOpened.label.contains("percent read"))
     }
 
+    private func openLaterChapter() {
+        showControls()
+        app.buttons["Contents"].tap()
+        let laterChapter = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Chapter 2")).firstMatch
+        XCTAssertTrue(laterChapter.waitForExistence(timeout: 8))
+        if !laterChapter.isHittable { app.swipeUp() }
+        laterChapter.tap()
+    }
+
     private func book(named title: String) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
     }
@@ -105,9 +133,9 @@ final class ReadingProgressUITests: XCTestCase {
 
     private func showControls() {
         let options = app.buttons["Reader options"]
-        for _ in 0..<4 {
+        for offset in [CGVector(dx: 0.5, dy: 0.13), CGVector(dx: 0.5, dy: 0.79), CGVector(dx: 0.13, dy: 0.15)] {
             if options.isHittable { break }
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72)).tap()
+            app.coordinate(withNormalizedOffset: offset).tap()
         }
         XCTAssertTrue(options.isHittable)
     }

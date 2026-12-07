@@ -60,7 +60,27 @@ public extension ReadingProgress {
         (audioPositionRecorded ?? (currentAudioSeconds > 0)) ? currentAudioSeconds : nil
     }
 
-    var savedPositionDate: Date { positionUpdatedAt ?? lastReadAt }
+    var savedPositionDate: Date? {
+        if let positionUpdatedAt { return positionUpdatedAt }
+        // V2 stored a text anchor and recency together. V3 backfills its
+        // denominator on open, even when all the reader did was show page one.
+        if savedAudioSeconds != nil || (!currentCFI.isEmpty && bookWordCount == nil) { return lastReadAt }
+        return nil
+    }
+
+    func recordReadingPosition(
+        segmentID: String, page: Int, word: Int?, visibleBookWord: Int?, wordCount: Int?, opening: Bool, at date: Date = .now
+    ) {
+        let anchorChanged = currentCFI != segmentID || firstWordIndex != (word ?? -1)
+            || (word == nil && currentPageIndex != page)
+        positionUpdatedAt = !opening && anchorChanged ? date : savedPositionDate
+        if opening || anchorChanged { lastReadAt = date }
+        currentCFI = segmentID
+        currentPageIndex = page
+        firstWordIndex = word ?? -1
+        bookWordIndex = visibleBookWord
+        bookWordCount = wordCount
+    }
 
     var readingPercent: Int? {
         guard let bookWordCount, let bookWordIndex else { return nil }
