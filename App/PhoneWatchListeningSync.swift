@@ -209,16 +209,26 @@ final class PhoneWatchListeningSync {
     private func apply(_ position: WatchListeningPosition, to book: Book, source: PhoneWatchAudioSource) throws {
         let seconds = book.totalDurationSeconds > 0 ? min(position.seconds, book.totalDurationSeconds) : position.seconds
         let existing = book.progress
+        if let existing, existing.audioPositionIsImported == true,
+           position.listenedAt <= existing.savedPositionDate { return }
         let progress = existing ?? ReadingProgress(book: book, lastReadAt: position.listenedAt)
-        let oldTime = progress.currentAudioSeconds
-        let oldDate = progress.lastReadAt
+        let oldAudio = (progress.currentAudioSeconds, progress.audioPositionRecorded, progress.audioPositionIsImported)
+        let oldDates = (progress.lastReadAt, progress.positionUpdatedAt)
+        let oldDate = oldDates.0
         let newDate = max(oldDate, position.listenedAt)
-        if existing == nil || oldTime != seconds || oldDate != newDate {
+        if existing == nil || progress.savedAudioSeconds != seconds || oldDate != newDate {
             if existing == nil {
                 context.insert(progress)
                 book.progress = progress
             }
-            progress.currentAudioSeconds = seconds
+            if progress.savedAudioSeconds != seconds {
+                progress.currentAudioSeconds = seconds
+                progress.audioPositionRecorded = true
+                progress.audioPositionIsImported = false
+                progress.positionUpdatedAt = max(progress.savedPositionDate, position.listenedAt)
+            } else if progress.positionUpdatedAt == nil {
+                progress.positionUpdatedAt = oldDate
+            }
             progress.lastReadAt = newDate
             do {
                 try context.save()
@@ -227,8 +237,8 @@ final class PhoneWatchListeningSync {
                     book.progress = nil
                     context.delete(progress)
                 } else {
-                    progress.currentAudioSeconds = oldTime
-                    progress.lastReadAt = oldDate
+                    (progress.currentAudioSeconds, progress.audioPositionRecorded, progress.audioPositionIsImported) = oldAudio
+                    (progress.lastReadAt, progress.positionUpdatedAt) = oldDates
                 }
                 throw error
             }

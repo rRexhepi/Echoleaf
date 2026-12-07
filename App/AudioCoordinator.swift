@@ -267,7 +267,7 @@ final class AudioCoordinator {
             }
             return false
         }
-        if engine.state == .playing { savePlaybackProgress() }
+        checkpointPlayingProgress()
         let previousContext = progressContext
         // Load, restore, and publish the new audiobook in one main-actor
         // turn. Its restore seek must not write either book's saved position.
@@ -293,7 +293,7 @@ final class AudioCoordinator {
             if let progress {
                 let position = AudioEngine.resumePosition(
                     saved: progress.currentAudioSeconds, lastReadAt: progress.lastReadAt,
-                    resume: resume, smartRewind: smartRewind
+                    resume: resume, smartRewind: smartRewind && progress.audioPositionIsImported != true
                 )
                 if position > 0 { engine.seek(to: position) }
             }
@@ -327,7 +327,7 @@ final class AudioCoordinator {
         guard let id = loadedBookID, let context = progressContext,
               let book = context.book(withID: id) else { return }
         let progress: ReadingProgress
-        if let existing = book.progress {
+        if let existing = book.progress ?? book.consolidatedProgress() {
             progress = existing
         } else {
             progress = ReadingProgress(book: book)
@@ -337,18 +337,40 @@ final class AudioCoordinator {
         }
         let position = engine.currentTime
         let listenedAt = Date.now
-        progress.currentAudioSeconds = position
-        progress.lastReadAt = listenedAt
-        do {
-            try context.save()
-        } catch {
-            Self.logger.error("Could not save audiobook progress: \(error.localizedDescription)")
+        if progress.savedAudioSeconds != position {
+            progress.currentAudioSeconds = position
+            progress.audioPositionRecorded = true
+            progress.audioPositionIsImported = false
+            progress.positionUpdatedAt = listenedAt
+            progress.lastReadAt = listenedAt
+            do {
+                try context.save()
+            } catch {
+                Self.logger.error("Could not save audiobook progress: \(error.localizedDescription)")
+            }
         }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         if let loadedWatchAudioSource {
             watchPlaybackCheckpoint?(id, loadedWatchAudioSource, position, listenedAt, engine.state == .playing)
         }
         #endif
+    }
+
+    func checkpointPlayingProgress() {
+        if engine.state == .playing { savePlaybackProgress() }
+    }
+
+    /// Move the loaded engine with the database, without treating the restore
+    /// as a new transport action (or publishing it to Watch as local playback).
+    func applyBackupPlayhead(_ seconds: TimeInterval?, for book: Book) {
+        guard isLoaded(book) else { return }
+        let context = progressContext
+        progressContext = nil
+        defer { progressContext = context }
+        cancelSleepTimer()
+        disarmShadowing()
+        if engine.state == .playing { engine.pause() }
+        if let seconds { engine.seek(to: seconds) }
     }
 
     #if os(iOS) && !targetEnvironment(macCatalyst)

@@ -362,6 +362,7 @@ struct ReaderView: View {
             paginationTask?.cancel()
             scrollSaveTask?.cancel()
             saveReadingPosition()
+            if audioIsThisBook { audio.checkpointPlayingProgress() }
             #if targetEnvironment(macCatalyst)
             audiobookHandoff?.setReaderModal(false, for: book.id)
             #endif
@@ -2255,6 +2256,7 @@ struct ReaderView: View {
         guard readerDataLoaded, !flatPageBoundaries.isEmpty, !didRestoreProgress else { return }
         restoreProgress()
         didRestoreProgress = true
+        saveReadingPosition(opening: true)
     }
 
     private var stableReadingWord: Int? {
@@ -2380,9 +2382,9 @@ struct ReaderView: View {
 
     // MARK: - Reading progress
 
-    func restoreProgress() {
+    func restoreProgress(preferCarPlay: Bool = true) {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        if audioIsThisBook, audio.isCarPlayPlayback, readAlongMode != .off,
+        if preferCarPlay, audioIsThisBook, audio.isCarPlayPlayback, readAlongMode != .off,
            let word = activeWordTracker.current,
            let segment = segments.first(where: { $0.id == word.segmentId }) {
             let page = pageIndex(forWordIndex: word.wordIndex, in: segment) ?? 0
@@ -2419,8 +2421,9 @@ struct ReaderView: View {
         }
     }
 
-    private func saveReadingPosition(wordOverride: Int? = nil) {
-        guard didRestoreProgress, let segmentID = selectedSegmentID else { return }
+    private func saveReadingPosition(wordOverride: Int? = nil, opening: Bool = false) {
+        guard didRestoreProgress, let segmentID = selectedSegmentID,
+              let chapter = readerChapters[segmentID], !book.isDeleted else { return }
 
         let progress: ReadingProgress
         if let existing = book.progress {
@@ -2441,13 +2444,27 @@ struct ReaderView: View {
             progress = new
         }
 
-        progress.currentCFI = segmentID
         let firstWord = wordOverride ?? (paginated ? (stableReadingWord ?? currentPageFirstWord()) : currentScrollWord())
         let scrollPage = firstWord.flatMap { word in currentSegment.flatMap { pageIndex(forWordIndex: word, in: $0) } }
-        progress.currentPageIndex = paginated ? currentPageIndex : (scrollPage ?? currentPageIndex)
+        let savedPage = paginated ? currentPageIndex : (scrollPage ?? currentPageIndex)
+        let anchorChanged = progress.currentCFI != segmentID || progress.firstWordIndex != (firstWord ?? -1)
+            || (firstWord == nil && savedPage != progress.currentPageIndex)
+        if !opening && anchorChanged {
+            progress.positionUpdatedAt = .now
+        } else if progress.positionUpdatedAt == nil {
+            progress.positionUpdatedAt = progress.lastReadAt
+        }
+        if opening || anchorChanged { progress.lastReadAt = .now }
+        progress.currentCFI = segmentID
+        progress.currentPageIndex = savedPage
         progress.firstWordIndex = firstWord ?? -1
-        progress.lastReadAt = .now
-        saveOrReport()
+        // The resume anchor may be inside a reflowed page. The library's
+        // percentage comes from the visible page start at the current budget.
+        let pageWord = paginated ? currentPageFirstWord() : firstWord
+        // The text reader has no physical page location for scanned PDFs.
+        progress.bookWordIndex = bookWordCount > 0 ? chapter.bookStartWord + (pageWord ?? 0) : nil
+        progress.bookWordCount = bookWordCount > 0 ? bookWordCount : nil
+        if modelContext.hasChanges { saveOrReport() }
     }
 
     /// Background mode, another book playing, user wants THIS book now: switch
@@ -2775,6 +2792,8 @@ extension ReaderView {
             syncBackupError = "Wait for this book’s current audio or sync operation to finish."
             return
         }
+        saveReadingPosition()
+        if audioIsThisBook { audio.checkpointPlayingProgress() }
         let input = AlignmentInput(segments: segments)
         syncBackupWorkingMessage = "Preparing sync backup…"
         Task { @MainActor in
@@ -2811,6 +2830,8 @@ extension ReaderView {
             syncBackupError = "Wait for this book’s current audio or sync operation to finish."
             return
         }
+        saveReadingPosition()
+        if audioIsThisBook { audio.checkpointPlayingProgress() }
         let input = AlignmentInput(segments: segments)
         syncBackupWorkingMessage = "Restoring sync backup…"
         Task { @MainActor in
@@ -2821,10 +2842,18 @@ extension ReaderView {
             do {
                 let service = AlignmentService(modelContext: modelContext)
                 let restored = try await service.importSyncBackup(from: source, for: book, input: input)
+                if case .applied(let seconds) = restored.progress {
+                    scrollSaveTask?.cancel()
+                    scrollFollowTarget = nil
+                    followState.suspendedUntil = Date().addingTimeInterval(4)
+                    audio.applyBackupPlayhead(seconds, for: book)
+                    restoreProgress(preferCarPlay: false)
+                    saveReadingPosition()
+                }
                 alignment.alignmentFileChanged(for: bookID)
-                showSeekNotice(restored.transcriptCacheFailed
+                showSeekNotice(restored.progress.notice ?? (restored.transcriptCacheFailed
                     ? "Sync restored. The transcript could not be cached."
-                    : "Sync backup restored.")
+                    : "Sync backup restored."))
             } catch {
                 syncBackupError = error.localizedDescription
             }

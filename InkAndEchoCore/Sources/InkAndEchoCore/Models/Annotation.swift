@@ -1,11 +1,11 @@
 import Foundation
 import SwiftData
 
-/// Live model — the V2 class, re-exported under its plain name. See
+/// Live model — the V3 class, re-exported under its plain name. See
 /// SchemaVersions.swift for the versioning rules before changing anything.
-public typealias Annotation = InkAndEchoSchemaV2.Annotation
+public typealias Annotation = InkAndEchoSchemaV3.Annotation
 
-extension InkAndEchoSchemaV2 {
+extension InkAndEchoSchemaV3 {
     @Model
     public final class Annotation {
         @Attribute(.unique) public var id: UUID

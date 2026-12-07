@@ -221,6 +221,12 @@ targets:
       - AppTests
       - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/reader-themes.json
         buildPhase: resources
+      - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/sync-backup-progress.inkecho-sync.json
+        buildPhase: resources
+      - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/sync-backup-progress-android.inkecho-sync.json
+        buildPhase: resources
+      - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/sync-backup.inkecho-sync.json
+        buildPhase: resources
     dependencies:
       - target: InkAndEchoiOS
     settings:
@@ -236,6 +242,8 @@ targets:
     sources:
       - AppUITests
       - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/reader-themes.json
+        buildPhase: resources
+      - path: xplatform/test/fixtures/front_matter_sample.epub
         buildPhase: resources
     dependencies:
       - target: InkAndEchoiOS

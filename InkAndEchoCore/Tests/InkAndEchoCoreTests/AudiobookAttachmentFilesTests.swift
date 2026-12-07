@@ -19,7 +19,7 @@ struct AudiobookAttachmentFilesTests {
             try Data(text.utf8).write(to: url)
         }
 
-        let schema = Schema(versionedSchema: InkAndEchoSchemaV2.self)
+        let schema = Schema(versionedSchema: InkAndEchoSchemaV3.self)
         let container = try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         ])

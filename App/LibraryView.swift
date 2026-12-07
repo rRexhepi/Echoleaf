@@ -89,6 +89,7 @@ struct LibraryView: View {
                 }
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase != .active { audio.checkpointPlayingProgress() }
                 alignment.setSceneActive(phase == .active, modelContext: modelContext)
             }
     }
@@ -817,30 +818,25 @@ private struct LibraryMiniPlayer: View {
     }
 }
 
-/// Listening progress + last-read copy shared by the Continue card and
-/// BookCard, so the two surfaces can't disagree. The fraction comes ONLY
-/// from audio time over the known duration — text-only books have no
-/// persisted denominator (`Book.totalPages` is 0 for EPUB/MOBI), so they
-/// show no invented percent.
+/// Reading progress and last-read copy shared by the Continue card and grid.
 @MainActor
 private enum BookProgressDisplay {
     static let relative = RelativeDateTimeFormatter()
 
     static func fraction(of book: Book) -> Double? {
-        guard book.totalDurationSeconds > 0,
-              let seconds = book.progress?.currentAudioSeconds, seconds > 0 else { return nil }
-        return min(1, seconds / book.totalDurationSeconds)
+        guard let progress = book.progress, let index = progress.bookWordIndex,
+              let count = progress.bookWordCount, count > 0 else { return nil }
+        return min(1, max(0, Double(index) / Double(count)))
     }
 
     static func lastReadLabel(of book: Book) -> String? {
         book.progress.map { relative.localizedString(for: $0.lastReadAt, relativeTo: .now) }
     }
 
-    /// 2 pt accent bar along a cover's bottom edge (DESIGN.md's progress
-    /// hairline), sized by the listening fraction. Empty when no fraction.
+    /// 2 pt accent bar along a cover's bottom edge.
     @ViewBuilder
     static func hairline(for book: Book, accent: Color) -> some View {
-        if let fraction = fraction(of: book) {
+        if let fraction = fraction(of: book), fraction > 0 {
             GeometryReader { geo in
                 Rectangle()
                     .fill(accent)
@@ -848,7 +844,38 @@ private enum BookProgressDisplay {
             }
             .frame(height: 2)
             .padding(.horizontal, 2)   // stay inside the cover's 4 pt corner radius
+            .accessibilityHidden(true)
         }
+    }
+
+    @ViewBuilder
+    static func detail(for book: Book) -> some View {
+        let lastRead = lastReadLabel(of: book)
+        if let percent = book.progress?.readingPercent {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) {
+                    percentLabel(percent)
+                    if let lastRead {
+                        Text("·").accessibilityHidden(true)
+                        Text(lastRead)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 2) {
+                    percentLabel(percent)
+                    if let lastRead { Text(lastRead) }
+                }
+            }
+        } else if let lastRead {
+            Text(lastRead)
+        }
+    }
+
+    private static func percentLabel(_ percent: Int) -> some View {
+        Text(Double(percent) / 100, format: .percent.precision(.fractionLength(0)))
+            .monospacedDigit()
+            .fixedSize()
+            .accessibilityLabel("\(percent) percent read")
     }
 }
 
@@ -875,10 +902,9 @@ private struct ContinueCard: View {
                         .fontWeight(.semibold)
                         .foregroundStyle(theme.ink)
                         .lineLimit(1)
-                    Text(detail)
-                        .font(.system(size: 12, design: .serif))
+                    BookProgressDisplay.detail(for: book)
+                        .font(.system(.caption, design: .serif))
                         .foregroundStyle(theme.inkMuted)
-                        .lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "arrow.forward.circle.fill")
@@ -896,17 +922,6 @@ private struct ContinueCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    private var detail: String {
-        var parts: [String] = []
-        if let fraction = BookProgressDisplay.fraction(of: book) {
-            parts.append("\(Int((fraction * 100).rounded()))%")
-        }
-        if let lastRead = BookProgressDisplay.lastReadLabel(of: book) {
-            parts.append(lastRead)
-        }
-        return parts.isEmpty ? book.author : parts.joined(separator: " · ")
     }
 
     @ViewBuilder
@@ -953,9 +968,9 @@ private struct BookCard: View {
                     .italic()
                     .foregroundStyle(theme.inkMuted)
                     .lineLimit(1)
-                if let lastRead = BookProgressDisplay.lastReadLabel(of: book) {
-                    Text(lastRead)
-                        .font(.system(size: 10))
+                if book.progress != nil {
+                    BookProgressDisplay.detail(for: book)
+                        .font(.caption2)
                         .foregroundStyle(theme.inkMuted)
                         .padding(.top, 2)
                 }
