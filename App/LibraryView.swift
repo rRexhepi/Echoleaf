@@ -276,6 +276,7 @@ struct LibraryView: View {
                         }
                         .tint(Theme.inkSoft)
                         .accessibilityLabel("Settings")
+                        .accessibilityIdentifier("library.settings")
                     }
                 }
         }

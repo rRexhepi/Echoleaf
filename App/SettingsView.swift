@@ -165,7 +165,7 @@ struct SettingsView: View {
     var body: some View {
         GeometryReader { geometry in
             let showsSplit = horizontalSizeClass == .regular && geometry.size.width >= 700
-            Group {
+            ZStack {
                 if showsSplit {
                     splitNavigation
                 } else {
@@ -276,6 +276,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .tint(Theme.accent)
         .navigationTitle(folder.title)
         .navigationBarTitleDisplayMode(.inline)
         #if !targetEnvironment(macCatalyst)

@@ -139,7 +139,7 @@ final class SettingsFoldersTests: XCTestCase {
         XCTAssertTrue(control("settings.highlightColor").waitForExistence(timeout: 5))
         XCTAssertTrue(folder("appearance").isHittable)
         app.buttons["Done"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(control("library.settings").waitForExistence(timeout: 5))
         XCTAssertFalse(folder("appearance").exists)
     }
 
@@ -149,7 +149,7 @@ final class SettingsFoldersTests: XCTestCase {
     }
 
     private func openSettings() {
-        let settings = app.buttons["Settings"].firstMatch
+        let settings = control("library.settings")
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.tap()
         XCTAssertTrue(folder("appearance").waitForExistence(timeout: 5))
@@ -165,7 +165,11 @@ final class SettingsFoldersTests: XCTestCase {
     }
 
     private func back() {
-        app.navigationBars.buttons["Settings"].firstMatch.tap()
+        let backButton = app.navigationBars.buttons.matching(
+            NSPredicate(format: "label == %@ AND identifier != %@", "Settings", "library.settings")
+        ).firstMatch
+        XCTAssertTrue(backButton.isHittable)
+        backButton.tap()
         XCTAssertTrue(folder("appearance").waitForExistence(timeout: 5))
     }
 
@@ -186,7 +190,8 @@ final class SettingsFoldersTests: XCTestCase {
         let toggle = control(identifier)
         XCTAssertTrue(toggle.isHittable)
         let value = toggle.value as? String == "1" ? "0" : "1"
-        toggle.tap()
+        // The SwiftUI switch's accessibility frame includes its label.
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         XCTAssertEqual(toggle.value as? String, value)
         return value
     }
