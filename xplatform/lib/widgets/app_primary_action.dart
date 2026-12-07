@@ -119,12 +119,16 @@ class _DesktopButton extends StatelessWidget {
                     )
                   : Icon(icon, size: 16, color: colors.onAccent),
               const SizedBox(width: 8),
-              Text(
-                label,
-                style: TextStyle(
-                  color: colors.onAccent,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: colors.onAccent,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ],

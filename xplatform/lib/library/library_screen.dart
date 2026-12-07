@@ -270,9 +270,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
         final coverHeight = tileWidth / 0.66;
         final textScaler = MediaQuery.textScalerOf(context);
         final titleHeight = textScaler.scale(14) * 1.25 * 2;
-        final authorHeight = textScaler.scale(12) * 1.35;
+        final authorHeight = textScaler.scale(12) * 1.45;
         final metaLineHeight = textScaler.scale(12) * 1.45;
-        final metaLines = textScaler.scale(12) > 18 ? 2 : 1;
+        final metaLines =
+            (textScaler.scale(12) * 11.5 > tileWidth ||
+                textScaler.scale(12) > 16)
+            ? 2
+            : 1;
         final mainAxisExtent =
             coverHeight +
             10 +
@@ -280,6 +284,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             authorHeight +
             4 +
             metaLineHeight * metaLines +
+            (metaLines > 1 ? 2 : 0) +
             14;
 
         return CustomScrollView(

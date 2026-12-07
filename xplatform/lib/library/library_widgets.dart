@@ -344,23 +344,15 @@ class BookTile extends StatelessWidget {
                           child: Image.file(
                             File(book.coverPath!),
                             fit: BoxFit.cover,
-                          ),
-                        )
-                      : Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Text(
-                              book.title,
-                              textAlign: TextAlign.center,
-                              maxLines: 4,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: colors.inkSoft,
-                                fontSize: 14,
-                                height: 1.25,
-                              ),
+                            errorBuilder: (_, _, _) => _CoverTitleFallback(
+                              title: book.title,
+                              colors: colors,
                             ),
                           ),
+                        )
+                      : _CoverTitleFallback(
+                          title: book.title,
+                          colors: colors,
                         ),
                 ),
                 if (percent != null && percent > 0 && !hasActiveAlignmentBadge)
@@ -461,6 +453,32 @@ class BookTile extends StatelessWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _CoverTitleFallback extends StatelessWidget {
+  final String title;
+  final InkAndEchoColors colors;
+  const _CoverTitleFallback({required this.title, required this.colors});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Text(
+          title,
+          textAlign: TextAlign.center,
+          maxLines: 4,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: colors.inkSoft,
+            fontSize: 14,
+            height: 1.25,
+          ),
+        ),
       ),
     );
   }
