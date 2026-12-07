@@ -294,9 +294,16 @@ final class ReaderThemePickerTests: XCTestCase {
         }
 
         let typography = app.buttons["reader.settings.open"]
+        let expandControls = app.buttons["Show audio controls"]
+        // A landscape spread has a gutter at the center of the screen.
+        let pageX = UIDevice.current.userInterfaceIdiom == .pad ? 0.72 : 0.50
         for _ in 0..<4 {
             if typography.isHittable { break }
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.49)).tap()
+            if expandControls.isHittable {
+                expandControls.tap()
+            } else {
+                app.coordinate(withNormalizedOffset: CGVector(dx: pageX, dy: 0.49)).tap()
+            }
         }
         XCTAssertTrue(typography.isHittable)
         typography.tap()
