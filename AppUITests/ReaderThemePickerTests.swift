@@ -32,6 +32,42 @@ final class ReaderThemePickerTests: XCTestCase {
         }
     }
 
+    func testCustomPaletteSurvivesPresetSelectionAndRelaunch() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", UIContentSizeCategory.large.rawValue]
+        app.launch()
+        openPicker()
+        expandPicker()
+
+        let custom = app.buttons["reader.theme.custom"]
+        let preset = app.buttons["reader.theme.white"]
+        let editor = app.navigationBars["Custom Theme"]
+        let contrast = app.descendants(matching: .any)["reader.custom.contrast"].firstMatch
+
+        custom.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        choosePreset("slate")
+        let savedContrast = contrast.label
+        XCTAssertTrue(savedContrast.contains("Good"))
+        app.buttons["Apply"].tap()
+        XCTAssertTrue(custom.isSelected)
+
+        preset.tap()
+        XCTAssertTrue(preset.isSelected)
+        app.terminate()
+        app.launch()
+        openPicker()
+        expandPicker()
+
+        XCTAssertTrue(preset.isSelected)
+        custom.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(contrast.label, savedContrast)
+        app.buttons["Apply"].tap()
+        XCTAssertTrue(custom.isSelected)
+    }
+
     private func checkPicker(at size: UIContentSizeCategory, themes: [Fixture.Theme]) {
         app.launchArguments = ["-UIPreferredContentSizeCategoryName", size.rawValue]
         app.launch()
@@ -40,11 +76,7 @@ final class ReaderThemePickerTests: XCTestCase {
         let scroll = app.scrollViews["reader.textSettings.scroll"]
         XCTAssertTrue(scroll.waitForExistence(timeout: 5))
         if !size.isAccessibilityCategory {
-            let bar = app.navigationBars["Text Settings"]
-            bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).press(
-                forDuration: 0.05,
-                thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
-            )
+            expandPicker()
         }
 
         let labelSize = UIFontMetrics(forTextStyle: .caption1).scaledValue(
@@ -77,6 +109,14 @@ final class ReaderThemePickerTests: XCTestCase {
                 XCTAssertTrue(choice.isSelected, "\(theme.label) was not selected at \(size.rawValue)")
             }
         }
+    }
+
+    private func expandPicker() {
+        let bar = app.navigationBars["Text Settings"]
+        bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).press(
+            forDuration: 0.05,
+            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
+        )
     }
 
     private func checkCustomEditor(_ choice: XCUIElement, at size: UIContentSizeCategory) {

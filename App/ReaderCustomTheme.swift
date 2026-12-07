@@ -48,8 +48,8 @@ struct ReaderCustomTheme: Equatable {
         [page, text, accent].compactMap { $0 }.map { String(format: "%06X", $0) }.joined(separator: ":")
     }
 
-    static func load(_ hex: String) -> Self {
-        guard let theme = Self(hex: hex), theme.canSave else { return defaultValue }
+    static func load(_ hex: String) -> Self? {
+        guard let theme = Self(hex: hex), theme.canSave else { return nil }
         return theme
     }
 

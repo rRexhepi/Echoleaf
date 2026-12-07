@@ -57,9 +57,12 @@ struct ReaderTypographySheet: View {
         }
         .background { ReaderSystemAppearanceObserver { sceneScheme = $0 } }
         .sheet(isPresented: $showCustomTheme) {
-            ReaderCustomThemeSheet(draft: preferences.customTheme, onApply: preferences.applyCustomTheme)
-                .environment(\.colorScheme, systemScheme)
-                .tint(Theme.accent)
+            ReaderCustomThemeSheet(
+                draft: preferences.customTheme, font: preferences.font, scaledSize: preferences.scaledSize,
+                onApply: preferences.applyCustomTheme
+            )
+            .environment(\.colorScheme, systemScheme)
+            .tint(Theme.accent)
         }
         .environment(\.colorScheme, colors.isDark ? .dark : .light)
         .tint(colors.accent)
@@ -74,10 +77,13 @@ struct ReaderTypographySheet: View {
             .max() ?? 0
         let minimum = max(75, ceil(widestWord) + 8)
         let columns = [GridItem(.adaptive(minimum: minimum), spacing: 8, alignment: .top)]
+        let savedCustomTheme = preferences.savedCustomTheme
         return LazyVGrid(columns: columns, spacing: 12) {
             ForEach(ReaderTheme.allCases) { theme in
-                let sample = ReaderPalette(theme: theme, scheme: systemScheme,
-                                           custom: theme == .custom ? preferences.customTheme : .defaultValue)
+                let isUnsetCustom = theme == .custom && savedCustomTheme == nil
+                let sample = isUnsetCustom ? colors : ReaderPalette(
+                    theme: theme, scheme: systemScheme, custom: savedCustomTheme ?? .defaultValue
+                )
                 let selected = preferences.theme == theme
 
                 Button {
@@ -88,14 +94,22 @@ struct ReaderTypographySheet: View {
                     }
                 } label: {
                     VStack(spacing: 6) {
-                        Text("Aa")
-                            .font(.system(size: 18, design: .serif))
-                            .foregroundStyle(sample.ink)
-                            .frame(width: 42, height: 42)
-                            .background(sample.paper, in: Circle())
-                            .overlay { Circle().strokeBorder(colors.ink.opacity(0.2)) }
-                            .padding(2)
-                            .overlay { Circle().strokeBorder(colors.accent, lineWidth: selected ? 2 : 0) }
+                        Group {
+                            if isUnsetCustom {
+                                Image(systemName: "paintpalette")
+                                    .font(.system(size: 18))
+                            } else {
+                                Text("Aa")
+                                    .font(.system(size: 18, design: .serif))
+                            }
+                        }
+                        .foregroundStyle(sample.ink)
+                        .frame(width: 42, height: 42)
+                        .background(sample.paper, in: Circle())
+                        .overlay { Circle().strokeBorder(colors.ink.opacity(0.2)) }
+                        .padding(2)
+                        .overlay { Circle().strokeBorder(colors.accent, lineWidth: selected ? 2 : 0) }
+                        .accessibilityHidden(true)
                         Text(theme.title)
                             .font(.system(size: themeLabelSize))
                             .multilineTextAlignment(.center)

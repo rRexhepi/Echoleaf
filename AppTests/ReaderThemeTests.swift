@@ -122,8 +122,54 @@ final class ReaderThemeTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(contrast(muted, chrome), min(4.5, contrast(muted, page)), entry.name)
         }
         for invalid in fixture.invalidStorage {
-            XCTAssertEqual(ReaderCustomTheme.load(invalid), .defaultValue, invalid)
+            XCTAssertNil(ReaderCustomTheme.load(invalid), invalid)
         }
+    }
+
+    func testCustomSwatchDistinguishesUnsetFromAnAppliedDefault() throws {
+        let fixture = try loadFixture().custom
+        let preferences = ReaderPreferences()
+        let defaults = UserDefaults.standard
+        let themeKey = "inkandecho.reader.theme"
+        let previousTheme = defaults.object(forKey: themeKey)
+        let previousColors = defaults.object(forKey: fixture.storageKey)
+        defer {
+            defaults.set(previousTheme, forKey: themeKey)
+            defaults.set(previousColors, forKey: fixture.storageKey)
+        }
+
+        defaults.removeObject(forKey: fixture.storageKey)
+        XCTAssertNil(preferences.savedCustomTheme)
+        XCTAssertEqual(preferences.customTheme, .defaultValue)
+
+        for invalid in fixture.invalidStorage + ["FFFFFF:FFFFFF"] {
+            defaults.set(invalid, forKey: fixture.storageKey)
+            XCTAssertNil(ReaderPreferences().savedCustomTheme, invalid)
+        }
+
+        preferences.applyCustomTheme(.defaultValue)
+        XCTAssertEqual(defaults.string(forKey: fixture.storageKey), fixture.defaultStorage)
+        XCTAssertEqual(ReaderPreferences().savedCustomTheme, .defaultValue)
+    }
+
+    func testCustomPreviewUsesTheReaderFontAndAlreadyScaledSize() throws {
+        let palette = ReaderCustomTheme.defaultValue.palette
+        let preview = ReaderCustomThemePreview(palette: palette, font: .atkinson, scaledSize: 38)
+        let controller = UIHostingController(rootView: preview.environment(\.dynamicTypeSize, .accessibility2))
+        controller.view.frame = CGRect(x: 0, y: 0, width: 280, height: 600)
+        controller.view.layoutIfNeeded()
+
+        let textView = try XCTUnwrap(previewTextView(in: controller.view))
+        let text = textView.textStorage.string
+        let word = try XCTUnwrap(text.range(of: "garden", options: .backwards))
+        let font = try XCTUnwrap(textView.textStorage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+        XCTAssertEqual(font.fontName, ReaderFont.atkinson.uiFont(size: 38).fontName)
+        XCTAssertEqual(font.pointSize, 38)
+        XCTAssertEqual(
+            textView.textStorage.attribute(.backgroundColor, at: NSRange(word, in: text).location,
+                                           effectiveRange: nil) as? UIColor,
+            palette.wordTint
+        )
     }
 
     func testCustomColorsPersistAcrossThemeChangesAndRejectUnreadableDrafts() throws {
@@ -177,6 +223,11 @@ final class ReaderThemeTests: XCTestCase {
             }
         }
         XCTAssertEqual(actual.isDark, expected.isDark, name)
+    }
+
+    private func previewTextView(in view: UIView) -> HighlightableTextView.InnerTextView? {
+        if let preview = view as? HighlightableTextView.InnerTextView { return preview }
+        return view.subviews.lazy.compactMap { self.previewTextView(in: $0) }.first
     }
 
     private func loadFixture() throws -> Fixture {

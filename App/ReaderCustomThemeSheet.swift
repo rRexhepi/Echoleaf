@@ -5,10 +5,14 @@ struct ReaderCustomThemeSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: ReaderCustomTheme
     @State private var showingPresets = false
+    let font: ReaderFont
+    let scaledSize: CGFloat
     let onApply: (ReaderCustomTheme) -> Void
 
-    init(draft: ReaderCustomTheme, onApply: @escaping (ReaderCustomTheme) -> Void) {
+    init(draft: ReaderCustomTheme, font: ReaderFont, scaledSize: CGFloat, onApply: @escaping (ReaderCustomTheme) -> Void) {
         _draft = State(initialValue: draft)
+        self.font = font
+        self.scaledSize = scaledSize
         self.onApply = onApply
     }
 
@@ -123,7 +127,7 @@ struct ReaderCustomThemeSheet: View {
                 .padding(.vertical, 10)
                 .background(palette.chrome)
                 .overlay(alignment: .bottom) { palette.line.frame(height: 1).accessibilityHidden(true) }
-            ReaderCustomThemePreview(palette: palette)
+            ReaderCustomThemePreview(palette: palette, font: font, scaledSize: scaledSize)
                 .padding(16)
         }
         .background(palette.paper)
@@ -131,9 +135,10 @@ struct ReaderCustomThemeSheet: View {
 }
 
 /// Draw the two read-along effects with the reader's own TextKit renderer.
-private struct ReaderCustomThemePreview: UIViewRepresentable {
+struct ReaderCustomThemePreview: UIViewRepresentable {
     let palette: ReaderPalette
-    @ScaledMetric(relativeTo: .body) private var textSize = 18.0
+    let font: ReaderFont
+    let scaledSize: CGFloat
 
     private let excerpt = "Every afternoon, the children played in the Giant’s garden. It was a large lovely garden, with soft green grass."
 
@@ -149,7 +154,7 @@ private struct ReaderCustomThemePreview: UIViewRepresentable {
 
     func updateUIView(_ view: HighlightableTextView.InnerTextView, context: Context) {
         let body = NSAttributedString(string: excerpt, attributes: [
-            .font: ReaderFont.literata.uiFont(size: textSize),
+            .font: font.uiFont(size: scaledSize),
             .foregroundColor: UIColor(palette.ink)
         ])
         let text = excerpt as NSString

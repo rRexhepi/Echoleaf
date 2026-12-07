@@ -140,7 +140,8 @@ struct ReaderPreferences: DynamicProperty {
         _ = migration
     }
 
-    var customTheme: ReaderCustomTheme { ReaderCustomTheme.load(storedCustomColors) }
+    var savedCustomTheme: ReaderCustomTheme? { ReaderCustomTheme.load(storedCustomColors) }
+    var customTheme: ReaderCustomTheme { savedCustomTheme ?? .defaultValue }
 
     func applyCustomTheme(_ draft: ReaderCustomTheme) {
         guard draft.canSave else { return }
