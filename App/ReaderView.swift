@@ -125,6 +125,7 @@ struct ReaderView: View {
     @AppStorage(AppSettings.backgroundAudioKey) var backgroundAudioEnabled: Bool = false
     @AppStorage(AppSettings.animationsEnabledKey) var animationsEnabled: Bool = true
     @State var showTypographyPopover = false
+    @State private var showCustomTypographyEditor = false
     @FocusState private var typographyFocused: Bool
     @State var showReaderOptions = false
     @State var readerOptionAction: (@MainActor () -> Void)?
@@ -489,7 +490,7 @@ struct ReaderView: View {
         if UIDevice.current.userInterfaceIdiom == .phone {
             content.sheet(isPresented: $showTypographyPopover, onDismiss: returnTypographyFocus) {
                 let compactDetent = ReaderTypographySheet.compactDetent
-                ReaderTypographySheet(preferences: readerPreferences)
+                ReaderTypographySheet(preferences: readerPreferences, showCustomTheme: $showCustomTypographyEditor)
                     .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [compactDetent, .large])
                     .presentationBackgroundInteraction(.enabled(upThrough: compactDetent))
                     .presentationDragIndicator(.visible)
@@ -515,7 +516,7 @@ struct ReaderView: View {
             .accessibilityHidden(true)
             .popover(isPresented: $showTypographyPopover, arrowEdge: .top) {
                 let height: CGFloat = dynamicTypeSize.isAccessibilitySize ? 580 : 374
-                ReaderTypographySheet(preferences: readerPreferences)
+                ReaderTypographySheet(preferences: readerPreferences, showCustomTheme: $showCustomTypographyEditor)
                     .frame(idealWidth: 392, maxWidth: 392, idealHeight: height, maxHeight: height)
                     .presentationCompactAdaptation(.popover)
                     .onDisappear(perform: returnTypographyFocus)
@@ -529,7 +530,16 @@ struct ReaderView: View {
     }
 
     private func returnTypographyFocus() {
+        showCustomTypographyEditor = false
         typographyFocused = true
+    }
+
+    func dismissTypographyLevel() {
+        if showCustomTypographyEditor {
+            showCustomTypographyEditor = false
+        } else {
+            showTypographyPopover = false
+        }
     }
 
     func toggleReaderChrome() {

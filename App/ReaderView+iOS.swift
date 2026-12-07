@@ -127,7 +127,7 @@ extension ReaderView {
             // The phone's compact sheet leaves the page interactive and the
             // page can retain hardware focus while the sheet is on screen.
             if showTypographyPopover {
-                showTypographyPopover = false
+                dismissTypographyLevel()
                 return .handled
             }
             guard !readerPresentationActive else { return .ignored }

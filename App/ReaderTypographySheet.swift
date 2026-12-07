@@ -18,13 +18,13 @@ struct ReaderTypographySheet: View {
     }
 
     var preferences: ReaderPreferences
+    @Binding var showCustomTheme: Bool
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.deviceColorScheme) private var deviceScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage("inkandecho.reader.settingsTab") private var tab: ReaderSettingsTab = .themes
-    @State private var showCustomTheme = false
     @FocusState private var closeFocused: Bool
     @ScaledMetric(relativeTo: .caption) private var themeLabelSize = 11.0
     @ScaledMetric(relativeTo: .callout) private var fontPreviewSize = 15.0
@@ -58,15 +58,23 @@ struct ReaderTypographySheet: View {
         .presentationBackground(colors.paper)
         .onAppear { closeFocused = true }
         .onKeyPress(.escape) {
-            dismiss()
+            dismissLevel()
             return .handled
         }
-        .accessibilityAction(.escape) { dismiss() }
+        .accessibilityAction(.escape, dismissLevel)
         .sheet(isPresented: $showCustomTheme) {
             ReaderCustomThemeSheet(
                 draft: preferences.customTheme, font: preferences.font, scaledSize: preferences.scaledSize,
                 palette: colors, onApply: preferences.applyCustomTheme
             )
+        }
+    }
+
+    private func dismissLevel() {
+        if showCustomTheme {
+            showCustomTheme = false
+        } else {
+            dismiss()
         }
     }
 
