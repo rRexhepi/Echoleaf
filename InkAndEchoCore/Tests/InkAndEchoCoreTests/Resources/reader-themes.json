@@ -71,6 +71,12 @@
       "label": "Match Device",
       "lightPalette": "paper",
       "darkPalette": "dark"
+    },
+    {
+      "value": "custom",
+      "label": "Custom",
+      "lightPalette": "custom",
+      "darkPalette": "custom"
     }
   ],
   "palettes": {
@@ -216,6 +222,215 @@
       "wordInk": "DCD5CAFF",
       "sentenceUnderline": "E0B05BFF",
       "isDark": true
+    },
+    "custom": {
+      "background": "F4EFE6FF",
+      "ink": "1F1A14FF",
+      "muted": "544F49FF",
+      "line": "C1BCB4FF",
+      "accent": "805429FF",
+      "onAccent": "F4EFE6FF",
+      "chrome": "EAE5DDF2",
+      "wordTint": "C8B49EFF",
+      "wordInk": "1F1A14FF",
+      "sentenceUnderline": "714A24FF",
+      "isDark": false
     }
+  },
+  "custom": {
+    "storageKey": "inkandecho.reader.customColors",
+    "defaultStorage": "F4EFE6:1F1A14",
+    "examples": [
+      {
+        "name": "automatic warm paper",
+        "storage": "F4EFE6:1F1A14",
+        "status": "good",
+        "canSave": true,
+        "fixedText": "1F1A14",
+        "palette": {
+          "background": "F4EFE6FF",
+          "ink": "1F1A14FF",
+          "muted": "544F49FF",
+          "line": "C1BCB4FF",
+          "accent": "805429FF",
+          "onAccent": "F4EFE6FF",
+          "chrome": "EAE5DDF2",
+          "wordTint": "C8B49EFF",
+          "wordInk": "1F1A14FF",
+          "sentenceUnderline": "714A24FF",
+          "isDark": false
+        }
+      },
+      {
+        "name": "automatic dark page",
+        "storage": "18283C:DCE7F5",
+        "status": "good",
+        "canSave": true,
+        "fixedText": "DCE7F5",
+        "palette": {
+          "background": "18283CFF",
+          "ink": "DCE7F5FF",
+          "muted": "ABB7C7FF",
+          "line": "475668FF",
+          "accent": "EAC584FF",
+          "onAccent": "18283CFF",
+          "chrome": "28374AF2",
+          "wordTint": "686457FF",
+          "wordInk": "DCE7F5FF",
+          "sentenceUnderline": "EDCC93FF",
+          "isDark": true
+        }
+      },
+      {
+        "name": "light page with accent override",
+        "storage": "F0F6FB:1D3046:31728A",
+        "status": "good",
+        "canSave": true,
+        "fixedText": "1D3046",
+        "palette": {
+          "background": "F0F6FBFF",
+          "ink": "1D3046FF",
+          "muted": "526273FF",
+          "line": "BDC6D0FF",
+          "accent": "31728AFF",
+          "onAccent": "F0F6FBFF",
+          "chrome": "E6ECF1F2",
+          "wordTint": "A7C4D0FF",
+          "wordInk": "1D3046FF",
+          "sentenceUnderline": "2B6479FF",
+          "isDark": false
+        }
+      },
+      {
+        "name": "accent adjusted for contrast",
+        "storage": "312428:EDDFE1:51343F",
+        "status": "good",
+        "canSave": true,
+        "fixedText": "EDDFE1",
+        "palette": {
+          "background": "312428FF",
+          "ink": "EDDFE1FF",
+          "muted": "BEB0B3FF",
+          "line": "5E5154FF",
+          "accent": "9C8B92FF",
+          "onAccent": "312428FF",
+          "chrome": "3F3337F2",
+          "wordTint": "5A4B50FF",
+          "wordInk": "EDDFE1FF",
+          "sentenceUnderline": "A8999FFF",
+          "isDark": true
+        }
+      },
+      {
+        "name": "above good boundary",
+        "storage": "FFFFFF:767676",
+        "status": "good",
+        "canSave": true,
+        "fixedText": "767676",
+        "palette": {
+          "background": "FFFFFFFF",
+          "ink": "767676FF",
+          "muted": "767676FF",
+          "line": "DEDEDEFF",
+          "accent": "895D33FF",
+          "onAccent": "FFFFFFFF",
+          "chrome": "F5F5F5F2",
+          "wordTint": "030303FF",
+          "wordInk": "767676FF",
+          "sentenceUnderline": "79522DFF",
+          "isDark": false
+        }
+      },
+      {
+        "name": "below good boundary",
+        "storage": "FFFFFF:777777",
+        "status": "low",
+        "canSave": true,
+        "fixedText": "767676",
+        "palette": {
+          "background": "FFFFFFFF",
+          "ink": "777777FF",
+          "muted": "777777FF",
+          "line": "DEDEDEFF",
+          "accent": "895D33FF",
+          "onAccent": "FFFFFFFF",
+          "chrome": "F5F5F5F2",
+          "wordTint": "050505FF",
+          "wordInk": "777777FF",
+          "sentenceUnderline": "79522DFF",
+          "isDark": false
+        }
+      },
+      {
+        "name": "above hard-to-read boundary",
+        "storage": "FFFFFF:949494",
+        "status": "low",
+        "canSave": true,
+        "fixedText": "767676",
+        "palette": {
+          "background": "FFFFFFFF",
+          "ink": "949494FF",
+          "muted": "949494FF",
+          "line": "E5E5E5FF",
+          "accent": "8C6036FF",
+          "onAccent": "FFFFFFFF",
+          "chrome": "F5F5F5F2",
+          "wordTint": "2B2B2BFF",
+          "wordInk": "949494FF",
+          "sentenceUnderline": "7B5430FF",
+          "isDark": false
+        }
+      },
+      {
+        "name": "below hard-to-read boundary",
+        "storage": "FFFFFF:959595",
+        "status": "hardToRead",
+        "canSave": false,
+        "fixedText": "767676",
+        "palette": {
+          "background": "FFFFFFFF",
+          "ink": "767676FF",
+          "muted": "767676FF",
+          "line": "DEDEDEFF",
+          "accent": "895D33FF",
+          "onAccent": "FFFFFFFF",
+          "chrome": "F5F5F5F2",
+          "wordTint": "030303FF",
+          "wordInk": "767676FF",
+          "sentenceUnderline": "79522DFF",
+          "isDark": false
+        }
+      },
+      {
+        "name": "equal page and text",
+        "storage": "B6ADBD:B6ADBD",
+        "status": "hardToRead",
+        "canSave": false,
+        "fixedText": "454248",
+        "palette": {
+          "background": "B6ADBDFF",
+          "ink": "454248FF",
+          "muted": "454248FF",
+          "line": "9B93A1FF",
+          "accent": "5B3D20FF",
+          "onAccent": "B6ADBDFF",
+          "chrome": "AFA6B5F2",
+          "wordTint": "CAC3CFFF",
+          "wordInk": "454248FF",
+          "sentenceUnderline": "50361CFF",
+          "isDark": false
+        }
+      }
+    ],
+    "invalidStorage": [
+      "",
+      "FFFFFF",
+      "FFFFFF:77777",
+      "FFFFFF:777777:",
+      "FFFFFF:777777:12345Z",
+      "#FFFFFF:777777",
+      "FFFFFF:777777:345678:456789",
+      "FFFFFF:FFFFFF"
+    ]
   }
 }
