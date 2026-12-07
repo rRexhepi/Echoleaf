@@ -7,15 +7,17 @@
 #include <memory>
 #include <string>
 
+#include "window_geometry.h"
+
 // A class abstraction for a high DPI-aware Win32 Window. Intended to be
 // inherited from by classes that wish to specialize with custom
 // rendering and input handling
 class Win32Window {
  public:
   struct Point {
-    unsigned int x;
-    unsigned int y;
-    Point(unsigned int x, unsigned int y) : x(x), y(y) {}
+    int x;
+    int y;
+    Point(int x, int y) : x(x), y(y) {}
   };
 
   struct Size {
@@ -36,8 +38,16 @@ class Win32Window {
   // |Show| is called. Returns true if the window was created successfully.
   bool Create(const std::wstring& title, const Point& origin, const Size& size);
 
+  // Creates a win32 window using persisted geometry (or a DPI-scaled centered
+  // default on first launch) and persists subsequent geometry changes on close.
+  bool CreateWithSavedGeometry(const std::wstring& title);
+
   // Show the current window. Returns true if the window was successfully shown.
   bool Show();
+
+  // Toggles borderless full screen on the current monitor, preserving normal
+  // and maximized bounds when exiting full screen.
+  void ToggleFullscreen();
 
   // Release OS resources associated with window.
   void Destroy();
@@ -90,6 +100,9 @@ class Win32Window {
   // Retrieves a class instance pointer for |window|
   static Win32Window* GetThisFromHandle(HWND const window) noexcept;
 
+  void CaptureAndSaveGeometry(HWND hwnd, bool save);
+  void SaveGeometryIfEnabled();
+
   bool quit_on_close_ = false;
 
   // window handle for top level window.
@@ -97,6 +110,17 @@ class Win32Window {
 
   // window handle for hosted content.
   HWND child_content_ = nullptr;
+
+  bool geometry_persistence_enabled_ = false;
+  bool is_shown_ = false;
+  bool initial_maximized_ = false;
+  bool in_size_move_ = false;
+  bool geometry_saved_on_close_ = false;
+  bool is_fullscreen_ = false;
+  LONG_PTR pre_fullscreen_style_ = 0;
+  LONG_PTR pre_fullscreen_ex_style_ = 0;
+  WINDOWPLACEMENT pre_fullscreen_placement_{};
+  echoleaf::WindowGeometry last_normal_geometry_{};
 };
 
 #endif  // RUNNER_WIN32_WINDOW_H_
