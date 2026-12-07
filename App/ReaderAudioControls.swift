@@ -33,6 +33,7 @@ struct ReaderFloatingAudioControls: View {
         .padding(.horizontal, 4)
         .padding(.vertical, 3)
         .background(palette.chrome, in: Capsule())
+        .background(palette.paper, in: Capsule())
         .overlay { Capsule().strokeBorder(palette.line, lineWidth: 1).allowsHitTesting(false) }
         .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
         .padding(.vertical, 6)
@@ -456,7 +457,10 @@ private struct ReaderAudioScrubber: View {
 
 private extension View {
     func readerAudioChrome(_ palette: ReaderPalette) -> some View {
+        // The chrome tint is translucent. Paper beneath it keeps the page's
+        // text from showing through behind the controls.
         background(palette.chrome)
+            .background(palette.paper)
             .overlay(alignment: .top) { palette.line.frame(height: 1).allowsHitTesting(false) }
     }
 }

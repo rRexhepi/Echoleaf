@@ -8,17 +8,19 @@ extension ReaderView {
         GeometryReader { geometry in
             let usesRail = readerUsesRail && geometry.size.width >= 520
             let canExpandRail = usesRail && geometry.size.width >= 700
+            let railExpanded = canExpandRail && iosSidebarVisible && !iosChromeHidden
             let compactPanel = geometry.size.width >= 580
                 && (readerRunsOnMac || geometry.size.height < 520)
 
             VStack(spacing: 0) {
-                // The full chrome remains an overlay. The attached-audio
-                // strip is measured independently of which controls are shown.
+                // The expanded rail reserves width before the page measures.
+                // The remaining chrome stays independent of pagination.
                 iosPageContent(allowSpread: readerRunsOnMac
                     || (readerUsesRail && geometry.size.width > geometry.size.height))
+                    .padding(.leading, railExpanded ? readerRailWidth + 1 + readerSidebarWidth : 0)
                     .overlay(alignment: .leading) {
                         if usesRail && !iosChromeHidden {
-                            readerRail(canExpand: canExpandRail)
+                            readerRail(canExpand: canExpandRail, expanded: railExpanded)
                                 .padding(.top, readerTitleBarHeight)
                         }
                     }
@@ -86,6 +88,8 @@ extension ReaderView {
     private var readerTitleBarHeight: CGFloat { 50 }
     private var readerTitleBarInset: CGFloat { 10 }
     private var readerToolbarButtonSize: CGFloat { 44 }
+    private var readerRailWidth: CGFloat { 52 }
+    private var readerSidebarWidth: CGFloat { readerRunsOnMac ? 224 : 252 }
 
     /// Measure the unpadded slot. UIKit's child views change size during
     /// a curl and must never drive repagination.
@@ -106,6 +110,7 @@ extension ReaderView {
                 }
         }
         .background(readerPalette.paper)
+        #if targetEnvironment(macCatalyst)
         .focusable()
         .focusEffectDisabled()
         .focused($pageFocused)
@@ -119,31 +124,14 @@ extension ReaderView {
                 markReaderScrollInteraction()
                 return .ignored
             }
-            let forward = press.key == .rightArrow || press.key == .downArrow || press.key == .pageDown
-            return iosFlipController?(forward) == true ? .handled : .ignored
+            return turnPage(for: press.key) ? .handled : .ignored
         }
         .onKeyPress(keys: [.escape]) { press in
             guard isUnmodifiedReaderKey(press) else { return .ignored }
-            // The phone's compact sheet leaves the page interactive and the
-            // page can retain hardware focus while the sheet is on screen.
-            if showTypographyPopover {
-                dismissTypographyLevel()
-                return .handled
-            }
-            guard !readerPresentationActive else { return .ignored }
-            toggleReaderChrome()
-            return .handled
+            return handleReaderEscape() ? .handled : .ignored
         }
-        #if !targetEnvironment(macCatalyst)
-        .onKeyPress(.space, phases: [.down, .repeat]) { press in
-            guard !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
-            if canToggleReaderPlayback {
-                if press.phase == .down { audio.toggleReaderPlayback() }
-                return .handled
-            }
-            guard paginated else { return .ignored }
-            return iosFlipController?(true) == true ? .handled : .ignored
-        }
+        #else
+        .background { readerKeyboardShortcuts }
         #endif
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Reading page")
@@ -292,9 +280,56 @@ extension ReaderView {
         }
     }
 
+    private func turnPage(for key: KeyEquivalent) -> Bool {
+        let forward: [KeyEquivalent] = [.rightArrow, .downArrow, .pageDown, .space]
+        return iosFlipController?(forward.contains(key)) == true
+    }
+
+    private func handleReaderEscape() -> Bool {
+        // The phone's compact sheet leaves the page interactive, so Escape
+        // can arrive here while the sheet is on screen.
+        if showTypographyPopover {
+            dismissTypographyLevel()
+            return true
+        }
+        guard !readerPresentationActive else { return false }
+        toggleReaderChrome()
+        return true
+    }
+
+    #if targetEnvironment(macCatalyst)
     private func isUnmodifiedReaderKey(_ press: KeyPress) -> Bool {
         press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty
     }
+    #else
+    /// Hardware keys on iPhone and iPad. These are shortcuts rather than page
+    /// focus: a focused page makes iOS raise the software keyboard whenever a
+    /// menu opens over it. A disabled shortcut leaves the key to the system,
+    /// which scrolls the page in scrolling mode.
+    private var readerKeyboardShortcuts: some View {
+        Group {
+            ForEach(
+                [KeyEquivalent.leftArrow, .rightArrow, .upArrow, .downArrow, .pageUp, .pageDown], id: \.character
+            ) { key in
+                Button("Turn page") { _ = turnPage(for: key) }
+                    .keyboardShortcut(key, modifiers: [])
+                    .disabled(readerPresentationActive || !paginated)
+            }
+            Button("Toggle reader controls") { _ = handleReaderEscape() }
+                .keyboardShortcut(.escape, modifiers: [])
+                .disabled(readerPresentationActive && !showTypographyPopover)
+            Button("Play or pause") {
+                if canToggleReaderPlayback { audio.toggleReaderPlayback() }
+                else { _ = turnPage(for: .space) }
+            }
+            .keyboardShortcut(.space, modifiers: [])
+            .buttonRepeatBehavior(.disabled)
+            .disabled(readerPresentationActive || (!canToggleReaderPlayback && !paginated))
+        }
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
+    #endif
 
     #if targetEnvironment(macCatalyst)
     private func desktopPageButton(forward: Bool, identity: ReaderCurlIdentity) -> some View {
@@ -363,9 +398,8 @@ extension ReaderView {
         .overlay(alignment: .bottom) { readerChromeRule.frame(height: 1) }
     }
 
-    private func readerRail(canExpand: Bool) -> some View {
-        let expanded = canExpand && iosSidebarVisible
-        return HStack(spacing: 0) {
+    private func readerRail(canExpand: Bool, expanded: Bool) -> some View {
+        HStack(spacing: 0) {
             VStack(spacing: 4) {
                 ForEach(SidebarTab.allCases, id: \.self) { tab in
                     readerIconButton(readerRailIcon(for: tab), label: tab.rawValue.capitalized) {
@@ -378,15 +412,15 @@ extension ReaderView {
                 }
                 Spacer(minLength: 0)
             }
-            .frame(width: 52)
+            .frame(width: readerRailWidth)
             .padding(.top, 12)
             if expanded {
                 readerChromeRule.frame(width: 1)
                 sidebarTabContent()
-                    .frame(width: readerRunsOnMac ? 224 : 252)
+                    .frame(width: readerSidebarWidth)
             }
         }
-        .background(readerPalette.chrome)
+        .background(expanded ? readerPalette.paper : readerPalette.chrome)
         .overlay(alignment: .trailing) { readerChromeRule.frame(width: 1) }
     }
 
