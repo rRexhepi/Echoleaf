@@ -747,4 +747,93 @@ void main() {
       },
     );
   });
+
+  group('Linux native heap reclamation (malloc_trim)', () {
+    test(
+      'shouldReclaimLinuxNativeHeap requires Linux, created config, and both Light flags',
+      () {
+        expect(
+          WhisperWorker.shouldReclaimLinuxNativeHeap(
+            sessionOptions: WhisperConfig.lightSessionOptions,
+            hasProviderConfig: true,
+            isLinuxOverride: true,
+          ),
+          isTrue,
+        );
+        expect(
+          WhisperWorker.shouldReclaimLinuxNativeHeap(
+            sessionOptions: WhisperConfig.lightSessionOptions,
+            hasProviderConfig: true,
+            isLinuxOverride: false,
+          ),
+          isFalse,
+        );
+        expect(
+          WhisperWorker.shouldReclaimLinuxNativeHeap(
+            sessionOptions: WhisperConfig.lightSessionOptions,
+            hasProviderConfig: false,
+            isLinuxOverride: true,
+          ),
+          isFalse,
+        );
+        expect(
+          WhisperWorker.shouldReclaimLinuxNativeHeap(
+            sessionOptions: WhisperSessionOptions.defaults,
+            hasProviderConfig: true,
+            isLinuxOverride: true,
+          ),
+          isFalse,
+        );
+        expect(
+          WhisperWorker.shouldReclaimLinuxNativeHeap(
+            sessionOptions: const WhisperSessionOptions(
+              enableCpuMemArena: false,
+            ),
+            hasProviderConfig: true,
+            isLinuxOverride: true,
+          ),
+          isFalse,
+        );
+        expect(
+          WhisperWorker.shouldReclaimLinuxNativeHeap(
+            sessionOptions: const WhisperSessionOptions(
+              enableMemPattern: false,
+            ),
+            hasProviderConfig: true,
+            isLinuxOverride: true,
+          ),
+          isFalse,
+        );
+        expect(
+          WhisperWorker.shouldReclaimLinuxNativeHeap(
+            sessionOptions: const WhisperSessionOptions(
+              enableCpuMemArena: false,
+              enableMemPattern: true,
+            ),
+            hasProviderConfig: true,
+            isLinuxOverride: true,
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'resolveNativeHeapReclaimer returns a safe no-op for missing symbols',
+      () {
+        final missing = WhisperWorker.resolveNativeHeapReclaimer(
+          symbolName: 'inkecho_nonexistent_malloc_trim_symbol',
+        );
+        expect(() {
+          missing();
+          missing();
+        }, returnsNormally);
+
+        final hostDefault = WhisperWorker.resolveNativeHeapReclaimer();
+        expect(() {
+          hostDefault();
+        }, returnsNormally);
+      },
+    );
+  });
 }

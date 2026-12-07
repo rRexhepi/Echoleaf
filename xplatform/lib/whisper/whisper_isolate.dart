@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -56,6 +57,11 @@ class _SherpaRecognizerHandle implements WhisperRecognizerHandle {
     _recognizer.free();
   }
 }
+
+typedef _MallocTrimNative = ffi.Int32 Function(ffi.Size);
+typedef _MallocTrimDart = int Function(int);
+
+void _noopNativeHeapReclaim() {}
 
 /// Configuration handed to a freshly spawned worker isolate so it can stand
 /// up its own [so.OfflineRecognizer] without needing any shared state
@@ -180,6 +186,39 @@ class WhisperWorker {
     final allowCpuOverride =
         preferCpuProvider && (!sessionOptionsRequested || hasProviderConfig);
     return allowCpuOverride ? 'cpu' : 'xnnpack';
+  }
+
+  /// True only on Linux when a Light session config file with both
+  /// `EnableCpuMemArena=0` and `EnableMemPattern=0` was successfully created.
+  @visibleForTesting
+  static bool shouldReclaimLinuxNativeHeap({
+    required WhisperSessionOptions sessionOptions,
+    required bool hasProviderConfig,
+    @visibleForTesting bool? isLinuxOverride,
+  }) =>
+      (isLinuxOverride ?? Platform.isLinux) &&
+      hasProviderConfig &&
+      sessionOptions.enableCpuMemArena == false &&
+      sessionOptions.enableMemPattern == false;
+
+  /// Resolves glibc `malloc_trim(0)` once per worker isolate via `dart:ffi`.
+  /// Returns a no-op callback when the symbol is unavailable (e.g. non-glibc
+  /// libc such as musl) without mutating persistent allocator state.
+  @visibleForTesting
+  static void Function() resolveNativeHeapReclaimer({
+    String symbolName = 'malloc_trim',
+  }) {
+    try {
+      final trim = ffi.DynamicLibrary.process()
+          .lookupFunction<_MallocTrimNative, _MallocTrimDart>(symbolName);
+      return () {
+        try {
+          trim(0);
+        } catch (_) {}
+      };
+    } catch (_) {
+      return _noopNativeHeapReclaim;
+    }
   }
 
   /// Spawn the worker and wait for it to load the model. Throws if the
@@ -519,6 +558,17 @@ void _entry(_WorkerInit init) {
     return;
   }
 
+  // On Linux with both Light ORT flags active, reclaim freed glibc heap pages
+  // after recognizer setup and after each completed native decode/stream free.
+  final void Function()? reclaimNativeHeap =
+      WhisperWorker.shouldReclaimLinuxNativeHeap(
+        sessionOptions: init.sessionOptions,
+        hasProviderConfig: providerConfigFile != null,
+      )
+      ? WhisperWorker.resolveNativeHeapReclaimer()
+      : null;
+  reclaimNativeHeap?.call();
+
   final port = ReceivePort();
   init.mainPort.send(port.sendPort);
 
@@ -543,6 +593,7 @@ void _entry(_WorkerInit init) {
         message.sampleCount,
       );
       final words = recognizer.decode(samples, message.sampleRate);
+      reclaimNativeHeap?.call();
       init.mainPort.send(_Response(id: message.id, words: words));
     } catch (e) {
       init.mainPort.send(_Response(id: message.id, error: e.toString()));
