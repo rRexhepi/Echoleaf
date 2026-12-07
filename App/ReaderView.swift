@@ -223,9 +223,6 @@ struct ReaderView: View {
             .accessibilityHidden(dialog != nil)
             .overlay { if let dialog { dialog } }
             .focusedSceneValue(\.readerModalActive, readerHasModal)
-            .onChange(of: showTypographyPopover) { _, presented in
-                if !presented { typographyFocused = true }
-            }
             .readerAppearance(readerPalette)
         #if targetEnvironment(macCatalyst)
         reader
@@ -490,8 +487,8 @@ struct ReaderView: View {
     @ViewBuilder
     private func presentPhoneTypography(on content: some View) -> some View {
         if UIDevice.current.userInterfaceIdiom == .phone {
-            content.sheet(isPresented: $showTypographyPopover) {
-                let compactDetent = PresentationDetent.fraction(0.54)
+            content.sheet(isPresented: $showTypographyPopover, onDismiss: returnTypographyFocus) {
+                let compactDetent = ReaderTypographySheet.compactDetent
                 ReaderTypographySheet(preferences: readerPreferences)
                     .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [compactDetent, .large])
                     .presentationBackgroundInteraction(.enabled(upThrough: compactDetent))
@@ -519,13 +516,19 @@ struct ReaderView: View {
                 ReaderTypographySheet(preferences: readerPreferences)
                     .frame(idealWidth: 392, maxWidth: 392, idealHeight: height, maxHeight: height)
                     .presentationCompactAdaptation(.popover)
+                    .onDisappear(perform: returnTypographyFocus)
             }
         }
     }
 
     private func openTypography() {
+        typographyFocused = false
         iosChromeHidden = false
         showTypographyPopover = true
+    }
+
+    private func returnTypographyFocus() {
+        typographyFocused = true
     }
 
     func toggleReaderChrome() {

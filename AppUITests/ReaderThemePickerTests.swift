@@ -71,8 +71,8 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     func testLargestTextSizeKeepsEveryTabReachable() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
-        XCUIDevice.shared.orientation = .portrait
+        XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
         app.launchArguments = [
             "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue,
             "-inkandecho.reader.settingsTab", "unknown"
@@ -95,15 +95,23 @@ final class ReaderThemePickerTests: XCTestCase {
         openPicker()
         try selectTab("text")
         reveal(app.buttons["reader.settings.font.atkinson"])
-        reveal(element("Line spacing"))
+        reveal(element("reader.settings.lineSpacing"))
         try selectTab("layout")
-        reveal(element("Margins"))
+        reveal(element("reader.settings.margins"))
         reveal(element("reader.settings.layout.scroll"))
     }
 
+    func testEscapeDismissesReadingSettings() throws {
+        app.launch()
+        openPicker()
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(tab("themes").waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["reader.settings.open"].isHittable)
+    }
+
     func testSelectedTabAndSizeSurviveClosingAndRelaunching() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
-        XCUIDevice.shared.orientation = .portrait
+        XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
         app.launch()
         openPicker()
         let originalTab = try XCTUnwrap(["themes", "text", "layout"].first { tab($0).isSelected })
@@ -163,7 +171,6 @@ final class ReaderThemePickerTests: XCTestCase {
     }
 
     func testSavedCustomCanBeReappliedOrEditedAfterRelaunch() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         app.launch()
         openPicker()
         try selectTab("themes")

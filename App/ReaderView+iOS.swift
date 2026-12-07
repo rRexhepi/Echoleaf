@@ -23,10 +23,14 @@ extension ReaderView {
                         }
                     }
                     .overlay(alignment: .top) {
-                        if !iosChromeHidden {
-                            readerTitleBar(canExpandRail: canExpandRail)
-                                .accessibilitySortPriority(1)
-                        }
+                        // Keep the Aa popover anchor mounted when the Mac menu
+                        // opens reading settings from hidden reader controls.
+                        readerTitleBar(canExpandRail: canExpandRail)
+                            .opacity(iosChromeHidden ? 0 : 1)
+                            .disabled(iosChromeHidden)
+                            .allowsHitTesting(!iosChromeHidden)
+                            .accessibilityHidden(iosChromeHidden)
+                            .accessibilitySortPriority(1)
                     }
                     .overlay(alignment: .bottom) {
                         readerBottomOverlay(canExpandRail: canExpandRail, compactPanel: compactPanel)

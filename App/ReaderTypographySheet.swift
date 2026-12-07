@@ -9,6 +9,14 @@ private enum ReaderSettingsTab: String, CaseIterable, Identifiable {
 }
 
 struct ReaderTypographySheet: View {
+    static let compactDetent = PresentationDetent.custom(CompactHeight.self)
+
+    private struct CompactHeight: CustomPresentationDetent {
+        static func height(in context: Context) -> CGFloat? {
+            min(context.maxDetentValue, max(360, context.maxDetentValue * 0.54))
+        }
+    }
+
     var preferences: ReaderPreferences
 
     @Environment(\.dismiss) private var dismiss
@@ -290,7 +298,10 @@ struct ReaderTypographySheet: View {
                     fontCard(font)
                 }
             }
-            segmentedSetting("Line spacing", values: ReaderPreferences.lineSpacingOptions, selection: binding(\.lineSpacing)) {
+            segmentedSetting(
+                "Line spacing", id: "lineSpacing",
+                values: ReaderPreferences.lineSpacingOptions, selection: binding(\.lineSpacing)
+            ) {
                 $0.formatted(.number.precision(.fractionLength(1)))
             }
         }
@@ -326,7 +337,10 @@ struct ReaderTypographySheet: View {
 
     private var layoutSettings: some View {
         VStack(spacing: 0) {
-            segmentedSetting("Margins", values: ReaderMargins.allCases, selection: binding(\.margins), label: \.title)
+            segmentedSetting(
+                "Margins", id: "margins",
+                values: ReaderMargins.allCases, selection: binding(\.margins), label: \.title
+            )
             rule
             layoutToggle("Justify and hyphenate", value: binding(\.justify), id: "justify")
             rule
@@ -352,7 +366,7 @@ struct ReaderTypographySheet: View {
 
     @ViewBuilder
     private func segmentedSetting<Value: Hashable>(
-        _ title: String, values: [Value], selection: Binding<Value>, label: @escaping (Value) -> String
+        _ title: String, id: String, values: [Value], selection: Binding<Value>, label: @escaping (Value) -> String
     ) -> some View {
         if dynamicTypeSize.isAccessibilitySize {
             Picker(title, selection: selection) {
@@ -362,6 +376,7 @@ struct ReaderTypographySheet: View {
             }
             .pickerStyle(.menu)
             .frame(minHeight: 44)
+            .accessibilityIdentifier("reader.settings.\(id)")
         } else {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
