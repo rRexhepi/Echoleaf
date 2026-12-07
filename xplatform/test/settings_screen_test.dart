@@ -1,9 +1,12 @@
+import 'dart:ui' show SemanticsAction;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
 import 'package:ink_and_echo/main.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
+import 'package:ink_and_echo/platform/form_factor.dart';
 import 'package:ink_and_echo/reader/page_turn_mode.dart';
 import 'package:ink_and_echo/reader/read_along_tracker.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart';
@@ -135,7 +138,8 @@ void main() {
             ],
           );
 
-          // Verify screen reader labels speak each folder with its summary.
+          // Verify screen reader labels speak each folder with its summary
+          // and retain actionable tap semantics.
           final expectedLabels = [
             'Appearance, System',
             'Reading, Slide, Amber',
@@ -147,7 +151,106 @@ void main() {
           for (var i = 0; i < expectedLabels.length; i++) {
             final node = tester.getSemantics(tileFinder.at(i));
             expect(node.label, expectedLabels[i]);
+            expect(
+              node.getSemanticsData().hasAction(SemanticsAction.tap),
+              isTrue,
+              reason: '${expectedLabels[i]} must expose tap action to screen readers',
+            );
           }
+
+          // Activating Reading via screen-reader tap opens the Reading route.
+          tester.semantics.tap(find.semantics.byLabel('Reading, Slide, Amber'));
+          await tester.pumpAndSettle();
+          expect(find.byType(SettingsDetailRoutePage), findsOneWidget);
+          expect(find.text('Page turn'), findsOneWidget);
+        } finally {
+          semantics.dispose();
+        }
+      },
+    );
+
+    testWidgets(
+      'segments, highlight swatches, and alignment picker expose actionable semantics and grouped selection',
+      (tester) async {
+        tester.view.physicalSize = const Size(900, 700);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        var pageTurn = PageTurnMode.slide;
+        var highlight = HighlightColor.amber;
+        var alignment = AlignmentChoice.normal;
+
+        final semantics = tester.ensureSemantics();
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: buildTheme(Brightness.light),
+              home: StatefulBuilder(
+                builder: (_, setState) => SettingsScreen(
+                  currentTheme: AppThemeChoice.system,
+                  onThemeChanged: (_) {},
+                  pageTurnMode: pageTurn,
+                  onPageTurnModeChanged: (v) => setState(() => pageTurn = v),
+                  defaultHighlightColor: highlight,
+                  onDefaultHighlightColorChanged: (v) =>
+                      setState(() => highlight = v),
+                  swipeToFlipEnabled: false,
+                  onSwipeToFlipChanged: (_) {},
+                  readAlongMode: ReadAlongMode.sentence,
+                  onReadAlongModeChanged: (_) {},
+                  alignmentChoice: alignment,
+                  onAlignmentChoiceChanged: (v) =>
+                      setState(() => alignment = v),
+                  appVersion: '0.2.2',
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // Reading: verify segmented control and highlight swatch semantics.
+          await tester.tap(find.text('Reading'));
+          await tester.pumpAndSettle();
+
+          final curlFinder = find.bySemanticsLabel('Curl');
+          final curlData = tester.getSemantics(curlFinder).getSemanticsData();
+          expect(curlData.hasAction(SemanticsAction.tap), isTrue);
+          expect(curlData.flagsCollection.isInMutuallyExclusiveGroup, isTrue);
+          expect(curlData.flagsCollection.isSelected.toBoolOrNull(), isFalse);
+
+          final slideData = tester
+              .getSemantics(find.bySemanticsLabel('Slide'))
+              .getSemanticsData();
+          expect(slideData.flagsCollection.isSelected.toBoolOrNull(), isTrue);
+
+          tester.semantics.tap(find.semantics.byLabel('Curl'));
+          await tester.pumpAndSettle();
+          expect(pageTurn, PageTurnMode.curl);
+
+          final roseFinder = find.bySemanticsLabel('Rose');
+          final roseData = tester.getSemantics(roseFinder).getSemanticsData();
+          expect(roseData.hasAction(SemanticsAction.tap), isTrue);
+          expect(roseData.flagsCollection.isInMutuallyExclusiveGroup, isTrue);
+          expect(roseData.flagsCollection.isSelected.toBoolOrNull(), isFalse);
+
+          tester.semantics.tap(find.semantics.byLabel('Rose'));
+          await tester.pumpAndSettle();
+          expect(highlight, HighlightColor.rose);
+
+          // Read-along & Audio: Alignment picker exposes single merged label
+          // with tap action and opens menu via semantic tap.
+          await tester.tap(find.text('Read-along & Audio'));
+          await tester.pumpAndSettle();
+
+          final pickerFinder = find.byType(AppChoicePicker<AlignmentChoice>);
+          final pickerData =
+              tester.getSemantics(pickerFinder).getSemanticsData();
+          expect(pickerData.label, 'Alignment, Normal');
+          expect(pickerData.hasAction(SemanticsAction.tap), isTrue);
+
+          tester.semantics.tap(find.semantics.byLabel('Alignment, Normal'));
+          await tester.pumpAndSettle();
+          expect(find.text('Light and fast'), findsOneWidget);
         } finally {
           semantics.dispose();
         }
@@ -197,11 +300,15 @@ void main() {
         await tester.tap(find.byTooltip('Settings'));
         await tester.pumpAndSettle();
 
-        // Summaries reflect the pre-update & migrated values.
-        expect(find.text('Dark'), findsWidgets);
-        expect(find.text('None · Rose'), findsOneWidget);
-        expect(find.text('Word · Light and fast'), findsOneWidget);
-        expect(find.text('v0.2.2'), findsOneWidget);
+        // Summaries on the five folder rows reflect pre-update & migrated values.
+        final tiles = tester
+            .widgetList<AppFolderTile>(find.byType(AppFolderTile))
+            .toList();
+        expect(tiles[0].summary, 'Dark');
+        expect(tiles[1].summary, 'None · Rose');
+        expect(tiles[2].summary, 'Word · Light and fast');
+        expect(tiles[3].summary, isNull);
+        expect(tiles[4].summary, 'v0.2.2');
 
         // Open Reading and verify controls match pre-update settings.
         await tester.tap(find.text('Reading'));
@@ -285,15 +392,16 @@ void main() {
         );
         expect(readingTile.summary, 'Slide · Plum');
 
-        // On desktop host tests, Swipe to turn page is shown via capability.
+        // On desktop host tests, Swipe to turn page is unconditionally shown
+        // via isDesktop capability and persists under its existing key.
+        expect(isDesktop, isTrue);
         final swipeSwitch = find.byType(Switch);
-        if (swipeSwitch.evaluate().isNotEmpty) {
-          final before = tester.widget<Switch>(swipeSwitch).value;
-          await tester.tap(swipeSwitch);
-          await tester.pumpAndSettle();
-          expect(tester.widget<Switch>(swipeSwitch).value, !before);
-          expect(prefs.getBool('inkandecho.swipeToFlipEnabled'), !before);
-        }
+        expect(swipeSwitch, findsOneWidget);
+        final before = tester.widget<Switch>(swipeSwitch).value;
+        await tester.tap(swipeSwitch);
+        await tester.pumpAndSettle();
+        expect(tester.widget<Switch>(swipeSwitch).value, !before);
+        expect(prefs.getBool('inkandecho.swipeToFlipEnabled'), !before);
 
         // Read-along & Audio -> Word, Fast
         await tester.tap(find.text('Read-along & Audio'));
@@ -666,15 +774,265 @@ void main() {
       },
     );
 
+    test(
+      'shouldUseWideSettingsLayout keeps landscape phones single-pane while allowing tablets and wide desktop windows',
+      () {
+        // Pixel 9 Pro XL portrait & landscape: shortestSide < 600 stays narrow.
+        expect(
+          shouldUseWideSettingsLayout(
+            availableWidth: 448,
+            viewportSize: const Size(448, 997),
+            mobileFormFactor: true,
+          ),
+          isFalse,
+        );
+        expect(
+          shouldUseWideSettingsLayout(
+            availableWidth: 997,
+            viewportSize: const Size(997, 448),
+            mobileFormFactor: true,
+          ),
+          isFalse,
+        );
+
+        // Tablet (>= 600 shortestSide, >= 700 width) uses two-pane; split-screen
+        // tablet (< 700 width) stays single-pane.
+        expect(
+          shouldUseWideSettingsLayout(
+            availableWidth: 1280,
+            viewportSize: const Size(1280, 800),
+            mobileFormFactor: true,
+          ),
+          isTrue,
+        );
+        expect(
+          shouldUseWideSettingsLayout(
+            availableWidth: 500,
+            viewportSize: const Size(1280, 800),
+            mobileFormFactor: true,
+          ),
+          isFalse,
+        );
+
+        // Desktop wide window (>= 700 width) uses two-pane even with short height.
+        expect(
+          shouldUseWideSettingsLayout(
+            availableWidth: 800,
+            viewportSize: const Size(800, 500),
+            mobileFormFactor: false,
+          ),
+          isTrue,
+        );
+        expect(
+          shouldUseWideSettingsLayout(
+            availableWidth: 680,
+            viewportSize: const Size(680, 800),
+            mobileFormFactor: false,
+          ),
+          isFalse,
+        );
+      },
+    );
+
     testWidgets(
-      'root list and every folder page fit one phone screen at default text size without scrolling',
+      'SettingsShell and SettingsDetailRoutePage stay single-pane on a landscape phone (>700 dp wide, <600 dp tall)',
       (tester) async {
+        tester.view.physicalSize = const Size(997, 448);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final revision = ValueNotifier<int>(0);
+        addTearDown(revision.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: SettingsShell(
+              rootTitle: 'Settings',
+              detailTitle: 'Reading',
+              onExitSettings: () {},
+              mobileFormFactorOverride: true,
+              folderListBuilder: (context, isWide) => Center(
+                child: TextButton(
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => SettingsDetailRoutePage(
+                          title: 'Reading',
+                          revision: revision,
+                          mobileFormFactorOverride: true,
+                          bodyBuilder: (_) => const Text('Reading detail'),
+                        ),
+                      ),
+                    );
+                  },
+                  child: Text(isWide ? 'Wide list' : 'Narrow list'),
+                ),
+              ),
+              detailBuilder: (_, _) => const Text('Wide detail'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(VerticalDivider), findsNothing);
+        expect(find.text('Narrow list'), findsOneWidget);
+        expect(find.text('Wide detail'), findsNothing);
+
+        // Pushed detail route stays open in phone landscape instead of auto-popping.
+        await tester.tap(find.text('Narrow list'));
+        await tester.pumpAndSettle();
+        expect(find.byType(SettingsDetailRoutePage), findsOneWidget);
+        expect(find.text('Reading detail'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Alignment model cache status refreshes when reopening Read-along & Audio or rebuilding after download',
+      (tester) async {
+        tester.view.physicalSize = const Size(900, 700);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        var baseDownloaded = false;
+        await tester.pumpWidget(
+          _buildTestSettings(
+            alignmentChoice: AlignmentChoice.normal,
+            modelDownloadedChecker: (model) async => baseDownloaded,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Read-along & Audio'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('~161 MB'), findsOneWidget);
+
+        // Simulate background download completing while Settings stays open.
+        baseDownloaded = true;
+        await tester.tap(find.text('Appearance'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Read-along & Audio'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.textContaining('Alignment model downloaded (base.en)'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'Alignment picker right-aligns long values without mid-row truncation in wide pane',
+      (tester) async {
+        tester.view.physicalSize = const Size(900, 700);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          _buildTestSettings(alignmentChoice: AlignmentChoice.lightFast),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Read-along & Audio'));
+        await tester.pumpAndSettle();
+
+        final pickerRect = tester.getRect(
+          find.byType(AppChoicePicker<AlignmentChoice>),
+        );
+        final chevronRect = tester.getRect(find.byIcon(Icons.unfold_more));
+        // Pill sits flush near the right padding (16 + 10 = 26 dp from edge).
+        expect(pickerRect.right - chevronRect.right, lessThan(40));
+        expect(find.text('Light and fast'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'resizing across the wide breakpoint while the Alignment menu is open keeps the page visible and applies the pick in both directions',
+      (tester) async {
+        // Direction 1: Narrow -> Wide while menu is open.
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        var choice = AlignmentChoice.normal;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: StatefulBuilder(
+              builder: (_, setState) => SettingsScreen(
+                currentTheme: AppThemeChoice.system,
+                onThemeChanged: (_) {},
+                pageTurnMode: PageTurnMode.slide,
+                onPageTurnModeChanged: (_) {},
+                defaultHighlightColor: HighlightColor.amber,
+                onDefaultHighlightColorChanged: (_) {},
+                swipeToFlipEnabled: false,
+                onSwipeToFlipChanged: (_) {},
+                readAlongMode: ReadAlongMode.sentence,
+                onReadAlongModeChanged: (_) {},
+                alignmentChoice: choice,
+                onAlignmentChoiceChanged: (v) => setState(() => choice = v),
+                appVersion: '0.2.2',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Read-along & Audio'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byType(AppChoicePicker<AlignmentChoice>));
+        await tester.pumpAndSettle();
+
+        // Widen to >= 700 dp while the menu is still open.
+        tester.view.physicalSize = const Size(900, 700);
+        await tester.pumpAndSettle();
+
+        // Detail page behind the menu stays rendered (not blank).
+        expect(find.byType(SettingsDetailRoutePage), findsOneWidget);
+        expect(find.text('Follow the narration'), findsOneWidget);
+
+        // Selecting an option applies it and then pops cleanly to two-pane.
+        await tester.tap(find.text('Light and fast').last);
+        await tester.pumpAndSettle();
+
+        expect(choice, AlignmentChoice.lightFast);
+        expect(find.byType(SettingsDetailRoutePage), findsNothing);
+        expect(find.byType(VerticalDivider), findsOneWidget);
+        expect(find.text('Sentence · Light and fast'), findsOneWidget);
+
+        // Direction 2: Wide -> Narrow while menu is open.
+        await tester.tap(find.byType(AppChoicePicker<AlignmentChoice>));
+        await tester.pumpAndSettle();
+
+        tester.view.physicalSize = const Size(390, 844);
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Fast').last);
+        await tester.pumpAndSettle();
+
+        expect(choice, AlignmentChoice.fast);
+        expect(find.text('Sentence · Fast'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'root list and every folder page fit a 390x844 phone-sized viewport with mobile safe-area insets at default text size',
+      (tester) async {
+        // Widget tests run on a desktop host (desktop header/list metrics);
+        // real Android mobile chrome fit is verified on Pixel 9 Pro XL.
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
 
         await tester.pumpWidget(
-          _buildTestSettings(supportsSwipeToFlip: false),
+          MediaQuery(
+            data: const MediaQueryData(
+              size: Size(390, 844),
+              padding: EdgeInsets.only(top: 54, bottom: 34),
+            ),
+            child: _buildTestSettings(supportsSwipeToFlip: false),
+          ),
         );
         await tester.pumpAndSettle();
 
@@ -693,7 +1051,8 @@ void main() {
           expect(
             detailScroll.position.maxScrollExtent,
             0.0,
-            reason: '${folder.title} folder should fit one phone screen at default text size',
+            reason:
+                '${folder.title} folder should fit 390x844 viewport with safe-area insets at default text size',
           );
 
           await tester.tap(find.byTooltip('Back'));

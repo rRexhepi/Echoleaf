@@ -218,6 +218,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _detailSyncScheduled = false;
   String? _loadedVersion;
   final Map<TranscriptionModel, bool> _modelDownloaded = {};
+  int _cacheCheckGeneration = 0;
+  bool _cacheCheckInFlight = false;
 
   @override
   void initState() {
@@ -246,6 +248,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     if (widget.modelDownloadedChecker != oldWidget.modelDownloadedChecker) {
       _modelDownloaded.clear();
+      unawaited(_refreshModelCacheStatus());
+    } else if (widget.alignmentChoice != oldWidget.alignmentChoice) {
+      unawaited(_refreshModelCacheStatus());
+    } else if (_selectedFolder == SettingsFolder.readAlongAndAudio &&
+        _modelDownloaded[widget.alignmentChoice.model] != true &&
+        !_cacheCheckInFlight) {
+      // Re-check when a parent rebuild (e.g. LibraryStore progress/completion)
+      // happens while Read-along & Audio is open and the model isn't cached yet.
       unawaited(_refreshModelCacheStatus());
     }
     if (_detailRouteOpen) {
@@ -285,18 +295,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _refreshModelCacheStatus() async {
+    final generation = ++_cacheCheckGeneration;
+    _cacheCheckInFlight = true;
     final checker =
         widget.modelDownloadedChecker ??
         SettingsScreen._defaultIsModelDownloaded;
     final results = <TranscriptionModel, bool>{};
-    for (final model in TranscriptionModel.values) {
-      try {
-        results[model] = await checker(model);
-      } catch (_) {
-        results[model] = false;
+    try {
+      for (final model in TranscriptionModel.values) {
+        try {
+          results[model] = await checker(model);
+        } catch (_) {
+          results[model] = false;
+        }
+      }
+    } finally {
+      if (generation == _cacheCheckGeneration) {
+        _cacheCheckInFlight = false;
       }
     }
-    if (!mounted) return;
+    if (!mounted || generation != _cacheCheckGeneration) return;
+    final changed =
+        _modelDownloaded.length != results.length ||
+        results.entries.any((e) => _modelDownloaded[e.key] != e.value);
+    if (!changed) return;
     setState(() {
       _modelDownloaded
         ..clear()
@@ -340,6 +362,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _selectFolder(SettingsFolder folder, {required bool isWide}) {
+    if (folder == SettingsFolder.readAlongAndAudio) {
+      unawaited(_refreshModelCacheStatus());
+    }
     if (isWide) {
       if (_selectedFolder != folder) {
         setState(() => _selectedFolder = folder);
@@ -747,26 +772,30 @@ class _HighlightSwatchRow extends StatelessWidget {
       children: [
         for (final c in HighlightColor.values)
           Semantics(
+            container: true,
             button: true,
             selected: c == selected,
-            excludeSemantics: true,
+            inMutuallyExclusiveGroup: true,
             label: c.label,
             child: Tooltip(
               message: c.label,
+              excludeFromSemantics: true,
               child: InkWell(
                 customBorder: const CircleBorder(),
                 onTap: () => onChanged(c),
-                child: Padding(
-                  padding: const EdgeInsets.all(4),
-                  child: Container(
-                    width: 28,
-                    height: 28,
-                    decoration: BoxDecoration(
-                      color: c.swatch,
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: c == selected ? colors.ink : colors.hairline,
-                        width: c == selected ? 2.5 : 1,
+                child: ExcludeSemantics(
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: c.swatch,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: c == selected ? colors.ink : colors.hairline,
+                          width: c == selected ? 2.5 : 1,
+                        ),
                       ),
                     ),
                   ),

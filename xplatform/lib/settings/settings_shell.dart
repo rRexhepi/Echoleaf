@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../platform/form_factor.dart';
 import '../theme.dart';
 import '../widgets/app_header.dart';
 import '../widgets/app_scaffold.dart';
@@ -8,22 +9,48 @@ import '../widgets/app_scaffold.dart';
 /// single-pane route navigation to the two-pane folder list + detail shell.
 const double kSettingsWideBreakpoint = 700.0;
 
+/// Minimum shortest-side (dp) for a mobile device to be treated as a tablet
+/// rather than a phone (Material's standard 600 dp tablet cutoff).
+const double kSettingsTabletShortestSide = 600.0;
+
 /// Width of the left folder-list column in wide two-pane layout.
 const double kSettingsSidebarWidth = 280.0;
 
+/// Shared layout-eligibility decision for [SettingsShell] and
+/// [SettingsDetailRoutePage].
+///
+/// Desktop windows use two-pane whenever [availableWidth] reaches
+/// [kSettingsWideBreakpoint]. Mobile form factors keep phones single-pane even
+/// in landscape (where width can exceed 700 dp while shortest side stays phone
+/// height < 600 dp), while genuine tablets use two-pane at >= 700 dp.
+bool shouldUseWideSettingsLayout({
+  required double availableWidth,
+  required Size viewportSize,
+  bool? mobileFormFactor,
+}) {
+  if (availableWidth < kSettingsWideBreakpoint) return false;
+  final mobile = mobileFormFactor ?? isMobile;
+  if (mobile && viewportSize.shortestSide < kSettingsTabletShortestSide) {
+    return false;
+  }
+  return true;
+}
+
 /// Slot-composing adaptive shell for Settings.
 ///
-/// - At widths >= [kSettingsWideBreakpoint]: shows the folder list on the left
-///   and the active folder's content on the right.
-/// - Below [kSettingsWideBreakpoint]: shows the folder list; tapping a folder
-///   pushes a route built with [SettingsDetailRoutePage] so native transitions
-///   and normal/predictive Back gestures work without interception.
+/// - When [shouldUseWideSettingsLayout] is true: shows the folder list on the
+///   left and the active folder's content on the right.
+/// - Otherwise: shows the folder list; tapping a folder pushes a route built
+///   with [SettingsDetailRoutePage] so native transitions and normal/predictive
+///   Back gestures work without interception.
 class SettingsShell extends StatelessWidget {
   final String rootTitle;
   final String detailTitle;
   final VoidCallback onExitSettings;
   final Widget Function(BuildContext context, bool isWide) folderListBuilder;
   final Widget Function(BuildContext context, bool isWide) detailBuilder;
+  @visibleForTesting
+  final bool? mobileFormFactorOverride;
 
   const SettingsShell({
     super.key,
@@ -32,13 +59,19 @@ class SettingsShell extends StatelessWidget {
     required this.onExitSettings,
     required this.folderListBuilder,
     required this.detailBuilder,
+    @visibleForTesting this.mobileFormFactorOverride,
   });
 
   @override
   Widget build(BuildContext context) {
+    final viewportSize = MediaQuery.sizeOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isWide = constraints.maxWidth >= kSettingsWideBreakpoint;
+        final isWide = shouldUseWideSettingsLayout(
+          availableWidth: constraints.maxWidth,
+          viewportSize: viewportSize,
+          mobileFormFactor: mobileFormFactorOverride,
+        );
         if (isWide) {
           return _buildWide(context);
         }
@@ -119,18 +152,21 @@ class SettingsShell extends StatelessWidget {
 ///
 /// Rebuilds whenever [revision] notifies (scheduled post-frame when the host
 /// Settings widget updates) and automatically pops back to the two-pane
-/// [SettingsShell] if the window is resized to >= [kSettingsWideBreakpoint],
-/// preserving the currently selected folder.
+/// [SettingsShell] if [shouldUseWideSettingsLayout] becomes true, preserving
+/// the currently selected folder.
 class SettingsDetailRoutePage extends StatefulWidget {
   final String title;
   final Listenable revision;
   final Widget Function(BuildContext context) bodyBuilder;
+  @visibleForTesting
+  final bool? mobileFormFactorOverride;
 
   const SettingsDetailRoutePage({
     super.key,
     required this.title,
     required this.revision,
     required this.bodyBuilder,
+    @visibleForTesting this.mobileFormFactorOverride,
   });
 
   @override
@@ -143,9 +179,15 @@ class _SettingsDetailRoutePageState extends State<SettingsDetailRoutePage> {
 
   @override
   Widget build(BuildContext context) {
+    final viewportSize = MediaQuery.sizeOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.maxWidth >= kSettingsWideBreakpoint) {
+        final isWide = shouldUseWideSettingsLayout(
+          availableWidth: constraints.maxWidth,
+          viewportSize: viewportSize,
+          mobileFormFactor: widget.mobileFormFactorOverride,
+        );
+        if (isWide) {
           final isCurrent = ModalRoute.of(context)?.isCurrent ?? false;
           if (isCurrent && !_popScheduledForWide) {
             _popScheduledForWide = true;
@@ -159,9 +201,11 @@ class _SettingsDetailRoutePageState extends State<SettingsDetailRoutePage> {
               }
             });
           }
-          return const SizedBox.shrink();
+        } else {
+          _popScheduledForWide = false;
         }
-        _popScheduledForWide = false;
+        // Keep rendering the narrow page until the route is actually popped so
+        // any open popup menu above it never sits over a blank screen.
         return AppScaffold(
           header: AppHeader(
             title: widget.title,

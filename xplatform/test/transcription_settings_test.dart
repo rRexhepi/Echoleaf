@@ -466,19 +466,17 @@ void main() {
         await tester.tap(find.text('Read-along & Audio'));
         await tester.pumpAndSettle();
 
-        Future<void> pickAlignment(AlignmentChoice target) async {
-          await tester.tap(find.byType(AppChoicePicker<AlignmentChoice>));
-          await tester.pumpAndSettle();
-          await tester.tap(find.text(target.title).last);
-          await tester.pump();
-        }
-
-        // Consecutive picks exercising serialized preference persistence.
-        await pickAlignment(AlignmentChoice.fast);
+        // Open the real menu once, then fire back-to-back rapid selections
+        // without settling between them so overlapping saves stay serialized.
+        await tester.tap(find.byType(AppChoicePicker<AlignmentChoice>));
         await tester.pumpAndSettle();
-        await pickAlignment(AlignmentChoice.light);
-        await tester.pumpAndSettle();
-        await pickAlignment(AlignmentChoice.lightFast);
+        await tester.tap(find.text(AlignmentChoice.fast.title).last);
+        await tester.pump();
+        final picker = tester.widget<AppChoicePicker<AlignmentChoice>>(
+          find.byType(AppChoicePicker<AlignmentChoice>),
+        );
+        picker.onChanged(AlignmentChoice.light);
+        picker.onChanged(AlignmentChoice.lightFast);
         await tester.pumpAndSettle();
 
         expect(alignment.resetCalls, 3);
