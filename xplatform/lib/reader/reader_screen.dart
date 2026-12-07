@@ -132,6 +132,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
   List<int> _wordOffsets = const [0];
   int _totalWordCount = 0;
   int _progressEpoch = 0;
+  int _audioProgressEpoch = 0;
+  ScaffoldMessengerState? _scaffoldMessenger;
+  bool _reportedProgressSaveFailure = false;
   bool _desktopAudioHydrating = false;
   late final DateTime _openedAt;
   final PaginationCache _paginationCache = PaginationCache();
@@ -283,6 +286,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     _book = widget.store.latestBook(widget.book);
     _progressEpoch = widget.store.progressEpochFor(_book.id);
+    _audioProgressEpoch = widget.store.audioProgressEpochFor(_book.id);
     _refreshWordMetrics();
     _desktopAudioHydrating = _coordinator == null && _book.audioPath != null;
     _annotations =
@@ -323,6 +327,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     unawaited(
       widget.store.markBookOpened(
         _book,
+        wordIndex: _anchorWordIndex,
         globalWordIndex: _visibleFirstGlobalWordIndex(),
         totalWordCount: _totalWordCount,
         openedAt: _openedAt,
@@ -365,6 +370,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
         return ui.AppExitResponse.exit;
       },
     );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _scaffoldMessenger = ScaffoldMessenger.maybeOf(context);
   }
 
   @override
@@ -530,8 +541,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<void> _persistProgress() async {
     if (!mounted) return;
-    if (_audioOperationInProgress || widget.store.isAudioBusy(_book.id)) return;
     if (widget.store.progressEpochFor(_book.id) != _progressEpoch) return;
+    final messenger = _scaffoldMessenger;
     final hasAudio = _book.audioPath != null;
     final canSaveAudio =
         hasAudio &&
@@ -549,23 +560,39 @@ class _ReaderScreenState extends State<ReaderScreen> {
         audioSeconds = posSeconds;
       }
     }
-    await widget.store.updateProgress(
-      _book,
-      segmentIndex: _segmentIndex,
-      pageInChapter: _pageInChapter,
-      wordIndex: _anchorWordIndex,
-      globalWordIndex: _visibleFirstGlobalWordIndex(),
-      totalWordCount: _totalWordCount,
-      audioSeconds: audioSeconds,
-      lastOpenedAt: _openedAt,
-      now: _now(),
-      expectedProgressEpoch: _progressEpoch,
-    );
+    try {
+      await widget.store.updateProgress(
+        _book,
+        segmentIndex: _segmentIndex,
+        pageInChapter: _pageInChapter,
+        wordIndex: _anchorWordIndex,
+        globalWordIndex: _visibleFirstGlobalWordIndex(),
+        totalWordCount: _totalWordCount,
+        audioSeconds: audioSeconds,
+        lastOpenedAt: _openedAt,
+        now: _now(),
+        expectedProgressEpoch: _progressEpoch,
+      );
+      _reportedProgressSaveFailure = false;
+    } catch (error, stackTrace) {
+      debugPrint('Progress save failed: $error\n$stackTrace');
+      if (!_reportedProgressSaveFailure) {
+        _reportedProgressSaveFailure = true;
+        if (messenger != null && messenger.mounted) {
+          messenger
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(content: Text('Could not save reading progress. $error')),
+            );
+        }
+      }
+    }
   }
 
   void _applyRestoredProgress(StoredBook restored) {
     _book = restored;
     _progressEpoch = widget.store.progressEpochFor(restored.id);
+    _audioProgressEpoch = widget.store.audioProgressEpochFor(restored.id);
     _refreshWordMetrics();
     if (_book.segments.isEmpty) return;
     final targetSeg = restored.currentSegmentIndex.clamp(
@@ -621,7 +648,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   Future<void> _syncRestoredAudioPosition(StoredBook restored) async {
-    if (restored.audioPath == null) return;
+    if (restored.audioPath == null || restored.currentAudioSeconds == null) {
+      return;
+    }
     final coordinator = _coordinator;
     if (coordinator != null) {
       if (coordinator.isLoaded(restored.id)) {
@@ -630,7 +659,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       return;
     }
     if (!_player.isReady) return;
-    final target = restored.currentAudioSeconds ?? 0.0;
+    final target = restored.currentAudioSeconds!;
     _desktopAudioHydrating = true;
     try {
       if (_player.isPlaying) {
@@ -1788,9 +1817,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (!_audioOperationInProgress) {
       final epoch = widget.store.progressEpochFor(_book.id);
       if (epoch != _progressEpoch) {
+        final audioEpochChanged =
+            widget.store.audioProgressEpochFor(_book.id) != _audioProgressEpoch;
         final fresh = widget.store.latestBook(_book);
         _applyRestoredProgress(fresh);
-        unawaited(_syncRestoredAudioPosition(fresh));
+        if (audioEpochChanged) {
+          unawaited(_syncRestoredAudioPosition(fresh));
+        }
       }
     }
     final rev = widget.store.alignmentRevision;
@@ -2003,29 +2036,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
         });
         if (progressApplied) {
           _applyRestoredProgress(restored.book);
-          await _syncRestoredAudioPosition(restored.book);
-          if (!mounted) return;
+          if (restored.restoredAudioSeconds != null) {
+            await _syncRestoredAudioPosition(restored.book);
+            if (!mounted) return;
+          }
         }
         _rebuildTracker(allowFollow: true);
-        final String message;
-        switch (restored.progressOutcome) {
-          case SyncProgressOutcome.keptLocalNewer:
-            message = restored.transcriptCacheFailed
-                ? 'Kept your place on this device, it was newer (transcript not cached).'
-                : 'Kept your place on this device, it was newer.';
-          case SyncProgressOutcome.appliedEarlier:
-            message = restored.transcriptCacheFailed
-                ? 'Moved to an earlier place from the newer backup (transcript not cached).'
-                : 'Moved to an earlier place from the newer backup.';
-          case SyncProgressOutcome.none:
-          case SyncProgressOutcome.applied:
-          case SyncProgressOutcome.unchanged:
-          case SyncProgressOutcome.skippedBookMismatch:
-            message = restored.transcriptCacheFailed
-                ? 'Sync restored. The transcript could not be cached.'
-                : 'Sync backup imported.';
-        }
-        _showAudioMessage(message);
+        _showAudioMessage(
+          formatSyncBackupRestoreNotice(
+            transcriptCacheFailed: restored.transcriptCacheFailed,
+            progressOutcome: restored.progressOutcome,
+          ),
+        );
       });
 
   Future<void> _runAlign({

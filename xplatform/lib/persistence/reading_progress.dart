@@ -67,7 +67,7 @@ int globalWordIndexFor(
     for (var i = segments.length - 1; i >= 0; i--) {
       final segLen = offsets[i + 1] - offsets[i];
       if (segLen > 0) {
-        return (segmentIndex: i, wordIndex: segLen - 1);
+        return (segmentIndex: i, wordIndex: segLen);
       }
     }
     return (segmentIndex: segments.length - 1, wordIndex: 0);

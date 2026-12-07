@@ -37,6 +37,9 @@ class AudioCoordinator extends ChangeNotifier {
   int _ownershipRevision = 0;
   int _lastObservedCatalogRevision = 0;
   int _lastObservedAlignmentRevision = 0;
+  int _loadedAudioProgressEpoch = 0;
+  int? _applyingAudioProgressEpoch;
+  Future<void>? _pendingRestoredAudioSeek;
   bool _wasPlaying = false;
   bool _justPersistedPlayStart = false;
   bool _suppressNextPausePersist = false;
@@ -299,6 +302,7 @@ class AudioCoordinator extends ChangeNotifier {
         player.setSleepTimer(null);
       }
 
+      final epochForLoad = store.audioProgressEpochFor(current.id);
       final target = startSeconds ?? current.currentAudioSeconds ?? 0.0;
       if (target > 0) {
         await player.seekSeconds(target);
@@ -308,6 +312,9 @@ class AudioCoordinator extends ChangeNotifier {
       _loadedBookId = current.id;
       _loadedAudioPath = audioPath;
       _loadedAlignmentPath = current.alignmentPath;
+      _loadedAudioProgressEpoch = epochForLoad;
+      _applyingAudioProgressEpoch = null;
+      _pendingRestoredAudioSeek = null;
       _loadedTitle = current.title;
       _loadedAuthor = current.author;
       _mediaSessionActive = fromMediaSession;
@@ -329,6 +336,11 @@ class AudioCoordinator extends ChangeNotifier {
     }
 
     if (_disposed || generation != _loadGeneration) return false;
+
+    if (store.audioProgressEpochFor(current.id) != _loadedAudioProgressEpoch) {
+      await _applyRestoredAudioEpoch(current.id);
+      if (_disposed || generation != _loadGeneration) return false;
+    }
 
     if (!_chaptersLoadedForLoadedBook) {
       unawaited(_loadChaptersFor(current));
@@ -359,6 +371,9 @@ class AudioCoordinator extends ChangeNotifier {
     _loadedBookId = null;
     _loadedAudioPath = null;
     _loadedAlignmentPath = null;
+    _loadedAudioProgressEpoch = 0;
+    _applyingAudioProgressEpoch = null;
+    _pendingRestoredAudioSeek = null;
     _loadedTitle = '';
     _loadedAuthor = '';
     _chapters = const [];
@@ -554,7 +569,13 @@ class AudioCoordinator extends ChangeNotifier {
   Future<void> syncRestoredPosition(StoredBook book) async {
     if (_disposed || _loadedBookId != book.id || !player.isReady) return;
     if (player.currentPath != book.audioPath) return;
-    final target = book.currentAudioSeconds ?? 0.0;
+    if (book.currentAudioSeconds == null) return;
+    if (store.audioProgressEpochFor(book.id) != _loadedAudioProgressEpoch ||
+        _pendingRestoredAudioSeek != null) {
+      await _applyRestoredAudioEpoch(book.id);
+      return;
+    }
+    final target = book.currentAudioSeconds!;
     if (player.isPlaying) {
       _suppressNextPausePersist = true;
       await player.pause();
@@ -562,6 +583,52 @@ class AudioCoordinator extends ChangeNotifier {
     }
     await player.seekSeconds(target);
     if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _applyRestoredAudioEpoch(String bookId) {
+    final existing = _pendingRestoredAudioSeek;
+    if (existing != null) return existing;
+    late final Future<void> task;
+    task = () async {
+      try {
+        while (!_disposed &&
+            _loadedBookId == bookId &&
+            !_isSwitching &&
+            store.audioProgressEpochFor(bookId) != _loadedAudioProgressEpoch) {
+          final targetEpoch = store.audioProgressEpochFor(bookId);
+          final latest = store.bookById(bookId);
+          if (latest == null ||
+              !player.isReady ||
+              player.currentPath != latest.audioPath) {
+            break;
+          }
+          final target = latest.currentAudioSeconds;
+          if (target == null) {
+            _loadedAudioProgressEpoch = targetEpoch;
+            continue;
+          }
+          _applyingAudioProgressEpoch = targetEpoch;
+          if (player.isPlaying) {
+            _suppressNextPausePersist = true;
+            await player.pause();
+            if (_disposed || _loadedBookId != bookId) break;
+          }
+          await player.seekSeconds(target);
+          if (_disposed || _loadedBookId != bookId) break;
+          if (store.audioProgressEpochFor(bookId) == targetEpoch) {
+            _loadedAudioProgressEpoch = targetEpoch;
+          }
+        }
+      } finally {
+        _applyingAudioProgressEpoch = null;
+        if (identical(_pendingRestoredAudioSeek, task)) {
+          _pendingRestoredAudioSeek = null;
+        }
+        if (!_disposed) notifyListeners();
+      }
+    }();
+    _pendingRestoredAudioSeek = task;
+    return task;
   }
 
   /// Waits for any in-flight background position persistence to finish.
@@ -605,8 +672,10 @@ class AudioCoordinator extends ChangeNotifier {
     bool touchLastPlayedAt = false,
     bool notifyStore = false,
   }) async {
-    if (!player.isReady || _disposed || store.isAudioBusy(bookId)) return;
-    final epoch = store.progressEpochFor(bookId);
+    if (!player.isReady || _disposed) return;
+    final audioEpoch = _loadedBookId == bookId
+        ? _loadedAudioProgressEpoch
+        : store.audioProgressEpochFor(bookId);
     final seconds = player.position.inMilliseconds / 1000.0;
     final write = store.updateAudioProgress(
       bookId,
@@ -614,11 +683,13 @@ class AudioCoordinator extends ChangeNotifier {
       lastPlayedAt: touchLastPlayedAt ? _clock().toUtc() : null,
       notify: notifyStore,
       now: _clock(),
-      expectedProgressEpoch: epoch,
+      expectedAudioProgressEpoch: audioEpoch,
     );
     _pendingPersist = write;
     try {
       await write;
+    } catch (error, stackTrace) {
+      debugPrint('Audio progress save failed: $error\n$stackTrace');
     } finally {
       if (identical(_pendingPersist, write)) _pendingPersist = null;
     }
@@ -692,6 +763,11 @@ class AudioCoordinator extends ChangeNotifier {
     if (alignmentChanged) {
       _chaptersLoadedForLoadedBook = false;
       unawaited(_loadChaptersFor(current));
+    }
+    final storeAudioEpoch = store.audioProgressEpochFor(id);
+    if (storeAudioEpoch != _loadedAudioProgressEpoch &&
+        storeAudioEpoch != _applyingAudioProgressEpoch) {
+      unawaited(_applyRestoredAudioEpoch(id));
     }
     if (changed) {
       _ownershipRevision++;

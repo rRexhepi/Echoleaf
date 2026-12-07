@@ -57,11 +57,19 @@ class StoredBook {
     this.progressUpdatedAt,
   });
 
+  /// Whether this book has any saved reading or listening position from before
+  /// [progressUpdatedAt] existed.
+  bool get hasLegacyProgress =>
+      currentSegmentIndex > 0 ||
+      currentPageInChapter > 0 ||
+      (currentWordIndex ?? 0) > 0 ||
+      (currentGlobalWordIndex ?? 0) > 0 ||
+      (currentAudioSeconds ?? 0) > 0;
+
   /// Whether this book has been opened or has recorded reading/listening
   /// progress.
   bool get hasBeenOpened =>
       lastOpenedAt != null ||
-      progressUpdatedAt != null ||
       currentGlobalWordIndex != null ||
       lastPlayedAt != null;
 
@@ -73,10 +81,6 @@ class StoredBook {
     if (lastPlayedAt != null &&
         (latest == null || lastPlayedAt!.isAfter(latest))) {
       latest = lastPlayedAt;
-    }
-    if (progressUpdatedAt != null &&
-        (latest == null || progressUpdatedAt!.isAfter(latest))) {
-      latest = progressUpdatedAt;
     }
     return latest;
   }
@@ -229,20 +233,37 @@ class LibraryStorage {
     return dir;
   }
 
+  Future<StoredBook?> _readManifest(File manifest) async {
+    if (!manifest.existsSync()) return null;
+    try {
+      final mtime = manifest.lastModifiedSync().toUtc();
+      final j = jsonDecode(await manifest.readAsString())
+          as Map<String, dynamic>;
+      final book = StoredBook.fromJson(j);
+      if (book.progressUpdatedAt == null && book.hasLegacyProgress) {
+        final migratedStamp = truncateToUtcMillis(book.lastPlayedAt ?? mtime);
+        final migrated = book.copyWith(progressUpdatedAt: migratedStamp);
+        try {
+          await save(migrated);
+        } catch (_) {
+          // Best effort: keep the migrated stamp in memory even if disk is read-only.
+        }
+        return migrated;
+      }
+      return book;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<List<StoredBook>> loadAll() async {
     final root = await _ensureRoot();
     final out = <StoredBook>[];
     for (final entity in root.listSync()) {
       if (entity is! Directory) continue;
       final manifest = File('${entity.path}/book.json');
-      if (!manifest.existsSync()) continue;
-      try {
-        final j = jsonDecode(await manifest.readAsString())
-            as Map<String, dynamic>;
-        out.add(StoredBook.fromJson(j));
-      } catch (_) {
-        // Corrupt manifest — skip rather than crash the library load.
-      }
+      final book = await _readManifest(manifest);
+      if (book != null) out.add(book);
     }
     out.sort((a, b) => b.addedAt.compareTo(a.addedAt));
     return out;
@@ -258,14 +279,7 @@ class LibraryStorage {
   Future<StoredBook?> find(String id) async {
     final dir = await bookDir(id);
     final manifest = File('${dir.path}/book.json');
-    if (!manifest.existsSync()) return null;
-    try {
-      final j = jsonDecode(await manifest.readAsString())
-          as Map<String, dynamic>;
-      return StoredBook.fromJson(j);
-    } catch (_) {
-      return null;
-    }
+    return _readManifest(manifest);
   }
 
   Future<void> delete(String id) async {

@@ -328,7 +328,7 @@ void main() {
       );
       expect(
         segmentPositionForGlobalWord(segments, 999),
-        (segmentIndex: 3, wordIndex: 2),
+        (segmentIndex: 3, wordIndex: 3),
       );
     });
   });

@@ -234,21 +234,22 @@ class AlignmentService {
   }
 
   /// Builds the portable [SyncBackupProgress] payload for [book], or returns
-  /// `null` when the book has no reading or listening progress yet.
+  /// `null` when the book has no text words or no recorded reading/listening
+  /// progress timestamp.
+  ///
+  /// Never fabricates a timestamp from `lastOpenedAt` or `DateTime.now()`.
   static SyncBackupProgress? buildSyncBackupProgress(
     StoredBook book, {
     DateTime Function()? clock,
   }) {
-    final hasExplicitUpdate = book.progressUpdatedAt != null;
-    final hasLegacyProgress =
-        book.currentSegmentIndex > 0 ||
-        book.currentPageInChapter > 0 ||
-        (book.currentWordIndex ?? 0) > 0 ||
-        (book.currentGlobalWordIndex ?? 0) > 0 ||
-        (book.currentAudioSeconds ?? 0) > 0;
-    if (!hasExplicitUpdate && !hasLegacyProgress) return null;
+    final rawStamp =
+        book.progressUpdatedAt ??
+        (book.hasLegacyProgress ? book.lastPlayedAt : null);
+    if (rawStamp == null) return null;
 
     final totalWords = book.totalWordCount ?? countBookWords(book.segments);
+    if (totalWords <= 0) return null;
+
     final rawWord =
         book.currentGlobalWordIndex ??
         globalWordIndexFor(
@@ -256,26 +257,19 @@ class AlignmentService {
           segmentIndex: book.currentSegmentIndex,
           wordIndex: book.currentWordIndex ?? 0,
         );
-    final clampedWord = totalWords > 0 ? rawWord.clamp(0, totalWords) : 0;
-    final percent =
-        computeReadingPercent(
-          globalWordIndex: clampedWord,
-          totalWordCount: totalWords,
-          currentPage: book.currentPageInChapter,
-          totalPages: book.totalPageCount,
-        ) ??
-        0;
+    final clampedWord = rawWord.clamp(0, totalWords);
+    final percent = computeReadingPercent(
+      globalWordIndex: clampedWord,
+      totalWordCount: totalWords,
+    );
+    if (percent == null) return null;
+
     final rawAudio = book.currentAudioSeconds;
     final audioSeconds =
         (rawAudio != null && rawAudio.isFinite && rawAudio >= 0)
         ? rawAudio
         : null;
-    final updatedAt = truncateToUtcMillis(
-      book.progressUpdatedAt ??
-          book.lastPlayedAt ??
-          book.lastOpenedAt ??
-          (clock ?? DateTime.now)(),
-    );
+    final updatedAt = truncateToUtcMillis(rawStamp);
     return SyncBackupProgress(
       wordIndex: clampedWord,
       audioSeconds: audioSeconds,
@@ -380,6 +374,7 @@ class AlignmentService {
       bool transcriptCacheFailed,
       SyncBackupProgress? progress,
       bool matchesBook,
+      double audioDurationSeconds,
     })
   >
   importSyncBackup(
@@ -408,6 +403,7 @@ class AlignmentService {
       bool transcriptCacheFailed,
       SyncBackupProgress? progress,
       bool matchesBook,
+      double audioDurationSeconds,
     })
   >
   _importSyncBackupInIsolate({
@@ -514,6 +510,7 @@ class AlignmentService {
       transcriptCacheFailed: transcriptCacheFailed,
       progress: backup.progress,
       matchesBook: matchesBook,
+      audioDurationSeconds: backup.audio.durationSeconds,
     );
   });
 

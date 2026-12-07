@@ -51,6 +51,35 @@ enum SyncProgressOutcome {
   skippedBookMismatch,
 }
 
+/// Formats the user-visible notice for a completed sync backup restore using
+/// the exact shared Apple/Flutter strings. Lines never replace each other.
+String formatSyncBackupRestoreNotice({
+  required bool transcriptCacheFailed,
+  required SyncProgressOutcome progressOutcome,
+  String? annotationNotice,
+}) {
+  final lines = <String>[
+    transcriptCacheFailed
+        ? 'Sync restored. The transcript could not be cached.'
+        : 'Sync backup restored.',
+  ];
+  switch (progressOutcome) {
+    case SyncProgressOutcome.keptLocalNewer:
+      lines.add('Kept your place on this device, it was newer');
+    case SyncProgressOutcome.appliedEarlier:
+      lines.add('A newer backup restored an earlier place');
+    case SyncProgressOutcome.none:
+    case SyncProgressOutcome.applied:
+    case SyncProgressOutcome.unchanged:
+    case SyncProgressOutcome.skippedBookMismatch:
+      break;
+  }
+  if (annotationNotice != null && annotationNotice.isNotEmpty) {
+    lines.add(annotationNotice);
+  }
+  return lines.join('\n');
+}
+
 /// Route-independent terminal result emitted by [LibraryStore.alignmentOutcomes]
 /// when an alignment job finishes, fails, or is cancelled.
 @immutable
@@ -312,6 +341,7 @@ class LibraryStore extends ChangeNotifier {
   final Map<String, Completer<void>> _audioOperations = {};
   final Map<String, Future<void>> _bookWrites = {};
   final Map<String, int> _progressEpochs = {};
+  final Map<String, int> _audioProgressEpochs = {};
   final DateTime Function() _clock;
   bool _pendingPostFrameNotify = false;
   final AndroidForegroundTaskClient? _foregroundTaskClient;
@@ -422,6 +452,16 @@ class LibraryStore extends ChangeNotifier {
 
   void _bumpProgressEpoch(String bookId) {
     _progressEpochs[bookId] = (_progressEpochs[bookId] ?? 0) + 1;
+  }
+
+  /// Monotonic per-book epoch incremented only when an authoritative external
+  /// restore updates the audiobook playhead (`audioSeconds != null`). Used by
+  /// [AudioCoordinator] so text-only restores never disturb playback while
+  /// audio restores always re-seek and reject stale pre-seek playhead saves.
+  int audioProgressEpochFor(String bookId) => _audioProgressEpochs[bookId] ?? 0;
+
+  void _bumpAudioProgressEpoch(String bookId) {
+    _audioProgressEpochs[bookId] = (_audioProgressEpochs[bookId] ?? 0) + 1;
   }
 
   /// Waits for all in-flight serialized per-book disk writes to finish
@@ -1170,6 +1210,7 @@ class LibraryStore extends ChangeNotifier {
       AlignmentMap map,
       bool transcriptCacheFailed,
       SyncProgressOutcome progressOutcome,
+      double? restoredAudioSeconds,
     })
   >
   importSyncBackup(
@@ -1185,6 +1226,7 @@ class LibraryStore extends ChangeNotifier {
     );
     var outcome = SyncProgressOutcome.none;
     var appliedProgress = false;
+    double? appliedAudioSeconds;
     final StoredBook updated;
     try {
       updated = await _updateBook(
@@ -1204,8 +1246,10 @@ class LibraryStore extends ChangeNotifier {
           }
           final backupMs =
               backupProgress.updatedAt.toUtc().millisecondsSinceEpoch;
-          final localMs =
-              latest.progressUpdatedAt?.toUtc().millisecondsSinceEpoch;
+          final localDate =
+              latest.progressUpdatedAt ??
+              (latest.hasLegacyProgress ? latest.lastPlayedAt : null);
+          final localMs = localDate?.toUtc().millisecondsSinceEpoch;
           if (localMs != null && backupMs == localMs) {
             outcome = SyncProgressOutcome.unchanged;
             return next;
@@ -1233,26 +1277,41 @@ class LibraryStore extends ChangeNotifier {
                     )
                   : 0);
           final prevAudio = latest.currentAudioSeconds;
+          final maxDuration =
+              (attachedDurationSeconds != null &&
+                  attachedDurationSeconds.isFinite &&
+                  attachedDurationSeconds > 0)
+              ? attachedDurationSeconds
+              : (restored.audioDurationSeconds.isFinite &&
+                    restored.audioDurationSeconds > 0
+                ? restored.audioDurationSeconds
+                : null);
+          final rawRestoredAudio = backupProgress.audioSeconds;
+          final restoredAudio =
+              rawRestoredAudio == null
+                  ? null
+                  : (maxDuration != null && rawRestoredAudio > maxDuration
+                      ? maxDuration
+                      : rawRestoredAudio);
           final textMovedBackwards = clampedGlobal < prevGlobalWord;
           final audioMovedBackwards =
               prevAudio != null &&
-              prevAudio > 0.001 &&
-              (backupProgress.audioSeconds == null ||
-                  backupProgress.audioSeconds! < prevAudio - 0.001);
+              restoredAudio != null &&
+              restoredAudio < prevAudio - 0.001;
           outcome = (textMovedBackwards || audioMovedBackwards)
               ? SyncProgressOutcome.appliedEarlier
               : SyncProgressOutcome.applied;
 
           final appliedAt = truncateToUtcMillis(backupProgress.updatedAt);
           appliedProgress = true;
+          appliedAudioSeconds = restoredAudio;
           next = next.copyWith(
             currentSegmentIndex: mapped.segmentIndex,
             currentPageInChapter: 0,
             currentWordIndex: mapped.wordIndex,
             currentGlobalWordIndex: clampedGlobal,
             totalWordCount: totalWords,
-            currentAudioSeconds: backupProgress.audioSeconds,
-            clearCurrentAudioSeconds: backupProgress.audioSeconds == null,
+            currentAudioSeconds: restoredAudio,
             progressUpdatedAt: appliedAt,
             lastOpenedAt: latest.lastOpenedAt ?? appliedAt,
           );
@@ -1262,6 +1321,9 @@ class LibraryStore extends ChangeNotifier {
         skipSaveIfIdentical: true,
         onCommitted: () {
           if (appliedProgress) _bumpProgressEpoch(current.id);
+          if (appliedAudioSeconds != null) {
+            _bumpAudioProgressEpoch(current.id);
+          }
         },
       );
     } catch (_) {
@@ -1278,6 +1340,7 @@ class LibraryStore extends ChangeNotifier {
       map: restored.map,
       transcriptCacheFailed: restored.transcriptCacheFailed,
       progressOutcome: outcome,
+      restoredAudioSeconds: appliedAudioSeconds,
     );
   });
 
@@ -1972,6 +2035,7 @@ class LibraryStore extends ChangeNotifier {
   /// flushes it to disk without starting an extra disk write during `initState`.
   Future<void> markBookOpened(
     StoredBook book, {
+    int? wordIndex,
     int? globalWordIndex,
     int? totalWordCount,
     int? totalPageCount,
@@ -1981,7 +2045,12 @@ class LibraryStore extends ChangeNotifier {
   }) async {
     StoredBook apply(StoredBook latest) {
       final opened = (openedAt ?? _clock()).toUtc();
-      final nextWord = latest.currentWordIndex ?? 0;
+      final nextWord =
+          wordIndex ??
+          latest.currentWordIndex ??
+          (latest.currentSegmentIndex == 0 && latest.currentPageInChapter == 0
+              ? 0
+              : null);
       final computedTotal =
           totalWordCount ??
           latest.totalWordCount ??
@@ -1989,11 +2058,13 @@ class LibraryStore extends ChangeNotifier {
       final computedGlobal =
           globalWordIndex ??
           latest.currentGlobalWordIndex ??
-          globalWordIndexFor(
-            latest.segments,
-            segmentIndex: latest.currentSegmentIndex,
-            wordIndex: nextWord,
-          );
+          (nextWord != null
+              ? globalWordIndexFor(
+                  latest.segments,
+                  segmentIndex: latest.currentSegmentIndex,
+                  wordIndex: nextWord,
+                )
+              : null);
       return latest.copyWith(
         currentWordIndex: nextWord,
         currentGlobalWordIndex: computedGlobal,
@@ -2039,12 +2110,14 @@ class LibraryStore extends ChangeNotifier {
     bool notify = false,
     DateTime? now,
     int? expectedProgressEpoch,
+    int? expectedAudioProgressEpoch,
   }) async {
     final book = bookById(bookId);
     if (book == null) return;
     await _updateProgressBook(
       book,
       expectedProgressEpoch: expectedProgressEpoch,
+      expectedAudioProgressEpoch: expectedAudioProgressEpoch,
       (latest) {
         final prevAudio = latest.currentAudioSeconds;
         final audioChanged = prevAudio == null
@@ -2094,12 +2167,20 @@ class LibraryStore extends ChangeNotifier {
             ? null
             : (wordIndex ?? latest.currentWordIndex);
 
-        final prevEffectiveWord = latest.currentWordIndex ?? 0;
+        final resolvedTotalWords =
+            totalWordCount ??
+            latest.totalWordCount ??
+            countBookWords(latest.segments);
         final nextEffectiveWord = nextWord ?? 0;
-        final textPlaceChanged =
-            nextSeg != latest.currentSegmentIndex ||
-            nextPage != latest.currentPageInChapter ||
-            nextEffectiveWord != prevEffectiveWord;
+        final hasWordAnchor =
+            resolvedTotalWords > 0 &&
+            latest.currentWordIndex != null &&
+            nextWord != null;
+        final textPlaceChanged = hasWordAnchor
+            ? (nextSeg != latest.currentSegmentIndex ||
+                  nextWord != latest.currentWordIndex)
+            : (nextSeg != latest.currentSegmentIndex ||
+                  nextPage != latest.currentPageInChapter);
 
         final prevAudio = latest.currentAudioSeconds;
         double? nextAudio = prevAudio;
@@ -2117,10 +2198,6 @@ class LibraryStore extends ChangeNotifier {
         }
 
         final placeChanged = textPlaceChanged || audioPlaceChanged;
-        final resolvedTotalWords =
-            totalWordCount ??
-            latest.totalWordCount ??
-            countBookWords(latest.segments);
         final resolvedGlobalWord =
             globalWordIndex ??
             ((segmentIndex != null ||
@@ -2161,21 +2238,25 @@ class LibraryStore extends ChangeNotifier {
     StoredBook book,
     StoredBook Function(StoredBook) update, {
     int? expectedProgressEpoch,
+    int? expectedAudioProgressEpoch,
     required _ProgressNotifyMode notifyMode,
   }) async {
+    bool epochsMatch() =>
+        (expectedProgressEpoch == null ||
+            expectedProgressEpoch == progressEpochFor(book.id)) &&
+        (expectedAudioProgressEpoch == null ||
+            expectedAudioProgressEpoch == audioProgressEpochFor(book.id));
+
     final canApplyOptimistically = !_audioOperations.containsKey(book.id);
-    StoredBook? optimisticSnapshot;
+    var appliedOptimistically = false;
     if (canApplyOptimistically) {
-      if (expectedProgressEpoch != null &&
-          expectedProgressEpoch != progressEpochFor(book.id)) {
-        return;
-      }
+      if (!epochsMatch()) return;
       final index = _books.indexWhere((entry) => entry.id == book.id);
       if (index < 0) return;
       final before = _books[index];
       final updated = update(before);
       _books[index] = updated;
-      optimisticSnapshot = updated;
+      appliedOptimistically = true;
       final shouldNotify =
           notifyMode == _ProgressNotifyMode.alwaysCatalog ||
           (notifyMode == _ProgressNotifyMode.onLibraryChange &&
@@ -2189,14 +2270,14 @@ class LibraryStore extends ChangeNotifier {
     }
 
     await _queueBookWrite(book.id, () async {
-      if (expectedProgressEpoch != null &&
-          expectedProgressEpoch != progressEpochFor(book.id)) {
-        return;
-      }
+      if (!epochsMatch()) return;
       final index = _books.indexWhere((entry) => entry.id == book.id);
       if (index < 0) return;
-      if (optimisticSnapshot != null) {
-        await storage.save(optimisticSnapshot);
+      if (appliedOptimistically) {
+        // Save the live `_books[index]` rather than a pre-await snapshot so
+        // metadata committed concurrently by `_updateBook` (e.g. alignmentPath)
+        // is never overwritten with a stale copy on disk.
+        await storage.save(_books[index]);
         return;
       }
       final before = _books[index];
@@ -2204,11 +2285,13 @@ class LibraryStore extends ChangeNotifier {
       await storage.save(updated);
       final currentIndex = _books.indexWhere((entry) => entry.id == book.id);
       if (currentIndex >= 0) {
-        _books[currentIndex] = updated;
+        final live = _books[currentIndex];
+        final committed = identical(live, before) ? updated : update(live);
+        _books[currentIndex] = committed;
         final shouldNotify =
             notifyMode == _ProgressNotifyMode.alwaysCatalog ||
             (notifyMode == _ProgressNotifyMode.onLibraryChange &&
-                _libraryCardStateChanged(before, updated));
+                _libraryCardStateChanged(before, committed));
         if (notifyMode == _ProgressNotifyMode.alwaysCatalog) {
           _catalogRevision++;
         }
@@ -2236,13 +2319,18 @@ class LibraryStore extends ChangeNotifier {
     }
     onCommitted?.call();
     final currentIndex = _books.indexWhere((entry) => entry.id == book.id);
+    var committed = updated;
     if (currentIndex >= 0) {
-      _books[currentIndex] = updated;
+      final live = _books[currentIndex];
+      // Preserve any optimistic progress fields written while `storage.save`
+      // was awaited by re-applying this metadata update on top of `live`.
+      committed = identical(live, previous) ? updated : update(live);
+      _books[currentIndex] = committed;
       if (notify) _catalogRevision++;
       if (alignmentChanged) _alignmentRevision++;
     }
     if (notify && !_disposed) _notifyListenersSafely();
-    return updated;
+    return committed;
   });
 
   Future<T> _queueBookWrite<T>(
