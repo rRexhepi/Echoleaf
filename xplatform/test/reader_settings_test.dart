@@ -1816,17 +1816,23 @@ void main() {
             theme: buildTheme(Brightness.light).copyWith(
               platform: TargetPlatform.android,
             ),
-            home: const MediaQuery(
-              data: MediaQueryData(
-                size: Size(320, 844),
-                textScaler: TextScaler.linear(2.5),
+            // Apply 2.5x + bold at MaterialApp.builder so root-overlay
+            // showDialog routes inherit the exact same scale and bold setting.
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: const TextScaler.linear(2.5),
                 boldText: true,
               ),
-              child: Scaffold(
-                body: CustomThemeEditorSheet(
-                  initialColors: CustomReaderThemeColors.defaultColors,
-                  font: ReaderFont.literata,
+              child: child!,
+            ),
+            home: const Scaffold(
+              body: CustomThemeEditorSheet(
+                initialColors: CustomReaderThemeColors(
+                  page: Color(0xFFF4EFE6),
+                  text: Color(0xFF1F1A14),
+                  accent: Color(0xFF31728A),
                 ),
+                font: ReaderFont.literata,
               ),
             ),
           ),
@@ -1842,6 +1848,23 @@ void main() {
           find.byKey(const ValueKey<String>('custom_theme_title')),
         );
         expect(titleRect.width, greaterThan(200));
+
+        // Accent override row shows interactive Auto button with no dead
+        // trailing chevron beside it at 320 px / 2.5x bold.
+        final accentRow = find.byKey(
+          const ValueKey<String>('custom_theme_pick_accent'),
+        );
+        expect(
+          find.byKey(const ValueKey<String>('custom_theme_accent_auto')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: accentRow,
+            matching: find.byIcon(Icons.chevron_right),
+          ),
+          findsNothing,
+        );
 
         // Start from uses a wrapping layout (no horizontal scroll) so mouse
         // and keyboard users can reach all 11 built-in presets.
@@ -1887,27 +1910,35 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(tester.takeException(), isNull);
-        expect(
-          find.byKey(const ValueKey<String>('custom_color_picker_dialog')),
-          findsOneWidget,
+        final dialogFinder = find.byKey(
+          const ValueKey<String>('custom_color_picker_dialog'),
         );
+        expect(dialogFinder, findsOneWidget);
+
+        // Verify the root-overlay dialog genuinely sees 2.5x text scale + bold.
+        final dialogContext = tester.element(dialogFinder);
+        expect(MediaQuery.textScalerOf(dialogContext).scale(10), 25.0);
+        expect(MediaQuery.boldTextOf(dialogContext), isTrue);
 
         // RGB channel labels and numeric values stay on single lines without
-        // splitting or clipping.
-        for (final channelLabel in const ['Red', 'Green', 'Blue']) {
-          final finder = find.text(channelLabel);
-          expect(finder, findsOneWidget);
+        // splitting or clipping under real 2.5x bold scaling.
+        for (final token in const ['Red', 'Green', 'Blue', '244', '239', '230']) {
+          final finder = find.descendant(
+            of: dialogFinder,
+            matching: find.text(token),
+          );
+          expect(finder, findsOneWidget, reason: 'missing "$token"');
           final paragraph = tester.renderObject<RenderParagraph>(finder);
           final boxes = paragraph.getBoxesForSelection(
-            TextSelection(baseOffset: 0, extentOffset: channelLabel.length),
+            TextSelection(baseOffset: 0, extentOffset: token.length),
           );
-          expect(boxes, isNotEmpty);
+          expect(boxes, isNotEmpty, reason: 'no boxes for "$token"');
           final firstTop = boxes.first.top;
           for (final box in boxes) {
             expect(
               (box.top - firstTop).abs(),
               lessThan(2.0),
-              reason: 'RGB label "$channelLabel" split across lines',
+              reason: 'RGB token "$token" split across lines at 2.5x bold',
             );
           }
         }

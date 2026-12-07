@@ -201,6 +201,7 @@ class _MaterialRgbColorDialogState extends State<_MaterialRgbColorDialog> {
 
     return AlertDialog(
       key: const ValueKey<String>('custom_color_picker_dialog'),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       backgroundColor: palette.background,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
@@ -402,19 +403,20 @@ class _RgbChannelSlider extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 2,
             children: [
-              Expanded(
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    color: palette.muted,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                  ),
+              Text(
+                label,
+                style: TextStyle(
+                  color: palette.muted,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
-              const SizedBox(width: 8),
               Text(
                 '$value',
                 textAlign: TextAlign.end,
@@ -1160,17 +1162,11 @@ class _ColorPickerRow extends StatelessWidget {
                 ),
               ),
             ),
-            if (trailingAction != null) ...[
-              trailingAction!,
+            if (trailingAction != null)
               Padding(
-                padding: const EdgeInsets.only(right: 10),
-                child: Icon(
-                  Icons.chevron_right,
-                  size: 18,
-                  color: palette.muted,
-                ),
+                padding: const EdgeInsets.only(right: 6),
+                child: trailingAction!,
               ),
-            ],
           ],
         ),
       ),
