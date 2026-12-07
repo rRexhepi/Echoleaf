@@ -8,54 +8,152 @@ import 'custom_theme_editor.dart';
 import 'reader_settings.dart';
 import 'reader_theme.dart';
 
-/// Opens the `Aa` reading-settings bottom sheet backed by
-/// [activeReaderSettings] and persisted via [SharedPreferences].
+/// Named built-in reading themes shown in the 4-column preset grid (exact
+/// shared fixture order, excluding [ReaderTheme.custom] which has its own
+/// full-width row below the grid).
+const List<ReaderTheme> kNamedReaderThemePresets = [
+  ReaderTheme.paper,
+  ReaderTheme.white,
+  ReaderTheme.sepia,
+  ReaderTheme.sage,
+  ReaderTheme.mist,
+  ReaderTheme.blush,
+  ReaderTheme.slate,
+  ReaderTheme.midnight,
+  ReaderTheme.amberNight,
+  ReaderTheme.dark,
+  ReaderTheme.black,
+  ReaderTheme.system,
+];
+
+/// Opens the `Aa` reading-settings surface backed by [activeReaderSettings]
+/// and [activeReaderSettingsTab], persisted via [SharedPreferences].
+///
+/// - On compact/wide phones ([isCompactReaderContext]): opens a roughly
+///   half-height modal bottom sheet that expands and scrolls at large text
+///   sizes.
+/// - On tablets and desktop (iPad, Catalyst, Windows, Linux): opens a
+///   top-right `Aa`-associated popover keeping the book visible without
+///   changing page layout.
 Future<void> showReaderSettingsSheet(
   BuildContext context, {
   ValueNotifier<ReaderSettings>? settingsNotifier,
+  ValueNotifier<ReaderSettingsTab>? tabNotifier,
   SharedPreferences? prefs,
   ReaderColorPickerCallback? colorPicker,
 }) {
-  return showModalBottomSheet<void>(
+  final isPhoneSheet = isCompactReaderContext(context);
+  if (isPhoneSheet) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: const Color.fromRGBO(0, 0, 0, 0.22),
+      builder: (sheetContext) => ReaderSettingsSheet(
+        settingsNotifier: settingsNotifier,
+        tabNotifier: tabNotifier,
+        prefs: prefs,
+        colorPicker: colorPicker,
+        isPopover: false,
+      ),
+    );
+  }
+
+  return showGeneralDialog<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: Colors.transparent,
-    barrierColor: const Color.fromRGBO(0, 0, 0, 0.22),
-    builder: (sheetContext) => ReaderSettingsSheet(
-      settingsNotifier: settingsNotifier,
-      prefs: prefs,
-      colorPicker: colorPicker,
-    ),
+    barrierDismissible: true,
+    barrierLabel: 'Dismiss reading settings',
+    barrierColor: const Color.fromRGBO(0, 0, 0, 0.14),
+    transitionDuration: const Duration(milliseconds: 160),
+    pageBuilder: (dialogContext, animation, secondaryAnimation) {
+      final media = MediaQuery.of(dialogContext);
+      final topInset = media.padding.top;
+      final bottomInset = media.padding.bottom;
+      final topOffset = topInset + 56.0;
+      final maxPopoverWidth = math.min(
+        396.0,
+        math.max(260.0, media.size.width - 32.0),
+      );
+      final maxPopoverHeight = math.max(
+        220.0,
+        media.size.height - topOffset - bottomInset - 16.0,
+      );
+      return SafeArea(
+        top: false,
+        bottom: false,
+        child: Align(
+          alignment: Alignment.topRight,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              topOffset,
+              16,
+              bottomInset + 16,
+            ),
+            child: ConstrainedBox(
+              key: const ValueKey<String>('reader_settings_popover_container'),
+              constraints: BoxConstraints(
+                maxWidth: maxPopoverWidth,
+                maxHeight: maxPopoverHeight,
+              ),
+              child: ReaderSettingsSheet(
+                settingsNotifier: settingsNotifier,
+                tabNotifier: tabNotifier,
+                prefs: prefs,
+                colorPicker: colorPicker,
+                isPopover: true,
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+    transitionBuilder: (context, animation, secondaryAnimation, child) {
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: Curves.easeOutCubic,
+      );
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
+          alignment: Alignment.topRight,
+          child: child,
+        ),
+      );
+    },
   );
 }
 
-/// Modal `Aa` sheet for reader theme, bundled typeface, point size, line
-/// spacing, margins, and layout toggles.
+/// Tabbed `Aa` Reading settings sheet / popover for themes, fonts, point size,
+/// line spacing, margins, and layout toggles.
 ///
 /// Chrome labels and controls retain the system UI font; only reading-face
-/// previews (`Aa` swatches, font cards, size `A` icons) use the bundled reading
-/// fonts.
+/// previews (`Aa` swatches and font cards) use the bundled reading fonts.
 class ReaderSettingsSheet extends StatelessWidget {
   final ValueNotifier<ReaderSettings>? settingsNotifier;
+  final ValueNotifier<ReaderSettingsTab>? tabNotifier;
   final SharedPreferences? prefs;
   final ReaderColorPickerCallback? colorPicker;
+  final bool isPopover;
+  final VoidCallback? onClose;
 
   const ReaderSettingsSheet({
     super.key,
     this.settingsNotifier,
+    this.tabNotifier,
     this.prefs,
     this.colorPicker,
+    this.isPopover = false,
+    this.onClose,
   });
 
   ValueNotifier<ReaderSettings> get _notifier =>
       settingsNotifier ?? activeReaderSettings;
 
-  void _preview(ReaderSettings next) {
-    final notifier = _notifier;
-    if (notifier.value == next) return;
-    notifier.value = next;
-  }
+  ValueNotifier<ReaderSettingsTab> get _tabNotifier =>
+      tabNotifier ?? activeReaderSettingsTab;
 
   void _commit(ReaderSettings next, {bool forcePersist = false}) {
     final notifier = _notifier;
@@ -65,6 +163,19 @@ class ReaderSettingsSheet extends StatelessWidget {
     } else {
       notifier.value = next;
       unawaited(enqueueReaderSettingsSave(next, prefs: prefs));
+    }
+  }
+
+  void _selectTab(ReaderSettingsTab tab) {
+    final notifier = _tabNotifier;
+    if (notifier.value == tab) return;
+    if (identical(notifier, activeReaderSettingsTab)) {
+      unawaited(updateReaderSettingsTab(tab, prefs: prefs));
+    } else {
+      notifier.value = tab;
+      if (prefs != null) {
+        unawaited(saveReaderSettingsTab(prefs!, tab));
+      }
     }
   }
 
@@ -92,7 +203,11 @@ class ReaderSettingsSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final platformBrightness = MediaQuery.platformBrightnessOf(context);
     final compact = isCompactReaderContext(context);
-    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final media = MediaQuery.of(context);
+    final bottomInset = isPopover ? 0.0 : media.padding.bottom;
+    final maxSheetHeight = isPopover
+        ? double.infinity
+        : math.max(320.0, (media.size.height - media.padding.top) * 0.90);
 
     return ValueListenableBuilder<ReaderSettings>(
       valueListenable: _notifier,
@@ -100,22 +215,23 @@ class ReaderSettingsSheet extends StatelessWidget {
         final palette = settings.resolvePalette(platformBrightness);
         final effectiveSize = settings.fontSize(compact: compact);
 
-        return Theme(
-          data: buildReaderThemeData(
-            palette,
-            platform: Theme.of(context).platform,
-          ),
-          child: Align(
-            alignment: Alignment.bottomCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480),
-            child: Material(
+        return ValueListenableBuilder<ReaderSettingsTab>(
+          valueListenable: _tabNotifier,
+          builder: (context, activeTab, _) {
+            final borderRadius = isPopover
+                ? BorderRadius.circular(18)
+                : const BorderRadius.vertical(top: Radius.circular(22));
+
+            Widget sheetSurface = Material(
               key: const ValueKey<String>('reader_settings_sheet_surface'),
               color: palette.background,
-              elevation: 16,
-              shadowColor: const Color.fromRGBO(0, 0, 0, 0.18),
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(22),
+              elevation: isPopover ? 14 : 16,
+              shadowColor: const Color.fromRGBO(0, 0, 0, 0.24),
+              shape: RoundedRectangleBorder(
+                borderRadius: borderRadius,
+                side: isPopover
+                    ? BorderSide(color: palette.line)
+                    : BorderSide.none,
               ),
               clipBehavior: Clip.antiAlias,
               child: DefaultTextStyle.merge(
@@ -123,250 +239,582 @@ class ReaderSettingsSheet extends StatelessWidget {
                   color: palette.ink,
                   fontSize: 14,
                 ),
-                child: SingleChildScrollView(
-                  padding: EdgeInsets.fromLTRB(
-                    22,
-                    10,
-                    22,
-                    24 + bottomInset,
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!isPopover)
                       Center(
                         child: Container(
                           width: 38,
-                          height: 5,
-                          margin: const EdgeInsets.only(bottom: 12),
+                          height: 4,
+                          margin: const EdgeInsets.only(top: 10, bottom: 4),
                           decoration: BoxDecoration(
                             color: palette.line,
-                            borderRadius: BorderRadius.circular(3),
+                            borderRadius: BorderRadius.circular(2),
                           ),
                         ),
                       ),
-                      _SectionHeading(
-                        'Theme',
-                        palette: palette,
-                        topMargin: 4,
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        16,
+                        isPopover ? 10 : 2,
+                        8,
+                        4,
                       ),
-                      _ThemeSwatchRow(
-                        selected: settings.theme,
-                        customColors: settings.customColors,
-                        hasSavedCustomColors: settings.hasSavedCustomColors,
-                        fontFamily: settings.font.family,
-                        fontFamilyFallback: settings.font.fallbackFamilies,
+                      child: _SettingsHeaderRow(
+                        size: effectiveSize,
                         palette: palette,
-                        platformBrightness: platformBrightness,
-                        onSelected: (theme) {
-                          if (theme == ReaderTheme.custom) {
-                            unawaited(
+                        onSizeChanged: (nextSize) => _commit(
+                          settings.copyWith(size: nextSize),
+                          forcePersist: true,
+                        ),
+                        onClose:
+                            onClose ?? () => Navigator.of(context).maybePop(),
+                      ),
+                    ),
+                    _SettingsTabStrip(
+                      selected: activeTab,
+                      palette: palette,
+                      onSelected: _selectTab,
+                    ),
+                    Flexible(
+                      fit: FlexFit.loose,
+                      child: SingleChildScrollView(
+                        key: const ValueKey<String>(
+                          'reader_settings_tab_body_scroll',
+                        ),
+                        padding: EdgeInsets.fromLTRB(
+                          16,
+                          12,
+                          16,
+                          12 + bottomInset,
+                        ),
+                        child: switch (activeTab) {
+                          ReaderSettingsTab.themes => _ThemesTabBody(
+                            settings: settings,
+                            palette: palette,
+                            platformBrightness: platformBrightness,
+                            onSelectPreset: (theme) =>
+                                _commit(settings.copyWith(theme: theme)),
+                            onTapCustom: () {
+                              if (settings.hasSavedCustomColors) {
+                                _commit(
+                                  settings.copyWith(theme: ReaderTheme.custom),
+                                );
+                              } else {
+                                unawaited(
+                                  _openCustomThemeEditor(
+                                    context,
+                                    settings,
+                                    compact: compact,
+                                  ),
+                                );
+                              }
+                            },
+                            onEditCustom: () => unawaited(
                               _openCustomThemeEditor(
                                 context,
                                 settings,
                                 compact: compact,
                               ),
-                            );
-                          } else {
-                            _commit(settings.copyWith(theme: theme));
-                          }
+                            ),
+                          ),
+                          ReaderSettingsTab.text => _TextTabBody(
+                            settings: settings,
+                            palette: palette,
+                            onSelectFont: (font) =>
+                                _commit(settings.copyWith(font: font)),
+                            onSelectLineSpacing: (spacing) => _commit(
+                              settings.copyWith(lineSpacing: spacing),
+                            ),
+                          ),
+                          ReaderSettingsTab.layout => _LayoutTabBody(
+                            settings: settings,
+                            palette: palette,
+                            onSelectMargins: (margins) =>
+                                _commit(settings.copyWith(margins: margins)),
+                            onToggleJustify: (v) =>
+                                _commit(settings.copyWith(justify: v)),
+                            onToggleIndent: (v) =>
+                                _commit(settings.copyWith(indent: v)),
+                            onToggleDropCap: (v) =>
+                                _commit(settings.copyWith(dropCap: v)),
+                            onToggleScroll: (v) =>
+                                _commit(settings.copyWith(scroll: v)),
+                          ),
                         },
                       ),
-                      _SectionHeading('Font', palette: palette),
-                      _FontGrid(
-                        selected: settings.font,
-                        palette: palette,
-                        onSelected: (font) =>
-                            _commit(settings.copyWith(font: font)),
-                      ),
-                      _SectionHeading(
-                        'Size',
-                        palette: palette,
-                        trailing: '${effectiveSize.round()} pt',
-                      ),
-                      _SizeControl(
-                        size: effectiveSize,
-                        fontFamily: settings.font.family,
-                        fontFamilyFallback: settings.font.fallbackFamilies,
-                        palette: palette,
-                        onPreviewChanged: (nextSize) =>
-                            _preview(settings.copyWith(size: nextSize)),
-                        onCommitted: (nextSize) => _commit(
-                          settings.copyWith(size: nextSize),
-                          forcePersist: true,
-                        ),
-                      ),
-                      LayoutBuilder(
-                        builder: (context, constraints) {
-                          final textScale =
-                              MediaQuery.textScalerOf(context).scale(13) / 13.0;
-                          final lineSpacingSection = Column(
-                            key: const ValueKey<String>(
-                              'reader_line_spacing_section',
-                            ),
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              _SectionHeading(
-                                'Line spacing',
-                                palette: palette,
-                              ),
-                              _SegmentedRow<double>(
-                                values: ReaderSettings.lineSpacingOptions,
-                                selected: settings.lineSpacing,
-                                labelOf: (v) => v.toStringAsFixed(1),
-                                palette: palette,
-                                onSelected: (v) => _commit(
-                                  settings.copyWith(lineSpacing: v),
-                                ),
-                              ),
-                            ],
-                          );
-                          final marginsSection = Column(
-                            key: const ValueKey<String>(
-                              'reader_margins_section',
-                            ),
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              _SectionHeading('Margins', palette: palette),
-                              _SegmentedRow<ReaderMargins>(
-                                values: ReaderMargins.values,
-                                selected: settings.margins,
-                                labelOf: (m) => m.label,
-                                palette: palette,
-                                onSelected: (m) =>
-                                    _commit(settings.copyWith(margins: m)),
-                              ),
-                            ],
-                          );
-                          if (constraints.maxWidth <
-                              310 * textScale.clamp(1.0, 2.5)) {
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [lineSpacingSection, marginsSection],
-                            );
-                          }
-                          return Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(child: lineSpacingSection),
-                              const SizedBox(width: 14),
-                              Expanded(child: marginsSection),
-                            ],
-                          );
-                        },
-                      ),
-                      _SectionHeading('Layout', palette: palette),
-                      _ToggleRow(
-                        label: 'Justify and hyphenate',
-                        value: settings.justify,
-                        palette: palette,
-                        onChanged: (v) =>
-                            _commit(settings.copyWith(justify: v)),
-                      ),
-                      _ToggleRow(
-                        label: 'Indent paragraphs (book style)',
-                        value: settings.indent,
-                        palette: palette,
-                        onChanged: (v) =>
-                            _commit(settings.copyWith(indent: v)),
-                      ),
-                      _ToggleRow(
-                        label: 'Scroll instead of pages',
-                        value: settings.scroll,
-                        palette: palette,
-                        onChanged: (v) =>
-                            _commit(settings.copyWith(scroll: v)),
-                      ),
-                      _ToggleRow(
-                        label: 'Drop cap at chapter openings',
-                        value: settings.dropCap,
-                        palette: palette,
-                        showDivider: false,
-                        onChanged: (v) =>
-                            _commit(settings.copyWith(dropCap: v)),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
-            ),
-          ),
-          ),
+            );
+
+            if (!isPopover) {
+              sheetSurface = Align(
+                alignment: Alignment.bottomCenter,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: 480,
+                    maxHeight: maxSheetHeight,
+                  ),
+                  child: sheetSurface,
+                ),
+              );
+            }
+
+            return Theme(
+              data: buildReaderThemeData(
+                palette,
+                platform: Theme.of(context).platform,
+              ),
+              child: sheetSurface,
+            );
+          },
         );
       },
     );
   }
 }
 
-class _SectionHeading extends StatelessWidget {
-  final String label;
+class _SettingsHeaderRow extends StatelessWidget {
+  final double size;
   final ReaderPalette palette;
-  final double topMargin;
-  final String? trailing;
+  final ValueChanged<double> onSizeChanged;
+  final VoidCallback onClose;
 
-  const _SectionHeading(
-    this.label, {
+  const _SettingsHeaderRow({
+    required this.size,
     required this.palette,
-    this.topMargin = 14,
-    this.trailing,
+    required this.onSizeChanged,
+    required this.onClose,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.only(top: topMargin, bottom: 8),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        crossAxisAlignment: CrossAxisAlignment.baseline,
-        textBaseline: TextBaseline.alphabetic,
-        children: [
-          Flexible(
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wrapToTwoRows =
+            textScale > 1.35 || constraints.maxWidth < 330.0 * textScale;
+
+        final title = Semantics(
+          header: true,
+          child: Text(
+            'Reading settings',
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              color: palette.ink,
+            ),
+          ),
+        );
+
+        final stepper = _SizeStepper(
+          size: size,
+          palette: palette,
+          expanded: wrapToTwoRows,
+          onChanged: onSizeChanged,
+        );
+
+        final closeButton = _CloseButton(
+          palette: palette,
+          onTap: onClose,
+        );
+
+        if (wrapToTwoRows) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: title),
+                  closeButton,
+                ],
+              ),
+              const SizedBox(height: 6),
+              stepper,
+            ],
+          );
+        }
+
+        return Row(
+          children: [
+            Expanded(child: title),
+            const SizedBox(width: 8),
+            stepper,
+            const SizedBox(width: 2),
+            closeButton,
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _SizeStepper extends StatelessWidget {
+  final double size;
+  final ReaderPalette palette;
+  final bool expanded;
+  final ValueChanged<double> onChanged;
+
+  const _SizeStepper({
+    required this.size,
+    required this.palette,
+    this.expanded = false,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final canDecrease = size > ReaderSettings.minFontSize;
+    final canIncrease = size < ReaderSettings.maxFontSize;
+    final rounded = size.round();
+    final readoutLabel = '$rounded pt';
+    final chrome = readerSurfaceChrome(palette);
+
+    final decrease = _StepperAction(
+      key: const ValueKey<String>('reader_size_decrease_button'),
+      label: 'A\u2212',
+      semanticLabel: 'Decrease text size',
+      semanticValue: readoutLabel,
+      enabled: canDecrease,
+      compactPadding: expanded,
+      palette: palette,
+      onTap: canDecrease
+          ? () => onChanged(
+              (size - 1).clamp(
+                ReaderSettings.minFontSize,
+                ReaderSettings.maxFontSize,
+              ),
+            )
+          : null,
+    );
+
+    final readout = Semantics(
+      label: 'Text size',
+      value: readoutLabel,
+      excludeSemantics: true,
+      child: ConstrainedBox(
+        key: const ValueKey<String>('reader_size_readout'),
+        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: expanded ? 4 : 8,
+            vertical: 6,
+          ),
+          child: Center(
             child: Text(
-              label.toUpperCase(),
+              readoutLabel,
+              textAlign: TextAlign.center,
               style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.72,
-                color: palette.muted,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: palette.ink,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ),
-          if (trailing != null) ...[
-            const SizedBox(width: 8),
-            Text(
-              trailing!,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: palette.muted,
+        ),
+      ),
+    );
+
+    final increase = _StepperAction(
+      key: const ValueKey<String>('reader_size_increase_button'),
+      label: 'A+',
+      semanticLabel: 'Increase text size',
+      semanticValue: readoutLabel,
+      enabled: canIncrease,
+      compactPadding: expanded,
+      palette: palette,
+      onTap: canIncrease
+          ? () => onChanged(
+              (size + 1).clamp(
+                ReaderSettings.minFontSize,
+                ReaderSettings.maxFontSize,
               ),
-            ),
+            )
+          : null,
+    );
+
+    return Container(
+      key: const ValueKey<String>('reader_size_stepper'),
+      decoration: BoxDecoration(
+        color: chrome,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: palette.line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: IntrinsicHeight(
+        child: Row(
+          mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (expanded) Expanded(child: decrease) else decrease,
+            Container(width: 1, color: palette.line),
+            if (expanded) Expanded(child: readout) else readout,
+            Container(width: 1, color: palette.line),
+            if (expanded) Expanded(child: increase) else increase,
           ],
-        ],
+        ),
       ),
     );
   }
 }
 
-class _ThemeSwatchRow extends StatelessWidget {
-  final ReaderTheme selected;
-  final CustomReaderThemeColors customColors;
-  final bool hasSavedCustomColors;
-  final String fontFamily;
-  final List<String> fontFamilyFallback;
+class _StepperAction extends StatefulWidget {
+  final String label;
+  final String semanticLabel;
+  final String semanticValue;
+  final bool enabled;
+  final bool compactPadding;
+  final ReaderPalette palette;
+  final VoidCallback? onTap;
+
+  const _StepperAction({
+    super.key,
+    required this.label,
+    required this.semanticLabel,
+    required this.semanticValue,
+    required this.enabled,
+    this.compactPadding = false,
+    required this.palette,
+    required this.onTap,
+  });
+
+  @override
+  State<_StepperAction> createState() => _StepperActionState();
+}
+
+class _StepperActionState extends State<_StepperAction> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = widget.palette;
+    return Semantics(
+      button: true,
+      enabled: widget.enabled,
+      excludeSemantics: true,
+      label: widget.semanticLabel,
+      value: widget.semanticValue,
+      onTap: widget.onTap,
+      child: Material(
+        color: _focused
+            ? palette.accent.withValues(alpha: 0.18)
+            : Colors.transparent,
+        child: InkWell(
+          onTap: widget.onTap,
+          onFocusChange: (focused) => setState(() => _focused = focused),
+          focusColor: palette.accent.withValues(alpha: 0.18),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: widget.compactPadding ? 4 : 10,
+                vertical: 6,
+              ),
+              child: Center(
+                child: Text(
+                  widget.label,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: widget.enabled ? palette.accent : palette.muted,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CloseButton extends StatefulWidget {
+  final ReaderPalette palette;
+  final VoidCallback onTap;
+
+  const _CloseButton({required this.palette, required this.onTap});
+
+  @override
+  State<_CloseButton> createState() => _CloseButtonState();
+}
+
+class _CloseButtonState extends State<_CloseButton> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = widget.palette;
+    return Semantics(
+      button: true,
+      excludeSemantics: true,
+      label: 'Close',
+      onTap: widget.onTap,
+      child: Tooltip(
+        message: 'Close',
+        child: Material(
+          color: _focused
+              ? palette.accent.withValues(alpha: 0.18)
+              : Colors.transparent,
+          shape: const CircleBorder(),
+          child: InkWell(
+            key: const ValueKey<String>('reader_settings_close_button'),
+            customBorder: const CircleBorder(),
+            onTap: widget.onTap,
+            onFocusChange: (focused) => setState(() => _focused = focused),
+            focusColor: palette.accent.withValues(alpha: 0.18),
+            child: SizedBox(
+              width: 48,
+              height: 48,
+              child: Center(
+                child: Icon(
+                  Icons.close,
+                  size: 20,
+                  color: palette.ink,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsTabStrip extends StatelessWidget {
+  final ReaderSettingsTab selected;
+  final ReaderPalette palette;
+  final ValueChanged<ReaderSettingsTab> onSelected;
+
+  const _SettingsTabStrip({
+    required this.selected,
+    required this.palette,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey<String>('reader_settings_tab_strip'),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: palette.line, width: 1),
+        ),
+      ),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final tab in ReaderSettingsTab.values)
+              Expanded(
+                child: _SettingsTabButton(
+                  key: ValueKey<String>('reader_settings_tab_${tab.name}'),
+                  tab: tab,
+                  selected: tab == selected,
+                  palette: palette,
+                  onTap: () => onSelected(tab),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsTabButton extends StatefulWidget {
+  final ReaderSettingsTab tab;
+  final bool selected;
+  final ReaderPalette palette;
+  final VoidCallback onTap;
+
+  const _SettingsTabButton({
+    super.key,
+    required this.tab,
+    required this.selected,
+    required this.palette,
+    required this.onTap,
+  });
+
+  @override
+  State<_SettingsTabButton> createState() => _SettingsTabButtonState();
+}
+
+class _SettingsTabButtonState extends State<_SettingsTabButton> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = widget.palette;
+    return Semantics(
+      button: true,
+      selected: widget.selected,
+      inMutuallyExclusiveGroup: true,
+      excludeSemantics: true,
+      label: widget.tab.label,
+      onTap: widget.onTap,
+      child: Material(
+        color: _focused
+            ? palette.accent.withValues(alpha: 0.14)
+            : Colors.transparent,
+        child: InkWell(
+          onTap: widget.onTap,
+          onFocusChange: (focused) => setState(() => _focused = focused),
+          focusColor: palette.accent.withValues(alpha: 0.16),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 48),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  color: widget.selected ? palette.accent : Colors.transparent,
+                  width: 2.5,
+                ),
+              ),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+            child: Center(
+              child: Text(
+                widget.tab.label,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: widget.selected
+                      ? FontWeight.w600
+                      : FontWeight.w500,
+                  color: widget.selected ? palette.accent : palette.muted,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ThemesTabBody extends StatelessWidget {
+  final ReaderSettings settings;
   final ReaderPalette palette;
   final Brightness platformBrightness;
-  final ValueChanged<ReaderTheme> onSelected;
+  final ValueChanged<ReaderTheme> onSelectPreset;
+  final VoidCallback onTapCustom;
+  final VoidCallback onEditCustom;
 
-  const _ThemeSwatchRow({
-    required this.selected,
-    required this.customColors,
-    required this.hasSavedCustomColors,
-    required this.fontFamily,
-    required this.fontFamilyFallback,
+  const _ThemesTabBody({
+    required this.settings,
     required this.palette,
     required this.platformBrightness,
-    required this.onSelected,
+    required this.onSelectPreset,
+    required this.onTapCustom,
+    required this.onEditCustom,
   });
 
   double _maxLabelWordWidth(BuildContext context) {
@@ -378,7 +826,7 @@ class _ThemeSwatchRow extends StatelessWidget {
           MediaQuery.boldTextOf(context) ? FontWeight.bold : FontWeight.w600,
     );
     var maxWidth = 0.0;
-    for (final theme in ReaderTheme.values) {
+    for (final theme in kNamedReaderThemePresets) {
       for (final word in theme.label.split(' ')) {
         if (word.isEmpty) continue;
         final painter = TextPainter(
@@ -399,65 +847,79 @@ class _ThemeSwatchRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final maxWordWidth = _maxLabelWordWidth(context);
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        const spacing = 8.0;
-        const runSpacing = 10.0;
-        // Each swatch adds 2 * (2.0 padding + 2.0 border) = 8 px for the
-        // selection ring around the inner circle.
-        const ringOverhead = 8.0;
-        // Pick the widest balanced column count (`6 -> 4 -> 3 -> 2 -> 1`)
-        // whose slot fits both a comfortable 44 px swatch + ring (60 px min)
-        // and the widest single word across all theme labels so no word wraps
-        // mid-word. Allows 6-across on tablets/desktop when width permits.
-        final minSlotWidth = math.max(60.0, maxWordWidth + 4.0);
-        var columns = 1;
-        for (final candidate in const [6, 4, 3, 2]) {
-          final slotWidth =
-              (constraints.maxWidth - (candidate - 1) * spacing) / candidate;
-          if (slotWidth >= minSlotWidth) {
-            columns = candidate;
-            break;
-          }
-        }
-        final itemWidth = math.max(
-          0.0,
-          (constraints.maxWidth - (columns - 1) * spacing) / columns,
-        );
-        final diameter = (itemWidth - ringOverhead).clamp(32.0, 44.0);
-        return Wrap(
-          key: const ValueKey<String>('reader_theme_swatch_grid'),
-          spacing: spacing,
-          runSpacing: runSpacing,
-          crossAxisAlignment: WrapCrossAlignment.start,
-          children: [
-            for (final theme in ReaderTheme.values)
-              SizedBox(
-                width: itemWidth,
-                child: _ThemeSwatch(
-                  theme: theme,
-                  customColors: customColors,
-                  hasSavedCustomColors: hasSavedCustomColors,
-                  selected: theme == selected,
-                  diameter: diameter,
-                  fontFamily: fontFamily,
-                  fontFamilyFallback: fontFamilyFallback,
-                  activePalette: palette,
-                  platformBrightness: platformBrightness,
-                  onTap: () => onSelected(theme),
-                ),
-              ),
-          ],
-        );
-      },
+    return Column(
+      key: const ValueKey<String>('reader_themes_tab_body'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) {
+            const spacing = 6.0;
+            const runSpacing = 6.0;
+            // Four columns at normal phone/popover width & size; step down to
+            // 3 -> 2 -> 1 at larger accessibility text scales or narrow widths
+            // so no single word ever breaks mid-word.
+            final minSlotWidth = math.max(68.0, maxWordWidth + 12.0);
+            var columns = 1;
+            for (final candidate in const [4, 3, 2]) {
+              final slotWidth =
+                  (constraints.maxWidth - (candidate - 1) * spacing) /
+                  candidate;
+              if (slotWidth >= minSlotWidth) {
+                columns = candidate;
+                break;
+              }
+            }
+            final itemWidth = math.max(
+              0.0,
+              (constraints.maxWidth - (columns - 1) * spacing) / columns,
+            );
+            final diameter = (itemWidth - 16.0).clamp(32.0, 36.0);
+            return Wrap(
+              key: const ValueKey<String>('reader_theme_swatch_grid'),
+              spacing: spacing,
+              runSpacing: runSpacing,
+              crossAxisAlignment: WrapCrossAlignment.start,
+              children: [
+                for (final theme in kNamedReaderThemePresets)
+                  SizedBox(
+                    width: itemWidth,
+                    child: _ThemePresetTile(
+                      theme: theme,
+                      selected: settings.theme == theme,
+                      diameter: diameter,
+                      fontFamily: settings.font.family,
+                      fontFamilyFallback: settings.font.fallbackFamilies,
+                      activePalette: palette,
+                      platformBrightness: platformBrightness,
+                      onTap: () => onSelectPreset(theme),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Divider(height: 1, thickness: 1, color: palette.line),
+        ),
+        _CustomThemeRow(
+          customColors: settings.customColors,
+          hasSavedCustomColors: settings.hasSavedCustomColors,
+          selected: settings.theme == ReaderTheme.custom,
+          fontFamily: settings.font.family,
+          fontFamilyFallback: settings.font.fallbackFamilies,
+          activePalette: palette,
+          onTapRow: onTapCustom,
+          onTapEdit: onEditCustom,
+        ),
+      ],
     );
   }
 }
 
-class _ThemeSwatch extends StatelessWidget {
+class _ThemePresetTile extends StatefulWidget {
   final ReaderTheme theme;
-  final CustomReaderThemeColors customColors;
-  final bool hasSavedCustomColors;
   final bool selected;
   final double diameter;
   final String fontFamily;
@@ -466,10 +928,8 @@ class _ThemeSwatch extends StatelessWidget {
   final Brightness platformBrightness;
   final VoidCallback onTap;
 
-  const _ThemeSwatch({
+  const _ThemePresetTile({
     required this.theme,
-    required this.customColors,
-    required this.hasSavedCustomColors,
     required this.selected,
     required this.diameter,
     required this.fontFamily,
@@ -480,22 +940,30 @@ class _ThemeSwatch extends StatelessWidget {
   });
 
   @override
+  State<_ThemePresetTile> createState() => _ThemePresetTileState();
+}
+
+class _ThemePresetTileState extends State<_ThemePresetTile> {
+  bool _focused = false;
+
+  @override
   Widget build(BuildContext context) {
-    final isUnsetCustom =
-        theme == ReaderTheme.custom && !hasSavedCustomColors;
+    final activePalette = widget.activePalette;
     final preview = resolveReaderPalette(
-      theme,
-      platformBrightness,
-      customColors: customColors,
+      widget.theme,
+      widget.platformBrightness,
+    );
+    final selectedTint = activePalette.accent.withValues(
+      alpha: activePalette.isDark ? 0.14 : 0.10,
     );
 
     final circle = Container(
-      key: ValueKey<String>('reader_theme_swatch_${theme.name}'),
-      width: diameter,
-      height: diameter,
+      key: ValueKey<String>('reader_theme_swatch_${widget.theme.name}'),
+      width: widget.diameter,
+      height: widget.diameter,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: isUnsetCustom ? activePalette.background : preview.background,
+        color: preview.background,
         shape: BoxShape.circle,
         border: Border.all(
           color: activePalette.isDark
@@ -503,70 +971,370 @@ class _ThemeSwatch extends StatelessWidget {
               : const Color.fromRGBO(0, 0, 0, 0.14),
         ),
       ),
-      child: isUnsetCustom
+      child: Text(
+        'Aa',
+        textScaler: TextScaler.noScaling,
+        style: TextStyle(
+          fontFamily: widget.fontFamily,
+          fontFamilyFallback: widget.fontFamilyFallback,
+          fontSize: 14,
+          fontWeight: FontWeight.w500,
+          color: preview.ink,
+        ),
+      ),
+    );
+
+    return Semantics(
+      button: true,
+      selected: widget.selected,
+      inMutuallyExclusiveGroup: true,
+      excludeSemantics: true,
+      label: '${widget.theme.label} theme',
+      onTap: widget.onTap,
+      child: Material(
+        color: widget.selected
+            ? selectedTint
+            : _focused
+            ? activePalette.accent.withValues(alpha: 0.10)
+            : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(
+            color: widget.selected || _focused
+                ? activePalette.accent
+                : Colors.transparent,
+            width: widget.selected || _focused ? 1.5 : 1.0,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: ValueKey<String>('reader_theme_button_${widget.theme.name}'),
+          onTap: widget.onTap,
+          onFocusChange: (focused) => setState(() => _focused = focused),
+          focusColor: activePalette.accent.withValues(alpha: 0.16),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  circle,
+                  const SizedBox(height: 4),
+                  Text(
+                    widget.theme.label,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 11,
+                      height: 1.15,
+                      fontWeight: widget.selected
+                          ? FontWeight.w600
+                          : FontWeight.w400,
+                      color: widget.selected
+                          ? activePalette.ink
+                          : activePalette.muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CustomThemeRow extends StatefulWidget {
+  final CustomReaderThemeColors customColors;
+  final bool hasSavedCustomColors;
+  final bool selected;
+  final String fontFamily;
+  final List<String> fontFamilyFallback;
+  final ReaderPalette activePalette;
+  final VoidCallback onTapRow;
+  final VoidCallback onTapEdit;
+
+  const _CustomThemeRow({
+    required this.customColors,
+    required this.hasSavedCustomColors,
+    required this.selected,
+    required this.fontFamily,
+    required this.fontFamilyFallback,
+    required this.activePalette,
+    required this.onTapRow,
+    required this.onTapEdit,
+  });
+
+  @override
+  State<_CustomThemeRow> createState() => _CustomThemeRowState();
+}
+
+class _CustomThemeRowState extends State<_CustomThemeRow> {
+  bool _rowFocused = false;
+  bool _editFocused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final activePalette = widget.activePalette;
+    final isUnset = !widget.hasSavedCustomColors;
+    final preview = widget.customColors.derivePalette();
+    final selectedTint = activePalette.accent.withValues(
+      alpha: activePalette.isDark ? 0.14 : 0.10,
+    );
+
+    final swatch = Container(
+      key: const ValueKey<String>('reader_theme_swatch_custom'),
+      width: 34,
+      height: 34,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: isUnset ? activePalette.background : preview.background,
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: activePalette.isDark
+              ? const Color.fromRGBO(255, 255, 255, 0.22)
+              : const Color.fromRGBO(0, 0, 0, 0.14),
+        ),
+      ),
+      child: isUnset
           ? Icon(
               Icons.palette_outlined,
-              size: (diameter * 0.48).clamp(16.0, 20.0),
+              size: 18,
               color: activePalette.ink,
             )
           : Text(
               'Aa',
               textScaler: TextScaler.noScaling,
               style: TextStyle(
-                fontFamily: fontFamily,
-                fontFamilyFallback: fontFamilyFallback,
-                fontSize: 16,
+                fontFamily: widget.fontFamily,
+                fontFamilyFallback: widget.fontFamilyFallback,
+                fontSize: 14,
                 fontWeight: FontWeight.w500,
                 color: preview.ink,
               ),
             ),
     );
 
-    return Semantics(
-      button: true,
-      selected: selected,
-      excludeSemantics: true,
-      label: '${theme.label} theme',
-      onTap: onTap,
-      child: GestureDetector(
-        key: ValueKey<String>('reader_theme_button_${theme.name}'),
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-          child: SizedBox(
-            width: double.infinity,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(2.0),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color:
-                          selected ? activePalette.accent : Colors.transparent,
-                      width: 2.0,
-                    ),
-                  ),
-                  child: circle,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  theme.label,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                    color: selected ? activePalette.ink : activePalette.muted,
-                  ),
-                ),
-              ],
-            ),
-          ),
+    return Container(
+      key: const ValueKey<String>('reader_theme_custom_row'),
+      decoration: BoxDecoration(
+        color: widget.selected ? selectedTint : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: widget.selected || _rowFocused
+              ? activePalette.accent
+              : Colors.transparent,
+          width: widget.selected || _rowFocused ? 1.5 : 1.0,
         ),
       ),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        children: [
+          Expanded(
+            child: Semantics(
+              button: true,
+              selected: widget.selected,
+              inMutuallyExclusiveGroup: true,
+              excludeSemantics: true,
+              label: '${ReaderTheme.custom.label} theme',
+              onTap: widget.onTapRow,
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  key: const ValueKey<String>('reader_theme_button_custom'),
+                  onTap: widget.onTapRow,
+                  onFocusChange: (focused) =>
+                      setState(() => _rowFocused = focused),
+                  focusColor: activePalette.accent.withValues(alpha: 0.16),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        children: [
+                          swatch,
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              ReaderTheme.custom.label,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: activePalette.ink,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (widget.hasSavedCustomColors)
+            Semantics(
+              button: true,
+              excludeSemantics: true,
+              label: 'Edit Custom theme',
+              onTap: widget.onTapEdit,
+              child: Material(
+                color: _editFocused
+                    ? activePalette.accent.withValues(alpha: 0.16)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(8),
+                child: InkWell(
+                  key: const ValueKey<String>(
+                    'reader_theme_custom_edit_button',
+                  ),
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: widget.onTapEdit,
+                  onFocusChange: (focused) =>
+                      setState(() => _editFocused = focused),
+                  focusColor: activePalette.accent.withValues(alpha: 0.16),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      child: Center(
+                        child: Text(
+                          'Edit',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: activePalette.accent,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TextTabBody extends StatelessWidget {
+  final ReaderSettings settings;
+  final ReaderPalette palette;
+  final ValueChanged<ReaderFont> onSelectFont;
+  final ValueChanged<double> onSelectLineSpacing;
+
+  const _TextTabBody({
+    required this.settings,
+    required this.palette,
+    required this.onSelectFont,
+    required this.onSelectLineSpacing,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      key: const ValueKey<String>('reader_text_tab_body'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _FontGrid(
+          selected: settings.font,
+          palette: palette,
+          onSelected: onSelectFont,
+        ),
+        const SizedBox(height: 16),
+        _LabeledSegmentedRow<double>(
+          sectionKey: const ValueKey<String>('reader_line_spacing_section'),
+          label: 'Line spacing',
+          values: ReaderSettings.lineSpacingOptions,
+          selected: settings.lineSpacing,
+          labelOf: (v) => v.toStringAsFixed(1),
+          semanticLabelOf: (v) => 'Line spacing ${v.toStringAsFixed(1)}',
+          palette: palette,
+          onSelected: onSelectLineSpacing,
+        ),
+      ],
+    );
+  }
+}
+
+class _LayoutTabBody extends StatelessWidget {
+  final ReaderSettings settings;
+  final ReaderPalette palette;
+  final ValueChanged<ReaderMargins> onSelectMargins;
+  final ValueChanged<bool> onToggleJustify;
+  final ValueChanged<bool> onToggleIndent;
+  final ValueChanged<bool> onToggleDropCap;
+  final ValueChanged<bool> onToggleScroll;
+
+  const _LayoutTabBody({
+    required this.settings,
+    required this.palette,
+    required this.onSelectMargins,
+    required this.onToggleJustify,
+    required this.onToggleIndent,
+    required this.onToggleDropCap,
+    required this.onToggleScroll,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      key: const ValueKey<String>('reader_layout_tab_body'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _LabeledSegmentedRow<ReaderMargins>(
+          sectionKey: const ValueKey<String>('reader_margins_section'),
+          label: 'Margins',
+          values: ReaderMargins.values,
+          selected: settings.margins,
+          labelOf: (m) => m.label,
+          semanticLabelOf: (m) => '${m.label} margins',
+          palette: palette,
+          onSelected: onSelectMargins,
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 2),
+          child: Divider(height: 1, thickness: 1, color: palette.line),
+        ),
+        _ToggleRow(
+          label: 'Justify and hyphenate',
+          value: settings.justify,
+          palette: palette,
+          onChanged: onToggleJustify,
+        ),
+        _ToggleRow(
+          label: 'Indent paragraphs',
+          value: settings.indent,
+          palette: palette,
+          onChanged: onToggleIndent,
+        ),
+        _ToggleRow(
+          label: 'Drop caps at chapter openings',
+          value: settings.dropCap,
+          palette: palette,
+          onChanged: onToggleDropCap,
+        ),
+        _ToggleRow(
+          label: 'Scroll instead of pages',
+          value: settings.scroll,
+          palette: palette,
+          showDivider: false,
+          onChanged: onToggleScroll,
+        ),
+      ],
     );
   }
 }
@@ -584,60 +1352,53 @@ class _FontGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scaledTitle = MediaQuery.textScalerOf(context).scale(17);
-    if (scaledTitle > 25.5) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < ReaderFont.values.length; i++) ...[
-            if (i > 0) const SizedBox(height: 8),
-            _FontCard(
-              font: ReaderFont.values[i],
-              selected: selected == ReaderFont.values[i],
-              palette: palette,
-              onTap: () => onSelected(ReaderFont.values[i]),
-            ),
-          ],
-        ],
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
+    final scaledTitle = MediaQuery.textScalerOf(context).scale(15);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final singleColumn = scaledTitle > 24.0 || constraints.maxWidth < 250.0;
+        if (singleColumn) {
+          return Column(
+            key: const ValueKey<String>('reader_font_grid'),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var i = 0; i < ReaderFont.values.length; i++) ...[
+                if (i > 0) const SizedBox(height: 8),
+                _FontCard(
+                  font: ReaderFont.values[i],
+                  selected: selected == ReaderFont.values[i],
+                  palette: palette,
+                  onTap: () => onSelected(ReaderFont.values[i]),
+                ),
+              ],
+            ],
+          );
+        }
+
+        const spacing = 8.0;
+        final cardWidth = (constraints.maxWidth - spacing) / 2.0;
+        return Wrap(
+          key: const ValueKey<String>('reader_font_grid'),
+          spacing: spacing,
+          runSpacing: spacing,
           children: [
-            Expanded(
-              child: _FontCard(
-                font: ReaderFont.literata,
-                selected: selected == ReaderFont.literata,
-                palette: palette,
-                onTap: () => onSelected(ReaderFont.literata),
+            for (final font in ReaderFont.values)
+              SizedBox(
+                width: cardWidth,
+                child: _FontCard(
+                  font: font,
+                  selected: selected == font,
+                  palette: palette,
+                  onTap: () => onSelected(font),
+                ),
               ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: _FontCard(
-                font: ReaderFont.sourceSerif,
-                selected: selected == ReaderFont.sourceSerif,
-                palette: palette,
-                onTap: () => onSelected(ReaderFont.sourceSerif),
-              ),
-            ),
           ],
-        ),
-        const SizedBox(height: 8),
-        _FontCard(
-          font: ReaderFont.atkinson,
-          selected: selected == ReaderFont.atkinson,
-          palette: palette,
-          onTap: () => onSelected(ReaderFont.atkinson),
-        ),
-      ],
+        );
+      },
     );
   }
 }
 
-class _FontCard extends StatelessWidget {
+class _FontCard extends StatefulWidget {
   final ReaderFont font;
   final bool selected;
   final ReaderPalette palette;
@@ -651,55 +1412,80 @@ class _FontCard extends StatelessWidget {
   });
 
   @override
+  State<_FontCard> createState() => _FontCardState();
+}
+
+class _FontCardState extends State<_FontCard> {
+  bool _focused = false;
+
+  @override
   Widget build(BuildContext context) {
+    final palette = widget.palette;
+    final selectedTint = palette.accent.withValues(
+      alpha: palette.isDark ? 0.14 : 0.10,
+    );
     return Semantics(
       button: true,
-      selected: selected,
+      selected: widget.selected,
+      inMutuallyExclusiveGroup: true,
       excludeSemantics: true,
-      label: '${font.label} font, ${font.subtitle}',
+      label: '${widget.font.label} font, ${widget.font.subtitle}',
+      onTap: widget.onTap,
       child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(12),
-        child: InkWell(
+        color: widget.selected
+            ? selectedTint
+            : _focused
+            ? palette.accent.withValues(alpha: 0.10)
+            : Colors.transparent,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
-          onTap: onTap,
-          child: Container(
-            padding: EdgeInsets.symmetric(
-              horizontal: selected ? 11 : 12,
-              vertical: selected ? 9 : 10,
-            ),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: selected ? palette.accent : palette.line,
-                width: selected ? 2 : 1,
+          side: BorderSide(
+            color: widget.selected || _focused ? palette.accent : palette.line,
+            width: widget.selected || _focused ? 1.5 : 1.0,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: ValueKey<String>('reader_font_card_${widget.font.name}'),
+          onTap: widget.onTap,
+          onFocusChange: (focused) => setState(() => _focused = focused),
+          focusColor: palette.accent.withValues(alpha: 0.16),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 52),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                children: [
+                  Text(
+                    'Aa',
+                    textScaler: TextScaler.noScaling,
+                    style: TextStyle(
+                      fontFamily: widget.font.family,
+                      fontFamilyFallback: widget.font.fallbackFamilies,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w500,
+                      color: palette.ink,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      widget.font.label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: widget.font.family,
+                        fontFamilyFallback: widget.font.fallbackFamilies,
+                        fontSize: 15,
+                        fontWeight: widget.selected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: palette.ink,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  font.label,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: font.family,
-                    fontFamilyFallback: font.fallbackFamilies,
-                    fontSize: 17,
-                    color: palette.ink,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  font.subtitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: palette.muted,
-                  ),
-                ),
-              ],
             ),
           ),
         ),
@@ -708,119 +1494,102 @@ class _FontCard extends StatelessWidget {
   }
 }
 
-class _SizeControl extends StatelessWidget {
-  final double size;
-  final String fontFamily;
-  final List<String> fontFamilyFallback;
+class _LabeledSegmentedRow<T> extends StatelessWidget {
+  final Key sectionKey;
+  final String label;
+  final List<T> values;
+  final T selected;
+  final String Function(T) labelOf;
+  final String Function(T) semanticLabelOf;
   final ReaderPalette palette;
-  final ValueChanged<double> onPreviewChanged;
-  final ValueChanged<double> onCommitted;
+  final ValueChanged<T> onSelected;
 
-  const _SizeControl({
-    required this.size,
-    required this.fontFamily,
-    required this.fontFamilyFallback,
+  const _LabeledSegmentedRow({
+    required this.sectionKey,
+    required this.label,
+    required this.values,
+    required this.selected,
+    required this.labelOf,
+    required this.semanticLabelOf,
     required this.palette,
-    required this.onPreviewChanged,
-    required this.onCommitted,
+    required this.onSelected,
   });
+
+  double _measureTextWidth(
+    BuildContext context,
+    String text,
+    TextStyle style,
+  ) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final width = painter.width;
+    painter.dispose();
+    return width;
+  }
 
   @override
   Widget build(BuildContext context) {
-    final canDecrease = size > ReaderSettings.minFontSize;
-    final canIncrease = size < ReaderSettings.maxFontSize;
-    return Row(
-      children: [
-        Semantics(
-          button: true,
-          enabled: canDecrease,
-          excludeSemantics: true,
-          label: 'Decrease text size',
-          child: InkResponse(
-            radius: 20,
-            onTap: canDecrease
-                ? () => onCommitted(
-                      (size - 1).clamp(
-                        ReaderSettings.minFontSize,
-                        ReaderSettings.maxFontSize,
-                      ),
-                    )
-                : null,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              child: Text(
-                'A',
-                textScaler: TextScaler.noScaling,
-                style: TextStyle(
-                  fontFamily: fontFamily,
-                  fontFamilyFallback: fontFamilyFallback,
-                  fontSize: 15,
-                  color: canDecrease ? palette.ink : palette.muted,
-                ),
+    final labelStyle = TextStyle(
+      fontSize: 14,
+      fontWeight: FontWeight.w500,
+      color: palette.ink,
+    );
+    final segmentStyle = DefaultTextStyle.of(context).style.copyWith(
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+    );
+    final labelWidth = _measureTextWidth(context, label, labelStyle);
+    var maxSegWidth = 0.0;
+    for (final v in values) {
+      final w = _measureTextWidth(context, labelOf(v), segmentStyle);
+      if (w > maxSegWidth) maxSegWidth = w;
+    }
+    final minSegmentWidth = math.max(48.0, maxSegWidth + 14.0);
+    final neededSegmentedWidth =
+        minSegmentWidth * values.length + (values.length - 1) + 2;
+
+    return LayoutBuilder(
+      key: sectionKey,
+      builder: (context, constraints) {
+        final stackLabelAbove =
+            labelWidth + 14.0 + neededSegmentedWidth > constraints.maxWidth;
+        final control = _SegmentedRow<T>(
+          values: values,
+          selected: selected,
+          labelOf: labelOf,
+          semanticLabelOf: semanticLabelOf,
+          palette: palette,
+          onSelected: onSelected,
+        );
+        if (stackLabelAbove) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(label, style: labelStyle),
+              const SizedBox(height: 8),
+              control,
+            ],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: Text(label, style: labelStyle)),
+            const SizedBox(width: 12),
+            SizedBox(
+              width: math.min(
+                constraints.maxWidth - labelWidth - 14.0,
+                math.max(neededSegmentedWidth, constraints.maxWidth * 0.56),
               ),
+              child: control,
             ),
-          ),
-        ),
-        Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              activeTrackColor: palette.accent,
-              inactiveTrackColor: palette.line,
-              thumbColor: Colors.white,
-              overlayColor: palette.accent.withValues(alpha: 0.16),
-              trackHeight: 4,
-              thumbShape: const RoundSliderThumbShape(
-                enabledThumbRadius: 10,
-                elevation: 2,
-              ),
-            ),
-            child: Slider(
-              min: ReaderSettings.minFontSize,
-              max: ReaderSettings.maxFontSize,
-              divisions:
-                  (ReaderSettings.maxFontSize - ReaderSettings.minFontSize)
-                      .round(),
-              value: size.clamp(
-                ReaderSettings.minFontSize,
-                ReaderSettings.maxFontSize,
-              ),
-              label: '${size.round()} pt',
-              onChanged: (v) => onPreviewChanged(v.roundToDouble()),
-              onChangeEnd: (v) => onCommitted(v.roundToDouble()),
-            ),
-          ),
-        ),
-        Semantics(
-          button: true,
-          enabled: canIncrease,
-          excludeSemantics: true,
-          label: 'Increase text size',
-          child: InkResponse(
-            radius: 20,
-            onTap: canIncrease
-                ? () => onCommitted(
-                      (size + 1).clamp(
-                        ReaderSettings.minFontSize,
-                        ReaderSettings.maxFontSize,
-                      ),
-                    )
-                : null,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              child: Text(
-                'A',
-                textScaler: TextScaler.noScaling,
-                style: TextStyle(
-                  fontFamily: fontFamily,
-                  fontFamilyFallback: fontFamilyFallback,
-                  fontSize: 24,
-                  color: canIncrease ? palette.ink : palette.muted,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
+          ],
+        );
+      },
     );
   }
 }
@@ -829,6 +1598,7 @@ class _SegmentedRow<T> extends StatelessWidget {
   final List<T> values;
   final T selected;
   final String Function(T) labelOf;
+  final String Function(T) semanticLabelOf;
   final ReaderPalette palette;
   final ValueChanged<T> onSelected;
 
@@ -836,6 +1606,7 @@ class _SegmentedRow<T> extends StatelessWidget {
     required this.values,
     required this.selected,
     required this.labelOf,
+    required this.semanticLabelOf,
     required this.palette,
     required this.onSelected,
   });
@@ -867,14 +1638,17 @@ class _SegmentedRow<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        // Subtract the 2 px outer border and 1 px dividers between segments.
         final innerWidth =
-            (constraints.maxWidth - 2 - (values.length - 1)).clamp(0.0, double.infinity);
+            (constraints.maxWidth - 2 - (values.length - 1)).clamp(
+              0.0,
+              double.infinity,
+            );
         final slotInnerWidth = (innerWidth / values.length) - 8.0;
         final stackVertically = _maxLabelWidth(context) > slotInnerWidth;
 
         return Container(
           decoration: BoxDecoration(
+            color: readerSurfaceChrome(palette),
             borderRadius: BorderRadius.circular(10),
             border: Border.all(color: palette.line),
           ),
@@ -888,6 +1662,7 @@ class _SegmentedRow<T> extends StatelessWidget {
                       if (i > 0) Container(height: 1, color: palette.line),
                       _SegmentItem(
                         label: labelOf(values[i]),
+                        semanticLabel: semanticLabelOf(values[i]),
                         selected: values[i] == selected,
                         palette: palette,
                         onTap: () => onSelected(values[i]),
@@ -904,6 +1679,7 @@ class _SegmentedRow<T> extends StatelessWidget {
                         Expanded(
                           child: _SegmentItem(
                             label: labelOf(values[i]),
+                            semanticLabel: semanticLabelOf(values[i]),
                             selected: values[i] == selected,
                             palette: palette,
                             onTap: () => onSelected(values[i]),
@@ -919,42 +1695,62 @@ class _SegmentedRow<T> extends StatelessWidget {
   }
 }
 
-class _SegmentItem extends StatelessWidget {
+class _SegmentItem extends StatefulWidget {
   final String label;
+  final String semanticLabel;
   final bool selected;
   final ReaderPalette palette;
   final VoidCallback onTap;
 
   const _SegmentItem({
     required this.label,
+    required this.semanticLabel,
     required this.selected,
     required this.palette,
     required this.onTap,
   });
 
   @override
+  State<_SegmentItem> createState() => _SegmentItemState();
+}
+
+class _SegmentItemState extends State<_SegmentItem> {
+  bool _focused = false;
+
+  @override
   Widget build(BuildContext context) {
+    final palette = widget.palette;
     return Semantics(
       button: true,
-      selected: selected,
+      selected: widget.selected,
+      inMutuallyExclusiveGroup: true,
       excludeSemantics: true,
-      label: label,
+      label: widget.semanticLabel,
+      onTap: widget.onTap,
       child: Material(
-        color: selected ? palette.line : Colors.transparent,
+        color: widget.selected
+            ? palette.accent
+            : _focused
+            ? palette.accent.withValues(alpha: 0.16)
+            : Colors.transparent,
         child: InkWell(
-          onTap: onTap,
+          onTap: widget.onTap,
+          onFocusChange: (focused) => setState(() => _focused = focused),
+          focusColor: palette.accent.withValues(alpha: 0.20),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 34),
+            constraints: const BoxConstraints(minHeight: 48),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
               child: Center(
                 child: Text(
-                  label,
+                  widget.label,
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 13,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                    color: palette.ink,
+                    fontWeight: widget.selected
+                        ? FontWeight.w600
+                        : FontWeight.w500,
+                    color: widget.selected ? palette.onAccent : palette.ink,
                   ),
                 ),
               ),
@@ -966,7 +1762,7 @@ class _SegmentItem extends StatelessWidget {
   }
 }
 
-class _ToggleRow extends StatelessWidget {
+class _ToggleRow extends StatefulWidget {
   final String label;
   final bool value;
   final ReaderPalette palette;
@@ -982,39 +1778,68 @@ class _ToggleRow extends StatelessWidget {
   });
 
   @override
+  State<_ToggleRow> createState() => _ToggleRowState();
+}
+
+class _ToggleRowState extends State<_ToggleRow> {
+  bool _focused = false;
+
+  @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: showDivider
-          ? BoxDecoration(
-              border: Border(
-                bottom: BorderSide(color: palette.line, width: 0.5),
+    final palette = widget.palette;
+    return Semantics(
+      toggled: widget.value,
+      label: widget.label,
+      excludeSemantics: true,
+      onTap: () => widget.onChanged(!widget.value),
+      child: Container(
+        decoration: BoxDecoration(
+          color: _focused
+              ? palette.accent.withValues(alpha: 0.12)
+              : Colors.transparent,
+          border: widget.showDivider
+              ? Border(
+                  bottom: BorderSide(color: palette.line, width: 0.5),
+                )
+              : null,
+        ),
+        child: InkWell(
+          onTap: () => widget.onChanged(!widget.value),
+          onFocusChange: (focused) => setState(() => _focused = focused),
+          focusColor: palette.accent.withValues(alpha: 0.14),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      widget.label,
+                      style: TextStyle(fontSize: 14, color: palette.ink),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  ExcludeSemantics(
+                    child: Focus(
+                      canRequestFocus: false,
+                      descendantsAreFocusable: false,
+                      child: Switch(
+                        value: widget.value,
+                        activeThumbColor: palette.onAccent,
+                        activeTrackColor: palette.accent,
+                        inactiveThumbColor: palette.ink,
+                        inactiveTrackColor: palette.line,
+                        trackOutlineColor: const WidgetStatePropertyAll(
+                          Colors.transparent,
+                        ),
+                        onChanged: widget.onChanged,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            )
-          : null,
-      child: InkWell(
-        onTap: () => onChanged(!value),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  label,
-                  style: TextStyle(fontSize: 14, color: palette.ink),
-                ),
-              ),
-              Switch(
-                value: value,
-                activeThumbColor: Colors.white,
-                activeTrackColor: palette.accent,
-                inactiveThumbColor: Colors.white,
-                inactiveTrackColor: palette.line,
-                trackOutlineColor: const WidgetStatePropertyAll(
-                  Colors.transparent,
-                ),
-                onChanged: onChanged,
-              ),
-            ],
+            ),
           ),
         ),
       ),

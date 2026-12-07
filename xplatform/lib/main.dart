@@ -280,6 +280,9 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
         Platform.isWindows || Platform.isLinux || Platform.isMacOS;
     _swipeToFlipEnabled = prefs?.getBool(_kSwipeToFlipPref) ?? !isDesktop;
     activeSwipeToFlipEnabled.value = _swipeToFlipEnabled;
+    if (mounted) {
+      activeReaderSettingsTab.value = loadReaderSettingsTab(prefs);
+    }
     _readAlongMode = loadReadAlongMode(prefs);
     activeReadAlongMode.value = _readAlongMode;
     _alignmentChoice = await migrateAndLoadAlignmentChoice(prefs);
