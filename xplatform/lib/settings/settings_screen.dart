@@ -140,7 +140,7 @@ class SettingsScreen extends StatefulWidget {
   static String get readerThemesNote =>
       'Try ${ReaderTheme.sage.label} or ${ReaderTheme.midnight.label}. '
       'Use ${ReaderTheme.system.label} to follow your device’s appearance, '
-      'or choose ${ReaderTheme.custom.label} to set your own colors.';
+      'or choose ${ReaderTheme.custom.label} to make your own theme.';
 
   static String pageTurnLabel(PageTurnMode m) {
     switch (m) {

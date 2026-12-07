@@ -468,7 +468,7 @@ void main() {
       );
       final readerThemesNote = find.text(
         'Try Pale Sage or Midnight Blue. Use Match Device to follow your '
-        'device’s appearance, or choose Custom to set your own colors.',
+        'device’s appearance, or choose Custom to make your own theme.',
       );
       expect(aaMenuNote, findsOneWidget);
       expect(readerThemesNote, findsOneWidget);
@@ -476,7 +476,7 @@ void main() {
         SettingsScreen.readerThemesNote,
         'Try ${ReaderTheme.sage.label} or ${ReaderTheme.midnight.label}. '
         'Use ${ReaderTheme.system.label} to follow your device’s appearance, '
-        'or choose ${ReaderTheme.custom.label} to set your own colors.',
+        'or choose ${ReaderTheme.custom.label} to make your own theme.',
       );
       expect(
         tester.getTopLeft(readerThemesNote).dy,
