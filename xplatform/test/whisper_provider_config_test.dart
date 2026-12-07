@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/aligner.dart';
 import 'package:ink_and_echo/whisper/transcription_model.dart';
@@ -243,6 +244,117 @@ void main() {
         expect(asciiFallback!.nativePath.startsWith(asciiAliasDir.path), isTrue);
         asciiFallback.dispose();
         expect(nonAsciiDir.listSync(), isEmpty);
+      },
+    );
+
+    test(
+      'Windows accepts drive-letter colon plus inner space, rejects MAX_PATH >= 260 unless short path fits, and logs fallback without user paths',
+      () {
+        // Drive letter + inner space survives sherpa-onnx first-colon split and Trim().
+        const driveWithSpace =
+            r'C:\Users\Jane Doe\AppData\Local\Temp\inkecho-ort-123\s.cfg';
+        expect(
+          WhisperProviderConfigFile.isValidWindowsNativePath(driveWithSpace),
+          isTrue,
+        );
+
+        final spacedDir = Directory('${temp.path}/Jane Doe/Temp')
+          ..createSync(recursive: true);
+        final spacedCfg = WhisperProviderConfigFile.tryCreate(
+          candidateDirs: [spacedDir.path],
+          options: WhisperConfig.lightSessionOptions,
+          isWindowsOverride: true,
+        );
+        expect(spacedCfg, isNotNull);
+        expect(spacedCfg!.nativePath, contains('Jane Doe'));
+        expect(
+          spacedCfg.providerStringFor('cpu'),
+          'cpu:${spacedCfg.nativePath}',
+        );
+        spacedCfg.dispose();
+        expect(spacedDir.listSync(), isEmpty);
+
+        // Exact MAX_PATH (260 including NUL => 259 max characters) boundary.
+        const prefix = r'C:\t\';
+        final path259 =
+            '$prefix${'a' * (WhisperProviderConfigFile.windowsMaxAnsiPathLength - prefix.length)}';
+        final path260 = '${path259}b';
+        expect(path259.length, 259);
+        expect(path260.length, 260);
+        expect(
+          WhisperProviderConfigFile.isValidWindowsNativePath(path259),
+          isTrue,
+        );
+        expect(
+          WhisperProviderConfigFile.isValidWindowsNativePath(path260),
+          isFalse,
+        );
+
+        // Deep directory pushing `.../inkecho-ort-XXXXXX/s.cfg` past 259 chars.
+        final deepSegments = List<String>.filled(8, 'segment_0123456789_abcdef0123456789');
+        final deepDir = Directory('${temp.path}/${deepSegments.join('/')}')
+          ..createSync(recursive: true);
+        expect(deepDir.path.length, greaterThanOrEqualTo(260));
+
+        final shortAliasDir = Directory('${temp.path}/s')..createSync();
+        expect(shortAliasDir.path.length, lessThan(200));
+
+        // Too-long path with no short path -> cleans up, returns null, logs debug note without path.
+        final logged = <String>[];
+        final prevDebugPrint = debugPrint;
+        debugPrint = (String? message, {int? wrapWidth}) {
+          if (message != null) logged.add(message);
+        };
+        try {
+          var resolverCalled = false;
+          final tooLongFallback = WhisperProviderConfigFile.tryCreate(
+            candidateDirs: [deepDir.path],
+            options: WhisperConfig.lightSessionOptions,
+            isWindowsOverride: true,
+            windowsShortPathResolver: (longPath) {
+              resolverCalled = true;
+              expect(longPath.length, greaterThan(259));
+              return null;
+            },
+          );
+          expect(resolverCalled, isTrue);
+          expect(tooLongFallback, isNull);
+          expect(deepDir.listSync(), isEmpty);
+        } finally {
+          debugPrint = prevDebugPrint;
+        }
+        expect(logged, isNotEmpty);
+        expect(
+          logged.join('\n'),
+          isNot(contains('segment_0123456789')),
+        );
+        expect(logged.join('\n'), isNot(contains(temp.path)));
+
+        // Too-long path recovered via <=259-char ASCII short path -> succeeds.
+        final recovered = WhisperProviderConfigFile.tryCreate(
+          candidateDirs: [deepDir.path],
+          options: WhisperConfig.lightSessionOptions,
+          isWindowsOverride: true,
+          windowsShortPathResolver: (longPath) {
+            final link = Link('${shortAliasDir.path}/s.cfg');
+            if (link.existsSync()) link.deleteSync();
+            link.createSync(longPath);
+            return link.path;
+          },
+        );
+        expect(recovered, isNotNull);
+        expect(
+          WhisperProviderConfigFile.isValidWindowsNativePath(
+            recovered!.nativePath,
+          ),
+          isTrue,
+        );
+        expect(
+          File(recovered.nativePath).readAsStringSync(),
+          'EnableMemPattern=0\nEnableCpuMemArena=0\n',
+        );
+        recovered.dispose();
+        expect(deepDir.listSync(), isEmpty);
       },
     );
 

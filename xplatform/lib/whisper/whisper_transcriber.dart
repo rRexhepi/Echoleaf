@@ -38,10 +38,9 @@ class TranscribeProgress {
 
 /// Whisper transcription on top of `sherpa_onnx` (ONNX Runtime + Whisper).
 ///
-/// On Android, ONNX Runtime dispatches to the **NNAPI** execution provider
-/// when available, routing matrix math to the device NPU/GPU (Hexagon on
-/// Pixel, Tensor on Galaxy) with transparent CPU fallback otherwise.
-/// Mirrors iOS's WhisperKit / Core ML / Apple Neural Engine path.
+/// Desktop runs ONNX Runtime's CPU execution provider; Android uses XNNPACK
+/// for Normal/Fast and CPU with low-memory session options for Light
+/// (falling back to XNNPACK if no session config file can be written).
 ///
 /// Model files (encoder.int8.onnx, decoder.int8.onnx, tokens.txt) are
 /// downloaded on first run from k2-fsa's HuggingFace mirror — ~161 MB

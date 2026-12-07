@@ -461,11 +461,9 @@ class WhisperWorkerPool implements WhisperInferencePool {
 // --- Worker isolate entry point ------------------------------------------
 
 void _entry(_WorkerInit init) {
-  // XNNPACK is the same numerical precision as the default CPU EP
-  // (no NNAPI-style int8 drift) but its hand-tuned NEON kernels give
-  // ~30-50% faster matmul on ARM. Mobile Light budgets opt into `cpu`
-  // when the session-flag config file is available, and retain `xnnpack`
-  // on Android if no config file can be written.
+  // Desktop runs ONNX Runtime's CPU EP; Android runs XNNPACK by default for
+  // Normal/Fast and opts into CPU for Light when the ORT session config file
+  // is available (retaining XNNPACK if no config file can be written).
   final providerConfigFile = WhisperProviderConfigFile.tryCreate(
     candidateDirs: init.providerConfigDirs,
     options: init.sessionOptions,

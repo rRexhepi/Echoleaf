@@ -14,13 +14,13 @@ enum TranscriptionPerformance {
   /// decides 2 workers fit.
   max,
 
-  /// Default. Roughly 2x faster than [light] with no extra memory cost —
-  /// one worker, threads scaled to the device's perf cores.
+  /// Default. One worker with threads scaled to the device's perf cores
+  /// and standard ONNX Runtime memory arenas for higher throughput.
   balanced,
 
-  /// Smallest footprint. Mirrors the conservative 1 worker × 2 threads
-  /// the mobile build shipped before this was tunable. Pick when the
-  /// phone needs to stay responsive for other foreground apps.
+  /// Smallest CPU and memory footprint. Uses 1 worker × 2 threads, disables
+  /// ORT's memory pattern and CPU memory arena via session config, drains one
+  /// chunk at a time, and retires the native pool when idle.
   light,
 }
 
@@ -71,10 +71,11 @@ class WhisperConfig {
   /// reference.
   final bool useNNAPI;
 
-  /// When true, forces ONNX Runtime's stock `cpu` execution provider instead
-  /// of Android's `xnnpack` EP (ignored if [useNNAPI] is true). Used by
-  /// mobile Light / Light and fast budgets to avoid XNNPACK's extra weight
-  /// repacking RSS while leaving Normal and Fast on XNNPACK.
+  /// When true, uses ONNX Runtime's `cpu` execution provider instead of
+  /// Android's `xnnpack` EP when the ORT session config file is active
+  /// (ignored if [useNNAPI] is true; Android retains `xnnpack` if the config
+  /// file cannot be created). Used by mobile Light / Light and fast budgets
+  /// while leaving Normal and Fast on XNNPACK.
   final bool preferCpuProvider;
 
   /// Optional per-session ONNX Runtime flags passed through sherpa-onnx's

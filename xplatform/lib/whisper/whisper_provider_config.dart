@@ -76,6 +76,11 @@ class WhisperProviderConfigFile {
   /// Verified path safe to append after `baseProvider:` for sherpa-onnx.
   final String nativePath;
 
+  /// Conservative native `MAX_PATH` limit (260 including trailing NUL) for
+  /// Windows narrow `std::ifstream` paths without `\\?\` extended prefixes.
+  @visibleForTesting
+  static const int windowsMaxAnsiPathLength = 259;
+
   bool _disposed = false;
 
   String providerStringFor(String baseProvider) => '$baseProvider:$nativePath';
@@ -142,6 +147,12 @@ class WhisperProviderConfigFile {
         _deleteQuietly(tempDir);
       }
     }
+    if (kDebugMode) {
+      debugPrint(
+        'WhisperProviderConfigFile: unable to create session config file; '
+        'falling back to plain execution provider.',
+      );
+    }
     return null;
   }
 
@@ -185,16 +196,22 @@ class WhisperProviderConfigFile {
     return true;
   }
 
+  /// Validates both strict printable ASCII and Windows native `MAX_PATH`
+  /// (260 including NUL) so narrow `std::ifstream` can open [path] reliably.
+  @visibleForTesting
+  static bool isValidWindowsNativePath(String path) =>
+      isStrictAsciiPath(path) && path.length <= windowsMaxAnsiPathLength;
+
   static String? _resolveWindowsAsciiPath(
     String filePath, {
     required String expectedContents,
     WindowsShortPathResolver? shortPathResolver,
   }) {
-    if (isStrictAsciiPath(filePath)) {
+    if (isValidWindowsNativePath(filePath)) {
       return filePath;
     }
     final shortPath = (shortPathResolver ?? _windowsGetShortPathName)(filePath);
-    if (shortPath == null || !isStrictAsciiPath(shortPath)) {
+    if (shortPath == null || !isValidWindowsNativePath(shortPath)) {
       return null;
     }
     try {
