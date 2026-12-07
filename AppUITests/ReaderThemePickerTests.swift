@@ -112,6 +112,21 @@ final class ReaderThemePickerTests: XCTestCase {
         XCTAssertTrue(app.buttons["reader.settings.open"].isHittable)
     }
 
+    func testEscapeClosesCustomEditorBeforeReadingSettings() throws {
+        app.launch()
+        openPicker()
+        try selectTab("themes")
+        let edit = app.buttons["reader.theme.custom.edit"]
+        (edit.exists ? edit : app.buttons["reader.theme.custom"]).tap()
+        let editor = app.navigationBars["Custom Theme"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(tab("themes").isSelected)
+    }
+
     func testSelectedTabAndSizeSurviveClosingAndRelaunching() throws {
         XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
         defer { XCUIDevice.shared.orientation = .portrait }
