@@ -81,7 +81,8 @@ class SharedAnnotation {
     createdAt: createdAt.toUtc(),
   );
 
-  SharedAnnotation withQuoteRange({
+  SharedAnnotation withLocation({
+    int? paragraphIndex,
     required int? quoteStart,
     required int? quoteEnd,
   }) => SharedAnnotation(
@@ -91,11 +92,16 @@ class SharedAnnotation {
     note: note,
     quote: quote,
     segmentId: segmentId,
-    paragraphIndex: paragraphIndex,
+    paragraphIndex: paragraphIndex ?? this.paragraphIndex,
     quoteStart: quoteStart,
     quoteEnd: quoteEnd,
     createdAt: createdAt,
   );
+
+  SharedAnnotation withQuoteRange({
+    required int? quoteStart,
+    required int? quoteEnd,
+  }) => withLocation(quoteStart: quoteStart, quoteEnd: quoteEnd);
 
   factory SharedAnnotation.fromJson(Map<String, dynamic> json) {
     final rawId = json['id'];
@@ -572,34 +578,114 @@ class AnnotationMerge {
     required List<String> paragraphs,
     required bool sameBook,
   }) {
-    if (item.paragraphIndex < 0 || item.paragraphIndex >= paragraphs.length) {
-      return null;
-    }
-    final paragraph = paragraphs[item.paragraphIndex];
+    if (paragraphs.isEmpty) return null;
+    final inRange =
+        item.paragraphIndex >= 0 && item.paragraphIndex < paragraphs.length;
     final wanted = _collapseWhitespace(item.quote).units;
 
     final start = item.quoteStart;
     final end = item.quoteEnd;
     if (start == null || end == null) {
-      if (sameBook) return item;
-      return _unitsEqual(_collapseWhitespace(paragraph).units, wanted)
-          ? item
-          : null;
+      if (inRange &&
+          _unitsEqual(
+            _collapseWhitespace(paragraphs[item.paragraphIndex]).units,
+            wanted,
+          )) {
+        return item;
+      }
+      int? bestPara;
+      var bestDist = 0x7fffffff;
+      for (var i = 0; i < paragraphs.length; i++) {
+        if (i == item.paragraphIndex) continue;
+        if (!_unitsEqual(_collapseWhitespace(paragraphs[i]).units, wanted)) {
+          continue;
+        }
+        final dist = (i - item.paragraphIndex).abs();
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestPara = i;
+        }
+      }
+      if (bestPara != null) {
+        return item.withLocation(
+          paragraphIndex: bestPara,
+          quoteStart: null,
+          quoteEnd: null,
+        );
+      }
+      if (sameBook && inRange) return item;
+      return null;
     }
 
     // A quote containing only whitespace has nothing to anchor to.
     if (!wanted.any((u) => u != 0x20)) return null;
 
-    if (start >= 0 &&
-        end <= paragraph.length &&
-        start < end &&
-        _unitsEqual(
-          _collapseWhitespace(paragraph.substring(start, end)).units,
-          wanted,
-        )) {
-      return item;
+    if (inRange) {
+      final rangeInSame = _findRangeInParagraph(
+        paragraphs[item.paragraphIndex],
+        wanted,
+        targetStart: start,
+        targetEnd: end,
+        tryExactFirst: true,
+      );
+      if (rangeInSame != null) {
+        if (rangeInSame.start == start && rangeInSame.end == end) {
+          return item;
+        }
+        return item.withQuoteRange(
+          quoteStart: rangeInSame.start,
+          quoteEnd: rangeInSame.end,
+        );
+      }
     }
 
+    int? bestPara;
+    ({int start, int end})? bestRange;
+    var bestDist = 0x7fffffff;
+    for (var i = 0; i < paragraphs.length; i++) {
+      if (i == item.paragraphIndex) continue;
+      final found = _findRangeInParagraph(
+        paragraphs[i],
+        wanted,
+        targetStart: start,
+        targetEnd: end,
+        tryExactFirst: false,
+      );
+      if (found == null) continue;
+      final dist = (i - item.paragraphIndex).abs();
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestPara = i;
+        bestRange = found;
+      }
+    }
+    if (bestPara != null && bestRange != null) {
+      return item.withLocation(
+        paragraphIndex: bestPara,
+        quoteStart: bestRange.start,
+        quoteEnd: bestRange.end,
+      );
+    }
+    return null;
+  }
+
+  static ({int start, int end})? _findRangeInParagraph(
+    String paragraph,
+    List<int> wanted, {
+    required int targetStart,
+    required int targetEnd,
+    required bool tryExactFirst,
+  }) {
+    if (tryExactFirst &&
+        targetStart >= 0 &&
+        targetEnd <= paragraph.length &&
+        targetStart < targetEnd &&
+        _unitsEqual(
+          _collapseWhitespace(paragraph.substring(targetStart, targetEnd)).units,
+          wanted,
+        )) {
+      return (start: targetStart, end: targetEnd);
+    }
     final local = _collapseWhitespace(paragraph);
     if (local.units.length < wanted.length) return null;
 
@@ -615,16 +701,16 @@ class AnnotationMerge {
         }
       }
       if (!matches) continue;
-      final dist = (local.starts[i] - start).abs();
+      final dist = (local.starts[i] - targetStart).abs();
       if (dist < bestDistance) {
         bestDistance = dist;
         bestIdx = i;
       }
     }
     if (bestIdx == null) return null;
-    return item.withQuoteRange(
-      quoteStart: local.starts[bestIdx],
-      quoteEnd: local.ends[bestIdx + wanted.length - 1],
+    return (
+      start: local.starts[bestIdx],
+      end: local.ends[bestIdx + wanted.length - 1],
     );
   }
 

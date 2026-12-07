@@ -317,6 +317,112 @@ void main() {
       );
     });
 
+    test('off-by-one and out-of-range paragraphIndex finds closest matching paragraph in the same segment', () {
+      const segments = [
+        TextSegment(
+          id: 'ch-1',
+          text:
+              'Intro paragraph.\n\n'
+              'Target paragraph with alpha beta inside.\n\n'
+              'Middle filler paragraph.\n\n'
+              'Target paragraph with alpha\u00a0beta inside.',
+        ),
+      ];
+
+      final incoming = SharedAnnotationList([
+        // Whole-paragraph item whose paragraphIndex is off by one (0 instead of 1)
+        // — even with sameBook=true, paragraph 0 does not match, so it lands on 1 (closest to 0)!
+        SharedAnnotation(
+          id: 'whole-off-by-1',
+          kind: AnnotationKind.bookmark,
+          color: HighlightColor.amber,
+          note: null,
+          quote: 'Target paragraph with alpha beta inside.',
+          segmentId: 'ch-1',
+          paragraphIndex: 0,
+          quoteStart: null,
+          quoteEnd: null,
+          createdAt: DateTime.utc(2026, 12, 6, 18, 30),
+        ),
+        // Range item whose paragraphIndex is off by one (2 instead of 3, and closest to 2 is 1 vs 3 -> tie goes to 1;
+        // use paragraphIndex: 4 (out of range!) so closest matching is paragraph 3!)
+        SharedAnnotation(
+          id: 'range-out-of-range',
+          kind: AnnotationKind.highlight,
+          color: HighlightColor.sage,
+          note: null,
+          quote: 'alpha beta',
+          segmentId: 'ch-1',
+          paragraphIndex: 4,
+          quoteStart: 20,
+          quoteEnd: 30,
+          createdAt: DateTime.utc(2026, 12, 6, 18, 31),
+        ),
+        // Range item off by one (paragraphIndex: 2, quote only in paragraph 0 -> lands on 0)
+        SharedAnnotation(
+          id: 'range-off-by-2',
+          kind: AnnotationKind.highlight,
+          color: HighlightColor.rose,
+          note: null,
+          quote: 'Intro',
+          segmentId: 'ch-1',
+          paragraphIndex: 1,
+          quoteStart: 0,
+          quoteEnd: 5,
+          createdAt: DateTime.utc(2026, 12, 6, 18, 32),
+        ),
+        // Whole-paragraph item with sameBook=true whose quote matches NO paragraph,
+        // but paragraphIndex (2) is in range -> falls back to trusting anchor!
+        SharedAnnotation(
+          id: 'whole-trust-samebook',
+          kind: AnnotationKind.note,
+          color: HighlightColor.plum,
+          note: 'Kept via sameBook trust',
+          quote: 'Unmatched edited quote text',
+          segmentId: 'ch-1',
+          paragraphIndex: 2,
+          quoteStart: null,
+          quoteEnd: null,
+          createdAt: DateTime.utc(2026, 12, 6, 18, 33),
+        ),
+        // Whole-paragraph item with sameBook=true whose quote matches NO paragraph
+        // AND paragraphIndex (9) is out of range -> unplaced!
+        SharedAnnotation(
+          id: 'whole-oob-unmatched',
+          kind: AnnotationKind.bookmark,
+          color: HighlightColor.amber,
+          note: null,
+          quote: 'Nonexistent paragraph',
+          segmentId: 'ch-1',
+          paragraphIndex: 9,
+          quoteStart: null,
+          quoteEnd: null,
+          createdAt: DateTime.utc(2026, 12, 6, 18, 34),
+        ),
+      ]);
+
+      final plan = AnnotationMerge.plan(
+        incoming: incoming,
+        existing: const [],
+        segments: segments,
+        sameBook: true,
+      );
+      expect(
+        plan.summary,
+        const AnnotationImportSummary(added: 4, alreadyHere: 0, unplaced: 1),
+      );
+      final byId = {for (final a in plan.additions) a.id: a};
+      expect(byId['whole-off-by-1']!.paragraphIndex, 1);
+      expect(byId['range-out-of-range']!.paragraphIndex, 3);
+      expect(byId['range-out-of-range']!.quoteStart, 22);
+      expect(byId['range-out-of-range']!.quoteEnd, 32);
+      expect(byId['range-off-by-2']!.paragraphIndex, 0);
+      expect(byId['range-off-by-2']!.quoteStart, 0);
+      expect(byId['range-off-by-2']!.quoteEnd, 5);
+      expect(byId['whole-trust-samebook']!.paragraphIndex, 2);
+      expect(byId.containsKey('whole-oob-unmatched'), isFalse);
+    });
+
     test('Clarification (b): item skipped by anchor still records its id as seen for later items', () {
       final existing = [
         Annotation(

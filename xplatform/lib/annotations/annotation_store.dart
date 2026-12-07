@@ -238,34 +238,42 @@ class AnnotationStore extends ChangeNotifier {
   Future<void> load() async {
     final f = await _file();
     if (_disposed) return;
-    if (!f.existsSync()) {
-      _corruptOnLoad = false;
+    await _queueForPath(f.path, () async {
+      if (_disposed) return;
+      if (!f.existsSync()) {
+        _corruptOnLoad = false;
+        _loaded = true;
+        _revision++;
+        notifyListeners();
+        return;
+      }
+      try {
+        final parsed = await readFileStrict(f);
+        if (_disposed) return;
+        final diskIds = {for (final p in parsed) p.id};
+        final combined = <Annotation>[
+          ...parsed,
+          for (final local in _items)
+            if (!diskIds.contains(local.id)) local,
+        ];
+        _items
+          ..clear()
+          ..addAll(combined);
+        _corruptOnLoad = false;
+      } catch (_) {
+        if (_disposed) return;
+        // Corrupt store — start empty in memory rather than refusing to open the
+        // book, while remembering the file is corrupt so imports never overwrite
+        // it and a user edit renames it aside first.
+        _corruptOnLoad = true;
+      }
       _loaded = true;
       _revision++;
       notifyListeners();
-      return;
-    }
-    try {
-      final parsed = await readFileStrict(f);
-      if (_disposed) return;
-      _items
-        ..clear()
-        ..addAll(parsed);
-      _corruptOnLoad = false;
-    } catch (_) {
-      if (_disposed) return;
-      // Corrupt store — start empty in memory rather than refusing to open the
-      // book, while remembering the file is corrupt so imports never overwrite
-      // it and a user edit renames it aside first.
-      _corruptOnLoad = true;
-    }
-    _loaded = true;
-    _revision++;
-    notifyListeners();
+    });
   }
 
   Future<void> reload() async {
-    await flushPendingWrites();
     if (!_disposed) await load();
   }
 

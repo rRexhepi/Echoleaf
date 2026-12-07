@@ -363,5 +363,68 @@ void main() {
         expect(nbspBr.split('\n\n'), hasLength(1));
       },
     );
+
+    test(
+      'load() runs through the per-path queue so reopening mid-write sees the committed list',
+      () async {
+        final temp = await Directory.systemTemp.createTemp('echoleaf_dload_');
+        addTearDown(() => temp.delete(recursive: true));
+
+        final storage = LibraryStorage(root: Directory('${temp.path}/Books'));
+        final book = StoredBook(
+          id: 'bload',
+          title: 'Fixture',
+          author: 'Test Author',
+          segments: _fixtureSegments,
+          addedAt: DateTime.utc(2026),
+        );
+        await storage.save(book);
+
+        final writeEntered = Completer<void>();
+        final writeRelease = Completer<void>();
+        var gateWrite = false;
+        final oldStore = AnnotationStore(
+          storage: storage,
+          book: book,
+          writeJsonOverride: (file, value) async {
+            if (gateWrite) {
+              gateWrite = false;
+              writeEntered.complete();
+              await writeRelease.future;
+            }
+            await writeJsonFileAtomically(file, value);
+          },
+        );
+        await oldStore.load();
+
+        // Start a save in the old reader and pause mid-write.
+        gateWrite = true;
+        final saveFuture = oldStore.add(
+          Annotation(
+            id: 'last-save',
+            segmentId: 'chapter-1',
+            paragraphIndex: 0,
+            kind: AnnotationKind.highlight,
+            color: HighlightColor.amber,
+            quote: 'me',
+            quoteStart: 5,
+            quoteEnd: 7,
+            createdAt: DateTime.utc(2026, 12, 7, 19, 0),
+          ),
+        );
+        await writeEntered.future;
+        oldStore.dispose();
+
+        // Reopen the book while the old reader's last save is still writing!
+        final newStore = AnnotationStore(storage: storage, book: book);
+        addTearDown(newStore.dispose);
+        final loadFuture = newStore.load();
+
+        writeRelease.complete();
+        await Future.wait([saveFuture, loadFuture]);
+
+        expect(newStore.items.map((a) => a.id).toList(), ['last-save']);
+      },
+    );
   });
 }
