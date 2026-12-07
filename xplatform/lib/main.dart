@@ -31,6 +31,16 @@ const kAlignmentChoicePref = 'inkandecho.alignmentChoice';
 const kTranscriptionPerfPref = 'inkandecho.transcriptionPerformance';
 const kTranscriptionModelPref = 'inkandecho.transcriptionModel';
 
+/// Process-wide notifiers mirroring persisted settings so an open Settings
+/// route reflects changes immediately without relying on route rebuilds.
+final ValueNotifier<AppThemeChoice> activeAppThemeChoice =
+    ValueNotifier<AppThemeChoice>(AppThemeChoice.system);
+
+final ValueNotifier<HighlightColor> activeDefaultHighlightColor =
+    ValueNotifier<HighlightColor>(HighlightColor.amber);
+
+final ValueNotifier<bool> activeSwipeToFlipEnabled = ValueNotifier<bool>(true);
+
 /// Process-wide notifier mirroring the persisted read-along mode so an open
 /// Settings route reflects changes immediately.
 final ValueNotifier<ReadAlongMode> activeReadAlongMode =
@@ -173,6 +183,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     final choice =
         AppThemeChoice.values.where((t) => t.name == raw).firstOrNull ??
         AppThemeChoice.system;
+    activeAppThemeChoice.value = choice;
     _lastBookId = prefs?.getString(_kLastBookPref);
     _onboarded = prefs?.getBool(_kOnboardedPref) ?? false;
     _pageTurnMode = loadPageTurnMode(prefs);
@@ -181,11 +192,13 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     _defaultHighlightColor =
         HighlightColor.values.where((c) => c.name == hcRaw).firstOrNull ??
         HighlightColor.amber;
+    activeDefaultHighlightColor.value = _defaultHighlightColor;
     // Default OFF on desktop so the gesture stops intercepting drag-
     // selection; ON elsewhere where swipe is the natural navigation.
     final isDesktop =
         Platform.isWindows || Platform.isLinux || Platform.isMacOS;
     _swipeToFlipEnabled = prefs?.getBool(_kSwipeToFlipPref) ?? !isDesktop;
+    activeSwipeToFlipEnabled.value = _swipeToFlipEnabled;
     _readAlongMode = loadReadAlongMode(prefs);
     activeReadAlongMode.value = _readAlongMode;
     activeReaderSettings.value = loadReaderSettings(prefs);
@@ -203,6 +216,7 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
 
   Future<void> setTheme(AppThemeChoice choice) async {
     setState(() => _theme = choice);
+    activeAppThemeChoice.value = choice;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kThemePref, choice.name);
   }
@@ -216,12 +230,14 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
 
   Future<void> setDefaultHighlightColor(HighlightColor color) async {
     setState(() => _defaultHighlightColor = color);
+    activeDefaultHighlightColor.value = color;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kHighlightColorPref, color.name);
   }
 
   Future<void> setSwipeToFlipEnabled(bool enabled) async {
     setState(() => _swipeToFlipEnabled = enabled);
+    activeSwipeToFlipEnabled.value = enabled;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kSwipeToFlipPref, enabled);
   }

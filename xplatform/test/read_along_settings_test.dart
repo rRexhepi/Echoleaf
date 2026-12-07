@@ -9,6 +9,7 @@ import 'package:ink_and_echo/reader/read_along_tracker.dart';
 import 'package:ink_and_echo/settings/settings_screen.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
+import 'package:ink_and_echo/widgets/app_choice_controls.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _EmptyLibraryStorage extends LibraryStorage {
@@ -54,58 +55,42 @@ void main() {
       ),
     );
 
-    final scrollable = find
-        .descendant(
-          of: find.byType(SettingsScreen),
-          matching: find.byType(Scrollable),
-        )
-        .first;
+    await tester.tap(find.text('Read-along & Audio'));
+    await tester.pumpAndSettle();
 
-    await tester.scrollUntilVisible(
-      find.text('Follow the narration'),
-      150,
-      scrollable: scrollable,
-    );
-    expect(find.text('READ-ALONG'), findsOneWidget);
+    expect(find.text('Follow the narration'), findsOneWidget);
     expect(
-      find.text(
-        'Word tints each spoken word. Sentence underlines the sentence '
-        'being read. Needs an aligned audiobook.',
-      ),
+      find.text(SettingsScreen.readAlongNote(ReadAlongMode.sentence)),
       findsOneWidget,
     );
-
-    await tester.scrollUntilVisible(
-      find.text('Sentence'),
-      150,
-      scrollable: scrollable,
-    );
-    await tester.ensureVisible(find.text('Sentence'));
-    await tester.pumpAndSettle();
-    expect(find.text('Off'), findsOneWidget);
-    expect(find.text('Word (approximate)'), findsOneWidget);
+    expect(find.text('Word'), findsOneWidget);
     expect(find.text('Sentence'), findsOneWidget);
+    expect(find.text('Off'), findsOneWidget);
 
     expect(
       tester
-          .widget<RadioGroup<ReadAlongMode>>(
-            find.byType(RadioGroup<ReadAlongMode>),
+          .widget<AppSegmentedControl<ReadAlongMode>>(
+            find.byType(AppSegmentedControl<ReadAlongMode>),
           )
-          .groupValue,
+          .selected,
       ReadAlongMode.sentence,
     );
 
-    await tester.ensureVisible(find.text('Word (approximate)'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Word (approximate)'));
+    await tester.tap(find.text('Word'));
     await tester.pump();
     expect(selected, ReadAlongMode.word);
+    expect(
+      find.text(SettingsScreen.readAlongNote(ReadAlongMode.word)),
+      findsOneWidget,
+    );
 
-    await tester.ensureVisible(find.text('Off'));
-    await tester.pumpAndSettle();
     await tester.tap(find.text('Off'));
     await tester.pump();
     expect(selected, ReadAlongMode.off);
+    expect(
+      find.text(SettingsScreen.readAlongNote(ReadAlongMode.off)),
+      findsOneWidget,
+    );
   });
 
   testWidgets('open Settings route updates live and persists read-along choice', (
@@ -145,31 +130,21 @@ void main() {
     await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
 
-    final scrollable = find
-        .descendant(
-          of: find.byType(SettingsScreen),
-          matching: find.byType(Scrollable),
-        )
-        .first;
-
-    await tester.scrollUntilVisible(
-      find.text('Word (approximate)'),
-      200,
-      scrollable: scrollable,
-    );
-    await tester.ensureVisible(find.text('Word (approximate)'));
+    await tester.tap(find.text('Read-along & Audio'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Word (approximate)'));
+
+    await tester.tap(find.text('Word'));
     await tester.pumpAndSettle();
 
     expect(
       tester
-          .widget<RadioGroup<ReadAlongMode>>(
-            find.byType(RadioGroup<ReadAlongMode>),
+          .widget<AppSegmentedControl<ReadAlongMode>>(
+            find.byType(AppSegmentedControl<ReadAlongMode>),
           )
-          .groupValue,
+          .selected,
       ReadAlongMode.word,
     );
+    expect(find.text('Word · Normal'), findsOneWidget);
     expect(loadReadAlongMode(prefs), ReadAlongMode.word);
   });
 }

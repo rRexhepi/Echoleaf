@@ -130,10 +130,16 @@ class WhisperTranscriber {
     return dir;
   }
 
-  Future<bool> isModelDownloaded({
-    TranscriptionModel model = TranscriptionModel.standard,
+  /// Returns true when all ONNX and token files for [model] are already cached
+  /// under Application Support, without initializing native `sherpa_onnx`
+  /// bindings.
+  static Future<bool> isModelCachedOnDisk(
+    TranscriptionModel model, {
+    Future<Directory> Function()? applicationSupportDirectoryProvider,
   }) async {
-    final dir = await _modelDir(model, create: false);
+    final base = await (applicationSupportDirectoryProvider ??
+        getApplicationSupportDirectory)();
+    final dir = Directory('${base.path}/${model.directoryName}');
     if (!dir.existsSync()) return false;
     for (final name in model.fileNames) {
       final f = File('${dir.path}/$name');
@@ -141,6 +147,13 @@ class WhisperTranscriber {
     }
     return true;
   }
+
+  Future<bool> isModelDownloaded({
+    TranscriptionModel model = TranscriptionModel.standard,
+  }) => isModelCachedOnDisk(
+    model,
+    applicationSupportDirectoryProvider: _appSupportDirProvider,
+  );
 
   /// Stream the model download with progress fractions in [0, 1].
   ///

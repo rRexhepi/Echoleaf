@@ -9,6 +9,7 @@ import 'package:ink_and_echo/reader/read_along_tracker.dart';
 import 'package:ink_and_echo/settings/settings_screen.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
+import 'package:ink_and_echo/widgets/app_choice_controls.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _EmptyLibraryStorage extends LibraryStorage {
@@ -84,7 +85,7 @@ void main() {
   });
 
   group('SettingsScreen Page turn controls', () {
-    testWidgets('shows Curl, Slide, None radio options and updates selection',
+    testWidgets('shows Curl, Slide, None segmented options and updates selection',
         (tester) async {
       var mode = PageTurnMode.slide;
 
@@ -108,6 +109,9 @@ void main() {
         ),
       );
 
+      await tester.tap(find.text('Reading'));
+      await tester.pumpAndSettle();
+
       expect(find.text('Page turn'), findsOneWidget);
       expect(find.text('Page-turn animations'), findsNothing);
       expect(find.text('Curl'), findsOneWidget);
@@ -128,7 +132,7 @@ void main() {
     });
 
     testWidgets(
-        'open Settings route updates Page turn radio selection live via activePageTurnMode',
+        'open Settings route updates Page turn selection and summary live via activePageTurnMode',
         (tester) async {
       final store = LibraryStore(storage: _EmptyLibraryStorage());
       addTearDown(store.dispose);
@@ -162,24 +166,30 @@ void main() {
       await tester.tap(find.byTooltip('Settings'));
       await tester.pumpAndSettle();
 
-      var group = tester.widget<RadioGroup<PageTurnMode>>(
-        find.byType(RadioGroup<PageTurnMode>),
+      await tester.tap(find.text('Reading'));
+      await tester.pumpAndSettle();
+
+      var control = tester.widget<AppSegmentedControl<PageTurnMode>>(
+        find.byType(AppSegmentedControl<PageTurnMode>),
       );
-      expect(group.groupValue, PageTurnMode.slide);
+      expect(control.selected, PageTurnMode.slide);
+      expect(find.text('Slide · Amber'), findsOneWidget);
 
       await tester.tap(find.text('None'));
       await tester.pump();
-      group = tester.widget<RadioGroup<PageTurnMode>>(
-        find.byType(RadioGroup<PageTurnMode>),
+      control = tester.widget<AppSegmentedControl<PageTurnMode>>(
+        find.byType(AppSegmentedControl<PageTurnMode>),
       );
-      expect(group.groupValue, PageTurnMode.none);
+      expect(control.selected, PageTurnMode.none);
+      expect(find.text('None · Amber'), findsOneWidget);
 
       await tester.tap(find.text('Curl'));
       await tester.pump();
-      group = tester.widget<RadioGroup<PageTurnMode>>(
-        find.byType(RadioGroup<PageTurnMode>),
+      control = tester.widget<AppSegmentedControl<PageTurnMode>>(
+        find.byType(AppSegmentedControl<PageTurnMode>),
       );
-      expect(group.groupValue, PageTurnMode.curl);
+      expect(control.selected, PageTurnMode.curl);
+      expect(find.text('Curl · Amber'), findsOneWidget);
     });
   });
 }
