@@ -762,5 +762,47 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
+
+    testWidgets(
+      'quick successive Appearance choices coalesce and persist the final choice without stale overwrites',
+      (tester) async {
+        tester.view.physicalSize = const Size(900, 700);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        SharedPreferences.setMockInitialValues({
+          'inkandecho.hasCompletedOnboarding': true,
+          kReaderThemePref: 'midnight',
+        });
+        final prefs = await SharedPreferences.getInstance();
+
+        final store = LibraryStore(storage: _InMemoryLibraryStorage());
+        addTearDown(store.dispose);
+
+        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('Settings'));
+        await tester.pumpAndSettle();
+
+        // Trigger rapid successive choices directly through SettingsScreen's
+        // wired onThemeChanged callback without awaiting each save in between.
+        final settingsWidget = tester.widget<SettingsScreen>(
+          find.byType(SettingsScreen),
+        );
+        settingsWidget.onThemeChanged(AppThemeChoice.light);
+        settingsWidget.onThemeChanged(AppThemeChoice.dark);
+        settingsWidget.onThemeChanged(AppThemeChoice.system);
+        settingsWidget.onThemeChanged(AppThemeChoice.reading);
+        settingsWidget.onThemeChanged(AppThemeChoice.system);
+        await tester.pumpAndSettle();
+
+        expect(activeAppThemeChoice.value, AppThemeChoice.system);
+        expect(prefs.getString(kAppThemePref), 'system');
+        expect(prefs.getBool(kAppThemeMatchReadingMigratedPref), isTrue);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   });
 }

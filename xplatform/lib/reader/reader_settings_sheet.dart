@@ -2,6 +2,7 @@ import 'dart:async' show unawaited;
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'custom_theme_editor.dart';
@@ -126,6 +127,47 @@ Future<void> showReaderSettingsSheet(
   );
 }
 
+const double _kThemeGridSpacing = 6.0;
+
+double _measureMaxPresetWordWidth(BuildContext context) {
+  final textScaler = MediaQuery.textScalerOf(context);
+  final textDirection = Directionality.of(context);
+  final baseStyle = DefaultTextStyle.of(context).style.copyWith(
+    fontSize: 11,
+    fontWeight:
+        MediaQuery.boldTextOf(context) ? FontWeight.bold : FontWeight.w600,
+  );
+  var maxWidth = 0.0;
+  for (final theme in kNamedReaderThemePresets) {
+    for (final word in theme.label.split(' ')) {
+      if (word.isEmpty) continue;
+      final painter = TextPainter(
+        text: TextSpan(text: word, style: baseStyle),
+        textDirection: textDirection,
+        textScaler: textScaler,
+        maxLines: 1,
+      )..layout();
+      if (painter.width > maxWidth) {
+        maxWidth = painter.width;
+      }
+      painter.dispose();
+    }
+  }
+  return maxWidth;
+}
+
+int _presetGridColumns(double availableWidth, double maxWordWidth) {
+  final minSlotWidth = math.max(68.0, maxWordWidth + 12.0);
+  for (final candidate in const [4, 3, 2]) {
+    final slotWidth =
+        (availableWidth - (candidate - 1) * _kThemeGridSpacing) / candidate;
+    if (slotWidth >= minSlotWidth) {
+      return candidate;
+    }
+  }
+  return 1;
+}
+
 /// Tabbed `Aa` Reading settings sheet / popover for themes, fonts, point size,
 /// line spacing, margins, and layout toggles.
 ///
@@ -205,9 +247,37 @@ class ReaderSettingsSheet extends StatelessWidget {
     final compact = isCompactReaderContext(context);
     final media = MediaQuery.of(context);
     final bottomInset = isPopover ? 0.0 : media.padding.bottom;
-    final maxSheetHeight = isPopover
-        ? double.infinity
-        : math.max(320.0, (media.size.height - media.padding.top) * 0.90);
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
+    final maxPhoneSheetHeight = math.max(
+      320.0,
+      (media.size.height - media.padding.top) * 0.90,
+    );
+    // One stable phone sheet height across Themes, Text, and Layout so the
+    // pinned header and tab strip never jump when switching tabs: roughly
+    // half-height at default scale with a fit floor sized to the actual preset
+    // row count so all three tabs fit without clipping or scrolling, expanding
+    // smoothly up to 90% at larger accessibility text scales.
+    final sheetWidthForFit = math.min(480.0, media.size.width);
+    final presetCols = _presetGridColumns(
+      math.max(0.0, sheetWidthForFit - 32.0),
+      _measureMaxPresetWordWidth(context),
+    );
+    final presetRows = (kNamedReaderThemePresets.length / presetCols).ceil();
+    final themesFitFloor =
+        214.0 + (presetRows * 80.0) + ((presetRows - 1) * _kThemeGridSpacing) + bottomInset;
+    final basePhoneHeight = math.max(
+      media.size.height * 0.50,
+      themesFitFloor,
+    );
+    final targetPhoneSheetHeight = textScale <= 1.15
+        ? math.min(maxPhoneSheetHeight, basePhoneHeight)
+        : math.min(
+            maxPhoneSheetHeight,
+            math.max(
+              media.size.height * 0.58,
+              basePhoneHeight * textScale.clamp(1.0, 2.0),
+            ),
+          );
 
     return ValueListenableBuilder<ReaderSettings>(
       valueListenable: _notifier,
@@ -222,145 +292,169 @@ class ReaderSettingsSheet extends StatelessWidget {
                 ? BorderRadius.circular(18)
                 : const BorderRadius.vertical(top: Radius.circular(22));
 
-            Widget sheetSurface = Material(
-              key: const ValueKey<String>('reader_settings_sheet_surface'),
-              color: palette.background,
-              elevation: isPopover ? 14 : 16,
-              shadowColor: const Color.fromRGBO(0, 0, 0, 0.24),
-              shape: RoundedRectangleBorder(
-                borderRadius: borderRadius,
-                side: isPopover
-                    ? BorderSide(color: palette.line)
-                    : BorderSide.none,
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: DefaultTextStyle.merge(
-                style: TextStyle(
-                  color: palette.ink,
-                  fontSize: 14,
+            Widget buildSurface({required bool expandBody}) {
+              final tabBody = KeyedSubtree(
+                key: const ValueKey<String>('reader_settings_tab_body_scroll'),
+                child: SingleChildScrollView(
+                  key: ValueKey<String>(
+                    'reader_settings_tab_body_scroll_${activeTab.name}',
+                  ),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    12,
+                    16,
+                    12 + bottomInset,
+                  ),
+                  child: switch (activeTab) {
+                    ReaderSettingsTab.themes => _ThemesTabBody(
+                      settings: settings,
+                      palette: palette,
+                      platformBrightness: platformBrightness,
+                      onSelectPreset: (theme) =>
+                          _commit(settings.copyWith(theme: theme)),
+                      onTapCustom: () {
+                        if (settings.hasSavedCustomColors) {
+                          _commit(
+                            settings.copyWith(theme: ReaderTheme.custom),
+                          );
+                        } else {
+                          unawaited(
+                            _openCustomThemeEditor(
+                              context,
+                              settings,
+                              compact: compact,
+                            ),
+                          );
+                        }
+                      },
+                      onEditCustom: () => unawaited(
+                        _openCustomThemeEditor(
+                          context,
+                          settings,
+                          compact: compact,
+                        ),
+                      ),
+                    ),
+                    ReaderSettingsTab.text => _TextTabBody(
+                      settings: settings,
+                      palette: palette,
+                      onSelectFont: (font) =>
+                          _commit(settings.copyWith(font: font)),
+                      onSelectLineSpacing: (spacing) => _commit(
+                        settings.copyWith(lineSpacing: spacing),
+                      ),
+                    ),
+                    ReaderSettingsTab.layout => _LayoutTabBody(
+                      settings: settings,
+                      palette: palette,
+                      onSelectMargins: (margins) =>
+                          _commit(settings.copyWith(margins: margins)),
+                      onToggleJustify: (v) =>
+                          _commit(settings.copyWith(justify: v)),
+                      onToggleIndent: (v) =>
+                          _commit(settings.copyWith(indent: v)),
+                      onToggleDropCap: (v) =>
+                          _commit(settings.copyWith(dropCap: v)),
+                      onToggleScroll: (v) =>
+                          _commit(settings.copyWith(scroll: v)),
+                    ),
+                  },
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (!isPopover)
-                      Center(
-                        child: Container(
-                          width: 38,
-                          height: 4,
-                          margin: const EdgeInsets.only(top: 10, bottom: 4),
-                          decoration: BoxDecoration(
-                            color: palette.line,
-                            borderRadius: BorderRadius.circular(2),
+              );
+
+              return Material(
+                key: const ValueKey<String>('reader_settings_sheet_surface'),
+                color: palette.background,
+                elevation: isPopover ? 14 : 16,
+                shadowColor: const Color.fromRGBO(0, 0, 0, 0.24),
+                shape: RoundedRectangleBorder(
+                  borderRadius: borderRadius,
+                  side: isPopover
+                      ? BorderSide(color: palette.line)
+                      : BorderSide.none,
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: DefaultTextStyle.merge(
+                  style: TextStyle(
+                    color: palette.ink,
+                    fontSize: 14,
+                  ),
+                  child: Column(
+                    mainAxisSize: expandBody
+                        ? MainAxisSize.max
+                        : MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (!isPopover)
+                        Center(
+                          child: Container(
+                            width: 38,
+                            height: 4,
+                            margin: const EdgeInsets.only(top: 10, bottom: 4),
+                            decoration: BoxDecoration(
+                              color: palette.line,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
                           ),
                         ),
-                      ),
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        16,
-                        isPopover ? 10 : 2,
-                        8,
-                        4,
-                      ),
-                      child: _SettingsHeaderRow(
-                        size: effectiveSize,
-                        palette: palette,
-                        onSizeChanged: (nextSize) => _commit(
-                          settings.copyWith(size: nextSize),
-                          forcePersist: true,
-                        ),
-                        onClose:
-                            onClose ?? () => Navigator.of(context).maybePop(),
-                      ),
-                    ),
-                    _SettingsTabStrip(
-                      selected: activeTab,
-                      palette: palette,
-                      onSelected: _selectTab,
-                    ),
-                    Flexible(
-                      fit: FlexFit.loose,
-                      child: SingleChildScrollView(
-                        key: const ValueKey<String>(
-                          'reader_settings_tab_body_scroll',
-                        ),
+                      Padding(
                         padding: EdgeInsets.fromLTRB(
                           16,
-                          12,
-                          16,
-                          12 + bottomInset,
+                          isPopover ? 10 : 2,
+                          8,
+                          4,
                         ),
-                        child: switch (activeTab) {
-                          ReaderSettingsTab.themes => _ThemesTabBody(
-                            settings: settings,
-                            palette: palette,
-                            platformBrightness: platformBrightness,
-                            onSelectPreset: (theme) =>
-                                _commit(settings.copyWith(theme: theme)),
-                            onTapCustom: () {
-                              if (settings.hasSavedCustomColors) {
-                                _commit(
-                                  settings.copyWith(theme: ReaderTheme.custom),
-                                );
-                              } else {
-                                unawaited(
-                                  _openCustomThemeEditor(
-                                    context,
-                                    settings,
-                                    compact: compact,
-                                  ),
-                                );
-                              }
-                            },
-                            onEditCustom: () => unawaited(
-                              _openCustomThemeEditor(
-                                context,
-                                settings,
-                                compact: compact,
-                              ),
-                            ),
+                        child: _SettingsHeaderRow(
+                          size: effectiveSize,
+                          palette: palette,
+                          onSizeChanged: (nextSize) => _commit(
+                            settings.copyWith(size: nextSize),
+                            forcePersist: true,
                           ),
-                          ReaderSettingsTab.text => _TextTabBody(
-                            settings: settings,
-                            palette: palette,
-                            onSelectFont: (font) =>
-                                _commit(settings.copyWith(font: font)),
-                            onSelectLineSpacing: (spacing) => _commit(
-                              settings.copyWith(lineSpacing: spacing),
-                            ),
-                          ),
-                          ReaderSettingsTab.layout => _LayoutTabBody(
-                            settings: settings,
-                            palette: palette,
-                            onSelectMargins: (margins) =>
-                                _commit(settings.copyWith(margins: margins)),
-                            onToggleJustify: (v) =>
-                                _commit(settings.copyWith(justify: v)),
-                            onToggleIndent: (v) =>
-                                _commit(settings.copyWith(indent: v)),
-                            onToggleDropCap: (v) =>
-                                _commit(settings.copyWith(dropCap: v)),
-                            onToggleScroll: (v) =>
-                                _commit(settings.copyWith(scroll: v)),
-                          ),
-                        },
+                          onClose:
+                              onClose ?? () => Navigator.of(context).maybePop(),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-
-            if (!isPopover) {
-              sheetSurface = Align(
-                alignment: Alignment.bottomCenter,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: 480,
-                    maxHeight: maxSheetHeight,
+                      _SettingsTabStrip(
+                        selected: activeTab,
+                        palette: palette,
+                        onSelected: _selectTab,
+                      ),
+                      if (expandBody)
+                        Expanded(child: tabBody)
+                      else
+                        Flexible(fit: FlexFit.loose, child: tabBody),
+                    ],
                   ),
-                  child: sheetSurface,
                 ),
+              );
+            }
+
+            final Widget content;
+            if (isPopover) {
+              content = buildSurface(expandBody: false);
+            } else {
+              // Keep heightFactor: 1.0 so taps above the phone sheet hit the
+              // modal barrier and dismiss cleanly rather than being swallowed.
+              content = LayoutBuilder(
+                builder: (context, constraints) {
+                  final availableHeight = constraints.hasBoundedHeight
+                      ? math.min(targetPhoneSheetHeight, constraints.maxHeight)
+                      : targetPhoneSheetHeight;
+                  final maxWidth = constraints.hasBoundedWidth
+                      ? math.min(480.0, constraints.maxWidth)
+                      : 480.0;
+                  return Align(
+                    alignment: Alignment.bottomCenter,
+                    widthFactor: 1.0,
+                    heightFactor: 1.0,
+                    child: SizedBox(
+                      width: maxWidth,
+                      height: availableHeight,
+                      child: buildSurface(expandBody: true),
+                    ),
+                  );
+                },
               );
             }
 
@@ -369,7 +463,7 @@ class ReaderSettingsSheet extends StatelessWidget {
                 palette,
                 platform: Theme.of(context).platform,
               ),
-              child: sheetSurface,
+              child: content,
             );
           },
         );
@@ -591,27 +685,49 @@ class _StepperAction extends StatefulWidget {
 class _StepperActionState extends State<_StepperAction> {
   bool _focused = false;
 
+  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        (event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.space ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+      widget.onTap?.call();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = widget.palette;
     return Semantics(
       button: true,
       enabled: widget.enabled,
+      focusable: true,
+      focused: _focused,
       excludeSemantics: true,
       label: widget.semanticLabel,
       value: widget.semanticValue,
       onTap: widget.onTap,
-      child: Material(
-        color: _focused
-            ? palette.accent.withValues(alpha: 0.18)
-            : Colors.transparent,
-        child: InkWell(
-          onTap: widget.onTap,
-          onFocusChange: (focused) => setState(() => _focused = focused),
-          focusColor: palette.accent.withValues(alpha: 0.18),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            child: Padding(
+      child: Focus(
+        // Keep focusable even at the 14 pt / 32 pt boundary so keyboard focus
+        // does not drop out of the stepper when hitting a cap.
+        canRequestFocus: true,
+        onFocusChange: (focused) => setState(() => _focused = focused),
+        onKeyEvent: _handleKey,
+        child: Material(
+          color: _focused
+              ? palette.ink.withValues(alpha: 0.12)
+              : Colors.transparent,
+          child: InkWell(
+            canRequestFocus: false,
+            onTap: widget.onTap,
+            child: Container(
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              decoration: _focused
+                  ? BoxDecoration(
+                      border: Border.all(color: palette.ink, width: 2.0),
+                    )
+                  : null,
               padding: EdgeInsets.symmetric(
                 horizontal: widget.compactPadding ? 4 : 10,
                 vertical: 6,
@@ -653,6 +769,8 @@ class _CloseButtonState extends State<_CloseButton> {
     final palette = widget.palette;
     return Semantics(
       button: true,
+      focusable: true,
+      focused: _focused,
       excludeSemantics: true,
       label: 'Close',
       onTap: widget.onTap,
@@ -660,15 +778,19 @@ class _CloseButtonState extends State<_CloseButton> {
         message: 'Close',
         child: Material(
           color: _focused
-              ? palette.accent.withValues(alpha: 0.18)
+              ? palette.ink.withValues(alpha: 0.12)
               : Colors.transparent,
-          shape: const CircleBorder(),
+          shape: CircleBorder(
+            side: _focused
+                ? BorderSide(color: palette.ink, width: 2.0)
+                : BorderSide.none,
+          ),
           child: InkWell(
             key: const ValueKey<String>('reader_settings_close_button'),
             customBorder: const CircleBorder(),
             onTap: widget.onTap,
             onFocusChange: (focused) => setState(() => _focused = focused),
-            focusColor: palette.accent.withValues(alpha: 0.18),
+            focusColor: Colors.transparent,
             child: SizedBox(
               width: 48,
               height: 48,
@@ -756,34 +878,46 @@ class _SettingsTabButtonState extends State<_SettingsTabButton> {
       button: true,
       selected: widget.selected,
       inMutuallyExclusiveGroup: true,
+      focusable: true,
+      focused: _focused,
       excludeSemantics: true,
       label: widget.tab.label,
       onTap: widget.onTap,
       child: Material(
         color: _focused
-            ? palette.accent.withValues(alpha: 0.14)
+            ? palette.ink.withValues(alpha: 0.10)
             : Colors.transparent,
         child: InkWell(
           onTap: widget.onTap,
           onFocusChange: (focused) => setState(() => _focused = focused),
-          focusColor: palette.accent.withValues(alpha: 0.16),
+          focusColor: Colors.transparent,
           child: Container(
             constraints: const BoxConstraints(minHeight: 48),
             decoration: BoxDecoration(
-              border: Border(
-                bottom: BorderSide(
-                  color: widget.selected ? palette.accent : Colors.transparent,
-                  width: 2.5,
-                ),
-              ),
+              border: _focused
+                  ? Border(
+                      top: BorderSide(color: palette.ink, width: 2.0),
+                      left: BorderSide(color: palette.ink, width: 2.0),
+                      right: BorderSide(color: palette.ink, width: 2.0),
+                      bottom: BorderSide(
+                        color: widget.selected ? palette.accent : palette.ink,
+                        width: 2.5,
+                      ),
+                    )
+                  : Border(
+                      bottom: BorderSide(
+                        color: widget.selected
+                            ? palette.accent
+                            : Colors.transparent,
+                        width: 2.5,
+                      ),
+                    ),
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
             child: Center(
               child: Text(
                 widget.tab.label,
                 textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: widget.selected
@@ -817,36 +951,9 @@ class _ThemesTabBody extends StatelessWidget {
     required this.onEditCustom,
   });
 
-  double _maxLabelWordWidth(BuildContext context) {
-    final textScaler = MediaQuery.textScalerOf(context);
-    final textDirection = Directionality.of(context);
-    final baseStyle = DefaultTextStyle.of(context).style.copyWith(
-      fontSize: 11,
-      fontWeight:
-          MediaQuery.boldTextOf(context) ? FontWeight.bold : FontWeight.w600,
-    );
-    var maxWidth = 0.0;
-    for (final theme in kNamedReaderThemePresets) {
-      for (final word in theme.label.split(' ')) {
-        if (word.isEmpty) continue;
-        final painter = TextPainter(
-          text: TextSpan(text: word, style: baseStyle),
-          textDirection: textDirection,
-          textScaler: textScaler,
-          maxLines: 1,
-        )..layout();
-        if (painter.width > maxWidth) {
-          maxWidth = painter.width;
-        }
-        painter.dispose();
-      }
-    }
-    return maxWidth;
-  }
-
   @override
   Widget build(BuildContext context) {
-    final maxWordWidth = _maxLabelWordWidth(context);
+    final maxWordWidth = _measureMaxPresetWordWidth(context);
     return Column(
       key: const ValueKey<String>('reader_themes_tab_body'),
       mainAxisSize: MainAxisSize.min,
@@ -854,22 +961,15 @@ class _ThemesTabBody extends StatelessWidget {
       children: [
         LayoutBuilder(
           builder: (context, constraints) {
-            const spacing = 6.0;
+            const spacing = _kThemeGridSpacing;
             const runSpacing = 6.0;
             // Four columns at normal phone/popover width & size; step down to
             // 3 -> 2 -> 1 at larger accessibility text scales or narrow widths
             // so no single word ever breaks mid-word.
-            final minSlotWidth = math.max(68.0, maxWordWidth + 12.0);
-            var columns = 1;
-            for (final candidate in const [4, 3, 2]) {
-              final slotWidth =
-                  (constraints.maxWidth - (candidate - 1) * spacing) /
-                  candidate;
-              if (slotWidth >= minSlotWidth) {
-                columns = candidate;
-                break;
-              }
-            }
+            final columns = _presetGridColumns(
+              constraints.maxWidth,
+              maxWordWidth,
+            );
             final itemWidth = math.max(
               0.0,
               (constraints.maxWidth - (columns - 1) * spacing) / columns,
@@ -988,6 +1088,8 @@ class _ThemePresetTileState extends State<_ThemePresetTile> {
       button: true,
       selected: widget.selected,
       inMutuallyExclusiveGroup: true,
+      focusable: true,
+      focused: _focused,
       excludeSemantics: true,
       label: '${widget.theme.label} theme',
       onTap: widget.onTap,
@@ -995,15 +1097,21 @@ class _ThemePresetTileState extends State<_ThemePresetTile> {
         color: widget.selected
             ? selectedTint
             : _focused
-            ? activePalette.accent.withValues(alpha: 0.10)
+            ? activePalette.ink.withValues(alpha: 0.08)
             : Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
           side: BorderSide(
-            color: widget.selected || _focused
+            color: _focused
+                ? activePalette.ink
+                : widget.selected
                 ? activePalette.accent
                 : Colors.transparent,
-            width: widget.selected || _focused ? 1.5 : 1.0,
+            width: _focused
+                ? 2.0
+                : widget.selected
+                ? 1.5
+                : 1.0,
           ),
         ),
         clipBehavior: Clip.antiAlias,
@@ -1011,7 +1119,7 @@ class _ThemePresetTileState extends State<_ThemePresetTile> {
           key: ValueKey<String>('reader_theme_button_${widget.theme.name}'),
           onTap: widget.onTap,
           onFocusChange: (focused) => setState(() => _focused = focused),
-          focusColor: activePalette.accent.withValues(alpha: 0.16),
+          focusColor: Colors.transparent,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
             child: Padding(
@@ -1120,13 +1228,23 @@ class _CustomThemeRowState extends State<_CustomThemeRow> {
     return Container(
       key: const ValueKey<String>('reader_theme_custom_row'),
       decoration: BoxDecoration(
-        color: widget.selected ? selectedTint : Colors.transparent,
+        color: widget.selected
+            ? selectedTint
+            : _rowFocused
+            ? activePalette.ink.withValues(alpha: 0.08)
+            : Colors.transparent,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: widget.selected || _rowFocused
+          color: _rowFocused
+              ? activePalette.ink
+              : widget.selected
               ? activePalette.accent
               : Colors.transparent,
-          width: widget.selected || _rowFocused ? 1.5 : 1.0,
+          width: _rowFocused
+              ? 2.0
+              : widget.selected
+              ? 1.5
+              : 1.0,
         ),
       ),
       clipBehavior: Clip.antiAlias,
@@ -1137,6 +1255,8 @@ class _CustomThemeRowState extends State<_CustomThemeRow> {
               button: true,
               selected: widget.selected,
               inMutuallyExclusiveGroup: true,
+              focusable: true,
+              focused: _rowFocused,
               excludeSemantics: true,
               label: '${ReaderTheme.custom.label} theme',
               onTap: widget.onTapRow,
@@ -1147,7 +1267,7 @@ class _CustomThemeRowState extends State<_CustomThemeRow> {
                   onTap: widget.onTapRow,
                   onFocusChange: (focused) =>
                       setState(() => _rowFocused = focused),
-                  focusColor: activePalette.accent.withValues(alpha: 0.16),
+                  focusColor: Colors.transparent,
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 48),
                     child: Padding(
@@ -1180,14 +1300,21 @@ class _CustomThemeRowState extends State<_CustomThemeRow> {
           if (widget.hasSavedCustomColors)
             Semantics(
               button: true,
+              focusable: true,
+              focused: _editFocused,
               excludeSemantics: true,
               label: 'Edit Custom theme',
               onTap: widget.onTapEdit,
               child: Material(
                 color: _editFocused
-                    ? activePalette.accent.withValues(alpha: 0.16)
+                    ? activePalette.ink.withValues(alpha: 0.10)
                     : Colors.transparent,
-                borderRadius: BorderRadius.circular(8),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  side: _editFocused
+                      ? BorderSide(color: activePalette.ink, width: 2.0)
+                      : BorderSide.none,
+                ),
                 child: InkWell(
                   key: const ValueKey<String>(
                     'reader_theme_custom_edit_button',
@@ -1196,7 +1323,7 @@ class _CustomThemeRowState extends State<_CustomThemeRow> {
                   onTap: widget.onTapEdit,
                   onFocusChange: (focused) =>
                       setState(() => _editFocused = focused),
-                  focusColor: activePalette.accent.withValues(alpha: 0.16),
+                  focusColor: Colors.transparent,
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(
                       minWidth: 48,
@@ -1428,20 +1555,30 @@ class _FontCardState extends State<_FontCard> {
       button: true,
       selected: widget.selected,
       inMutuallyExclusiveGroup: true,
+      focusable: true,
+      focused: _focused,
       excludeSemantics: true,
-      label: '${widget.font.label} font, ${widget.font.subtitle}',
+      label: '${widget.font.family} font, ${widget.font.subtitle}',
       onTap: widget.onTap,
       child: Material(
         color: widget.selected
             ? selectedTint
             : _focused
-            ? palette.accent.withValues(alpha: 0.10)
+            ? palette.ink.withValues(alpha: 0.08)
             : Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
           side: BorderSide(
-            color: widget.selected || _focused ? palette.accent : palette.line,
-            width: widget.selected || _focused ? 1.5 : 1.0,
+            color: _focused
+                ? palette.ink
+                : widget.selected
+                ? palette.accent
+                : palette.line,
+            width: _focused
+                ? 2.0
+                : widget.selected
+                ? 1.5
+                : 1.0,
           ),
         ),
         clipBehavior: Clip.antiAlias,
@@ -1449,7 +1586,7 @@ class _FontCardState extends State<_FontCard> {
           key: ValueKey<String>('reader_font_card_${widget.font.name}'),
           onTap: widget.onTap,
           onFocusChange: (focused) => setState(() => _focused = focused),
-          focusColor: palette.accent.withValues(alpha: 0.16),
+          focusColor: Colors.transparent,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 52),
             child: Padding(
@@ -1470,13 +1607,12 @@ class _FontCardState extends State<_FontCard> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      widget.font.label,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
+                      widget.font.family,
                       style: TextStyle(
                         fontFamily: widget.font.family,
                         fontFamilyFallback: widget.font.fallbackFamilies,
-                        fontSize: 15,
+                        fontSize: 14,
+                        height: 1.2,
                         fontWeight: widget.selected
                             ? FontWeight.w600
                             : FontWeight.w500,
@@ -1720,10 +1856,15 @@ class _SegmentItemState extends State<_SegmentItem> {
   @override
   Widget build(BuildContext context) {
     final palette = widget.palette;
+    // Focus ring contrasts strongly against BOTH selected (accent fill ->
+    // onAccent ring) and unselected (page/chrome fill -> ink ring) states.
+    final focusRingColor = widget.selected ? palette.onAccent : palette.ink;
     return Semantics(
       button: true,
       selected: widget.selected,
       inMutuallyExclusiveGroup: true,
+      focusable: true,
+      focused: _focused,
       excludeSemantics: true,
       label: widget.semanticLabel,
       onTap: widget.onTap,
@@ -1731,27 +1872,30 @@ class _SegmentItemState extends State<_SegmentItem> {
         color: widget.selected
             ? palette.accent
             : _focused
-            ? palette.accent.withValues(alpha: 0.16)
+            ? palette.ink.withValues(alpha: 0.10)
             : Colors.transparent,
         child: InkWell(
           onTap: widget.onTap,
           onFocusChange: (focused) => setState(() => _focused = focused),
-          focusColor: palette.accent.withValues(alpha: 0.20),
-          child: ConstrainedBox(
+          focusColor: Colors.transparent,
+          child: Container(
             constraints: const BoxConstraints(minHeight: 48),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-              child: Center(
-                child: Text(
-                  widget.label,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: widget.selected
-                        ? FontWeight.w600
-                        : FontWeight.w500,
-                    color: widget.selected ? palette.onAccent : palette.ink,
-                  ),
+            decoration: _focused
+                ? BoxDecoration(
+                    border: Border.all(color: focusRingColor, width: 2.0),
+                  )
+                : null,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+            child: Center(
+              child: Text(
+                widget.label,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: widget.selected
+                      ? FontWeight.w600
+                      : FontWeight.w500,
+                  color: widget.selected ? palette.onAccent : palette.ink,
                 ),
               ),
             ),
@@ -1789,15 +1933,20 @@ class _ToggleRowState extends State<_ToggleRow> {
     final palette = widget.palette;
     return Semantics(
       toggled: widget.value,
+      focusable: true,
+      focused: _focused,
       label: widget.label,
       excludeSemantics: true,
       onTap: () => widget.onChanged(!widget.value),
       child: Container(
         decoration: BoxDecoration(
           color: _focused
-              ? palette.accent.withValues(alpha: 0.12)
+              ? palette.ink.withValues(alpha: 0.08)
               : Colors.transparent,
-          border: widget.showDivider
+          borderRadius: _focused ? BorderRadius.circular(8) : null,
+          border: _focused
+              ? Border.all(color: palette.ink, width: 2.0)
+              : widget.showDivider
               ? Border(
                   bottom: BorderSide(color: palette.line, width: 0.5),
                 )
@@ -1806,7 +1955,7 @@ class _ToggleRowState extends State<_ToggleRow> {
         child: InkWell(
           onTap: () => widget.onChanged(!widget.value),
           onFocusChange: (focused) => setState(() => _focused = focused),
-          focusColor: palette.accent.withValues(alpha: 0.14),
+          focusColor: Colors.transparent,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 48),
             child: Padding(
