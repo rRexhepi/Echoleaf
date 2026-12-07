@@ -26,6 +26,48 @@ const MethodChannel kAlignmentNotificationsChannel = MethodChannel(
   'com.rexhep.inkandecho/alignment_notifications',
 );
 
+/// Formats the ongoing Android foreground-service notification title and text
+/// for an active alignment [stage].
+@visibleForTesting
+({String title, String text}) formatAndroidAlignmentStageNotification({
+  required AlignStage stage,
+  required String bookTitle,
+}) {
+  final pct = stage.fraction == null
+      ? null
+      : (stage.fraction!.clamp(0.0, 1.0) * 100).round();
+  return (
+    title: 'Aligning audiobook',
+    text: pct == null
+        ? '${stage.label} · $bookTitle'
+        : '$pct% · ${stage.label}',
+  );
+}
+
+/// Formats the dismissible Android terminal notification shown when alignment
+/// completes (with or without landed anchors).
+@visibleForTesting
+({String title, String body}) formatAndroidAlignmentDoneNotification({
+  required String bookTitle,
+  required int wordCount,
+}) => (
+  title: wordCount > 0 ? 'Alignment complete' : 'Alignment finished',
+  body: wordCount > 0
+      ? '$bookTitle · $wordCount anchors synced'
+      : '$bookTitle · no anchors landed',
+);
+
+/// Formats the dismissible Android terminal notification shown when alignment
+/// fails or is stopped unexpectedly.
+@visibleForTesting
+({String title, String body}) formatAndroidAlignmentFailedNotification({
+  required String bookTitle,
+  required String message,
+}) => (
+  title: 'Alignment failed',
+  body: bookTitle.isNotEmpty ? '$bookTitle · $message' : message,
+);
+
 /// Posts a dismissible Android terminal notification when alignment finishes or
 /// fails. Returns `true` when Android accepted the notification, or `false` on
 /// non-Android / unbridged / permission-denied environments.
@@ -191,14 +233,13 @@ class _TranscriptionTaskHandler extends TaskHandler {
           .listen(
             (stage) {
               if (_cancelRequested || _terminalSent) return;
-              final pct = stage.fraction == null
-                  ? null
-                  : (stage.fraction!.clamp(0.0, 1.0) * 100).round();
+              final notification = formatAndroidAlignmentStageNotification(
+                stage: stage,
+                bookTitle: book.title,
+              );
               FlutterForegroundTask.updateService(
-                notificationTitle: 'Aligning audiobook',
-                notificationText: pct == null
-                    ? '${stage.label} · ${book.title}'
-                    : '$pct% · ${stage.label}',
+                notificationTitle: notification.title,
+                notificationText: notification.text,
               );
               FlutterForegroundTask.sendDataToMain(
                 jsonEncode({
@@ -297,11 +338,13 @@ class _TranscriptionTaskHandler extends TaskHandler {
       } catch (_) {}
     }
     final title = _bookTitle.isNotEmpty ? _bookTitle : (book?.title ?? '');
+    final notification = formatAndroidAlignmentDoneNotification(
+      bookTitle: title,
+      wordCount: wordCount,
+    );
     final notified = await showAndroidAlignmentTerminalNotification(
-      title: wordCount > 0 ? 'Alignment complete' : 'Alignment finished',
-      body: wordCount > 0
-          ? '$title · $wordCount anchors synced'
-          : '$title · no anchors landed',
+      title: notification.title,
+      body: notification.body,
       bookId: bookId ?? '',
       accentColor: _accentColor,
     );
@@ -329,9 +372,13 @@ class _TranscriptionTaskHandler extends TaskHandler {
   Future<void> _failAndStop(String message) async {
     if (!_terminalSent) {
       _terminalSent = true;
+      final notification = formatAndroidAlignmentFailedNotification(
+        bookTitle: _bookTitle,
+        message: message,
+      );
       final notified = await showAndroidAlignmentTerminalNotification(
-        title: 'Alignment failed',
-        body: _bookTitle.isNotEmpty ? '$_bookTitle · $message' : message,
+        title: notification.title,
+        body: notification.body,
         bookId: _bookId ?? '',
         accentColor: _accentColor,
       );
@@ -359,9 +406,13 @@ class _TranscriptionTaskHandler extends TaskHandler {
         final message = isTimeout
             ? "Background alignment reached Android's time limit."
             : 'Background alignment stopped before finishing.';
+        final notification = formatAndroidAlignmentFailedNotification(
+          bookTitle: _bookTitle,
+          message: message,
+        );
         final notified = await showAndroidAlignmentTerminalNotification(
-          title: 'Alignment failed',
-          body: _bookTitle.isNotEmpty ? '$_bookTitle · $message' : message,
+          title: notification.title,
+          body: notification.body,
           bookId: _bookId ?? '',
           accentColor: _accentColor,
         );

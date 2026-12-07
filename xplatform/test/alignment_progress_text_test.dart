@@ -10,6 +10,7 @@ import 'package:ink_and_echo/alignment/aligner.dart';
 import 'package:ink_and_echo/alignment/alignment_service.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/alignment/transcript_cache.dart';
+import 'package:ink_and_echo/alignment/transcription_task_handler.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
 import 'package:ink_and_echo/audio/audio_player.dart';
 import 'package:ink_and_echo/library/library_screen.dart';
@@ -422,6 +423,39 @@ class _RecordingAndroidForegroundClient implements AndroidForegroundTaskClient {
       _callbacks.remove(callback);
 }
 
+/// Malformed sherpa-onnx-shaped JSON that triggers a `FormatException` with a
+/// left-sliced source excerpt (`...blossoms`) and raw Whisper tokens.
+const String _malformedSherpaJsonPayload =
+    '{"text": "Every afternoon the children played beneath the peach blossoms '
+    'in the sunlit orchard", "tokens": ["<|0.00|>", " blossoms", "<|2.40|>"'
+    'BROKEN_JSON}';
+
+class _ThrowingRecognizer implements WhisperRecognizerHandle {
+  const _ThrowingRecognizer(this._mode);
+
+  final String _mode;
+
+  @override
+  List<AudioWord> decode(Float32List samples, int sampleRate) {
+    if (_mode == 'malformed-json') {
+      jsonDecode(_malformedSherpaJsonPayload);
+    }
+    throw StateError('native decoder busy');
+  }
+
+  @override
+  void free() {}
+}
+
+WhisperRecognizerHandle _throwingRecognizerFactory({
+  required String encoderPath,
+  required String decoderPath,
+  required String tokensPath,
+  required bool useNNAPI,
+  required int numThreads,
+  required String provider,
+}) => _ThrowingRecognizer(tokensPath);
+
 StoredBook _makeBook(
   String id, {
   required String audioPath,
@@ -442,18 +476,6 @@ StoredBook _makeBook(
   audioPath: audioPath,
   addedAt: DateTime.utc(2026),
 );
-
-/// Mirrors `_TranscriptionTaskHandler`'s foreground notification text format
-/// (`xplatform/lib/alignment/transcription_task_handler.dart:194-202`).
-String _formatAndroidForegroundNotificationText(
-  AlignStage stage,
-  String bookTitle,
-) {
-  final pct = stage.fraction == null
-      ? null
-      : (stage.fraction!.clamp(0.0, 1.0) * 100).round();
-  return pct == null ? '${stage.label} · $bookTitle' : '$pct% · ${stage.label}';
-}
 
 void main() {
   group('Bug 4 alignment progress text audit', () {
@@ -877,17 +899,23 @@ void main() {
         );
 
         // Drive real token-laden stages from AlignmentService through the
-        // foreground-service IPC bridge and check every ongoing notification.
+        // production Android task-handler notification formatters and the
+        // foreground-service IPC bridge.
         final realStages = await service.alignBook(book).toList();
         expect(realStages, isNotEmpty);
         for (final stage in realStages) {
-          final ongoingText = _formatAndroidForegroundNotificationText(
-            stage,
-            book.title,
+          final ongoing = formatAndroidAlignmentStageNotification(
+            stage: stage,
+            bookTitle: book.title,
+          );
+          expect(ongoing.title, 'Aligning audiobook');
+          _expectCleanAlignmentCopy(
+            ongoing.title,
+            surface: 'Android handler ongoing notificationTitle',
           );
           _expectCleanAlignmentCopy(
-            ongoingText,
-            surface: 'Android ongoing notificationText',
+            ongoing.text,
+            surface: 'Android handler ongoing notificationText',
           );
           androidClient.emitToMain({
             'event': 'stage',
@@ -896,6 +924,76 @@ void main() {
             'fraction': stage.fraction,
           });
         }
+        // Also cover null-fraction stage formatting and terminal formatters
+        // used by `_TranscriptionTaskHandler`.
+        final indeterminate = formatAndroidAlignmentStageNotification(
+          stage: const AlignStage('Transcribing audiobook…'),
+          bookTitle: book.title,
+        );
+        expect(indeterminate.title, 'Aligning audiobook');
+        expect(indeterminate.text, 'Transcribing audiobook… · ${book.title}');
+        _expectCleanAlignmentCopy(
+          indeterminate.text,
+          surface: 'Android handler null-fraction notificationText',
+        );
+
+        final handlerDone = formatAndroidAlignmentDoneNotification(
+          bookTitle: book.title,
+          wordCount: 2,
+        );
+        expect(handlerDone.title, 'Alignment complete');
+        expect(handlerDone.body, '${book.title} · 2 anchors synced');
+        _expectCleanAlignmentCopy(
+          handlerDone.title,
+          surface: 'Android handler done notification title',
+        );
+        _expectCleanAlignmentCopy(
+          handlerDone.body,
+          surface: 'Android handler done notification body',
+        );
+
+        final handlerEmpty = formatAndroidAlignmentDoneNotification(
+          bookTitle: book.title,
+          wordCount: 0,
+        );
+        expect(handlerEmpty.title, 'Alignment finished');
+        expect(handlerEmpty.body, '${book.title} · no anchors landed');
+        _expectCleanAlignmentCopy(
+          handlerEmpty.title,
+          surface: 'Android handler empty notification title',
+        );
+        _expectCleanAlignmentCopy(
+          handlerEmpty.body,
+          surface: 'Android handler empty notification body',
+        );
+
+        final handlerFailedWithTitle = formatAndroidAlignmentFailedNotification(
+          bookTitle: book.title,
+          message: 'Background alignment stopped before finishing.',
+        );
+        expect(handlerFailedWithTitle.title, 'Alignment failed');
+        expect(
+          handlerFailedWithTitle.body,
+          '${book.title} · Background alignment stopped before finishing.',
+        );
+        _expectCleanAlignmentCopy(
+          handlerFailedWithTitle.body,
+          surface: 'Android handler failed notification body (with title)',
+        );
+
+        final handlerFailedNoTitle = formatAndroidAlignmentFailedNotification(
+          bookTitle: '',
+          message: 'Missing alignment request for alignment service.',
+        );
+        expect(handlerFailedNoTitle.title, 'Alignment failed');
+        expect(
+          handlerFailedNoTitle.body,
+          'Missing alignment request for alignment service.',
+        );
+        _expectCleanAlignmentCopy(
+          handlerFailedNoTitle.body,
+          surface: 'Android handler failed notification body (no title)',
+        );
 
         // Complete without serviceNotifiedTerminal so LibraryStore posts the
         // Android terminal notification through the client seam.
@@ -995,9 +1093,87 @@ void main() {
     );
 
     test(
-      'Aligner ignores raw Whisper special-token words and still anchors matching book text',
+      'tokensToWords strips raw <|...|> Whisper special tokens and feeds clean words to Aligner',
       () {
-        final segments = const [
+        final rawTokens = <String>[
+          '<|startoftranscript|>',
+          '<|en|>',
+          '<|transcribe|>',
+          '<|0.00|>',
+          ' Every',
+          ' after',
+          'noon',
+          ' the',
+          '<|1.00|>',
+          '<|1.00|>',
+          ' children',
+          ' played',
+          ' beneath',
+          ' the',
+          ' peach',
+          ' blos',
+          'soms',
+          ' in',
+          ' the',
+          ' sun',
+          'lit',
+          ' orchard',
+          '.',
+          '<|2.40|>',
+          '<|notimestamps|>',
+          '<|endoftext|>',
+        ];
+        final timestamps = <double>[
+          for (var i = 0; i < rawTokens.length; i++) i * 0.15,
+        ];
+
+        final timedWords = tokensToWords(
+          tokens: rawTokens,
+          timestamps: timestamps,
+          clipDurationSeconds: 4.0,
+        );
+        expect(
+          timedWords.map((w) => w.text).toList(),
+          equals([
+            'Every',
+            'afternoon',
+            'the',
+            'children',
+            'played',
+            'beneath',
+            'the',
+            'peach',
+            'blossoms',
+            'in',
+            'the',
+            'sunlit',
+            'orchard.',
+          ]),
+        );
+        for (final word in timedWords) {
+          expect(
+            _rawWhisperTokenPattern.hasMatch(word.text),
+            isFalse,
+            reason: 'tokensToWords leaked Whisper token: "${word.text}"',
+          );
+          expect(word.text.contains('|>'), isFalse);
+        }
+
+        // Empty-timestamps fallback distributes word times linearly and still
+        // drops all <|...|> tokens.
+        final linearWords = tokensToWords(
+          tokens: rawTokens,
+          timestamps: const [],
+          clipDurationSeconds: 13.0,
+        );
+        expect(
+          linearWords.map((w) => w.text).toList(),
+          equals(timedWords.map((w) => w.text).toList()),
+        );
+        expect(linearWords.first.startSeconds, closeTo(0.0, 1e-6));
+        expect(linearWords.last.endSeconds, closeTo(13.0, 1e-6));
+
+        const segments = [
           TextSegment(
             id: 'ch1',
             title: 'Chapter 1',
@@ -1006,123 +1182,100 @@ void main() {
                 'blossoms in the sunlit orchard.',
           ),
         ];
-        final audio = <AudioWord>[
-          const AudioWord(
-            text: '<|startoftranscript|>',
-            startSeconds: 0.0,
-            endSeconds: 0.05,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: '<|en|>',
-            startSeconds: 0.05,
-            endSeconds: 0.1,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: '<|0.00|>',
-            startSeconds: 0.1,
-            endSeconds: 0.15,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: 'Every',
-            startSeconds: 0.2,
-            endSeconds: 0.4,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: 'afternoon',
-            startSeconds: 0.4,
-            endSeconds: 0.7,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: 'the',
-            startSeconds: 0.7,
-            endSeconds: 0.85,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: '<|1.00|>',
-            startSeconds: 0.9,
-            endSeconds: 0.95,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: 'children',
-            startSeconds: 1.0,
-            endSeconds: 1.3,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: 'played',
-            startSeconds: 1.3,
-            endSeconds: 1.6,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: 'beneath',
-            startSeconds: 1.6,
-            endSeconds: 1.9,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: 'the',
-            startSeconds: 1.9,
-            endSeconds: 2.0,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: 'peach',
-            startSeconds: 2.0,
-            endSeconds: 2.2,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: 'blossoms',
-            startSeconds: 2.2,
-            endSeconds: 2.5,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: 'in',
-            startSeconds: 2.5,
-            endSeconds: 2.6,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: 'the',
-            startSeconds: 2.6,
-            endSeconds: 2.7,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: 'sunlit',
-            startSeconds: 2.7,
-            endSeconds: 3.0,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: 'orchard.',
-            startSeconds: 3.0,
-            endSeconds: 3.4,
-            confidence: 1.0,
-          ),
-          const AudioWord(
-            text: '<|endoftext|>',
-            startSeconds: 3.4,
-            endSeconds: 3.5,
-            confidence: 1.0,
-          ),
-        ];
-
-        final map = const Aligner().align(audio: audio, segments: segments);
+        final map = const Aligner().align(
+          audio: timedWords,
+          segments: segments,
+        );
         expect(map.words.length, greaterThanOrEqualTo(6));
         expect(map.sentences, isNotEmpty);
-        final serialized = jsonEncode(map.toJson());
-        expect(serialized.contains('<|'), isFalse);
-        expect(serialized.contains('|>'), isFalse);
+      },
+    );
+
+    test(
+      'WhisperWorker replaces FormatException decode errors with a fixed plain message and preserves other errors',
+      () async {
+        // Confirm the raw FormatException really carries a left-sliced excerpt
+        // and Whisper tokens before crossing WhisperWorker's error mapper.
+        late FormatException rawJsonError;
+        try {
+          jsonDecode(_malformedSherpaJsonPayload);
+          fail('Expected jsonDecode to throw FormatException');
+        } on FormatException catch (e) {
+          rawJsonError = e;
+        }
+        expect(rawJsonError.toString(), contains('<|0.00|>'));
+        expect(rawJsonError.toString(), contains('...'));
+
+        final mapped = formatWorkerDecodeError(rawJsonError);
+        expect(mapped, 'Could not read transcription output from Whisper.');
+        _expectCleanAlignmentCopy(
+          mapped,
+          surface: 'formatWorkerDecodeError(FormatException)',
+        );
+        expect(
+          formatWorkerDecodeError(StateError('native decoder busy')),
+          'Bad state: native decoder busy',
+        );
+
+        // Exercise the real worker isolate catch path for FormatException.
+        final formatWorker = await WhisperWorker.spawn(
+          encoderPath: 'unused',
+          decoderPath: 'unused',
+          tokensPath: 'malformed-json',
+          useNNAPI: false,
+          numThreads: 1,
+          recognizerFactory: _throwingRecognizerFactory,
+        );
+        addTearDown(formatWorker.dispose);
+
+        Object? isolateFormatError;
+        try {
+          await formatWorker.transcribe(Float32List(16), 16000);
+        } catch (e) {
+          isolateFormatError = e;
+        }
+        expect(isolateFormatError, isA<StateError>());
+        final isolateFormatMessage =
+            (isolateFormatError! as StateError).message;
+        expect(
+          isolateFormatMessage,
+          'Could not read transcription output from Whisper.',
+        );
+        _expectCleanAlignmentCopy(
+          isolateFormatMessage,
+          surface: 'WhisperWorker FormatException isolate error',
+        );
+        final failedNotification = formatAndroidAlignmentFailedNotification(
+          bookTitle: 'The Selfish Giant',
+          message: isolateFormatError.toString(),
+        );
+        _expectCleanAlignmentCopy(
+          failedNotification.body,
+          surface: 'Android failure notification from worker FormatException',
+        );
+
+        // Exercise the real worker isolate catch path for non-FormatException.
+        final otherWorker = await WhisperWorker.spawn(
+          encoderPath: 'unused',
+          decoderPath: 'unused',
+          tokensPath: 'other-error',
+          useNNAPI: false,
+          numThreads: 1,
+          recognizerFactory: _throwingRecognizerFactory,
+        );
+        addTearDown(otherWorker.dispose);
+
+        Object? isolateOtherError;
+        try {
+          await otherWorker.transcribe(Float32List(16), 16000);
+        } catch (e) {
+          isolateOtherError = e;
+        }
+        expect(isolateOtherError, isA<StateError>());
+        expect(
+          (isolateOtherError! as StateError).message,
+          'Bad state: native decoder busy',
+        );
       },
     );
   });
