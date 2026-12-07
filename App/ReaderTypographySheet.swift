@@ -25,6 +25,7 @@ struct ReaderTypographySheet: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage("inkandecho.reader.settingsTab") private var tab: ReaderSettingsTab = .themes
     @State private var showCustomTheme = false
+    @FocusState private var closeFocused: Bool
     @ScaledMetric(relativeTo: .caption) private var themeLabelSize = 11.0
     @ScaledMetric(relativeTo: .callout) private var fontPreviewSize = 15.0
 
@@ -55,6 +56,12 @@ struct ReaderTypographySheet: View {
         .background(colors.paper)
         .readerAppearance(colors)
         .presentationBackground(colors.paper)
+        .onAppear { closeFocused = true }
+        .onKeyPress(.escape) {
+            dismiss()
+            return .handled
+        }
+        .accessibilityAction(.escape) { dismiss() }
         .sheet(isPresented: $showCustomTheme) {
             ReaderCustomThemeSheet(
                 draft: preferences.customTheme, font: preferences.font, scaledSize: preferences.scaledSize,
@@ -101,6 +108,7 @@ struct ReaderTypographySheet: View {
         }
         .buttonStyle(.plain)
         .keyboardShortcut(.cancelAction)
+        .focused($closeFocused)
         .accessibilityLabel("Close")
         .accessibilityIdentifier("reader.settings.close")
     }

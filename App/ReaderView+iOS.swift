@@ -123,7 +123,14 @@ extension ReaderView {
             return iosFlipController?(forward) == true ? .handled : .ignored
         }
         .onKeyPress(keys: [.escape]) { press in
-            guard !readerPresentationActive, isUnmodifiedReaderKey(press) else { return .ignored }
+            guard isUnmodifiedReaderKey(press) else { return .ignored }
+            // The phone's compact sheet leaves the page interactive and the
+            // page can retain hardware focus while the sheet is on screen.
+            if showTypographyPopover {
+                showTypographyPopover = false
+                return .handled
+            }
+            guard !readerPresentationActive else { return .ignored }
             toggleReaderChrome()
             return .handled
         }
