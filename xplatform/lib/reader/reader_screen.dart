@@ -493,8 +493,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Widget _buildReaderProgress() {
     if (_book.segments.isEmpty) return const SizedBox.shrink();
     final settings = activeReaderSettings.value;
-    final palette = resolveReaderPalette(
-      settings.theme,
+    final palette = settings.resolvePalette(
       MediaQuery.platformBrightnessOf(context),
     );
     return ValueListenableBuilder<int>(
@@ -1923,8 +1922,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final modalCtx = ctx ?? context;
     final activePalette =
         palette ??
-        resolveReaderPalette(
-          activeReaderSettings.value.theme,
+        activeReaderSettings.value.resolvePalette(
           MediaQuery.platformBrightnessOf(context),
         );
     showModalBottomSheet<void>(
@@ -2072,8 +2070,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final segId = segment.id;
     final paragraphs = _paragraphsForSegment(segment);
     final sourceParagraphIndex = item.paragraphIndex;
-    final palette = resolveReaderPalette(
-      activeReaderSettings.value.theme,
+    final palette = activeReaderSettings.value.resolvePalette(
       MediaQuery.platformBrightnessOf(context),
     );
 
@@ -2344,7 +2341,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       colorScheme: base.colorScheme.copyWith(
         brightness: brightness,
         primary: palette.accent,
-        onPrimary: palette.background,
+        onPrimary: palette.onAccent,
         surface: palette.background,
         onSurface: palette.ink,
         surfaceTint: palette.background,
@@ -2376,10 +2373,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return ValueListenableBuilder<ReaderSettings>(
       valueListenable: activeReaderSettings,
       builder: (context, readerSettings, _) {
-        final palette = resolveReaderPalette(
-          readerSettings.theme,
-          platformBrightness,
-        );
+        final palette = readerSettings.resolvePalette(platformBrightness);
         final readerTheme = _buildReaderTheme(palette);
         final overlayStyle =
             (palette.isDark
@@ -2554,8 +2548,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final modalCtx = ctx ?? context;
     final activePalette =
         palette ??
-        resolveReaderPalette(
-          activeReaderSettings.value.theme,
+        activeReaderSettings.value.resolvePalette(
           MediaQuery.platformBrightnessOf(context),
         );
     showModalBottomSheet<void>(
@@ -2629,8 +2622,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   /// anchor.
   Widget _readerPageView() {
     final settings = activeReaderSettings.value;
-    final palette = resolveReaderPalette(
-      settings.theme,
+    final palette = settings.resolvePalette(
       MediaQuery.platformBrightnessOf(context),
     );
     return LayoutBuilder(
@@ -2704,8 +2696,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final pageIdx = m.page.clamp(0, pages.length - 1);
     final page = pages[pageIdx];
     final settings = activeReaderSettings.value;
-    final palette = resolveReaderPalette(
-      settings.theme,
+    final palette = settings.resolvePalette(
       MediaQuery.platformBrightnessOf(leafCtx),
     );
     final metrics = _activeMetrics;

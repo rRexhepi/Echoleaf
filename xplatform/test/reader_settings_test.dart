@@ -1,13 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
+import 'dart:ui' show Tristate;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/main.dart' show InkAndEchoApp;
 import 'package:ink_and_echo/persistence/library_storage.dart';
+import 'package:ink_and_echo/reader/custom_theme_editor.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart';
 import 'package:ink_and_echo/reader/reader_settings_sheet.dart';
 import 'package:ink_and_echo/state/library_store.dart';
@@ -139,7 +141,7 @@ void main() {
         (key, value) => MapEntry(key, value as Map<String, dynamic>),
       );
 
-      expect(themes.length, 12);
+      expect(themes.length, 13);
       expect(ReaderTheme.values.length, themes.length);
       expect(
         ReaderTheme.values.map((t) => t.name).toList(),
@@ -210,10 +212,22 @@ void main() {
           expected['wordInk'],
           reason: '$contextLabel wordInk',
         );
+        if (expected['wordInk'] == expected['ink']) {
+          expect(
+            actual.wordInk,
+            actual.ink,
+            reason: '$contextLabel wordInk matches body ink',
+          );
+        }
         expect(
-          actual.wordInk,
-          actual.ink,
-          reason: '$contextLabel wordInk matches body ink',
+          readerContrastRatio(actual.wordInk, actual.word),
+          greaterThanOrEqualTo(4.5),
+          reason: '$contextLabel wordInk contrast on wordTint',
+        );
+        expect(
+          readerContrastRatio(actual.word, actual.background),
+          greaterThanOrEqualTo(1.25),
+          reason: '$contextLabel wordTint contrast on page',
         );
         expect(
           formatRgbaHex(actual.underline),
@@ -254,30 +268,88 @@ void main() {
         resolveReaderPalette(ReaderTheme.system, Brightness.dark),
         ReaderPalette.dark,
       );
+
+      // Verify shared custom theme metadata, all 9 derivation examples, and
+      // invalid storage rejection cases.
+      final customSpec = fixture['custom'] as Map<String, dynamic>;
+      expect(customSpec['storageKey'], kReaderCustomColorsPref);
+      expect(
+        customSpec['defaultStorage'],
+        CustomReaderThemeColors.defaultColors.toStorageString(),
+      );
+
+      final examples = (customSpec['examples'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      expect(examples.length, 11);
+      for (final example in examples) {
+        final name = example['name'] as String;
+        final storage = example['storage'] as String;
+        final parsed = CustomReaderThemeColors.tryParseRaw(storage);
+        expect(parsed, isNotNull, reason: 'example "$name" raw parse');
+        expect(parsed!.toStorageString(), storage, reason: 'example "$name" round-trip');
+        expect(
+          parsed.contrastStatus.name,
+          example['status'],
+          reason: 'example "$name" status',
+        );
+        expect(
+          parsed.canSave,
+          example['canSave'],
+          reason: 'example "$name" canSave',
+        );
+        expect(
+          CustomReaderThemeColors.formatRgbHex(parsed.fixedText),
+          example['fixedText'],
+          reason: 'example "$name" fixedText',
+        );
+        expect(
+          CustomReaderThemeColors.tryParse(storage) != null,
+          example['canSave'],
+          reason: 'example "$name" persisted parse acceptance',
+        );
+        final derived = parsed.derivePalette();
+        expectPaletteMatches(
+          derived,
+          example['palette'] as Map<String, dynamic>,
+          'custom example "$name"',
+        );
+        // Verify chrome RGB preserves accent >= 4.5 and ink/muted readability
+        // against the opaque chrome surface, including gray boundaries.
+        final chromeOpaque = derived.chrome.withAlpha(0xFF);
+        expect(
+          readerContrastRatio(derived.accent, chromeOpaque),
+          greaterThanOrEqualTo(4.5),
+          reason: 'custom example "$name" accent on chrome',
+        );
+        final inkPageRatio = readerContrastRatio(derived.ink, derived.background);
+        final mutedPageRatio =
+            readerContrastRatio(derived.muted, derived.background);
+        expect(
+          readerContrastRatio(derived.ink, chromeOpaque),
+          greaterThanOrEqualTo(inkPageRatio < 4.5 ? inkPageRatio : 4.5),
+          reason: 'custom example "$name" ink on chrome',
+        );
+        expect(
+          readerContrastRatio(derived.muted, chromeOpaque),
+          greaterThanOrEqualTo(mutedPageRatio < 4.5 ? mutedPageRatio : 4.5),
+          reason: 'custom example "$name" muted on chrome',
+        );
+      }
+
+      final invalidStorage = (customSpec['invalidStorage'] as List<dynamic>)
+          .cast<String>();
+      expect(invalidStorage, isNotEmpty);
+      for (final raw in invalidStorage) {
+        expect(
+          CustomReaderThemeColors.tryParse(raw),
+          isNull,
+          reason: 'invalidStorage "$raw" must be rejected',
+        );
+      }
     });
 
     test('all concrete ReaderPalette tokens meet WCAG contrast requirements',
         () {
-      double relativeLuminance(Color c) {
-        double linearize(double channel) {
-          return channel <= 0.03928
-              ? channel / 12.92
-              : math.pow((channel + 0.055) / 1.055, 2.4).toDouble();
-        }
-
-        return 0.2126 * linearize(c.r) +
-            0.7152 * linearize(c.g) +
-            0.0722 * linearize(c.b);
-      }
-
-      double contrastRatio(Color a, Color b) {
-        final la = relativeLuminance(a);
-        final lb = relativeLuminance(b);
-        final lighter = math.max(la, lb);
-        final darker = math.min(la, lb);
-        return (lighter + 0.05) / (darker + 0.05);
-      }
-
       const newThemes = {
         ReaderTheme.sage,
         ReaderTheme.mist,
@@ -288,12 +360,14 @@ void main() {
       };
 
       for (final theme in ReaderTheme.values) {
-        if (theme == ReaderTheme.system) continue;
+        if (theme == ReaderTheme.system || theme == ReaderTheme.custom) {
+          continue;
+        }
         final palette = resolveReaderPalette(theme, Brightness.light);
 
         // Body ink on page >= 4.5:1 (WCAG AA).
         expect(
-          contrastRatio(palette.ink, palette.background),
+          readerContrastRatio(palette.ink, palette.background),
           greaterThanOrEqualTo(4.5),
           reason: '${theme.name} body ink on page',
         );
@@ -301,35 +375,35 @@ void main() {
         // Actual rendered Flutter word ink (body ink) on word tint >= 4.5:1.
         expect(palette.wordInk, palette.ink, reason: '${theme.name} wordInk');
         expect(
-          contrastRatio(palette.ink, palette.word),
+          readerContrastRatio(palette.ink, palette.word),
           greaterThanOrEqualTo(4.5),
           reason: '${theme.name} body ink on word tint',
         );
 
         // Secondary/muted text on page >= 4.5:1.
         expect(
-          contrastRatio(palette.muted, palette.background),
+          readerContrastRatio(palette.muted, palette.background),
           greaterThanOrEqualTo(4.5),
           reason: '${theme.name} muted ink on page',
         );
 
         // Accent button foreground (page color) on accent >= 4.5:1.
         expect(
-          contrastRatio(palette.onAccent, palette.accent),
+          readerContrastRatio(palette.onAccent, palette.accent),
           greaterThanOrEqualTo(4.5),
           reason: '${theme.name} onAccent on accent',
         );
 
         // Sentence underline on page >= 3.0:1.
         expect(
-          contrastRatio(palette.underline, palette.background),
+          readerContrastRatio(palette.underline, palette.background),
           greaterThanOrEqualTo(3.0),
           reason: '${theme.name} sentence underline on page',
         );
 
         // Word tint stands visibly apart from the page surface.
         expect(
-          contrastRatio(palette.word, palette.background),
+          readerContrastRatio(palette.word, palette.background),
           greaterThanOrEqualTo(newThemes.contains(theme) ? 1.50 : 1.25),
           reason: '${theme.name} word tint on page',
         );
@@ -366,7 +440,7 @@ void main() {
       }
     });
 
-    test('persists and reloads all 12 reader theme identifiers cleanly',
+    test('persists and reloads all 13 reader theme identifiers and custom colors',
         () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -384,6 +458,7 @@ void main() {
         'dark',
         'black',
         'system',
+        'custom',
       ];
       expect(
         ReaderTheme.values.map((t) => t.name).toList(),
@@ -395,6 +470,67 @@ void main() {
         await saveReaderSettings(prefs, saved);
         expect(prefs.getString(kReaderThemePref), theme.name);
         expect(loadReaderSettings(prefs).theme, theme);
+      }
+
+      // Custom colors persist uppercase ASCII hex, survive switching to a
+      // built-in theme, and accept lowercase hex on read.
+      const customWithAccent = CustomReaderThemeColors(
+        page: Color(0xFFF0F6FB),
+        text: Color(0xFF1D3046),
+        accent: Color(0xFF31728A),
+      );
+      await saveReaderSettings(
+        prefs,
+        const ReaderSettings(
+          theme: ReaderTheme.custom,
+          customColors: customWithAccent,
+        ),
+      );
+      expect(
+        prefs.getString(kReaderCustomColorsPref),
+        'F0F6FB:1D3046:31728A',
+      );
+      expect(loadReaderSettings(prefs).customColors, customWithAccent);
+
+      // Switching to a built-in theme retains saved custom colors.
+      await saveReaderSettings(
+        prefs,
+        const ReaderSettings(
+          theme: ReaderTheme.sage,
+          customColors: customWithAccent,
+        ),
+      );
+      expect(prefs.getString(kReaderThemePref), 'sage');
+      expect(
+        prefs.getString(kReaderCustomColorsPref),
+        'F0F6FB:1D3046:31728A',
+      );
+      final afterSwitch = loadReaderSettings(prefs);
+      expect(afterSwitch.theme, ReaderTheme.sage);
+      expect(afterSwitch.customColors, customWithAccent);
+
+      // Lowercase hex reads cleanly; invalid or < 3:1 stored strings fall back
+      // to default F4EFE6:1F1A14.
+      SharedPreferences.setMockInitialValues({
+        kReaderThemePref: 'custom',
+        kReaderCustomColorsPref: '18283c:dce7f5',
+      });
+      final lowerPrefs = await SharedPreferences.getInstance();
+      final lowerLoaded = loadReaderSettings(lowerPrefs);
+      expect(lowerLoaded.theme, ReaderTheme.custom);
+      expect(lowerLoaded.customColors.toStorageString(), '18283C:DCE7F5');
+
+      for (final invalid in const ['', 'FFFFFF', 'FFFFFF:FFFFFF', '#F4EFE6:1F1A14']) {
+        SharedPreferences.setMockInitialValues({
+          kReaderThemePref: 'custom',
+          kReaderCustomColorsPref: invalid,
+        });
+        final badPrefs = await SharedPreferences.getInstance();
+        expect(
+          loadReaderSettings(badPrefs).customColors,
+          CustomReaderThemeColors.defaultColors,
+          reason: 'invalid customColors "$invalid"',
+        );
       }
 
       // Unknown stored reader theme falls back to Paper even if legacy theme
@@ -1029,7 +1165,7 @@ void main() {
     });
 
     testWidgets(
-        'Aa sheet mounts, wraps, and selects all 12 themes at phone width and maximum text scale',
+        'Aa sheet mounts, wraps cleanly with single-line words, exposes semantics, and selects 12 presets plus Custom',
         (tester) async {
       final previous = activeReaderSettings.value;
       addTearDown(() => activeReaderSettings.value = previous);
@@ -1037,17 +1173,175 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
 
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1.0;
       tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
       addTearDown(() {
         tester.platformDispatcher.clearPlatformBrightnessTestValue();
         tester.view.reset();
       });
 
-      int? previousRowCount;
-      for (final scale in const [1.0, 2.0, 2.5]) {
+      void expectEveryWordOnSingleLine(
+        WidgetTester tester,
+        Finder labelFinder,
+        String label,
+        String contextLabel,
+      ) {
+        final renderParagraph = tester.renderObject<RenderParagraph>(labelFinder);
+        var offset = 0;
+        for (final word in label.split(' ')) {
+          final start = label.indexOf(word, offset);
+          final end = start + word.length;
+          offset = end;
+          final boxes = renderParagraph.getBoxesForSelection(
+            TextSelection(baseOffset: start, extentOffset: end),
+          );
+          expect(boxes, isNotEmpty, reason: '$contextLabel "$word"');
+          final firstTop = boxes.first.top;
+          for (final box in boxes) {
+            expect(
+              (box.top - firstTop).abs(),
+              lessThan(2.0),
+              reason: '$contextLabel word "$word" wrapped across lines',
+            );
+          }
+        }
+      }
+
+      final scenarios = [
+        (width: 320.0, scale: 1.0, bold: false),
+        (width: 360.0, scale: 1.0, bold: true),
+        (width: 390.0, scale: 1.0, bold: false),
+        (width: 390.0, scale: 2.0, bold: true),
+        (width: 390.0, scale: 2.5, bold: false),
+      ];
+
+      final semanticsHandle = tester.ensureSemantics();
+      try {
+        for (final s in scenarios) {
+        tester.view.physicalSize = Size(s.width, 844);
+        tester.view.devicePixelRatio = 1.0;
         activeReaderSettings.value = const ReaderSettings();
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light).copyWith(
+              platform: TargetPlatform.android,
+            ),
+            home: MediaQuery(
+              data: MediaQueryData(
+                size: Size(s.width, 844),
+                textScaler: TextScaler.linear(s.scale),
+                boldText: s.bold,
+              ),
+              child: Scaffold(
+                body: ReaderSettingsSheet(prefs: prefs),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final ctx = 'w=${s.width} scale=${s.scale} bold=${s.bold}';
+        expect(tester.takeException(), isNull, reason: ctx);
+        expect(find.byType(FittedBox), findsNothing, reason: ctx);
+
+        final gridRect = tester.getRect(
+          find.byKey(const ValueKey<String>('reader_theme_swatch_grid')),
+        );
+        final rowTops = <double>{};
+        Rect? previousRect;
+
+        for (final theme in ReaderTheme.values) {
+          final buttonFinder = find.byKey(
+            ValueKey<String>('reader_theme_button_${theme.name}'),
+          );
+          final labelFinder = find.text(theme.label);
+
+          expect(buttonFinder, findsOneWidget, reason: '${theme.name} $ctx');
+          expect(labelFinder, findsOneWidget, reason: '${theme.name} $ctx');
+          final semanticsFinder = find.bySemanticsLabel('${theme.label} theme');
+          expect(semanticsFinder, findsOneWidget, reason: '${theme.name} $ctx');
+
+          final semData = tester.getSemantics(semanticsFinder).getSemanticsData();
+          expect(
+            semData.flagsCollection.isButton,
+            isTrue,
+            reason: '${theme.name} button semantics $ctx',
+          );
+          expect(
+            semData.hasAction(SemanticsAction.tap),
+            isTrue,
+            reason: '${theme.name} tap action $ctx',
+          );
+          expect(
+            semData.flagsCollection.isSelected == Tristate.isTrue,
+            theme == ReaderTheme.paper,
+            reason: '${theme.name} initial selected state $ctx',
+          );
+
+          final labelWidget = tester.widget<Text>(labelFinder);
+          expect(labelWidget.overflow, isNull, reason: '${theme.name} no truncation');
+          expect(labelWidget.maxLines, isNull, reason: '${theme.name} complete label');
+          expectEveryWordOnSingleLine(
+            tester,
+            labelFinder,
+            theme.label,
+            '${theme.name} $ctx',
+          );
+
+          final rect = tester.getRect(buttonFinder);
+          expect(
+            rect.width,
+            greaterThanOrEqualTo(48.0),
+            reason: '${theme.name} touch width $ctx',
+          );
+          expect(
+            rect.height,
+            greaterThanOrEqualTo(48.0),
+            reason: '${theme.name} touch height $ctx',
+          );
+          expect(
+            rect.left,
+            greaterThanOrEqualTo(gridRect.left - 0.5),
+            reason: '${theme.name} inside grid left $ctx',
+          );
+          expect(
+            rect.right,
+            lessThanOrEqualTo(gridRect.right + 0.5),
+            reason: '${theme.name} inside grid right $ctx',
+          );
+
+          // Picker order flows left-to-right, top-to-bottom.
+          if (previousRect != null) {
+            final sameRow = (rect.top - previousRect.top).abs() < 4.0;
+            if (sameRow) {
+              expect(
+                rect.left,
+                greaterThan(previousRect.right - 0.5),
+                reason: '${theme.name} order on row $ctx',
+              );
+            } else {
+              expect(
+                rect.top,
+                greaterThan(previousRect.top),
+                reason: '${theme.name} wrapped below previous row $ctx',
+              );
+            }
+          }
+          previousRect = rect;
+          rowTops.add(rect.top.roundToDouble());
+        }
+
+        expect(rowTops.length, greaterThanOrEqualTo(3), reason: ctx);
+      }
+
+      // Exercise selecting all 12 built-in preset buttons at phone width and
+      // 2.5x text scale, verifying selected semantics, state, surface, and
+      // persistence.
+      for (final scale in const [1.0, 2.5]) {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        activeReaderSettings.value = const ReaderSettings(
+          theme: ReaderTheme.system,
+        );
         await tester.pumpWidget(
           MaterialApp(
             theme: buildTheme(Brightness.light).copyWith(
@@ -1066,100 +1360,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(tester.takeException(), isNull, reason: 'scale=$scale');
-        expect(find.byType(FittedBox), findsNothing, reason: 'scale=$scale');
-
-        final gridRect = tester.getRect(
-          find.byKey(const ValueKey<String>('reader_theme_swatch_grid')),
-        );
-        final rowTops = <double>{};
-        Rect? previousRect;
-
         for (final theme in ReaderTheme.values) {
-          final buttonFinder = find.byKey(
-            ValueKey<String>('reader_theme_button_${theme.name}'),
-          );
-          final labelFinder = find.text(theme.label);
-
-          expect(buttonFinder, findsOneWidget, reason: '${theme.name} scale=$scale');
-          expect(labelFinder, findsOneWidget, reason: '${theme.name} scale=$scale');
-          expect(
-            find.bySemanticsLabel('${theme.label} theme'),
-            findsOneWidget,
-            reason: '${theme.name} semantics scale=$scale',
-          );
-
-          final labelWidget = tester.widget<Text>(labelFinder);
-          expect(labelWidget.overflow, isNull, reason: '${theme.name} no truncation');
-          expect(labelWidget.maxLines, isNull, reason: '${theme.name} complete label');
-
-          final rect = tester.getRect(buttonFinder);
-          expect(
-            rect.width,
-            greaterThanOrEqualTo(48.0),
-            reason: '${theme.name} touch width scale=$scale',
-          );
-          expect(
-            rect.height,
-            greaterThanOrEqualTo(48.0),
-            reason: '${theme.name} touch height scale=$scale',
-          );
-          expect(
-            rect.left,
-            greaterThanOrEqualTo(gridRect.left - 0.5),
-            reason: '${theme.name} stays inside grid left scale=$scale',
-          );
-          expect(
-            rect.right,
-            lessThanOrEqualTo(gridRect.right + 0.5),
-            reason: '${theme.name} stays inside grid right scale=$scale',
-          );
-
-          // Picker order flows left-to-right, top-to-bottom.
-          if (previousRect != null) {
-            final sameRow = (rect.top - previousRect.top).abs() < 4.0;
-            if (sameRow) {
-              expect(
-                rect.left,
-                greaterThan(previousRect.right - 0.5),
-                reason: '${theme.name} order on row scale=$scale',
-              );
-            } else {
-              expect(
-                rect.top,
-                greaterThan(previousRect.top),
-                reason: '${theme.name} wrapped below previous row scale=$scale',
-              );
-            }
-          }
-          previousRect = rect;
-          rowTops.add(rect.top.roundToDouble());
-        }
-
-        // At phone width, 12 themes wrap into balanced rows (3-4 at 1.0x) and
-        // drop to narrower rows as accessibility text scales up.
-        expect(
-          rowTops.length,
-          greaterThanOrEqualTo(3),
-          reason: 'wrapped row count at scale=$scale',
-        );
-        if (previousRowCount != null) {
-          expect(
-            rowTops.length,
-            greaterThanOrEqualTo(previousRowCount),
-            reason: 'row count should not shrink as text scale grows ($scale)',
-          );
-        }
-        previousRowCount = rowTops.length;
-
-        // Select every theme through the UI and verify state, surface, and persistence.
-        // Start from a non-Paper theme so tapping Parchment (paper) first
-        // exercises an actual selection change and persistence write.
-        activeReaderSettings.value = const ReaderSettings(
-          theme: ReaderTheme.system,
-        );
-        await tester.pumpAndSettle();
-        for (final theme in ReaderTheme.values) {
+          if (theme == ReaderTheme.custom) continue;
           final buttonFinder = find.byKey(
             ValueKey<String>('reader_theme_button_${theme.name}'),
           );
@@ -1179,6 +1381,14 @@ void main() {
             theme.name,
             reason: 'persisted theme ${theme.name} scale=$scale',
           );
+          final semData = tester
+              .getSemantics(find.bySemanticsLabel('${theme.label} theme'))
+              .getSemanticsData();
+          expect(
+            semData.flagsCollection.isSelected == Tristate.isTrue,
+            isTrue,
+            reason: '${theme.name} selected semantics scale=$scale',
+          );
           final surface = tester.widget<Material>(
             find.byKey(const ValueKey<String>('reader_settings_sheet_surface')),
           );
@@ -1189,6 +1399,407 @@ void main() {
           );
         }
       }
+
+      // Verify up to 6 columns are used when measured label width fits (such as
+      // proportional desktop/tablet fonts inside the 480 px sheet).
+      tester.view.physicalSize = const Size(900, 700);
+      tester.view.devicePixelRatio = 1.0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light).copyWith(
+            platform: TargetPlatform.linux,
+          ),
+          home: const MediaQuery(
+            data: MediaQueryData(
+              size: Size(900, 700),
+              // Simulate proportional label glyph width (~6 px/char vs 11 px
+              // square Ahem) so 6 columns fit inside the 436 px sheet width.
+              textScaler: TextScaler.linear(0.55),
+            ),
+            child: Scaffold(
+              body: ReaderSettingsSheet(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final desktopRowTops = <double>{};
+      for (final theme in ReaderTheme.values) {
+        if (theme == ReaderTheme.custom) continue;
+        final rect = tester.getRect(
+          find.byKey(ValueKey<String>('reader_theme_button_${theme.name}')),
+        );
+        desktopRowTops.add(rect.top.roundToDouble());
+      }
+      expect(
+        desktopRowTops.length,
+        2,
+        reason: '12 built-in themes should sit in 2 rows of 6 when width permits',
+      );
+      } finally {
+        semanticsHandle.dispose();
+      }
+    });
+
+    testWidgets(
+        'Custom swatch opens live editor, Cancel preserves state, Apply commits customColors before theme, and re-tapping edits',
+        (tester) async {
+      final previous = activeReaderSettings.value;
+      addTearDown(() => activeReaderSettings.value = previous);
+      activeReaderSettings.value = const ReaderSettings(
+        theme: ReaderTheme.sage,
+      );
+
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      Color? queuedPick;
+      Future<Color?> fakePicker(
+        BuildContext context, {
+        required String title,
+        required Color initialColor,
+        required ReaderPalette sheetPalette,
+      }) async => queuedPick;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light).copyWith(
+            platform: TargetPlatform.android,
+          ),
+          home: Scaffold(
+            body: ReaderSettingsSheet(
+              prefs: prefs,
+              colorPicker: fakePicker,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tap Custom -> opens editor; Cancel leaves Sage intact.
+      final customButton = find.byKey(
+        const ValueKey<String>('reader_theme_button_custom'),
+      );
+      await tester.ensureVisible(customButton);
+      await tester.tap(customButton);
+      await tester.pumpAndSettle();
+      expect(find.byType(CustomThemeEditorSheet), findsOneWidget);
+
+      final cancelStartFromMidnight = find.byKey(
+        const ValueKey<String>('custom_theme_start_from_midnight'),
+      );
+      await tester.ensureVisible(cancelStartFromMidnight);
+      await tester.tap(cancelStartFromMidnight);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('custom_theme_cancel')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(CustomThemeEditorSheet), findsNothing);
+      expect(activeReaderSettings.value.theme, ReaderTheme.sage);
+      expect(
+        activeReaderSettings.value.customColors,
+        CustomReaderThemeColors.defaultColors,
+      );
+      expect(prefs.getString(kReaderCustomColorsPref), isNull);
+
+      // Tap Custom again -> Start from Midnight Blue (copies page, text, and
+      // accent override) -> Apply switches to Custom and persists colors.
+      await tester.ensureVisible(customButton);
+      await tester.tap(customButton);
+      await tester.pumpAndSettle();
+
+      final startFromMidnight = find.byKey(
+        const ValueKey<String>('custom_theme_start_from_midnight'),
+      );
+      await tester.ensureVisible(startFromMidnight);
+      await tester.tap(startFromMidnight);
+      await tester.pumpAndSettle();
+      expect(find.text('#14243E'), findsWidgets);
+      expect(find.text('#DEEBFA'), findsOneWidget);
+      expect(find.text('Custom · #EBC177'), findsOneWidget);
+
+      // Clear accent override back to Automatic.
+      final autoBtn = find.byKey(
+        const ValueKey<String>('custom_theme_accent_auto'),
+      );
+      await tester.ensureVisible(autoBtn);
+      await tester.tap(autoBtn);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Automatic · #'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('custom_theme_apply')),
+      );
+      await tester.pumpAndSettle();
+      await flushReaderSettingsSaves();
+
+      expect(activeReaderSettings.value.theme, ReaderTheme.custom);
+      expect(
+        activeReaderSettings.value.customColors.toStorageString(),
+        '14243E:DEEBFA',
+      );
+      expect(prefs.getString(kReaderCustomColorsPref), '14243E:DEEBFA');
+      expect(prefs.getString(kReaderThemePref), 'custom');
+
+      // Tapping Custom again while ALREADY selected still opens the editor to
+      // refine the saved draft.
+      queuedPick = const Color(0xFF31728A);
+      await tester.ensureVisible(customButton);
+      await tester.tap(customButton);
+      await tester.pumpAndSettle();
+      expect(find.byType(CustomThemeEditorSheet), findsOneWidget);
+
+      final pickAccent = find.byKey(
+        const ValueKey<String>('custom_theme_pick_accent'),
+      );
+      await tester.ensureVisible(pickAccent);
+      await tester.tap(pickAccent);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('custom_theme_apply')),
+      );
+      await tester.pumpAndSettle();
+      await flushReaderSettingsSaves();
+
+      expect(
+        prefs.getString(kReaderCustomColorsPref),
+        '14243E:DEEBFA:31728A',
+      );
+    });
+
+    testWidgets(
+        'CustomThemeEditorSheet enforces Good / Low / Hard to read tiers, Fix contrast, safe preview, and accent adjustment display',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      Color? nextPick;
+      Future<Color?> fakePicker(
+        BuildContext context, {
+        required String title,
+        required Color initialColor,
+        required ReaderPalette sheetPalette,
+      }) async => nextPick;
+
+      // Start on Low contrast boundary (FFFFFF:777777 -> Low, Apply enabled).
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: Scaffold(
+            body: CustomThemeEditorSheet(
+              initialColors: const CustomReaderThemeColors(
+                page: Color(0xFFFFFFFF),
+                text: Color(0xFF777777),
+              ),
+              font: ReaderFont.literata,
+              colorPicker: fakePicker,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Low'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('custom_theme_fix_contrast')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey<String>('custom_theme_apply')),
+            )
+            .onPressed,
+        isNotNull,
+      );
+
+      // Pick Hard to read text (959595 on FFFFFF): Apply disabled, draft
+      // control keeps #959595, live preview uses repaired #767676 ink.
+      nextPick = const Color(0xFF959595);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('custom_theme_pick_text')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('custom_theme_pick_text')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Hard to read'), findsOneWidget);
+      expect(find.text('#959595'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey<String>('custom_theme_apply')),
+            )
+            .onPressed,
+        isNull,
+      );
+      final previewWord = tester.widget<Text>(
+        find.descendant(
+          of: find.byKey(
+            const ValueKey<String>('custom_theme_preview_word'),
+          ),
+          matching: find.byType(Text),
+        ),
+      );
+      // FFFFFF:959595 repairs body ink to #767676 and derives a distinct
+      // readable wordInk (#515151) over the warm wordTint (#D2C1B1).
+      expect(previewWord.style?.color, const Color(0xFF515151));
+      final previewWordBox = tester.widget<Container>(
+        find.byKey(const ValueKey<String>('custom_theme_preview_word')),
+      );
+      final previewWordDeco = previewWordBox.decoration! as BoxDecoration;
+      expect(previewWordDeco.color, const Color(0xFFD2C1B1));
+
+      // Tap Fix contrast -> text repairs to #767676, status becomes Good,
+      // Apply re-enables, Fix contrast button disappears.
+      final fixBtn = find.byKey(
+        const ValueKey<String>('custom_theme_fix_contrast'),
+      );
+      await tester.ensureVisible(fixBtn);
+      await tester.tap(fixBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Good'), findsOneWidget);
+      expect(find.text('#767676'), findsOneWidget);
+      expect(fixBtn, findsNothing);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey<String>('custom_theme_apply')),
+            )
+            .onPressed,
+        isNotNull,
+      );
+
+      // Accent override below 4.5:1 shows both picked and adjusted effective
+      // hex in the editor controls.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.dark),
+          home: Scaffold(
+            body: CustomThemeEditorSheet(
+              key: const ValueKey<String>('accent_adjusted_editor'),
+              initialColors: const CustomReaderThemeColors(
+                page: Color(0xFF312428),
+                text: Color(0xFFEDDFE1),
+                accent: Color(0xFF51343F),
+              ),
+              font: ReaderFont.literata,
+              colorPicker: fakePicker,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Picked #51343F · Effective #9C8B92'), findsOneWidget);
+    });
+
+    testWidgets(
+        'pickReaderColor invokes desktop MethodChannel on Windows/Linux, handles cancel, and falls back to Material RGB dialog',
+        (tester) async {
+      final calls = <MethodCall>[];
+      int? mockResult = 0x18283C;
+      var throwMissing = false;
+      PlatformException? platformError;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(kReaderColorPickerChannel, (call) async {
+        calls.add(call);
+        if (throwMissing) {
+          throw MissingPluginException('not registered');
+        }
+        if (platformError != null) {
+          throw platformError;
+        }
+        return mockResult;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(kReaderColorPickerChannel, null);
+      });
+
+      Color? picked;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light).copyWith(
+            platform: TargetPlatform.linux,
+          ),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () async {
+                  picked = await pickReaderColor(
+                    context,
+                    title: 'Choose Page colour',
+                    initialColor: const Color(0xFFF4EFE6),
+                    sheetPalette: ReaderPalette.paper,
+                  );
+                },
+                child: const Text('Pick'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // 1. Native desktop channel returns 0x18283C.
+      await tester.tap(find.text('Pick'));
+      await tester.pumpAndSettle();
+      expect(calls.length, 1);
+      expect(calls.single.method, 'pickColor');
+      expect(calls.single.arguments, 0xF4EFE6);
+      expect(picked, const Color(0xFF18283C));
+
+      // 2. Native desktop cancel returns null without opening fallback dialog.
+      mockResult = null;
+      await tester.tap(find.text('Pick'));
+      await tester.pumpAndSettle();
+      expect(picked, isNull);
+      expect(
+        find.byKey(const ValueKey<String>('custom_color_picker_dialog')),
+        findsNothing,
+      );
+
+      // 3. Native PlatformException (e.g. already_active) keeps current color
+      // and never opens a second Material color dialog.
+      picked = const Color(0xFF18283C);
+      platformError = PlatformException(code: 'already_active');
+      await tester.tap(find.text('Pick'));
+      await tester.pumpAndSettle();
+      expect(picked, isNull);
+      expect(
+        find.byKey(const ValueKey<String>('custom_color_picker_dialog')),
+        findsNothing,
+      );
+      platformError = null;
+
+      // 4. MissingPluginException gracefully falls back to Material RGB/hex
+      // dialog with live sample and reversible Cancel/Select.
+      throwMissing = true;
+      await tester.tap(find.text('Pick'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('custom_color_picker_dialog')),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('custom_color_hex_input')),
+        '31728A',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('custom_color_dialog_select')),
+      );
+      await tester.pumpAndSettle();
+      expect(picked, const Color(0xFF31728A));
     });
   });
 }

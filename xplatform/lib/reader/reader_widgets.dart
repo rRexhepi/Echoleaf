@@ -2628,14 +2628,23 @@ class ReadAlongLayerPainter extends CustomPainter {
   @visibleForTesting
   bool get isSentencePass => _pass == _ReadAlongPaintPass.foregroundOverlay;
 
-  /// Whether the foreground pass is actively blending word tint over an
-  /// overlapping manual range highlight so read-along remains visible with
-  /// legible text.
+  /// Whether the foreground pass is actively painting a word-level overlay
+  /// (either blending over a manual range highlight or recoloring glyphs with
+  /// a distinct custom [ReaderPalette.wordInk]).
   @visibleForTesting
   bool get isForegroundWordOverlayActive =>
       _pass == _ReadAlongPaintPass.foregroundOverlay &&
       _listenable.value?.mode == ReadAlongMode.word &&
       _activeSourceCharSpan() != null;
+
+  /// Distinct active word ink painted by the foreground pass when
+  /// [ReaderPalette.hasDistinctWordInk] is true, or `null` when normal body
+  /// ink is used.
+  @visibleForTesting
+  Color? get activeWordInkColor =>
+      isForegroundWordOverlayActive && palette.hasDistinctWordInk
+          ? palette.wordInk
+          : null;
 
   /// Computes the routed 2 px sentence underline segments for [size], skipping
   /// descenders below the baseline. Exposed for focused unit/widget tests.
@@ -2717,10 +2726,12 @@ class ReadAlongLayerPainter extends CustomPainter {
         state.localEndWord,
       );
       if (span == null) return null;
-      final overlapsManual = _overlapsManualRange(span);
+      final paintInForeground =
+          palette.hasDistinctWordInk || _overlapsManualRange(span);
       return switch (_pass) {
-        _ReadAlongPaintPass.wordBackground => overlapsManual ? null : span,
-        _ReadAlongPaintPass.foregroundOverlay => overlapsManual ? span : null,
+        _ReadAlongPaintPass.wordBackground => paintInForeground ? null : span,
+        _ReadAlongPaintPass.foregroundOverlay =>
+          paintInForeground ? span : null,
       };
     }
     return null;
@@ -2983,25 +2994,74 @@ class ReadAlongLayerPainter extends CustomPainter {
             ),
           );
           if (boxes.isEmpty) return;
-          // Multiply in light themes keeps dark ink crisp while tinting over
-          // manual range highlights; screen in dark themes keeps light ink
-          // bright while warming over manual highlights.
-          final blendPaint = Paint()
-            ..color = palette.word
-            ..blendMode =
-                palette.isDark ? BlendMode.screen : BlendMode.multiply
-            ..style = PaintingStyle.fill;
-          for (final box in boxes) {
-            final rect = Rect.fromLTRB(
-              box.left - 2.0,
-              box.top,
-              box.right + 2.0,
-              box.bottom,
-            );
-            canvas.drawRRect(
-              RRect.fromRectAndRadius(rect, const Radius.circular(3)),
-              blendPaint,
-            );
+          if (palette.hasDistinctWordInk) {
+            // Rare Custom palettes whose word tint requires a distinct wordInk:
+            // paint an opaque pill and recolor only the active word's glyphs
+            // inside a bounded saveLayer so SelectableText identity and all
+            // neighboring manual highlights / soft hyphens remain untouched.
+            final pillPaint = Paint()
+              ..color = palette.word
+              ..style = PaintingStyle.fill;
+            final clipPath = Path();
+            Rect? clipBounds;
+            for (final box in boxes) {
+              final pillRect = Rect.fromLTRB(
+                box.left - 2.0,
+                box.top,
+                box.right + 2.0,
+                box.bottom,
+              );
+              canvas.drawRRect(
+                RRect.fromRectAndRadius(pillRect, const Radius.circular(3)),
+                pillPaint,
+              );
+              final glyphRect = Rect.fromLTRB(
+                box.left,
+                box.top,
+                box.right,
+                box.bottom,
+              );
+              clipPath.addRect(glyphRect);
+              clipBounds = clipBounds == null
+                  ? glyphRect
+                  : clipBounds.expandToInclude(glyphRect);
+            }
+            if (clipBounds != null && !clipBounds.isEmpty) {
+              canvas.save();
+              canvas.clipPath(clipPath);
+              canvas.saveLayer(
+                clipBounds,
+                Paint()
+                  ..colorFilter = ColorFilter.mode(
+                    palette.wordInk,
+                    BlendMode.srcIn,
+                  ),
+              );
+              tp.paint(canvas, Offset.zero);
+              canvas.restore();
+              canvas.restore();
+            }
+          } else {
+            // Multiply in light themes keeps dark ink crisp while tinting over
+            // manual range highlights; screen in dark themes keeps light ink
+            // bright while warming over manual highlights.
+            final blendPaint = Paint()
+              ..color = palette.word
+              ..blendMode =
+                  palette.isDark ? BlendMode.screen : BlendMode.multiply
+              ..style = PaintingStyle.fill;
+            for (final box in boxes) {
+              final rect = Rect.fromLTRB(
+                box.left - 2.0,
+                box.top,
+                box.right + 2.0,
+                box.bottom,
+              );
+              canvas.drawRRect(
+                RRect.fromRectAndRadius(rect, const Radius.circular(3)),
+                blendPaint,
+              );
+            }
           }
         }
     }

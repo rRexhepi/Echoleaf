@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart'
     show LicenseRegistry, debugDefaultTargetPlatformOverride;
+import 'dart:ui' as ui;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
@@ -435,6 +437,157 @@ void main() {
         expect(painters.sentence.isForegroundWordOverlayActive, isTrue);
         expect(painters.sentence.activeHighlightedText, 'conversation');
         expect(painters.sentence.activePaintColor, ReaderPalette.sepia.word);
+        expect(painters.sentence.activeWordInkColor, isNull);
+      },
+    );
+
+    testWidgets(
+      'distinct custom wordInk paints opaque pill and recolored word glyphs in foreground while keeping SelectableText identity and outside text intact',
+      (tester) async {
+        for (final custom in const [
+          CustomReaderThemeColors(
+            page: Color(0xFFFFFFFF),
+            text: Color(0xFF666666),
+          ),
+          CustomReaderThemeColors(
+            page: Color(0xFF000000),
+            text: Color(0xFF777777),
+          ),
+        ]) {
+          final palette = custom.derivePalette();
+          expect(palette.hasDistinctWordInk, isTrue);
+          expect(
+            readerContrastRatio(palette.wordInk, palette.word),
+            greaterThanOrEqualTo(4.5),
+          );
+
+          await tester.pumpWidget(
+            _wrapHarness(
+              ReaderParagraphRowTestHarness(
+                text: 'Soft green grass.',
+                wordCount: 3,
+                readAlongMode: ReadAlongMode.word,
+                highlight: const ReadAlongHighlight(
+                  segmentId: 'seg-1',
+                  wordIndex: 1,
+                  startWordIndex: 1,
+                  endWordIndex: 1,
+                ),
+                rangeHighlights: const [
+                  (start: 0, end: 4, color: HighlightColor.sage),
+                ],
+                palette: palette,
+                justify: false,
+                indent: false,
+              ),
+              brightness: palette.isDark ? Brightness.dark : Brightness.light,
+            ),
+          );
+          await tester.pump();
+
+          final selectableBefore =
+              tester.element(find.byType(SelectableText));
+          final painters = _findReadAlongPainters(tester).single;
+          expect(painters.word.activeHighlightedText, isNull);
+          expect(painters.sentence.isForegroundWordOverlayActive, isTrue);
+          expect(painters.sentence.activeHighlightedText, 'green');
+          expect(painters.sentence.activePaintColor, palette.word);
+          expect(painters.sentence.activeWordInkColor, palette.wordInk);
+
+          // Rasterize the foreground overlay onto an offscreen canvas to verify
+          // the saveLayer + ColorFilter.srcIn path actually renders both the
+          // opaque word tint fill and distinct wordInk glyph pixels.
+          final size = tester.getSize(find.byType(SelectableText));
+          final byteData = await tester.runAsync(() async {
+            final recorder = ui.PictureRecorder();
+            final canvas = Canvas(recorder);
+            painters.sentence.paint(canvas, size);
+            final picture = recorder.endRecording();
+            final image = await picture.toImage(
+              size.width.ceil().clamp(1, 2000),
+              size.height.ceil().clamp(1, 2000),
+            );
+            final data = await image.toByteData(
+              format: ui.ImageByteFormat.rawRgba,
+            );
+            picture.dispose();
+            image.dispose();
+            return data;
+          });
+          expect(byteData, isNotNull);
+
+          final bytes = byteData!.buffer.asUint8List();
+          final wordArgb = palette.word.toARGB32();
+          final wordR = (wordArgb >> 16) & 0xFF;
+          final wordG = (wordArgb >> 8) & 0xFF;
+          final wordB = wordArgb & 0xFF;
+          final inkArgb = palette.wordInk.toARGB32();
+          final inkR = (inkArgb >> 16) & 0xFF;
+          final inkG = (inkArgb >> 8) & 0xFF;
+          final inkB = inkArgb & 0xFF;
+
+          var sawWordPill = false;
+          var sawWordInk = false;
+          for (var i = 0; i + 3 < bytes.length; i += 4) {
+            final r = bytes[i];
+            final g = bytes[i + 1];
+            final b = bytes[i + 2];
+            final a = bytes[i + 3];
+            if (a < 250) continue;
+            if ((r - wordR).abs() <= 2 &&
+                (g - wordG).abs() <= 2 &&
+                (b - wordB).abs() <= 2) {
+              sawWordPill = true;
+            }
+            if ((r - inkR).abs() <= 2 &&
+                (g - inkG).abs() <= 2 &&
+                (b - inkB).abs() <= 2) {
+              sawWordInk = true;
+            }
+          }
+          expect(
+            sawWordPill,
+            isTrue,
+            reason: 'Expected opaque word tint pixels for ${custom.toStorageString()}',
+          );
+          expect(
+            sawWordInk,
+            isTrue,
+            reason: 'Expected recolored wordInk glyph pixels for ${custom.toStorageString()}',
+          );
+
+          // Advancing to the next word preserves the SelectableText element.
+          await tester.pumpWidget(
+            _wrapHarness(
+              ReaderParagraphRowTestHarness(
+                text: 'Soft green grass.',
+                wordCount: 3,
+                readAlongMode: ReadAlongMode.word,
+                highlight: const ReadAlongHighlight(
+                  segmentId: 'seg-1',
+                  wordIndex: 2,
+                  startWordIndex: 2,
+                  endWordIndex: 2,
+                ),
+                rangeHighlights: const [
+                  (start: 0, end: 4, color: HighlightColor.sage),
+                ],
+                palette: palette,
+                justify: false,
+                indent: false,
+              ),
+              brightness: palette.isDark ? Brightness.dark : Brightness.light,
+            ),
+          );
+          await tester.pump();
+          expect(
+            identical(
+              selectableBefore,
+              tester.element(find.byType(SelectableText)),
+            ),
+            isTrue,
+          );
+        }
       },
     );
 

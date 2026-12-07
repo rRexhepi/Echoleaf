@@ -901,4 +901,102 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets(
+    'new built-in and Custom themes apply palette tokens across page, header, footer, and floating audio pill',
+    (tester) async {
+      final previous = activeReaderSettings.value;
+      addTearDown(() => activeReaderSettings.value = previous);
+
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final storage = _InMemoryStorage();
+      addTearDown(storage.cleanUp);
+      final book = _makeBook(withAudio: true);
+      await storage.save(book);
+      final store = LibraryStore(storage: storage);
+      await store.load();
+      final player = _FakePlayer()..setPlaying(true);
+      addTearDown(() {
+        store.dispose();
+        player.dispose();
+      });
+      const customColors = CustomReaderThemeColors(
+        page: Color(0xFFF0F6FB),
+        text: Color(0xFF1D3046),
+        accent: Color(0xFF31728A),
+      );
+      final customPalette = customColors.derivePalette();
+
+      activeReaderSettings.value = const ReaderSettings(
+        theme: ReaderTheme.midnight,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light).copyWith(
+            platform: TargetPlatform.android,
+          ),
+          home: ReaderScreen(
+            store: store,
+            book: book,
+            player: player,
+            initialAlignment: _makeAlignment(),
+            pageTurnMode: PageTurnMode.none,
+            wordsPerPageOverride: 100,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      for (final entry in [
+        (
+          settings: const ReaderSettings(theme: ReaderTheme.midnight),
+          expected: ReaderPalette.midnight,
+        ),
+        (
+          settings: const ReaderSettings(
+            theme: ReaderTheme.custom,
+            customColors: customColors,
+          ),
+          expected: customPalette,
+        ),
+      ]) {
+        activeReaderSettings.value = entry.settings;
+        await tester.pump();
+
+        // Page Scaffold and immersive floating audio pill match the active palette.
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+          entry.expected.background,
+        );
+        final pill = tester.widget<Container>(
+          find.byKey(const ValueKey<String>('reader-floating-audio-pill')),
+        );
+        final pillDeco = pill.decoration! as BoxDecoration;
+        expect(pillDeco.color, entry.expected.chrome);
+        final playIcon = tester.widget<Icon>(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('reader-floating-audio-pill')),
+            matching: find.byIcon(Icons.pause),
+          ),
+        );
+        expect(playIcon.color, entry.expected.onAccent);
+
+        // Reveal chrome -> Header and audio bar reflect the same palette.
+        await _tapPageSurface(tester);
+        expect(
+          tester.widget<ReaderHeader>(find.byType(ReaderHeader)).palette,
+          entry.expected,
+        );
+
+        // Hide chrome again before next iteration.
+        await _tapPageSurface(tester);
+      }
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

@@ -1186,7 +1186,7 @@ class _CirclePlayBtn extends StatelessWidget {
               height: diameter,
               child: Icon(
                 player.isPlaying ? Icons.pause : Icons.play_arrow,
-                color: palette.background,
+                color: palette.onAccent,
                 size: iconSize,
               ),
             ),

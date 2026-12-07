@@ -1,0 +1,1173 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'reader_settings.dart';
+
+/// Platform channel for desktop native colour pickers (Windows `ChooseColorW`,
+/// Linux GTK colour chooser).
+///
+/// Method `pickColor` accepts a direct `int` `0xRRGGBB` argument and returns
+/// an `int` `0xRRGGBB` colour or `null` when the user cancels.
+const MethodChannel kReaderColorPickerChannel = MethodChannel(
+  'com.rexhep.inkandecho/reader_color_picker',
+);
+
+/// Concrete built-in themes offered in the Custom theme editor's "Start from"
+/// picker (excludes `system` and `custom`).
+const List<ReaderTheme> kCustomThemeStartFromPresets = [
+  ReaderTheme.paper,
+  ReaderTheme.white,
+  ReaderTheme.sepia,
+  ReaderTheme.sage,
+  ReaderTheme.mist,
+  ReaderTheme.blush,
+  ReaderTheme.slate,
+  ReaderTheme.midnight,
+  ReaderTheme.amberNight,
+  ReaderTheme.dark,
+  ReaderTheme.black,
+];
+
+/// Callback signature for choosing a single opaque RGB colour.
+typedef ReaderColorPickerCallback = Future<Color?> Function(
+  BuildContext context, {
+  required String title,
+  required Color initialColor,
+  required ReaderPalette sheetPalette,
+});
+
+/// Picks an opaque RGB colour using the native desktop bridge on Windows and
+/// Linux (falling back gracefully if unavailable) or the accessible Flutter
+/// Material RGB/hex dialog on Android and other platforms.
+Future<Color?> pickReaderColor(
+  BuildContext context, {
+  required String title,
+  required Color initialColor,
+  required ReaderPalette sheetPalette,
+  MethodChannel channel = kReaderColorPickerChannel,
+}) async {
+  final platform = Theme.of(context).platform;
+  final useDesktopNativePicker =
+      !kIsWeb &&
+      (platform == TargetPlatform.windows || platform == TargetPlatform.linux);
+  if (useDesktopNativePicker) {
+    try {
+      final result = await channel.invokeMethod<int>(
+        'pickColor',
+        CustomReaderThemeColors.toRgb24(initialColor),
+      );
+      if (result == null) return null;
+      return CustomReaderThemeColors.fromRgb24(result);
+    } on MissingPluginException {
+      // Fall through to Flutter Material color dialog when native bridge is
+      // absent (e.g. widget tests or unbridged embedders).
+    } on PlatformException {
+      // Native picker reported a real runtime error (e.g. already_active,
+      // invalid_args, no_window, picker_failed); keep the current color and
+      // avoid opening a second color picker dialog.
+      return null;
+    }
+    if (!context.mounted) return null;
+  }
+  return showMaterialRgbColorDialog(
+    context,
+    title: title,
+    initialColor: initialColor,
+    sheetPalette: sheetPalette,
+  );
+}
+
+/// Curated opaque starting swatches for fast selection inside the Material RGB
+/// colour dialog.
+const List<Color> _kQuickPickSwatches = [
+  Color(0xFFF4EFE6),
+  Color(0xFFFFFFFF),
+  Color(0xFFEADCC8),
+  Color(0xFFE0EADB),
+  Color(0xFFE2E7EC),
+  Color(0xFFF1E2E6),
+  Color(0xFF363E49),
+  Color(0xFF14243E),
+  Color(0xFF2A170B),
+  Color(0xFF141210),
+  Color(0xFF000000),
+  Color(0xFF1F1A14),
+  Color(0xFFE6DFD5),
+  Color(0xFF8B5A2B),
+  Color(0xFF31728A),
+  Color(0xFFEBC177),
+];
+
+/// Accessible Flutter Material RGB/hex colour dialog with live sample and
+/// reversible Cancel.
+Future<Color?> showMaterialRgbColorDialog(
+  BuildContext context, {
+  required String title,
+  required Color initialColor,
+  required ReaderPalette sheetPalette,
+}) {
+  return showDialog<Color>(
+    context: context,
+    builder: (dialogContext) => _MaterialRgbColorDialog(
+      title: title,
+      initialColor: initialColor,
+      sheetPalette: sheetPalette,
+    ),
+  );
+}
+
+class _MaterialRgbColorDialog extends StatefulWidget {
+  final String title;
+  final Color initialColor;
+  final ReaderPalette sheetPalette;
+
+  const _MaterialRgbColorDialog({
+    required this.title,
+    required this.initialColor,
+    required this.sheetPalette,
+  });
+
+  @override
+  State<_MaterialRgbColorDialog> createState() =>
+      _MaterialRgbColorDialogState();
+}
+
+class _MaterialRgbColorDialogState extends State<_MaterialRgbColorDialog> {
+  late int _r;
+  late int _g;
+  late int _b;
+  late final TextEditingController _hexController;
+  String? _hexError;
+
+  @override
+  void initState() {
+    super.initState();
+    final rgb = CustomReaderThemeColors.toRgb24(widget.initialColor);
+    _r = (rgb >> 16) & 0xFF;
+    _g = (rgb >> 8) & 0xFF;
+    _b = rgb & 0xFF;
+    _hexController = TextEditingController(text: _currentHex);
+  }
+
+  @override
+  void dispose() {
+    _hexController.dispose();
+    super.dispose();
+  }
+
+  Color get _currentColor => Color.fromARGB(255, _r, _g, _b);
+
+  String get _currentHex => CustomReaderThemeColors.formatRgbHex(_currentColor);
+
+  void _setRgb(int r, int g, int b, {bool syncText = true}) {
+    setState(() {
+      _r = r.clamp(0, 255);
+      _g = g.clamp(0, 255);
+      _b = b.clamp(0, 255);
+      _hexError = null;
+      if (syncText) {
+        final hex = _currentHex;
+        _hexController.value = TextEditingValue(
+          text: hex,
+          selection: TextSelection.collapsed(offset: hex.length),
+        );
+      }
+    });
+  }
+
+  void _onHexChanged(String value) {
+    final parsed = CustomReaderThemeColors.tryParseRgbHex(value);
+    if (parsed == null) {
+      setState(() {
+        _hexError = 'Enter 6 hex digits (e.g. F4EFE6)';
+      });
+      return;
+    }
+    final rgb = CustomReaderThemeColors.toRgb24(parsed);
+    _setRgb(
+      (rgb >> 16) & 0xFF,
+      (rgb >> 8) & 0xFF,
+      rgb & 0xFF,
+      syncText: false,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = widget.sheetPalette;
+    final sample = _currentColor;
+    final sampleText = readerBestContrastColor(sample);
+
+    return AlertDialog(
+      key: const ValueKey<String>('custom_color_picker_dialog'),
+      backgroundColor: palette.background,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: palette.line),
+      ),
+      title: Text(
+        widget.title,
+        style: TextStyle(
+          color: palette.ink,
+          fontSize: 18,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      content: SizedBox(
+        width: 340,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                key: const ValueKey<String>('custom_color_dialog_sample'),
+                height: 58,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: sample,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: palette.line),
+                ),
+                child: Text(
+                  '#$_currentHex',
+                  style: TextStyle(
+                    color: sampleText,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 16,
+                    letterSpacing: 0.8,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                key: const ValueKey<String>('custom_color_hex_input'),
+                controller: _hexController,
+                onChanged: _onHexChanged,
+                textCapitalization: TextCapitalization.characters,
+                maxLength: 7,
+                style: TextStyle(color: palette.ink),
+                decoration: InputDecoration(
+                  labelText: 'Hex colour',
+                  labelStyle: TextStyle(color: palette.muted),
+                  prefixText: '#',
+                  prefixStyle: TextStyle(color: palette.muted),
+                  counterText: '',
+                  errorText: _hexError,
+                  isDense: true,
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: palette.line),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: palette.accent, width: 1.5),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              _RgbChannelSlider(
+                key: const ValueKey<String>('custom_color_slider_r'),
+                label: 'Red',
+                value: _r,
+                activeColor: const Color(0xFFD14B4B),
+                palette: palette,
+                onChanged: (v) => _setRgb(v, _g, _b),
+              ),
+              _RgbChannelSlider(
+                key: const ValueKey<String>('custom_color_slider_g'),
+                label: 'Green',
+                value: _g,
+                activeColor: const Color(0xFF3E8E4B),
+                palette: palette,
+                onChanged: (v) => _setRgb(_r, v, _b),
+              ),
+              _RgbChannelSlider(
+                key: const ValueKey<String>('custom_color_slider_b'),
+                label: 'Blue',
+                value: _b,
+                activeColor: const Color(0xFF3A73C4),
+                palette: palette,
+                onChanged: (v) => _setRgb(_r, _g, v),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final swatch in _kQuickPickSwatches)
+                    Semantics(
+                      button: true,
+                      label:
+                          'Quick pick #${CustomReaderThemeColors.formatRgbHex(swatch)}',
+                      child: InkResponse(
+                        radius: 18,
+                        onTap: () {
+                          final rgb = CustomReaderThemeColors.toRgb24(swatch);
+                          _setRgb(
+                            (rgb >> 16) & 0xFF,
+                            (rgb >> 8) & 0xFF,
+                            rgb & 0xFF,
+                          );
+                        },
+                        child: Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: swatch,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: sample == swatch
+                                  ? palette.accent
+                                  : palette.line,
+                              width: sample == swatch ? 2.5 : 1,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const ValueKey<String>('custom_color_dialog_cancel'),
+          onPressed: () => Navigator.of(context).pop<Color?>(null),
+          style: TextButton.styleFrom(foregroundColor: palette.muted),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const ValueKey<String>('custom_color_dialog_select'),
+          onPressed: _hexError == null
+              ? () => Navigator.of(context).pop<Color>(sample)
+              : null,
+          style: FilledButton.styleFrom(
+            backgroundColor: palette.accent,
+            foregroundColor: palette.onAccent,
+          ),
+          child: const Text('Select'),
+        ),
+      ],
+    );
+  }
+}
+
+class _RgbChannelSlider extends StatelessWidget {
+  final String label;
+  final int value;
+  final Color activeColor;
+  final ReaderPalette palette;
+  final ValueChanged<int> onChanged;
+
+  const _RgbChannelSlider({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.activeColor,
+    required this.palette,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 48,
+          child: Text(
+            label,
+            style: TextStyle(
+              color: palette.muted,
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              activeTrackColor: activeColor,
+              inactiveTrackColor: palette.line,
+              thumbColor: activeColor,
+              overlayColor: activeColor.withValues(alpha: 0.16),
+              trackHeight: 4,
+            ),
+            child: Slider(
+              min: 0,
+              max: 255,
+              divisions: 255,
+              value: value.toDouble(),
+              semanticFormatterCallback: (v) => '$label ${v.round()}',
+              onChanged: (v) => onChanged(v.round()),
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 34,
+          child: Text(
+            '$value',
+            textAlign: TextAlign.end,
+            style: TextStyle(
+              color: palette.ink,
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Opens the live Custom theme editor modal sheet.
+///
+/// Returns the applied [CustomReaderThemeColors], or `null` if cancelled.
+Future<CustomReaderThemeColors?> showCustomThemeEditor(
+  BuildContext context, {
+  required CustomReaderThemeColors initialColors,
+  required ReaderFont font,
+  ReaderColorPickerCallback? colorPicker,
+}) {
+  return showModalBottomSheet<CustomReaderThemeColors>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.transparent,
+    barrierColor: const Color.fromRGBO(0, 0, 0, 0.28),
+    builder: (sheetContext) => CustomThemeEditorSheet(
+      initialColors: initialColors,
+      font: font,
+      colorPicker: colorPicker,
+    ),
+  );
+}
+
+/// Live Custom theme editor with Page/Text/Accent pickers, "Start from"
+/// built-in theme presets, live read-along word/sentence preview, and the
+/// Good / Low / Hard to read readability guard.
+class CustomThemeEditorSheet extends StatefulWidget {
+  final CustomReaderThemeColors initialColors;
+  final ReaderFont font;
+  final ReaderColorPickerCallback? colorPicker;
+
+  const CustomThemeEditorSheet({
+    super.key,
+    required this.initialColors,
+    required this.font,
+    this.colorPicker,
+  });
+
+  @override
+  State<CustomThemeEditorSheet> createState() => _CustomThemeEditorSheetState();
+}
+
+class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
+  late CustomReaderThemeColors _draft;
+
+  @override
+  void initState() {
+    super.initState();
+    _draft = widget.initialColors;
+  }
+
+  Future<void> _pickColor({
+    required String title,
+    required Color initial,
+    required ReaderPalette sheetPalette,
+    required ValueChanged<Color> onPicked,
+  }) async {
+    final picker = widget.colorPicker ?? pickReaderColor;
+    final picked = await picker(
+      context,
+      title: title,
+      initialColor: initial,
+      sheetPalette: sheetPalette,
+    );
+    if (!mounted || picked == null) return;
+    setState(() {
+      onPicked(picked);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final previewPalette = _draft.derivePalette();
+    final status = _draft.contrastStatus;
+    final canSave = _draft.canSave;
+    final rawRatio = _draft.rawContrast;
+    final isAccentAdjusted =
+        _draft.accent != null &&
+        CustomReaderThemeColors.formatRgbHex(_draft.accent!) !=
+            CustomReaderThemeColors.formatRgbHex(previewPalette.accent);
+
+    final String accentSubtitle;
+    if (_draft.accent == null) {
+      accentSubtitle =
+          'Automatic · #${CustomReaderThemeColors.formatRgbHex(previewPalette.accent)}';
+    } else if (isAccentAdjusted) {
+      accentSubtitle =
+          'Picked #${CustomReaderThemeColors.formatRgbHex(_draft.accent!)} · Effective #${CustomReaderThemeColors.formatRgbHex(previewPalette.accent)}';
+    } else {
+      accentSubtitle =
+          'Custom · #${CustomReaderThemeColors.formatRgbHex(_draft.accent!)}';
+    }
+
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: Material(
+          key: const ValueKey<String>('custom_theme_editor_surface'),
+          color: previewPalette.background,
+          elevation: 16,
+          shadowColor: const Color.fromRGBO(0, 0, 0, 0.22),
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+          clipBehavior: Clip.antiAlias,
+          child: DefaultTextStyle.merge(
+            style: TextStyle(color: previewPalette.ink, fontSize: 14),
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(20, 10, 20, 24 + bottomInset),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 38,
+                      height: 5,
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: BoxDecoration(
+                        color: previewPalette.line,
+                        borderRadius: BorderRadius.circular(3),
+                      ),
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      TextButton(
+                        key: const ValueKey<String>('custom_theme_cancel'),
+                        onPressed: () => Navigator.of(
+                          context,
+                        ).pop<CustomReaderThemeColors?>(null),
+                        style: TextButton.styleFrom(
+                          foregroundColor: previewPalette.muted,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        child: const Text('Cancel'),
+                      ),
+                      Expanded(
+                        child: Text(
+                          'Custom theme',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: previewPalette.ink,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      FilledButton(
+                        key: const ValueKey<String>('custom_theme_apply'),
+                        onPressed: canSave
+                            ? () => Navigator.of(
+                                context,
+                              ).pop<CustomReaderThemeColors>(_draft)
+                            : null,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: previewPalette.accent,
+                          foregroundColor: previewPalette.onAccent,
+                          disabledBackgroundColor: previewPalette.line,
+                          disabledForegroundColor: previewPalette.muted,
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                        ),
+                        child: const Text('Apply'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  _CustomThemePreviewCard(
+                    palette: previewPalette,
+                    font: widget.font,
+                    pageHex: CustomReaderThemeColors.formatRgbHex(_draft.page),
+                  ),
+                  const SizedBox(height: 12),
+                  _ContrastGuardCard(
+                    status: status,
+                    rawRatio: rawRatio,
+                    palette: previewPalette,
+                    onFixContrast: status == CustomThemeContrastStatus.good
+                        ? null
+                        : () => setState(() {
+                            _draft = _draft.withFixedContrast();
+                          }),
+                  ),
+                  const SizedBox(height: 14),
+                  _EditorSectionLabel('Colours', palette: previewPalette),
+                  const SizedBox(height: 6),
+                  Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: previewPalette.line),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _ColorPickerRow(
+                          key: const ValueKey<String>('custom_theme_pick_page'),
+                          label: 'Page',
+                          subtitle:
+                              '#${CustomReaderThemeColors.formatRgbHex(_draft.page)}',
+                          swatchColor: _draft.page,
+                          palette: previewPalette,
+                          showDivider: true,
+                          onTap: () => _pickColor(
+                            title: 'Choose Page colour',
+                            initial: _draft.page,
+                            sheetPalette: previewPalette,
+                            onPicked: (c) => _draft = _draft.copyWith(page: c),
+                          ),
+                        ),
+                        _ColorPickerRow(
+                          key: const ValueKey<String>('custom_theme_pick_text'),
+                          label: 'Text',
+                          subtitle:
+                              '#${CustomReaderThemeColors.formatRgbHex(_draft.text)}',
+                          swatchColor: _draft.text,
+                          palette: previewPalette,
+                          showDivider: true,
+                          onTap: () => _pickColor(
+                            title: 'Choose Text colour',
+                            initial: _draft.text,
+                            sheetPalette: previewPalette,
+                            onPicked: (c) => _draft = _draft.copyWith(text: c),
+                          ),
+                        ),
+                        _ColorPickerRow(
+                          key: const ValueKey<String>(
+                            'custom_theme_pick_accent',
+                          ),
+                          label: 'Accent',
+                          subtitle: accentSubtitle,
+                          swatchColor: previewPalette.accent,
+                          palette: previewPalette,
+                          showDivider: false,
+                          trailingAction: _draft.accent != null
+                              ? TextButton(
+                                  key: const ValueKey<String>(
+                                    'custom_theme_accent_auto',
+                                  ),
+                                  onPressed: () => setState(() {
+                                    _draft = _draft.copyWith(clearAccent: true);
+                                  }),
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: previewPalette.accent,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                    minimumSize: const Size(44, 36),
+                                  ),
+                                  child: const Text('Auto'),
+                                )
+                              : null,
+                          onTap: () => _pickColor(
+                            title: 'Choose Accent colour',
+                            initial: _draft.accent ?? previewPalette.accent,
+                            sheetPalette: previewPalette,
+                            onPicked: (c) =>
+                                _draft = _draft.copyWith(accent: c),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  _EditorSectionLabel('Start from', palette: previewPalette),
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    key: const ValueKey<String>('custom_theme_start_from_row'),
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (
+                          var i = 0;
+                          i < kCustomThemeStartFromPresets.length;
+                          i++
+                        ) ...[
+                          if (i > 0) const SizedBox(width: 8),
+                          _StartFromChip(
+                            theme: kCustomThemeStartFromPresets[i],
+                            sheetPalette: previewPalette,
+                            onTap: () {
+                              final preset = resolveReaderPalette(
+                                kCustomThemeStartFromPresets[i],
+                                Brightness.light,
+                              );
+                              setState(() {
+                                _draft = CustomReaderThemeColors.fromBuiltIn(
+                                  preset,
+                                );
+                              });
+                            },
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EditorSectionLabel extends StatelessWidget {
+  final String label;
+  final ReaderPalette palette;
+
+  const _EditorSectionLabel(this.label, {required this.palette});
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      label.toUpperCase(),
+      style: TextStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+        letterSpacing: 0.72,
+        color: palette.muted,
+      ),
+    );
+  }
+}
+
+class _CustomThemePreviewCard extends StatelessWidget {
+  final ReaderPalette palette;
+  final ReaderFont font;
+  final String pageHex;
+
+  const _CustomThemePreviewCard({
+    required this.palette,
+    required this.font,
+    required this.pageHex,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final proseStyle = TextStyle(
+      fontFamily: font.family,
+      fontFamilyFallback: font.fallbackFamilies,
+      fontSize: 16,
+      height: 1.6,
+      color: palette.ink,
+    );
+
+    return Container(
+      key: const ValueKey<String>('custom_theme_live_preview'),
+      decoration: BoxDecoration(
+        color: palette.background,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: palette.line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: palette.chrome,
+              border: Border(bottom: BorderSide(color: palette.line)),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Custom',
+                  style: TextStyle(
+                    color: palette.accent,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  '#$pageHex',
+                  style: TextStyle(color: palette.muted, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'THE SELFISH GIANT',
+                  style: TextStyle(
+                    color: palette.muted,
+                    fontSize: 11,
+                    letterSpacing: 0.8,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text.rich(
+                  TextSpan(
+                    style: proseStyle,
+                    children: [
+                      const TextSpan(
+                        text:
+                            'Every afternoon, as they were coming from school, the children used to go and play in the Giant’s garden. ',
+                      ),
+                      TextSpan(
+                        text: 'It was a large lovely ',
+                        style: proseStyle.copyWith(
+                          decoration: TextDecoration.underline,
+                          decorationColor: palette.underline,
+                          decorationThickness: 2.0,
+                        ),
+                      ),
+                      WidgetSpan(
+                        alignment: PlaceholderAlignment.baseline,
+                        baseline: TextBaseline.alphabetic,
+                        child: Container(
+                          key: const ValueKey<String>(
+                            'custom_theme_preview_word',
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 3,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.word,
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                          child: Text(
+                            'garden',
+                            style: proseStyle.copyWith(
+                              color: palette.wordInk,
+                              height: 1.25,
+                              decoration: TextDecoration.underline,
+                              decorationColor: palette.underline,
+                              decorationThickness: 2.0,
+                            ),
+                          ),
+                        ),
+                      ),
+                      TextSpan(
+                        text: ', with soft green grass.',
+                        style: proseStyle.copyWith(
+                          decoration: TextDecoration.underline,
+                          decorationColor: palette.underline,
+                          decorationThickness: 2.0,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              border: Border(top: BorderSide(color: palette.line)),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 28,
+                  height: 3,
+                  decoration: BoxDecoration(
+                    color: palette.accent,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '6 min left in chapter',
+                    style: TextStyle(color: palette.muted, fontSize: 11),
+                  ),
+                ),
+                Container(
+                  key: const ValueKey<String>('custom_theme_preview_accent'),
+                  width: 24,
+                  height: 24,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: palette.accent,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.play_arrow,
+                    size: 15,
+                    color: palette.onAccent,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ContrastGuardCard extends StatelessWidget {
+  final CustomThemeContrastStatus status;
+  final double rawRatio;
+  final ReaderPalette palette;
+  final VoidCallback? onFixContrast;
+
+  const _ContrastGuardCard({
+    required this.status,
+    required this.rawRatio,
+    required this.palette,
+    required this.onFixContrast,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final String? warningText;
+    switch (status) {
+      case CustomThemeContrastStatus.good:
+        warningText = null;
+      case CustomThemeContrastStatus.low:
+        warningText =
+            'Below 4.5:1 contrast. You can still apply it, or tap Fix contrast for easier reading.';
+      case CustomThemeContrastStatus.hardToRead:
+        warningText =
+            'Below 3:1 contrast and cannot be applied. Preview shows repaired text; pick clearer colours or tap Fix contrast.';
+    }
+
+    return Container(
+      key: const ValueKey<String>('custom_theme_contrast_card'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: palette.chrome,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    'Readability: ',
+                    style: TextStyle(color: palette.muted, fontSize: 13),
+                  ),
+                  Text(
+                    status.label,
+                    key: const ValueKey<String>('custom_theme_contrast_status'),
+                    style: TextStyle(
+                      color: status == CustomThemeContrastStatus.good
+                          ? palette.ink
+                          : palette.accent,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Text(
+                    ' · ${rawRatio.toStringAsFixed(1)}:1',
+                    style: TextStyle(color: palette.muted, fontSize: 12),
+                  ),
+                ],
+              ),
+              if (onFixContrast != null)
+                OutlinedButton(
+                  key: const ValueKey<String>('custom_theme_fix_contrast'),
+                  onPressed: onFixContrast,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: palette.accent,
+                    side: BorderSide(color: palette.accent),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    minimumSize: const Size(44, 34),
+                    tapTargetSize: MaterialTapTargetSize.padded,
+                  ),
+                  child: const Text('Fix contrast'),
+                ),
+            ],
+          ),
+          if (warningText != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              warningText,
+              style: TextStyle(color: palette.muted, fontSize: 12),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ColorPickerRow extends StatelessWidget {
+  final String label;
+  final String subtitle;
+  final Color swatchColor;
+  final ReaderPalette palette;
+  final bool showDivider;
+  final Widget? trailingAction;
+  final VoidCallback onTap;
+
+  const _ColorPickerRow({
+    super.key,
+    required this.label,
+    required this.subtitle,
+    required this.swatchColor,
+    required this.palette,
+    required this.showDivider,
+    this.trailingAction,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: showDivider
+          ? BoxDecoration(
+              border: Border(bottom: BorderSide(color: palette.line)),
+            )
+          : null,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: swatchColor,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: palette.isDark
+                        ? const Color.fromRGBO(255, 255, 255, 0.28)
+                        : const Color.fromRGBO(0, 0, 0, 0.18),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
+                      style: TextStyle(
+                        color: palette.ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    Text(
+                      subtitle,
+                      style: TextStyle(color: palette.muted, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              ?trailingAction,
+              Icon(Icons.chevron_right, size: 18, color: palette.muted),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StartFromChip extends StatelessWidget {
+  final ReaderTheme theme;
+  final ReaderPalette sheetPalette;
+  final VoidCallback onTap;
+
+  const _StartFromChip({
+    required this.theme,
+    required this.sheetPalette,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final preset = resolveReaderPalette(theme, Brightness.light);
+    return Semantics(
+      button: true,
+      label: 'Start from ${theme.label}',
+      excludeSemantics: true,
+      onTap: onTap,
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(20),
+        child: InkWell(
+          key: ValueKey<String>('custom_theme_start_from_${theme.name}'),
+          borderRadius: BorderRadius.circular(20),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: sheetPalette.line),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 20,
+                  height: 20,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: preset.background,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: sheetPalette.isDark
+                          ? const Color.fromRGBO(255, 255, 255, 0.24)
+                          : const Color.fromRGBO(0, 0, 0, 0.16),
+                    ),
+                  ),
+                  child: Text(
+                    'A',
+                    textScaler: TextScaler.noScaling,
+                    style: TextStyle(
+                      color: preset.ink,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  theme.label,
+                  style: TextStyle(color: sheetPalette.ink, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

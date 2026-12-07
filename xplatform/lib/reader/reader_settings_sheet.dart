@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'custom_theme_editor.dart';
 import 'reader_settings.dart';
 
 /// Opens the `Aa` reading-settings bottom sheet backed by
@@ -12,6 +13,7 @@ Future<void> showReaderSettingsSheet(
   BuildContext context, {
   ValueNotifier<ReaderSettings>? settingsNotifier,
   SharedPreferences? prefs,
+  ReaderColorPickerCallback? colorPicker,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -22,6 +24,7 @@ Future<void> showReaderSettingsSheet(
     builder: (sheetContext) => ReaderSettingsSheet(
       settingsNotifier: settingsNotifier,
       prefs: prefs,
+      colorPicker: colorPicker,
     ),
   );
 }
@@ -35,11 +38,13 @@ Future<void> showReaderSettingsSheet(
 class ReaderSettingsSheet extends StatelessWidget {
   final ValueNotifier<ReaderSettings>? settingsNotifier;
   final SharedPreferences? prefs;
+  final ReaderColorPickerCallback? colorPicker;
 
   const ReaderSettingsSheet({
     super.key,
     this.settingsNotifier,
     this.prefs,
+    this.colorPicker,
   });
 
   ValueNotifier<ReaderSettings> get _notifier =>
@@ -62,6 +67,24 @@ class ReaderSettingsSheet extends StatelessWidget {
     }
   }
 
+  Future<void> _openCustomThemeEditor(
+    BuildContext context,
+    ReaderSettings settings,
+  ) async {
+    final result = await showCustomThemeEditor(
+      context,
+      initialColors: settings.customColors,
+      font: settings.font,
+      colorPicker: colorPicker,
+    );
+    if (result == null) return;
+    final latest = _notifier.value;
+    _commit(
+      latest.copyWith(theme: ReaderTheme.custom, customColors: result),
+      forcePersist: true,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final platformBrightness = MediaQuery.platformBrightnessOf(context);
@@ -71,10 +94,7 @@ class ReaderSettingsSheet extends StatelessWidget {
     return ValueListenableBuilder<ReaderSettings>(
       valueListenable: _notifier,
       builder: (context, settings, _) {
-        final palette = resolveReaderPalette(
-          settings.theme,
-          platformBrightness,
-        );
+        final palette = settings.resolvePalette(platformBrightness);
         final effectiveSize = settings.fontSize(compact: compact);
 
         return Align(
@@ -124,12 +144,18 @@ class ReaderSettingsSheet extends StatelessWidget {
                       ),
                       _ThemeSwatchRow(
                         selected: settings.theme,
+                        customColors: settings.customColors,
                         fontFamily: settings.font.family,
                         fontFamilyFallback: settings.font.fallbackFamilies,
                         palette: palette,
                         platformBrightness: platformBrightness,
-                        onSelected: (theme) =>
-                            _commit(settings.copyWith(theme: theme)),
+                        onSelected: (theme) {
+                          if (theme == ReaderTheme.custom) {
+                            unawaited(_openCustomThemeEditor(context, settings));
+                          } else {
+                            _commit(settings.copyWith(theme: theme));
+                          }
+                        },
                       ),
                       _SectionHeading('Font', palette: palette),
                       _FontGrid(
@@ -308,6 +334,7 @@ class _SectionHeading extends StatelessWidget {
 
 class _ThemeSwatchRow extends StatelessWidget {
   final ReaderTheme selected;
+  final CustomReaderThemeColors customColors;
   final String fontFamily;
   final List<String> fontFamilyFallback;
   final ReaderPalette palette;
@@ -316,6 +343,7 @@ class _ThemeSwatchRow extends StatelessWidget {
 
   const _ThemeSwatchRow({
     required this.selected,
+    required this.customColors,
     required this.fontFamily,
     required this.fontFamilyFallback,
     required this.palette,
@@ -360,12 +388,13 @@ class _ThemeSwatchRow extends StatelessWidget {
         // Each swatch adds 2 * (2.0 padding + 2.0 border) = 8 px for the
         // selection ring around the inner circle.
         const ringOverhead = 8.0;
-        // Pick the widest divisor of 12 (`4 -> 3 -> 2 -> 1`) whose column fits
-        // both a comfortable 44 px swatch + ring (60 px min) and the widest
-        // single word across all theme labels so labels never break mid-word.
+        // Pick the widest balanced column count (`6 -> 4 -> 3 -> 2 -> 1`)
+        // whose slot fits both a comfortable 44 px swatch + ring (60 px min)
+        // and the widest single word across all theme labels so no word wraps
+        // mid-word. Allows 6-across on tablets/desktop when width permits.
         final minSlotWidth = math.max(60.0, maxWordWidth + 4.0);
         var columns = 1;
-        for (final candidate in const [4, 3, 2]) {
+        for (final candidate in const [6, 4, 3, 2]) {
           final slotWidth =
               (constraints.maxWidth - (candidate - 1) * spacing) / candidate;
           if (slotWidth >= minSlotWidth) {
@@ -389,6 +418,7 @@ class _ThemeSwatchRow extends StatelessWidget {
                 width: itemWidth,
                 child: _ThemeSwatch(
                   theme: theme,
+                  customColors: customColors,
                   selected: theme == selected,
                   diameter: diameter,
                   fontFamily: fontFamily,
@@ -407,6 +437,7 @@ class _ThemeSwatchRow extends StatelessWidget {
 
 class _ThemeSwatch extends StatelessWidget {
   final ReaderTheme theme;
+  final CustomReaderThemeColors customColors;
   final bool selected;
   final double diameter;
   final String fontFamily;
@@ -417,6 +448,7 @@ class _ThemeSwatch extends StatelessWidget {
 
   const _ThemeSwatch({
     required this.theme,
+    required this.customColors,
     required this.selected,
     required this.diameter,
     required this.fontFamily,
@@ -428,7 +460,11 @@ class _ThemeSwatch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final preview = resolveReaderPalette(theme, platformBrightness);
+    final preview = resolveReaderPalette(
+      theme,
+      platformBrightness,
+      customColors: customColors,
+    );
 
     final circle = Container(
       key: ValueKey<String>('reader_theme_swatch_${theme.name}'),
@@ -462,6 +498,7 @@ class _ThemeSwatch extends StatelessWidget {
       selected: selected,
       excludeSemantics: true,
       label: '${theme.label} theme',
+      onTap: onTap,
       child: GestureDetector(
         key: ValueKey<String>('reader_theme_button_${theme.name}'),
         behavior: HitTestBehavior.opaque,

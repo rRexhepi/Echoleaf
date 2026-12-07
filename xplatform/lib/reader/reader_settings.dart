@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,6 +16,7 @@ import 'en_us_hyphenation_patterns.dart';
 const kLegacyAppThemePref = 'inkandecho.theme';
 
 const kReaderThemePref = 'inkandecho.reader.theme';
+const kReaderCustomColorsPref = 'inkandecho.reader.customColors';
 const kReaderFontPref = 'inkandecho.reader.font';
 const kReaderSizePref = 'inkandecho.reader.size';
 const kReaderLineSpacingPref = 'inkandecho.reader.lineSpacing';
@@ -26,7 +29,7 @@ const kReaderDropCapPref = 'inkandecho.reader.dropCap';
 /// Cross-platform reader colour themes.
 ///
 /// Enum names match the shared spec
-/// (`paper|white|sepia|sage|mist|blush|slate|midnight|amberNight|dark|black|system`)
+/// (`paper|white|sepia|sage|mist|blush|slate|midnight|amberNight|dark|black|system|custom`)
 /// in picker order.
 enum ReaderTheme {
   paper,
@@ -40,7 +43,8 @@ enum ReaderTheme {
   amberNight,
   dark,
   black,
-  system;
+  system,
+  custom;
 
   String get label {
     switch (this) {
@@ -68,6 +72,8 @@ enum ReaderTheme {
         return 'Pitch Black';
       case ReaderTheme.system:
         return 'Match Device';
+      case ReaderTheme.custom:
+        return 'Custom';
     }
   }
 
@@ -239,6 +245,7 @@ class ReaderPalette {
   final Color chrome;
   final Color line;
   final bool isDark;
+  final Color? _wordInk;
 
   const ReaderPalette({
     required this.background,
@@ -250,11 +257,17 @@ class ReaderPalette {
     required this.chrome,
     required this.line,
     required this.isDark,
-  });
+    Color? wordInk,
+  }) : _wordInk = wordInk;
 
-  /// Ink colour over an active word-tint pill. Matches the actual
-  /// `ReadAlongLayerPainter`, which paints the word tint behind body ink.
-  Color get wordInk => ink;
+  /// Ink colour over an active word-tint pill. Equals [ink] on all built-in
+  /// themes and standard custom palettes; rare custom palettes (such as
+  /// medium-gray text on white/black) derive a distinct readable [wordInk].
+  Color get wordInk => _wordInk ?? ink;
+
+  /// Whether [wordInk] differs from body [ink] and requires foreground glyph
+  /// recoloring during word-level read-along.
+  bool get hasDistinctWordInk => wordInk != ink;
 
   /// Foreground colour for icons/text placed on an [accent] button surface.
   Color get onAccent => background;
@@ -411,6 +424,7 @@ class ReaderPalette {
           muted == other.muted &&
           accent == other.accent &&
           word == other.word &&
+          wordInk == other.wordInk &&
           underline == other.underline &&
           chrome == other.chrome &&
           line == other.line &&
@@ -423,6 +437,7 @@ class ReaderPalette {
         muted,
         accent,
         word,
+        wordInk,
         underline,
         chrome,
         line,
@@ -430,11 +445,345 @@ class ReaderPalette {
       );
 }
 
+/// Readability contrast tiers for a custom reader theme draft.
+enum CustomThemeContrastStatus {
+  good,
+  low,
+  hardToRead;
+
+  String get label {
+    switch (this) {
+      case CustomThemeContrastStatus.good:
+        return 'Good';
+      case CustomThemeContrastStatus.low:
+        return 'Low';
+      case CustomThemeContrastStatus.hardToRead:
+        return 'Hard to read';
+    }
+  }
+}
+
+int _redByte(Color c) => (c.toARGB32() >> 16) & 0xFF;
+int _greenByte(Color c) => (c.toARGB32() >> 8) & 0xFF;
+int _blueByte(Color c) => c.toARGB32() & 0xFF;
+
+Color _opaqueRgb(Color c) => Color(0xFF000000 | (c.toARGB32() & 0x00FFFFFF));
+
+/// WCAG 2.1 sRGB relative luminance for [color] using the shared `0.04045`
+/// linearization threshold.
+double readerRelativeLuminance(Color color) {
+  double linearize(int channelByte) {
+    final c = channelByte / 255.0;
+    return c <= 0.04045
+        ? c / 12.92
+        : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
+  }
+
+  return 0.2126 * linearize(_redByte(color)) +
+      0.7152 * linearize(_greenByte(color)) +
+      0.0722 * linearize(_blueByte(color));
+}
+
+/// Unrounded WCAG contrast ratio between opaque sRGB colours [a] and [b].
+double readerContrastRatio(Color a, Color b) {
+  final la = readerRelativeLuminance(a);
+  final lb = readerRelativeLuminance(b);
+  final higher = math.max(la, lb);
+  final lower = math.min(la, lb);
+  return (higher + 0.05) / (lower + 0.05);
+}
+
+/// Returns black when black's contrast against [other] is greater than or
+/// equal to white's, otherwise white.
+Color readerBestContrastColor(Color other) {
+  const black = Color(0xFF000000);
+  const white = Color(0xFFFFFFFF);
+  return readerContrastRatio(black, other) >= readerContrastRatio(white, other)
+      ? black
+      : white;
+}
+
+/// Integer sRGB channel interpolation from [a] toward [b] by integer percent
+/// [percent] (`0..100`).
+Color readerMixColors(Color a, Color b, int percent) {
+  final p = percent.clamp(0, 100);
+  final inv = 100 - p;
+  final r = (_redByte(a) * inv + _redByte(b) * p + 50) ~/ 100;
+  final g = (_greenByte(a) * inv + _greenByte(b) * p + 50) ~/ 100;
+  final bl = (_blueByte(a) * inv + _blueByte(b) * p + 50) ~/ 100;
+  return Color.fromARGB(255, r, g, bl);
+}
+
+/// Moves [candidate] toward [readerBestContrastColor(other)] in 1% integer
+/// steps (`0..100`) and returns the first colour meeting [minimum] contrast.
+Color readerReadableColor(Color candidate, Color other, double minimum) {
+  final target = readerBestContrastColor(other);
+  final base = _opaqueRgb(candidate);
+  for (var p = 0; p <= 100; p++) {
+    final mixed = readerMixColors(base, target, p);
+    if (readerContrastRatio(mixed, other) >= minimum) {
+      return mixed;
+    }
+  }
+  return target;
+}
+
+/// User-chosen custom reader theme RGB colours (`page`, `text`, optional
+/// `accent` override).
+///
+/// Persisted under [kReaderCustomColorsPref] as `RRGGBB:RRGGBB` or
+/// `RRGGBB:RRGGBB:RRGGBB` (uppercase ASCII hex, no alpha).
+@immutable
+class CustomReaderThemeColors {
+  final Color page;
+  final Color text;
+  final Color? accent;
+
+  /// Default custom theme colours (`F4EFE6:1F1A14`, automatic accent).
+  static const defaultColors = CustomReaderThemeColors(
+    page: Color(0xFFF4EFE6),
+    text: Color(0xFF1F1A14),
+  );
+
+  const CustomReaderThemeColors({
+    required this.page,
+    required this.text,
+    this.accent,
+  });
+
+  /// Creates normalized opaque RGB custom colours (alpha forced to `0xFF`).
+  factory CustomReaderThemeColors.normalized({
+    required Color page,
+    required Color text,
+    Color? accent,
+  }) {
+    return CustomReaderThemeColors(
+      page: _opaqueRgb(page),
+      text: _opaqueRgb(text),
+      accent: accent == null ? null : _opaqueRgb(accent),
+    );
+  }
+
+  /// Copies a concrete built-in theme's page, text, and accent (as an explicit
+  /// override) for the editor's "Start from" picker.
+  factory CustomReaderThemeColors.fromBuiltIn(ReaderPalette palette) {
+    return CustomReaderThemeColors.normalized(
+      page: palette.background,
+      text: palette.ink,
+      accent: palette.accent,
+    );
+  }
+
+  static final RegExp _hex6Pattern = RegExp(r'^[0-9A-Fa-f]{6}$');
+
+  /// Extracts a 24-bit `0xRRGGBB` integer from [color].
+  static int toRgb24(Color color) => color.toARGB32() & 0x00FFFFFF;
+
+  /// Builds an opaque [Color] from a 24-bit `0xRRGGBB` integer.
+  static Color fromRgb24(int rgb) => Color(0xFF000000 | (rgb & 0x00FFFFFF));
+
+  /// Formats [color] as uppercase 6-digit ASCII hex `RRGGBB`.
+  static String formatRgbHex(Color color) =>
+      toRgb24(color).toRadixString(16).padLeft(6, '0').toUpperCase();
+
+  /// Parses an optional `#RRGGBB` or `RRGGBB` 6-digit hex string.
+  static Color? tryParseRgbHex(String raw) {
+    final trimmed = raw.trim();
+    final hex = trimmed.startsWith('#') ? trimmed.substring(1) : trimmed;
+    if (!_hex6Pattern.hasMatch(hex)) return null;
+    return fromRgb24(int.parse(hex, radix: 16));
+  }
+
+  static Color? _parseStrictHex6(String component) {
+    if (!_hex6Pattern.hasMatch(component)) return null;
+    return fromRgb24(int.parse(component, radix: 16));
+  }
+
+  /// Parses `RRGGBB:RRGGBB` or `RRGGBB:RRGGBB:RRGGBB` (either ASCII hex case,
+  /// exact widths and count) without rejecting low-contrast drafts.
+  static CustomReaderThemeColors? tryParseRaw(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    final parts = raw.split(':');
+    if (parts.length != 2 && parts.length != 3) return null;
+    final page = _parseStrictHex6(parts[0]);
+    final text = _parseStrictHex6(parts[1]);
+    if (page == null || text == null) return null;
+    Color? accent;
+    if (parts.length == 3) {
+      accent = _parseStrictHex6(parts[2]);
+      if (accent == null) return null;
+    }
+    return CustomReaderThemeColors(page: page, text: text, accent: accent);
+  }
+
+  /// Parses a stored custom colour set, rejecting malformed strings and sets
+  /// whose raw page/text contrast is below `3.0:1`.
+  static CustomReaderThemeColors? tryParse(String? raw) {
+    final parsed = tryParseRaw(raw);
+    if (parsed == null || !parsed.canSave) return null;
+    return parsed;
+  }
+
+  /// Serializes to uppercase `RRGGBB:RRGGBB` or `RRGGBB:RRGGBB:RRGGBB`.
+  String toStorageString() {
+    final p = formatRgbHex(page);
+    final t = formatRgbHex(text);
+    if (accent == null) return '$p:$t';
+    return '$p:$t:${formatRgbHex(accent!)}';
+  }
+
+  /// Unrounded contrast ratio of the raw [text] against [page].
+  double get rawContrast => readerContrastRatio(_opaqueRgb(text), _opaqueRgb(page));
+
+  /// Readability tier for the raw [page]/[text] draft.
+  CustomThemeContrastStatus get contrastStatus {
+    final ratio = rawContrast;
+    if (ratio >= 4.5) return CustomThemeContrastStatus.good;
+    if (ratio >= 3.0) return CustomThemeContrastStatus.low;
+    return CustomThemeContrastStatus.hardToRead;
+  }
+
+  /// Whether this draft meets the `3.0:1` minimum required to apply/persist.
+  bool get canSave => rawContrast >= 3.0;
+
+  /// Repaired text colour guaranteed to meet `4.5:1` against [page].
+  Color get fixedText => readerReadableColor(_opaqueRgb(text), _opaqueRgb(page), 4.5);
+
+  /// Returns a copy whose [text] is replaced with [fixedText].
+  CustomReaderThemeColors withFixedContrast() => copyWith(text: fixedText);
+
+  /// Derives the complete cross-platform [ReaderPalette] using the shared
+  /// deterministic algorithm.
+  ///
+  /// When raw page/text contrast is below `3.0:1`, [fixedText] is substituted
+  /// so live previews never render unreadable prose.
+  ReaderPalette derivePalette() {
+    final bg = _opaqueRgb(page);
+    final rawInk = _opaqueRgb(text);
+    final rawRatio = readerContrastRatio(rawInk, bg);
+    final ink = rawRatio < 3.0 ? readerReadableColor(rawInk, bg, 4.5) : rawInk;
+    final isDark = readerRelativeLuminance(bg) < 0.18;
+
+    final inkPageRatio = readerContrastRatio(ink, bg);
+    final mutedCandidate = readerMixColors(ink, bg, 25);
+    final muted =
+        readerContrastRatio(mutedCandidate, bg) >= math.min(4.5, inkPageRatio)
+            ? mutedCandidate
+            : ink;
+
+    final line = readerMixColors(bg, ink, 24);
+
+    final accentBase = isDark
+        ? const Color(0xFFEBC177)
+        : const Color(0xFF8B5A2B);
+    final accentCandidate = accent != null
+        ? _opaqueRgb(accent!)
+        : readerMixColors(accentBase, ink, 10);
+    final effectiveAccent = readerReadableColor(accentCandidate, bg, 4.5);
+
+    final pageTarget = readerBestContrastColor(bg);
+    final sentenceUnderline = readerReadableColor(
+      readerMixColors(effectiveAccent, pageTarget, 12),
+      bg,
+      4.5,
+    );
+
+    final mutedPageRatio = readerContrastRatio(muted, bg);
+    final chromeStartPercent = isDark ? 7 : 4;
+    Color chromeBase = bg;
+    for (var p = chromeStartPercent; p >= 0; p--) {
+      final candidate = readerMixColors(bg, pageTarget, p);
+      if (readerContrastRatio(effectiveAccent, candidate) >= 4.5 &&
+          readerContrastRatio(ink, candidate) >= math.min(4.5, inkPageRatio) &&
+          readerContrastRatio(muted, candidate) >=
+              math.min(4.5, mutedPageRatio)) {
+        chromeBase = candidate;
+        break;
+      }
+    }
+    final chrome = chromeBase.withAlpha(0xF2);
+
+    Color? wordTint;
+    Color? wordInkOverride;
+    for (final p in const [38, 29, 21, 13, 6]) {
+      final candidate = readerMixColors(bg, effectiveAccent, p);
+      if (readerContrastRatio(candidate, bg) >= 1.25 &&
+          readerContrastRatio(candidate, ink) >= 4.5) {
+        wordTint = candidate;
+        break;
+      }
+    }
+    if (wordTint == null) {
+      for (var p = 38; p <= 100; p++) {
+        final candidate = readerMixColors(bg, effectiveAccent, p);
+        if (readerContrastRatio(candidate, bg) >= 1.25) {
+          wordTint = candidate;
+          break;
+        }
+      }
+      wordTint ??= effectiveAccent;
+      final repairedWordInk = readerReadableColor(ink, wordTint, 4.5);
+      if (repairedWordInk != ink) {
+        wordInkOverride = repairedWordInk;
+      }
+    }
+
+    return ReaderPalette(
+      background: bg,
+      ink: ink,
+      muted: muted,
+      accent: effectiveAccent,
+      word: wordTint,
+      wordInk: wordInkOverride,
+      underline: sentenceUnderline,
+      chrome: chrome,
+      line: line,
+      isDark: isDark,
+    );
+  }
+
+  CustomReaderThemeColors copyWith({
+    Color? page,
+    Color? text,
+    Color? accent,
+    bool clearAccent = false,
+  }) {
+    return CustomReaderThemeColors.normalized(
+      page: page ?? this.page,
+      text: text ?? this.text,
+      accent: clearAccent ? null : (accent ?? this.accent),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CustomReaderThemeColors &&
+          _opaqueRgb(page) == _opaqueRgb(other.page) &&
+          _opaqueRgb(text) == _opaqueRgb(other.text) &&
+          (accent == null ? other.accent == null : other.accent != null && _opaqueRgb(accent!) == _opaqueRgb(other.accent!));
+
+  @override
+  int get hashCode => Object.hash(
+        _opaqueRgb(page),
+        _opaqueRgb(text),
+        accent == null ? null : _opaqueRgb(accent!),
+      );
+
+  @override
+  String toString() => 'CustomReaderThemeColors(${toStorageString()})';
+}
+
 /// Resolves the concrete [ReaderPalette] for [theme] under [brightness].
 ///
 /// [ReaderTheme.system] maps to [ReaderPalette.dark] in dark mode and
-/// [ReaderPalette.paper] in light mode.
-ReaderPalette resolveReaderPalette(ReaderTheme theme, Brightness brightness) {
+/// [ReaderPalette.paper] in light mode. [ReaderTheme.custom] derives a
+/// palette from [customColors] (or [CustomReaderThemeColors.defaultColors]).
+ReaderPalette resolveReaderPalette(
+  ReaderTheme theme,
+  Brightness brightness, {
+  CustomReaderThemeColors? customColors,
+}) {
   switch (theme) {
     case ReaderTheme.paper:
       return ReaderPalette.paper;
@@ -462,6 +811,9 @@ ReaderPalette resolveReaderPalette(ReaderTheme theme, Brightness brightness) {
       return brightness == Brightness.dark
           ? ReaderPalette.dark
           : ReaderPalette.paper;
+    case ReaderTheme.custom:
+      return (customColors ?? CustomReaderThemeColors.defaultColors)
+          .derivePalette();
   }
 }
 
@@ -501,6 +853,7 @@ class ReaderSettings {
   static const List<double> lineSpacingOptions = [1.2, 1.5, 1.7, 2.0];
 
   final ReaderTheme theme;
+  final CustomReaderThemeColors customColors;
   final ReaderFont font;
 
   /// Explicit body font size in logical points (`14..32`), or `null` to use
@@ -516,6 +869,7 @@ class ReaderSettings {
 
   const ReaderSettings({
     this.theme = ReaderTheme.paper,
+    this.customColors = CustomReaderThemeColors.defaultColors,
     this.font = ReaderFont.literata,
     this.size,
     this.lineSpacing = defaultLineSpacing,
@@ -525,6 +879,13 @@ class ReaderSettings {
     this.scroll = false,
     this.dropCap = false,
   });
+
+  /// Resolves the active [ReaderPalette] for these settings under [brightness].
+  ReaderPalette resolvePalette(Brightness brightness) => resolveReaderPalette(
+        theme,
+        brightness,
+        customColors: customColors,
+      );
 
   /// Effective body font size in points before system `TextScaler`.
   double fontSize({required bool compact}) {
@@ -556,6 +917,7 @@ class ReaderSettings {
 
   ReaderSettings copyWith({
     ReaderTheme? theme,
+    CustomReaderThemeColors? customColors,
     ReaderFont? font,
     double? size,
     bool clearSize = false,
@@ -568,6 +930,7 @@ class ReaderSettings {
   }) {
     return ReaderSettings(
       theme: theme ?? this.theme,
+      customColors: customColors ?? this.customColors,
       font: font ?? this.font,
       size: clearSize ? null : (size != null ? normalizeFontSize(size) : this.size),
       lineSpacing: lineSpacing != null
@@ -586,6 +949,7 @@ class ReaderSettings {
       identical(this, other) ||
       other is ReaderSettings &&
           theme == other.theme &&
+          customColors == other.customColors &&
           font == other.font &&
           size == other.size &&
           lineSpacing == other.lineSpacing &&
@@ -598,6 +962,7 @@ class ReaderSettings {
   @override
   int get hashCode => Object.hash(
         theme,
+        customColors,
         font,
         size,
         lineSpacing,
@@ -610,9 +975,10 @@ class ReaderSettings {
 
   @override
   String toString() =>
-      'ReaderSettings(theme: ${theme.name}, font: ${font.name}, '
-      'size: $size, lineSpacing: $lineSpacing, margins: ${margins.name}, '
-      'justify: $justify, indent: $indent, scroll: $scroll, dropCap: $dropCap)';
+      'ReaderSettings(theme: ${theme.name}, customColors: ${customColors.toStorageString()}, '
+      'font: ${font.name}, size: $size, lineSpacing: $lineSpacing, '
+      'margins: ${margins.name}, justify: $justify, indent: $indent, '
+      'scroll: $scroll, dropCap: $dropCap)';
 }
 
 /// Process-wide notifier mirroring the active [ReaderSettings] so the reader,
@@ -664,6 +1030,11 @@ ReaderSettings loadReaderSettings(SharedPreferences? prefs) {
     }
   }
 
+  final customColors =
+      CustomReaderThemeColors.tryParse(
+        _readString(prefs, kReaderCustomColorsPref),
+      ) ??
+      CustomReaderThemeColors.defaultColors;
   final font =
       ReaderFont.tryParse(_readString(prefs, kReaderFontPref)) ??
       ReaderFont.literata;
@@ -683,6 +1054,7 @@ ReaderSettings loadReaderSettings(SharedPreferences? prefs) {
 
   return ReaderSettings(
     theme: theme,
+    customColors: customColors,
     font: font,
     size: size,
     lineSpacing: lineSpacing,
@@ -696,12 +1068,26 @@ ReaderSettings loadReaderSettings(SharedPreferences? prefs) {
 
 /// Persists all fields of [settings] into [prefs].
 ///
-/// Leaves legacy [kLegacyAppThemePref] and all book/reading-position data
-/// untouched.
+/// Commits [kReaderCustomColorsPref] before [kReaderThemePref] whenever custom
+/// colours are active or saved so switching to [ReaderTheme.custom] never
+/// exposes an uncommitted colour set, and preserves [kReaderCustomColorsPref]
+/// when switching back to a built-in theme. Leaves legacy [kLegacyAppThemePref]
+/// and all book/reading-position data untouched.
 Future<void> saveReaderSettings(
   SharedPreferences prefs,
   ReaderSettings settings,
 ) async {
+  final hasStoredCustom = prefs.containsKey(kReaderCustomColorsPref);
+  final shouldPersistCustom =
+      settings.theme == ReaderTheme.custom ||
+      settings.customColors != CustomReaderThemeColors.defaultColors ||
+      hasStoredCustom;
+  if (shouldPersistCustom && settings.customColors.canSave) {
+    await prefs.setString(
+      kReaderCustomColorsPref,
+      settings.customColors.toStorageString(),
+    );
+  }
   await prefs.setString(kReaderThemePref, settings.theme.name);
   await prefs.setString(kReaderFontPref, settings.font.name);
   final explicitSize = ReaderSettings.normalizeFontSize(settings.size);
