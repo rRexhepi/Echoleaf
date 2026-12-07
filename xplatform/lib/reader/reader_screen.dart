@@ -133,6 +133,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   int _totalWordCount = 0;
   int _progressEpoch = 0;
   bool _desktopAudioHydrating = false;
+  late final DateTime _openedAt;
   final PaginationCache _paginationCache = PaginationCache();
   final Map<String, List<SegmentParagraph>> _parsedParagraphsBySegment = {};
   final Map<String, ChapterOpeningData> _chapterOpeningsBySegment = {};
@@ -318,13 +319,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
             _book.segments.isEmpty ? 0 : _globalIndex(_segmentIndex, saved),
       );
     }
+    _openedAt = _now().toUtc();
     unawaited(
       widget.store.markBookOpened(
         _book,
         globalWordIndex: _visibleFirstGlobalWordIndex(),
         totalWordCount: _totalWordCount,
-        openedAt: _now(),
+        openedAt: _openedAt,
         expectedProgressEpoch: _progressEpoch,
+        persist: false,
       ),
     );
     if (widget.initialAlignment != null) {
@@ -554,6 +557,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       globalWordIndex: _visibleFirstGlobalWordIndex(),
       totalWordCount: _totalWordCount,
       audioSeconds: audioSeconds,
+      lastOpenedAt: _openedAt,
       now: _now(),
       expectedProgressEpoch: _progressEpoch,
     );
@@ -1781,11 +1785,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
         !identical(activeJob, _alignJob)) {
       _attachToAlignmentJob(activeJob);
     }
-    final epoch = widget.store.progressEpochFor(_book.id);
-    if (epoch != _progressEpoch) {
-      final fresh = widget.store.latestBook(_book);
-      _applyRestoredProgress(fresh);
-      unawaited(_syncRestoredAudioPosition(fresh));
+    if (!_audioOperationInProgress) {
+      final epoch = widget.store.progressEpochFor(_book.id);
+      if (epoch != _progressEpoch) {
+        final fresh = widget.store.latestBook(_book);
+        _applyRestoredProgress(fresh);
+        unawaited(_syncRestoredAudioPosition(fresh));
+      }
     }
     final rev = widget.store.alignmentRevision;
     if (rev != _lastObservedAlignmentRevision) {
@@ -1944,33 +1950,36 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return duration.inMicroseconds / Duration.microsecondsPerSecond;
   }
 
-  Future<void> _exportSyncBackup() =>
-      _performAudioAction('Could not export sync backup', () async {
-        final durationSeconds = _readyAudioDurationSeconds;
-        if (durationSeconds == null) {
-          throw const FormatException(
-            'Audiobook duration is not available yet. Try again in a moment.',
-          );
-        }
-        final appVersion = (await PackageInfo.fromPlatform()).version;
-        if (!mounted) return;
-        final outcome = await shareOrSaveAppFile(
-          context: context,
-          dialogTitle: 'Export sync backup',
-          fileName: syncBackupFileName(_book.title),
-          mimeType: 'application/json',
-          allowedExtensions: const ['json'],
-          writeFile: (destination) => widget.store.exportSyncBackup(
-            _book,
-            destination,
-            appVersion: appVersion,
-            durationSeconds: durationSeconds,
-          ),
+  Future<void> _exportSyncBackup() async {
+    await _persistProgress();
+    if (!mounted) return;
+    await _performAudioAction('Could not export sync backup', () async {
+      final durationSeconds = _readyAudioDurationSeconds;
+      if (durationSeconds == null) {
+        throw const FormatException(
+          'Audiobook duration is not available yet. Try again in a moment.',
         );
-        if (outcome == AppFileExportOutcome.saved && mounted) {
-          _showAudioMessage('Sync backup exported.');
-        }
-      });
+      }
+      final appVersion = (await PackageInfo.fromPlatform()).version;
+      if (!mounted) return;
+      final outcome = await shareOrSaveAppFile(
+        context: context,
+        dialogTitle: 'Export sync backup',
+        fileName: syncBackupFileName(_book.title),
+        mimeType: 'application/json',
+        allowedExtensions: const ['json'],
+        writeFile: (destination) => widget.store.exportSyncBackup(
+          _book,
+          destination,
+          appVersion: appVersion,
+          durationSeconds: durationSeconds,
+        ),
+      );
+      if (outcome == AppFileExportOutcome.saved && mounted) {
+        _showAudioMessage('Sync backup exported.');
+      }
+    });
+  }
 
   Future<void> _importSyncBackup() =>
       _performAudioAction('Could not import sync backup', () async {
@@ -1985,16 +1994,38 @@ class _ReaderScreenState extends State<ReaderScreen> {
           attachedDurationSeconds: _readyAudioDurationSeconds,
         );
         if (!mounted) return;
+        final progressApplied =
+            restored.progressOutcome == SyncProgressOutcome.applied ||
+            restored.progressOutcome == SyncProgressOutcome.appliedEarlier;
         setState(() {
           _book = restored.book;
           _alignment = restored.map;
         });
+        if (progressApplied) {
+          _applyRestoredProgress(restored.book);
+          await _syncRestoredAudioPosition(restored.book);
+          if (!mounted) return;
+        }
         _rebuildTracker(allowFollow: true);
-        _showAudioMessage(
-          restored.transcriptCacheFailed
-              ? 'Sync restored. The transcript could not be cached.'
-              : 'Sync backup imported.',
-        );
+        final String message;
+        switch (restored.progressOutcome) {
+          case SyncProgressOutcome.keptLocalNewer:
+            message = restored.transcriptCacheFailed
+                ? 'Kept your place on this device, it was newer (transcript not cached).'
+                : 'Kept your place on this device, it was newer.';
+          case SyncProgressOutcome.appliedEarlier:
+            message = restored.transcriptCacheFailed
+                ? 'Moved to an earlier place from the newer backup (transcript not cached).'
+                : 'Moved to an earlier place from the newer backup.';
+          case SyncProgressOutcome.none:
+          case SyncProgressOutcome.applied:
+          case SyncProgressOutcome.unchanged:
+          case SyncProgressOutcome.skippedBookMismatch:
+            message = restored.transcriptCacheFailed
+                ? 'Sync restored. The transcript could not be cached.'
+                : 'Sync backup imported.';
+        }
+        _showAudioMessage(message);
       });
 
   Future<void> _runAlign({

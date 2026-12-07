@@ -29,6 +29,28 @@ import '../whisper/whisper_config.dart';
 /// Terminal outcome categories for an alignment job.
 enum AlignmentOutcomeKind { completed, completedEmpty, failed, cancelled }
 
+/// Disposition of the optional `progress` block during [LibraryStore.importSyncBackup].
+enum SyncProgressOutcome {
+  /// Backup did not carry a progress object.
+  none,
+
+  /// Backup progress was applied because it was newer (or local had none).
+  applied,
+
+  /// Backup progress was newer and applied, moving existing text or audio
+  /// backwards so the UI can inform the user explicitly.
+  appliedEarlier,
+
+  /// Backup and local progress had identical wire-precision timestamps.
+  unchanged,
+
+  /// Local progress was strictly newer at wire precision and was preserved.
+  keptLocalNewer,
+
+  /// Book text identity did not match; word position was not applied.
+  skippedBookMismatch,
+}
+
 /// Route-independent terminal result emitted by [LibraryStore.alignmentOutcomes]
 /// when an alignment job finishes, fails, or is cancelled.
 @immutable
@@ -1124,44 +1146,138 @@ class LibraryStore extends ChangeNotifier {
     File destination, {
     required String appVersion,
     required double durationSeconds,
-  }) => _withAudioOperation(
-    book,
-    (current) => alignment.exportSyncBackup(
-      current,
+  }) => _withAudioOperation(book, (current) async {
+    final pendingWrite = _bookWrites[current.id];
+    if (pendingWrite != null) await pendingWrite;
+    final fresh = latestBook(current);
+    final progress = AlignmentService.buildSyncBackupProgress(
+      fresh,
+      clock: _clock,
+    );
+    await alignment.exportSyncBackup(
+      fresh,
       destination,
       appVersion: appVersion,
       durationSeconds: durationSeconds,
-    ),
-  );
+      progress: progress,
+      includeBookProgress: false,
+    );
+  });
 
-  Future<({StoredBook book, AlignmentMap map, bool transcriptCacheFailed})>
+  Future<
+    ({
+      StoredBook book,
+      AlignmentMap map,
+      bool transcriptCacheFailed,
+      SyncProgressOutcome progressOutcome,
+    })
+  >
   importSyncBackup(
     StoredBook book,
     File source, {
     double? attachedDurationSeconds,
   }) => _withAudioOperation(book, (current) async {
+    final hadAlignment = current.alignmentPath != null;
     final restored = await alignment.importSyncBackup(
       current,
       source,
       attachedDurationSeconds: attachedDurationSeconds,
     );
+    var outcome = SyncProgressOutcome.none;
+    var appliedProgress = false;
     final StoredBook updated;
-    if (current.alignmentPath == restored.path) {
-      updated = latestBook(current);
-      _catalogRevision++;
-      _alignmentRevision++;
-      if (!_disposed) notifyListeners();
-    } else {
+    try {
       updated = await _updateBook(
         current,
-        (latest) => latest.copyWith(alignmentPath: restored.path),
+        (latest) {
+          var next = latest.alignmentPath == restored.path
+              ? latest
+              : latest.copyWith(alignmentPath: restored.path);
+          final backupProgress = restored.progress;
+          if (backupProgress == null) {
+            outcome = SyncProgressOutcome.none;
+            return next;
+          }
+          if (!restored.matchesBook) {
+            outcome = SyncProgressOutcome.skippedBookMismatch;
+            return next;
+          }
+          final backupMs =
+              backupProgress.updatedAt.toUtc().millisecondsSinceEpoch;
+          final localMs =
+              latest.progressUpdatedAt?.toUtc().millisecondsSinceEpoch;
+          if (localMs != null && backupMs == localMs) {
+            outcome = SyncProgressOutcome.unchanged;
+            return next;
+          }
+          if (localMs != null && localMs > backupMs) {
+            outcome = SyncProgressOutcome.keptLocalNewer;
+            return next;
+          }
+
+          final totalWords = countBookWords(latest.segments);
+          final clampedGlobal =
+              totalWords > 0 ? backupProgress.wordIndex.clamp(0, totalWords) : 0;
+          final mapped = segmentPositionForGlobalWord(
+            latest.segments,
+            clampedGlobal,
+          );
+          final prevGlobalWord =
+              latest.currentGlobalWordIndex ??
+              ((latest.currentSegmentIndex > 0 ||
+                      (latest.currentWordIndex ?? 0) > 0)
+                  ? globalWordIndexFor(
+                      latest.segments,
+                      segmentIndex: latest.currentSegmentIndex,
+                      wordIndex: latest.currentWordIndex ?? 0,
+                    )
+                  : 0);
+          final prevAudio = latest.currentAudioSeconds;
+          final textMovedBackwards = clampedGlobal < prevGlobalWord;
+          final audioMovedBackwards =
+              prevAudio != null &&
+              prevAudio > 0.001 &&
+              (backupProgress.audioSeconds == null ||
+                  backupProgress.audioSeconds! < prevAudio - 0.001);
+          outcome = (textMovedBackwards || audioMovedBackwards)
+              ? SyncProgressOutcome.appliedEarlier
+              : SyncProgressOutcome.applied;
+
+          final appliedAt = truncateToUtcMillis(backupProgress.updatedAt);
+          appliedProgress = true;
+          next = next.copyWith(
+            currentSegmentIndex: mapped.segmentIndex,
+            currentPageInChapter: 0,
+            currentWordIndex: mapped.wordIndex,
+            currentGlobalWordIndex: clampedGlobal,
+            totalWordCount: totalWords,
+            currentAudioSeconds: backupProgress.audioSeconds,
+            clearCurrentAudioSeconds: backupProgress.audioSeconds == null,
+            progressUpdatedAt: appliedAt,
+            lastOpenedAt: latest.lastOpenedAt ?? appliedAt,
+          );
+          return next;
+        },
         alignmentChanged: true,
+        skipSaveIfIdentical: true,
+        onCommitted: () {
+          if (appliedProgress) _bumpProgressEpoch(current.id);
+        },
       );
+    } catch (_) {
+      if (!hadAlignment) {
+        try {
+          final f = File(restored.path);
+          if (await f.exists()) await f.delete();
+        } catch (_) {}
+      }
+      rethrow;
     }
     return (
       book: updated,
       map: restored.map,
       transcriptCacheFailed: restored.transcriptCacheFailed,
+      progressOutcome: outcome,
     );
   });
 
@@ -1850,6 +1966,10 @@ class LibraryStore extends ChangeNotifier {
   /// Records that the user opened [book], updating [StoredBook.lastOpenedAt]
   /// and hydrating cached word-count / global-word fields for the library card
   /// without advancing [StoredBook.progressUpdatedAt] (sync-backup freshness).
+  ///
+  /// When [persist] is `false`, only in-memory state is updated immediately so
+  /// the next `_persistProgress` write (turn, timer, hide, exit, or dispose)
+  /// flushes it to disk without starting an extra disk write during `initState`.
   Future<void> markBookOpened(
     StoredBook book, {
     int? globalWordIndex,
@@ -1857,10 +1977,9 @@ class LibraryStore extends ChangeNotifier {
     int? totalPageCount,
     DateTime? openedAt,
     int? expectedProgressEpoch,
-  }) => _updateProgressBook(
-    book,
-    expectedProgressEpoch: expectedProgressEpoch,
-    (latest) {
+    bool persist = true,
+  }) async {
+    StoredBook apply(StoredBook latest) {
       final opened = (openedAt ?? _clock()).toUtc();
       final nextWord = latest.currentWordIndex ?? 0;
       final computedTotal =
@@ -1882,9 +2001,32 @@ class LibraryStore extends ChangeNotifier {
         totalPageCount: totalPageCount ?? latest.totalPageCount,
         lastOpenedAt: opened,
       );
-    },
-    notifyMode: _ProgressNotifyMode.onLibraryChange,
-  );
+    }
+
+    if (!persist) {
+      if (_audioOperations.containsKey(book.id)) return;
+      if (expectedProgressEpoch != null &&
+          expectedProgressEpoch != progressEpochFor(book.id)) {
+        return;
+      }
+      final index = _books.indexWhere((entry) => entry.id == book.id);
+      if (index < 0) return;
+      final before = _books[index];
+      final updated = apply(before);
+      _books[index] = updated;
+      if (_libraryCardStateChanged(before, updated)) {
+        _notifyListenersSafely();
+      }
+      return;
+    }
+
+    await _updateProgressBook(
+      book,
+      expectedProgressEpoch: expectedProgressEpoch,
+      apply,
+      notifyMode: _ProgressNotifyMode.onLibraryChange,
+    );
+  }
 
   /// Persists only audio playhead and optional recency timestamp for [bookId]
   /// without disturbing ebook reading progress (`currentSegmentIndex`,
@@ -1936,6 +2078,7 @@ class LibraryStore extends ChangeNotifier {
     int? totalWordCount,
     int? totalPageCount,
     double? audioSeconds,
+    DateTime? lastOpenedAt,
     DateTime? now,
     int? expectedProgressEpoch,
   }) async {
@@ -1999,6 +2142,7 @@ class LibraryStore extends ChangeNotifier {
           totalWordCount: resolvedTotalWords,
           totalPageCount: totalPageCount ?? latest.totalPageCount,
           currentAudioSeconds: nextAudio,
+          lastOpenedAt: lastOpenedAt?.toUtc() ?? latest.lastOpenedAt,
           progressUpdatedAt: placeChanged
               ? truncateToUtcMillis(now ?? _clock())
               : latest.progressUpdatedAt,
@@ -2080,18 +2224,24 @@ class LibraryStore extends ChangeNotifier {
     StoredBook Function(StoredBook) update, {
     bool notify = true,
     bool alignmentChanged = false,
+    bool skipSaveIfIdentical = false,
+    VoidCallback? onCommitted,
   }) => _queueBookWrite(book.id, () async {
     final index = _books.indexWhere((entry) => entry.id == book.id);
     if (index < 0) return book;
-    final updated = update(_books[index]);
-    await storage.save(updated);
+    final previous = _books[index];
+    final updated = update(previous);
+    if (!skipSaveIfIdentical || !identical(updated, previous)) {
+      await storage.save(updated);
+    }
+    onCommitted?.call();
     final currentIndex = _books.indexWhere((entry) => entry.id == book.id);
     if (currentIndex >= 0) {
       _books[currentIndex] = updated;
       if (notify) _catalogRevision++;
       if (alignmentChanged) _alignmentRevision++;
     }
-    if (notify && !_disposed) notifyListeners();
+    if (notify && !_disposed) _notifyListenersSafely();
     return updated;
   });
 

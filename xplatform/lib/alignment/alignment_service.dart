@@ -4,6 +4,7 @@ import 'dart:isolate';
 
 import '../persistence/json_file.dart';
 import '../persistence/library_storage.dart';
+import '../persistence/reading_progress.dart';
 import '../whisper/transcription_model.dart';
 import '../whisper/whisper_config.dart';
 import '../whisper/whisper_transcriber.dart';
@@ -232,11 +233,64 @@ class AlignmentService {
     return controller.stream;
   }
 
+  /// Builds the portable [SyncBackupProgress] payload for [book], or returns
+  /// `null` when the book has no reading or listening progress yet.
+  static SyncBackupProgress? buildSyncBackupProgress(
+    StoredBook book, {
+    DateTime Function()? clock,
+  }) {
+    final hasExplicitUpdate = book.progressUpdatedAt != null;
+    final hasLegacyProgress =
+        book.currentSegmentIndex > 0 ||
+        book.currentPageInChapter > 0 ||
+        (book.currentWordIndex ?? 0) > 0 ||
+        (book.currentGlobalWordIndex ?? 0) > 0 ||
+        (book.currentAudioSeconds ?? 0) > 0;
+    if (!hasExplicitUpdate && !hasLegacyProgress) return null;
+
+    final totalWords = book.totalWordCount ?? countBookWords(book.segments);
+    final rawWord =
+        book.currentGlobalWordIndex ??
+        globalWordIndexFor(
+          book.segments,
+          segmentIndex: book.currentSegmentIndex,
+          wordIndex: book.currentWordIndex ?? 0,
+        );
+    final clampedWord = totalWords > 0 ? rawWord.clamp(0, totalWords) : 0;
+    final percent =
+        computeReadingPercent(
+          globalWordIndex: clampedWord,
+          totalWordCount: totalWords,
+          currentPage: book.currentPageInChapter,
+          totalPages: book.totalPageCount,
+        ) ??
+        0;
+    final rawAudio = book.currentAudioSeconds;
+    final audioSeconds =
+        (rawAudio != null && rawAudio.isFinite && rawAudio >= 0)
+        ? rawAudio
+        : null;
+    final updatedAt = truncateToUtcMillis(
+      book.progressUpdatedAt ??
+          book.lastPlayedAt ??
+          book.lastOpenedAt ??
+          (clock ?? DateTime.now)(),
+    );
+    return SyncBackupProgress(
+      wordIndex: clampedWord,
+      audioSeconds: audioSeconds,
+      percent: percent,
+      updatedAt: updatedAt,
+    );
+  }
+
   Future<void> exportSyncBackup(
     StoredBook book,
     File destination, {
     required String appVersion,
     required double durationSeconds,
+    SyncBackupProgress? progress,
+    bool includeBookProgress = true,
   }) async {
     if (!durationSeconds.isFinite || durationSeconds <= 0) {
       throw const FormatException(
@@ -249,6 +303,8 @@ class AlignmentService {
     }
     final audio = await _attachedAudio(book);
     final cacheDir = await transcriptCache.resolveDirectory();
+    final effectiveProgress =
+        progress ?? (includeBookProgress ? buildSyncBackupProgress(book) : null);
     await _exportSyncBackupInIsolate(
       audioPath: audio.path,
       alignmentPath: alignmentPath,
@@ -262,6 +318,7 @@ class AlignmentService {
       title: book.title,
       author: book.author,
       segments: book.segments,
+      progress: effectiveProgress,
     );
   }
 
@@ -277,6 +334,7 @@ class AlignmentService {
     required String title,
     required String author,
     required List<TextSegment> segments,
+    required SyncBackupProgress? progress,
   }) => Isolate.run(() async {
     final audioFile = File(audioPath);
     final hash = await audioSha256(audioFile);
@@ -311,10 +369,19 @@ class AlignmentService {
       transcript: transcript,
       alignment: rawAlignment,
       book: (title: title, author: author, wordListSha256: bookHash),
+      progress: progress,
     ).writeToFile(File(destinationPath));
   });
 
-  Future<({AlignmentMap map, String path, bool transcriptCacheFailed})>
+  Future<
+    ({
+      AlignmentMap map,
+      String path,
+      bool transcriptCacheFailed,
+      SyncBackupProgress? progress,
+      bool matchesBook,
+    })
+  >
   importSyncBackup(
     StoredBook book,
     File source, {
@@ -334,7 +401,15 @@ class AlignmentService {
     );
   }
 
-  static Future<({AlignmentMap map, String path, bool transcriptCacheFailed})>
+  static Future<
+    ({
+      AlignmentMap map,
+      String path,
+      bool transcriptCacheFailed,
+      SyncBackupProgress? progress,
+      bool matchesBook,
+    })
+  >
   _importSyncBackupInIsolate({
     required String sourcePath,
     required String audioPath,
@@ -437,6 +512,8 @@ class AlignmentService {
       map: map,
       path: alignmentPath,
       transcriptCacheFailed: transcriptCacheFailed,
+      progress: backup.progress,
+      matchesBook: matchesBook,
     );
   });
 

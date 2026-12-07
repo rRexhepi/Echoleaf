@@ -64,6 +64,7 @@ class _TrackingLibraryStore extends LibraryStore {
     int? totalWordCount,
     int? totalPageCount,
     double? audioSeconds,
+    DateTime? lastOpenedAt,
     DateTime? now,
     int? expectedProgressEpoch,
   }) async {
@@ -80,6 +81,7 @@ class _TrackingLibraryStore extends LibraryStore {
       totalWordCount: totalWordCount,
       totalPageCount: totalPageCount,
       audioSeconds: audioSeconds,
+      lastOpenedAt: lastOpenedAt,
       now: now,
       expectedProgressEpoch: expectedProgressEpoch,
     );

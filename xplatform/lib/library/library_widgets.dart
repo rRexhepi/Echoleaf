@@ -45,6 +45,216 @@ class LibraryEmptyState extends StatelessWidget {
   }
 }
 
+class ContinueBookCard extends StatelessWidget {
+  final StoredBook book;
+  final InkAndEchoColors colors;
+  final VoidCallback onTap;
+
+  const ContinueBookCard({
+    super.key,
+    required this.book,
+    required this.colors,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final percent = book.displayPercent;
+    return Semantics(
+      container: true,
+      button: true,
+      child: Material(
+        key: const ValueKey<String>('library_continue_card'),
+        color: colors.canvasCool,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: colors.hairline),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              children: [
+                _ContinueCoverThumb(
+                  book: book,
+                  colors: colors,
+                  percent: percent,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'CONTINUE',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: colors.accent,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 1.0,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        book.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: colors.ink,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          height: 1.25,
+                        ),
+                      ),
+                      if (book.author.trim().isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          book.author,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: colors.inkMuted,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                      if (percent != null) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(2),
+                                child: SizedBox(
+                                  height: 3,
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      ColoredBox(color: colors.hairline),
+                                      FractionallySizedBox(
+                                        alignment: Alignment.centerLeft,
+                                        widthFactor: percent / 100.0,
+                                        child: ColoredBox(color: colors.accent),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Semantics(
+                              label: '$percent percent read',
+                              excludeSemantics: true,
+                              child: Text(
+                                '$percent%',
+                                key: ValueKey<String>(
+                                  'library_continue_percent_${book.id}',
+                                ),
+                                style: TextStyle(
+                                  color: colors.accent,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Icon(
+                  Icons.arrow_circle_right_rounded,
+                  size: 28,
+                  color: colors.accent,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ContinueCoverThumb extends StatelessWidget {
+  final StoredBook book;
+  final InkAndEchoColors colors;
+  final int? percent;
+
+  const _ContinueCoverThumb({
+    required this.book,
+    required this.colors,
+    required this.percent,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 48,
+      height: 72,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(4),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: colors.canvasDeep,
+                border: Border.all(color: colors.hairline),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: book.coverPath != null
+                  ? Image.file(
+                      File(book.coverPath!),
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => Center(
+                        child: Icon(
+                          Icons.menu_book_outlined,
+                          size: 20,
+                          color: colors.inkMuted,
+                        ),
+                      ),
+                    )
+                  : Center(
+                      child: Icon(
+                        Icons.menu_book_outlined,
+                        size: 20,
+                        color: colors.inkMuted,
+                      ),
+                    ),
+            ),
+            if (percent != null && percent! > 0)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 2.5,
+                child: ColoredBox(
+                  color: colors.hairline.withValues(alpha: 0.7),
+                  child: FractionallySizedBox(
+                    alignment: Alignment.centerLeft,
+                    widthFactor: percent! / 100.0,
+                    child: ColoredBox(color: colors.accent),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 enum _BookAction { showInFolder, reimport, remove }
 
 class BookTile extends StatelessWidget {
@@ -90,6 +300,9 @@ class BookTile extends StatelessWidget {
         color: Colors.redAccent,
       ),
     ];
+    final percent = book.displayPercent;
+    final hasActiveAlignmentBadge =
+        alignmentJob != null && !alignmentJob!.isCompleted;
     return AppContextMenu<_BookAction>(
       onPrimaryTap: onTap,
       onSelected: (a) {
@@ -104,6 +317,7 @@ class BookTile extends StatelessWidget {
       },
       items: items,
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           AspectRatio(
@@ -149,7 +363,25 @@ class BookTile extends StatelessWidget {
                           ),
                         ),
                 ),
-                if (alignmentJob != null && !alignmentJob!.isCompleted)
+                if (percent != null && percent > 0 && !hasActiveAlignmentBadge)
+                  Positioned(
+                    left: 2,
+                    right: 2,
+                    bottom: 2,
+                    height: 2.5,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(1.5),
+                      child: ColoredBox(
+                        color: colors.hairline.withValues(alpha: 0.75),
+                        child: FractionallySizedBox(
+                          alignment: Alignment.centerLeft,
+                          widthFactor: percent / 100.0,
+                          child: ColoredBox(color: colors.accent),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (hasActiveAlignmentBadge)
                   Positioned(
                     left: 8,
                     right: 8,
@@ -182,22 +414,49 @@ class BookTile extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(color: colors.inkMuted, fontSize: 12),
           ),
-          if (book.audioPath != null)
+          if (percent != null || book.audioPath != null)
             Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: Row(
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 2,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Icon(Icons.headphones,
-                      size: 12, color: colors.accent),
-                  const SizedBox(width: 4),
-                  Text(
-                    book.alignmentPath != null ? 'aligned' : 'audio',
-                    style: TextStyle(
-                      color: colors.accent,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
+                  if (percent != null)
+                    Semantics(
+                      label: '$percent percent read',
+                      excludeSemantics: true,
+                      child: Text(
+                        '$percent%',
+                        key: ValueKey<String>('book_tile_percent_${book.id}'),
+                        style: TextStyle(
+                          color: colors.inkSoft,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
                     ),
-                  ),
+                  if (book.audioPath != null)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.headphones, size: 12, color: colors.accent),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            book.alignmentPath != null ? 'aligned' : 'audio',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: colors.accent,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                 ],
               ),
             ),

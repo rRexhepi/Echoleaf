@@ -1,5 +1,6 @@
 import 'dart:async' show unawaited;
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -229,6 +230,112 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   String get _importLabel => 'Import book';
 
+  StoredBook? _continueBook(List<StoredBook> books) {
+    StoredBook? best;
+    DateTime? bestAt;
+    for (final book in books) {
+      if (!book.hasBeenOpened) continue;
+      final at = book.lastRecencyAt;
+      if (best == null) {
+        best = book;
+        bestAt = at;
+        continue;
+      }
+      if (at != null && (bestAt == null || at.isAfter(bestAt))) {
+        best = book;
+        bestAt = at;
+      }
+    }
+    return best;
+  }
+
+  Widget _buildBookCollection(BuildContext context, List<StoredBook> books) {
+    final hero = _continueBook(books);
+    final colors = context.colors;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const horizontalPad = 16.0;
+        const spacing = 20.0;
+        const maxExtent = 200.0;
+        final innerWidth = math.max(
+          1.0,
+          constraints.maxWidth - horizontalPad * 2,
+        );
+        final crossAxisCount = math.max(
+          1,
+          ((innerWidth + spacing) / (maxExtent + spacing)).ceil(),
+        );
+        final tileWidth =
+            (innerWidth - spacing * (crossAxisCount - 1)) / crossAxisCount;
+        final coverHeight = tileWidth / 0.66;
+        final textScaler = MediaQuery.textScalerOf(context);
+        final titleHeight = textScaler.scale(14) * 1.25 * 2;
+        final authorHeight = textScaler.scale(12) * 1.35;
+        final metaLineHeight = textScaler.scale(12) * 1.45;
+        final metaLines = textScaler.scale(12) > 18 ? 2 : 1;
+        final mainAxisExtent =
+            coverHeight +
+            10 +
+            titleHeight +
+            authorHeight +
+            4 +
+            metaLineHeight * metaLines +
+            14;
+
+        return CustomScrollView(
+          slivers: [
+            if (hero != null)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(
+                  horizontalPad,
+                  16,
+                  horizontalPad,
+                  4,
+                ),
+                sliver: SliverToBoxAdapter(
+                  child: ContinueBookCard(
+                    book: hero,
+                    colors: colors,
+                    onTap: () => _openReader(hero),
+                  ),
+                ),
+              ),
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(
+                horizontalPad,
+                hero != null ? 16 : 16,
+                horizontalPad,
+                96,
+              ),
+              sliver: SliverGrid(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: crossAxisCount,
+                  mainAxisSpacing: spacing,
+                  crossAxisSpacing: spacing,
+                  mainAxisExtent: mainAxisExtent,
+                ),
+                delegate: SliverChildBuilderDelegate((_, i) {
+                  final book = books[i];
+                  final job = widget.store.alignmentJobFor(book.id);
+                  return BookTile(
+                    book: book,
+                    colors: colors,
+                    alignmentJob: job != null && !job.isCompleted ? job : null,
+                    onOpenAlignmentProgress: () => _openAlignmentProgress(book),
+                    onTap: () => _openReader(book),
+                    onRemove: () => _confirmDelete(book),
+                    onShowInFolder: () => _showInFolder(book),
+                    onReimport: () => _reimportBook(book),
+                  );
+                }, childCount: books.length),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return AlignmentNoticeHost.ensure(
@@ -268,33 +375,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     : null;
             final content = widget.store.books.isEmpty
                 ? LibraryEmptyState(colors: context.colors)
-                : GridView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
-                    gridDelegate:
-                        const SliverGridDelegateWithMaxCrossAxisExtent(
-                          maxCrossAxisExtent: 200,
-                          mainAxisSpacing: 20,
-                          crossAxisSpacing: 20,
-                          childAspectRatio: 0.52,
-                        ),
-                    itemCount: widget.store.books.length,
-                    itemBuilder: (_, i) {
-                      final book = widget.store.books[i];
-                      final job = widget.store.alignmentJobFor(book.id);
-                      return BookTile(
-                        book: book,
-                        colors: context.colors,
-                        alignmentJob:
-                            job != null && !job.isCompleted ? job : null,
-                        onOpenAlignmentProgress: () =>
-                            _openAlignmentProgress(book),
-                        onTap: () => _openReader(book),
-                        onRemove: () => _confirmDelete(book),
-                        onShowInFolder: () => _showInFolder(book),
-                        onReimport: () => _reimportBook(book),
-                      );
-                    },
-                  );
+                : _buildBookCollection(context, widget.store.books);
             return Column(
               children: [
                 if (updateRelease != null)
