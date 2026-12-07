@@ -258,14 +258,13 @@ public struct WhisperAligner: AudioTextAligner {
             let batchEnd = loadCursor
 
             let callback: @Sendable (TranscriptionProgress) -> Bool? = { partial in
-                let snippet = String(partial.text.suffix(80))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let snippet = Self.transcriptionPreview(partial.text)
                 // The batch API replaces the decoder's window ID with the
                 // clip index. Report progress at batch completion there.
                 let processedAudio = singleClip
                     ? min(batchEnd, batchStart + Double(partial.windowId + 1) * whisperWindowSeconds)
                     : batchStart
-                reportTranscription(snippet: snippet.isEmpty ? nil : snippet, processedAudio: processedAudio)
+                reportTranscription(snippet: snippet, processedAudio: processedAudio)
                 return nil
             }
 
@@ -394,6 +393,20 @@ public struct WhisperAligner: AudioTextAligner {
         let map = alignWords(audio: audioWords, book: book, segments: input.segments)
         progress(.complete(wordsAligned: map.words.count, sentencesAligned: map.sentences.count))
         return map
+    }
+
+    static func transcriptionPreview(_ rawText: String) -> String? {
+        // WhisperKit emits timestamps and control tokens in the live decode.
+        // Strip them before cropping so they never consume the preview budget.
+        // A token can be all that separates two words, so it becomes a space.
+        let text = rawText.replacingOccurrences(of: #"<\|[^\s<>|]+\|>"#, with: " ", options: .regularExpression)
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let tail = text.suffix(80)
+        let startsAtWordBoundary = tail.startIndex == text.startIndex
+            || text[text.index(before: tail.startIndex)].isWhitespace
+        let wholeWords = startsAtWordBoundary ? tail : tail.drop(while: { !$0.isWhitespace })
+        let preview = wholeWords.drop(while: \.isWhitespace)
+        return preview.isEmpty ? nil : String(preview)
     }
 
     private func loadSamples(from audioURL: URL, start: Double, end: Double) throws -> [Float] {

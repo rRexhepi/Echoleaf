@@ -47,6 +47,7 @@
 		77EFCA88A949ABE58F940263 /* AtkinsonHyperlegibleNext-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 9660C39440D778B0CDA7A33E /* AtkinsonHyperlegibleNext-Variable.ttf */; };
 		79AD8477A481F21592381EDE /* PhoneWatchTransfers.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD65D61F4EDF1AEFBCC31CF0 /* PhoneWatchTransfers.swift */; };
 		7D73A1512EB94D3568557F4A /* WatchListeningLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B4FA18638A22170DAB8053E /* WatchListeningLedger.swift */; };
+		80F495B0DDEFF575C3DF6D8E /* ReaderLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6BE5C9FEE77D2B0DB5005DD /* ReaderLayoutTests.swift */; };
 		813DA1362D6E45FAECE12905 /* WatchDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EEC22F7D68203DE274B43FF /* WatchDownloads.swift */; };
 		814354B310D892DD4619765B /* ReaderThemePickerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5387DDD2A5C7084959F84DB7 /* ReaderThemePickerTests.swift */; };
 		83493AB04F81741E3B677C28 /* ReaderAudioControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED1F87893402DF7AC4110A5B /* ReaderAudioControls.swift */; };
@@ -202,6 +203,7 @@
 		B0A419AE1CDBC22DC316CFC8 /* ReaderBookLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderBookLayout.swift; sourceTree = "<group>"; };
 		B0E2DB8A049B04A59D26C49A /* PhoneWatchTransferView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneWatchTransferView.swift; sourceTree = "<group>"; };
 		B27F5A67C21DCC397551DB0A /* PhoneWatchListeningSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneWatchListeningSync.swift; sourceTree = "<group>"; };
+		B6BE5C9FEE77D2B0DB5005DD /* ReaderLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderLayoutTests.swift; sourceTree = "<group>"; };
 		B8E646D13633AD0006FB1286 /* InkAndEchoCarPlay.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = InkAndEchoCarPlay.entitlements; sourceTree = "<group>"; };
 		BF229452783B9E4DD6A93164 /* reader-themes.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "reader-themes.json"; sourceTree = "<group>"; };
 		BF9B040D2CD9908F3A66FE34 /* PhoneWatchConnectivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneWatchConnectivity.swift; sourceTree = "<group>"; };
@@ -429,6 +431,7 @@
 		F02FD90C6C998A41268DFCDE /* AppUITests */ = {
 			isa = PBXGroup;
 			children = (
+				B6BE5C9FEE77D2B0DB5005DD /* ReaderLayoutTests.swift */,
 				1828A8EA8C4AE2C60BA28461 /* ReaderSurfaceTests.swift */,
 				5387DDD2A5C7084959F84DB7 /* ReaderThemePickerTests.swift */,
 				8E6925859658E8BE748F59C5 /* ReadingProgressUITests.swift */,
@@ -671,6 +674,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				80F495B0DDEFF575C3DF6D8E /* ReaderLayoutTests.swift in Sources */,
 				5B03F448481645E7758B6FBA /* ReaderSurfaceTests.swift in Sources */,
 				814354B310D892DD4619765B /* ReaderThemePickerTests.swift in Sources */,
 				D7B9A31DDDD6E817609BD8EF /* ReadingProgressUITests.swift in Sources */,

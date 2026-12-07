@@ -2197,7 +2197,7 @@ class _HoverParagraphMenuButton extends StatelessWidget {
       child: Tooltip(
         message: 'Paragraph actions',
         child: Material(
-          color: palette.chrome,
+          color: readerSurfaceChrome(palette),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
             side: BorderSide(color: palette.line),

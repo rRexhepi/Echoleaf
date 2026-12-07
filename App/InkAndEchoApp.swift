@@ -54,8 +54,9 @@ struct InkAndEchoApp: App {
         }
         .modelContainer(Self.container)
         #if targetEnvironment(macCatalyst)
-        .defaultSize(width: 1000, height: 700)
-        .windowResizability(.contentMinSize)
+        // .contentMinSize caps the Catalyst window at the default size. Sizing
+        // by content takes both limits from the root frame instead.
+        .windowResizability(.contentSize)
         .commands { MacCommands() }
         #else
         .commands { IPadSettingsCommands() }
@@ -188,8 +189,8 @@ private struct MacFileOpenWindow<Content: View>: View {
             .environment(fileOpenRouter)
             .onOpenURL { fileOpenRouter.send($0) }
             .frame(
-                minWidth: MacWindowChrome.minimumSize.width,
-                minHeight: MacWindowChrome.minimumSize.height
+                minWidth: MacWindowChrome.minimumSize.width, maxWidth: .infinity,
+                minHeight: MacWindowChrome.minimumSize.height, maxHeight: .infinity
             )
     }
 }

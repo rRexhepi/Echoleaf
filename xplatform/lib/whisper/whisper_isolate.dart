@@ -42,7 +42,7 @@ class _SherpaRecognizerHandle implements WhisperRecognizerHandle {
       stream.acceptWaveform(samples: samples, sampleRate: sampleRate);
       _recognizer.decode(stream);
       final result = _recognizer.getResult(stream);
-      return _tokensToWords(
+      return tokensToWords(
         tokens: result.tokens,
         timestamps: result.timestamps,
         clipDurationSeconds: samples.length / sampleRate,
@@ -596,10 +596,25 @@ void _entry(_WorkerInit init) {
       reclaimNativeHeap?.call();
       init.mainPort.send(_Response(id: message.id, words: words));
     } catch (e) {
-      init.mainPort.send(_Response(id: message.id, error: e.toString()));
+      init.mainPort.send(
+        _Response(id: message.id, error: formatWorkerDecodeError(e)),
+      );
     }
   });
 }
+
+const String _malformedDecoderResultMessage =
+    'Could not read transcription output from Whisper.';
+
+/// Maps worker decode errors before crossing the isolate boundary.
+///
+/// A [FormatException] (for instance from malformed sherpa-onnx result JSON)
+/// includes a left-sliced excerpt of its raw input, which could contain raw
+/// Whisper tokens or partial words; replace it with a fixed plain message
+/// while preserving all other error strings unchanged.
+@visibleForTesting
+String formatWorkerDecodeError(Object error) =>
+    error is FormatException ? _malformedDecoderResultMessage : error.toString();
 
 /// Worker-side copy of the BPE-token-to-word grouping. Mirrors the host's
 /// `_tokensToWords` in `whisper_transcriber.dart` — kept in this file so
@@ -610,7 +625,8 @@ void _entry(_WorkerInit init) {
 /// ONNX exports without cross-attention output return an empty timestamps
 /// array; we distribute word starts linearly across the clip so the
 /// aligner has *some* per-word time to work with).
-List<AudioWord> _tokensToWords({
+@visibleForTesting
+List<AudioWord> tokensToWords({
   required List<String> tokens,
   required List<double> timestamps,
   required double clipDurationSeconds,

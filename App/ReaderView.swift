@@ -238,6 +238,8 @@ struct ReaderView: View {
         #endif
     }
 
+    var showCustomTypographyEditorActive: Bool { showCustomTypographyEditor }
+
     /// A modal owns its keyboard shortcuts while it is presented.
     var readerPresentationActive: Bool {
         libraryPresentationActive || readerHasModal
@@ -255,7 +257,7 @@ struct ReaderView: View {
         #if targetEnvironment(macCatalyst)
         return showSyncBackupExporter || showChapterPicker || showSleepTimer
         #else
-        return syncBackupShare != nil
+        return syncBackupShare != nil || watchTransfers?.presentedBook != nil
         #endif
     }
 
@@ -530,6 +532,16 @@ struct ReaderView: View {
                 let height: CGFloat = dynamicTypeSize.isAccessibilitySize ? 580 : 374
                 ReaderTypographySheet(preferences: readerPreferences, showCustomTheme: $showCustomTypographyEditor)
                     .frame(idealWidth: 392, maxWidth: 392, idealHeight: height, maxHeight: height)
+                    #if targetEnvironment(macCatalyst)
+                    .overlay {
+                        // Follows the popover's own corners, which clip a tighter radius.
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .strokeBorder(readerPalette.ink.opacity(0.28))
+                            .padding(1)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                    #endif
                     .presentationCompactAdaptation(.popover)
                     .onDisappear(perform: returnTypographyFocus)
             }
@@ -1519,7 +1531,9 @@ struct ReaderView: View {
     }
 
     func canUseReaderSpread(in size: CGSize) -> Bool {
-        let columnWidth = size.width / 2 * (1 - 2 * readerPreferences.margins.fraction)
+        let leafWidth = size.width / 2
+        let margin = ReaderGeometry.horizontalMargin(in: leafWidth, fraction: readerPreferences.margins.fraction)
+        let columnWidth = leafWidth - 2 * margin
         return columnWidth >= ReaderGeometry.averageCharacterWidth(in: readerTypography.font) * 45
     }
 
