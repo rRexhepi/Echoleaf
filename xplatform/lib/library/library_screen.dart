@@ -15,6 +15,8 @@ import '../main.dart'
         activeSwipeToFlipEnabled;
 import '../persistence/library_storage.dart';
 import '../platform/form_factor.dart';
+import '../reader/alignment_notice_host.dart';
+import '../reader/alignment_progress_screen.dart';
 import '../reader/page_turn_mode.dart';
 import '../reader/read_along_tracker.dart';
 import '../reader/reader_screen.dart';
@@ -128,6 +130,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
+  void _openAlignmentProgress(StoredBook book) {
+    final job = widget.store.alignmentJobFor(book.id);
+    if (job == null || job.isCompleted) return;
+    openAlignmentProgressScreen(
+      context: context,
+      store: widget.store,
+      book: book,
+      job: job,
+    );
+  }
+
   Future<void> _showInFolder(StoredBook book) async {
     final path = await widget.store.bookDirPath(book);
     if (Platform.isMacOS) {
@@ -208,55 +221,62 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return AppScaffold(
-      header: AppHeader(
-        title: 'Echoleaf',
-        leading: AppHeaderAction(
-          icon: Icons.settings_outlined,
-          onTap: _openSettings,
-          tooltip: 'Settings',
+    return AlignmentNoticeHost.ensure(
+      context: context,
+      store: widget.store,
+      child: AppScaffold(
+        header: AppHeader(
+          title: 'Echoleaf',
+          leading: AppHeaderAction(
+            icon: Icons.settings_outlined,
+            onTap: _openSettings,
+            tooltip: 'Settings',
+          ),
         ),
-      ),
-      primaryAction: ListenableBuilder(
-        listenable: widget.store,
-        builder: (_, _) => AppPrimaryAction(
-          icon: Icons.add,
-          label: widget.store.isImporting ? 'Importing…' : _importLabel,
-          busy: widget.store.isImporting,
-          onPressed: _pickAndImport,
+        primaryAction: ListenableBuilder(
+          listenable: widget.store,
+          builder: (_, _) => AppPrimaryAction(
+            icon: Icons.add,
+            label: widget.store.isImporting ? 'Importing…' : _importLabel,
+            busy: widget.store.isImporting,
+            onPressed: _pickAndImport,
+          ),
         ),
-      ),
-      body: ListenableBuilder(
-        listenable: widget.store,
-        builder: (_, _) {
-          if (!widget.store.isLoaded) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          if (widget.store.books.isEmpty) {
-            return LibraryEmptyState(colors: context.colors);
-          }
-          return GridView.builder(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 200,
-              mainAxisSpacing: 20,
-              crossAxisSpacing: 20,
-              childAspectRatio: 0.52,
-            ),
-            itemCount: widget.store.books.length,
-            itemBuilder: (_, i) {
-              final book = widget.store.books[i];
-              return BookTile(
-                book: book,
-                colors: context.colors,
-                onTap: () => _openReader(book),
-                onRemove: () => _confirmDelete(book),
-                onShowInFolder: () => _showInFolder(book),
-                onReimport: () => _reimportBook(book),
-              );
-            },
-          );
-        },
+        body: ListenableBuilder(
+          listenable: widget.store,
+          builder: (_, _) {
+            if (!widget.store.isLoaded) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (widget.store.books.isEmpty) {
+              return LibraryEmptyState(colors: context.colors);
+            }
+            return GridView.builder(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 200,
+                mainAxisSpacing: 20,
+                crossAxisSpacing: 20,
+                childAspectRatio: 0.52,
+              ),
+              itemCount: widget.store.books.length,
+              itemBuilder: (_, i) {
+                final book = widget.store.books[i];
+                final job = widget.store.alignmentJobFor(book.id);
+                return BookTile(
+                  book: book,
+                  colors: context.colors,
+                  alignmentJob: job != null && !job.isCompleted ? job : null,
+                  onOpenAlignmentProgress: () => _openAlignmentProgress(book),
+                  onTap: () => _openReader(book),
+                  onRemove: () => _confirmDelete(book),
+                  onShowInFolder: () => _showInFolder(book),
+                  onReimport: () => _reimportBook(book),
+                );
+              },
+            );
+          },
+        ),
       ),
     );
   }

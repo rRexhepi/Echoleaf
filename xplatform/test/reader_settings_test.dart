@@ -1873,7 +1873,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls.length, 1);
       expect(calls.single.method, 'pickColor');
-      expect(calls.single.arguments, 0xF4EFE6);
+      expect(calls.single.arguments, <String, Object>{
+        'color': 0xF4EFE6,
+        'isDark': ReaderPalette.paper.isDark,
+        'accent': CustomReaderThemeColors.toRgb24(ReaderPalette.paper.accent),
+        'onAccent': CustomReaderThemeColors.toRgb24(
+          ReaderPalette.paper.onAccent,
+        ),
+      });
       expect(picked, const Color(0xFF18283C));
 
       // 2. Native desktop cancel returns null without opening fallback dialog.

@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 
 import '../audio/audio_player.dart';
 import '../persistence/library_storage.dart';
-import '../theme.dart';
 import 'reader_settings.dart';
+import 'reader_theme.dart';
 
 /// Full-controls audio modal sheet (still reachable from the reader overflow
 /// menu). Applies an explicit [ReaderPalette] when supplied so Paper, White,
@@ -29,17 +29,23 @@ class AudioSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
-    final bg = palette?.background ?? colors.canvas;
-    final ink = palette?.ink ?? colors.ink;
-    final inkSoft = palette?.ink.withValues(alpha: 0.85) ?? colors.inkSoft;
-    final muted = palette?.muted ?? colors.inkMuted;
-    final accent = palette?.accent ?? colors.accent;
-    final onAccent = palette?.background ?? colors.onAccent;
-    final line = palette?.line ?? colors.hairline;
-    final chipBg = palette?.line ?? colors.canvasCool;
+    final effectivePalette = palette ?? resolveCurrentReaderPalette(context);
+    final colors = readerColorsFromPalette(effectivePalette);
+    final bg = effectivePalette.background;
+    final ink = effectivePalette.ink;
+    final inkSoft = colors.inkSoft;
+    final muted = effectivePalette.muted;
+    final accent = effectivePalette.accent;
+    final onAccent = effectivePalette.onAccent;
+    final line = effectivePalette.line;
+    final chipBg = colors.canvasCool;
 
-    return DraggableScrollableSheet(
+    return Theme(
+      data: buildReaderThemeData(
+        effectivePalette,
+        platform: Theme.of(context).platform,
+      ),
+      child: DraggableScrollableSheet(
       initialChildSize: 0.55,
       minChildSize: 0.40,
       maxChildSize: 0.85,
@@ -48,6 +54,7 @@ class AudioSheet extends StatelessWidget {
         decoration: BoxDecoration(
           color: bg,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+          border: Border(top: BorderSide(color: line)),
         ),
         child: ListenableBuilder(
           listenable: player,
@@ -182,6 +189,7 @@ class AudioSheet extends StatelessWidget {
           },
         ),
       ),
+      ),
     );
   }
 
@@ -276,6 +284,11 @@ class _RatePill extends StatelessWidget {
     return PopupMenuButton<double>(
       tooltip: 'Playback rate',
       color: bg,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: line),
+      ),
       onSelected: player.setRate,
       itemBuilder: (_) => [
         for (final r in kAudiobookPlaybackRates)
@@ -338,6 +351,11 @@ class _SleepPill extends StatelessWidget {
     return PopupMenuButton<Duration?>(
       tooltip: 'Sleep timer',
       color: bg,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: line),
+      ),
       onSelected: player.setSleepTimer,
       itemBuilder: (_) => [
         for (final (l, d) in options)

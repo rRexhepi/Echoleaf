@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'custom_theme_editor.dart';
 import 'reader_settings.dart';
+import 'reader_theme.dart';
 
 /// Opens the `Aa` reading-settings bottom sheet backed by
 /// [activeReaderSettings] and persisted via [SharedPreferences].
@@ -99,8 +100,13 @@ class ReaderSettingsSheet extends StatelessWidget {
         final palette = settings.resolvePalette(platformBrightness);
         final effectiveSize = settings.fontSize(compact: compact);
 
-        return Align(
-          alignment: Alignment.bottomCenter,
+        return Theme(
+          data: buildReaderThemeData(
+            palette,
+            platform: Theme.of(context).platform,
+          ),
+          child: Align(
+            alignment: Alignment.bottomCenter,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 480),
             child: Material(
@@ -284,6 +290,7 @@ class ReaderSettingsSheet extends StatelessWidget {
                 ),
               ),
             ),
+          ),
           ),
         );
       },

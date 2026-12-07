@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'reader_settings.dart';
+import 'reader_theme.dart';
 
 /// Platform channel for desktop native colour pickers (Windows `ChooseColorW`,
 /// Linux GTK colour chooser).
@@ -55,7 +56,12 @@ Future<Color?> pickReaderColor(
     try {
       final result = await channel.invokeMethod<int>(
         'pickColor',
-        CustomReaderThemeColors.toRgb24(initialColor),
+        <String, Object>{
+          'color': CustomReaderThemeColors.toRgb24(initialColor),
+          'isDark': sheetPalette.isDark,
+          'accent': CustomReaderThemeColors.toRgb24(sheetPalette.accent),
+          'onAccent': CustomReaderThemeColors.toRgb24(sheetPalette.onAccent),
+        },
       );
       if (result == null) return null;
       return CustomReaderThemeColors.fromRgb24(result);
@@ -107,12 +113,19 @@ Future<Color?> showMaterialRgbColorDialog(
   required Color initialColor,
   required ReaderPalette sheetPalette,
 }) {
+  final scopedTheme = buildReaderThemeData(
+    sheetPalette,
+    platform: Theme.of(context).platform,
+  );
   return showDialog<Color>(
     context: context,
-    builder: (dialogContext) => _MaterialRgbColorDialog(
-      title: title,
-      initialColor: initialColor,
-      sheetPalette: sheetPalette,
+    builder: (dialogContext) => Theme(
+      data: scopedTheme,
+      child: _MaterialRgbColorDialog(
+        title: title,
+        initialColor: initialColor,
+        sheetPalette: sheetPalette,
+      ),
     ),
   );
 }
@@ -552,12 +565,17 @@ class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
           'Custom · #${CustomReaderThemeColors.formatRgbHex(_draft.accent!)}';
     }
 
-    return Align(
-      alignment: Alignment.bottomCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 480),
-        child: Material(
-          key: const ValueKey<String>('custom_theme_editor_surface'),
+    return Theme(
+      data: buildReaderThemeData(
+        previewPalette,
+        platform: Theme.of(context).platform,
+      ),
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Material(
+            key: const ValueKey<String>('custom_theme_editor_surface'),
           color: previewPalette.background,
           elevation: 16,
           shadowColor: const Color.fromRGBO(0, 0, 0, 0.22),
@@ -790,6 +808,7 @@ class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

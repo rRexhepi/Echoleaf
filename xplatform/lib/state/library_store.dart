@@ -18,10 +18,52 @@ import '../import/mobi_importer.dart';
 import '../import/pdf_importer.dart';
 import '../persistence/json_file.dart';
 import '../persistence/library_storage.dart';
+import '../reader/reader_settings.dart';
 import '../whisper/alignment_choice.dart';
 import '../whisper/ffmpeg_runner.dart';
 import '../whisper/transcription_model.dart';
 import '../whisper/whisper_config.dart';
+
+/// Terminal outcome categories for an alignment job.
+enum AlignmentOutcomeKind { completed, completedEmpty, failed, cancelled }
+
+/// Route-independent terminal result emitted by [LibraryStore.alignmentOutcomes]
+/// when an alignment job finishes, fails, or is cancelled.
+@immutable
+class AlignmentOutcome {
+  final int id;
+  final String bookId;
+  final String bookTitle;
+  final AlignmentOutcomeKind kind;
+  final int wordAnchorCount;
+  final String? errorMessage;
+  final TranscriptionModel model;
+  final TranscriptionPerformance performance;
+
+  const AlignmentOutcome({
+    required this.id,
+    required this.bookId,
+    required this.bookTitle,
+    required this.kind,
+    this.wordAnchorCount = 0,
+    this.errorMessage,
+    required this.model,
+    required this.performance,
+  });
+}
+
+class _AlignmentCancelled implements Exception {
+  const _AlignmentCancelled();
+}
+
+class _ForegroundAlignmentError implements Exception {
+  final Object error;
+  final bool serviceNotifiedTerminal;
+  const _ForegroundAlignmentError(
+    this.error, {
+    this.serviceNotifiedTerminal = false,
+  });
+}
 
 /// In-flight alignment for a single book. [stream] is a broadcast, so
 /// late subscribers should read [lastStage] for the current snapshot
@@ -29,55 +71,95 @@ import '../whisper/whisper_config.dart';
 class AlignmentJob extends ChangeNotifier {
   AlignmentJob(
     this.bookId, {
+    this.bookTitle = '',
     this.model = TranscriptionModel.standard,
     this.performance = TranscriptionPerformance.balanced,
   });
   final String bookId;
+  final String bookTitle;
   final TranscriptionModel model;
   final TranscriptionPerformance performance;
   final _controller = StreamController<AlignStage>.broadcast();
+  final _cancelRequested = Completer<void>();
+  final _settled = Completer<void>();
   AlignStage _lastStage = const AlignStage('Preparing…');
   bool _completed = false;
+  bool _cancelling = false;
+  bool _cancelled = false;
   Object? _error;
 
   Stream<AlignStage> get stream => _controller.stream;
   AlignStage get lastStage => _lastStage;
   bool get isCompleted => _completed;
+  bool get isCancelling => _cancelling && !_completed;
+  bool get isCancelled => _cancelled;
   Object? get error => _error;
   bool get failed => _error != null;
+  Future<void> get cancelSignal => _cancelRequested.future;
+  Future<void> get done => _settled.future;
 
   void _emit(AlignStage stage) {
+    if (_completed) return;
     _lastStage = stage;
     if (!_controller.isClosed) _controller.add(stage);
     notifyListeners();
   }
 
+  void _requestCancel() {
+    if (_completed || _cancelling) return;
+    _cancelling = true;
+    _lastStage = AlignStage('Cancelling…', fraction: _lastStage.fraction);
+    if (!_controller.isClosed) _controller.add(_lastStage);
+    if (!_cancelRequested.isCompleted) {
+      _cancelRequested.complete();
+    }
+    notifyListeners();
+  }
+
   void _complete() {
+    if (_completed) return;
+    _completed = true;
+    _cancelling = false;
+    if (!_controller.isClosed) _controller.close();
+    if (!_settled.isCompleted) _settled.complete();
+    notifyListeners();
+  }
+
+  void _markCancelled() {
+    if (_completed) return;
+    _cancelled = true;
+    _cancelling = false;
     _completed = true;
     if (!_controller.isClosed) _controller.close();
+    if (!_settled.isCompleted) _settled.complete();
     notifyListeners();
   }
 
   void _fail(Object err) {
+    if (_completed) return;
     _error = err;
+    _cancelling = false;
     _completed = true;
     if (!_controller.isClosed) {
       _controller.addError(err);
       _controller.close();
     }
+    if (!_settled.isCompleted) _settled.complete();
     notifyListeners();
   }
 
   @override
   void dispose() {
     if (!_controller.isClosed) _controller.close();
+    if (!_settled.isCompleted) _settled.complete();
     super.dispose();
   }
 }
 
 /// Thin seam over [FlutterForegroundTask] so Android foreground lifecycle
 /// (setup failure fallback, started-service errors, process disappearance,
-/// and slot serialization) can be tested against the production path.
+/// cooperative cancellation, terminal notifications, and slot serialization)
+/// can be tested against the production path.
 @visibleForTesting
 abstract class AndroidForegroundTaskClient {
   void init();
@@ -92,6 +174,13 @@ abstract class AndroidForegroundTaskClient {
   });
   Future<bool> isRunningService();
   Future<void> stopService();
+  void sendDataToTask(Object data);
+  Future<bool> showTerminalNotification({
+    required String title,
+    required String body,
+    required String bookId,
+    int? accentColor,
+  });
   void addTaskDataCallback(Function(Object) callback);
   void removeTaskDataCallback(Function(Object) callback);
 }
@@ -141,6 +230,12 @@ class _FlutterForegroundTaskClient implements AndroidForegroundTaskClient {
     serviceId: serviceId,
     notificationTitle: notificationTitle,
     notificationText: notificationText,
+    notificationButtons: const [
+      NotificationButton(
+        id: kAlignmentCancelNotificationButtonId,
+        text: 'Cancel',
+      ),
+    ],
     callback: callback,
   );
 
@@ -151,6 +246,23 @@ class _FlutterForegroundTaskClient implements AndroidForegroundTaskClient {
   Future<void> stopService() async {
     await FlutterForegroundTask.stopService();
   }
+
+  @override
+  void sendDataToTask(Object data) =>
+      FlutterForegroundTask.sendDataToTask(data);
+
+  @override
+  Future<bool> showTerminalNotification({
+    required String title,
+    required String body,
+    required String bookId,
+    int? accentColor,
+  }) => showAndroidAlignmentTerminalNotification(
+    title: title,
+    body: body,
+    bookId: bookId,
+    accentColor: accentColor,
+  );
 
   @override
   void addTaskDataCallback(Function(Object) callback) =>
@@ -168,6 +280,11 @@ class LibraryStore extends ChangeNotifier {
       _alignment ?? AlignmentService(storage: storage);
   final List<StoredBook> _books = [];
   final Map<String, AlignmentJob> _alignmentJobs = {};
+  final Map<String, Future<void>> _alignmentCleanups = {};
+  final StreamController<AlignmentOutcome> _alignmentOutcomesController =
+      StreamController<AlignmentOutcome>.broadcast();
+  AlignmentOutcome? _lastAlignmentOutcome;
+  int _nextOutcomeId = 1;
   final Map<String, Completer<void>> _audioOperations = {};
   final Map<String, Future<void>> _bookWrites = {};
   final AndroidForegroundTaskClient? _foregroundTaskClient;
@@ -250,6 +367,10 @@ class LibraryStore extends ChangeNotifier {
     );
   }
 
+  Stream<AlignmentOutcome> get alignmentOutcomes =>
+      _alignmentOutcomesController.stream;
+  AlignmentOutcome? get lastAlignmentOutcome => _lastAlignmentOutcome;
+
   AlignmentJob? alignmentJobFor(String bookId) => _alignmentJobs[bookId];
 
   bool isAligning(String bookId) {
@@ -258,7 +379,9 @@ class LibraryStore extends ChangeNotifier {
   }
 
   bool isAudioBusy(String bookId) =>
-      _audioOperations.containsKey(bookId) || isAligning(bookId);
+      _audioOperations.containsKey(bookId) ||
+      isAligning(bookId) ||
+      _alignmentCleanups.containsKey(bookId);
 
   Future<void>? pendingAudioOperation(String bookId) =>
       _audioOperations[bookId]?.future;
@@ -1001,124 +1124,425 @@ class LibraryStore extends ChangeNotifier {
     AlignmentChoice? choice,
     TranscriptionModel? model,
     TranscriptionPerformance? performance,
+    int? notificationAccentColor,
   }) {
     final existing = _alignmentJobs[book.id];
-    if (existing != null && !existing.isCompleted) return existing;
+    if (existing != null && !existing.isCompleted && !existing.isCancelling) {
+      return existing;
+    }
     if (_audioOperations.containsKey(book.id)) {
       throw const FormatException(
         'An audio sync operation is already in progress.',
       );
     }
+    final latest = latestBook(book);
     final effectiveChoice = choice ?? _alignmentChoice;
     final chosenModel = model ?? effectiveChoice.model;
     final chosenPerformance = performance ?? effectiveChoice.performance;
+    final accentColor =
+        notificationAccentColor ??
+        activeReaderSettings.value
+            .resolvePalette(PlatformDispatcher.instance.platformBrightness)
+            .accent
+            .toARGB32();
     final job = AlignmentJob(
-      book.id,
+      latest.id,
+      bookTitle: latest.title,
       model: chosenModel,
       performance: chosenPerformance,
     );
-    _alignmentJobs[book.id] = job;
+    _alignmentJobs[latest.id] = job;
     notifyListeners();
-    // Detached: errors are routed through job._fail, not rethrown.
+    // Detached: errors and cancellations are routed through job state and
+    // alignmentOutcomes, not rethrown.
     // ignore: discarded_futures
-    _runAlignmentJob(latestBook(book), job);
+    _runAlignmentJob(latest, job, notificationAccentColor: accentColor);
     return job;
   }
 
-  Future<void> _runAlignmentJob(StoredBook book, AlignmentJob job) async {
+  /// Requests cooperative cancellation for the active alignment job on
+  /// [bookId]. Resolves once the worker/service has unwound and released its
+  /// slot or pool lease. If the job already published its result, that result
+  /// is preserved untouched.
+  Future<void> cancelAlignment(String bookId) {
+    final job = _alignmentJobs[bookId];
+    if (job != null && !job.isCompleted) {
+      job._requestCancel();
+      if (!_disposed) notifyListeners();
+      return job.done;
+    }
+    return _alignmentCleanups[bookId] ?? Future<void>.value();
+  }
+
+  void _emitOutcome(AlignmentOutcome outcome) {
+    _lastAlignmentOutcome = outcome;
+    if (!_alignmentOutcomesController.isClosed) {
+      _alignmentOutcomesController.add(outcome);
+    }
+  }
+
+  Future<void> _runAlignmentJob(
+    StoredBook book,
+    AlignmentJob job, {
+    int? notificationAccentColor,
+  }) async {
+    final previousCleanup = _alignmentCleanups[book.id];
+    final cleanup = Completer<void>();
+    _alignmentCleanups[book.id] = cleanup.future;
+    var releaseDeferredToPrevious = false;
+
+    final usesAndroidForeground =
+        Platform.isAndroid || _foregroundTaskClient != null;
+    var serviceNotifiedTerminal = false;
+
     try {
+      if (previousCleanup != null) {
+        final ready = await _raceCancelFuture(
+          previousCleanup.then((_) => true),
+          job.cancelSignal,
+        );
+        if (ready != true) {
+          releaseDeferredToPrevious = true;
+          unawaited(
+            previousCleanup.whenComplete(() {
+              if (identical(_alignmentCleanups[book.id], cleanup.future)) {
+                _alignmentCleanups.remove(book.id);
+              }
+              if (!cleanup.isCompleted) {
+                cleanup.complete();
+              }
+            }),
+          );
+          throw const _AlignmentCancelled();
+        }
+      }
+      if (job.isCancelling) {
+        throw const _AlignmentCancelled();
+      }
+
       // Android: foreground service so the OS won't kill the isolate
       // when the app is backgrounded. Other platforms run inline.
-      if (Platform.isAndroid || _foregroundTaskClient != null) {
-        await _runAlignmentViaForegroundService(book, job);
+      if (usesAndroidForeground) {
+        final fg = await _runAlignmentViaForegroundService(
+          book,
+          job,
+          notificationAccentColor: notificationAccentColor,
+        );
+        serviceNotifiedTerminal = fg.serviceNotifiedTerminal;
       } else {
         await _runAlignmentInline(book, job);
       }
+
       final dir = await storage.bookDir(book.id);
-      await _updateBook(
+      final updated = await _updateBook(
         book,
         (latest) =>
             latest.copyWith(alignmentPath: '${dir.path}/alignment.json'),
         alignmentChanged: true,
       );
+      var wordAnchorCount = 0;
+      try {
+        final map = await storage.loadAlignment(updated);
+        wordAnchorCount = map?.words.length ?? 0;
+      } catch (_) {}
+
       job._complete();
+      final outcome = AlignmentOutcome(
+        id: _nextOutcomeId++,
+        bookId: updated.id,
+        bookTitle: updated.title,
+        kind: wordAnchorCount > 0
+            ? AlignmentOutcomeKind.completed
+            : AlignmentOutcomeKind.completedEmpty,
+        wordAnchorCount: wordAnchorCount,
+        model: job.model,
+        performance: job.performance,
+      );
+      _emitOutcome(outcome);
+      if (usesAndroidForeground && !serviceNotifiedTerminal) {
+        final client = _foregroundTaskClient ?? _FlutterForegroundTaskClient();
+        unawaited(
+          client.showTerminalNotification(
+            title: wordAnchorCount > 0
+                ? 'Alignment complete'
+                : 'Alignment finished',
+            body: wordAnchorCount > 0
+                ? '${updated.title} · $wordAnchorCount anchors synced'
+                : '${updated.title} · no anchors landed',
+            bookId: updated.id,
+            accentColor: notificationAccentColor,
+          ),
+        );
+      }
+    } on _AlignmentCancelled {
+      job._markCancelled();
+      _emitOutcome(
+        AlignmentOutcome(
+          id: _nextOutcomeId++,
+          bookId: book.id,
+          bookTitle: book.title,
+          kind: AlignmentOutcomeKind.cancelled,
+          model: job.model,
+          performance: job.performance,
+        ),
+      );
     } catch (e, st) {
-      debugPrint('alignment error for ${book.id}: $e\n$st');
-      job._fail(e);
+      final Object effectiveError;
+      if (e is _ForegroundAlignmentError) {
+        serviceNotifiedTerminal = e.serviceNotifiedTerminal;
+        effectiveError = e.error;
+      } else {
+        effectiveError = e;
+      }
+      if (job.isCancelling) {
+        job._markCancelled();
+        _emitOutcome(
+          AlignmentOutcome(
+            id: _nextOutcomeId++,
+            bookId: book.id,
+            bookTitle: book.title,
+            kind: AlignmentOutcomeKind.cancelled,
+            model: job.model,
+            performance: job.performance,
+          ),
+        );
+      } else {
+        debugPrint('alignment error for ${book.id}: $effectiveError\n$st');
+        job._fail(effectiveError);
+        _emitOutcome(
+          AlignmentOutcome(
+            id: _nextOutcomeId++,
+            bookId: book.id,
+            bookTitle: book.title,
+            kind: AlignmentOutcomeKind.failed,
+            errorMessage: '$effectiveError',
+            model: job.model,
+            performance: job.performance,
+          ),
+        );
+        if (usesAndroidForeground && !serviceNotifiedTerminal) {
+          final client =
+              _foregroundTaskClient ?? _FlutterForegroundTaskClient();
+          unawaited(
+            client.showTerminalNotification(
+              title: 'Alignment failed',
+              body: '${book.title} · $effectiveError',
+              bookId: book.id,
+              accentColor: notificationAccentColor,
+            ),
+          );
+        }
+      }
     } finally {
+      if (!releaseDeferredToPrevious) {
+        if (identical(_alignmentCleanups[book.id], cleanup.future)) {
+          _alignmentCleanups.remove(book.id);
+        }
+        if (!cleanup.isCompleted) {
+          cleanup.complete();
+        }
+      }
       // Drop on the next microtask so subscribers attached during the
       // final emit still see the close event.
       scheduleMicrotask(() {
         if (identical(_alignmentJobs[book.id], job)) {
           _alignmentJobs.remove(book.id);
         }
-        notifyListeners();
+        if (!_disposed) notifyListeners();
       });
     }
   }
 
+  static Future<T?> _raceCancelFuture<T>(
+    Future<T> future,
+    Future<void> cancel,
+  ) {
+    final completer = Completer<T?>();
+    future.then(
+      (value) {
+        if (!completer.isCompleted) completer.complete(value);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (!completer.isCompleted) {
+          completer.completeError(error, stackTrace);
+        }
+      },
+    );
+    cancel.then((_) {
+      if (!completer.isCompleted) completer.complete(null);
+    });
+    return completer.future;
+  }
+
   Future<void> _runAlignmentInline(StoredBook book, AlignmentJob job) async {
-    await for (final stage in alignment.alignBook(
-      book,
-      model: job.model,
-      performance: job.performance,
-    )) {
-      job._emit(stage);
-    }
+    if (job.isCancelling) throw const _AlignmentCancelled();
+    final completer = Completer<void>();
+    var cancelledBySignal = false;
+    var alignmentCommitted = false;
+    late final StreamSubscription<AlignStage> sub;
+    sub = alignment
+        .alignBook(
+          book,
+          model: job.model,
+          performance: job.performance,
+          onAlignmentCommitted: () {
+            alignmentCommitted = true;
+          },
+        )
+        .listen(
+          (stage) {
+            if (!job.isCancelling) {
+              job._emit(stage);
+            }
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!completer.isCompleted) {
+              if (alignmentCommitted) {
+                completer.complete();
+              } else if (cancelledBySignal || job.isCancelling) {
+                completer.completeError(const _AlignmentCancelled());
+              } else {
+                completer.completeError(error, stackTrace);
+              }
+            }
+          },
+          onDone: () {
+            if (!completer.isCompleted) {
+              if (alignmentCommitted) {
+                completer.complete();
+              } else if (cancelledBySignal) {
+                completer.completeError(const _AlignmentCancelled());
+              } else {
+                completer.complete();
+              }
+            }
+          },
+          cancelOnError: true,
+        );
+
+    unawaited(
+      job.cancelSignal.then((_) async {
+        if (completer.isCompleted) return;
+        cancelledBySignal = true;
+        try {
+          await sub.cancel();
+        } catch (_) {}
+        if (!completer.isCompleted) {
+          if (alignmentCommitted) {
+            completer.complete();
+          } else {
+            completer.completeError(const _AlignmentCancelled());
+          }
+        }
+      }),
+    );
+
+    await completer.future;
   }
 
   /// Serializes Android alignment ownership so only one job writes
   /// [kTranscriptionRequestTaskKey], runs service 5552 (or its inline fallback
   /// after cleanup), and stops the service at a time. Desktop runs inline and
   /// never enters this queue.
-  Future<void> _withAndroidForegroundServiceSlot(
+  ///
+  /// When a queued job is cancelled while waiting on [previous], it returns
+  /// cancelled immediately while still chaining its slot completion onto
+  /// [previous] so any job queued behind it continues to wait for the active
+  /// foreground service to finish cleanly.
+  Future<T> _withAndroidForegroundServiceSlot<T>(
     AlignmentJob job,
-    Future<void> Function() action,
+    Future<T> Function() action,
   ) async {
     final previous = _androidForegroundQueue;
     final slot = Completer<void>();
     _androidForegroundQueue = slot.future;
+    var releaseDeferredToPrevious = false;
     try {
       if (previous != null) {
+        if (job.isCancelling) {
+          releaseDeferredToPrevious = true;
+          unawaited(
+            previous.whenComplete(() {
+              if (identical(_androidForegroundQueue, slot.future)) {
+                _androidForegroundQueue = null;
+              }
+              if (!slot.isCompleted) slot.complete();
+            }),
+          );
+          throw const _AlignmentCancelled();
+        }
         job._emit(const AlignStage('Waiting for another alignment…'));
-        await previous;
+        final awaited = await _raceCancelFuture(
+          previous.then((_) => true),
+          job.cancelSignal,
+        );
+        if (awaited != true || job.isCancelling) {
+          releaseDeferredToPrevious = true;
+          unawaited(
+            previous.whenComplete(() {
+              if (identical(_androidForegroundQueue, slot.future)) {
+                _androidForegroundQueue = null;
+              }
+              if (!slot.isCompleted) slot.complete();
+            }),
+          );
+          throw const _AlignmentCancelled();
+        }
       }
-      await action();
+      if (job.isCancelling) {
+        throw const _AlignmentCancelled();
+      }
+      return await action();
     } finally {
-      if (identical(_androidForegroundQueue, slot.future)) {
-        _androidForegroundQueue = null;
+      if (!releaseDeferredToPrevious) {
+        if (identical(_androidForegroundQueue, slot.future)) {
+          _androidForegroundQueue = null;
+        }
+        if (!slot.isCompleted) slot.complete();
       }
-      slot.complete();
     }
   }
 
-  Future<void> _runAlignmentViaForegroundService(
+  Future<({bool serviceNotifiedTerminal})> _runAlignmentViaForegroundService(
     StoredBook book,
-    AlignmentJob job,
-  ) => _withAndroidForegroundServiceSlot(job, () async {
-    final fallbackInline = await _runAndroidForegroundAttempt(book, job);
-    if (fallbackInline) {
+    AlignmentJob job, {
+    int? notificationAccentColor,
+  }) => _withAndroidForegroundServiceSlot(job, () async {
+    final attempt = await _runAndroidForegroundAttempt(
+      book,
+      job,
+      notificationAccentColor: notificationAccentColor,
+    );
+    if (attempt.fallbackInline) {
+      if (job.isCancelling) throw const _AlignmentCancelled();
       await _runAlignmentInline(book, job);
+      return (serviceNotifiedTerminal: false);
     }
+    return (serviceNotifiedTerminal: attempt.serviceNotifiedTerminal);
   });
 
   /// Runs a single Android foreground service attempt while the caller holds
-  /// the foreground slot. Returns `true` ONLY when setup or service startup
-  /// failed before the service ran (allowing an inline fallback with
-  /// [job.model] and [job.performance]). Errors reported by a started service
-  /// or unexpected service disappearance are thrown so they surface once
-  /// without re-running inline.
-  Future<bool> _runAndroidForegroundAttempt(
+  /// the foreground slot. Returns `fallbackInline: true` ONLY when setup or
+  /// service startup failed before the service ran (allowing an inline fallback
+  /// with [job.model] and [job.performance]). Errors reported by a started
+  /// service or unexpected service disappearance are thrown so they surface
+  /// once without re-running inline.
+  Future<({bool fallbackInline, bool serviceNotifiedTerminal})>
+  _runAndroidForegroundAttempt(
     StoredBook book,
-    AlignmentJob job,
-  ) async {
+    AlignmentJob job, {
+    int? notificationAccentColor,
+  }) async {
+    if (job.isCancelling) throw const _AlignmentCancelled();
     final client = _foregroundTaskClient ?? _FlutterForegroundTaskClient();
     final request = TranscriptionTaskRequest(
       bookId: book.id,
       model: job.model,
       performance: job.performance,
+      accentColor: notificationAccentColor,
     );
     final completer = Completer<void>();
+    var serviceNotifiedTerminal = false;
 
     void callback(Object data) {
       if (data is! String) return;
@@ -1132,7 +1556,7 @@ class LibraryStore extends ChangeNotifier {
       final msgBookId = decoded['bookId'];
       switch (decoded['event']) {
         case 'stage':
-          if (msgBookId != book.id) return;
+          if (msgBookId != book.id || job.isCancelling) return;
           final label = decoded['label'];
           if (label is! String) return;
           final fraction = decoded['fraction'];
@@ -1144,39 +1568,62 @@ class LibraryStore extends ChangeNotifier {
           );
         case 'done':
           if (msgBookId != book.id) return;
+          serviceNotifiedTerminal = decoded['notified'] == true;
           if (!completer.isCompleted) completer.complete();
+        case 'cancelled':
+          if (msgBookId != null && msgBookId != book.id) return;
+          if (!completer.isCompleted) {
+            completer.completeError(const _AlignmentCancelled());
+          }
         case 'error':
           // Slot ownership guarantees an error with null bookId (e.g. failure
           // before request decode or unexpected destroy) belongs to this job.
           if (msgBookId != null && msgBookId != book.id) return;
+          serviceNotifiedTerminal = decoded['notified'] == true;
           if (!completer.isCompleted) {
-            final message = decoded['message'];
-            completer.completeError(
-              StateError(
-                message is String && message.isNotEmpty
-                    ? message
-                    : 'Background alignment failed.',
-              ),
-            );
+            if (job.isCancelling) {
+              completer.completeError(const _AlignmentCancelled());
+            } else {
+              final message = decoded['message'];
+              completer.completeError(
+                _ForegroundAlignmentError(
+                  StateError(
+                    message is String && message.isNotEmpty
+                        ? message
+                        : 'Background alignment failed.',
+                  ),
+                  serviceNotifiedTerminal: serviceNotifiedTerminal,
+                ),
+              );
+            }
           }
       }
     }
 
     var shouldEnsureStopped = false;
     Timer? watchdog;
+    Timer? cancelStopTimer;
     client.addTaskDataCallback(callback);
     try {
       // Phase 1: service setup and start. Failures here fall back inline.
       try {
         _ensureForegroundServiceInitialized(client);
         final permission = await client.checkNotificationPermission();
+        if (job.isCancelling) {
+          unawaited(completer.future.then<void>((_) {}, onError: (_) {}));
+          throw const _AlignmentCancelled();
+        }
         if (permission != NotificationPermission.granted) {
           final granted = await client.requestNotificationPermission();
+          if (job.isCancelling) {
+            unawaited(completer.future.then<void>((_) {}, onError: (_) {}));
+            throw const _AlignmentCancelled();
+          }
           if (granted != NotificationPermission.granted) {
             // Without notification grant the OS rejects the service silently;
             // fall back inline using the snapshotted job.model.
             unawaited(completer.future.then<void>((_) {}, onError: (_) {}));
-            return true;
+            return (fallbackInline: true, serviceNotifiedTerminal: false);
           }
         }
         // MethodChannel args don't reach TaskHandler.onStart; round-trip
@@ -1186,10 +1633,14 @@ class LibraryStore extends ChangeNotifier {
           key: kTranscriptionRequestTaskKey,
           value: request.encode(),
         );
+        if (job.isCancelling) {
+          unawaited(completer.future.then<void>((_) {}, onError: (_) {}));
+          throw const _AlignmentCancelled();
+        }
         if (!saved) {
           debugPrint('foreground service request saveData returned false');
           unawaited(completer.future.then<void>((_) {}, onError: (_) {}));
-          return true;
+          return (fallbackInline: true, serviceNotifiedTerminal: false);
         }
         shouldEnsureStopped = true;
         final result = await client.startService(
@@ -1199,20 +1650,65 @@ class LibraryStore extends ChangeNotifier {
           callback: startTranscriptionTaskHandler,
         );
         if (result is ServiceRequestFailure) {
+          shouldEnsureStopped = false;
+          if (job.isCancelling) {
+            unawaited(completer.future.then<void>((_) {}, onError: (_) {}));
+            throw const _AlignmentCancelled();
+          }
           debugPrint('foreground service start failed: ${result.error}');
           unawaited(completer.future.then<void>((_) {}, onError: (_) {}));
-          return true;
+          return (fallbackInline: true, serviceNotifiedTerminal: false);
         }
+      } on _AlignmentCancelled {
+        rethrow;
       } catch (e, st) {
+        if (job.isCancelling) {
+          unawaited(completer.future.then<void>((_) {}, onError: (_) {}));
+          throw const _AlignmentCancelled();
+        }
         debugPrint(
           'foreground service setup/start threw, falling back inline: $e\n$st',
         );
         unawaited(completer.future.then<void>((_) {}, onError: (_) {}));
-        return true;
+        return (fallbackInline: true, serviceNotifiedTerminal: false);
       }
 
       // Phase 2: service is running. Actual alignment errors or unexpected
       // service disappearance surface once without re-running inline.
+      void dispatchCancelToService() {
+        if (completer.isCompleted) return;
+        try {
+          client.sendDataToTask(
+            jsonEncode({'event': 'cancel', 'bookId': book.id}),
+          );
+        } catch (e) {
+          debugPrint('foreground service cancel signal failed: $e');
+        }
+        final fallbackDelay = _androidServicePollInterval * 2;
+        final boundedDelay = fallbackDelay < const Duration(milliseconds: 50)
+            ? const Duration(milliseconds: 50)
+            : (fallbackDelay > const Duration(seconds: 3)
+                  ? const Duration(seconds: 3)
+                  : fallbackDelay);
+        cancelStopTimer ??= Timer(boundedDelay, () async {
+          if (completer.isCompleted) return;
+          try {
+            if (await client.isRunningService()) {
+              await client.stopService();
+            }
+          } catch (_) {}
+          if (!completer.isCompleted) {
+            completer.completeError(const _AlignmentCancelled());
+          }
+        });
+      }
+
+      if (job.isCancelling) {
+        dispatchCancelToService();
+      } else {
+        unawaited(job.cancelSignal.then((_) => dispatchCancelToService()));
+      }
+
       if (!completer.isCompleted) {
         var missedPolls = 0;
         var polling = false;
@@ -1225,21 +1721,35 @@ class LibraryStore extends ChangeNotifier {
             if (running) {
               missedPolls = 0;
             } else {
+              if (job.isCancelling) {
+                completer.completeError(const _AlignmentCancelled());
+                return;
+              }
               missedPolls++;
               if (missedPolls >= 2) {
                 completer.completeError(
-                  StateError(
-                    'Background alignment service stopped unexpectedly.',
+                  _ForegroundAlignmentError(
+                    StateError(
+                      'Background alignment service stopped unexpectedly.',
+                    ),
                   ),
                 );
               }
             }
           } catch (e) {
             if (completer.isCompleted) return;
+            if (job.isCancelling) {
+              completer.completeError(const _AlignmentCancelled());
+              return;
+            }
             missedPolls++;
             if (missedPolls >= 2) {
               completer.completeError(
-                StateError('Could not verify background alignment service: $e'),
+                _ForegroundAlignmentError(
+                  StateError(
+                    'Could not verify background alignment service: $e',
+                  ),
+                ),
               );
             }
           } finally {
@@ -1249,9 +1759,13 @@ class LibraryStore extends ChangeNotifier {
       }
 
       await completer.future;
-      return false;
+      return (
+        fallbackInline: false,
+        serviceNotifiedTerminal: serviceNotifiedTerminal,
+      );
     } finally {
       watchdog?.cancel();
+      cancelStopTimer?.cancel();
       client.removeTaskDataCallback(callback);
       if (shouldEnsureStopped) {
         try {
@@ -1443,6 +1957,7 @@ class LibraryStore extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    unawaited(_alignmentOutcomesController.close());
     super.dispose();
   }
 }

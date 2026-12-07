@@ -7,5 +7,6 @@ class MainActivity : AudioServiceActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         NativeAudioDecoderPlugin.registerWith(flutterEngine)
+        AlignmentNotificationPlugin.registerWith(flutterEngine)
     }
 }

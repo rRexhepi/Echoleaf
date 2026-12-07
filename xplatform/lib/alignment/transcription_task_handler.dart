@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import '../persistence/library_storage.dart';
@@ -14,6 +16,44 @@ import 'alignment_service.dart';
 /// the Android foreground service isolate via [FlutterForegroundTask]'s store.
 const kTranscriptionRequestTaskKey = 'transcriptionRequest';
 
+/// Notification action button ID for cancelling an active Android foreground
+/// alignment job from the notification shade.
+const kAlignmentCancelNotificationButtonId = 'cancel_alignment';
+
+/// Method channel bridging Dart to Android's [AlignmentNotificationPlugin] for
+/// one-shot terminal done/failed notifications after foreground service stop.
+const MethodChannel kAlignmentNotificationsChannel = MethodChannel(
+  'com.rexhep.inkandecho/alignment_notifications',
+);
+
+/// Posts a dismissible Android terminal notification when alignment finishes or
+/// fails. Returns `true` when Android accepted the notification, or `false` on
+/// non-Android / unbridged / permission-denied environments.
+Future<bool> showAndroidAlignmentTerminalNotification({
+  required String title,
+  required String body,
+  required String bookId,
+  int? accentColor,
+}) async {
+  if (!Platform.isAndroid) return false;
+  try {
+    final posted = await kAlignmentNotificationsChannel.invokeMethod<bool>(
+      'showTerminalNotification',
+      <String, Object?>{
+        'title': title,
+        'body': body,
+        'bookId': bookId,
+        'accentColor': ?accentColor,
+      },
+    );
+    return posted == true;
+  } on MissingPluginException {
+    return false;
+  } on PlatformException {
+    return false;
+  }
+}
+
 /// Atomic book + model + performance handoff for a single Android foreground
 /// alignment job.
 class TranscriptionTaskRequest {
@@ -21,16 +61,19 @@ class TranscriptionTaskRequest {
     required this.bookId,
     required this.model,
     this.performance = TranscriptionPerformance.balanced,
+    this.accentColor,
   });
 
   final String bookId;
   final TranscriptionModel model;
   final TranscriptionPerformance performance;
+  final int? accentColor;
 
   String encode() => jsonEncode({
     'bookId': bookId,
     'model': model.name,
     'performance': performance.name,
+    if (accentColor != null) 'accentColor': accentColor,
   });
 
   /// Decodes an atomic request from [kTranscriptionRequestTaskKey], falling
@@ -44,6 +87,7 @@ class TranscriptionTaskRequest {
           final bookId = decoded['bookId'];
           final modelRaw = decoded['model'];
           final perfRaw = decoded['performance'];
+          final accentRaw = decoded['accentColor'];
           if (bookId is String && bookId.isNotEmpty) {
             return TranscriptionTaskRequest(
               bookId: bookId,
@@ -54,6 +98,7 @@ class TranscriptionTaskRequest {
                 perfRaw is String ? perfRaw : null,
                 fallback: TranscriptionPerformance.balanced,
               ),
+              accentColor: accentRaw is int ? accentRaw : null,
             );
           }
         }
@@ -82,10 +127,16 @@ void startTranscriptionTaskHandler() {
 }
 
 class _TranscriptionTaskHandler extends TaskHandler {
-  StreamSubscription? _sub;
+  StreamSubscription<AlignStage>? _sub;
   AlignmentService? _service;
+  LibraryStorage? _storage;
+  StoredBook? _book;
   String? _bookId;
+  String _bookTitle = '';
+  int? _accentColor;
   bool _terminalSent = false;
+  bool _cancelRequested = false;
+  bool _alignmentCommitted = false;
 
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
@@ -106,13 +157,21 @@ class _TranscriptionTaskHandler extends TaskHandler {
       }
       final bookId = request.bookId;
       _bookId = bookId;
+      _accentColor = request.accentColor;
 
       final storage = LibraryStorage();
+      _storage = storage;
       final book = await storage.find(bookId);
+      if (_cancelRequested) {
+        await _finishCancelled();
+        return;
+      }
       if (book == null) {
         await _failAndStop('No book with id=$bookId on storage.');
         return;
       }
+      _book = book;
+      _bookTitle = book.title;
       if (book.audioPath == null) {
         await _failAndStop('Book has no audio to transcribe.');
         return;
@@ -125,9 +184,13 @@ class _TranscriptionTaskHandler extends TaskHandler {
             book,
             model: request.model,
             performance: request.performance,
+            onAlignmentCommitted: () {
+              _alignmentCommitted = true;
+            },
           )
           .listen(
             (stage) {
+              if (_cancelRequested || _terminalSent) return;
               final pct = stage.fraction == null
                   ? null
                   : (stage.fraction!.clamp(0.0, 1.0) * 100).round();
@@ -147,30 +210,138 @@ class _TranscriptionTaskHandler extends TaskHandler {
               );
             },
             onError: (Object e, StackTrace st) async {
+              if (_alignmentCommitted) {
+                await _finishDone();
+                return;
+              }
+              if (_cancelRequested) {
+                await _finishCancelled();
+                return;
+              }
               debugPrint('alignment service error: $e\n$st');
               await _failAndStop('$e');
             },
             onDone: () async {
-              if (_terminalSent) return;
-              _terminalSent = true;
-              FlutterForegroundTask.sendDataToMain(
-                jsonEncode({'event': 'done', 'bookId': bookId}),
-              );
-              await FlutterForegroundTask.stopService();
+              if (_cancelRequested && !_alignmentCommitted) {
+                await _finishCancelled();
+                return;
+              }
+              await _finishDone();
             },
             cancelOnError: true,
           );
     } catch (e, st) {
+      if (_cancelRequested) {
+        await _finishCancelled();
+        return;
+      }
       debugPrint('alignment service onStart error: $e\n$st');
       await _failAndStop('$e');
     }
   }
 
-  Future<void> _failAndStop(String message) async {
+  @override
+  void onReceiveData(Object data) {
+    if (data is! String) return;
+    try {
+      final decoded = jsonDecode(data);
+      if (decoded is! Map<String, dynamic>) return;
+      if (decoded['event'] != 'cancel') return;
+      final msgBookId = decoded['bookId'];
+      if (msgBookId != null && _bookId != null && msgBookId != _bookId) return;
+      unawaited(_cancelAndStop());
+    } catch (_) {}
+  }
+
+  @override
+  void onNotificationButtonPressed(String id) {
+    if (id == kAlignmentCancelNotificationButtonId) {
+      unawaited(_cancelAndStop());
+    }
+  }
+
+  Future<void> _cancelAndStop() async {
+    if (_terminalSent) return;
+    _cancelRequested = true;
+    final sub = _sub;
+    _sub = null;
+    if (sub != null) {
+      try {
+        await sub.cancel();
+      } catch (_) {}
+    }
+    if (_alignmentCommitted) {
+      await _finishDone();
+    } else {
+      await _finishCancelled();
+    }
+  }
+
+  Future<void> _finishDone() async {
+    if (_terminalSent) return;
+    _terminalSent = true;
+    final bookId = _bookId;
+    final storage = _storage;
+    final book = _book;
+    var wordCount = 0;
+    if (bookId != null && storage != null && book != null) {
+      try {
+        final fresh = await storage.find(bookId) ?? book;
+        final map = await storage.loadAlignment(
+          fresh.copyWith(
+            alignmentPath:
+                '${(await storage.bookDir(bookId)).path}/alignment.json',
+          ),
+        );
+        wordCount = map?.words.length ?? 0;
+      } catch (_) {}
+    }
+    final title = _bookTitle.isNotEmpty ? _bookTitle : (book?.title ?? '');
+    final notified = await showAndroidAlignmentTerminalNotification(
+      title: wordCount > 0 ? 'Alignment complete' : 'Alignment finished',
+      body: wordCount > 0
+          ? '$title · $wordCount anchors synced'
+          : '$title · no anchors landed',
+      bookId: bookId ?? '',
+      accentColor: _accentColor,
+    );
+    FlutterForegroundTask.sendDataToMain(
+      jsonEncode({
+        'event': 'done',
+        'bookId': bookId,
+        'wordCount': wordCount,
+        'notified': notified,
+      }),
+    );
+    await FlutterForegroundTask.stopService();
+  }
+
+  Future<void> _finishCancelled() async {
     if (!_terminalSent) {
       _terminalSent = true;
       FlutterForegroundTask.sendDataToMain(
-        jsonEncode({'event': 'error', 'bookId': _bookId, 'message': message}),
+        jsonEncode({'event': 'cancelled', 'bookId': _bookId}),
+      );
+    }
+    await FlutterForegroundTask.stopService();
+  }
+
+  Future<void> _failAndStop(String message) async {
+    if (!_terminalSent) {
+      _terminalSent = true;
+      final notified = await showAndroidAlignmentTerminalNotification(
+        title: 'Alignment failed',
+        body: _bookTitle.isNotEmpty ? '$_bookTitle · $message' : message,
+        bookId: _bookId ?? '',
+        accentColor: _accentColor,
+      );
+      FlutterForegroundTask.sendDataToMain(
+        jsonEncode({
+          'event': 'error',
+          'bookId': _bookId,
+          'message': message,
+          'notified': notified,
+        }),
       );
     }
     await FlutterForegroundTask.stopService();
@@ -180,12 +351,29 @@ class _TranscriptionTaskHandler extends TaskHandler {
   Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {
     if (!_terminalSent) {
       _terminalSent = true;
-      final message = isTimeout
-          ? "Background alignment reached Android's time limit."
-          : 'Background alignment stopped before finishing.';
-      FlutterForegroundTask.sendDataToMain(
-        jsonEncode({'event': 'error', 'bookId': _bookId, 'message': message}),
-      );
+      if (_cancelRequested) {
+        FlutterForegroundTask.sendDataToMain(
+          jsonEncode({'event': 'cancelled', 'bookId': _bookId}),
+        );
+      } else {
+        final message = isTimeout
+            ? "Background alignment reached Android's time limit."
+            : 'Background alignment stopped before finishing.';
+        final notified = await showAndroidAlignmentTerminalNotification(
+          title: 'Alignment failed',
+          body: _bookTitle.isNotEmpty ? '$_bookTitle · $message' : message,
+          bookId: _bookId ?? '',
+          accentColor: _accentColor,
+        );
+        FlutterForegroundTask.sendDataToMain(
+          jsonEncode({
+            'event': 'error',
+            'bookId': _bookId,
+            'message': message,
+            'notified': notified,
+          }),
+        );
+      }
     }
     try {
       await _sub?.cancel();

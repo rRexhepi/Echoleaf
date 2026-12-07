@@ -11,6 +11,7 @@ import 'audio/echoleaf_audio_handler.dart';
 import 'audio/embedded_audio_chapters.dart';
 import 'library/library_screen.dart';
 import 'onboarding/onboarding_screen.dart';
+import 'reader/alignment_notice_host.dart';
 import 'reader/page_turn_mode.dart';
 import 'reader/read_along_tracker.dart';
 import 'reader/reader_screen.dart';
@@ -315,6 +316,10 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
       theme: buildTheme(Brightness.light),
       darkTheme: buildTheme(Brightness.dark),
       themeMode: _themeMode,
+      builder: (context, child) => AlignmentNoticeHost(
+        store: _store,
+        child: child ?? const SizedBox.shrink(),
+      ),
       home: !_bootstrapped
           ? Scaffold(
               backgroundColor: Theme.of(context).scaffoldBackgroundColor,

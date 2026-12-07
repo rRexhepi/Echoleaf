@@ -15,5 +15,8 @@ class InkAndEchoApplication : Application() {
         FlutterForegroundTaskPlugin.addTaskLifecycleListener(
             NativeAudioDecoderPlugin.foregroundTaskLifecycleListener,
         )
+        FlutterForegroundTaskPlugin.addTaskLifecycleListener(
+            AlignmentNotificationPlugin.foregroundTaskLifecycleListener,
+        )
     }
 }
