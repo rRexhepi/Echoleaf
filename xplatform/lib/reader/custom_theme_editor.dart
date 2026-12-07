@@ -215,8 +215,8 @@ class _MaterialRgbColorDialogState extends State<_MaterialRgbColorDialog> {
           fontWeight: FontWeight.w600,
         ),
       ),
-      content: SizedBox(
-        width: 340,
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 340),
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -294,39 +294,60 @@ class _MaterialRgbColorDialogState extends State<_MaterialRgbColorDialog> {
               ),
               const SizedBox(height: 8),
               Wrap(
-                spacing: 8,
-                runSpacing: 8,
+                spacing: 4,
+                runSpacing: 4,
                 children: [
                   for (final swatch in _kQuickPickSwatches)
-                    Semantics(
-                      button: true,
-                      label:
-                          'Quick pick #${CustomReaderThemeColors.formatRgbHex(swatch)}',
-                      child: InkResponse(
-                        radius: 18,
-                        onTap: () {
+                    Builder(
+                      builder: (_) {
+                        final hex = CustomReaderThemeColors.formatRgbHex(
+                          swatch,
+                        );
+                        final isSelected = sample == swatch;
+                        void pickSwatch() {
                           final rgb = CustomReaderThemeColors.toRgb24(swatch);
                           _setRgb(
                             (rgb >> 16) & 0xFF,
                             (rgb >> 8) & 0xFF,
                             rgb & 0xFF,
                           );
-                        },
-                        child: Container(
-                          width: 30,
-                          height: 30,
-                          decoration: BoxDecoration(
-                            color: swatch,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: sample == swatch
-                                  ? palette.accent
-                                  : palette.line,
-                              width: sample == swatch ? 2.5 : 1,
+                        }
+
+                        return Semantics(
+                          button: true,
+                          selected: isSelected,
+                          excludeSemantics: true,
+                          label: 'Quick pick #$hex',
+                          onTap: pickSwatch,
+                          child: InkResponse(
+                            key: ValueKey<String>('custom_quick_pick_$hex'),
+                            radius: 22,
+                            onTap: pickSwatch,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                minWidth: 44,
+                                minHeight: 44,
+                              ),
+                              child: Center(
+                                child: Container(
+                                  width: 30,
+                                  height: 30,
+                                  decoration: BoxDecoration(
+                                    color: swatch,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: isSelected
+                                          ? palette.accent
+                                          : palette.line,
+                                      width: isSelected ? 2.5 : 1,
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ),
+                        );
+                      },
                     ),
                 ],
               ),
@@ -375,21 +396,37 @@ class _RgbChannelSlider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        SizedBox(
-          width: 48,
-          child: Text(
-            label,
-            style: TextStyle(
-              color: palette.muted,
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-            ),
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: palette.muted,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '$value',
+                textAlign: TextAlign.end,
+                style: TextStyle(
+                  color: palette.ink,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
           ),
-        ),
-        Expanded(
-          child: SliderTheme(
+          SliderTheme(
             data: SliderTheme.of(context).copyWith(
               activeTrackColor: activeColor,
               inactiveTrackColor: palette.line,
@@ -406,20 +443,8 @@ class _RgbChannelSlider extends StatelessWidget {
               onChanged: (v) => onChanged(v.round()),
             ),
           ),
-        ),
-        SizedBox(
-          width: 34,
-          child: Text(
-            '$value',
-            textAlign: TextAlign.end,
-            style: TextStyle(
-              color: palette.ink,
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -548,9 +573,14 @@ class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
                       ),
                     ),
                   ),
-                  Row(
-                    children: [
-                      TextButton(
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final scaledTitle = MediaQuery.textScalerOf(
+                        context,
+                      ).scale(16);
+                      final stackHeader =
+                          constraints.maxWidth < 340 || scaledTitle > 22;
+                      final cancelBtn = TextButton(
                         key: const ValueKey<String>('custom_theme_cancel'),
                         onPressed: () => Navigator.of(
                           context,
@@ -558,21 +588,11 @@ class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
                         style: TextButton.styleFrom(
                           foregroundColor: previewPalette.muted,
                           padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(48, 44),
                         ),
                         child: const Text('Cancel'),
-                      ),
-                      Expanded(
-                        child: Text(
-                          'Custom theme',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: previewPalette.ink,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      FilledButton(
+                      );
+                      final applyBtn = FilledButton(
                         key: const ValueKey<String>('custom_theme_apply'),
                         onPressed: canSave
                             ? () => Navigator.of(
@@ -585,10 +605,47 @@ class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
                           disabledBackgroundColor: previewPalette.line,
                           disabledForegroundColor: previewPalette.muted,
                           padding: const EdgeInsets.symmetric(horizontal: 14),
+                          minimumSize: const Size(64, 44),
                         ),
                         child: const Text('Apply'),
-                      ),
-                    ],
+                      );
+                      final titleWidget = Text(
+                        'Custom theme',
+                        key: const ValueKey<String>('custom_theme_title'),
+                        textAlign: stackHeader
+                            ? TextAlign.start
+                            : TextAlign.center,
+                        style: TextStyle(
+                          color: previewPalette.ink,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      );
+                      if (stackHeader) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            titleWidget,
+                            const SizedBox(height: 8),
+                            Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [cancelBtn, applyBtn],
+                            ),
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          cancelBtn,
+                          Expanded(child: titleWidget),
+                          applyBtn,
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 12),
                   _CustomThemePreviewCard(
@@ -690,35 +747,33 @@ class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
                   const SizedBox(height: 16),
                   _EditorSectionLabel('Start from', palette: previewPalette),
                   const SizedBox(height: 8),
-                  SingleChildScrollView(
+                  Wrap(
                     key: const ValueKey<String>('custom_theme_start_from_row'),
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (
-                          var i = 0;
-                          i < kCustomThemeStartFromPresets.length;
-                          i++
-                        ) ...[
-                          if (i > 0) const SizedBox(width: 8),
-                          _StartFromChip(
-                            theme: kCustomThemeStartFromPresets[i],
-                            sheetPalette: previewPalette,
-                            onTap: () {
-                              final preset = resolveReaderPalette(
-                                kCustomThemeStartFromPresets[i],
-                                Brightness.light,
-                              );
-                              setState(() {
-                                _draft = CustomReaderThemeColors.fromBuiltIn(
-                                  preset,
-                                );
-                              });
-                            },
-                          ),
-                        ],
-                      ],
-                    ),
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final theme in kCustomThemeStartFromPresets)
+                        Builder(
+                          builder: (_) {
+                            final preset = resolveReaderPalette(
+                              theme,
+                              Brightness.light,
+                            );
+                            final presetColors =
+                                CustomReaderThemeColors.fromBuiltIn(preset);
+                            return _StartFromChip(
+                              theme: theme,
+                              selected: _draft == presetColors,
+                              sheetPalette: previewPalette,
+                              onTap: () {
+                                setState(() {
+                                  _draft = presetColors;
+                                });
+                              },
+                            );
+                          },
+                        ),
+                    ],
                   ),
                 ],
               ),
@@ -788,8 +843,11 @@ class _CustomThemePreviewCard extends StatelessWidget {
               color: palette.chrome,
               border: Border(bottom: BorderSide(color: palette.line)),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
               children: [
                 Text(
                   'Custom',
@@ -822,6 +880,7 @@ class _CustomThemePreviewCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 Text.rich(
+                  key: const ValueKey<String>('custom_theme_preview_prose'),
                   TextSpan(
                     style: proseStyle,
                     children: [
@@ -837,31 +896,14 @@ class _CustomThemePreviewCard extends StatelessWidget {
                           decorationThickness: 2.0,
                         ),
                       ),
-                      WidgetSpan(
-                        alignment: PlaceholderAlignment.baseline,
-                        baseline: TextBaseline.alphabetic,
-                        child: Container(
-                          key: const ValueKey<String>(
-                            'custom_theme_preview_word',
-                          ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 3,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: palette.word,
-                            borderRadius: BorderRadius.circular(3),
-                          ),
-                          child: Text(
-                            'garden',
-                            style: proseStyle.copyWith(
-                              color: palette.wordInk,
-                              height: 1.25,
-                              decoration: TextDecoration.underline,
-                              decorationColor: palette.underline,
-                              decorationThickness: 2.0,
-                            ),
-                          ),
+                      TextSpan(
+                        text: 'garden',
+                        style: proseStyle.copyWith(
+                          color: palette.wordInk,
+                          backgroundColor: palette.word,
+                          decoration: TextDecoration.underline,
+                          decorationColor: palette.underline,
+                          decorationThickness: 2.0,
                         ),
                       ),
                       TextSpan(
@@ -1051,49 +1093,85 @@ class _ColorPickerRow extends StatelessWidget {
               border: Border(bottom: BorderSide(color: palette.line)),
             )
           : null,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: Row(
-            children: [
-              Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: swatchColor,
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: palette.isDark
-                        ? const Color.fromRGBO(255, 255, 255, 0.28)
-                        : const Color.fromRGBO(0, 0, 0, 0.18),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Row(
+          children: [
+            Expanded(
+              child: Semantics(
+                button: true,
+                excludeSemantics: true,
+                label: 'Choose $label colour, $subtitle',
+                onTap: onTap,
+                child: InkWell(
+                  onTap: onTap,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: swatchColor,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: palette.isDark
+                                  ? const Color.fromRGBO(255, 255, 255, 0.28)
+                                  : const Color.fromRGBO(0, 0, 0, 0.18),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                label,
+                                style: TextStyle(
+                                  color: palette.ink,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              Text(
+                                subtitle,
+                                style: TextStyle(
+                                  color: palette.muted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (trailingAction == null)
+                          Icon(
+                            Icons.chevron_right,
+                            size: 18,
+                            color: palette.muted,
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      label,
-                      style: TextStyle(
-                        color: palette.ink,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    Text(
-                      subtitle,
-                      style: TextStyle(color: palette.muted, fontSize: 12),
-                    ),
-                  ],
+            ),
+            if (trailingAction != null) ...[
+              trailingAction!,
+              Padding(
+                padding: const EdgeInsets.only(right: 10),
+                child: Icon(
+                  Icons.chevron_right,
+                  size: 18,
+                  color: palette.muted,
                 ),
               ),
-              ?trailingAction,
-              Icon(Icons.chevron_right, size: 18, color: palette.muted),
             ],
-          ),
+          ],
         ),
       ),
     );
@@ -1102,11 +1180,13 @@ class _ColorPickerRow extends StatelessWidget {
 
 class _StartFromChip extends StatelessWidget {
   final ReaderTheme theme;
+  final bool selected;
   final ReaderPalette sheetPalette;
   final VoidCallback onTap;
 
   const _StartFromChip({
     required this.theme,
+    required this.selected,
     required this.sheetPalette,
     required this.onTap,
   });
@@ -1116,6 +1196,7 @@ class _StartFromChip extends StatelessWidget {
     final preset = resolveReaderPalette(theme, Brightness.light);
     return Semantics(
       button: true,
+      selected: selected,
       label: 'Start from ${theme.label}',
       excludeSemantics: true,
       onTap: onTap,
@@ -1126,44 +1207,58 @@ class _StartFromChip extends StatelessWidget {
           key: ValueKey<String>('custom_theme_start_from_${theme.name}'),
           borderRadius: BorderRadius.circular(20),
           onTap: onTap,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: sheetPalette.line),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 20,
-                  height: 20,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: preset.background,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: sheetPalette.isDark
-                          ? const Color.fromRGBO(255, 255, 255, 0.24)
-                          : const Color.fromRGBO(0, 0, 0, 0.16),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: selected ? sheetPalette.accent : sheetPalette.line,
+                  width: selected ? 1.5 : 1.0,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 20,
+                    height: 20,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: preset.background,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: sheetPalette.isDark
+                            ? const Color.fromRGBO(255, 255, 255, 0.24)
+                            : const Color.fromRGBO(0, 0, 0, 0.16),
+                      ),
+                    ),
+                    child: Text(
+                      'A',
+                      textScaler: TextScaler.noScaling,
+                      style: TextStyle(
+                        color: preset.ink,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                  child: Text(
-                    'A',
-                    textScaler: TextScaler.noScaling,
-                    style: TextStyle(
-                      color: preset.ink,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      theme.label,
+                      style: TextStyle(
+                        color: sheetPalette.ink,
+                        fontSize: 12,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w400,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  theme.label,
-                  style: TextStyle(color: sheetPalette.ink, fontSize: 12),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

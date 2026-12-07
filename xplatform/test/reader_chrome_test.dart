@@ -985,6 +985,15 @@ void main() {
         );
         expect(playIcon.color, entry.expected.onAccent);
 
+        // Progress footer uses the active palette's muted ink.
+        final footerElement = tester.element(
+          find.textContaining('min left in chapter'),
+        );
+        expect(
+          DefaultTextStyle.of(footerElement).style.color,
+          entry.expected.muted,
+        );
+
         // Reveal chrome -> Header and audio bar reflect the same palette.
         await _tapPageSurface(tester);
         expect(

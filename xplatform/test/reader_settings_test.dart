@@ -1496,9 +1496,9 @@ void main() {
       await tester.ensureVisible(cancelStartFromMidnight);
       await tester.tap(cancelStartFromMidnight);
       await tester.pumpAndSettle();
-      await tester.tap(
-        find.byKey(const ValueKey<String>('custom_theme_cancel')),
-      );
+      final cancelBtn = find.byKey(const ValueKey<String>('custom_theme_cancel'));
+      await tester.ensureVisible(cancelBtn);
+      await tester.tap(cancelBtn);
       await tester.pumpAndSettle();
       expect(find.byType(CustomThemeEditorSheet), findsNothing);
       expect(activeReaderSettings.value.theme, ReaderTheme.sage);
@@ -1533,9 +1533,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('Automatic · #'), findsOneWidget);
 
-      await tester.tap(
-        find.byKey(const ValueKey<String>('custom_theme_apply')),
-      );
+      final applyBtn = find.byKey(const ValueKey<String>('custom_theme_apply'));
+      await tester.ensureVisible(applyBtn);
+      await tester.tap(applyBtn);
       await tester.pumpAndSettle();
       await flushReaderSettingsSaves();
 
@@ -1561,9 +1561,11 @@ void main() {
       await tester.ensureVisible(pickAccent);
       await tester.tap(pickAccent);
       await tester.pumpAndSettle();
-      await tester.tap(
-        find.byKey(const ValueKey<String>('custom_theme_apply')),
+      final secondApplyBtn = find.byKey(
+        const ValueKey<String>('custom_theme_apply'),
       );
+      await tester.ensureVisible(secondApplyBtn);
+      await tester.tap(secondApplyBtn);
       await tester.pumpAndSettle();
       await flushReaderSettingsSaves();
 
@@ -1641,22 +1643,20 @@ void main() {
             .onPressed,
         isNull,
       );
-      final previewWord = tester.widget<Text>(
-        find.descendant(
-          of: find.byKey(
-            const ValueKey<String>('custom_theme_preview_word'),
-          ),
-          matching: find.byType(Text),
-        ),
-      );
       // FFFFFF:959595 repairs body ink to #767676 and derives a distinct
-      // readable wordInk (#515151) over the warm wordTint (#D2C1B1).
-      expect(previewWord.style?.color, const Color(0xFF515151));
-      final previewWordBox = tester.widget<Container>(
-        find.byKey(const ValueKey<String>('custom_theme_preview_word')),
+      // readable wordInk (#515151) over the warm wordTint (#D2C1B1), rendered
+      // via pure TextSpan (no WidgetSpan double-scaling).
+      final previewProse = tester.widget<Text>(
+        find.byKey(const ValueKey<String>('custom_theme_preview_prose')),
       );
-      final previewWordDeco = previewWordBox.decoration! as BoxDecoration;
-      expect(previewWordDeco.color, const Color(0xFFD2C1B1));
+      final rootSpan = previewProse.textSpan! as TextSpan;
+      final wordSpan = rootSpan.children!
+          .whereType<TextSpan>()
+          .singleWhere((s) => s.text == 'garden');
+      expect(wordSpan.style?.color, const Color(0xFF515151));
+      expect(wordSpan.style?.backgroundColor, const Color(0xFFD2C1B1));
+      expect(wordSpan.style?.decorationColor, const Color(0xFF79522D));
+      expect(rootSpan.children!.whereType<WidgetSpan>(), isEmpty);
 
       // Tap Fix contrast -> text repairs to #767676, status becomes Good,
       // Apply re-enables, Fix contrast button disappears.
@@ -1800,6 +1800,150 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(picked, const Color(0xFF31728A));
+    });
+
+    testWidgets(
+        'CustomThemeEditorSheet and Material RGB color dialog stay accessible and unclipped at narrow width and 2.5x bold text',
+        (tester) async {
+      tester.view.physicalSize = const Size(320, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final semanticsHandle = tester.ensureSemantics();
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light).copyWith(
+              platform: TargetPlatform.android,
+            ),
+            home: const MediaQuery(
+              data: MediaQueryData(
+                size: Size(320, 844),
+                textScaler: TextScaler.linear(2.5),
+                boldText: true,
+              ),
+              child: Scaffold(
+                body: CustomThemeEditorSheet(
+                  initialColors: CustomReaderThemeColors.defaultColors,
+                  font: ReaderFont.literata,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(FittedBox), findsNothing);
+
+        // Title stacks above Cancel/Apply at narrow/large text so it keeps
+        // full width.
+        final titleRect = tester.getRect(
+          find.byKey(const ValueKey<String>('custom_theme_title')),
+        );
+        expect(titleRect.width, greaterThan(200));
+
+        // Start from uses a wrapping layout (no horizontal scroll) so mouse
+        // and keyboard users can reach all 11 built-in presets.
+        expect(
+          find.byKey(const ValueKey<String>('custom_theme_start_from_row')),
+          findsOneWidget,
+        );
+        expect(
+          tester.widget(
+            find.byKey(const ValueKey<String>('custom_theme_start_from_row')),
+          ),
+          isA<Wrap>(),
+        );
+        for (final preset in kCustomThemeStartFromPresets) {
+          final chipFinder = find.byKey(
+            ValueKey<String>('custom_theme_start_from_${preset.name}'),
+          );
+          expect(chipFinder, findsOneWidget);
+          expect(tester.getSize(chipFinder).height, greaterThanOrEqualTo(44.0));
+          final sem = tester
+              .getSemantics(find.bySemanticsLabel('Start from ${preset.label}'))
+              .getSemanticsData();
+          expect(sem.flagsCollection.isButton, isTrue);
+          expect(sem.hasAction(SemanticsAction.tap), isTrue);
+        }
+
+        // Color picker rows expose button semantics and >= 48 px height.
+        final pageRow = find.byKey(
+          const ValueKey<String>('custom_theme_pick_page'),
+        );
+        expect(tester.getSize(pageRow).height, greaterThanOrEqualTo(48.0));
+        final pageSem = tester
+            .getSemantics(
+              find.bySemanticsLabel('Choose Page colour, #F4EFE6'),
+            )
+            .getSemanticsData();
+        expect(pageSem.flagsCollection.isButton, isTrue);
+        expect(pageSem.hasAction(SemanticsAction.tap), isTrue);
+
+        // Tap Page to open the Android Material RGB/hex dialog at 320 px / 2.5x.
+        await tester.ensureVisible(pageRow);
+        await tester.tap(pageRow);
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey<String>('custom_color_picker_dialog')),
+          findsOneWidget,
+        );
+
+        // RGB channel labels and numeric values stay on single lines without
+        // splitting or clipping.
+        for (final channelLabel in const ['Red', 'Green', 'Blue']) {
+          final finder = find.text(channelLabel);
+          expect(finder, findsOneWidget);
+          final paragraph = tester.renderObject<RenderParagraph>(finder);
+          final boxes = paragraph.getBoxesForSelection(
+            TextSelection(baseOffset: 0, extentOffset: channelLabel.length),
+          );
+          expect(boxes, isNotEmpty);
+          final firstTop = boxes.first.top;
+          for (final box in boxes) {
+            expect(
+              (box.top - firstTop).abs(),
+              lessThan(2.0),
+              reason: 'RGB label "$channelLabel" split across lines',
+            );
+          }
+        }
+
+        // Quick pick swatches expose button/selected/tap semantics and >= 44 px
+        // touch targets.
+        final paperQuickPick = find.byKey(
+          const ValueKey<String>('custom_quick_pick_F4EFE6'),
+        );
+        expect(
+          tester.getSize(paperQuickPick).width,
+          greaterThanOrEqualTo(44.0),
+        );
+        expect(
+          tester.getSize(paperQuickPick).height,
+          greaterThanOrEqualTo(44.0),
+        );
+        final quickSem = tester
+            .getSemantics(find.bySemanticsLabel('Quick pick #F4EFE6'))
+            .getSemanticsData();
+        expect(quickSem.flagsCollection.isButton, isTrue);
+        expect(quickSem.flagsCollection.isSelected, Tristate.isTrue);
+        expect(quickSem.hasAction(SemanticsAction.tap), isTrue);
+
+        // Cancel cleanly closes the dialog without errors.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('custom_color_dialog_cancel')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('custom_color_picker_dialog')),
+          findsNothing,
+        );
+      } finally {
+        semanticsHandle.dispose();
+      }
     });
   });
 }

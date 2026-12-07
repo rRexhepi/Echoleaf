@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart'
     show LicenseRegistry, debugDefaultTargetPlatformOverride;
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
@@ -442,8 +443,19 @@ void main() {
     );
 
     testWidgets(
-      'distinct custom wordInk paints opaque pill and recolored word glyphs in foreground while keeping SelectableText identity and outside text intact',
+      'distinct custom wordInk paints opaque pill and recolored word glyphs in foreground even over overlapping manual highlights while keeping SelectableText identity intact',
       (tester) async {
+        // Load real bundled Literata so active word glyph boxes have genuine
+        // serif strokes and open counter space (unlike Flutter's solid-block
+        // Ahem test font).
+        await tester.runAsync(() async {
+          final loader = FontLoader(ReaderFont.literata.family);
+          final bytes = File(ReaderFont.literata.fontAssetPaths.first)
+              .readAsBytesSync();
+          loader.addFont(Future.value(ByteData.sublistView(bytes)));
+          await loader.load();
+        });
+
         for (final custom in const [
           CustomReaderThemeColors(
             page: Color(0xFFFFFFFF),
@@ -461,132 +473,172 @@ void main() {
             greaterThanOrEqualTo(4.5),
           );
 
-          await tester.pumpWidget(
-            _wrapHarness(
-              ReaderParagraphRowTestHarness(
-                text: 'Soft green grass.',
-                wordCount: 3,
-                readAlongMode: ReadAlongMode.word,
-                highlight: const ReadAlongHighlight(
-                  segmentId: 'seg-1',
-                  wordIndex: 1,
-                  startWordIndex: 1,
-                  endWordIndex: 1,
+          // Cover both a non-overlapping manual highlight (`Soft`) AND a
+          // manual highlight directly overlapping the active word (`green`).
+          for (final rangeHighlights in const [
+            [(start: 0, end: 4, color: HighlightColor.sage)],
+            [(start: 5, end: 10, color: HighlightColor.sage)],
+          ]) {
+            await tester.pumpWidget(
+              _wrapHarness(
+                ReaderParagraphRowTestHarness(
+                  text: 'Soft green grass.',
+                  wordCount: 3,
+                  readAlongMode: ReadAlongMode.word,
+                  highlight: const ReadAlongHighlight(
+                    segmentId: 'seg-1',
+                    wordIndex: 1,
+                    startWordIndex: 1,
+                    endWordIndex: 1,
+                  ),
+                  rangeHighlights: rangeHighlights,
+                  palette: palette,
+                  bodyStyle: TextStyle(
+                    fontFamily: ReaderFont.literata.family,
+                    fontSize: 20,
+                    height: 1.5,
+                  ),
+                  justify: false,
+                  indent: false,
                 ),
-                rangeHighlights: const [
-                  (start: 0, end: 4, color: HighlightColor.sage),
-                ],
-                palette: palette,
-                justify: false,
-                indent: false,
+                brightness: palette.isDark ? Brightness.dark : Brightness.light,
               ),
-              brightness: palette.isDark ? Brightness.dark : Brightness.light,
-            ),
-          );
-          await tester.pump();
-
-          final selectableBefore =
-              tester.element(find.byType(SelectableText));
-          final painters = _findReadAlongPainters(tester).single;
-          expect(painters.word.activeHighlightedText, isNull);
-          expect(painters.sentence.isForegroundWordOverlayActive, isTrue);
-          expect(painters.sentence.activeHighlightedText, 'green');
-          expect(painters.sentence.activePaintColor, palette.word);
-          expect(painters.sentence.activeWordInkColor, palette.wordInk);
-
-          // Rasterize the foreground overlay onto an offscreen canvas to verify
-          // the saveLayer + ColorFilter.srcIn path actually renders both the
-          // opaque word tint fill and distinct wordInk glyph pixels.
-          final size = tester.getSize(find.byType(SelectableText));
-          final byteData = await tester.runAsync(() async {
-            final recorder = ui.PictureRecorder();
-            final canvas = Canvas(recorder);
-            painters.sentence.paint(canvas, size);
-            final picture = recorder.endRecording();
-            final image = await picture.toImage(
-              size.width.ceil().clamp(1, 2000),
-              size.height.ceil().clamp(1, 2000),
             );
-            final data = await image.toByteData(
-              format: ui.ImageByteFormat.rawRgba,
+            await tester.pump();
+
+            final selectableBefore =
+                tester.element(find.byType(SelectableText));
+            final painters = _findReadAlongPainters(tester).single;
+            expect(painters.word.activeHighlightedText, isNull);
+            expect(painters.sentence.isForegroundWordOverlayActive, isTrue);
+            expect(painters.sentence.activeHighlightedText, 'green');
+            expect(painters.sentence.activePaintColor, palette.word);
+            expect(painters.sentence.activeWordInkColor, palette.wordInk);
+
+            // Compute the exact glyph box of `green` (excluding the 2 px
+            // rounded pill margins) so we verify both tint AND recolored
+            // wordInk pixels inside the actual glyph bounds.
+            final size = tester.getSize(find.byType(SelectableText));
+            final layoutTp = TextPainter(
+              text: painters.sentence.typography.span,
+              textAlign: painters.sentence.typography.textAlign,
+              textDirection: painters.sentence.textDirection,
+              textScaler: painters.sentence.textScaler,
+              locale: painters.sentence.locale,
+              textHeightBehavior: painters.sentence.textHeightBehavior,
+            )..layout(maxWidth: size.width);
+            final activeSpan = painters.sentence.typography
+                .sourceRangeToDisplay(5, 10);
+            final glyphBoxes = layoutTp.getBoxesForSelection(
+              TextSelection(
+                baseOffset: activeSpan.start,
+                extentOffset: activeSpan.end,
+              ),
             );
-            picture.dispose();
-            image.dispose();
-            return data;
-          });
-          expect(byteData, isNotNull);
+            layoutTp.dispose();
+            expect(glyphBoxes, isNotEmpty);
 
-          final bytes = byteData!.buffer.asUint8List();
-          final wordArgb = palette.word.toARGB32();
-          final wordR = (wordArgb >> 16) & 0xFF;
-          final wordG = (wordArgb >> 8) & 0xFF;
-          final wordB = wordArgb & 0xFF;
-          final inkArgb = palette.wordInk.toARGB32();
-          final inkR = (inkArgb >> 16) & 0xFF;
-          final inkG = (inkArgb >> 8) & 0xFF;
-          final inkB = inkArgb & 0xFF;
+            final imgW = size.width.ceil().clamp(1, 2000);
+            final imgH = size.height.ceil().clamp(1, 2000);
+            final byteData = await tester.runAsync(() async {
+              final recorder = ui.PictureRecorder();
+              final canvas = Canvas(recorder);
+              painters.sentence.paint(canvas, size);
+              final picture = recorder.endRecording();
+              final image = await picture.toImage(imgW, imgH);
+              final data = await image.toByteData(
+                format: ui.ImageByteFormat.rawRgba,
+              );
+              picture.dispose();
+              image.dispose();
+              return data;
+            });
+            expect(byteData, isNotNull);
 
-          var sawWordPill = false;
-          var sawWordInk = false;
-          for (var i = 0; i + 3 < bytes.length; i += 4) {
-            final r = bytes[i];
-            final g = bytes[i + 1];
-            final b = bytes[i + 2];
-            final a = bytes[i + 3];
-            if (a < 250) continue;
-            if ((r - wordR).abs() <= 2 &&
-                (g - wordG).abs() <= 2 &&
-                (b - wordB).abs() <= 2) {
-              sawWordPill = true;
+            final bytes = byteData!.buffer.asUint8List();
+            final wordArgb = palette.word.toARGB32();
+            final wordR = (wordArgb >> 16) & 0xFF;
+            final wordG = (wordArgb >> 8) & 0xFF;
+            final wordB = wordArgb & 0xFF;
+            final inkArgb = palette.wordInk.toARGB32();
+            final inkR = (inkArgb >> 16) & 0xFF;
+            final inkG = (inkArgb >> 8) & 0xFF;
+            final inkB = inkArgb & 0xFF;
+
+            // Scan strictly INSIDE the active word's original glyph box
+            // (inset by 1 px horizontally from box.left/right, avoiding the
+            // outer 2 px pill margin).
+            var sawWordTintInsideGlyphBox = false;
+            var sawWordInkInsideGlyphBox = false;
+            for (final box in glyphBoxes) {
+              final x0 = (box.left + 1).floor().clamp(0, imgW - 1);
+              final x1 = (box.right - 1).floor().clamp(x0, imgW - 1);
+              final y0 = box.top.floor().clamp(0, imgH - 1);
+              final y1 = (box.bottom - 1).floor().clamp(y0, imgH - 1);
+              for (var y = y0; y <= y1; y++) {
+                for (var x = x0; x <= x1; x++) {
+                  final idx = (y * imgW + x) * 4;
+                  final r = bytes[idx];
+                  final g = bytes[idx + 1];
+                  final b = bytes[idx + 2];
+                  final a = bytes[idx + 3];
+                  if (a < 250) continue;
+                  if ((r - wordR).abs() <= 2 &&
+                      (g - wordG).abs() <= 2 &&
+                      (b - wordB).abs() <= 2) {
+                    sawWordTintInsideGlyphBox = true;
+                  }
+                  if ((r - inkR).abs() <= 2 &&
+                      (g - inkG).abs() <= 2 &&
+                      (b - inkB).abs() <= 2) {
+                    sawWordInkInsideGlyphBox = true;
+                  }
+                }
+              }
             }
-            if ((r - inkR).abs() <= 2 &&
-                (g - inkG).abs() <= 2 &&
-                (b - inkB).abs() <= 2) {
-              sawWordInk = true;
-            }
+            expect(
+              sawWordTintInsideGlyphBox,
+              isTrue,
+              reason:
+                  'Expected opaque word tint inside glyph box for ${custom.toStorageString()} overlap=${rangeHighlights.first.start}',
+            );
+            expect(
+              sawWordInkInsideGlyphBox,
+              isTrue,
+              reason:
+                  'Expected recolored wordInk glyph pixels inside glyph box for ${custom.toStorageString()} overlap=${rangeHighlights.first.start}',
+            );
+
+            // Advancing to the next word preserves the SelectableText element.
+            await tester.pumpWidget(
+              _wrapHarness(
+                ReaderParagraphRowTestHarness(
+                  text: 'Soft green grass.',
+                  wordCount: 3,
+                  readAlongMode: ReadAlongMode.word,
+                  highlight: const ReadAlongHighlight(
+                    segmentId: 'seg-1',
+                    wordIndex: 2,
+                    startWordIndex: 2,
+                    endWordIndex: 2,
+                  ),
+                  rangeHighlights: rangeHighlights,
+                  palette: palette,
+                  justify: false,
+                  indent: false,
+                ),
+                brightness: palette.isDark ? Brightness.dark : Brightness.light,
+              ),
+            );
+            await tester.pump();
+            expect(
+              identical(
+                selectableBefore,
+                tester.element(find.byType(SelectableText)),
+              ),
+              isTrue,
+            );
           }
-          expect(
-            sawWordPill,
-            isTrue,
-            reason: 'Expected opaque word tint pixels for ${custom.toStorageString()}',
-          );
-          expect(
-            sawWordInk,
-            isTrue,
-            reason: 'Expected recolored wordInk glyph pixels for ${custom.toStorageString()}',
-          );
-
-          // Advancing to the next word preserves the SelectableText element.
-          await tester.pumpWidget(
-            _wrapHarness(
-              ReaderParagraphRowTestHarness(
-                text: 'Soft green grass.',
-                wordCount: 3,
-                readAlongMode: ReadAlongMode.word,
-                highlight: const ReadAlongHighlight(
-                  segmentId: 'seg-1',
-                  wordIndex: 2,
-                  startWordIndex: 2,
-                  endWordIndex: 2,
-                ),
-                rangeHighlights: const [
-                  (start: 0, end: 4, color: HighlightColor.sage),
-                ],
-                palette: palette,
-                justify: false,
-                indent: false,
-              ),
-              brightness: palette.isDark ? Brightness.dark : Brightness.light,
-            ),
-          );
-          await tester.pump();
-          expect(
-            identical(
-              selectableBefore,
-              tester.element(find.byType(SelectableText)),
-            ),
-            isTrue,
-          );
         }
       },
     );
