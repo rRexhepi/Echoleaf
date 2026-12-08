@@ -1665,7 +1665,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _syncAnchorToSpokenWordIfPlaying() {
-    if (!_isActiveAudioBook || !_player.isPlaying || _tracker == null) return;
+    if (!_isActiveAudioBook ||
+        !_player.isPlaying ||
+        _tracker == null ||
+        _effectiveReadAlongMode == ReadAlongMode.off) return;
     if (_pageController.isUserInteracting || _isFollowHeldByUi) return;
     final suspendedUntil = _followSuspendedUntil;
     if (suspendedUntil != null && _now().isBefore(suspendedUntil)) return;

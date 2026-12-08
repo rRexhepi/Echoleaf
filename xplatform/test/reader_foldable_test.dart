@@ -1570,6 +1570,147 @@ void main() {
       );
     });
 
+    testWidgets('read along off preserves place through resize (single -> spread)', (tester) async {
+      final storage = _MemStorage();
+      final store = LibraryStore(storage: storage);
+      final player = _FakePlayer();
+      addTearDown(player.dispose);
+      final (:book, :alignment) = _makeTestBook(withAudio: true);
+      _registerReaderFixtureTearDown(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
+
+      await tester.binding.setSurfaceSize(const Size(360, 380));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final media = ValueNotifier<MediaQueryData>(
+        const MediaQueryData(size: Size(360, 380), displayFeatures: []),
+      );
+      addTearDown(media.dispose);
+
+      final navKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        ValueListenableBuilder<MediaQueryData>(
+          valueListenable: media,
+          builder: (_, mq, _) => MediaQuery(
+            data: mq,
+            child: MaterialApp(
+              navigatorKey: navKey,
+              theme: buildTheme(Brightness.light)
+                  .copyWith(platform: TargetPlatform.android),
+              home: Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () {
+                      navKey.currentState!.push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => ReaderScreen(
+                            store: store,
+                            book: book,
+                            player: player,
+                            initialAlignment: alignment,
+                            pageTurnMode: PageTurnMode.none,
+                            readAlongMode: ReadAlongMode.off,
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('Open Book'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Push ReaderScreen onto Navigator on cover screen (360x380).
+      await tester.tap(find.text('Open Book'));
+      await tester.pumpAndSettle();
+      expect(navKey.currentState!.canPop(), isTrue);
+      expect(tester.takeException(), isNull);
+      expect(tester.widget<CurlPageView>(find.byType(CurlPageView)).spread, isFalse);
+
+      // Verify ALPHA00 is visible at initial position.
+      final alpha00VisibleBefore = _visibleParagraphs(tester)
+          .any((p) => p.text.contains('ALPHA00'));
+      expect(alpha00VisibleBefore, isTrue, reason: 'ALPHA00 must be visible on initial single page');
+
+      // Advance audio narration deep into the book (ALPHA28, ~14.1s).
+      // Read-along is OFF, so the page must NOT follow the narration.
+      final seg1Words = tokenizeWords(book.segments.first.text);
+      final targetWordIdx = seg1Words.indexWhere((w) => w.startsWith('ALPHA28'));
+      expect(targetWordIdx, greaterThan(200));
+      final targetSeconds = targetWordIdx * 0.5 + 0.1;
+
+      player.emitNarration(playing: true, seconds: targetSeconds);
+      await tester.pumpAndSettle();
+      expect(player.isPlaying, isTrue);
+
+      // ALPHA28 must stay offscreen because read-along is off.
+      expect(
+        _visibleParagraphs(tester).any((p) => p.text.contains('ALPHA28')),
+        isFalse,
+        reason: 'ALPHA28 must stay offscreen when read-along is off',
+      );
+      // ALPHA00 must still be visible (anchor not overwritten).
+      expect(
+        _visibleParagraphs(tester).any((p) => p.text.contains('ALPHA00')),
+        isTrue,
+        reason: 'ALPHA00 must stay visible before resize',
+      );
+
+      // Resize from single page to spread: 360 -> 840 with vertical fold at x=420.
+      await tester.binding.setSurfaceSize(const Size(840, 900));
+      media.value = const MediaQueryData(
+        size: Size(840, 900),
+        displayFeatures: [
+          ui.DisplayFeature(
+            bounds: Rect.fromLTWH(420, 0, 0, 900),
+            type: ui.DisplayFeatureType.fold,
+            state: ui.DisplayFeatureState.postureFlat,
+          ),
+        ],
+      );
+      await tester.pumpAndSettle();
+
+      // Mode actually flipped to spread.
+      expect(
+        tester.widget<CurlPageView>(find.byType(CurlPageView)).spread,
+        isTrue,
+        reason: 'Must be in spread mode after resize',
+      );
+      // Playback continues.
+      expect(player.isPlaying, isTrue);
+      // ALPHA00 stays visible (anchor preserved through resize).
+      expect(
+        _visibleParagraphs(tester).any((p) => p.text.contains('ALPHA00')),
+        isTrue,
+        reason: 'ALPHA00 must stay visible after single->spread resize',
+      );
+      // ALPHA28 still offscreen (read-along never kicked in).
+      expect(
+        _visibleParagraphs(tester).any((p) => p.text.contains('ALPHA28')),
+        isFalse,
+        reason: 'ALPHA28 must stay offscreen after resize with read-along off',
+      );
+
+      // Back-navigation pops cleanly.
+      navKey.currentState!.pop();
+      await tester.pumpAndSettle();
+      expect(find.text('Open Book'), findsOneWidget);
+      await _unmountAndCleanUpReader(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
+    });
+
     testWidgets('no-feature regression: desktop 1280x800 spreads & phone 412x915 stays single with bottom sheet', (tester) async {
       final storage = _MemStorage();
       final store = LibraryStore(storage: storage);
