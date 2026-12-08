@@ -24,6 +24,14 @@ const kBrowseChaptersId = 'chapters';
 const kActionCycleSpeed = 'com.rexhep.inkandecho.action.CYCLE_SPEED';
 const kActionCycleSleep = 'com.rexhep.inkandecho.action.CYCLE_SLEEP';
 
+/// Internal MediaSession custom action used by the Android Continue Listening
+/// widget so the receiver awaits play/pause/skip + persistence completion
+/// before unbinding. Never exposed in `PlaybackState.controls`.
+const kActionWidgetCommand = 'com.rexhep.inkandecho.action.WIDGET_COMMAND';
+const kWidgetCommandToggle = 'toggle';
+const kWidgetCommandRewind = 'rewind';
+const kWidgetCommandForward = 'forward';
+
 /// Native Android drawable resource references owned by `xplatform/android`.
 const kCarIconRewind = 'drawable/ic_car_rewind';
 const kCarIconForward = 'drawable/ic_car_forward';
@@ -202,6 +210,9 @@ class EcholeafAudioHandler extends BaseAudioHandler {
   DateTime? _lastStoreBrowseRefreshAt;
   Timer? _storeBrowseRefreshTimer;
   bool _storeBrowseRefreshPending = false;
+  Future<bool>? _inFlightColdRecovery;
+  StoredBook? _cachedWidgetFallbackBook;
+  bool _widgetFallbackComputed = false;
   bool _disposed = false;
 
   EcholeafAudioHandler({
@@ -228,7 +239,7 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     _lastObservedCatalogRevision = coordinator.store.catalogRevision;
     _syncMetadata();
     _syncPlaybackState(force: true);
-    _syncWidget();
+    _syncWidget(refreshSelection: true);
     _captureBrowseSignatures();
   }
 
@@ -256,7 +267,7 @@ class EcholeafAudioHandler extends BaseAudioHandler {
   Future<void> notifyStartupReady() async {
     if (_disposed) return;
     _captureBrowseSignatures();
-    _syncWidget(refreshCoverStat: true);
+    _syncWidget(refreshSelection: true, refreshCoverStat: true);
     await _notifyParents(const [
       AudioService.browsableRootId,
       AudioService.recentRootId,
@@ -529,55 +540,107 @@ class EcholeafAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> play() async {
-    if (coordinator.hasAudio && coordinator.player.isReady) {
+    if (_inFlightColdRecovery != null) {
+      final ok = await _inFlightColdRecovery!;
+      if (ok && coordinator.hasAudio && !coordinator.player.isPlaying) {
+        coordinator.markMediaSessionActive();
+        await coordinator.play();
+        _syncPlaybackState(force: true);
+        _syncWidget();
+      }
+      return;
+    }
+    if (coordinator.isSwitching) return;
+    if (coordinator.hasAudio) {
       coordinator.markMediaSessionActive();
       await coordinator.play();
       _syncPlaybackState(force: true);
       _syncWidget();
       return;
     }
-    await coordinator.store.ensureLoaded();
-    final recent = coordinator.continueListeningBooks();
-    if (recent.isEmpty) {
-      _syncWidget();
-      return;
-    }
-    final ok = await coordinator.switchToBook(
-      recent.first,
-      autoPlay: true,
-      fromMediaSession: true,
-    );
-    if (!ok) {
-      _emitPlaybackError('Audiobook file missing');
-    } else {
-      _syncMetadata();
-      _syncPlaybackState(force: true);
-    }
-    _syncWidget(refreshCoverStat: true);
+    await _recoverLastBookCold(autoPlay: true);
   }
 
-  Future<bool> _ensureLoadedForColdTransport() async {
-    if (coordinator.hasAudio && coordinator.player.isReady) {
-      coordinator.markMediaSessionActive();
+  Future<bool> _recoverLastBookCold({required bool autoPlay}) async {
+    if (_inFlightColdRecovery != null) {
+      final ok = await _inFlightColdRecovery!;
+      if (ok &&
+          autoPlay &&
+          coordinator.hasAudio &&
+          !coordinator.player.isPlaying) {
+        coordinator.markMediaSessionActive();
+        await coordinator.play();
+        _syncPlaybackState(force: true);
+        _syncWidget();
+      }
+      return ok && coordinator.hasAudio;
+    }
+    if (coordinator.isSwitching) return false;
+
+    final task = () async {
+      await coordinator.store.ensureLoaded();
+      if (_disposed) return false;
+      if (coordinator.hasAudio) {
+        coordinator.markMediaSessionActive();
+        if (autoPlay && !coordinator.player.isPlaying) {
+          await coordinator.play();
+        }
+        _syncMetadata();
+        _syncPlaybackState(force: true);
+        _syncWidget(refreshSelection: true, refreshCoverStat: true);
+        return true;
+      }
+      if (coordinator.isSwitching) return false;
+      final recent = coordinator.continueListeningBooks();
+      if (recent.isEmpty) {
+        _syncWidget(refreshSelection: true);
+        return false;
+      }
+      final ok = await coordinator.switchToBook(
+        recent.first,
+        autoPlay: autoPlay,
+        fromMediaSession: true,
+      );
+      if (_disposed) return false;
+      if (!ok) {
+        if (!coordinator.isSwitching && !coordinator.hasAudio) {
+          _emitPlaybackError('Audiobook file missing');
+        }
+        _syncWidget(refreshSelection: true, refreshCoverStat: true);
+        return false;
+      }
+      _syncMetadata();
+      _syncPlaybackState(force: true);
+      _syncWidget(refreshSelection: true, refreshCoverStat: true);
       return true;
+    }();
+    _inFlightColdRecovery = task;
+    try {
+      return await task;
+    } finally {
+      if (identical(_inFlightColdRecovery, task)) {
+        _inFlightColdRecovery = null;
+      }
     }
-    await coordinator.store.ensureLoaded();
-    final recent = coordinator.continueListeningBooks();
-    if (recent.isEmpty) {
-      _syncWidget();
-      return false;
+  }
+
+  Future<void> _skipWithColdRecovery(Duration delta) async {
+    if (_inFlightColdRecovery != null) {
+      final ok = await _inFlightColdRecovery!;
+      if (!ok || !coordinator.hasAudio) return;
+    } else if (coordinator.isSwitching) {
+      return;
+    } else if (!coordinator.hasAudio) {
+      final ok = await _recoverLastBookCold(autoPlay: false);
+      if (!ok || !coordinator.hasAudio) return;
+    } else {
+      coordinator.markMediaSessionActive();
     }
-    final ok = await coordinator.switchToBook(
-      recent.first,
-      autoPlay: false,
-      fromMediaSession: true,
-    );
-    if (!ok) {
-      _emitPlaybackError('Audiobook file missing');
-      _syncWidget(refreshCoverStat: true);
-      return false;
-    }
-    return true;
+    await coordinator.skip(delta);
+    await coordinator.flushPendingPersistence();
+    _syncMetadata();
+    _syncPlaybackState(force: true);
+    _syncWidget();
   }
 
   @override
@@ -598,7 +661,7 @@ class EcholeafAudioHandler extends BaseAudioHandler {
         playing: false,
       ),
     );
-    _syncWidget(refreshCoverStat: true);
+    _syncWidget(refreshSelection: true, refreshCoverStat: true);
   }
 
   @override
@@ -610,22 +673,10 @@ class EcholeafAudioHandler extends BaseAudioHandler {
   }
 
   @override
-  Future<void> fastForward() async {
-    if (!await _ensureLoadedForColdTransport()) return;
-    await coordinator.skip(skipInterval);
-    _syncMetadata();
-    _syncPlaybackState(force: true);
-    _syncWidget();
-  }
+  Future<void> fastForward() => _skipWithColdRecovery(skipInterval);
 
   @override
-  Future<void> rewind() async {
-    if (!await _ensureLoadedForColdTransport()) return;
-    await coordinator.skip(-skipInterval);
-    _syncMetadata();
-    _syncPlaybackState(force: true);
-    _syncWidget();
-  }
+  Future<void> rewind() => _skipWithColdRecovery(-skipInterval);
 
   @override
   Future<void> skipToNext() async {
@@ -663,8 +714,60 @@ class EcholeafAudioHandler extends BaseAudioHandler {
         final next = coordinator.cycleSleepTimer();
         _syncPlaybackState(force: true);
         return next?.inSeconds;
+      case kActionWidgetCommand:
+        final command = extras?['command'] as String?;
+        final token = extras?['token'] as String?;
+        await _handleWidgetCommand(command, token: token);
+        return true;
       default:
         return null;
+    }
+  }
+
+  Future<void> _handleWidgetCommand(String? command, {String? token}) async {
+    try {
+      switch (command) {
+        case kWidgetCommandToggle:
+          if (coordinator.player.isPlaying) {
+            await pause();
+          } else {
+            await play();
+            await _waitForPlayingState();
+          }
+        case kWidgetCommandRewind:
+          await rewind();
+        case kWidgetCommandForward:
+          await fastForward();
+      }
+      await coordinator.flushPendingPersistence();
+      await coordinator.store.flushPendingWrites();
+      _syncWidget(refreshSelection: true, force: true);
+      await flushWidgetSync();
+    } finally {
+      if (token != null && token.isNotEmpty) {
+        await _widgetSync.acknowledgeCommand(token);
+      }
+    }
+  }
+
+  Future<void> _waitForPlayingState({
+    Duration timeout = const Duration(seconds: 2),
+  }) async {
+    if (_disposed || !coordinator.hasAudio || coordinator.player.isPlaying) {
+      return;
+    }
+    final completer = Completer<void>();
+    void listener() {
+      if (_disposed || !coordinator.hasAudio || coordinator.player.isPlaying) {
+        if (!completer.isCompleted) completer.complete();
+      }
+    }
+
+    coordinator.player.addListener(listener);
+    try {
+      await completer.future.timeout(timeout, onTimeout: () {});
+    } finally {
+      coordinator.player.removeListener(listener);
     }
   }
 
@@ -691,7 +794,10 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     }
     _syncMetadata(refreshCoverStat: ownershipChanged);
     _syncPlaybackState(force: false);
-    _syncWidget(refreshCoverStat: ownershipChanged);
+    _syncWidget(
+      refreshSelection: ownershipChanged,
+      refreshCoverStat: ownershipChanged,
+    );
     if (ownershipChanged) {
       _notifyChangedBrowseParents(includeLibrary: false);
     }
@@ -734,23 +840,36 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     _invalidateCoverCache();
     _widgetSync.invalidateCoverCache();
     _syncMetadata(refreshCoverStat: true);
-    _syncWidget(refreshCoverStat: true);
+    _syncWidget(refreshSelection: true, refreshCoverStat: true);
     _notifyChangedBrowseParents(includeLibrary: true);
   }
 
-  StoredBook? _bookForWidget() {
+  StoredBook? _bookForWidget({required bool refreshSelection}) {
     final loaded = coordinator.loadedBook;
-    if (loaded != null && coordinator.hasExistingAudioFile(loaded)) {
-      return loaded;
+    if (loaded != null) {
+      if (!refreshSelection) return loaded;
+      if (coordinator.hasExistingAudioFile(loaded)) {
+        return loaded;
+      }
     }
-    final recent = coordinator.continueListeningBooks();
-    return recent.isNotEmpty ? recent.first : null;
+    if (refreshSelection || !_widgetFallbackComputed) {
+      final recent = coordinator.continueListeningBooks();
+      _cachedWidgetFallbackBook = recent.isNotEmpty ? recent.first : null;
+      _widgetFallbackComputed = true;
+    }
+    final cached = _cachedWidgetFallbackBook;
+    if (cached == null) return null;
+    return coordinator.store.bookById(cached.id) ?? cached;
   }
 
-  void _syncWidget({bool refreshCoverStat = false}) {
+  void _syncWidget({
+    bool refreshSelection = false,
+    bool refreshCoverStat = false,
+    bool force = false,
+  }) {
     if (_disposed || !_isAndroid) return;
     if (!coordinator.hasAudio && !coordinator.store.isLoaded) return;
-    final book = _bookForWidget();
+    final book = _bookForWidget(refreshSelection: refreshSelection);
     final isLoadedBook = book != null && coordinator.loadedBookId == book.id;
     final chapterTitle = isLoadedBook
         ? coordinator.currentChapter()?.title
@@ -762,7 +881,7 @@ class EcholeafAudioHandler extends BaseAudioHandler {
       isPlaying: isPlaying,
       refreshCoverStat: refreshCoverStat,
     );
-    unawaited(_widgetSync.sync(snapshot));
+    unawaited(_widgetSync.sync(snapshot, force: force));
   }
 
   void _invalidateCoverCache() {

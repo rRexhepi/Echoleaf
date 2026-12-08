@@ -5,7 +5,7 @@
     android:initialLayout="@layout/widget_continue_listening"
     android:minHeight="110dp"
     android:minResizeHeight="100dp"
-    android:minResizeWidth="180dp"
+    android:minResizeWidth="230dp"
     android:minWidth="250dp"
     android:previewLayout="@layout/widget_continue_listening"
     android:resizeMode="horizontal|vertical"

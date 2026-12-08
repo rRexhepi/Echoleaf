@@ -8,7 +8,7 @@ import 'package:home_widget/home_widget.dart';
 import '../persistence/library_storage.dart';
 
 /// Shared key and Android provider constants between Dart and
-/// `ContinueListeningWidgetProvider.kt`.
+/// `ContinueListeningWidgetProvider.kt` / `ContinueListeningWidgetActionReceiver.kt`.
 abstract final class ContinueListeningWidgetKeys {
   static const androidProviderName = 'ContinueListeningWidgetProvider';
   static const bookId = 'book_id';
@@ -17,6 +17,7 @@ abstract final class ContinueListeningWidgetKeys {
   static const coverPath = 'cover_path';
   static const isPlaying = 'is_playing';
   static const hasBook = 'has_book';
+  static const lastCommandToken = 'last_command_token';
 }
 
 /// Safe public metadata snapshot rendered by the Android Continue Listening
@@ -74,7 +75,8 @@ class ContinueListeningWidgetSnapshot {
 }
 
 /// Platform storage abstraction over `home_widget` so Dart unit tests can
-/// verify exact key writes and refresh ordering without a native channel.
+/// verify exact key writes, retry behavior, and command acknowledgements
+/// without a native channel.
 abstract interface class ContinueListeningWidgetStore {
   Future<void> saveData<T>(String key, T? value);
   Future<void> updateWidget();
@@ -189,7 +191,7 @@ class ContinueListeningWidgetSync {
   }
 
   /// Schedules a serialized update if [snapshot] differs from the last queued
-  /// or written state (or when [force] is true).
+  /// or successfully written state (or when [force] is true).
   Future<void> sync(
     ContinueListeningWidgetSnapshot snapshot, {
     bool force = false,
@@ -204,14 +206,35 @@ class ContinueListeningWidgetSync {
     return _inFlight!;
   }
 
+  /// Writes [token] to `HomeWidgetPreferences` so `ContinueListeningWidgetActionReceiver`
+  /// receives an explicit completion signal after playback/seek and persistence
+  /// have finished.
+  Future<void> acknowledgeCommand(String token) async {
+    if (!isAndroid || _disposed || token.isEmpty) return;
+    try {
+      await _store.saveData<String>(
+        ContinueListeningWidgetKeys.lastCommandToken,
+        token,
+      );
+    } on MissingPluginException {
+      // Headless unit tests or non-Android runtimes without plugin bindings.
+    } on PlatformException catch (e) {
+      debugPrint('ContinueListeningWidgetSync ack failed: $e');
+    } catch (e) {
+      debugPrint('ContinueListeningWidgetSync ack unexpected error: $e');
+    }
+  }
+
   Future<void> _drain() async {
     try {
       while (!_disposed && _pending != null) {
         final next = _pending!;
         _pending = null;
         _writing = next;
-        await _writeSnapshot(next);
-        _lastSynced = next;
+        final ok = await _writeSnapshot(next);
+        if (ok) {
+          _lastSynced = next;
+        }
         _writing = null;
       }
     } finally {
@@ -223,7 +246,7 @@ class ContinueListeningWidgetSync {
     }
   }
 
-  Future<void> _writeSnapshot(ContinueListeningWidgetSnapshot snapshot) async {
+  Future<bool> _writeSnapshot(ContinueListeningWidgetSnapshot snapshot) async {
     try {
       await _store.saveData<bool>(
         ContinueListeningWidgetKeys.hasBook,
@@ -250,12 +273,16 @@ class ContinueListeningWidgetSync {
         snapshot.isPlaying,
       );
       await _store.updateWidget();
+      return true;
     } on MissingPluginException {
       // Headless unit tests or non-Android runtimes without plugin bindings.
+      return false;
     } on PlatformException catch (e) {
       debugPrint('ContinueListeningWidgetSync failed: $e');
+      return false;
     } catch (e) {
       debugPrint('ContinueListeningWidgetSync unexpected error: $e');
+      return false;
     }
   }
 

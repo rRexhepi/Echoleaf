@@ -5,14 +5,18 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.support.v4.media.MediaBrowserCompat
 import android.support.v4.media.session.MediaControllerCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
 import com.ryanheise.audioservice.AudioService
 import es.antonborri.home_widget.HomeWidgetPlugin
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Non-exported broadcast receiver that dispatches widget play/pause and 15s
@@ -20,46 +24,65 @@ import es.antonborri.home_widget.HomeWidgetPlugin
  *
  * Uses [MediaBrowserCompat] binding rather than `startForegroundService` so
  * paused and cold-start `-15s`/`+15s` skips never violate Android's
- * foreground-service contract, while still booting the single shared
- * `audio_service_engine` and waiting until Dart's `EcholeafAudioHandler` is
- * ready before issuing the transport command.
+ * foreground-service contract, while keeping [AudioService] bound until Dart's
+ * `EcholeafAudioHandler` acknowledges command completion (after load, seek/play,
+ * disk persistence flush, and widget update) via `HomeWidgetPreferences`.
  */
 class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
-        val action = intent?.action ?: return
-        if (action !in SUPPORTED_ACTIONS) return
+        val command = when (intent?.action) {
+            ACTION_TOGGLE_PLAY_PAUSE -> COMMAND_TOGGLE
+            ACTION_REWIND_15S -> COMMAND_REWIND
+            ACTION_FORWARD_15S -> COMMAND_FORWARD
+            else -> return
+        }
 
         val pendingResult = goAsync()
+        val token = "${SystemClock.elapsedRealtimeNanos()}_${tokenCounter.incrementAndGet()}"
         WidgetMediaDispatcher(
             appContext = context.applicationContext,
-            action = action,
+            command = command,
+            token = token,
             pendingResult = pendingResult,
         ).start()
     }
 
     private class WidgetMediaDispatcher(
         private val appContext: Context,
-        private val action: String,
+        private val command: String,
+        private val token: String,
         private val pendingResult: PendingResult,
     ) {
         private val mainHandler = Handler(Looper.getMainLooper())
+        private val widgetPrefs = HomeWidgetPlugin.getData(appContext)
         private var mediaBrowser: MediaBrowserCompat? = null
-        private var mediaController: MediaControllerCompat? = null
-        private var controllerCallback: MediaControllerCompat.Callback? = null
+        private var prefListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
         private var finished = false
         private var dispatched = false
         private var readinessRetries = 0
 
         private val overallTimeout = Runnable {
-            Log.w(TAG, "Timed out dispatching widget action: $action")
+            Log.w(TAG, "Timed out awaiting completion for widget command=$command token=$token")
             finish()
         }
 
-        private val finishAfterDispatch = Runnable { finish() }
-
         fun start() {
             mainHandler.postDelayed(overallTimeout, OVERALL_TIMEOUT_MS)
+
+            // Hold a strong reference (SharedPreferences uses a WeakHashMap)
+            // and finish only when Dart writes the exact completion token.
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+                if (!finished &&
+                    key == ContinueListeningWidgetProvider.KEY_LAST_COMMAND_TOKEN &&
+                    prefs.getString(key, null) == token
+                ) {
+                    finish()
+                }
+            }
+            prefListener = listener
+            widgetPrefs.registerOnSharedPreferenceChangeListener(listener)
+
             val browser = MediaBrowserCompat(
                 appContext,
                 ComponentName(appContext, AudioService::class.java),
@@ -73,7 +96,7 @@ class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
                     }
 
                     override fun onConnectionFailed() {
-                        Log.w(TAG, "Failed to bind AudioService for widget action: $action")
+                        Log.w(TAG, "Failed to bind AudioService for widget command=$command")
                         finish()
                     }
                 },
@@ -83,7 +106,7 @@ class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
             try {
                 browser.connect()
             } catch (e: RuntimeException) {
-                Log.w(TAG, "Exception binding AudioService for widget action: $action", e)
+                Log.w(TAG, "Exception binding AudioService for widget command=$command", e)
                 finish()
             }
         }
@@ -94,11 +117,10 @@ class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
             val controller = try {
                 MediaControllerCompat(appContext, browser.sessionToken)
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to create MediaControllerCompat for $action", e)
+                Log.w(TAG, "Failed to create MediaControllerCompat for $command", e)
                 finish()
                 return
             }
-            mediaController = controller
 
             val state = controller.playbackState?.state ?: PlaybackStateCompat.STATE_NONE
             val serviceWarmWithState =
@@ -108,7 +130,7 @@ class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
                     state == PlaybackStateCompat.STATE_CONNECTING
 
             if (serviceWarmWithState) {
-                dispatchTransportCommand(controller, state, wasCold = false)
+                dispatchWidgetCommand(controller)
             } else {
                 // Service may be cold-starting, recovering after onDestroy
                 // (where AudioServicePlugin's static flutterReady flag remains
@@ -134,14 +156,10 @@ class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
                         safeUnsubscribe(browser)
                         if (finished || dispatched) return
                         if (children.isEmpty()) {
-                            // AudioService.onLoadChildren returns an empty list
-                            // when listener == null before plugin attach.
                             scheduleReadinessRetry(controller)
                             return
                         }
-                        val currentState =
-                            controller.playbackState?.state ?: PlaybackStateCompat.STATE_NONE
-                        dispatchTransportCommand(controller, currentState, wasCold = true)
+                        dispatchWidgetCommand(controller)
                     }
 
                     override fun onError(parentId: String) {
@@ -155,7 +173,7 @@ class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
 
         private fun scheduleReadinessRetry(controller: MediaControllerCompat) {
             if (readinessRetries >= MAX_READINESS_RETRIES) {
-                Log.w(TAG, "Audio handler not ready after $readinessRetries retries for $action")
+                Log.w(TAG, "Audio handler not ready after $readinessRetries retries for $command")
                 finish()
                 return
             }
@@ -166,44 +184,15 @@ class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
             )
         }
 
-        private fun dispatchTransportCommand(
-            controller: MediaControllerCompat,
-            state: Int,
-            wasCold: Boolean,
-        ) {
+        private fun dispatchWidgetCommand(controller: MediaControllerCompat) {
             if (finished || dispatched) return
             dispatched = true
 
-            val callback = object : MediaControllerCompat.Callback() {
-                override fun onPlaybackStateChanged(newState: PlaybackStateCompat?) {
-                    if (finished) return
-                    mainHandler.removeCallbacks(finishAfterDispatch)
-                    mainHandler.postDelayed(finishAfterDispatch, POST_STATE_GRACE_MS)
-                }
+            val extras = Bundle().apply {
+                putString(EXTRA_COMMAND, command)
+                putString(EXTRA_TOKEN, token)
             }
-            controllerCallback = callback
-            controller.registerCallback(callback, mainHandler)
-
-            val controls = controller.transportControls
-            when (action) {
-                ACTION_TOGGLE_PLAY_PAUSE -> {
-                    val wasPlaying = HomeWidgetPlugin.getData(appContext)
-                        .getBoolean(ContinueListeningWidgetProvider.KEY_IS_PLAYING, false)
-                    val shouldPause =
-                        state == PlaybackStateCompat.STATE_PLAYING ||
-                            (state == PlaybackStateCompat.STATE_BUFFERING && wasPlaying)
-                    if (shouldPause) {
-                        controls.pause()
-                    } else {
-                        controls.play()
-                    }
-                }
-                ACTION_REWIND_15S -> controls.rewind()
-                ACTION_FORWARD_15S -> controls.fastForward()
-            }
-
-            val settleMs = if (wasCold) COLD_SETTLE_TIMEOUT_MS else WARM_SETTLE_TIMEOUT_MS
-            mainHandler.postDelayed(finishAfterDispatch, settleMs)
+            controller.transportControls.sendCustomAction(ACTION_WIDGET_COMMAND, extras)
         }
 
         private fun safeUnsubscribe(browser: MediaBrowserCompat) {
@@ -217,21 +206,21 @@ class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
             if (finished) return
             finished = true
             mainHandler.removeCallbacksAndMessages(null)
-            try {
-                controllerCallback?.let { cb ->
-                    mediaController?.unregisterCallback(cb)
+
+            prefListener?.let { listener ->
+                try {
+                    widgetPrefs.unregisterOnSharedPreferenceChangeListener(listener)
+                } catch (_: RuntimeException) {
                 }
-            } catch (_: RuntimeException) {
             }
-            controllerCallback = null
-            mediaController = null
+            prefListener = null
 
             mediaBrowser?.let { browser ->
                 safeUnsubscribe(browser)
+                // Always disconnect unconditionally so a pending binding is
+                // released even if the timeout fires before onConnected().
                 try {
-                    if (browser.isConnected) {
-                        browser.disconnect()
-                    }
+                    browser.disconnect()
                 } catch (_: RuntimeException) {
                 }
             }
@@ -253,22 +242,22 @@ class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
         const val ACTION_REWIND_15S = "com.rexhep.inkandecho.widget.ACTION_REWIND_15S"
         const val ACTION_FORWARD_15S = "com.rexhep.inkandecho.widget.ACTION_FORWARD_15S"
 
-        private val SUPPORTED_ACTIONS = setOf(
-            ACTION_TOGGLE_PLAY_PAUSE,
-            ACTION_REWIND_15S,
-            ACTION_FORWARD_15S,
-        )
+        private const val ACTION_WIDGET_COMMAND = "com.rexhep.inkandecho.action.WIDGET_COMMAND"
+        private const val EXTRA_COMMAND = "command"
+        private const val EXTRA_TOKEN = "token"
+        private const val COMMAND_TOGGLE = "toggle"
+        private const val COMMAND_REWIND = "rewind"
+        private const val COMMAND_FORWARD = "forward"
 
         private const val REQ_TOGGLE = 4101
         private const val REQ_REWIND = 4102
         private const val REQ_FORWARD = 4103
 
-        private const val OVERALL_TIMEOUT_MS = 7500L
+        private const val OVERALL_TIMEOUT_MS = 8500L
         private const val READINESS_RETRY_DELAY_MS = 150L
         private const val MAX_READINESS_RETRIES = 25
-        private const val WARM_SETTLE_TIMEOUT_MS = 600L
-        private const val COLD_SETTLE_TIMEOUT_MS = 2500L
-        private const val POST_STATE_GRACE_MS = 150L
+
+        private val tokenCounter = AtomicLong(0)
 
         fun buildPendingIntent(context: Context, action: String): PendingIntent {
             val intent = Intent(context, ContinueListeningWidgetActionReceiver::class.java).apply {

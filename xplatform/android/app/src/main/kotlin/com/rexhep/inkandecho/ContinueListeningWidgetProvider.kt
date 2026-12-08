@@ -2,6 +2,7 @@ package com.rexhep.inkandecho
 
 import android.appwidget.AppWidgetManager
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -29,6 +30,13 @@ import kotlin.math.roundToInt
  * existing `audio_service` MediaSession without creating a second coordinator.
  */
 class ContinueListeningWidgetProvider : HomeWidgetProvider() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.getBooleanExtra(HomeWidgetPlugin.TRIGGERED_FROM_HOME_WIDGET, false)) {
+            hasLiveSessionUpdate = true
+        }
+        super.onReceive(context, intent)
+    }
 
     override fun onUpdate(
         context: Context,
@@ -61,7 +69,8 @@ class ContinueListeningWidgetProvider : HomeWidgetProvider() {
         options: Bundle?,
     ): RemoteViews {
         val minHeightDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) ?: 0
-        val layoutRes = if (minHeightDp >= TALL_LAYOUT_MIN_HEIGHT_DP) {
+        val useTallLayout = minHeightDp >= TALL_LAYOUT_MIN_HEIGHT_DP
+        val layoutRes = if (useTallLayout) {
             R.layout.widget_continue_listening_tall
         } else {
             R.layout.widget_continue_listening
@@ -71,7 +80,9 @@ class ContinueListeningWidgetProvider : HomeWidgetProvider() {
         val title = widgetData.getString(KEY_TITLE, null)?.trim().orEmpty()
         val subtitle = widgetData.getString(KEY_SUBTITLE, null)?.trim().orEmpty()
         val coverPath = widgetData.getString(KEY_COVER_PATH, null)
-        val isPlaying = widgetData.getBoolean(KEY_IS_PLAYING, false)
+        // Only trust stored `is_playing` when this process has received a live
+        // update from Dart; after process death or reboot, show paused/Play.
+        val isPlaying = hasLiveSessionUpdate && widgetData.getBoolean(KEY_IS_PLAYING, false)
         val hasBook = hasBookFlag && title.isNotEmpty()
 
         val launchAppIntent = HomeWidgetLaunchIntent.getActivity(
@@ -85,12 +96,14 @@ class ContinueListeningWidgetProvider : HomeWidgetProvider() {
         views.setOnClickPendingIntent(R.id.widget_cover_container, launchAppIntent)
 
         if (hasBook) {
-            val statusRes = if (isPlaying) {
-                R.string.widget_status_now_playing
-            } else {
-                R.string.widget_status_continue_listening
+            if (useTallLayout) {
+                val statusRes = if (isPlaying) {
+                    R.string.widget_status_now_playing
+                } else {
+                    R.string.widget_status_continue_listening
+                }
+                views.setTextViewText(R.id.widget_status, context.getString(statusRes))
             }
-            views.setTextViewText(R.id.widget_status, context.getString(statusRes))
             views.setTextViewText(R.id.widget_title, title)
             if (subtitle.isNotEmpty()) {
                 views.setTextViewText(R.id.widget_subtitle, subtitle)
@@ -99,10 +112,12 @@ class ContinueListeningWidgetProvider : HomeWidgetProvider() {
                 views.setViewVisibility(R.id.widget_subtitle, View.GONE)
             }
         } else {
-            views.setTextViewText(
-                R.id.widget_status,
-                context.getString(R.string.widget_status_continue_listening),
-            )
+            if (useTallLayout) {
+                views.setTextViewText(
+                    R.id.widget_status,
+                    context.getString(R.string.widget_status_continue_listening),
+                )
+            }
             views.setTextViewText(
                 R.id.widget_title,
                 context.getString(R.string.widget_empty_title),
@@ -254,8 +269,14 @@ class ContinueListeningWidgetProvider : HomeWidgetProvider() {
         const val KEY_COVER_PATH = "cover_path"
         const val KEY_IS_PLAYING = "is_playing"
         const val KEY_HAS_BOOK = "has_book"
+        const val KEY_LAST_COMMAND_TOKEN = "last_command_token"
 
-        private const val TALL_LAYOUT_MIN_HEIGHT_DP = 220
+        // Matches widget_continue_listening_tall.xml worst-case vertical budget (~261dp)
+        // with headroom while still activating on Flip Flex Window (~339dp) and tall 4x4 grids.
+        private const val TALL_LAYOUT_MIN_HEIGHT_DP = 270
         private const val COVER_MAX_PX = 256
+
+        @Volatile
+        private var hasLiveSessionUpdate = false
     }
 }

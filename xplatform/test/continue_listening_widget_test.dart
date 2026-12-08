@@ -26,6 +26,8 @@ class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   String? _currentPath;
   Duration? _sleepRemaining;
   bool _hasSleepTimer = false;
+  Completer<void>? pendingLoadGate;
+  Completer<void>? pendingPlayGate;
   final _readAlong = StreamController<Duration>.broadcast(sync: true);
 
   @override
@@ -71,8 +73,21 @@ class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   }) async {
     _currentPath = path;
     _position = Duration.zero;
+    _ready = false;
+    _processingState = ja.ProcessingState.loading;
+    notifyListeners();
+    final gate = pendingLoadGate;
+    if (gate != null) {
+      pendingLoadGate = null;
+      await gate.future;
+    }
     _ready = true;
     _processingState = ja.ProcessingState.ready;
+    notifyListeners();
+  }
+
+  void setReadyForTest(bool value) {
+    _ready = value;
     notifyListeners();
   }
 
@@ -82,6 +97,20 @@ class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
 
   @override
   Future<void> play() async {
+    final gate = pendingPlayGate;
+    if (gate != null) {
+      pendingPlayGate = null;
+      // Mirrors mobile just_audio: play() returns promptly while ExoPlayer
+      // flips playing=true asynchronously.
+      unawaited(
+        gate.future.then((_) {
+          _playing = true;
+          _processingState = ja.ProcessingState.ready;
+          notifyListeners();
+        }),
+      );
+      return;
+    }
     _playing = true;
     _processingState = ja.ProcessingState.ready;
     notifyListeners();
@@ -148,6 +177,7 @@ class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
 class _RecordingWidgetStore implements ContinueListeningWidgetStore {
   final Map<String, Object?> data = {};
   final List<Map<String, Object?>> updates = [];
+  final List<String> events = [];
   Completer<void>? gate;
   Object? errorToThrow;
 
@@ -158,12 +188,14 @@ class _RecordingWidgetStore implements ContinueListeningWidgetStore {
       await gate!.future;
     }
     data[key] = value;
+    events.add('save:$key=$value');
   }
 
   @override
   Future<void> updateWidget() async {
     if (errorToThrow != null) throw errorToThrow!;
     updates.add(Map<String, Object?>.from(data));
+    events.add('update');
   }
 }
 
@@ -647,6 +679,404 @@ void main() {
         );
       },
     );
+
+    test(
+      'failed widget publish is not recorded as synced and retries cleanly for the same snapshot',
+      () async {
+        final widgetStore = _RecordingWidgetStore()
+          ..errorToThrow = PlatformException(code: 'IO', message: 'transient');
+        final sync = ContinueListeningWidgetSync(
+          isAndroid: true,
+          store: widgetStore,
+        );
+        const snapshot = ContinueListeningWidgetSnapshot(
+          bookId: 'b_retry',
+          title: 'Retry Book',
+          subtitle: 'Author',
+          isPlaying: true,
+        );
+
+        await sync.sync(snapshot);
+        expect(widgetStore.updates, isEmpty);
+
+        // Once the error clears, syncing the EXACT SAME snapshot must retry.
+        widgetStore.errorToThrow = null;
+        await sync.sync(snapshot);
+        expect(widgetStore.updates, hasLength(1));
+        expect(
+          widgetStore.updates.single[ContinueListeningWidgetKeys.title],
+          'Retry Book',
+        );
+      },
+    );
+
+    test(
+      'cold widget command acknowledges token only after slow load, skip/play, disk persistence, and widget update',
+      () async {
+        await _seedBook(
+          storage,
+          id: 'slow_book',
+          title: 'Long M4B',
+          author: 'Author L',
+          lastPlayedAt: DateTime.utc(2026, 12, 7, 13),
+          currentAudioSeconds: 120.0,
+        );
+
+        // 1. Cold rewind with gated loadFile: ack arrives ONLY after seek + disk save + widget update.
+        {
+          final store = LibraryStore(storage: storage);
+          final player = _FakePlayer();
+          final loadGate = Completer<void>();
+          player.pendingLoadGate = loadGate;
+          final coordinator = AudioCoordinator(
+            store: store,
+            player: player,
+            chapterLoader: AudiobookChapterLoader(
+              storage: storage,
+              readEmbedded: null,
+            ),
+          );
+          final widgetStore = _RecordingWidgetStore();
+          final handler = EcholeafAudioHandler(
+            coordinator: coordinator,
+            isAndroid: true,
+            onNotifyChildrenChanged: (_) async {},
+            widgetSync: ContinueListeningWidgetSync(
+              isAndroid: true,
+              store: widgetStore,
+            ),
+          );
+          addTearDown(() async {
+            await handler.dispose();
+            coordinator.dispose();
+            store.dispose();
+          });
+
+          final cmdFuture = handler.customAction(kActionWidgetCommand, const {
+            'command': kWidgetCommandRewind,
+            'token': 'tok_rewind_1',
+          });
+          // Let store.ensureLoaded() finish and reach gated loadFile().
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          expect(
+            widgetStore.data[ContinueListeningWidgetKeys.lastCommandToken],
+            isNull,
+          );
+
+          loadGate.complete();
+          await cmdFuture;
+
+          // Disk persistence must ALREADY be flushed before customAction returned.
+          final persisted = await storage.find('slow_book');
+          expect(persisted?.currentAudioSeconds, closeTo(105.0, 0.1));
+          expect(player.isPlaying, isFalse);
+          expect(
+            widgetStore.data[ContinueListeningWidgetKeys.lastCommandToken],
+            'tok_rewind_1',
+          );
+          // Token ack must be strictly after the widget update.
+          final lastUpdateIdx = widgetStore.events.lastIndexOf('update');
+          final ackIdx = widgetStore.events.indexOf(
+            'save:${ContinueListeningWidgetKeys.lastCommandToken}=tok_rewind_1',
+          );
+          expect(lastUpdateIdx, greaterThanOrEqualTo(0));
+          expect(ackIdx, greaterThan(lastUpdateIdx));
+          // Internal command must never leak into MediaSession controls.
+          expect(
+            handler.playbackState.value.controls
+                .where((c) => c.customAction?.name == kActionWidgetCommand),
+            isEmpty,
+          );
+        }
+
+        // 2. Cold play with async ExoPlayer playing transition waits until isPlaying==true before ack.
+        {
+          final store = LibraryStore(storage: storage);
+          final player = _FakePlayer();
+          final playGate = Completer<void>();
+          player.pendingPlayGate = playGate;
+          final coordinator = AudioCoordinator(
+            store: store,
+            player: player,
+            chapterLoader: AudiobookChapterLoader(
+              storage: storage,
+              readEmbedded: null,
+            ),
+          );
+          final widgetStore = _RecordingWidgetStore();
+          final handler = EcholeafAudioHandler(
+            coordinator: coordinator,
+            isAndroid: true,
+            onNotifyChildrenChanged: (_) async {},
+            widgetSync: ContinueListeningWidgetSync(
+              isAndroid: true,
+              store: widgetStore,
+            ),
+          );
+          addTearDown(() async {
+            await handler.dispose();
+            coordinator.dispose();
+            store.dispose();
+          });
+
+          final cmdFuture = handler.customAction(kActionWidgetCommand, const {
+            'command': kWidgetCommandToggle,
+            'token': 'tok_play_1',
+          });
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          expect(player.isPlaying, isFalse);
+          expect(
+            widgetStore.data[ContinueListeningWidgetKeys.lastCommandToken],
+            isNull,
+          );
+
+          playGate.complete();
+          await cmdFuture;
+
+          expect(player.isPlaying, isTrue);
+          expect(
+            widgetStore.updates.last[ContinueListeningWidgetKeys.isPlaying],
+            isTrue,
+          );
+          expect(
+            widgetStore.data[ContinueListeningWidgetKeys.lastCommandToken],
+            'tok_play_1',
+          );
+        }
+
+        // 3. Empty library still acknowledges token in finally so receiver finishes promptly.
+        {
+          final emptyDir = await Directory.systemTemp.createTemp(
+            'echoleaf_widget_empty_',
+          );
+          addTearDown(() async {
+            if (emptyDir.existsSync()) await emptyDir.delete(recursive: true);
+          });
+          final emptyStore = LibraryStore(
+            storage: LibraryStorage(root: emptyDir),
+          );
+          final emptyCoord = AudioCoordinator(
+            store: emptyStore,
+            player: _FakePlayer(),
+          );
+          final widgetStore = _RecordingWidgetStore();
+          final emptyHandler = EcholeafAudioHandler(
+            coordinator: emptyCoord,
+            isAndroid: true,
+            onNotifyChildrenChanged: (_) async {},
+            widgetSync: ContinueListeningWidgetSync(
+              isAndroid: true,
+              store: widgetStore,
+            ),
+          );
+          addTearDown(() async {
+            await emptyHandler.dispose();
+            emptyCoord.dispose();
+            emptyStore.dispose();
+          });
+
+          await emptyHandler.customAction(kActionWidgetCommand, const {
+            'command': kWidgetCommandToggle,
+            'token': 'tok_empty',
+          });
+          expect(
+            widgetStore.data[ContinueListeningWidgetKeys.lastCommandToken],
+            'tok_empty',
+          );
+        }
+      },
+    );
+
+    test(
+      'preserves loaded and in-flight book ownership and serializes concurrent cold taps without false errors',
+      () async {
+        await _seedBook(
+          storage,
+          id: 'book_old',
+          title: 'Older Recent Book',
+          author: 'Author A',
+          lastPlayedAt: DateTime.utc(2026, 12, 7, 10),
+          currentAudioSeconds: 50.0,
+        );
+        final bookNew = await _seedBook(
+          storage,
+          id: 'book_new',
+          title: 'Newly Opening Book',
+          author: 'Author B',
+        );
+
+        // 1. Tap while Book B is still loading (isSwitching==true) must NOT jump to Book A.
+        {
+          final store = LibraryStore(storage: storage);
+          await store.load();
+          final player = _FakePlayer();
+          final loadGate = Completer<void>();
+          player.pendingLoadGate = loadGate;
+          final coordinator = AudioCoordinator(
+            store: store,
+            player: player,
+            chapterLoader: AudiobookChapterLoader(
+              storage: storage,
+              readEmbedded: null,
+            ),
+          );
+          final handler = EcholeafAudioHandler(
+            coordinator: coordinator,
+            isAndroid: true,
+            onNotifyChildrenChanged: (_) async {},
+            widgetSync: ContinueListeningWidgetSync(
+              isAndroid: true,
+              store: _RecordingWidgetStore(),
+            ),
+          );
+          addTearDown(() async {
+            await coordinator.flushPendingPersistence();
+            await handler.dispose();
+            coordinator.dispose();
+            store.dispose();
+          });
+
+          final openB = coordinator.switchToBook(bookNew, autoPlay: true);
+          await Future<void>.delayed(Duration.zero);
+          expect(coordinator.isSwitching, isTrue);
+
+          // Remote play/skip while Book B loads must not cancel Book B or jump to book_old.
+          await handler.play();
+          await handler.fastForward();
+          await handler.rewind();
+
+          loadGate.complete();
+          expect(await openB, isTrue);
+          expect(coordinator.loadedBookId, 'book_new');
+          expect(player.isPlaying, isTrue);
+
+          // Even if player.isReady momentarily drops while book_new is loaded,
+          // play() stays on book_new instead of jumping to book_old.
+          await handler.pause();
+          player.setReadyForTest(false);
+          await handler.play();
+          expect(coordinator.loadedBookId, 'book_new');
+          expect(player.isPlaying, isTrue);
+        }
+
+        // 2. Concurrent cold play + fastForward share one recovery without cancelling autoplay or reporting missing file.
+        {
+          final coldDir = await Directory.systemTemp.createTemp(
+            'echoleaf_cold_concurrent_',
+          );
+          addTearDown(() async {
+            if (coldDir.existsSync()) await coldDir.delete(recursive: true);
+          });
+          final coldStorage = LibraryStorage(root: coldDir);
+          await _seedBook(
+            coldStorage,
+            id: 'book_old',
+            title: 'Older Recent Book',
+            author: 'Author A',
+            lastPlayedAt: DateTime.utc(2026, 12, 7, 10),
+            currentAudioSeconds: 50.0,
+          );
+          final store = LibraryStore(storage: coldStorage);
+          final player = _FakePlayer();
+          final loadGate = Completer<void>();
+          player.pendingLoadGate = loadGate;
+          final coordinator = AudioCoordinator(
+            store: store,
+            player: player,
+            chapterLoader: AudiobookChapterLoader(
+              storage: coldStorage,
+              readEmbedded: null,
+            ),
+          );
+          final handler = EcholeafAudioHandler(
+            coordinator: coordinator,
+            isAndroid: true,
+            onNotifyChildrenChanged: (_) async {},
+            widgetSync: ContinueListeningWidgetSync(
+              isAndroid: true,
+              store: _RecordingWidgetStore(),
+            ),
+          );
+          addTearDown(() async {
+            await coordinator.flushPendingPersistence();
+            await handler.dispose();
+            coordinator.dispose();
+            store.dispose();
+          });
+
+          final firstPlay = handler.play();
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          final secondPlay = handler.play();
+          final skipForward = handler.fastForward();
+
+          loadGate.complete();
+          await Future.wait([firstPlay, secondPlay, skipForward]);
+
+          expect(coordinator.loadedBookId, 'book_old');
+          expect(player.isPlaying, isTrue);
+          expect(player.position, const Duration(seconds: 65));
+          expect(
+            handler.playbackState.value.processingState,
+            isNot(AudioProcessingState.error),
+          );
+        }
+      },
+    );
+
+    test(
+      'coordinator position ticks perform zero filesystem checks during playback',
+      () async {
+        await _seedBook(
+          storage,
+          id: 'tick_book',
+          title: 'Tick Book',
+          author: 'Author T',
+          lastPlayedAt: DateTime.utc(2026, 12, 7, 14),
+          currentAudioSeconds: 10.0,
+        );
+        final store = LibraryStore(storage: storage);
+        await store.load();
+        var fileExistsChecks = 0;
+        final player = _FakePlayer();
+        final coordinator = AudioCoordinator(
+          store: store,
+          player: player,
+          fileExists: (path) {
+            fileExistsChecks++;
+            return File(path).existsSync();
+          },
+          chapterLoader: AudiobookChapterLoader(
+            storage: storage,
+            readEmbedded: null,
+          ),
+        );
+        final handler = EcholeafAudioHandler(
+          coordinator: coordinator,
+          isAndroid: true,
+          onNotifyChildrenChanged: (_) async {},
+          widgetSync: ContinueListeningWidgetSync(
+            isAndroid: true,
+            store: _RecordingWidgetStore(),
+          ),
+        );
+        addTearDown(() async {
+          await coordinator.flushPendingPersistence();
+          await handler.dispose();
+          coordinator.dispose();
+          store.dispose();
+        });
+
+        await handler.play();
+        await handler.flushWidgetSync();
+
+        fileExistsChecks = 0;
+        for (var sec = 11; sec <= 30; sec++) {
+          player.setPosition(Duration(seconds: sec));
+        }
+        await handler.flushWidgetSync();
+        expect(fileExistsChecks, 0);
+      },
+    );
   });
 
   group('MediaSession controls for cover panels (Flip Now Bar / Razr)', () {
@@ -812,12 +1242,29 @@ void main() {
         ).readAsStringSync();
         expect(widgetInfo, contains('android:widgetCategory="home_screen|keyguard"'));
         expect(widgetInfo, contains('android:resizeMode="horizontal|vertical"'));
+        expect(widgetInfo, contains('android:minResizeWidth="230dp"'));
+        expect(widgetInfo, contains('android:minResizeHeight="100dp"'));
 
         final subScreenInfo = File(
           'android/app/src/main/res/xml/continue_listening_sub_screen_widget_info.xml',
         ).readAsStringSync();
         expect(subScreenInfo, contains('<samsung-appwidget-provider'));
         expect(subScreenInfo, contains('display="sub_screen"'));
+
+        final providerKt = File(
+          'android/app/src/main/kotlin/com/rexhep/inkandecho/ContinueListeningWidgetProvider.kt',
+        ).readAsStringSync();
+        expect(providerKt, contains('TRIGGERED_FROM_HOME_WIDGET'));
+        expect(providerKt, contains('hasLiveSessionUpdate'));
+        expect(providerKt, contains('TALL_LAYOUT_MIN_HEIGHT_DP = 270'));
+
+        final receiverKt = File(
+          'android/app/src/main/kotlin/com/rexhep/inkandecho/ContinueListeningWidgetActionReceiver.kt',
+        ).readAsStringSync();
+        expect(receiverKt, contains('KEY_LAST_COMMAND_TOKEN'));
+        expect(receiverKt, contains('ACTION_WIDGET_COMMAND'));
+        expect(receiverKt, contains('browser.disconnect()'));
+        expect(receiverKt, isNot(contains('if (browser.isConnected)')));
       },
     );
   });
