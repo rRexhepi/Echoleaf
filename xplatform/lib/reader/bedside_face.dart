@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -17,10 +18,48 @@ import 'read_along_tracker.dart';
 import 'reader_settings.dart';
 import 'reader_theme.dart';
 
+/// Live snapshot of book + alignment state pushed from `ReaderScreen` so
+/// [BedsideListeningFace] updates if alignment finishes or extends while open.
+@immutable
+class BedsideBookState {
+  final StoredBook book;
+  final AlignmentMap? alignment;
+  final ReadAlongTracker? tracker;
+
+  const BedsideBookState({
+    required this.book,
+    this.alignment,
+    this.tracker,
+  });
+}
+
+Color _dimWithContrastFloor(
+  Color fg,
+  Color bg,
+  double amount,
+  double minRatio,
+) {
+  final dimmed = Color.lerp(fg, bg, amount)!;
+  if (readerContrastRatio(dimmed, bg) >= minRatio) return dimmed;
+  if (readerContrastRatio(fg, bg) <= minRatio) return fg;
+  var lo = 0.0;
+  var hi = amount;
+  for (var i = 0; i < 8; i++) {
+    final mid = (lo + hi) / 2.0;
+    if (readerContrastRatio(Color.lerp(fg, bg, mid)!, bg) >= minRatio) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return Color.lerp(fg, bg, lo)!;
+}
+
 /// Dimming-aware colour tokens for [BedsideListeningFace].
 ///
-/// Light themes keep the reading palette; dark/night themes deepen the canvas
-/// toward black and soften ink, accent, and cover brightness for bedside use.
+/// Light themes keep the reading palette; night themes deepen the canvas toward
+/// black and soften ink, accent, and cover brightness while enforcing a WCAG
+/// contrast floor so low-contrast custom dark themes stay legible.
 @immutable
 class BedsidePalette {
   final Color background;
@@ -71,19 +110,28 @@ class BedsidePalette {
 
     final bg = Color.lerp(palette.background, Colors.black, 0.55)!;
     final surface = Color.lerp(bg, readerSurfaceChrome(palette), 0.38)!;
-    final accent = Color.lerp(palette.accent, bg, 0.25)!;
+    final accent = _dimWithContrastFloor(palette.accent, bg, 0.25, 3.0);
     final onAccent = readerContrastRatio(bg, accent) >= 4.5
         ? bg
         : readerBestContrastColor(accent);
     final line = Color.alphaBlend(palette.line.withValues(alpha: 0.42), bg);
+    final litWordBg = Color.lerp(palette.word, bg, 0.38)!;
+    final sentenceInk = _dimWithContrastFloor(palette.ink, bg, 0.36, 4.5);
+    final litWordInk = _dimWithContrastFloor(
+      palette.wordInk,
+      litWordBg,
+      0.12,
+      4.5,
+    );
+    final secondaryInk = _dimWithContrastFloor(palette.muted, bg, 0.34, 4.5);
 
     return BedsidePalette(
       background: bg,
       surface: surface,
-      sentenceInk: Color.lerp(palette.ink, bg, 0.36)!,
-      litWordInk: Color.lerp(palette.wordInk, bg, 0.12)!,
-      litWordBackground: Color.lerp(palette.word, bg, 0.38)!,
-      secondaryInk: Color.lerp(palette.muted, bg, 0.34)!,
+      sentenceInk: sentenceInk,
+      litWordInk: litWordInk,
+      litWordBackground: litWordBg,
+      secondaryInk: secondaryInk,
       accent: accent,
       onAccent: onAccent,
       track: line,
@@ -130,6 +178,79 @@ class BedsideChapterProgress {
   });
 }
 
+/// Cached aligned-chapter timeline derived once from [AudiobookChapterLoader].
+@immutable
+class BedsideAlignedTimeline {
+  final List<AudiobookChapter> chapters;
+  final double? maxAlignedEndSeconds;
+  final bool hasUnalignedTrailingSegments;
+
+  const BedsideAlignedTimeline({
+    required this.chapters,
+    required this.maxAlignedEndSeconds,
+    required this.hasUnalignedTrailingSegments,
+  });
+
+  factory BedsideAlignedTimeline.build(
+    List<TextSegment> segments,
+    AlignmentMap alignment, {
+    double? durationSeconds,
+  }) {
+    final chapters = AudiobookChapterLoader.fromAlignment(
+      segments,
+      alignment,
+      durationSeconds: durationSeconds,
+    );
+
+    final alignedSegIds = <String>{};
+    double? reliableMaxEnd;
+    double? anyMaxEnd;
+    for (final w in alignment.words) {
+      if (!w.startSeconds.isFinite || !w.endSeconds.isFinite || w.endSeconds < 0) {
+        continue;
+      }
+      alignedSegIds.add(w.segmentId);
+      final end = math.max(w.startSeconds, w.endSeconds);
+      anyMaxEnd = anyMaxEnd == null ? end : math.max(anyMaxEnd, end);
+      if (w.confidence >= 0.5) {
+        reliableMaxEnd = reliableMaxEnd == null ? end : math.max(reliableMaxEnd, end);
+      }
+    }
+    for (final s in alignment.sentences) {
+      if (!s.startSeconds.isFinite || !s.endSeconds.isFinite || s.endSeconds < 0) {
+        continue;
+      }
+      alignedSegIds.add(s.segmentId);
+      final end = math.max(s.startSeconds, s.endSeconds);
+      anyMaxEnd = anyMaxEnd == null ? end : math.max(anyMaxEnd, end);
+    }
+
+    var lastAlignedIdx = -1;
+    var lastNonEmptyIdx = -1;
+    for (var i = 0; i < segments.length; i++) {
+      if (segments[i].text.trim().isNotEmpty) lastNonEmptyIdx = i;
+      if (alignedSegIds.contains(segments[i].id)) lastAlignedIdx = i;
+    }
+
+    return BedsideAlignedTimeline(
+      chapters: chapters,
+      maxAlignedEndSeconds: reliableMaxEnd ?? anyMaxEnd,
+      hasUnalignedTrailingSegments:
+          lastAlignedIdx >= 0 && lastNonEmptyIdx > lastAlignedIdx,
+    );
+  }
+
+  /// True when [positionSeconds] is past the end of a partial alignment
+  /// frontier (either unaligned chapters follow or audio continues well past
+  /// the last aligned anchor).
+  bool isPastPartialFrontier(double positionSeconds, {double? totalSeconds}) {
+    final maxEnd = maxAlignedEndSeconds;
+    if (maxEnd == null || positionSeconds <= maxEnd + 2.0) return false;
+    return hasUnalignedTrailingSegments ||
+        (totalSeconds != null && totalSeconds > maxEnd + 5.0);
+  }
+}
+
 List<({int start, int end})> _wordCharSpans(String text) {
   final spans = <({int start, int end})>[];
   var start = -1;
@@ -167,11 +288,13 @@ String _collapseSeparators(String raw) {
 }
 
 /// Extracts the active sentence from [segments] for [sentenceHighlight],
-/// isolating [activeWordIndex] when word-level timing is present.
+/// isolating [activeWordIndex] when word-level timing is present. Reuses
+/// [precomputedSpans] when provided to avoid re-tokenizing on every word tick.
 BedsideSentenceSlice? extractBedsideSentence({
   required List<TextSegment> segments,
   required ReadAlongHighlight? sentenceHighlight,
   int? activeWordIndex,
+  List<({int start, int end})>? precomputedSpans,
 }) {
   if (sentenceHighlight == null || segments.isEmpty) return null;
   TextSegment? segment;
@@ -183,7 +306,7 @@ BedsideSentenceSlice? extractBedsideSentence({
   }
   if (segment == null || segment.text.isEmpty) return null;
 
-  final spans = _wordCharSpans(segment.text);
+  final spans = precomputedSpans ?? _wordCharSpans(segment.text);
   if (spans.isEmpty) return null;
 
   final startWord = sentenceHighlight.startWordIndex.clamp(0, spans.length - 1);
@@ -220,37 +343,16 @@ String formatBedsideSleepCountdown(Duration remaining) {
   return formatDuration(Duration(seconds: (ms / 1000.0).ceil()));
 }
 
-String _chapterLabelFor(
-  TextSegment segment,
-  int index,
-  int fallbackSegmentIndex,
-  String fallbackChapterLabel,
-) {
-  if (index == fallbackSegmentIndex && fallbackChapterLabel.trim().isNotEmpty) {
-    return fallbackChapterLabel.trim();
-  }
-  final raw = (segment.title ?? '').trim();
-  if (raw.isEmpty ||
-      raw.toLowerCase() == 'cover' ||
-      raw.endsWith('.xhtml') ||
-      raw.endsWith('.html') ||
-      raw.endsWith('.htm')) {
-    return 'Chapter ${index + 1}';
-  }
-  return raw;
-}
-
-/// Resolves live chapter progress from [audioChapters], aligned [segments], or
-/// overall audio [duration] as a safe fallback.
+/// Resolves live chapter progress from [audioChapters] (sidecar/embedded/
+/// coordinator), cached [alignedTimeline] (derived via [AudiobookChapterLoader]),
+/// or overall audiobook [duration] as a safe fallback.
 BedsideChapterProgress resolveBedsideChapterProgress({
   required Duration position,
   required Duration? duration,
   required List<AudiobookChapter> audioChapters,
-  required List<TextSegment> segments,
-  required AlignmentMap? alignment,
-  String? activeSegmentId,
-  int fallbackSegmentIndex = 0,
-  String fallbackChapterLabel = '',
+  BedsideAlignedTimeline? alignedTimeline,
+  int? activeWordIndex,
+  int? activeSegmentWordCount,
   String bookTitle = '',
 }) {
   final safePos = position < Duration.zero ? Duration.zero : position;
@@ -283,13 +385,15 @@ BedsideChapterProgress resolveBedsideChapterProgress({
       label: label,
       fraction: 0.0,
       percent: null,
-      elapsed: Duration(milliseconds: (math.max(0.0, posSec - start) * 1000).round()),
+      elapsed: Duration(
+        milliseconds: (math.max(0.0, posSec - start) * 1000).round(),
+      ),
       remaining: null,
       isChapterScoped: chapterScoped,
     );
   }
 
-  // 1. Audio chapters (stitched chapters.json, embedded M4B, or coordinator list).
+  // 1. Real audio chapters (chapters.json, embedded M4B, or coordinator list).
   if (audioChapters.isNotEmpty) {
     final active = currentChapterAt(audioChapters, posSec) ?? audioChapters.first;
     final idx = audioChapters.indexOf(active).clamp(0, audioChapters.length - 1);
@@ -297,76 +401,82 @@ BedsideChapterProgress resolveBedsideChapterProgress({
         idx + 1 < audioChapters.length
             ? audioChapters[idx + 1].startSeconds
             : totalSec;
-    final title =
-        active.title.trim().isNotEmpty ? active.title.trim() : 'Chapter ${idx + 1}';
+    final title = active.title.trim().isNotEmpty
+        ? active.title.trim()
+        : 'Chapter ${idx + 1}';
     return fromSpan(title, active.startSeconds, end, chapterScoped: true);
   }
 
-  // 2. Aligned ebook segment bounds.
-  if (alignment != null && segments.isNotEmpty) {
-    final bounds = <String, ({double start, double end})>{};
-    void record(String id, double s, double e) {
-      if (!s.isFinite || !e.isFinite || s < 0 || e <= s) return;
-      final prev = bounds[id];
-      bounds[id] = (
-        start: prev == null ? s : math.min(prev.start, s),
-        end: prev == null ? e : math.max(prev.end, e),
-      );
-    }
-    for (final w in alignment.words) {
-      record(w.segmentId, w.startSeconds, w.endSeconds);
-    }
-    for (final s in alignment.sentences) {
-      record(s.segmentId, s.startSeconds, s.endSeconds);
-    }
-
-    var segIdx = activeSegmentId == null
-        ? -1
-        : segments.indexWhere((s) => s.id == activeSegmentId);
-    if (segIdx < 0 && bounds.isNotEmpty) {
-      for (var i = 0; i < segments.length; i++) {
-        final b = bounds[segments[i].id];
-        if (b == null) continue;
-        if (posSec >= b.start - 0.05 && posSec <= b.end + 0.05) {
-          segIdx = i;
-          break;
-        }
-        if (b.start <= posSec + 0.05) segIdx = i;
+  // 2. Confidence/outlier-filtered aligned ebook chapters.
+  if (alignedTimeline != null &&
+      alignedTimeline.chapters.isNotEmpty &&
+      !alignedTimeline.isPastPartialFrontier(posSec, totalSeconds: totalSec)) {
+    final chapters = alignedTimeline.chapters;
+    final active = currentChapterAt(chapters, posSec);
+    if (active != null) {
+      final idx = chapters.indexOf(active).clamp(0, chapters.length - 1);
+      final title = active.title.trim().isNotEmpty
+          ? active.title.trim()
+          : 'Chapter ${idx + 1}';
+      if (idx + 1 < chapters.length) {
+        return fromSpan(
+          title,
+          active.startSeconds,
+          chapters[idx + 1].startSeconds,
+          chapterScoped: true,
+        );
       }
-    }
-    if (segIdx < 0) segIdx = fallbackSegmentIndex.clamp(0, segments.length - 1);
-    final seg = segments[segIdx];
-    final b = bounds[seg.id];
-    if (b != null) {
-      final label = _chapterLabelFor(
-        seg,
-        segIdx,
-        fallbackSegmentIndex,
-        fallbackChapterLabel,
-      );
-      return fromSpan(label, b.start, b.end, chapterScoped: true);
+      if (!alignedTimeline.hasUnalignedTrailingSegments) {
+        return fromSpan(
+          title,
+          active.startSeconds,
+          totalSec,
+          chapterScoped: true,
+        );
+      }
+      // Last aligned chapter with later unaligned chapters: chapter end time
+      // is unknown, so use honest word progress inside the chapter instead of
+      // inflating progress against the partial alignment frontier.
+      if (activeWordIndex != null &&
+          activeSegmentWordCount != null &&
+          activeSegmentWordCount > 0) {
+        final frac = ((activeWordIndex + 1) / activeSegmentWordCount).clamp(
+          0.0,
+          1.0,
+        );
+        return BedsideChapterProgress(
+          label: title,
+          fraction: frac,
+          percent: (frac * 100).round().clamp(0, 100),
+          elapsed: Duration(
+            milliseconds:
+                (math.max(0.0, posSec - active.startSeconds) * 1000).round(),
+          ),
+          remaining: null,
+          isChapterScoped: true,
+        );
+      }
     }
   }
 
-  // 3. Audiobook-level progress or missing-duration fallback.
-  final label = fallbackChapterLabel.trim().isNotEmpty
-      ? fallbackChapterLabel.trim()
-      : (bookTitle.trim().isNotEmpty ? bookTitle.trim() : 'Audiobook');
+  // 3. Whole-book fallback (unaligned, audio-only, or past partial frontier).
+  final label = bookTitle.trim().isNotEmpty ? bookTitle.trim() : 'Audiobook';
   return fromSpan(label, 0.0, totalSec, chapterScoped: false);
 }
 
 /// Landscape-first bedside listening face reachable from any phone without
 /// locking screen orientation. Reuses the caller's audio [player] and optional
-/// [coordinator] without altering playback ownership or reader anchors.
+/// [coordinator] without altering playback ownership.
 class BedsideListeningFace extends StatefulWidget {
   final StoredBook book;
   final InkAndEchoAudioPlayer player;
   final AudioCoordinator? coordinator;
   final AlignmentMap? alignment;
   final ReadAlongTracker? tracker;
+  final ValueListenable<BedsideBookState>? bookStateListenable;
   final List<AudiobookChapter> audioChapters;
-  final String fallbackChapterLabel;
-  final int fallbackSegmentIndex;
+  final AudiobookChapterLoader? chapterLoader;
+  final ValueChanged<ReadAlongHighlight>? onSpokenHighlightChanged;
   final VoidCallback? onClose;
 
   const BedsideListeningFace({
@@ -376,9 +486,10 @@ class BedsideListeningFace extends StatefulWidget {
     this.coordinator,
     this.alignment,
     this.tracker,
+    this.bookStateListenable,
     this.audioChapters = const [],
-    this.fallbackChapterLabel = '',
-    this.fallbackSegmentIndex = 0,
+    this.chapterLoader,
+    this.onSpokenHighlightChanged,
     this.onClose,
   });
 
@@ -387,29 +498,65 @@ class BedsideListeningFace extends StatefulWidget {
 }
 
 class _BedsideListeningFaceState extends State<BedsideListeningFace> {
+  final FocusNode _rootFocusNode = FocusNode(debugLabel: 'bedside_root');
+  final ScrollController _sentenceScrollController = ScrollController();
+
+  late StoredBook _book;
+  AlignmentMap? _alignment;
   ReadAlongTracker? _tracker;
+  BedsideAlignedTimeline? _alignedTimeline;
+
+  // Cached per-chapter word spans so per-word ticks never re-tokenize.
+  String? _cachedSpanSegId;
+  String? _cachedSpanSegText;
+  List<({int start, int end})> _cachedWordSpans = const [];
+
+  // Cached cover existence so per-word rebuilds never call File.existsSync().
+  String? _checkedCoverPath;
+  bool _coverFileExists = false;
+
+  // Loaded desktop audio chapters (when coordinator == null).
+  List<AudiobookChapter> _loadedAudioChapters = const [];
+  int _chapterLoadToken = 0;
+
   StreamSubscription<Duration>? _posSub;
+  Duration _initialPosition = Duration.zero;
   Duration _position = Duration.zero;
+  bool _playbackMoved = false;
   ReadAlongHighlight? _sentenceHighlight;
   int? _activeWordIndex;
+  ({String segmentId, int wordIndex})? _lastReportedAnchor;
+
+  // Scroll-to-word tracking.
+  ({String segId, int start, int end})? _lastScrolledSentence;
+  ({String segId, int word, double width, double height, double scale})?
+  _lastScrolledWordLayout;
+  bool _scrollScheduled = false;
+  VoidCallback? _pendingScrollAction;
 
   bool get _isOwner =>
-      widget.coordinator == null || widget.coordinator!.isLoaded(widget.book.id);
+      widget.coordinator == null || widget.coordinator!.isLoaded(_book.id);
 
-  List<AudiobookChapter> get _chapters {
+  List<AudiobookChapter> get _audioChapters {
     final c = widget.coordinator?.chapters;
-    return (c != null && c.isNotEmpty) ? c : widget.audioChapters;
+    if (c != null && c.isNotEmpty) return c;
+    if (widget.audioChapters.isNotEmpty) return widget.audioChapters;
+    return _loadedAudioChapters;
   }
 
   @override
   void initState() {
     super.initState();
-    _initTracker();
-    _position = widget.player.position;
-    _recomputeHighlight(_position);
+    _syncFromSources();
+    _initialPosition = widget.player.position;
+    _position = _initialPosition;
+    _playbackMoved = widget.player.isPlaying;
+    _recomputeHighlight(_position, notifyReader: false);
     widget.player.addListener(_onAudioChanged);
     widget.coordinator?.addListener(_onAudioChanged);
+    widget.bookStateListenable?.addListener(_onBookStateChanged);
     _syncStream();
+    _loadDesktopChaptersIfNeeded();
   }
 
   @override
@@ -425,13 +572,21 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
       oldWidget.coordinator?.removeListener(_onAudioChanged);
       widget.coordinator?.addListener(_onAudioChanged);
     }
-    if (!identical(oldWidget.book.segments, widget.book.segments) ||
-        !identical(oldWidget.alignment, widget.alignment) ||
-        !identical(oldWidget.tracker, widget.tracker)) {
-      _initTracker();
+    if (oldWidget.bookStateListenable != widget.bookStateListenable) {
+      oldWidget.bookStateListenable?.removeListener(_onBookStateChanged);
+      widget.bookStateListenable?.addListener(_onBookStateChanged);
+    }
+    final prevAudioPath = _book.audioPath;
+    final prevAlign = _alignment;
+    _syncFromSources();
+    if (_book.audioPath != prevAudioPath ||
+        !identical(_alignment, prevAlign) ||
+        oldWidget.chapterLoader != widget.chapterLoader) {
+      _loadedAudioChapters = const [];
+      _loadDesktopChaptersIfNeeded();
     }
     _position = widget.player.position;
-    _recomputeHighlight(_position);
+    _recomputeHighlight(_position, notifyReader: false);
     _syncStream();
   }
 
@@ -440,25 +595,111 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
     _posSub?.cancel();
     widget.player.removeListener(_onAudioChanged);
     widget.coordinator?.removeListener(_onAudioChanged);
+    widget.bookStateListenable?.removeListener(_onBookStateChanged);
+    _sentenceScrollController.dispose();
+    _rootFocusNode.dispose();
     super.dispose();
   }
 
-  void _initTracker() {
-    _tracker =
-        widget.tracker ??
-        (widget.alignment != null && widget.book.segments.isNotEmpty
-            ? ReadAlongTracker(widget.alignment!, segments: widget.book.segments)
-            : null);
+  void _syncFromSources() {
+    final live = widget.bookStateListenable?.value;
+    final nextBook = live?.book ?? widget.book;
+    final nextAlignment = live != null ? live.alignment : widget.alignment;
+    final nextTracker = live != null ? live.tracker : widget.tracker;
+    final segmentsChanged = !identical(nextBook.segments, _initialized ? _book.segments : null);
+    final alignChanged = !identical(nextAlignment, _alignment);
+
+    _book = nextBook;
+    _alignment = nextAlignment;
+    _initialized = true;
+
+    if (segmentsChanged) {
+      _cachedSpanSegId = null;
+      _cachedSpanSegText = null;
+      _cachedWordSpans = const [];
+    }
+    if (nextTracker != null) {
+      _tracker = nextTracker;
+    } else if (alignChanged || segmentsChanged || _tracker == null) {
+      _tracker =
+          (_alignment != null && _book.segments.isNotEmpty)
+              ? ReadAlongTracker(_alignment!, segments: _book.segments)
+              : null;
+    }
+    if (alignChanged || segmentsChanged) {
+      final dur = widget.player.duration;
+      final durSec =
+          (dur != null && dur > Duration.zero)
+              ? dur.inMicroseconds / Duration.microsecondsPerSecond
+              : null;
+      _alignedTimeline =
+          (_alignment != null && _book.segments.isNotEmpty)
+              ? BedsideAlignedTimeline.build(
+                  _book.segments,
+                  _alignment!,
+                  durationSeconds: durSec,
+                )
+              : null;
+    }
+    _syncCoverExistence();
+  }
+
+  bool _initialized = false;
+
+  void _syncCoverExistence() {
+    final path = _book.coverPath;
+    if (path == _checkedCoverPath) return;
+    _checkedCoverPath = path;
+    _coverFileExists =
+        path != null && path.trim().isNotEmpty && File(path).existsSync();
+  }
+
+  void _loadDesktopChaptersIfNeeded() {
+    if (widget.coordinator != null ||
+        widget.audioChapters.isNotEmpty ||
+        widget.chapterLoader == null ||
+        _book.audioPath == null) {
+      return;
+    }
+    final token = ++_chapterLoadToken;
+    final dur = widget.player.duration;
+    final durSec =
+        (dur != null && dur > Duration.zero)
+            ? dur.inMicroseconds / Duration.microsecondsPerSecond
+            : null;
+    unawaited(
+      widget.chapterLoader!.loadFor(_book, durationSeconds: durSec).then((
+        chapters,
+      ) {
+        if (!mounted || token != _chapterLoadToken) return;
+        if (chapters.isEmpty && _loadedAudioChapters.isEmpty) return;
+        setState(() => _loadedAudioChapters = chapters);
+      }),
+    );
+  }
+
+  void _onBookStateChanged() {
+    if (!mounted) return;
+    final prevAudioPath = _book.audioPath;
+    final prevAlign = _alignment;
+    _syncFromSources();
+    if (_book.audioPath != prevAudioPath || !identical(_alignment, prevAlign)) {
+      _loadDesktopChaptersIfNeeded();
+    }
+    _recomputeHighlight(_position, notifyReader: _playbackMoved);
+    _syncStream();
+    setState(() {});
   }
 
   void _syncStream() {
     if (_isOwner && widget.player.isPlaying && _tracker != null) {
       _posSub ??= widget.player.createReadAlongPositionStream().listen((pos) {
         if (!mounted || !_isOwner) return;
+        _playbackMoved = true;
         final prevSentence = _sentenceHighlight;
         final prevWord = _activeWordIndex;
         _position = pos;
-        _recomputeHighlight(pos);
+        _recomputeHighlight(pos, notifyReader: true);
         if (_sentenceHighlight != prevSentence || _activeWordIndex != prevWord) {
           setState(() {});
         }
@@ -471,55 +712,194 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
 
   void _onAudioChanged() {
     if (!mounted) return;
-    _position = widget.player.position;
-    _recomputeHighlight(_position);
+    final pos = widget.player.position;
+    if (widget.player.isPlaying ||
+        (pos - _initialPosition).abs() >= const Duration(milliseconds: 250)) {
+      _playbackMoved = true;
+    }
+    _position = pos;
+    _recomputeHighlight(_position, notifyReader: _playbackMoved);
     _syncStream();
     setState(() {});
   }
 
-  void _recomputeHighlight(Duration pos) {
+  List<({int start, int end})> _spansForSegment(String segmentId) {
+    TextSegment? seg;
+    for (final s in _book.segments) {
+      if (s.id == segmentId) {
+        seg = s;
+        break;
+      }
+    }
+    if (seg == null) return const [];
+    if (_cachedSpanSegId == seg.id && identical(_cachedSpanSegText, seg.text)) {
+      return _cachedWordSpans;
+    }
+    _cachedSpanSegId = seg.id;
+    _cachedSpanSegText = seg.text;
+    _cachedWordSpans = _wordCharSpans(seg.text);
+    return _cachedWordSpans;
+  }
+
+  void _recomputeHighlight(Duration pos, {required bool notifyReader}) {
     final tracker = _tracker;
-    if (!_isOwner || tracker == null || widget.book.segments.isEmpty) {
+    if (!_isOwner || tracker == null || _book.segments.isEmpty) {
       _sentenceHighlight = null;
       _activeWordIndex = null;
       return;
     }
     final sec = pos.inMicroseconds / Duration.microsecondsPerSecond;
+    final dur = widget.player.duration;
+    final totalSec =
+        (dur != null && dur > Duration.zero)
+            ? dur.inMicroseconds / Duration.microsecondsPerSecond
+            : null;
+    if (_alignedTimeline != null &&
+        _alignedTimeline!.isPastPartialFrontier(sec, totalSeconds: totalSec)) {
+      _sentenceHighlight = null;
+      _activeWordIndex = null;
+      return;
+    }
     final sentence = tracker.highlightAt(
       positionSeconds: sec,
       playbackRate: widget.player.rate,
       mode: ReadAlongMode.sentence,
     );
     _sentenceHighlight = sentence;
-    final hasWords = widget.alignment == null || widget.alignment!.words.isNotEmpty;
+    final hasWords = _alignment == null || _alignment!.words.isNotEmpty;
     if (sentence == null || !hasWords) {
       _activeWordIndex = null;
-      return;
+    } else {
+      final word = tracker.highlightAt(
+        positionSeconds: sec,
+        playbackRate: widget.player.rate,
+        mode: ReadAlongMode.word,
+      );
+      _activeWordIndex =
+          (word != null &&
+                  word.segmentId == sentence.segmentId &&
+                  word.wordIndex >= sentence.startWordIndex &&
+                  word.wordIndex <= sentence.endWordIndex)
+              ? word.wordIndex
+              : null;
     }
-    final word = tracker.highlightAt(
-      positionSeconds: sec,
-      playbackRate: widget.player.rate,
-      mode: ReadAlongMode.word,
+    if (notifyReader && sentence != null) {
+      final anchorWord = _activeWordIndex ?? sentence.wordIndex;
+      final anchor = (segmentId: sentence.segmentId, wordIndex: anchorWord);
+      if (_lastReportedAnchor != anchor) {
+        _lastReportedAnchor = anchor;
+        widget.onSpokenHighlightChanged?.call(
+          ReadAlongHighlight(
+            segmentId: sentence.segmentId,
+            wordIndex: anchorWord,
+            startWordIndex: sentence.startWordIndex,
+            endWordIndex: sentence.endWordIndex,
+          ),
+        );
+      }
+    }
+  }
+
+  void _scheduleScrollActiveWord({
+    required ReadAlongHighlight highlight,
+    required BedsideSentenceSlice slice,
+    required TextStyle baseStyle,
+    required TextStyle litStyle,
+    required TextAlign textAlign,
+    required TextDirection textDirection,
+    required TextScaler textScaler,
+    required double maxWidth,
+    required double viewportHeight,
+  }) {
+    if (maxWidth <= 0 || viewportHeight <= 0) return;
+    final sentenceKey = (
+      segId: highlight.segmentId,
+      start: highlight.startWordIndex,
+      end: highlight.endWordIndex,
     );
-    _activeWordIndex =
-        (word != null &&
-                word.segmentId == sentence.segmentId &&
-                word.wordIndex >= sentence.startWordIndex &&
-                word.wordIndex <= sentence.endWordIndex)
-            ? word.wordIndex
-            : null;
+    final wordKey = (
+      segId: highlight.segmentId,
+      word: _activeWordIndex ?? -1,
+      width: maxWidth.roundToDouble(),
+      height: viewportHeight.roundToDouble(),
+      scale: textScaler.scale(16.0),
+    );
+    final sentenceChanged = _lastScrolledSentence != sentenceKey;
+    if (!sentenceChanged && _lastScrolledWordLayout == wordKey) return;
+    _lastScrolledSentence = sentenceKey;
+    _lastScrolledWordLayout = wordKey;
+
+    _pendingScrollAction = () {
+      if (!mounted || !_sentenceScrollController.hasClients) return;
+      final pos = _sentenceScrollController.position;
+      if (pos.maxScrollExtent <= 0) {
+        if (pos.pixels != 0) _sentenceScrollController.jumpTo(0);
+        return;
+      }
+      if (slice.activeWord == null) {
+        if (sentenceChanged && pos.pixels != 0) {
+          _sentenceScrollController.jumpTo(0);
+        }
+        return;
+      }
+      final painter = TextPainter(
+        text: TextSpan(
+          style: baseStyle,
+          children: [
+            if (slice.before.isNotEmpty) TextSpan(text: slice.before),
+            TextSpan(text: slice.activeWord, style: litStyle),
+            if (slice.after.isNotEmpty) TextSpan(text: slice.after),
+          ],
+        ),
+        textAlign: textAlign,
+        textDirection: textDirection,
+        textScaler: textScaler,
+      )..layout(maxWidth: maxWidth);
+      final boxes = painter.getBoxesForSelection(
+        TextSelection(
+          baseOffset: slice.before.length,
+          extentOffset: slice.before.length + slice.activeWord!.length,
+        ),
+      );
+      painter.dispose();
+      if (boxes.isEmpty) {
+        if (sentenceChanged) _sentenceScrollController.jumpTo(0);
+        return;
+      }
+      final wordTop = boxes.first.top;
+      final wordBottom = boxes.last.bottom;
+      final visibleTop = pos.pixels;
+      final visibleBottom = pos.pixels + pos.viewportDimension;
+      const margin = 12.0;
+      if (sentenceChanged ||
+          wordTop < visibleTop + margin ||
+          wordBottom > visibleBottom - margin) {
+        final target = ((wordTop + wordBottom) / 2.0 - pos.viewportDimension / 2.0)
+            .clamp(0.0, pos.maxScrollExtent);
+        _sentenceScrollController.jumpTo(target);
+      }
+    };
+    if (_scrollScheduled) return;
+    _scrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollScheduled = false;
+      final action = _pendingScrollAction;
+      _pendingScrollAction = null;
+      action?.call();
+    });
   }
 
   void _close() =>
       widget.onClose != null ? widget.onClose!() : Navigator.of(context).maybePop();
 
-  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (event.logicalKey == LogicalKeyboardKey.escape) {
       _close();
       return KeyEventResult.handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.space &&
+        node.hasPrimaryFocus &&
         _isOwner &&
         widget.player.isReady) {
       unawaited(widget.player.togglePlay());
@@ -529,7 +909,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
   }
 
   String get _title =>
-      widget.book.title.trim().isNotEmpty ? widget.book.title.trim() : 'Untitled audiobook';
+      _book.title.trim().isNotEmpty ? _book.title.trim() : 'Untitled audiobook';
 
   @override
   Widget build(BuildContext context) {
@@ -543,24 +923,26 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
           settings.resolvePalette(platformBrightness),
         );
         final isOwner = _isOwner;
+        final activeSpans = (isOwner && _sentenceHighlight != null)
+            ? _spansForSegment(_sentenceHighlight!.segmentId)
+            : const <({int start, int end})>[];
         final sentence = isOwner
             ? extractBedsideSentence(
-                segments: widget.book.segments,
+                segments: _book.segments,
                 sentenceHighlight: _sentenceHighlight,
                 activeWordIndex: _activeWordIndex,
+                precomputedSpans: activeSpans.isEmpty ? null : activeSpans,
               )
             : null;
         final progress = isOwner
             ? resolveBedsideChapterProgress(
                 position: _position,
                 duration: widget.player.duration,
-                audioChapters: _chapters,
-                segments: widget.book.segments,
-                alignment: widget.alignment,
-                activeSegmentId: _sentenceHighlight?.segmentId,
-                fallbackSegmentIndex: widget.fallbackSegmentIndex,
-                fallbackChapterLabel: widget.fallbackChapterLabel,
-                bookTitle: widget.book.title,
+                audioChapters: _audioChapters,
+                alignedTimeline: _alignedTimeline,
+                activeWordIndex: _activeWordIndex ?? _sentenceHighlight?.wordIndex,
+                activeSegmentWordCount: activeSpans.isEmpty ? null : activeSpans.length,
+                bookTitle: _book.title,
               )
             : BedsideChapterProgress(
                 label: _title,
@@ -574,6 +956,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
         return AnnotatedRegion<SystemUiOverlayStyle>(
           value: appSystemUiOverlayStyle(palette.background),
           child: Focus(
+            focusNode: _rootFocusNode,
             autofocus: true,
             onKeyEvent: _onKey,
             child: Scaffold(
@@ -582,7 +965,8 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
               resizeToAvoidBottomInset: false,
               body: SafeArea(
                 child: LayoutBuilder(
-                  builder: (_, constraints) => _buildBody(
+                  builder: (safeCtx, constraints) => _buildBody(
+                    context: safeCtx,
                     palette: palette,
                     font: settings.font,
                     sentence: sentence,
@@ -602,6 +986,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
   }
 
   Widget _buildBody({
+    required BuildContext context,
     required BedsidePalette palette,
     required ReaderFont font,
     required BedsideSentenceSlice? sentence,
@@ -651,6 +1036,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
                           const SizedBox(width: 20),
                           Expanded(
                             child: _sentenceStage(
+                              context,
                               palette,
                               font,
                               sentence,
@@ -662,6 +1048,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
                         ],
                       )
                     : _sentenceStage(
+                        context,
                         palette,
                         font,
                         sentence,
@@ -733,6 +1120,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
           SizedBox(height: compact ? 8 : 14),
           Expanded(
             child: _sentenceStage(
+              context,
               palette,
               font,
               sentence,
@@ -775,7 +1163,8 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
     }
 
     // 3. Stacked (portrait phone or compact/Flip cover screen).
-    final isCoverSize = metrics.isCoverOrSmallScreen || size.height < 460 || size.width < 340;
+    final isCoverSize =
+        metrics.isCoverOrSmallScreen || size.height < 460 || size.width < 340;
     return Padding(
       padding: EdgeInsets.all(pad),
       child: Column(
@@ -792,7 +1181,8 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
                       width: 34,
                       height: 50,
                       child: _BedsideCover(
-                        book: widget.book,
+                        book: _book,
+                        coverExists: _coverFileExists,
                         palette: palette,
                         compact: true,
                       ),
@@ -812,6 +1202,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
           SizedBox(height: isCoverSize ? 8 : 16),
           Expanded(
             child: _sentenceStage(
+              context,
               palette,
               font,
               sentence,
@@ -830,7 +1221,12 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
   Widget _coverBox(BedsidePalette palette, {required bool compact}) => Center(
     child: AspectRatio(
       aspectRatio: 2 / 3,
-      child: _BedsideCover(book: widget.book, palette: palette, compact: compact),
+      child: _BedsideCover(
+        book: _book,
+        coverExists: _coverFileExists,
+        palette: palette,
+        compact: compact,
+      ),
     ),
   );
 
@@ -862,7 +1258,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
         const SizedBox(width: 8),
         _sleepCountdown(palette, compact: compact),
       ],
-      const SizedBox(width: 8),
+      const SizedBox(width: 4),
       _closeButton(palette, compact: compact),
     ],
   );
@@ -909,24 +1305,41 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
   }
 
   Widget _closeButton(BedsidePalette palette, {required bool compact}) {
-    final size = compact ? 32.0 : 38.0;
+    final visualSize = compact ? 36.0 : 38.0;
     return Semantics(
       button: true,
+      enabled: true,
       label: 'Exit bedside',
+      onTap: _close,
       excludeSemantics: true,
       child: Tooltip(
         message: 'Exit bedside',
         child: Material(
           key: const ValueKey<String>('bedside_close_button'),
-          color: palette.surface,
-          shape: CircleBorder(side: BorderSide(color: palette.border)),
+          color: Colors.transparent,
+          shape: const CircleBorder(),
           child: InkWell(
             customBorder: const CircleBorder(),
             onTap: _close,
             child: SizedBox(
-              width: size,
-              height: size,
-              child: Icon(Icons.close, size: compact ? 17 : 20, color: palette.secondaryInk),
+              width: 48,
+              height: 48,
+              child: Center(
+                child: Container(
+                  width: visualSize,
+                  height: visualSize,
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: palette.border),
+                  ),
+                  child: Icon(
+                    Icons.close,
+                    size: compact ? 18 : 20,
+                    color: palette.secondaryInk,
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -935,6 +1348,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
   }
 
   Widget _sentenceStage(
+    BuildContext context,
     BedsidePalette palette,
     ReaderFont font,
     BedsideSentenceSlice? sentence, {
@@ -971,7 +1385,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
                 const SizedBox(height: 12),
                 OutlinedButton.icon(
                   onPressed: () => unawaited(
-                    widget.coordinator!.switchToBook(widget.book, autoPlay: true),
+                    widget.coordinator!.switchToBook(_book, autoPlay: true),
                   ),
                   icon: Icon(Icons.play_arrow, color: palette.accent, size: 18),
                   label: Text(
@@ -987,10 +1401,10 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
     }
 
     if (sentence == null) {
-      final author = widget.book.author.trim();
-      final hint = widget.book.segments.isEmpty
+      final author = _book.author.trim();
+      final hint = _book.segments.isEmpty
           ? (widget.player.isPlaying ? 'Listening' : 'Paused')
-          : widget.alignment == null
+          : _alignment == null
           ? 'Align audio to follow the live sentence'
           : (widget.player.isPlaying ? 'Listening…' : 'Paused');
       return Align(
@@ -1053,32 +1467,50 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
       fontSize: fontSize,
       height: 1.38,
     );
+    final litStyle = baseStyle.copyWith(
+      color: palette.litWordInk,
+      fontWeight: FontWeight.w600,
+      backgroundColor: palette.litWordBackground,
+    );
+    final highlight = _sentenceHighlight;
 
-    return Align(
-      alignment: align,
-      child: SingleChildScrollView(
-        physics: const ClampingScrollPhysics(),
-        child: Text.rich(
-          TextSpan(
-            style: baseStyle,
-            children: [
-              if (sentence.before.isNotEmpty) TextSpan(text: sentence.before),
-              if (sentence.activeWord != null)
-                TextSpan(
-                  text: sentence.activeWord,
-                  style: baseStyle.copyWith(
-                    color: palette.litWordInk,
-                    fontWeight: FontWeight.w600,
-                    backgroundColor: palette.litWordBackground,
-                  ),
-                ),
-              if (sentence.after.isNotEmpty) TextSpan(text: sentence.after),
-            ],
+    return LayoutBuilder(
+      builder: (stageCtx, stageConstraints) {
+        if (highlight != null) {
+          _scheduleScrollActiveWord(
+            highlight: highlight,
+            slice: sentence,
+            baseStyle: baseStyle,
+            litStyle: litStyle,
+            textAlign: textAlign,
+            textDirection: Directionality.of(stageCtx),
+            textScaler: MediaQuery.textScalerOf(stageCtx),
+            maxWidth: stageConstraints.maxWidth,
+            viewportHeight: stageConstraints.maxHeight,
+          );
+        }
+        return Align(
+          alignment: align,
+          child: SingleChildScrollView(
+            key: const ValueKey<String>('bedside_sentence_scroll'),
+            controller: _sentenceScrollController,
+            physics: const ClampingScrollPhysics(),
+            child: Text.rich(
+              TextSpan(
+                style: baseStyle,
+                children: [
+                  if (sentence.before.isNotEmpty) TextSpan(text: sentence.before),
+                  if (sentence.activeWord != null)
+                    TextSpan(text: sentence.activeWord, style: litStyle),
+                  if (sentence.after.isNotEmpty) TextSpan(text: sentence.after),
+                ],
+              ),
+              key: const ValueKey<String>('bedside_active_sentence'),
+              textAlign: textAlign,
+            ),
           ),
-          key: const ValueKey<String>('bedside_active_sentence'),
-          textAlign: textAlign,
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -1094,7 +1526,8 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
     final timeText = progress.remaining != null
         ? '-${formatDuration(progress.remaining!)}'
         : formatDuration(progress.elapsed);
-    final playSize = compact ? 46.0 : 58.0;
+    final playSize = compact ? 48.0 : 58.0;
+    final onPlayTap = canControl ? () => unawaited(widget.player.togglePlay()) : null;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -1149,7 +1582,9 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
         Center(
           child: Semantics(
             button: true,
+            enabled: canControl,
             label: playing ? 'Pause' : 'Play',
+            onTap: onPlayTap,
             excludeSemantics: true,
             child: Tooltip(
               message: playing ? 'Pause' : 'Play',
@@ -1161,7 +1596,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
                 shape: const CircleBorder(),
                 child: InkWell(
                   customBorder: const CircleBorder(),
-                  onTap: canControl ? () => unawaited(widget.player.togglePlay()) : null,
+                  onTap: onPlayTap,
                   child: SizedBox(
                     width: playSize,
                     height: playSize,
@@ -1183,11 +1618,13 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
 
 class _BedsideCover extends StatelessWidget {
   final StoredBook book;
+  final bool coverExists;
   final BedsidePalette palette;
   final bool compact;
 
   const _BedsideCover({
     required this.book,
+    required this.coverExists,
     required this.palette,
     required this.compact,
   });
@@ -1196,9 +1633,6 @@ class _BedsideCover extends StatelessWidget {
   Widget build(BuildContext context) {
     final radius = BorderRadius.circular(compact ? 6 : 12);
     final coverPath = book.coverPath;
-    final hasFile = coverPath != null &&
-        coverPath.trim().isNotEmpty &&
-        File(coverPath).existsSync();
 
     Widget fallback() => ColoredBox(
       color: palette.surface,
@@ -1243,7 +1677,7 @@ class _BedsideCover extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (hasFile)
+            if (coverExists && coverPath != null)
               Image.file(
                 File(coverPath),
                 fit: BoxFit.cover,

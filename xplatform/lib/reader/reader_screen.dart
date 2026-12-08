@@ -24,6 +24,7 @@ import '../annotations/annotation_store.dart';
 import '../annotations/annotation_types.dart';
 import '../audio/audio_coordinator.dart';
 import '../audio/audio_player.dart';
+import '../audio/audiobook_chapters.dart';
 import '../formats/supported_formats.dart';
 import '../import/epub_reader_presentation.dart';
 import '../main.dart' show activeReadAlongMode, saveReadAlongMode;
@@ -222,6 +223,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   final Set<Object> _activeSelectionTokens = {};
   bool _paragraphMenuOpen = false;
   bool _bedsideOpen = false;
+  ValueNotifier<BedsideBookState>? _bedsideState;
 
   bool get _isFollowHeldByUi =>
       _activeSelectionTokens.isNotEmpty || _paragraphMenuOpen || _bedsideOpen;
@@ -777,6 +779,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _coordinator?.removeListener(_onCoordinatorChanged);
     _player.removeListener(_onPlayerChanged);
     _readAlongController.markDisposed();
+    _bedsideState?.dispose();
+    _bedsideState = null;
     _progressTimer?.cancel();
     _lifecycleListener.dispose();
     unawaited(_persistProgress());
@@ -1230,6 +1234,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         map == null ? null : ReadAlongTracker(map, segments: _book.segments);
     _syncReadAlongStream();
     _syncReadAlong(allowFollow: allowFollow);
+    _syncBedsideState();
   }
 
   bool get _shouldStreamReadAlong =>
@@ -1856,6 +1861,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _lastObservedAlignmentRevision = rev;
       unawaited(_reloadAlignmentAfterStoreChange());
     }
+    _syncBedsideState();
   }
 
   Future<void> _reloadAlignmentAfterStoreChange() async {
@@ -2453,10 +2459,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
           Navigator.of(sheet).pop();
           _runAlign();
         },
-        onBedside: () {
-          Navigator.of(sheet).pop();
-          unawaited(_openBedsideFace(modalCtx));
-        },
+        onBedside:
+            _book.audioPath == null
+                ? null
+                : () {
+                  Navigator.of(sheet).pop();
+                  unawaited(_openBedsideFace(modalCtx));
+                },
       ),
     );
   }
@@ -2866,10 +2875,89 @@ class _ReaderScreenState extends State<ReaderScreen> {
         onBedside: () => unawaited(_openBedsideFace(themedCtx)),
       );
 
+  void _syncBedsideState() {
+    final notifier = _bedsideState;
+    if (notifier == null) return;
+    final latestBook = widget.store.latestBook(_book);
+    if (!identical(notifier.value.book, latestBook) ||
+        !identical(notifier.value.alignment, _alignment) ||
+        !identical(notifier.value.tracker, _tracker)) {
+      notifier.value = BedsideBookState(
+        book: latestBook,
+        alignment: _alignment,
+        tracker: _tracker,
+      );
+    }
+  }
+
+  void _syncReaderAnchorFromBedside(ReadAlongHighlight highlight) {
+    if (!mounted || !_bedsideOpen || _book.segments.isEmpty) return;
+    final targetSeg = _segmentIndexById[highlight.segmentId];
+    if (targetSeg == null || targetSeg < 0 || targetSeg >= _book.segments.length) {
+      return;
+    }
+    final targetWord = highlight.wordIndex;
+    if (targetSeg == _segmentIndex && targetWord == _anchorWordIndex) return;
+    _followTurnGen++;
+    _pendingFollowTurn = null;
+    if (_scrollMode) {
+      _scrollState.prepareForAnchor(
+        segmentIndex: targetSeg,
+        wordIndex: targetWord,
+        alignFraction: 0.0,
+      );
+      setState(() {
+        _segmentIndex = targetSeg;
+        _pageInChapter = 0;
+        _anchorWordIndex = targetWord;
+      });
+      _scrollState.notifyProgressChanged(
+        segmentIndex: _segmentIndex,
+        wordIndex: _anchorWordIndex,
+      );
+      return;
+    }
+    if (_useMeasuredPagination && _activeMetrics == null) {
+      setState(() {
+        _segmentIndex = targetSeg;
+        _pageInChapter = 0;
+        _anchorWordIndex = targetWord;
+      });
+      return;
+    }
+    final pages = _ensureSegmentMeasured(targetSeg);
+    final targetPage = pageIndexForWord(pages, targetWord).clamp(
+      0,
+      pages.length - 1,
+    );
+    _ensureWindowAround(targetSeg, targetPage, preserveSpreadParity: false);
+    final globalIdx = _globalIndex(targetSeg, targetPage);
+    final targetAnchor = _spreadMode ? (globalIdx & ~1) : globalIdx;
+    setState(() {
+      _segmentIndex = targetSeg;
+      _pageInChapter = targetPage;
+      _anchorWordIndex = targetWord;
+      _pageController.resetToPageSilently(targetAnchor);
+    });
+    _scrollState.notifyProgressChanged(
+      segmentIndex: _segmentIndex,
+      wordIndex: _anchorWordIndex,
+    );
+  }
+
   Future<void> _openBedsideFace(BuildContext navCtx) async {
     if (_bedsideOpen || _book.audioPath == null || !mounted) return;
     final navigatorCtx = navCtx.mounted ? navCtx : context;
     _bedsideOpen = true;
+    var anchorAdvanced = false;
+    final stateNotifier = ValueNotifier<BedsideBookState>(
+      BedsideBookState(
+        book: widget.store.latestBook(_book),
+        alignment: _alignment,
+        tracker: _tracker,
+      ),
+    );
+    _bedsideState = stateNotifier;
     try {
       await Navigator.of(navigatorCtx).push<void>(
         MaterialPageRoute<void>(
@@ -2880,23 +2968,34 @@ class _ReaderScreenState extends State<ReaderScreen> {
             coordinator: _coordinator,
             alignment: _alignment,
             tracker: _tracker,
-            fallbackChapterLabel:
-                _book.segments.isEmpty
-                    ? ''
-                    : _displayChapterLabel(_segmentIndex),
-            fallbackSegmentIndex: _segmentIndex,
+            bookStateListenable: stateNotifier,
+            chapterLoader:
+                _coordinator == null
+                    ? AudiobookChapterLoader(storage: widget.store.storage)
+                    : null,
+            onSpokenHighlightChanged: (highlight) {
+              anchorAdvanced = true;
+              _syncReaderAnchorFromBedside(highlight);
+            },
           ),
         ),
       );
     } finally {
       _bedsideOpen = false;
-      if (mounted &&
-          _isActiveAudioBook &&
-          _player.isPlaying &&
-          _effectiveReadAlongMode != ReadAlongMode.off) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _syncReadAlong(allowFollow: true);
-        });
+      if (identical(_bedsideState, stateNotifier)) {
+        _bedsideState = null;
+      }
+      stateNotifier.dispose();
+      if (mounted) {
+        if (anchorAdvanced) {
+          unawaited(_persistProgress());
+        }
+        if (_isActiveAudioBook &&
+            _effectiveReadAlongMode != ReadAlongMode.off) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _syncReadAlong(allowFollow: _player.isPlaying);
+          });
+        }
       }
     }
   }

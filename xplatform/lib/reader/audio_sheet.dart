@@ -197,7 +197,7 @@ class AudioSheet extends StatelessWidget {
                         accent: accent,
                         onAccent: onAccent,
                       ),
-                      if (onBedside != null)
+                      if (onBedside != null && book.audioPath != null)
                         _BedsidePill(
                           onTap: onBedside!,
                           chipBg: chipBg,
@@ -487,7 +487,9 @@ class _BedsidePill extends StatelessWidget {
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
+      enabled: true,
       label: 'Bedside',
+      onTap: onTap,
       excludeSemantics: true,
       child: Material(
         key: const ValueKey<String>('audio_sheet_bedside_pill'),
