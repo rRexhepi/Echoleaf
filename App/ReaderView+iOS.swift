@@ -138,8 +138,12 @@ extension ReaderView {
             iosPageContent(layout)
                 .readerFrame(in: layout.page)
             if let leaves = layout.leaves, layout.spine != nil, flatBoundariesUseSpread {
-                ReaderHingeRibbon(leaves: leaves, palette: readerPalette)
-                    .readerFrame(in: layout.page)
+                ReaderHingeRibbon(
+                    leaves: leaves,
+                    palette: readerPalette,
+                    revealTop: iosChromeHidden ? 0 : max(0, layout.title.maxY - layout.page.minY)
+                )
+                .readerFrame(in: layout.page)
             }
             if layout.usesRail && (!iosChromeHidden || (layout.expanded && layout.spine != nil)) {
                 let top = iosChromeHidden ? 0 : readerTitleBarHeight

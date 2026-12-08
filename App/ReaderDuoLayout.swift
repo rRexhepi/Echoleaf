@@ -214,6 +214,7 @@ struct ReaderTentObserver: View {
 struct ReaderHingeRibbon: View {
     let leaves: ReaderLeaves
     let palette: ReaderPalette
+    let revealTop: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var amount: CGFloat = 0
 
@@ -232,8 +233,9 @@ struct ReaderHingeRibbon: View {
                 ))
                 .frame(width: width, height: height)
                 .shadow(color: .black.opacity(0.30), radius: 3, x: 2, y: 2)
-                .position(x: leaves.spine, y: height / 2)
+                .position(x: leaves.spine, y: revealTop + height / 2)
                 .offset(y: reduceMotion ? 0 : -(1 - amount) * height)
+                .mask { Rectangle().padding(.top, revealTop) }
                 .opacity(amount)
         }
         .clipped()
