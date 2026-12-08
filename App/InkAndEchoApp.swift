@@ -92,15 +92,21 @@ struct InkAndEchoApp: App {
         }
     }
 
-    /// The only place a ModelContainer is constructed. Versioned (V1 = as
-    /// shipped in build 11, V2 = current) with a lightweight migration plan,
+    /// The only place a ModelContainer is constructed. Versioned with a
+    /// lightweight migration plan,
     /// and a recovery path: the `.modelContainer(for:)` modifier fatalErrors
     /// on any container failure, which turns one bad migration into a
     /// permanent crash loop where delete-and-reinstall is the only way out.
     /// Here a failed open moves the store aside (kept as a timestamped
     /// backup, never silently destroyed) and starts fresh.
     private static func makeContainer() -> ModelContainer {
-        let schema = Schema(versionedSchema: InkAndEchoSchemaV2.self)
+        let schema = Schema(versionedSchema: InkAndEchoSchemaV3.self)
+        #if DEBUG && targetEnvironment(simulator)
+        if let test = ProcessInfo.processInfo.environment["ECHOLEAF_TEST_PROGRESS_LIBRARY"], let id = UUID(uuidString: test) {
+            do { return try makeProgressTestContainer(schema: schema, id: id) }
+            catch { fatalError("Cannot seed the reading progress UI test: \(error)") }
+        }
+        #endif
         do {
             return try ModelContainer(
                 for: schema,
@@ -121,6 +127,31 @@ struct InkAndEchoApp: App {
             }
         }
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private static func makeProgressTestContainer(schema: Schema, id: UUID) throws -> ModelContainer {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("progress-ui-\(id)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let configuration = ModelConfiguration(schema: schema, url: directory.appendingPathComponent("library.store"))
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        let context = container.mainContext
+        if try context.fetchCount(FetchDescriptor<Book>()) == 0 {
+            let bundle = Bundle.main
+            let a = directory.appendingPathComponent("Harbor Lanterns.epub")
+            guard let encoded = ProcessInfo.processInfo.environment["ECHOLEAF_TEST_PROGRESS_EPUB"],
+                  let epub = Data(base64Encoded: encoded),
+                  let demo = bundle.url(forResource: "demo-book", withExtension: "epub"),
+                  let audio = bundle.url(forResource: "demo-book", withExtension: "m4b") else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            try epub.write(to: a, options: .atomic)
+            context.insert(Book(title: "Harbor Lanterns", author: "Clara Finch", ebookFileURL: a, audiobookFileURL: audio))
+            context.insert(Book(title: "The Selfish Giant", author: "Oscar Wilde", ebookFileURL: demo, audiobookFileURL: audio))
+            try context.save()
+        }
+        return container
+    }
+    #endif
 
     /// Move `default.store` (+ -shm/-wal sidecars) to timestamped backups so
     /// a fresh store can be created without destroying the user's data.

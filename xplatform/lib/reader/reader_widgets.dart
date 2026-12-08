@@ -4246,25 +4246,52 @@ class _MenuRow extends StatelessWidget {
   }
 }
 
-class _AnnotationsSheet extends StatelessWidget {
+class _AnnotationsSheet extends StatefulWidget {
   final AnnotationStore annotations;
   final StoredBook book;
   final ReaderPalette palette;
   final ValueChanged<Annotation> onJumpTo;
+  final Future<String?> Function() onExport;
+  final Future<String?> Function() onImport;
+
   const _AnnotationsSheet({
     required this.annotations,
     required this.book,
     required this.palette,
     required this.onJumpTo,
+    required this.onExport,
+    required this.onImport,
   });
 
   @override
+  State<_AnnotationsSheet> createState() => _AnnotationsSheetState();
+}
+
+class _AnnotationsSheetState extends State<_AnnotationsSheet> {
+  String? _statusMessage;
+  bool _busy = false;
+
+  Future<void> _runAction(Future<String?> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final message = await action();
+      if (!mounted) return;
+      if (message != null && message.isNotEmpty) {
+        setState(() => _statusMessage = message);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final colors = readerColorsFromPalette(palette);
+    final colors = readerColorsFromPalette(widget.palette);
     return DraggableScrollableSheet(
-      initialChildSize: 0.55,
-      minChildSize: 0.30,
-      maxChildSize: 0.90,
+      initialChildSize: 0.60,
+      minChildSize: 0.35,
+      maxChildSize: 0.92,
       expand: false,
       builder: (_, scroll) => Container(
         key: const ValueKey<String>('reader_annotations_sheet_surface'),
@@ -4273,108 +4300,214 @@ class _AnnotationsSheet extends StatelessWidget {
           borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
           border: Border(top: BorderSide(color: colors.hairline)),
         ),
-        child: ListenableBuilder(
-          listenable: annotations,
-          builder: (_, _) {
-            final items = [...annotations.items]
-              ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-            return Column(
-              children: [
-                const SizedBox(height: 8),
-                Container(
-                  width: 36,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: colors.hairlineStrong,
-                    borderRadius: BorderRadius.circular(2),
+        child: SafeArea(
+          top: false,
+          child: ListenableBuilder(
+            listenable: widget.annotations,
+            builder: (_, _) {
+              final items = [...widget.annotations.items]
+                ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+              return Column(
+                children: [
+                  const SizedBox(height: 8),
+                  Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: colors.hairlineStrong,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
                   ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 6),
-                  child: Row(
-                    children: [
-                      Text('ANNOTATIONS',
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+                    child: Row(
+                      children: [
+                        Text(
+                          'ANNOTATIONS',
                           style: TextStyle(
-                              color: colors.inkMuted,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 1.5)),
-                      const Spacer(),
-                      Text('${items.length}',
+                            color: colors.inkMuted,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 1.5,
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '${items.length}',
                           style: TextStyle(
-                              color: colors.inkMuted, fontSize: 11)),
-                    ],
+                            color: colors.inkMuted,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                if (items.isEmpty)
-                  Expanded(
-                    child: Center(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 36),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.bookmarks_outlined,
-                                size: 44, color: colors.inkMuted),
-                            const SizedBox(height: 12),
-                            Text('No annotations yet.',
-                                style: TextStyle(
-                                    color: colors.ink, fontSize: 16)),
-                            const SizedBox(height: 6),
-                            Text(
-                              'Long-press a paragraph to highlight, bookmark, or note it.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                  color: colors.inkMuted, fontSize: 12),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            key: const ValueKey<String>(
+                              'annotations_export_button',
                             ),
-                          ],
+                            onPressed: _busy || items.isEmpty
+                                ? null
+                                : () => _runAction(widget.onExport),
+                            icon: const Icon(Icons.ios_share, size: 16),
+                            label: const Text(
+                              'Export',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: colors.ink,
+                              disabledForegroundColor: colors.inkMuted
+                                  .withValues(alpha: 0.45),
+                              side: BorderSide(color: colors.hairline),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            key: const ValueKey<String>(
+                              'annotations_import_button',
+                            ),
+                            onPressed: _busy
+                                ? null
+                                : () => _runAction(widget.onImport),
+                            icon: const Icon(
+                              Icons.file_open_outlined,
+                              size: 16,
+                            ),
+                            label: const Text(
+                              'Import',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: colors.ink,
+                              disabledForegroundColor: colors.inkMuted
+                                  .withValues(alpha: 0.45),
+                              side: BorderSide(color: colors.hairline),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_statusMessage != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.canvasCool,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: colors.hairline),
+                        ),
+                        child: Text(
+                          _statusMessage!,
+                          key: const ValueKey<String>(
+                            'annotations_import_result',
+                          ),
+                          style: TextStyle(color: colors.ink, fontSize: 12),
                         ),
                       ),
                     ),
-                  )
-                else
-                  Expanded(
-                    child: ListView.separated(
-                      controller: scroll,
-                      itemCount: items.length,
-                      separatorBuilder: (_, _) => Divider(
-                          height: 1, color: colors.hairline),
-                      itemBuilder: (_, i) {
-                        final a = items[i];
-                        final segTitle = book.segments
-                                .firstWhere((s) => s.id == a.segmentId,
-                                    orElse: () => book.segments.first)
-                                .title ??
-                            'Section';
-                        return ListTile(
-                          leading: _IconForKind(a: a, colors: colors),
-                          title: Text(
-                            a.quote,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: colors.ink),
+                  Divider(height: 1, color: colors.hairline),
+                  if (items.isEmpty)
+                    Expanded(
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 36),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.bookmarks_outlined,
+                                size: 44,
+                                color: colors.inkMuted,
+                              ),
+                              const SizedBox(height: 12),
+                              Text(
+                                'No annotations yet.',
+                                style: TextStyle(
+                                  color: colors.ink,
+                                  fontSize: 16,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Long-press a paragraph to highlight, bookmark, or note it.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: colors.inkMuted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
                           ),
-                          subtitle: Text(
-                            a.note?.isNotEmpty == true
-                                ? '$segTitle  ·  ${a.note}'
-                                : segTitle,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: colors.inkMuted),
-                          ),
-                          trailing: IconButton(
-                            icon: Icon(Icons.delete_outline,
-                                color: colors.inkMuted),
-                            onPressed: () => annotations.remove(a.id),
-                          ),
-                          onTap: () => onJumpTo(a),
-                        );
-                      },
+                        ),
+                      ),
+                    )
+                  else
+                    Expanded(
+                      child: ListView.separated(
+                        controller: scroll,
+                        itemCount: items.length,
+                        separatorBuilder: (_, _) =>
+                            Divider(height: 1, color: colors.hairline),
+                        itemBuilder: (_, i) {
+                          final a = items[i];
+                          final segTitle =
+                              widget.book.segments
+                                  .firstWhere(
+                                    (s) => s.id == a.segmentId,
+                                    orElse: () => widget.book.segments.first,
+                                  )
+                                  .title ??
+                              'Section';
+                          return ListTile(
+                            leading: _IconForKind(a: a, colors: colors),
+                            title: Text(
+                              a.quote,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: colors.ink),
+                            ),
+                            subtitle: Text(
+                              a.note?.isNotEmpty == true
+                                  ? '$segTitle  ·  ${a.note}'
+                                  : segTitle,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: colors.inkMuted),
+                            ),
+                            trailing: IconButton(
+                              icon: Icon(
+                                Icons.delete_outline,
+                                color: colors.inkMuted,
+                              ),
+                              onPressed: () =>
+                                  widget.annotations.remove(a.id),
+                            ),
+                            onTap: () => widget.onJumpTo(a),
+                          );
+                        },
+                      ),
                     ),
-                  ),
-              ],
-            );
-          },
+                ],
+              );
+            },
+          ),
         ),
       ),
     );

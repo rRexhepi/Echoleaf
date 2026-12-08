@@ -213,6 +213,8 @@ struct ReaderView: View {
     @State private var paginationTask: Task<Void, Never>?
     @State private var readerPages: [String: [PageContent]] = [:]
     @State private var readingAnchor: (segmentID: String, pageIndex: Int, word: Int)?
+    @State private var readerIsVisible = false
+    @State private var savedTextPosition: SavedTextPosition?
     #if targetEnvironment(macCatalyst)
     @State private var showChapterPicker = false
     @State private var showSleepTimer = false
@@ -282,6 +284,13 @@ struct ReaderView: View {
             AudioTimeWatcher(engine: engine) {
                 refreshActiveWord()
             }
+        }
+        .onAppear {
+            readerIsVisible = true
+            restoreChangedTextPosition()
+        }
+        .onChange(of: persistedTextPosition) { _, _ in
+            restoreChangedTextPosition()
         }
         .onChange(of: selectedSegmentID) { _, _ in
             if readingAnchor?.segmentID != selectedSegmentID {
@@ -364,6 +373,9 @@ struct ReaderView: View {
             paginationTask?.cancel()
             scrollSaveTask?.cancel()
             saveReadingPosition()
+            readerIsVisible = false
+            syncBackupWorkingMessage = nil
+            if audioIsThisBook { audio.checkpointPlayingProgress() }
             #if targetEnvironment(macCatalyst)
             audiobookHandoff?.setReaderModal(false, for: book.id)
             #endif
@@ -482,6 +494,7 @@ struct ReaderView: View {
                     jump(to: annotation)
                     showAnnotationsSheet = false
                 },
+                onImported: { annotationRevision &+= 1 },
                 onDismiss: { showAnnotationsSheet = false }
             )
         }
@@ -737,7 +750,7 @@ struct ReaderView: View {
 
     func toggleBookmark(segmentID: String, paragraphIndex: Int) {
         let locator = Annotation.locator(segmentID: segmentID, paragraphIndex: paragraphIndex)
-        if let existing = book.annotations.first(where: { $0.cfiStart == locator && $0.kind == .bookmark }) {
+        if let existing = Annotation.bookmark(in: book.annotations, at: locator) {
             modelContext.delete(existing)
         } else {
             let annotation = Annotation(
@@ -770,16 +783,16 @@ struct ReaderView: View {
     /// Tap → toggle a word-level highlight (amber by default). Drag/paint
     /// goes through `paintWordHighlight`, which only adds.
     func toggleWordHighlight(segmentID: String, paragraphIndex: Int, wordIndex: Int) {
-        let locator = Annotation.locator(
-            segmentID: segmentID,
-            paragraphIndex: paragraphIndex,
-            wordIndex: wordIndex
-        )
-        if let existing = book.annotations.first(where: {
-            $0.cfiStart == locator && $0.kind == .highlight
-        }) {
+        if let existing = Annotation.wordHighlights(
+            in: book.annotations, segmentID: segmentID, paragraphIndex: paragraphIndex
+        )[wordIndex] {
             modelContext.delete(existing)
         } else {
+            let locator = Annotation.locator(
+                segmentID: segmentID,
+                paragraphIndex: paragraphIndex,
+                wordIndex: wordIndex
+            )
             insertAnnotation(Annotation(
                 book: book,
                 cfiStart: locator,
@@ -796,14 +809,16 @@ struct ReaderView: View {
     /// exists. Toggling mid-drag would erase highlights as the finger crossed
     /// them, which reads as a glitch.
     func paintWordHighlight(segmentID: String, paragraphIndex: Int, wordIndex: Int) {
+        if Annotation.wordHighlights(
+            in: book.annotations, segmentID: segmentID, paragraphIndex: paragraphIndex
+        )[wordIndex] != nil {
+            return
+        }
         let locator = Annotation.locator(
             segmentID: segmentID,
             paragraphIndex: paragraphIndex,
             wordIndex: wordIndex
         )
-        if book.annotations.contains(where: { $0.cfiStart == locator && $0.kind == .highlight }) {
-            return
-        }
         insertAnnotation(Annotation(
             book: book,
             cfiStart: locator,
@@ -1257,6 +1272,7 @@ struct ReaderView: View {
                         fittedReaderCover(cover)
                             .frame(maxWidth: geometry.columnWidth, maxHeight: geometry.area.height)
                             .frame(maxWidth: .infinity)
+                            .onTapGesture(perform: toggleReaderChrome)
                     } else {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             chapterOpening(chapter, geometry: geometry)
@@ -1797,8 +1813,10 @@ struct ReaderView: View {
 
     func showSeekNotice(_ message: String) {
         seekNotice = message
+        // Several lines need longer than one.
+        let seconds = 3 * UInt64(min(3, message.split(separator: "\n").count))
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
             if seekNotice == message { seekNotice = nil }
         }
     }
@@ -2165,7 +2183,7 @@ struct ReaderView: View {
             Text(message)
                 .font(.callout)
                 .foregroundStyle(readerPalette.ink)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
@@ -2269,6 +2287,8 @@ struct ReaderView: View {
         guard readerDataLoaded, !flatPageBoundaries.isEmpty, !didRestoreProgress else { return }
         restoreProgress()
         didRestoreProgress = true
+        savedTextPosition = persistedTextPosition
+        saveReadingPosition(opening: true)
     }
 
     private var stableReadingWord: Int? {
@@ -2394,9 +2414,34 @@ struct ReaderView: View {
 
     // MARK: - Reading progress
 
-    func restoreProgress() {
+    private struct SavedTextPosition: Equatable {
+        let segmentID: String
+        let word: Int
+        let page: Int
+    }
+
+    private var persistedTextPosition: SavedTextPosition? {
+        book.progress.map {
+            SavedTextPosition(segmentID: $0.currentCFI, word: $0.firstWordIndex, page: $0.currentPageIndex)
+        }
+    }
+
+    private func restoreChangedTextPosition() {
+        guard readerIsVisible, didRestoreProgress, let persistedTextPosition,
+              persistedTextPosition != savedTextPosition else { return }
+        scrollSaveTask?.cancel()
+        scrollPosition.reset()
+        scrollTargetWord = nil
+        scrollFollowTarget = nil
+        followState.suspendedUntil = Date().addingTimeInterval(4)
+        savedTextPosition = persistedTextPosition
+        restoreProgress(preferCarPlay: false)
+        saveReadingPosition()
+    }
+
+    func restoreProgress(preferCarPlay: Bool = true) {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        if audioIsThisBook, audio.isCarPlayPlayback, readAlongMode != .off,
+        if preferCarPlay, audioIsThisBook, audio.isCarPlayPlayback, readAlongMode != .off,
            let word = activeWordTracker.current,
            let segment = segments.first(where: { $0.id == word.segmentId }) {
             let page = pageIndex(forWordIndex: word.wordIndex, in: segment) ?? 0
@@ -2433,19 +2478,16 @@ struct ReaderView: View {
         }
     }
 
-    private func saveReadingPosition(wordOverride: Int? = nil) {
-        guard didRestoreProgress, let segmentID = selectedSegmentID else { return }
+    private func saveReadingPosition(wordOverride: Int? = nil, opening: Bool = false) {
+        guard readerIsVisible, didRestoreProgress, let segmentID = selectedSegmentID,
+              let chapter = readerChapters[segmentID], !book.isDeleted,
+              persistedTextPosition == savedTextPosition else { return }
 
         let progress: ReadingProgress
         if let existing = book.progress {
             progress = existing
         } else {
-            let new = ReadingProgress(
-                book: book,
-                currentCFI: segmentID,
-                currentPageIndex: currentPageIndex,
-                lastReadAt: .now
-            )
+            let new = ReadingProgress(book: book)
             modelContext.insert(new)
             // Force the inverse — SwiftData doesn't reliably populate
             // `book.progress` from `progress.book = book` until the next
@@ -2455,13 +2497,20 @@ struct ReaderView: View {
             progress = new
         }
 
-        progress.currentCFI = segmentID
         let firstWord = wordOverride ?? (paginated ? (stableReadingWord ?? currentPageFirstWord()) : currentScrollWord())
         let scrollPage = firstWord.flatMap { word in currentSegment.flatMap { pageIndex(forWordIndex: word, in: $0) } }
-        progress.currentPageIndex = paginated ? currentPageIndex : (scrollPage ?? currentPageIndex)
-        progress.firstWordIndex = firstWord ?? -1
-        progress.lastReadAt = .now
-        saveOrReport()
+        let savedPage = paginated ? currentPageIndex : (scrollPage ?? currentPageIndex)
+        // The resume anchor may be inside a reflowed page. The library's
+        // percentage comes from the visible page start at the current budget.
+        let pageWord = paginated ? currentPageFirstWord() : firstWord
+        // The text reader has no physical page location for scanned PDFs.
+        progress.recordReadingPosition(
+            segmentID: segmentID, page: savedPage, word: firstWord,
+            visibleBookWord: bookWordCount > 0 ? chapter.bookStartWord + (pageWord ?? 0) : nil,
+            wordCount: bookWordCount > 0 ? bookWordCount : nil, opening: opening
+        )
+        savedTextPosition = persistedTextPosition
+        if modelContext.hasChanges { saveOrReport() }
     }
 
     /// Background mode, another book playing, user wants THIS book now: switch
@@ -2789,6 +2838,8 @@ extension ReaderView {
             syncBackupError = "Wait for this book’s current audio or sync operation to finish."
             return
         }
+        saveReadingPosition()
+        if audioIsThisBook { audio.checkpointPlayingProgress() }
         let input = AlignmentInput(segments: segments)
         syncBackupWorkingMessage = "Preparing sync backup…"
         Task { @MainActor in
@@ -2825,22 +2876,41 @@ extension ReaderView {
             syncBackupError = "Wait for this book’s current audio or sync operation to finish."
             return
         }
+        saveReadingPosition()
+        if audioIsThisBook { audio.checkpointPlayingProgress() }
         let input = AlignmentInput(segments: segments)
         syncBackupWorkingMessage = "Restoring sync backup…"
         Task { @MainActor in
             defer {
                 alignment.endBookFileOperation(for: bookID)
-                syncBackupWorkingMessage = nil
+                if readerIsVisible { syncBackupWorkingMessage = nil }
             }
             do {
                 let service = AlignmentService(modelContext: modelContext)
-                let restored = try await service.importSyncBackup(from: source, for: book, input: input)
-                alignment.alignmentFileChanged(for: bookID)
-                showSeekNotice(restored.transcriptCacheFailed
-                    ? "Sync restored. The transcript could not be cached."
-                    : "Sync backup restored.")
+                let restored = try await service.importSyncBackup(from: source, for: book, input: input) { seconds in
+                    audio.applyBackupPlayhead(seconds, for: book)
+                }
+                if restored.syncError == nil { alignment.alignmentFileChanged(for: bookID) }
+                guard readerIsVisible else {
+                    if restored.hasDetails {
+                        alignment.showBackupNotice(bookTitle: book.title, message: restored.notice, failed: restored.failed)
+                    }
+                    return
+                }
+                if restored.annotations != nil { annotationRevision &+= 1 }
+                if restored.failed {
+                    syncBackupError = restored.notice
+                    if !restored.progress.failed { restoreChangedTextPosition() }
+                    return
+                }
+                restoreChangedTextPosition()
+                showSeekNotice(restored.notice)
             } catch {
-                syncBackupError = error.localizedDescription
+                if readerIsVisible {
+                    syncBackupError = error.localizedDescription
+                } else {
+                    alignment.showBackupNotice(bookTitle: book.title, message: error.localizedDescription, failed: true)
+                }
             }
         }
     }

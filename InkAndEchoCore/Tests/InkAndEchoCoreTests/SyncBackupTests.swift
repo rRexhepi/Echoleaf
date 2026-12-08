@@ -19,6 +19,7 @@ struct SyncBackupTests {
     @Test func readsAndRoundTripsSharedFixture() throws {
         let backup = try SyncBackup.decode(fixture())
         #expect(backup.format == 1)
+        #expect(backup.progress == nil)
         #expect(backup.app.platform == .ios)
         #expect(backup.app.version == "0.2.2")
         #expect(backup.audio.originalFileName == "Fixture.m4b")
@@ -31,6 +32,59 @@ struct SyncBackupTests {
         let encoded = try jsonObject(backup.encoded()) as NSDictionary
         let original = try jsonObject(fixture()) as NSDictionary
         #expect(encoded == original)
+    }
+
+    @Test(arguments: ["sync-backup-progress.inkecho-sync", "sync-backup-progress-android.inkecho-sync"])
+    func progressFixturesRoundTripAndRestore(name: String) throws {
+        let original = try fixture(named: name)
+        let backup = try SyncBackup.decode(original)
+        let progress = try #require(backup.progress)
+        let isAndroid = backup.app.platform == .android
+        #expect(progress.wordIndex == (isAndroid ? 4 : 2))
+        #expect(progress.audioSeconds == (isAndroid ? 2.25 : nil))
+        #expect(progress.percent == (isAndroid ? 66 : 33))
+        let reencoded = try #require(try jsonObject(backup.encoded())["progress"] as? NSDictionary)
+        let originalProgress = try #require(try jsonObject(original)["progress"] as? NSDictionary)
+        #expect(reencoded == originalProgress)
+
+        try withAudio { audioURL, cache in
+            let restored = try backup.restore(forAudioAt: audioURL, input: input, cache: cache)
+            #expect(restored.progress == progress)
+            let changed = AlignmentInput(segments: [
+                TextSegment(id: "other-chapter", text: input.segments[0].text), input.segments[1],
+            ])
+            let rebuilt = try backup.restore(forAudioAt: audioURL, input: changed, cache: cache)
+            #expect(rebuilt.alignment.words.first?.segmentId == "other-chapter")
+            #expect(rebuilt.progress == nil)
+        }
+    }
+
+    @Test func wholeAndSubmillisecondDatesUseTheSameWirePrecision() throws {
+        let whole = try modifiedFixture(named: "sync-backup-progress.inkecho-sync") { json in
+            var progress = try #require(json["progress"] as? [String: Any])
+            progress["updatedAt"] = "2026-12-07T13:15:00Z"
+            json["progress"] = progress
+        }
+        let data = try jsonObject(whole.encoded())
+        let encoded = try #require(data["progress"] as? [String: Any])
+        #expect(encoded.count == 4)
+        #expect(encoded["updatedAt"] as? String == "2026-12-07T13:15:00.000Z")
+        #expect(encoded["audioSeconds"] is NSNull)
+
+        let backup = try SyncBackup.decode(fixture(named: "sync-backup-progress.inkecho-sync"))
+        let progress = try #require(backup.progress)
+        #expect(progress.compareUpdatedAt(to: progress.updatedAt.addingTimeInterval(0.0009)) == .orderedSame)
+        #expect(progress.compareUpdatedAt(to: progress.updatedAt.addingTimeInterval(0.001)) == .orderedAscending)
+    }
+
+    @Test func percentUsesWholeWordsAndReaches100OnlyAtTheEnd() {
+        #expect(ReadingProgress.percent(position: -1, total: 100) == 0)
+        #expect(ReadingProgress.percent(position: 0, total: 100) == 0)
+        #expect(ReadingProgress.percent(position: 29, total: 100) == 29)
+        #expect(ReadingProgress.percent(position: 999, total: 1000) == 99)
+        #expect(ReadingProgress.percent(position: 1000, total: 1000) == 100)
+        #expect(ReadingProgress.percent(position: 1001, total: 1000) == 100)
+        #expect(ReadingProgress.percent(position: 0, total: 0) == nil)
     }
 
     @Test func tokenizerMatchesFoundationAndSharedFixture() throws {

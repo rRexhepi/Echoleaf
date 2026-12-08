@@ -19,6 +19,7 @@ import '../alignment/aligner.dart' show isWordSeparatorCodeUnit, tokenizeWords;
 import '../alignment/alignment_service.dart';
 import '../alignment/alignment_types.dart';
 import '../alignment/sync_backup.dart';
+import '../annotations/annotation_exchange.dart';
 import '../annotations/annotation_store.dart';
 import '../annotations/annotation_types.dart';
 import '../audio/audio_coordinator.dart';
@@ -27,6 +28,7 @@ import '../formats/supported_formats.dart';
 import '../import/epub_reader_presentation.dart';
 import '../main.dart' show activeReadAlongMode, saveReadAlongMode;
 import '../persistence/library_storage.dart';
+import '../persistence/reading_progress.dart';
 import '../platform/form_factor.dart';
 import '../state/library_store.dart';
 import '../theme.dart';
@@ -95,6 +97,24 @@ class ReaderScreen extends StatefulWidget {
   final int? wordsPerPageOverride;
   @visibleForTesting
   final ValueChanged<String>? onSegmentPaginated;
+  @visibleForTesting
+  final Future<AppFileExportOutcome> Function({
+    required BuildContext context,
+    required String dialogTitle,
+    required String fileName,
+    required String mimeType,
+    required List<String> allowedExtensions,
+    required Future<void> Function(File destination) writeFile,
+  })?
+  exportFileOverride;
+  @visibleForTesting
+  final Future<File?> Function({
+    required String dialogTitle,
+    required List<String> allowedExtensions,
+  })?
+  pickFileOverride;
+  @visibleForTesting
+  final String? appVersionOverride;
 
   const ReaderScreen({
     super.key,
@@ -112,6 +132,9 @@ class ReaderScreen extends StatefulWidget {
     this.clock,
     this.wordsPerPageOverride,
     this.onSegmentPaginated,
+    this.exportFileOverride,
+    this.pickFileOverride,
+    this.appVersionOverride,
   });
 
   @override
@@ -128,6 +151,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // Segment-local `tokenizeWords` anchor preserved across spread/scale/resize
   // round-trips without drift; only updated on explicit navigation.
   int _anchorWordIndex = 0;
+  List<int> _wordOffsets = const [0];
+  int _totalWordCount = 0;
+  int _progressEpoch = 0;
+  int _audioProgressEpoch = 0;
+  ScaffoldMessengerState? _scaffoldMessenger;
+  bool _reportedProgressSaveFailure = false;
+  bool _desktopAudioHydrating = false;
+  late final DateTime _openedAt;
   final PaginationCache _paginationCache = PaginationCache();
   final Map<String, List<SegmentParagraph>> _parsedParagraphsBySegment = {};
   final Map<String, ChapterOpeningData> _chapterOpeningsBySegment = {};
@@ -276,6 +307,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       coordinator.addListener(_onCoordinatorChanged);
     }
     _book = widget.store.latestBook(widget.book);
+    _progressEpoch = widget.store.progressEpochFor(_book.id);
+    _audioProgressEpoch = widget.store.audioProgressEpochFor(_book.id);
+    _refreshWordMetrics();
+    _desktopAudioHydrating = _coordinator == null && _book.audioPath != null;
     _annotations =
         widget.annotationStore ??
         AnnotationStore(storage: widget.store.storage, book: _book);
@@ -291,6 +326,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       // numbers with the old 110/170 word budget when `currentWordIndex` is
       // absent), then defer actual TextPainter pagination to the page-area
       // `LayoutBuilder` where real constraints and TextScaler are known.
+      _pageInChapter = _book.currentPageInChapter;
       _anchorWordIndex = _resolveInitialWordAnchor();
       _flushSegmentOffsets();
       _pageController = CurlPageController(initialPage: 0);
@@ -309,6 +345,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
             _book.segments.isEmpty ? 0 : _globalIndex(_segmentIndex, saved),
       );
     }
+    _openedAt = _now().toUtc();
+    unawaited(
+      widget.store.markBookOpened(
+        _book,
+        wordIndex: _anchorWordIndex,
+        globalWordIndex: _visibleFirstGlobalWordIndex(),
+        totalWordCount: _totalWordCount,
+        openedAt: _openedAt,
+        expectedProgressEpoch: _progressEpoch,
+        persist: false,
+      ),
+    );
     if (widget.initialAlignment != null) {
       _alignment = widget.initialAlignment;
       _rebuildTracker(allowFollow: false);
@@ -347,6 +395,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _scaffoldMessenger = ScaffoldMessenger.maybeOf(context);
+  }
+
+  @override
   void didUpdateWidget(covariant ReaderScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.readAlongMode != oldWidget.readAlongMode) {
@@ -373,6 +427,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       setState(() {
         _book = current;
         if (textChanged) {
+          _refreshWordMetrics();
           _readerPresentation = const {};
           _paginationCache.invalidateAll();
           _parsedParagraphsBySegment.clear();
@@ -439,6 +494,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       if (coordinator != null) {
         unawaited(coordinator.presentBook(opened));
       } else {
+        _desktopAudioHydrating = true;
         unawaited(
           _player
               .loadFile(
@@ -447,14 +503,22 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 title: opened.title,
                 author: opened.author,
               )
-              .then((_) {
-                final seconds = opened.currentAudioSeconds;
-                if (mounted && identical(_book, opened) && seconds != null) {
-                  return _player.seekSeconds(seconds);
+              .then((_) async {
+                final latest = widget.store.latestBook(opened);
+                final seconds = latest.currentAudioSeconds;
+                if (mounted && _book.id == opened.id && seconds != null) {
+                  await _player.seekSeconds(seconds);
+                }
+              })
+              .whenComplete(() {
+                if (mounted && _book.id == opened.id) {
+                  _desktopAudioHydrating = false;
                 }
               }),
         );
       }
+    } else {
+      _desktopAudioHydrating = false;
     }
     if (opened.alignmentPath == null) return;
     try {
@@ -470,19 +534,167 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
   }
 
+  void _refreshWordMetrics() {
+    _wordOffsets = bookWordOffsets(_book.segments);
+    _totalWordCount = _wordOffsets.last;
+  }
+
+  /// First word of the currently visible page (for progress percent and sync
+  /// backup export), while `_anchorWordIndex` stays pinned as the exact local
+  /// resume anchor across reflows.
+  int _visibleFirstLocalWordIndex() {
+    if (_book.segments.isEmpty) return 0;
+    if (_scrollMode) return _anchorWordIndex;
+    final segIdx = _segmentIndex.clamp(0, _book.segments.length - 1);
+    final pages = segIdx < _activeSegmentPages.length
+        ? _activeSegmentPages[segIdx]
+        : null;
+    if (pages == null || pages.isEmpty) return _anchorWordIndex;
+    final pageIdx = _pageInChapter.clamp(0, pages.length - 1);
+    return pages[pageIdx].firstWordIndex ?? _anchorWordIndex;
+  }
+
+  int _visibleFirstGlobalWordIndex() => globalWordIndexFor(
+    _book.segments,
+    segmentIndex: _segmentIndex,
+    wordIndex: _visibleFirstLocalWordIndex(),
+    wordOffsets: _wordOffsets,
+  );
+
   Future<void> _persistProgress() async {
     if (!mounted) return;
-    final shouldSaveAudio =
-        _coordinator == null || (_isActiveAudioBook && _player.isReady);
-    await widget.store.updateProgress(
-      _book,
-      segmentIndex: _segmentIndex,
-      pageInChapter: _pageInChapter,
-      wordIndex: _anchorWordIndex,
-      audioSeconds: shouldSaveAudio
-          ? _player.position.inMilliseconds / 1000.0
-          : null,
+    if (widget.store.progressEpochFor(_book.id) != _progressEpoch) return;
+    final messenger = _scaffoldMessenger;
+    final hasAudio = _book.audioPath != null;
+    final canSaveAudio =
+        hasAudio &&
+        (_coordinator != null
+            ? (_isActiveAudioBook &&
+                  !_coordinator!.isSwitching &&
+                  !_coordinator!.isRestoringPositionFor(_book.id) &&
+                  _player.isReady &&
+                  _player.currentPath == _book.audioPath)
+            : (!_desktopAudioHydrating && _player.isReady));
+    double? audioSeconds;
+    if (canSaveAudio) {
+      final posSeconds = _player.position.inMilliseconds / 1000.0;
+      final latestAudio = widget.store.latestBook(_book).currentAudioSeconds;
+      if (posSeconds >= 0.001 || _player.isPlaying || latestAudio != null) {
+        audioSeconds = posSeconds;
+      }
+    }
+    try {
+      await widget.store.updateProgress(
+        _book,
+        segmentIndex: _segmentIndex,
+        pageInChapter: _pageInChapter,
+        wordIndex: _anchorWordIndex,
+        globalWordIndex: _visibleFirstGlobalWordIndex(),
+        totalWordCount: _totalWordCount,
+        audioSeconds: audioSeconds,
+        lastOpenedAt: _openedAt,
+        now: _now(),
+        expectedProgressEpoch: _progressEpoch,
+      );
+      _reportedProgressSaveFailure = false;
+    } catch (error, stackTrace) {
+      debugPrint('Progress save failed: $error\n$stackTrace');
+      if (!_reportedProgressSaveFailure) {
+        _reportedProgressSaveFailure = true;
+        if (messenger != null && messenger.mounted) {
+          messenger
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(content: Text('Could not save reading progress. $error')),
+            );
+        }
+      }
+    }
+  }
+
+  void _applyRestoredProgress(StoredBook restored) {
+    _book = restored;
+    _progressEpoch = widget.store.progressEpochFor(restored.id);
+    _audioProgressEpoch = widget.store.audioProgressEpochFor(restored.id);
+    _refreshWordMetrics();
+    if (_book.segments.isEmpty) return;
+    final targetSeg = restored.currentSegmentIndex.clamp(
+      0,
+      _book.segments.length - 1,
     );
+    final targetWord = restored.currentWordIndex ?? 0;
+    _followTurnGen++;
+    _pendingFollowTurn = null;
+    if (_scrollMode) {
+      _scrollState.prepareForAnchor(
+        segmentIndex: targetSeg,
+        wordIndex: targetWord,
+        alignFraction: 0.0,
+      );
+      setState(() {
+        _segmentIndex = targetSeg;
+        _pageInChapter = 0;
+        _anchorWordIndex = targetWord;
+      });
+      _scrollState.notifyProgressChanged(
+        segmentIndex: _segmentIndex,
+        wordIndex: _anchorWordIndex,
+      );
+      return;
+    }
+    if (_useMeasuredPagination && _activeMetrics == null) {
+      setState(() {
+        _segmentIndex = targetSeg;
+        _pageInChapter = 0;
+        _anchorWordIndex = targetWord;
+      });
+      return;
+    }
+    final pages = _ensureSegmentMeasured(targetSeg);
+    final targetPage = pageIndexForWord(pages, targetWord).clamp(
+      0,
+      pages.length - 1,
+    );
+    _ensureWindowAround(targetSeg, targetPage, preserveSpreadParity: false);
+    final globalIdx = _globalIndex(targetSeg, targetPage);
+    final targetAnchor = _spreadMode ? (globalIdx & ~1) : globalIdx;
+    setState(() {
+      _segmentIndex = targetSeg;
+      _pageInChapter = targetPage;
+      _anchorWordIndex = targetWord;
+      _pageController.resetToPageSilently(targetAnchor);
+    });
+    _scrollState.notifyProgressChanged(
+      segmentIndex: _segmentIndex,
+      wordIndex: _anchorWordIndex,
+    );
+  }
+
+  Future<void> _syncRestoredAudioPosition(StoredBook restored) async {
+    if (restored.audioPath == null || restored.currentAudioSeconds == null) {
+      return;
+    }
+    final coordinator = _coordinator;
+    if (coordinator != null) {
+      if (coordinator.isLoaded(restored.id)) {
+        await coordinator.syncRestoredPosition(restored);
+      }
+      return;
+    }
+    if (!_player.isReady) return;
+    final target = restored.currentAudioSeconds!;
+    _desktopAudioHydrating = true;
+    try {
+      if (_player.isPlaying) {
+        await _player.pause();
+      }
+      if (!mounted || _book.id != restored.id) return;
+      await _player.seekSeconds(target);
+    } finally {
+      if (mounted && _book.id == restored.id) {
+        _desktopAudioHydrating = false;
+      }
+    }
   }
 
   ({int page, int pages}) _resolvePaginatedPageProgress() {
@@ -523,6 +735,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (!mounted) return;
     final coordinator = _coordinator;
     if (coordinator == null) return;
+    final wasOwner = _lastObservedLoadedBookId == _book.id;
     final loadedId = coordinator.loadedBookId;
     final loadedTitle = coordinator.loadedTitle;
     final playing = coordinator.player.isPlaying;
@@ -534,6 +747,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _lastObservedLoadedBookId = loadedId;
     _lastObservedLoadedTitle = loadedTitle;
     _lastObservedActivePlaying = playing;
+    if (ownershipChanged && wasOwner && !_isActiveAudioBook) {
+      unawaited(_persistProgress());
+    }
     if (ownershipChanged || switchBarChanged) {
       setState(() {});
     }
@@ -1621,6 +1837,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
         !identical(activeJob, _alignJob)) {
       _attachToAlignmentJob(activeJob);
     }
+    if (!_audioOperationInProgress) {
+      final epoch = widget.store.progressEpochFor(_book.id);
+      if (epoch != _progressEpoch) {
+        final audioEpochChanged =
+            widget.store.audioProgressEpochFor(_book.id) != _audioProgressEpoch;
+        final fresh = widget.store.latestBook(_book);
+        _applyRestoredProgress(fresh);
+        if (audioEpochChanged) {
+          unawaited(_syncRestoredAudioPosition(fresh));
+        }
+      }
+    }
     final rev = widget.store.alignmentRevision;
     if (rev != _lastObservedAlignmentRevision) {
       _lastObservedAlignmentRevision = rev;
@@ -1755,12 +1983,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
             );
           }
         } else {
-          await _player.loadFile(
-            updated.audioPath!,
-            bookId: _book.id,
-            title: _book.title,
-            author: _book.author,
-          );
+          _desktopAudioHydrating = true;
+          try {
+            await _player.loadFile(
+              updated.audioPath!,
+              bookId: _book.id,
+              title: _book.title,
+              author: _book.author,
+            );
+          } finally {
+            if (mounted && _book.id == updated.id) {
+              _desktopAudioHydrating = false;
+            }
+          }
         }
       });
 
@@ -1771,58 +2006,162 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return duration.inMicroseconds / Duration.microsecondsPerSecond;
   }
 
-  Future<void> _exportSyncBackup() =>
-      _performAudioAction('Could not export sync backup', () async {
-        final durationSeconds = _readyAudioDurationSeconds;
-        if (durationSeconds == null) {
-          throw const FormatException(
-            'Audiobook duration is not available yet. Try again in a moment.',
-          );
-        }
-        final appVersion = (await PackageInfo.fromPlatform()).version;
-        if (!mounted) return;
-        final outcome = await shareOrSaveAppFile(
-          context: context,
-          dialogTitle: 'Export sync backup',
-          fileName: syncBackupFileName(_book.title),
-          mimeType: 'application/json',
-          allowedExtensions: const ['json'],
-          writeFile: (destination) => widget.store.exportSyncBackup(
-            _book,
-            destination,
-            appVersion: appVersion,
-            durationSeconds: durationSeconds,
-          ),
+  Future<String> _resolveAppVersion() async {
+    final override = widget.appVersionOverride;
+    if (override != null) return override;
+    try {
+      return (await PackageInfo.fromPlatform()).version;
+    } catch (_) {
+      return '0.0.0';
+    }
+  }
+
+  Future<void> _exportSyncBackup() async {
+    await _persistProgress();
+    if (!mounted) return;
+    await _performAudioAction('Could not export sync backup', () async {
+      final durationSeconds = _readyAudioDurationSeconds;
+      if (durationSeconds == null) {
+        throw const FormatException(
+          'Audiobook duration is not available yet. Try again in a moment.',
         );
-        if (outcome == AppFileExportOutcome.saved && mounted) {
-          _showAudioMessage('Sync backup exported.');
-        }
-      });
+      }
+      final appVersion = await _resolveAppVersion();
+      if (!mounted) return;
+      final exporter = widget.exportFileOverride ?? shareOrSaveAppFile;
+      final outcome = await exporter(
+        context: context,
+        dialogTitle: 'Export sync backup',
+        fileName: syncBackupFileName(_book.title),
+        mimeType: 'application/json',
+        allowedExtensions: const ['json'],
+        writeFile: (destination) => widget.store.exportSyncBackup(
+          _book,
+          destination,
+          appVersion: appVersion,
+          durationSeconds: durationSeconds,
+          annotationStore: _annotations,
+        ),
+      );
+      if (outcome == AppFileExportOutcome.saved && mounted) {
+        _showAudioMessage('Sync backup exported.');
+      }
+    });
+  }
 
   Future<void> _importSyncBackup() =>
       _performAudioAction('Could not import sync backup', () async {
-        final file = await pickAppFile(
+        final picker = widget.pickFileOverride ?? pickAppFile;
+        final file = await picker(
           dialogTitle: 'Import sync backup',
           allowedExtensions: const ['json'],
         );
         if (file == null || !mounted) return;
-        final restored = await widget.store.importSyncBackup(
-          _book,
-          file,
-          attachedDurationSeconds: _readyAudioDurationSeconds,
-        );
-        if (!mounted) return;
-        setState(() {
-          _book = restored.book;
-          _alignment = restored.map;
-        });
-        _rebuildTracker(allowFollow: true);
-        _showAudioMessage(
-          restored.transcriptCacheFailed
-              ? 'Sync restored. The transcript could not be cached.'
-              : 'Sync backup imported.',
-        );
+        try {
+          final restored = await widget.store.importSyncBackup(
+            _book,
+            file,
+            attachedDurationSeconds: _readyAudioDurationSeconds,
+            annotationStore: _annotations,
+          );
+          if (!mounted) return;
+          final progressApplied =
+              restored.progressOutcome == SyncProgressOutcome.applied ||
+              restored.progressOutcome == SyncProgressOutcome.appliedEarlier;
+          setState(() {
+            _book = restored.book;
+            _alignment = restored.map;
+          });
+          if (progressApplied) {
+            _applyRestoredProgress(restored.book);
+            if (restored.restoredAudioSeconds != null) {
+              await _syncRestoredAudioPosition(restored.book);
+              if (!mounted) return;
+            }
+          }
+          _rebuildTracker(allowFollow: true);
+          _showAudioMessage(
+            formatSyncBackupRestoreNotice(
+              transcriptCacheFailed: restored.transcriptCacheFailed,
+              progressOutcome: restored.progressOutcome,
+              progressError: restored.progressError,
+              annotationSummary: restored.annotationSummary,
+              annotationError: restored.annotationError,
+            ),
+          );
+        } on SyncBackupPartialImportException catch (partial) {
+          if (!mounted) return;
+          _showAudioMessage(
+            formatSyncBackupRestoreNotice(
+              transcriptCacheFailed: false,
+              progressOutcome: SyncProgressOutcome.none,
+              alignmentError: partial.alignmentError,
+              annotationSummary: partial.annotationSummary,
+              annotationError: partial.annotationError,
+            ),
+          );
+        }
       });
+
+  Future<String?> _exportAnnotations() async {
+    try {
+      await _annotations.flushPendingWrites();
+      if (_annotations.items.isEmpty || !mounted) return null;
+      final appVersion = await _resolveAppVersion();
+      if (!mounted) return null;
+      final exporter = widget.exportFileOverride ?? shareOrSaveAppFile;
+      final outcome = await exporter(
+        context: context,
+        dialogTitle: 'Export annotations',
+        fileName: annotationsFileName(_book.title),
+        mimeType: 'application/json',
+        allowedExtensions: const ['json'],
+        writeFile: (destination) async {
+          await _annotations.flushPendingWrites();
+          final payload = SharedAnnotationFile.forBook(
+            platform: Platform.operatingSystem,
+            version: appVersion,
+            title: _book.title,
+            author: _book.author,
+            segments: _book.segments,
+            annotations: _annotations.items,
+            exportedAt: _now(),
+          );
+          await payload.writeToFile(destination);
+        },
+      );
+      if (outcome == AppFileExportOutcome.saved) {
+        return 'Annotations exported.';
+      }
+      return null;
+    } on FormatException catch (error) {
+      return 'Could not export annotations. ${error.message}';
+    } catch (error) {
+      return 'Could not export annotations. $error';
+    }
+  }
+
+  Future<String?> _importAnnotations() async {
+    try {
+      final picker = widget.pickFileOverride ?? pickAppFile;
+      final file = await picker(
+        dialogTitle: 'Import annotations',
+        allowedExtensions: const ['json'],
+      );
+      if (file == null || !mounted) return null;
+      final contents = await SharedAnnotationFile.readFile(file);
+      if (!mounted) return null;
+      final summary = await _annotations.mergeImported(
+        contents.annotations,
+        sameBook: contents.isSameBook(_book.segments),
+      );
+      return summary.message;
+    } on FormatException catch (error) {
+      return error.message;
+    } catch (error) {
+      return 'Could not import annotations. $error';
+    }
+  }
 
   Future<void> _runAlign({
     AlignmentChoice? choice,
@@ -2136,6 +2475,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
             final i = _book.segments.indexWhere((s) => s.id == a.segmentId);
             if (i >= 0) _goToSegment(i);
           },
+          onExport: _exportAnnotations,
+          onImport: _importAnnotations,
         ),
       ),
     );
@@ -2550,6 +2891,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
           if (i >= 0) _goToSegment(i);
         },
         onSettings: () => _openSettingsSheet(themedCtx, palette),
+        onExportAnnotations: _exportAnnotations,
+        onImportAnnotations: _importAnnotations,
       );
 
   void _openSettingsSheet([BuildContext? ctx, ReaderPalette? palette]) {

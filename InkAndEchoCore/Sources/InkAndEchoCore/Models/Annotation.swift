@@ -1,11 +1,11 @@
 import Foundation
 import SwiftData
 
-/// Live model — the V2 class, re-exported under its plain name. See
+/// Live model — the V3 class, re-exported under its plain name. See
 /// SchemaVersions.swift for the versioning rules before changing anything.
-public typealias Annotation = InkAndEchoSchemaV2.Annotation
+public typealias Annotation = InkAndEchoSchemaV3.Annotation
 
-extension InkAndEchoSchemaV2 {
+extension InkAndEchoSchemaV3 {
     @Model
     public final class Annotation {
         @Attribute(.unique) public var id: UUID
@@ -19,6 +19,12 @@ extension InkAndEchoSchemaV2 {
         public var kindRaw: String
         public var note: String
         public var createdAt: Date
+        /// The id an imported item arrived with, re-exported unchanged.
+        public var sharedID: String?
+        /// UTF-16 offsets an imported item arrived with, so it round-trips
+        /// exactly even where its anchor here is coarser.
+        public var quoteStart: Int?
+        public var quoteEnd: Int?
 
         public var color: AnnotationColor {
             get { AnnotationColor(rawValue: colorRaw) ?? .amber }
@@ -81,7 +87,11 @@ public extension Annotation {
     /// Decode a word-level locator. Returns nil for paragraph-level
     /// annotations (they have no word component).
     var wordLocation: (segmentID: String, paragraphIndex: Int, wordIndex: Int)? {
-        let parts = cfiStart.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        Self.wordLocation(of: cfiStart)
+    }
+
+    internal static func wordLocation(of locator: String) -> (segmentID: String, paragraphIndex: Int, wordIndex: Int)? {
+        let parts = locator.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2 else { return nil }
         let fragment = parts[1]
         guard fragment.hasPrefix("p") else { return nil }

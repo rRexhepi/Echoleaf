@@ -1,9 +1,9 @@
 import Foundation
 import SwiftData
 
-/// Live model — the V2 class, re-exported under its plain name. See
+/// Live model — the V3 class, re-exported under its plain name. See
 /// SchemaVersions.swift for the versioning rules before changing anything.
-public typealias Book = InkAndEchoSchemaV2.Book
+public typealias Book = InkAndEchoSchemaV3.Book
 
 public extension Book {
     /// Older stores can contain progress rows that predate a reliable inverse.
@@ -24,7 +24,9 @@ public extension Book {
     func commitAudiobookAttachment(at url: URL, duration: TimeInterval, save: () throws -> Void) throws {
         var rows = try savedProgressRows()
         if let progress, !rows.contains(where: { $0 === progress }) { rows.append(progress) }
-        let previousPositions = rows.map { (row: $0, seconds: $0.currentAudioSeconds) }
+        let previousPositions = rows.map {
+            (row: $0, seconds: $0.currentAudioSeconds, recorded: $0.audioPositionRecorded, imported: $0.audioPositionIsImported)
+        }
         let previousAudio = audiobookFileURL
         let previousAlignment = alignmentMapURL
         let previousDuration = totalDurationSeconds
@@ -32,20 +34,28 @@ public extension Book {
         audiobookFileURL = url
         alignmentMapURL = nil
         totalDurationSeconds = duration
-        for row in rows { row.currentAudioSeconds = 0 }
+        for row in rows {
+            row.currentAudioSeconds = 0
+            row.audioPositionRecorded = nil
+            row.audioPositionIsImported = nil
+        }
         do {
             try save()
         } catch {
             audiobookFileURL = previousAudio
             alignmentMapURL = previousAlignment
             totalDurationSeconds = previousDuration
-            for entry in previousPositions { entry.row.currentAudioSeconds = entry.seconds }
+            for entry in previousPositions {
+                entry.row.currentAudioSeconds = entry.seconds
+                entry.row.audioPositionRecorded = entry.recorded
+                entry.row.audioPositionIsImported = entry.imported
+            }
             throw error
         }
     }
 }
 
-extension InkAndEchoSchemaV2 {
+extension InkAndEchoSchemaV3 {
     @Model
     public final class Book {
         @Attribute(.unique) public var id: UUID

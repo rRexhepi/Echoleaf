@@ -1,11 +1,11 @@
 import Foundation
 import SwiftData
 
-/// Live model — the V2 class, re-exported under its plain name. See
+/// Live model — the V3 class, re-exported under its plain name. See
 /// SchemaVersions.swift for the versioning rules before changing anything.
-public typealias ReadingProgress = InkAndEchoSchemaV2.ReadingProgress
+public typealias ReadingProgress = InkAndEchoSchemaV3.ReadingProgress
 
-extension InkAndEchoSchemaV2 {
+extension InkAndEchoSchemaV3 {
     @Model
     public final class ReadingProgress {
         @Attribute(.unique) public var id: UUID
@@ -26,6 +26,14 @@ extension InkAndEchoSchemaV2 {
         /// fall back to `currentPageIndex` as-is.
         public var firstWordIndex: Int = -1
         public var lastReadAt: Date
+        /// The book-global first word of the visible page, and its denominator.
+        public var bookWordIndex: Int?
+        public var bookWordCount: Int?
+        /// Separate from library recency. Legacy rows use their last-read date.
+        public var positionUpdatedAt: Date?
+        /// Legacy rows can only distinguish a recorded playhead above zero.
+        public var audioPositionRecorded: Bool?
+        public var audioPositionIsImported: Bool?
 
         public init(
             id: UUID = UUID(),
@@ -44,5 +52,44 @@ extension InkAndEchoSchemaV2 {
             self.firstWordIndex = firstWordIndex
             self.lastReadAt = lastReadAt
         }
+    }
+}
+
+public extension ReadingProgress {
+    var savedAudioSeconds: TimeInterval? {
+        (audioPositionRecorded ?? (currentAudioSeconds > 0)) ? currentAudioSeconds : nil
+    }
+
+    var savedPositionDate: Date? {
+        if let positionUpdatedAt { return positionUpdatedAt }
+        // V2 stored a text anchor and recency together. V3 backfills its
+        // denominator on open, even when all the reader did was show page one.
+        if savedAudioSeconds != nil || (!currentCFI.isEmpty && bookWordCount == nil) { return lastReadAt }
+        return nil
+    }
+
+    func recordReadingPosition(
+        segmentID: String, page: Int, word: Int?, visibleBookWord: Int?, wordCount: Int?, opening: Bool, at date: Date = .now
+    ) {
+        let anchorChanged = currentCFI != segmentID || firstWordIndex != (word ?? -1)
+            || (word == nil && currentPageIndex != page)
+        positionUpdatedAt = !opening && anchorChanged ? date : savedPositionDate
+        if opening || anchorChanged { lastReadAt = date }
+        currentCFI = segmentID
+        currentPageIndex = page
+        firstWordIndex = word ?? -1
+        bookWordIndex = visibleBookWord
+        bookWordCount = wordCount
+    }
+
+    var readingPercent: Int? {
+        guard let bookWordCount, let bookWordIndex else { return nil }
+        return Self.percent(position: bookWordIndex, total: bookWordCount)
+    }
+
+    static func percent(position: Int, total: Int) -> Int? {
+        guard total > 0 else { return nil }
+        let clamped = UInt(min(max(0, position), total))
+        return Int(UInt(total).dividingFullWidth(clamped.multipliedFullWidth(by: 100)).quotient)
     }
 }

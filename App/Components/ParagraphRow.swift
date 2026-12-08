@@ -164,13 +164,8 @@ struct ParagraphRow: View {
     }
 
     private var wordHighlights: [Int: AnnotationColor] {
-        var map: [Int: AnnotationColor] = [:]
-        for annotation in annotations where annotation.kind == .highlight {
-            if let location = annotation.wordLocation, location.paragraphIndex == paragraphIndex {
-                map[location.wordIndex - chunkWordOffset] = annotation.color
-            }
-        }
-        return map
+        let shown = Annotation.wordHighlights(in: annotations, segmentID: segmentID, paragraphIndex: paragraphIndex)
+        return Dictionary(uniqueKeysWithValues: shown.map { ($0.key - chunkWordOffset, $0.value.color) })
     }
 
     private func annotationTint(_ color: AnnotationColor) -> UIColor {

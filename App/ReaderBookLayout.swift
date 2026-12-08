@@ -264,7 +264,8 @@ struct ReaderProgressFooter: View {
                 HStack {
                     Text(label)
                     Spacer(minLength: 8)
-                    Text(progress, format: .percent.precision(.fractionLength(0)))
+                    let percent = ReadingProgress.percent(position: chapter.bookStartWord + word, total: bookWordCount) ?? 0
+                    Text(Double(percent) / 100, format: .percent.precision(.fractionLength(0)))
                 }
                 .lineLimit(1)
                 .font(.caption)

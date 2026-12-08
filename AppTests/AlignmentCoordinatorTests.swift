@@ -178,7 +178,7 @@ final class AlignmentCoordinatorTests: XCTestCase {
 
         init() throws {
             container = try ModelContainer(
-                for: Schema(versionedSchema: InkAndEchoSchemaV2.self),
+                for: Schema(versionedSchema: InkAndEchoSchemaV3.self),
                 configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]
             )
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

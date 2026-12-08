@@ -208,7 +208,13 @@ class _CountingLibraryStore extends LibraryStore {
     int? segmentIndex,
     int? pageInChapter,
     int? wordIndex,
+    int? globalWordIndex,
+    int? totalWordCount,
+    int? totalPageCount,
     double? audioSeconds,
+    DateTime? lastOpenedAt,
+    DateTime? now,
+    int? expectedProgressEpoch,
   }) async {
     persistProgressCalls++;
     await super.updateProgress(
@@ -216,7 +222,13 @@ class _CountingLibraryStore extends LibraryStore {
       segmentIndex: segmentIndex,
       pageInChapter: pageInChapter,
       wordIndex: wordIndex,
+      globalWordIndex: globalWordIndex,
+      totalWordCount: totalWordCount,
+      totalPageCount: totalPageCount,
       audioSeconds: audioSeconds,
+      lastOpenedAt: lastOpenedAt,
+      now: now,
+      expectedProgressEpoch: expectedProgressEpoch,
     );
   }
 }
