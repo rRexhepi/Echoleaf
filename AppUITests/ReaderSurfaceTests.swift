@@ -69,10 +69,11 @@ final class ReaderSurfaceTests: XCTestCase {
             XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 5))
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.38)).press(forDuration: 0.85)
             let addNote = app.descendants(matching: .any)["Add Note…"].firstMatch
-            let nextPage = app.buttons["Next Page"].firstMatch
-            for _ in 0..<3 {
-                if addNote.isHittable { break }
-                if nextPage.waitForExistence(timeout: 2) { nextPage.tap() }
+            // UIKit puts the note action on a later page on narrow phones.
+            if !addNote.waitForExistence(timeout: 2) {
+                let forward = app.buttons["Forward"]
+                XCTAssertTrue(forward.waitForExistence(timeout: 5))
+                forward.tap()
             }
             XCTAssertTrue(addNote.waitForExistence(timeout: 5))
             addNote.tap()
