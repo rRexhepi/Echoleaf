@@ -62,10 +62,28 @@ final class ReaderLayoutTests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
         let options = app.buttons["Reader options"]
         XCTAssertTrue(options.isHittable)
-        capture("titlebar-\(theme)")
-        // Between the top edge and the centered title and button glyphs.
-        let area = CGRect(x: 16, y: options.frame.minY + 1, width: options.frame.minX - 16, height: 8)
-        try assertFlatStrip(area, "Page text shows through the title bar")
+        let bar = options.frame
+        let width = scroll.frame.width
+        // Sample above and below the centered title and buttons, inside the text column.
+        let strips = [bar.minY + 1, bar.maxY - 9].map { y in
+            CGRect(x: width / 4, y: y, width: width / 2, height: 8)
+        }
+        let covered = XCUIScreen.main.screenshot()
+        capture("titlebar-\(theme)", screenshot: covered)
+
+        let paragraph = try XCTUnwrap(scroll.textViews.allElementsBoundByIndex.first(where: \.isHittable))
+        let paragraphFrame = paragraph.frame
+        scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        XCTAssertTrue(options.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(paragraph.frame, paragraphFrame, "Hiding the controls should keep the text in place")
+        let exposed = XCUIScreen.main.screenshot()
+        capture("titlebar-\(theme)-uncovered", screenshot: exposed)
+        let stripsWithText = try strips.filter { try colorVariation(in: $0, image: exposed.image) > 20 }
+        XCTAssertFalse(stripsWithText.isEmpty, "The uncovered reference must show text beneath a sampled strip")
+        for strip in stripsWithText {
+            XCTAssertLessThanOrEqual(try colorVariation(in: strip, image: covered.image), 3,
+                                     "Page text shows through the title bar")
+        }
     }
 
     func testPageLaysOutBesideTheNotesSidebar() throws {
@@ -231,11 +249,11 @@ final class ReaderLayoutTests: XCTestCase {
         let buttons = app.buttons.matching(identifier: "Back 15 seconds").allElementsBoundByIndex
         let back = try XCTUnwrap(buttons.first(where: \.isHittable))
         let area = CGRect(x: 4, y: back.frame.minY, width: back.frame.minX - 12, height: back.frame.height)
-        try assertFlatStrip(area, "Page text shows through the player")
+        XCTAssertLessThanOrEqual(try colorVariation(in: area, image: XCUIScreen.main.screenshot().image), 3,
+                                 "Page text shows through the player")
     }
 
-    private func assertFlatStrip(_ area: CGRect, _ message: String) throws {
-        let image = XCUIScreen.main.screenshot().image
+    private func colorVariation(in area: CGRect, image: UIImage) throws -> Int {
         let scale = image.scale
         let crop = try XCTUnwrap(image.cgImage?.cropping(to: area.applying(.init(scaleX: scale, y: scale))))
         var pixels = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
@@ -247,14 +265,15 @@ final class ReaderLayoutTests: XCTestCase {
             ))
             context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
         }
-        for channel in 0..<3 {
+        let ranges = (0..<3).map { channel in
             let values = stride(from: channel, to: pixels.count, by: 4).map { Int(pixels[$0]) }
-            XCTAssertLessThanOrEqual(values.max()! - values.min()!, 3, message)
+            return values.max()! - values.min()!
         }
+        return ranges.max()!
     }
 
-    private func capture(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+    private func capture(_ name: String, screenshot: XCUIScreenshot? = nil) {
+        let attachment = XCTAttachment(screenshot: screenshot ?? XCUIScreen.main.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
