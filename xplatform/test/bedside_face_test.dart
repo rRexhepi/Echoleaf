@@ -1057,7 +1057,51 @@ void main() {
         reason: 'Play/Pause rect $playRect must not overlap hinge $hinge2',
       );
 
-      // 6. Ownership mismatch when another book owns AudioCoordinator.
+      // 6. Trifold (second hinge at 610–622) — Play/Pause avoids both hinges.
+      await tester.pumpWidget(
+        MediaQuery(
+          data: MediaQueryData(
+            size: trifoldSize,
+            displayFeatures: [
+              DisplayFeature(
+                bounds: const Rect.fromLTWH(330, 0, 12, 840),
+                type: DisplayFeatureType.hinge,
+                state: DisplayFeatureState.postureFlat,
+              ),
+              DisplayFeature(
+                bounds: const Rect.fromLTWH(610, 0, 12, 840),
+                type: DisplayFeatureType.hinge,
+                state: DisplayFeatureState.postureFlat,
+              ),
+            ],
+          ),
+          child: MaterialApp(
+            home: BedsideListeningFace(
+              book: _sampleBook(),
+              player: player,
+              alignment: _sampleAlignment(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      final playRect2 =
+          tester.getRect(find.byKey(const ValueKey<String>('bedside_play_pause_button')));
+      final hinge3 = const Rect.fromLTWH(330, 0, 12, 840);
+      final hinge4 = const Rect.fromLTWH(610, 0, 12, 840);
+      expect(
+        !playRect2.overlaps(hinge3),
+        isTrue,
+        reason: 'Play/Pause rect $playRect2 must not overlap hinge $hinge3',
+      );
+      expect(
+        !playRect2.overlaps(hinge4),
+        isTrue,
+        reason: 'Play/Pause rect $playRect2 must not overlap hinge $hinge4',
+      );
+
+      // 7. Ownership mismatch when another book owns AudioCoordinator.
       final storage = _InMemoryStorage();
       final store = LibraryStore(storage: storage);
       final bookA = _sampleBook(id: 'book-a', title: 'Book A');

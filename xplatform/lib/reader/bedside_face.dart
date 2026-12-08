@@ -1095,10 +1095,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
     double? foldLeftW;
     double? foldGap;
     double? foldRightW;
-    // Skip side-by-side when there are multiple vertical folds (e.g. trifold).
-    // primaryVerticalFold returns only one fold, so the wider pane would
-    // span across the other hinge and could overlap the Play/Pause button.
-    if (localVertical != null && metrics.verticalFolds.length == 1) {
+    if (metrics.verticalFolds.length == 1 && localVertical != null) {
       final leftW = math.max(0.0, localVertical.bounds.left - creasePad / 2);
       final rightStart = math.min(
         size.width,
@@ -1109,6 +1106,23 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
         foldLeftW = leftW;
         foldGap = rightStart - leftW;
         foldRightW = rightW;
+      }
+    }
+
+    // When there are multiple vertical folds (trifold+), use fold-free panes
+    // so that both the cover and the Play/Pause button stay clear of every hinge.
+    if (foldLeftW == null && metrics.verticalFolds.length >= 2) {
+      final panes = computeFoldFreeSpans(size.width, metrics.verticalFolds);
+      if (panes.length >= 2) {
+        final leftSpan = panes.first;
+        final rightSpan = panes.last;
+        final leftWidth = leftSpan.length;
+        final rightWidth = rightSpan.length;
+        if (leftWidth >= minPane && rightWidth >= minPane) {
+          foldLeftW = leftWidth;
+          foldGap = rightSpan.start - leftSpan.end;
+          foldRightW = rightWidth;
+        }
       }
     }
 
