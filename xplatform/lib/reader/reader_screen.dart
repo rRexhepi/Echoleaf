@@ -2326,9 +2326,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       activePalette,
       platform: Theme.of(context).platform,
     );
-    showModalBottomSheet<void>(
+    showAppModalBottomSheet<void>(
       context: modalCtx,
       backgroundColor: activePalette.background,
+      maxWidth: kAppActionSheetMaxWidth,
       shape: RoundedRectangleBorder(
         borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
         side: BorderSide(color: activePalette.line),
@@ -2436,11 +2437,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _showAudioSheet([BuildContext? ctx, ReaderPalette? palette]) {
     final modalCtx = ctx ?? context;
     final activePalette = palette ?? resolveCurrentReaderPalette(context);
-    showModalBottomSheet<void>(
+    showAppModalBottomSheet<void>(
       context: modalCtx,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       useSafeArea: true,
+      maxWidth: kAppModalSheetMaxWidth,
       builder: (sheet) => AudioSheet(
         player: _player,
         book: _book,
@@ -2466,10 +2468,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
       activePalette,
       platform: Theme.of(context).platform,
     );
-    showModalBottomSheet<void>(
+    showAppModalBottomSheet<void>(
       context: modalCtx,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
+      maxWidth: 600.0,
       builder: (sheet) => Theme(
         data: readerTheme,
         child: _AnnotationsSheet(
@@ -2688,8 +2691,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
       palette,
       platform: Theme.of(context).platform,
     );
-    return showDialog<String>(
+    return showAppDialog<String>(
       context: context,
+      maxWidth: kAppModalDialogMaxWidth,
       builder: (_) => Theme(
         data: readerTheme,
         child: _NotePromptDialog(initial: initial, palette: palette),
@@ -2944,9 +2948,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       activePalette,
       platform: Theme.of(context).platform,
     );
-    showModalBottomSheet<void>(
+    showAppModalBottomSheet<void>(
       context: modalCtx,
       backgroundColor: activePalette.background,
+      maxWidth: kAppActionSheetMaxWidth,
       shape: RoundedRectangleBorder(
         borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
         side: BorderSide(color: activePalette.line),

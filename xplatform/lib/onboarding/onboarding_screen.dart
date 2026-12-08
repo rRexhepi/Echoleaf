@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../platform/form_factor.dart';
 import '../theme.dart';
 import 'onboarding_widgets.dart';
+
+/// Max width of the primary Continue/Start CTA pill on wide windows and folds.
+const double kOnboardingMaxButtonWidth = 420.0;
 
 class OnboardingScreen extends StatefulWidget {
   final VoidCallback onDone;
@@ -32,16 +36,171 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     }
   }
 
+  Widget _buildControls(
+    InkAndEchoColors colors, {
+    required bool isLast,
+    required bool compactHeight,
+    required bool coverHeight,
+  }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(height: coverHeight ? 6 : (compactHeight ? 8 : 12)),
+        _PageDots(count: kOnboardingSlides.length, index: _index),
+        SizedBox(height: coverHeight ? 8 : (compactHeight ? 12 : 28)),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 28),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxWidth: kOnboardingMaxButtonWidth,
+              ),
+              child: SizedBox(
+                width: double.infinity,
+                child: _PrimaryPill(
+                  label: isLast ? 'Start' : 'Continue',
+                  compact: coverHeight,
+                  onTap: _advance,
+                ),
+              ),
+            ),
+          ),
+        ),
+        TextButton(
+          onPressed: widget.onDone,
+          style: coverHeight
+              ? TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 6,
+                  ),
+                  minimumSize: const Size(64, 36),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                )
+              : null,
+          child: Text('Skip', style: TextStyle(color: colors.inkMuted)),
+        ),
+        SizedBox(height: coverHeight ? 4 : (compactHeight ? 4 : 12)),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
     final isLast = _index == kOnboardingSlides.length - 1;
+    final mediaPadding = MediaQuery.paddingOf(context);
+    final metrics = WindowMetrics.of(context);
+
     return Scaffold(
       backgroundColor: colors.canvas,
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
+            final localOrigin = Offset(mediaPadding.left, mediaPadding.top);
+            final localSize = constraints.biggest;
+
+            // Tabletop or flat horizontal fold: slides above the fold,
+            // interactive controls below the fold.
+            final horizontalFold =
+                (metrics.tabletopFold ??
+                        (metrics.horizontalFolds.isNotEmpty
+                            ? metrics.horizontalFolds.first
+                            : null))
+                    ?.toLocal(localOrigin: localOrigin, localSize: localSize);
+            if (horizontalFold != null &&
+                horizontalFold.start >= 200.0 &&
+                localSize.height - horizontalFold.end >= 160.0) {
+              return Column(
+                children: [
+                  SizedBox(
+                    height: horizontalFold.start,
+                    child: PageView.builder(
+                      controller: _controller,
+                      itemCount: kOnboardingSlides.length,
+                      onPageChanged: (i) => setState(() => _index = i),
+                      itemBuilder: (_, i) => OnboardingSlideView(
+                        slide: kOnboardingSlides[i],
+                        colors: colors,
+                      ),
+                    ),
+                  ),
+                  SizedBox(height: horizontalFold.thickness),
+                  Expanded(
+                    child: Center(
+                      child: SingleChildScrollView(
+                        child: _buildControls(
+                          colors,
+                          isLast: isLast,
+                          compactHeight: true,
+                          coverHeight: false,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            }
+
+            // Vertical fold (unfolded Fold or book posture): artwork on the
+            // leading half, copy + actions on the trailing half so nothing
+            // crosses the crease and neither half is blank.
+            final verticalFold = metrics.primaryVerticalFold?.toLocal(
+              localOrigin: localOrigin,
+              localSize: localSize,
+            );
+            if (verticalFold != null &&
+                verticalFold.start >= 240.0 &&
+                localSize.width - verticalFold.end >= 280.0) {
+              final compactHeight = constraints.maxHeight < 460;
+              return Row(
+                children: [
+                  SizedBox(
+                    width: verticalFold.start,
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: OnboardingSlideArtwork(
+                          key: ValueKey<int>(_index),
+                          slide: kOnboardingSlides[_index],
+                          colors: colors,
+                          compact: compactHeight,
+                        ),
+                      ),
+                    ),
+                  ),
+                  SizedBox(width: verticalFold.thickness),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        Expanded(
+                          child: PageView.builder(
+                            controller: _controller,
+                            itemCount: kOnboardingSlides.length,
+                            onPageChanged: (i) => setState(() => _index = i),
+                            itemBuilder: (_, i) => OnboardingSlideView(
+                              slide: kOnboardingSlides[i],
+                              colors: colors,
+                              showArtwork: false,
+                            ),
+                          ),
+                        ),
+                        _buildControls(
+                          colors,
+                          isLast: isLast,
+                          compactHeight: compactHeight,
+                          coverHeight: false,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            }
+
+            // Standard / cover / desktop single-column layout.
             final compactHeight = constraints.maxHeight < 460;
+            final coverHeight = constraints.maxHeight <= 420;
             return Column(
               children: [
                 Expanded(
@@ -55,27 +214,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     ),
                   ),
                 ),
-                SizedBox(height: compactHeight ? 8 : 12),
-                _PageDots(count: kOnboardingSlides.length, index: _index),
-                SizedBox(height: compactHeight ? 12 : 28),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 28),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: _PrimaryPill(
-                      label: isLast ? 'Start' : 'Continue',
-                      onTap: _advance,
-                    ),
-                  ),
+                _buildControls(
+                  colors,
+                  isLast: isLast,
+                  compactHeight: compactHeight,
+                  coverHeight: coverHeight,
                 ),
-                TextButton(
-                  onPressed: widget.onDone,
-                  child: Text(
-                    'Skip',
-                    style: TextStyle(color: colors.inkMuted),
-                  ),
-                ),
-                SizedBox(height: compactHeight ? 4 : 12),
               ],
             );
           },
@@ -114,7 +258,12 @@ class _PageDots extends StatelessWidget {
 class _PrimaryPill extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
-  const _PrimaryPill({required this.label, required this.onTap});
+  final bool compact;
+  const _PrimaryPill({
+    required this.label,
+    required this.onTap,
+    this.compact = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -126,7 +275,7 @@ class _PrimaryPill extends StatelessWidget {
         borderRadius: BorderRadius.circular(999),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 14),
+          padding: EdgeInsets.symmetric(vertical: compact ? 10 : 14),
           child: Center(
             child: Text(
               label,

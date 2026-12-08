@@ -73,6 +73,7 @@ class _MobileHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final avoidCenterCrease = WindowMetrics.of(context).hasVerticalFold;
     return Material(
       color: colors.canvas,
       child: SizedBox(
@@ -84,20 +85,28 @@ class _MobileHeader extends StatelessWidget {
               if (leading != null)
                 _CircleIcon(action: leading!, colors: colors),
               Expanded(
-                child: Text(
-                  title,
-                  textAlign: TextAlign.center,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: colors.ink,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
+                child: Padding(
+                  padding: avoidCenterCrease
+                      ? EdgeInsets.only(left: leading != null ? 8 : 12, right: 8)
+                      : EdgeInsets.zero,
+                  child: Text(
+                    title,
+                    textAlign: avoidCenterCrease
+                        ? TextAlign.start
+                        : TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: colors.ink,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ),
               for (final a in actions) _CircleIcon(action: a, colors: colors),
-              if (actions.isEmpty) const SizedBox(width: 36),
+              if (actions.isEmpty && !avoidCenterCrease)
+                const SizedBox(width: 36),
             ],
           ),
         ),

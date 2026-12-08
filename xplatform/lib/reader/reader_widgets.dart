@@ -3832,55 +3832,80 @@ Future<_ParaAction?> _showSelectionMenu({
   ReaderPalette? palette,
 }) {
   final effectivePalette = palette ?? _defaultReaderPalette(context);
-  final overlay =
-      Overlay.of(context).context.findRenderObject() as RenderBox;
-  final size = overlay.size;
-  final menuWidth = (size.width - 32).clamp(240.0, 320.0);
-  final left = (anchor.dx - menuWidth / 2)
-      .clamp(16.0, math.max(16.0, size.width - menuWidth - 16.0))
-      .toDouble();
-  final tipDx = (anchor.dx - left).clamp(20.0, menuWidth - 20.0).toDouble();
-  final showAbove = anchor.dy > size.height / 2;
-  // Approximate height grows with the number of removable rows we render,
-  // clamped within the viewport so menus with many annotations stay on screen.
-  final approxHeight =
-      math.min(size.height - 32.0, 290.0 + existing.length * 46.0);
-  final rawTop = showAbove ? anchor.dy - approxHeight : anchor.dy + 12.0;
-  final menuTop = rawTop
-      .clamp(16.0, math.max(16.0, size.height - approxHeight - 16.0))
-      .toDouble();
-
+  final subScreen = resolveAppModalSubScreen(context, anchorPoint: anchor);
   final readerTheme = buildReaderThemeData(
     effectivePalette,
     platform: Theme.of(context).platform,
   );
-  return showGeneralDialog<_ParaAction>(
+  return showAppGeneralDialog<_ParaAction>(
     context: context,
+    anchorPoint: anchor,
     barrierDismissible: true,
     barrierLabel: 'Paragraph actions',
     barrierColor: Colors.black.withValues(alpha: 0.14),
     transitionDuration: const Duration(milliseconds: 140),
     pageBuilder: (dialogCtx, _, _) => Theme(
       data: readerTheme,
-      child: Stack(
-        children: [
-          Positioned(
-            left: left,
-            top: menuTop,
-            width: menuWidth,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: size.height - 32.0),
-              child: _SelectionMenu(
-                hasAlignment: hasAlignment,
-                defaultHighlightColor: defaultHighlightColor,
-                existing: existing,
-                tipDx: tipDx,
-                tipUp: !showAbove,
-                palette: effectivePalette,
+      child: LayoutBuilder(
+        builder: (layoutCtx, constraints) {
+          final size = Size(
+            constraints.hasBoundedWidth
+                ? constraints.maxWidth
+                : subScreen.width,
+            constraints.hasBoundedHeight
+                ? constraints.maxHeight
+                : subScreen.height,
+          );
+          final localAnchor = anchor - subScreen.topLeft;
+          final menuWidth = (size.width - 32)
+              .clamp(
+                math.min(240.0, math.max(0.0, size.width - 32)),
+                320.0,
+              )
+              .toDouble();
+          final left = (localAnchor.dx - menuWidth / 2)
+              .clamp(16.0, math.max(16.0, size.width - menuWidth - 16.0))
+              .toDouble();
+          final tipDx = (localAnchor.dx - left)
+              .clamp(20.0, math.max(20.0, menuWidth - 20.0))
+              .toDouble();
+          final showAbove = localAnchor.dy > size.height / 2;
+          // Approximate height grows with the number of removable rows we
+          // render, clamped within the sub-screen so menus stay visible.
+          final approxHeight = math.min(
+            math.max(0.0, size.height - 32.0),
+            290.0 + existing.length * 46.0,
+          );
+          final rawTop = showAbove
+              ? localAnchor.dy - approxHeight
+              : localAnchor.dy + 12.0;
+          final menuTop = rawTop
+              .clamp(16.0, math.max(16.0, size.height - approxHeight - 16.0))
+              .toDouble();
+
+          return Stack(
+            children: [
+              Positioned(
+                left: left,
+                top: menuTop,
+                width: menuWidth,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: math.max(0.0, size.height - 32.0),
+                  ),
+                  child: _SelectionMenu(
+                    hasAlignment: hasAlignment,
+                    defaultHighlightColor: defaultHighlightColor,
+                    existing: existing,
+                    tipDx: tipDx,
+                    tipUp: !showAbove,
+                    palette: effectivePalette,
+                  ),
+                ),
               ),
-            ),
-          ),
-        ],
+            ],
+          );
+        },
       ),
     ),
   );

@@ -4,6 +4,9 @@ import '../theme.dart';
 
 const kOnboardingMarkAsset = 'assets/images/echoleaf_mark.png';
 
+/// Max readable column width for onboarding slides on wide screens / foldables.
+const double kOnboardingMaxContentWidth = 480.0;
+
 class OnboardingSlide {
   final String kicker;
   final String title;
@@ -26,7 +29,8 @@ const List<OnboardingSlide> kOnboardingSlides = [
   OnboardingSlide(
     kicker: 'Welcome',
     title: 'Echoleaf',
-    body: 'An ebook + audiobook reader that keeps the page and the voice in sync.',
+    body:
+        'An ebook + audiobook reader that keeps the page and the voice in sync.',
     markAsset: kOnboardingMarkAsset,
   ),
   OnboardingSlide(
@@ -41,7 +45,8 @@ const List<OnboardingSlide> kOnboardingSlides = [
   OnboardingSlide(
     kicker: 'Local first',
     title: 'Your library stays on this device',
-    body: 'Audio, text, and Whisper transcription all run on-device. Nothing leaves the phone unless you share it.',
+    body:
+        'Audio, text, and Whisper transcription all run on-device. Nothing leaves the phone unless you share it.',
     icon: Icons.shield_outlined,
   ),
   OnboardingSlide(
@@ -52,23 +57,72 @@ const List<OnboardingSlide> kOnboardingSlides = [
   ),
 ];
 
+/// Hero artwork (brand mark or circular icon) for an [OnboardingSlide].
+class OnboardingSlideArtwork extends StatelessWidget {
+  final OnboardingSlide slide;
+  final InkAndEchoColors colors;
+  final bool compact;
+
+  const OnboardingSlideArtwork({
+    super.key,
+    required this.slide,
+    required this.colors,
+    this.compact = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final iconSize = compact ? 56.0 : 92.0;
+    final markSize = compact ? 60.0 : 96.0;
+    if (slide.markAsset != null) {
+      return _OnboardingMark(
+        assetPath: slide.markAsset!,
+        colors: colors,
+        size: markSize,
+      );
+    }
+    return Container(
+      width: iconSize,
+      height: iconSize,
+      decoration: BoxDecoration(
+        color: colors.canvasCool,
+        shape: BoxShape.circle,
+        border: Border.all(color: colors.hairline),
+      ),
+      child: Icon(
+        slide.icon!,
+        size: compact ? 28 : 44,
+        color: colors.accent,
+      ),
+    );
+  }
+}
+
 class OnboardingSlideView extends StatelessWidget {
   final OnboardingSlide slide;
   final InkAndEchoColors colors;
-  const OnboardingSlideView(
-      {super.key, required this.slide, required this.colors});
+
+  /// When false, omits the hero artwork (used in two-pane vertical-fold mode
+  /// where the artwork lives in the leading pane).
+  final bool showArtwork;
+
+  const OnboardingSlideView({
+    super.key,
+    required this.slide,
+    required this.colors,
+    this.showArtwork = true,
+  });
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final compact = constraints.maxHeight < 280;
-        final iconSize = compact ? 68.0 : 92.0;
-        final markSize = compact ? 72.0 : 96.0;
+        final compact = constraints.maxHeight < 340;
         final verticalPad = compact ? 8.0 : 16.0;
+        final horizontalPad = constraints.maxWidth < 340 ? 20.0 : 36.0;
         return SingleChildScrollView(
           padding: EdgeInsets.symmetric(
-            horizontal: 36,
+            horizontal: horizontalPad,
             vertical: verticalPad,
           ),
           child: ConstrainedBox(
@@ -79,62 +133,55 @@ class OnboardingSlideView extends StatelessWidget {
               ),
               minWidth: double.infinity,
             ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (slide.markAsset != null)
-                  _OnboardingMark(
-                    assetPath: slide.markAsset!,
-                    colors: colors,
-                    size: markSize,
-                  )
-                else
-                  Container(
-                    width: iconSize,
-                    height: iconSize,
-                    decoration: BoxDecoration(
-                      color: colors.canvasCool,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: colors.hairline),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: kOnboardingMaxContentWidth,
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    if (showArtwork) ...[
+                      OnboardingSlideArtwork(
+                        slide: slide,
+                        colors: colors,
+                        compact: compact,
+                      ),
+                      SizedBox(height: compact ? 14 : 32),
+                    ],
+                    Text(
+                      slide.kicker.toUpperCase(),
+                      style: TextStyle(
+                        color: colors.inkMuted,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 1.5,
+                      ),
                     ),
-                    child: Icon(
-                      slide.icon!,
-                      size: compact ? 32 : 44,
-                      color: colors.accent,
+                    SizedBox(height: compact ? 6 : 10),
+                    Text(
+                      slide.title,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: colors.ink,
+                        fontSize: compact ? 24 : 28,
+                        fontWeight: FontWeight.w600,
+                        height: 1.15,
+                      ),
                     ),
-                  ),
-                SizedBox(height: compact ? 14 : 32),
-                Text(
-                  slide.kicker.toUpperCase(),
-                  style: TextStyle(
-                    color: colors.inkMuted,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 1.5,
-                  ),
+                    SizedBox(height: compact ? 8 : 16),
+                    Text(
+                      slide.body,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: colors.inkMuted,
+                        fontSize: 15,
+                        height: 1.45,
+                      ),
+                    ),
+                  ],
                 ),
-                SizedBox(height: compact ? 6 : 10),
-                Text(
-                  slide.title,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: colors.ink,
-                    fontSize: compact ? 24 : 28,
-                    fontWeight: FontWeight.w600,
-                    height: 1.15,
-                  ),
-                ),
-                SizedBox(height: compact ? 8 : 16),
-                Text(
-                  slide.body,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: colors.inkMuted,
-                    fontSize: 15,
-                    height: 1.45,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         );

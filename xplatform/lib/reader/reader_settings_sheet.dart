@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../widgets/app_dialog.dart';
 import 'custom_theme_editor.dart';
 import 'reader_settings.dart';
 import 'reader_theme.dart';
@@ -44,10 +45,11 @@ Future<void> showReaderSettingsSheet(
 }) {
   final isPhoneSheet = isCompactReaderContext(context);
   if (isPhoneSheet) {
-    return showModalBottomSheet<void>(
+    return showAppModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
+      maxWidth: kAppModalSheetMaxWidth,
       backgroundColor: Colors.transparent,
       barrierColor: const Color.fromRGBO(0, 0, 0, 0.22),
       builder: (sheetContext) => ReaderSettingsSheet(
@@ -60,7 +62,9 @@ Future<void> showReaderSettingsSheet(
     );
   }
 
-  return showGeneralDialog<void>(
+  final subScreen = resolveAppModalSubScreen(context);
+  final shiftedBelowHorizontalFold = subScreen.top > 0;
+  return showAppGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Dismiss reading settings',
@@ -70,42 +74,54 @@ Future<void> showReaderSettingsSheet(
       final media = MediaQuery.of(dialogContext);
       final topInset = media.padding.top;
       final bottomInset = media.padding.bottom;
-      final topOffset = topInset + 56.0;
-      final maxPopoverWidth = math.min(
-        396.0,
-        math.max(260.0, media.size.width - 32.0),
-      );
-      final maxPopoverHeight = math.max(
-        220.0,
-        media.size.height - topOffset - bottomInset - 16.0,
-      );
+      final topOffset = shiftedBelowHorizontalFold ? 12.0 : topInset + 56.0;
       return SafeArea(
         top: false,
         bottom: false,
-        child: Align(
-          alignment: Alignment.topRight,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              16,
-              topOffset,
-              16,
-              bottomInset + 16,
-            ),
-            child: ConstrainedBox(
-              key: const ValueKey<String>('reader_settings_popover_container'),
-              constraints: BoxConstraints(
-                maxWidth: maxPopoverWidth,
-                maxHeight: maxPopoverHeight,
+        child: LayoutBuilder(
+          builder: (layoutContext, constraints) {
+            final availWidth = constraints.hasBoundedWidth
+                ? constraints.maxWidth
+                : media.size.width;
+            final availHeight = constraints.hasBoundedHeight
+                ? constraints.maxHeight
+                : media.size.height;
+            final maxPopoverWidth = math.min(
+              396.0,
+              math.max(260.0, availWidth - 32.0),
+            );
+            final maxPopoverHeight = math.max(
+              220.0,
+              availHeight - topOffset - bottomInset - 16.0,
+            );
+            return Align(
+              alignment: Alignment.topRight,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  topOffset,
+                  16,
+                  bottomInset + 16,
+                ),
+                child: ConstrainedBox(
+                  key: const ValueKey<String>(
+                    'reader_settings_popover_container',
+                  ),
+                  constraints: BoxConstraints(
+                    maxWidth: maxPopoverWidth,
+                    maxHeight: maxPopoverHeight,
+                  ),
+                  child: ReaderSettingsSheet(
+                    settingsNotifier: settingsNotifier,
+                    tabNotifier: tabNotifier,
+                    prefs: prefs,
+                    colorPicker: colorPicker,
+                    isPopover: true,
+                  ),
+                ),
               ),
-              child: ReaderSettingsSheet(
-                settingsNotifier: settingsNotifier,
-                tabNotifier: tabNotifier,
-                prefs: prefs,
-                colorPicker: colorPicker,
-                isPopover: true,
-              ),
-            ),
-          ),
+            );
+          },
         ),
       );
     },

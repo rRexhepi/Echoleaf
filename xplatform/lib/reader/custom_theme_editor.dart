@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../widgets/app_dialog.dart';
 import 'reader_settings.dart';
 import 'reader_theme.dart';
 
@@ -117,8 +118,9 @@ Future<Color?> showMaterialRgbColorDialog(
     sheetPalette,
     platform: Theme.of(context).platform,
   );
-  return showDialog<Color>(
+  return showAppDialog<Color>(
     context: context,
+    maxWidth: 420.0,
     builder: (dialogContext) => Theme(
       data: scopedTheme,
       child: _MaterialRgbColorDialog(
@@ -474,10 +476,11 @@ Future<CustomReaderThemeColors?> showCustomThemeEditor(
   required double fontSize,
   ReaderColorPickerCallback? colorPicker,
 }) {
-  return showModalBottomSheet<CustomReaderThemeColors>(
+  return showAppModalBottomSheet<CustomReaderThemeColors>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
+    maxWidth: 480.0,
     backgroundColor: Colors.transparent,
     barrierColor: const Color.fromRGBO(0, 0, 0, 0.28),
     builder: (sheetContext) => CustomThemeEditorSheet(

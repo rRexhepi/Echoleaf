@@ -249,43 +249,322 @@ class _LibraryScreenState extends State<LibraryScreen> {
     return best;
   }
 
+  Widget _buildBookTile(StoredBook book, InkAndEchoColors colors) {
+    final job = widget.store.alignmentJobFor(book.id);
+    return BookTile(
+      book: book,
+      colors: colors,
+      alignmentJob: job != null && !job.isCompleted ? job : null,
+      onOpenAlignmentProgress: () => _openAlignmentProgress(book),
+      onTap: () => _openReader(book),
+      onRemove: () => _confirmDelete(book),
+      onShowInFolder: () => _showInFolder(book),
+      onReimport: () => _reimportBook(book),
+    );
+  }
+
+  double _tileMainAxisExtent(BuildContext context, double tileWidth) {
+    final coverHeight = tileWidth / 0.66;
+    final textScaler = MediaQuery.textScalerOf(context);
+    final titleHeight = textScaler.scale(14) * 1.25 * 2;
+    final authorHeight = textScaler.scale(12) * 1.45;
+    final metaLineHeight = textScaler.scale(12) * 1.45;
+    final metaLines =
+        (textScaler.scale(12) * 11.5 > tileWidth || textScaler.scale(12) > 16)
+        ? 2
+        : 1;
+    return coverHeight +
+        10 +
+        titleHeight +
+        authorHeight +
+        4 +
+        metaLineHeight * metaLines +
+        (metaLines > 1 ? 2 : 0) +
+        14;
+  }
+
+  Widget _buildStandardGridSliver(
+    BuildContext context,
+    List<StoredBook> books,
+    InkAndEchoColors colors, {
+    required double availableWidth,
+    required double horizontalPad,
+    required double spacing,
+    required double maxExtent,
+    required double topPadding,
+  }) {
+    final innerWidth = math.max(1.0, availableWidth - horizontalPad * 2);
+    final crossAxisCount = math.max(
+      1,
+      ((innerWidth + spacing) / (maxExtent + spacing)).ceil(),
+    );
+    final tileWidth =
+        (innerWidth - spacing * (crossAxisCount - 1)) / crossAxisCount;
+    final mainAxisExtent = _tileMainAxisExtent(context, tileWidth);
+
+    return SliverPadding(
+      padding: EdgeInsets.fromLTRB(horizontalPad, topPadding, horizontalPad, 96),
+      sliver: SliverGrid(
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: crossAxisCount,
+          mainAxisSpacing: spacing,
+          crossAxisSpacing: spacing,
+          mainAxisExtent: mainAxisExtent,
+        ),
+        delegate: SliverChildBuilderDelegate(
+          (_, i) => _buildBookTile(books[i], colors),
+          childCount: books.length,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildVerticalFoldBookCollection(
+    BuildContext context,
+    List<StoredBook> books,
+    StoredBook? hero,
+    InkAndEchoColors colors,
+    List<FoldFreeSpan> panes, {
+    required double availableWidth,
+    required double horizontalPad,
+    required double spacing,
+    required double maxExtent,
+  }) {
+    const foldHalfGap = 12.0;
+    final paneInnerWidths = <double>[];
+    final paneCols = <int>[];
+    var uniformTileWidth = double.infinity;
+
+    for (var i = 0; i < panes.length; i++) {
+      final leftPad = i == 0 ? horizontalPad : foldHalfGap;
+      final rightPad = i == panes.length - 1 ? horizontalPad : foldHalfGap;
+      final paneInner = math.max(1.0, panes[i].length - leftPad - rightPad);
+      final cols = math.max(
+        1,
+        ((paneInner + spacing) / (maxExtent + spacing)).ceil(),
+      );
+      final tileW = (paneInner - spacing * (cols - 1)) / cols;
+      paneInnerWidths.add(paneInner);
+      paneCols.add(cols);
+      if (tileW < uniformTileWidth) uniformTileWidth = tileW;
+    }
+
+    final totalColsPerRow = paneCols.fold<int>(0, (sum, c) => sum + c);
+    final rowCount = (books.length / totalColsPerRow).ceil();
+    final mainAxisExtent = _tileMainAxisExtent(context, uniformTileWidth);
+
+    return CustomScrollView(
+      slivers: [
+        if (hero != null)
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              horizontalPad,
+              16,
+              math.max(
+                horizontalPad,
+                availableWidth - (panes.first.end - foldHalfGap),
+              ),
+              4,
+            ),
+            sliver: SliverToBoxAdapter(
+              child: ContinueBookCard(
+                book: hero,
+                colors: colors,
+                onTap: () => _openReader(hero),
+              ),
+            ),
+          ),
+        SliverPadding(
+          padding: const EdgeInsets.only(top: 16, bottom: 96),
+          sliver: SliverList(
+            delegate: SliverChildBuilderDelegate((context, rowIndex) {
+              var bookCursor = rowIndex * totalColsPerRow;
+              final rowChildren = <Widget>[];
+              for (var p = 0; p < panes.length; p++) {
+                final leftGap = p == 0
+                    ? horizontalPad
+                    : (panes[p].start - panes[p - 1].end) + foldHalfGap;
+                final rightGap = p == panes.length - 1
+                    ? horizontalPad
+                    : foldHalfGap;
+                if (leftGap > 0) rowChildren.add(SizedBox(width: leftGap));
+
+                final cols = paneCols[p];
+                final paneTiles = <Widget>[];
+                for (var c = 0; c < cols; c++) {
+                  if (c > 0) paneTiles.add(SizedBox(width: spacing));
+                  if (bookCursor < books.length) {
+                    final book = books[bookCursor++];
+                    paneTiles.add(
+                      SizedBox(
+                        width: uniformTileWidth,
+                        height: mainAxisExtent,
+                        child: _buildBookTile(book, colors),
+                      ),
+                    );
+                  } else {
+                    paneTiles.add(
+                      SizedBox(
+                        width: uniformTileWidth,
+                        height: mainAxisExtent,
+                      ),
+                    );
+                  }
+                }
+                rowChildren.add(
+                  SizedBox(
+                    width: paneInnerWidths[p],
+                    height: mainAxisExtent,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: paneTiles,
+                    ),
+                  ),
+                );
+                if (rightGap > 0) rowChildren.add(SizedBox(width: rightGap));
+              }
+
+              return Padding(
+                padding: EdgeInsets.only(
+                  bottom: rowIndex < rowCount - 1 ? spacing : 0,
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: rowChildren,
+                ),
+              );
+            }, childCount: rowCount),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildBookCollection(BuildContext context, List<StoredBook> books) {
     final hero = _continueBook(books);
     final colors = context.colors;
+    final media = MediaQuery.of(context);
+    final metrics = WindowMetrics.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         const horizontalPad = 16.0;
         const spacing = 20.0;
         const maxExtent = 200.0;
-        final innerWidth = math.max(
-          1.0,
-          constraints.maxWidth - horizontalPad * 2,
+        final bodySize = constraints.biggest;
+        final bodyLeft = isMobile ? media.padding.left : 0.0;
+        final bodyTop = math.max(0.0, media.size.height - bodySize.height);
+        final localOrigin = Offset(bodyLeft, bodyTop);
+
+        // Tabletop (horizontal half-opened fold or horizontal hinge):
+        // Continue card (or library summary) above the fold, scrollable book
+        // grid strictly below so tiles never scroll across the hinge.
+        final tabletop = metrics.tabletopFold?.toLocal(
+          localOrigin: localOrigin,
+          localSize: bodySize,
         );
-        final crossAxisCount = math.max(
-          1,
-          ((innerWidth + spacing) / (maxExtent + spacing)).ceil(),
+        if (tabletop != null &&
+            tabletop.start >= 140.0 &&
+            bodySize.height - tabletop.end >= 200.0) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                height: tabletop.start,
+                child: Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: horizontalPad,
+                      vertical: 12,
+                    ),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 520),
+                      child: hero != null
+                          ? ContinueBookCard(
+                              book: hero,
+                              colors: colors,
+                              onTap: () => _openReader(hero),
+                            )
+                          : Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.menu_book_outlined,
+                                  size: 28,
+                                  color: colors.accent,
+                                ),
+                                const SizedBox(width: 12),
+                                Flexible(
+                                  child: Text(
+                                    '${books.length} ${books.length == 1 ? 'book' : 'books'} in your library',
+                                    style: TextStyle(
+                                      color: colors.ink,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                    ),
+                  ),
+                ),
+              ),
+              SizedBox(
+                height: math.max(1.0, tabletop.thickness),
+                child: Center(
+                  child: Divider(
+                    height: 1,
+                    thickness: 1,
+                    color: colors.hairline,
+                  ),
+                ),
+              ),
+              Expanded(
+                child: CustomScrollView(
+                  slivers: [
+                    _buildStandardGridSliver(
+                      context,
+                      books,
+                      colors,
+                      availableWidth: bodySize.width,
+                      horizontalPad: horizontalPad,
+                      spacing: spacing,
+                      maxExtent: maxExtent,
+                      topPadding: 16,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        }
+
+        // Vertical fold(s) (Fold unfolded, book posture, trifold): split book
+        // columns around the fold bounds so no cover or card straddles it.
+        final localVerticalFolds = projectFoldsToLocal(
+          metrics.verticalFolds,
+          localOrigin: localOrigin,
+          localSize: bodySize,
         );
-        final tileWidth =
-            (innerWidth - spacing * (crossAxisCount - 1)) / crossAxisCount;
-        final coverHeight = tileWidth / 0.66;
-        final textScaler = MediaQuery.textScalerOf(context);
-        final titleHeight = textScaler.scale(14) * 1.25 * 2;
-        final authorHeight = textScaler.scale(12) * 1.45;
-        final metaLineHeight = textScaler.scale(12) * 1.45;
-        final metaLines =
-            (textScaler.scale(12) * 11.5 > tileWidth ||
-                textScaler.scale(12) > 16)
-            ? 2
-            : 1;
-        final mainAxisExtent =
-            coverHeight +
-            10 +
-            titleHeight +
-            authorHeight +
-            4 +
-            metaLineHeight * metaLines +
-            (metaLines > 1 ? 2 : 0) +
-            14;
+        if (localVerticalFolds.isNotEmpty) {
+          final panes = computeFoldFreeSpans(
+            bodySize.width,
+            localVerticalFolds,
+          );
+          if (panes.length >= 2 && panes.every((p) => p.length >= 160.0)) {
+            return _buildVerticalFoldBookCollection(
+              context,
+              books,
+              hero,
+              colors,
+              panes,
+              availableWidth: bodySize.width,
+              horizontalPad: horizontalPad,
+              spacing: spacing,
+              maxExtent: maxExtent,
+            );
+          }
+        }
 
         return CustomScrollView(
           slivers: [
@@ -298,42 +577,28 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   4,
                 ),
                 sliver: SliverToBoxAdapter(
-                  child: ContinueBookCard(
-                    book: hero,
-                    colors: colors,
-                    onTap: () => _openReader(hero),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 640),
+                      child: ContinueBookCard(
+                        book: hero,
+                        colors: colors,
+                        onTap: () => _openReader(hero),
+                      ),
+                    ),
                   ),
                 ),
               ),
-            SliverPadding(
-              padding: EdgeInsets.fromLTRB(
-                horizontalPad,
-                hero != null ? 16 : 16,
-                horizontalPad,
-                96,
-              ),
-              sliver: SliverGrid(
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: crossAxisCount,
-                  mainAxisSpacing: spacing,
-                  crossAxisSpacing: spacing,
-                  mainAxisExtent: mainAxisExtent,
-                ),
-                delegate: SliverChildBuilderDelegate((_, i) {
-                  final book = books[i];
-                  final job = widget.store.alignmentJobFor(book.id);
-                  return BookTile(
-                    book: book,
-                    colors: colors,
-                    alignmentJob: job != null && !job.isCompleted ? job : null,
-                    onOpenAlignmentProgress: () => _openAlignmentProgress(book),
-                    onTap: () => _openReader(book),
-                    onRemove: () => _confirmDelete(book),
-                    onShowInFolder: () => _showInFolder(book),
-                    onReimport: () => _reimportBook(book),
-                  );
-                }, childCount: books.length),
-              ),
+            _buildStandardGridSliver(
+              context,
+              books,
+              colors,
+              availableWidth: bodySize.width,
+              horizontalPad: horizontalPad,
+              spacing: spacing,
+              maxExtent: maxExtent,
+              topPadding: 16,
             ),
           ],
         );
@@ -381,16 +646,29 @@ class _LibraryScreenState extends State<LibraryScreen> {
             final content = widget.store.books.isEmpty
                 ? LibraryEmptyState(colors: context.colors)
                 : _buildBookCollection(context, widget.store.books);
+            final metrics = WindowMetrics.of(context);
+            final bannerMaxWidth =
+                metrics.hasVerticalFold &&
+                    metrics.horizontalPanes.isNotEmpty &&
+                    metrics.horizontalPanes.first.length >= 260.0
+                ? math.min(640.0, metrics.horizontalPanes.first.length)
+                : 640.0;
             return Column(
               children: [
                 if (updateRelease != null)
-                  UpdateNoticeBanner(
-                    release: updateRelease,
-                    downloadUri: controller!.downloadUri,
-                    urlLauncher: widget.updateUrlLauncher,
-                    claimAnnouncement: controller.claimAnnouncementFor,
-                    onLater: () => unawaited(
-                      controller.dismissForVersion(updateRelease.version),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: bannerMaxWidth),
+                      child: UpdateNoticeBanner(
+                        release: updateRelease,
+                        downloadUri: controller!.downloadUri,
+                        urlLauncher: widget.updateUrlLauncher,
+                        claimAnnouncement: controller.claimAnnouncementFor,
+                        onLater: () => unawaited(
+                          controller.dismissForVersion(updateRelease.version),
+                        ),
+                      ),
                     ),
                   ),
                 Expanded(child: content),

@@ -85,11 +85,12 @@ Future<void> showReaderChapterSheet({
     effectivePalette,
     platform: Theme.of(context).platform,
   );
-  return showModalBottomSheet<void>(
+  return showAppModalBottomSheet<void>(
     context: context,
     backgroundColor: Colors.transparent,
     isScrollControlled: true,
     useSafeArea: true,
+    maxWidth: 600.0,
     builder: (sheet) => Theme(
       data: readerTheme,
       child: _ChapterDrawer(

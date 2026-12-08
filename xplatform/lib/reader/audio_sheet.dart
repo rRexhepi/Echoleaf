@@ -42,19 +42,24 @@ class AudioSheet extends StatelessWidget {
     final line = effectivePalette.line;
     final chipBg = colors.canvasCool;
 
-    final isShortViewport = MediaQuery.sizeOf(context).height < 500;
-    final handleGap = isShortViewport ? 10.0 : 18.0;
-    final authorGap = isShortViewport ? 8.0 : 22.0;
-    final transportGap = isShortViewport ? 8.0 : 14.0;
-    final pillsGap = isShortViewport ? 12.0 : 22.0;
-    final bottomGap = isShortViewport ? 12.0 : 24.0;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availableHeight = constraints.hasBoundedHeight
+            ? constraints.maxHeight
+            : MediaQuery.sizeOf(context).height;
+        final isShortViewport = availableHeight < 500;
+        final handleGap = isShortViewport ? 10.0 : 18.0;
+        final authorGap = isShortViewport ? 8.0 : 22.0;
+        final transportGap = isShortViewport ? 8.0 : 14.0;
+        final pillsGap = isShortViewport ? 12.0 : 22.0;
+        final bottomGap = isShortViewport ? 12.0 : 24.0;
 
-    return Theme(
-      data: buildReaderThemeData(
-        effectivePalette,
-        platform: Theme.of(context).platform,
-      ),
-      child: DraggableScrollableSheet(
+        return Theme(
+          data: buildReaderThemeData(
+            effectivePalette,
+            platform: Theme.of(context).platform,
+          ),
+          child: DraggableScrollableSheet(
       initialChildSize: isShortViewport ? 0.88 : 0.55,
       minChildSize: 0.40,
       maxChildSize: isShortViewport ? 0.96 : 0.90,
@@ -211,6 +216,8 @@ class AudioSheet extends StatelessWidget {
         ),
       ),
       ),
+        );
+      },
     );
   }
 
