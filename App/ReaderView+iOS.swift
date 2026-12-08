@@ -82,7 +82,11 @@ extension ReaderView {
         if let spine {
             let left = CGRect(x: spine.left.minX, y: 0, width: spine.left.width, height: page.height)
             let right = CGRect(x: spine.right.minX, y: 0, width: spine.right.width, height: page.height)
-            let candidate = ReaderLeaves(left: left, right: right)
+            // Keep the same measured text area when the collapsed rail appears.
+            let railMargin = usesRail ? min(readerRailWidth, left.width) : 0
+            let leftContent = CGRect(x: left.minX + railMargin, y: left.minY,
+                                     width: left.width - railMargin, height: left.height)
+            let candidate = ReaderLeaves(left: leftContent, right: right)
             let wantSpread = readerWantsSpread(
                 automatic: bounds.width > bounds.height, leafWidth: candidate.narrowestWidth, hasSpine: true
             )
@@ -362,8 +366,11 @@ extension ReaderView {
                                     .allowsHitTesting(false)
                                     .accessibilityHidden(true)
                             }
-                            iosBuildPage(at: left, identity: identity, paperSide: 0)
-                                .clippedReaderFrame(in: leaves.left)
+                            iosBuildPage(
+                                at: left, identity: identity, paperSide: 0,
+                                contentFrame: leaves.left.minX > 0 ? leaves.left : nil
+                            )
+                            .clippedReaderFrame(in: leaves.leftPaper)
                             iosBuildPage(at: left + 1, identity: identity, paperSide: 1)
                                 .clippedReaderFrame(in: leaves.right)
                         }
@@ -417,7 +424,9 @@ extension ReaderView {
         )
     }
 
-    private func iosBuildPage(at globalIndex: Int, identity: ReaderCurlIdentity, paperSide: Int? = nil) -> AnyView {
+    private func iosBuildPage(
+        at globalIndex: Int, identity: ReaderCurlIdentity, paperSide: Int? = nil, contentFrame: CGRect? = nil
+    ) -> AnyView {
         let paper = readerPaper(at: paperSide ?? globalIndex, useSpread: paperSide != nil || identity.useSpread)
         guard identity == curlIdentity,
               (0..<flatTotalPages).contains(globalIndex),
@@ -427,9 +436,13 @@ extension ReaderView {
         let pages = paginatedPages(for: segment)
         guard pages.indices.contains(mapping.pageIdx) else { return AnyView(paper) }
 
+        let content = pageSurface(segment: segment, page: pages[mapping.pageIdx], pageIndex: mapping.pageIdx)
         return AnyView(
-            pageSurface(segment: segment, page: pages[mapping.pageIdx], pageIndex: mapping.pageIdx)
-                .background { paper }
+            Group {
+                if let contentFrame { content.clippedReaderFrame(in: contentFrame) }
+                else { content }
+            }
+            .background { paper }
         )
     }
 
