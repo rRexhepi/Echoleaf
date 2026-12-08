@@ -87,3 +87,76 @@ import Testing
     #expect(measuredFragments == 2)
     #expect(pages.isEmpty)
 }
+
+@Test func readerSplitUsesAnOffsetHingeAndKeepsBothLeavesClear() throws {
+    let bounds = CGRect(x: 0, y: 0, width: 951, height: 625)
+    let crease = ReaderDivision(frame: CGRect(x: 420, y: -50, width: 24, height: 719))
+    let leaves = try #require(crease.split(bounds, minimumGutter: 18))
+    #expect(crease.axis == .vertical)
+    #expect(leaves.first.width == 420)
+    #expect(leaves.second.width == 507)
+    #expect(leaves.first.maxX == crease.frame.minX)
+    #expect(leaves.second.minX == crease.frame.maxX)
+
+    let flat = ReaderDivision(frame: CGRect(x: 432, y: 0, width: 0, height: 625), isActive: false)
+    let flatLeaves = try #require(flat.split(bounds, minimumGutter: 18))
+    #expect(flatLeaves.first.maxX == 423)
+    #expect(flatLeaves.second.minX == 441)
+    #expect(flat.presentationRegion(in: bounds) == bounds)
+}
+
+@Test func readerPagesEndAboveAHorizontalCreaseAndContinueInOrder() throws {
+    let bounds = CGRect(x: 0, y: 0, width: 669, height: 951)
+    let crease = ReaderDivision(frame: CGRect(x: -20, y: 375, width: 709, height: 32))
+    let panes = try #require(crease.split(bounds))
+    #expect(crease.axis == .horizontal)
+    #expect(panes.first.maxY == 375)
+    #expect(panes.second.minY == 407)
+    #expect(crease.presentationRegion(in: bounds) == panes.second)
+
+    let words = (0..<500).map { "word\($0)" }
+    let pages = paginateByMeasuredHeight(
+        paragraphs: [words.joined(separator: " ")],
+        geometry: MeasuredPageGeometry(availableHeight: panes.first.height, paragraphSpacing: 0),
+        lineUnit: 20
+    ) { text, _, _ in
+        ceil(Double(tokenizeWords(text).count) / 5) * 20
+    }
+    #expect(pages.count > 1)
+    #expect(pages.allSatisfy { page in
+        let count = page.paragraphs.flatMap { tokenizeWords($0.text) }.count
+        return ceil(Double(count) / 5) * 20 <= panes.first.height
+    })
+    #expect(pages.flatMap(\.paragraphs).flatMap { tokenizeWords($0.text) } == words)
+}
+
+@Test func readerUnfoldRestoresTheNarratedWordOnTheRightLeaf() throws {
+    let bounds = CGRect(x: 0, y: 0, width: 951, height: 625)
+    let crease = ReaderDivision(frame: CGRect(x: 420, y: 0, width: 24, height: 625))
+    let leaves = try #require(crease.split(bounds))
+    let words = (0..<1000).map { "word\($0)" }
+    let chapter = [words.joined(separator: " ")]
+    func pages(width: CGFloat) -> [PageContent] {
+        paginateByMeasuredHeight(
+            paragraphs: chapter, geometry: MeasuredPageGeometry(availableHeight: 120, paragraphSpacing: 0),
+            lineUnit: 20
+        ) { text, _, _ in
+            ceil(Double(tokenizeWords(text).count) / Double(max(1, Int(width / 40)))) * 20
+        }
+    }
+    let outer = pages(width: 466)
+    let spread = pages(width: min(leaves.first.width, leaves.second.width))
+    let starts = spread.map { $0.firstWord(paragraphStarts: [0]) }
+
+    for outerPage in outer.dropFirst().prefix(4) {
+        let word = outerPage.firstWord(paragraphStarts: [0])
+        let page = try #require(readerContainerIndex(for: word, starts: starts))
+        let pairing = ReaderPagePairing(rightPage: page)
+        let previous = pairing.firstPage(in: pairing.spread(containing: page))
+        #expect(previous + 1 == page)
+        #expect(spread[page].paragraphs.flatMap { tokenizeWords($0.text) }.contains(words[word]))
+        #expect(spread[previous].paragraphs.flatMap { tokenizeWords($0.text) }.last == words[starts[page] - 1])
+        #expect(pairing.firstPage(in: pairing.spreadCount(pageCount: spread.count) - 1) < spread.count)
+    }
+    #expect(ReaderPagePairing(rightPage: 0).firstPage(in: 0) == -1)
+}

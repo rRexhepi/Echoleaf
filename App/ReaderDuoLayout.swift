@@ -1,0 +1,312 @@
+#if os(iOS)
+import SwiftUI
+import InkAndEchoCore
+
+extension GeometryProxy {
+    /// Geometry for layout, independent of the hinge angle or device idiom.
+    func duoDivision(includeInactive: Bool = false) -> ReaderDivision? {
+        #if !targetEnvironment(macCatalyst)
+        #if DEBUG
+        if let pose = ReaderDebugDuoPose.current {
+            return pose.division(in: size, includeInactive: includeInactive)
+        }
+        #endif
+        if #available(iOS 27.1, *),
+           let region = reservedRegions(
+               kind: .division,
+               options: includeInactive ? .includeInactive : [],
+               layoutDirectionBehavior: .fixed
+           ).first {
+            return ReaderDivision(frame: region.frame, isActive: region.isActive)
+        }
+        #endif
+        return nil
+    }
+
+    var duoWindowSize: CGSize {
+        CGSize(
+            width: size.width + safeAreaInsets.leading + safeAreaInsets.trailing,
+            height: size.height + safeAreaInsets.top + safeAreaInsets.bottom
+        )
+    }
+}
+
+enum ReaderDisplayArea: Equatable {
+    case ordinary, inner, possibleOuter
+
+    init(division: ReaderDivision?, window: CGSize) {
+        if division != nil {
+            self = .inner
+        } else if min(window.width, window.height) <= 490, max(window.width, window.height) <= 710 {
+            // The outer display is 466 × 678 pt. Geometry only nominates a
+            // candidate. Auto Bedside also requires a system hinge signal.
+            self = .possibleOuter
+        } else {
+            self = .ordinary
+        }
+    }
+}
+
+struct ReaderSlot: Equatable {
+    let size: CGSize
+    let leafWidth: CGFloat?
+    let audioClearance: CGFloat?
+    let display: ReaderDisplayArea
+}
+
+struct ReaderLeaves: Equatable {
+    let left: CGRect
+    let right: CGRect
+
+    var narrowestWidth: CGFloat { min(left.width, right.width) }
+
+    var spine: CGFloat { (left.maxX + right.minX) / 2 }
+}
+
+struct ReaderBedsideOverlay: View {
+    let book: Book
+    let palette: ReaderPalette
+    let tracker: ActiveWordTracker
+    let alignedPassage: (WordAnchor) -> Text?
+    let alignedChapter: (WordAnchor?) -> (title: String?, progress: Double?)
+    let close: () -> Void
+    @Environment(AudioCoordinator.self) private var audio
+    #if !targetEnvironment(macCatalyst)
+    @State private var chapters: [AudiobookChapters.Chapter] = []
+    #endif
+
+    var body: some View {
+        GeometryReader { geometry in
+            let bounds = CGRect(origin: .zero, size: geometry.size)
+            let safe = geometry.duoDivision().map { $0.presentationRegion(in: bounds) } ?? bounds
+            let word = tracker.current
+            let chapter = currentChapter(word)
+            ReaderBedsideFace(
+                title: book.title, author: book.author, coverData: book.coverImageData,
+                passage: word.flatMap(alignedPassage), chapterTitle: chapter.title,
+                chapterProgress: chapter.progress, sleepRemaining: audio.sleepRemainingSeconds,
+                isPlaying: audio.engine.state == .playing, palette: palette,
+                togglePlayback: {
+                    if audio.isLoaded(book) { audio.toggleReaderPlayback() }
+                },
+                close: close
+            )
+            .frame(width: safe.width, height: safe.height)
+            .clipped()
+            .position(x: safe.midX, y: safe.midY)
+        }
+        .background(palette.paper.ignoresSafeArea())
+        .accessibilityAddTraits(.isModal)
+        #if !targetEnvironment(macCatalyst)
+        .task(id: chapterSource) {
+            chapters = []
+            guard let source = chapterSource else { return }
+            let loaded = await source.load()
+            guard !Task.isCancelled else { return }
+            chapters = loaded
+        }
+        #endif
+    }
+
+    private func currentChapter(_ word: WordAnchor?) -> (title: String?, progress: Double?) {
+        #if !targetEnvironment(macCatalyst)
+        let time = audio.engine.audibleTime
+        if let index = chapters.lastIndex(where: { $0.startSeconds <= time }) {
+            let start = chapters[index].startSeconds
+            let end = chapters.indices.contains(index + 1) ? chapters[index + 1].startSeconds : audio.engine.duration
+            if end > start { return (chapters[index].title, (time - start) / (end - start)) }
+        }
+        #endif
+        return alignedChapter(word)
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    private var chapterSource: CarPlayChapters? {
+        guard audio.isLoaded(book), let url = book.audiobookFileURL, audio.engine.duration > 0 else { return nil }
+        // The reader already has the aligned ebook chapter and word. This
+        // lookup adds chapter marks from the audiobook or its sidecar.
+        return CarPlayChapters(
+            bookID: book.id, audioFileRevision: audio.audioFileRevision, audioURL: url,
+            ebookURL: nil, alignmentURL: nil, duration: audio.engine.duration
+        )
+    }
+    #endif
+}
+
+#if DEBUG && !targetEnvironment(macCatalyst)
+enum ReaderDebugDuoPose: String {
+    case flat, book, seated, tent
+
+    static let current: Self? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-debugDuoPose"),
+              arguments.indices.contains(index + 1) else { return nil }
+        return Self(rawValue: arguments[index + 1])
+    }()
+
+    func division(in size: CGSize, includeInactive: Bool) -> ReaderDivision? {
+        switch self {
+        case .book:
+            return ReaderDivision(frame: CGRect(x: size.width * 0.48 - 12, y: 0, width: 24, height: size.height))
+        case .seated:
+            return ReaderDivision(frame: CGRect(x: 0, y: size.height * 0.46 - 12, width: size.width, height: 24))
+        case .flat where includeInactive:
+            let isWide = size.width > size.height
+            return ReaderDivision(frame: isWide
+                ? CGRect(x: size.width / 2, y: 0, width: 0, height: size.height)
+                : CGRect(x: 0, y: size.height / 2, width: size.width, height: 0), isActive: false)
+        case .flat, .tent:
+            return nil
+        }
+    }
+}
+#endif
+
+/// The observer mounts beside the reader. No hinge value participates in page
+/// geometry or in the identity of the page controller.
+struct ReaderTentObserver: View {
+    let outerLandscape: Bool
+    let onChange: (Bool) -> Void
+    @State private var hingeSuggestsTent = false
+
+    var body: some View {
+        hingeObservation
+            .onChange(of: outerLandscape && hingeSuggestsTent, initial: true) { _, candidate in
+                onChange(candidate)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private var hingeObservation: some View {
+        #if !targetEnvironment(macCatalyst)
+        #if DEBUG
+        if let debug = ReaderDebugDuoPose.current {
+            Color.clear.onAppear { hingeSuggestsTent = debug == .tent }
+        } else {
+            realHingeObservation
+        }
+        #else
+        realHingeObservation
+        #endif
+        #else
+        Color.clear
+        #endif
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    @ViewBuilder
+    private var realHingeObservation: some View {
+        if #available(iOS 27.1, *) {
+            Color.clear.onHingeChange { _, context in
+                guard let hinge = context.hinge else {
+                    hingeSuggestsTent = false
+                    return
+                }
+                hingeSuggestsTent = hinge.status == .closed && hinge.angle.degrees > 0
+            }
+        }
+    }
+    #endif
+}
+
+struct ReaderHingeRibbon: View {
+    let leaves: ReaderLeaves
+    let palette: ReaderPalette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var amount: CGFloat = 0
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            hingeObservation
+            edgeShade(leaves.left, leading: true)
+            edgeShade(leaves.right, leading: false)
+
+            let width = min(18, max(8, leaves.right.minX - leaves.left.maxX))
+            let height = min(176, leaves.left.height * 0.40)
+            ReaderRibbonShape()
+                .fill(LinearGradient(
+                    colors: [palette.accent, palette.accent.opacity(0.82), palette.accent, palette.ink.opacity(0.82)],
+                    startPoint: .leading, endPoint: .trailing
+                ))
+                .frame(width: width, height: height)
+                .shadow(color: .black.opacity(0.30), radius: 3, x: 2, y: 2)
+                .position(x: leaves.spine, y: height / 2)
+                .offset(y: reduceMotion ? 0 : -(1 - amount) * height)
+                .opacity(amount)
+        }
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func edgeShade(_ leaf: CGRect, leading: Bool) -> some View {
+        let width = min(42, leaf.width * 0.12)
+        let radius = 28 * amount
+        return LinearGradient(
+            colors: [palette.ink.opacity(0.22), .clear],
+            startPoint: leading ? .leading : .trailing,
+            endPoint: leading ? .trailing : .leading
+        )
+        .frame(width: width, height: leaf.height)
+        .mask {
+            UnevenRoundedRectangle(
+                topLeadingRadius: leading ? radius : 0,
+                bottomLeadingRadius: leading ? radius : 0,
+                bottomTrailingRadius: leading ? 0 : radius,
+                topTrailingRadius: leading ? 0 : radius
+            )
+        }
+        .position(x: leading ? leaf.minX + width / 2 : leaf.maxX - width / 2, y: leaf.midY)
+        .opacity(reduceMotion ? 0 : amount)
+    }
+
+    @ViewBuilder
+    private var hingeObservation: some View {
+        #if !targetEnvironment(macCatalyst)
+        #if DEBUG
+        if let pose = ReaderDebugDuoPose.current {
+            Color.clear.onAppear { updateAngle(pose == .book ? 85 : 180) }
+        } else {
+            realHingeObservation
+        }
+        #else
+        realHingeObservation
+        #endif
+        #else
+        Color.clear
+        #endif
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    @ViewBuilder
+    private var realHingeObservation: some View {
+        if #available(iOS 27.1, *) {
+            Color.clear.onHingeChange { _, context in
+                updateAngle(context.hinge?.angle.degrees ?? 180)
+            }
+        }
+    }
+    #endif
+
+    private func updateAngle(_ degrees: Double) {
+        withAnimation(.easeOut(duration: 0.14)) {
+            amount = min(1, max(0, (150 - degrees) / 120))
+        }
+    }
+}
+
+private struct ReaderRibbonShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            path.move(to: rect.origin)
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY - rect.width * 0.60))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+            path.closeSubpath()
+        }
+    }
+}
+#endif

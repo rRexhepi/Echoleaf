@@ -6,47 +6,11 @@ import InkAndEchoCore
 extension ReaderView {
     var iosReaderLayout: some View {
         GeometryReader { geometry in
-            let usesRail = readerUsesRail && geometry.size.width >= 520
-            let canExpandRail = usesRail && geometry.size.width >= 700
-            let railExpanded = canExpandRail && iosSidebarVisible && !iosChromeHidden
-            let compactPanel = geometry.size.width >= 580
-                && (readerRunsOnMac || geometry.size.height < 520)
-
-            VStack(spacing: 0) {
-                // The expanded rail reserves width before the page measures.
-                // The remaining chrome stays independent of pagination.
-                iosPageContent(allowSpread: readerRunsOnMac
-                    || (readerUsesRail && geometry.size.width > geometry.size.height))
-                    .padding(.leading, railExpanded ? readerRailWidth + 1 + readerSidebarWidth : 0)
-                    .overlay(alignment: .leading) {
-                        if usesRail && !iosChromeHidden {
-                            readerRail(canExpand: canExpandRail, expanded: railExpanded)
-                                .padding(.top, readerTitleBarHeight)
-                        }
-                    }
-                    .overlay(alignment: .top) {
-                        if !iosChromeHidden {
-                            readerTitleBar(canExpandRail: canExpandRail)
-                                .accessibilitySortPriority(1)
-                        }
-                    }
-                    .overlay(alignment: .topTrailing) {
-                        if readerUsesRail {
-                            // Align with Aa, before Contents and Reader options.
-                            typographyPopoverAnchor
-                                .frame(width: readerToolbarButtonSize, height: readerToolbarButtonSize)
-                                .padding(.trailing, readerTitleBarInset + 2 * readerToolbarButtonSize)
-                                .padding(.top, (readerTitleBarHeight - readerToolbarButtonSize) / 2)
-                        }
-                    }
-                    .overlay(alignment: .bottom) {
-                        readerBottomOverlay(canExpandRail: canExpandRail, compactPanel: compactPanel)
-                    }
-                ZStack {
-                    Color.clear.frame(height: 44).allowsHitTesting(false)
-                    readerProgressFooter
+            let layout = readerViewport(in: geometry)
+            readerViewportContent(layout)
+                .background {
+                    ReaderTentObserver(outerLandscape: layout.outerLandscape) { duoTentCandidate = $0 }
                 }
-            }
         }
         .background {
             #if targetEnvironment(macCatalyst)
@@ -81,8 +45,8 @@ extension ReaderView {
         #endif
     }
 
-    private var readerUsesRail: Bool {
-        readerRunsOnMac || UIDevice.current.userInterfaceIdiom == .pad
+    var readerUsesRail: Bool {
+        readerRunsOnMac || horizontalSizeClass == .regular
     }
 
     private var readerTitleBarHeight: CGFloat { 50 }
@@ -91,24 +55,155 @@ extension ReaderView {
     private var readerRailWidth: CGFloat { 52 }
     private var readerSidebarWidth: CGFloat { readerRunsOnMac ? 224 : 252 }
 
-    /// Measure the unpadded slot. UIKit's child views change size during
-    /// a curl and must never drive repagination.
-    private func iosPageContent(allowSpread: Bool) -> some View {
-        GeometryReader { geometry in
-            let slot = CGSize(width: geometry.size.width.rounded(.down), height: geometry.size.height.rounded(.down))
-            pageSlot
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .task(id: ReaderSlot(size: slot, allowSpread: allowSpread, audioClearance: attachedAudioClearance)) {
-                    #if targetEnvironment(macCatalyst)
-                    if paginationRevision != 0 {
-                        do { try await Task.sleep(for: .milliseconds(150)) }
-                        catch { return }
-                    }
-                    #endif
-                    guard !Task.isCancelled, slot.width > 1, slot.height > 1 else { return }
-                    updateReaderGeometry(slot: slot, allowSpread: allowSpread)
-                }
+    private func readerViewport(in geometry: GeometryProxy) -> ReaderViewport {
+        let bounds = CGRect(origin: .zero, size: geometry.size)
+        let window = geometry.duoWindowSize
+        let division = geometry.duoDivision(includeInactive: true).flatMap { division in
+            division.split(bounds) == nil ? nil : division
         }
+        let display = ReaderDisplayArea(division: division, window: window)
+        let pageBounds = CGRect(x: 0, y: 0, width: bounds.width, height: max(1, bounds.height - 44))
+        let crease = division?.split(bounds, minimumGutter: division?.axis == .vertical ? 18 : 0)
+        let seated = division?.isActive == true && division?.axis == .horizontal && crease != nil
+        let spine = division?.axis == .vertical
+            ? crease.map { ReaderLeaves(left: $0.first, right: $0.second) } : nil
+        let usesRail = !seated && (readerUsesRail || spine != nil) && bounds.width >= 520
+        let canExpandRail = usesRail && (spine != nil || bounds.width >= 700)
+        let expanded = canExpandRail && iosSidebarVisible && !iosChromeHidden
+        let compactPanel = !seated && bounds.width >= 580 && (readerRunsOnMac || bounds.height < 520)
+
+        let dedicatedDeck = seated ? crease?.second : nil
+        var page = seated ? crease?.first ?? pageBounds : pageBounds
+        var leaves: ReaderLeaves?
+        var rail = page
+        var expandedSidebar = expanded
+        var singleLeaf: CGRect?
+
+        if let spine {
+            let left = CGRect(x: spine.left.minX, y: 0, width: spine.left.width, height: page.height)
+            let right = CGRect(x: spine.right.minX, y: 0, width: spine.right.width, height: page.height)
+            let candidate = ReaderLeaves(left: left, right: right)
+            let wantSpread = readerWantsSpread(
+                automatic: bounds.width > bounds.height, leafWidth: candidate.narrowestWidth, hasSpine: true
+            )
+            if expanded || (!wantSpread && division?.isActive == true) {
+                page = right
+                rail = left
+                expandedSidebar = true
+            } else if wantSpread {
+                leaves = candidate
+                if division?.isActive == true { singleLeaf = right }
+            }
+        } else if !seated {
+            let sidebar = expanded ? readerRailWidth + 1 + readerSidebarWidth : 0
+            page.origin.x += sidebar
+            page.size.width -= sidebar
+            rail.size.width = readerRailWidth + (expanded ? 1 + readerSidebarWidth : 0)
+            if readerWantsSpread(
+                automatic: readerRunsOnMac || (readerUsesRail && bounds.width > bounds.height),
+                leafWidth: page.width / 2
+            ) {
+                let half = page.width / 2
+                leaves = ReaderLeaves(
+                    left: CGRect(x: 0, y: 0, width: half, height: page.height),
+                    right: CGRect(x: half, y: 0, width: half, height: page.height)
+                )
+            }
+        }
+
+        let footerX = spine?.right.minX ?? 0
+        let footer = CGRect(x: footerX, y: pageBounds.maxY, width: max(1, bounds.width - footerX), height: 44)
+        let deckTop = dedicatedDeck?.minY ?? page.minY
+        let deckX = spine?.right.minX ?? 0
+        let deckWidth = spine?.right.width ?? bounds.width
+        let deck = CGRect(x: deckX, y: deckTop, width: deckWidth, height: max(1, footer.minY - deckTop))
+        let titleY = dedicatedDeck?.minY ?? page.minY
+        let title = CGRect(x: 0, y: titleY, width: bounds.width, height: readerTitleBarHeight)
+        let outerLandscape = display == .possibleOuter && window.width > window.height
+        #if DEBUG && !targetEnvironment(macCatalyst)
+        let debugTent = ReaderDebugDuoPose.current == .tent && window.width > window.height
+        #else
+        let debugTent = false
+        #endif
+        return ReaderViewport(
+            page: page, rail: rail, title: title, deck: deck, footer: footer,
+            leaves: leaves, spine: spine, singleLeaf: singleLeaf, display: display,
+            seated: seated, usesRail: usesRail, canExpandRail: canExpandRail, expanded: expandedSidebar,
+            compactPanel: compactPanel && spine == nil, outerLandscape: outerLandscape || debugTent
+        )
+    }
+
+    private func readerViewportContent(_ layout: ReaderViewport) -> some View {
+        ZStack(alignment: .topLeading) {
+            iosPageContent(layout)
+                .readerFrame(in: layout.page)
+            if let leaves = layout.leaves, layout.spine != nil, flatBoundariesUseSpread {
+                ReaderHingeRibbon(leaves: leaves, palette: readerPalette)
+                    .readerFrame(in: layout.page)
+            }
+            if layout.usesRail && (!iosChromeHidden || (layout.expanded && layout.spine != nil)) {
+                let top = iosChromeHidden ? 0 : readerTitleBarHeight
+                readerRail(canExpand: layout.canExpandRail, expanded: layout.expanded,
+                           sidebarWidth: layout.spine == nil ? readerSidebarWidth : layout.rail.width - readerRailWidth - 1)
+                    .readerFrame(in: CGRect(
+                        x: layout.rail.minX, y: layout.rail.minY + top,
+                        width: layout.expanded ? layout.rail.width : readerRailWidth, height: max(1, layout.rail.height - top)
+                    ))
+            }
+            readerBottomOverlay(
+                canExpandRail: layout.canExpandRail, compactPanel: layout.compactPanel, seated: layout.seated
+            )
+            .frame(maxWidth: .infinity)
+            .padding(.top, layout.seated && !iosChromeHidden ? readerTitleBarHeight : 0)
+            .readerFrame(in: layout.deck, alignment: layout.seated ? .center : .bottom)
+            if !iosChromeHidden {
+                readerTitleBar(
+                    canExpandRail: layout.canExpandRail,
+                    spine: layout.spine,
+                    optionsMaxHeight: layout.seated ? max(44, layout.deck.height - readerTitleBarHeight - 28) : 400
+                )
+                .readerFrame(in: layout.title)
+                .accessibilitySortPriority(1)
+            }
+            if readerUsesRail {
+                let side = layout.spine?.right.width ?? layout.title.width
+                typographyPopoverAnchor(
+                    maxHeight: layout.seated ? max(44, layout.deck.height - readerTitleBarHeight - 28) : nil,
+                    maxWidth: layout.spine.map { max(44, $0.right.width - 24) }
+                )
+                .frame(width: readerToolbarButtonSize, height: readerToolbarButtonSize)
+                .position(
+                    x: layout.title.maxX - min(side / 2, readerTitleBarInset + 2.5 * readerToolbarButtonSize),
+                    y: layout.title.midY
+                )
+            }
+            readerProgressFooter
+                .readerFrame(in: layout.footer)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// The root viewport measures the slot independently of UIKit curl children.
+    private func iosPageContent(_ layout: ReaderViewport) -> some View {
+        let slot = ReaderSlot(
+            size: CGSize(width: layout.page.width.rounded(.down), height: layout.page.height.rounded(.down)),
+            leafWidth: layout.leaves?.narrowestWidth.rounded(.down),
+            audioClearance: layout.seated ? 0 : attachedAudioClearance,
+            display: layout.display
+        )
+        return pageSlot(layout)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+            .task(id: slot) {
+                #if targetEnvironment(macCatalyst)
+                if paginationRevision != 0 {
+                    do { try await Task.sleep(for: .milliseconds(150)) }
+                    catch { return }
+                }
+                #endif
+                guard !Task.isCancelled else { return }
+                updateReaderGeometry(slot)
+            }
         .background(readerPalette.paper)
         #if targetEnvironment(macCatalyst)
         .focusable()
@@ -147,7 +242,7 @@ extension ReaderView {
     }
 
     @ViewBuilder
-    private var pageSlot: some View {
+    private func pageSlot(_ layout: ReaderViewport) -> some View {
         if loadingSegments || readerIsPreparingPages {
             ProgressView()
                 .tint(readerPalette.accent)
@@ -162,7 +257,7 @@ extension ReaderView {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background { idlePaper }
         } else if paginated && flatTotalPages > 0 {
-            curlSurface
+            curlSurface(layout)
         } else if let segment = currentSegment, !paginated {
             scrollView(segment: segment)
         } else {
@@ -182,7 +277,16 @@ extension ReaderView {
         readerPalette.paper.onTapGesture(perform: toggleReaderChrome)
     }
 
-    private var curlSurface: some View {
+    @ViewBuilder
+    private func curlSurface(_ layout: ReaderViewport) -> some View {
+        if readerUsesAdaptivePager {
+            adaptiveCurlSurface(layout)
+        } else {
+            legacyCurlSurface
+        }
+    }
+
+    private var legacyCurlSurface: some View {
         let identity = curlIdentity
         return PageCurlReaderContainer(
             totalPages: flatTotalPages,
@@ -203,6 +307,77 @@ extension ReaderView {
             if !iosChromeHidden { desktopPageButton(forward: true, identity: identity) }
         }
         #endif
+    }
+
+    private var readerUsesAdaptivePager: Bool {
+        #if targetEnvironment(macCatalyst)
+        return false
+        #else
+        #if DEBUG
+        if ReaderDebugDuoPose.current != nil { return true }
+        #endif
+        if #available(iOS 27.1, *) { return true }
+        return false
+        #endif
+    }
+
+    /// UIKit's native two-controller spine can only sit at the midpoint.
+    /// Treat the entire spread as one curl surface so the same controller
+    /// can also display an asymmetric spread, a single leaf, or a seated page.
+    private func adaptiveCurlSurface(_ layout: ReaderViewport) -> some View {
+        let identity = curlIdentity
+        let leaves = identity.useSpread ? layout.leaves : nil
+        let pairing = readerPagePairing
+        let raw = iosCurlBinding(identity: identity)
+        let spreadIndex = Binding(
+            get: { leaves == nil ? raw.wrappedValue : pairing.spread(containing: raw.wrappedValue) },
+            set: { raw.wrappedValue = leaves == nil ? $0 : max(0, pairing.firstPage(in: $0)) }
+        )
+        let count = leaves == nil ? flatTotalPages : pairing.spreadCount(pageCount: flatTotalPages)
+        let version = ReaderCurlContentVersion(
+            identity: identity, leaves: leaves, singleLeaf: layout.singleLeaf, pairing: pairing
+        )
+        let gutter = layout.spine.map { $0.left.maxX...$0.right.minX }
+        return PageCurlReaderContainer(
+            totalPages: count,
+            currentIndex: spreadIndex,
+            useSpread: false,
+            paperColor: UIColor(readerPalette.paper),
+            pageBuilder: { index in
+                if let leaves {
+                    let left = pairing.firstPage(in: index)
+                    return AnyView(
+                        ZStack(alignment: .topLeading) {
+                            readerPalette.paper
+                            let x = leaves.left.maxX
+                            let gap = leaves.right.minX - x
+                            if gap > 0 {
+                                readerPalette.line.opacity(0.35)
+                                    .frame(width: gap, height: leaves.left.height)
+                                    .position(x: x + gap / 2, y: leaves.left.midY)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                            iosBuildPage(at: left, identity: identity, paperSide: 0)
+                                .clippedReaderFrame(in: leaves.left)
+                            iosBuildPage(at: left + 1, identity: identity, paperSide: 1)
+                                .clippedReaderFrame(in: leaves.right)
+                        }
+                    )
+                }
+                let page = iosBuildPage(at: index, identity: identity)
+                if let leaf = layout.singleLeaf {
+                    // A new crease took effect before its measured spread did.
+                    return AnyView(page.clippedReaderFrame(in: leaf))
+                }
+                return page
+            },
+            fillerBuilder: { _ in AnyView(readerPalette.paper.accessibilityHidden(true)) },
+            flipController: $iosFlipController,
+            animationsEnabled: animationsEnabled,
+            contentVersion: version,
+            protectedHorizontalRange: layout.page.minX == 0 ? gutter : nil
+        )
     }
 
     private var curlIdentity: ReaderCurlIdentity {
@@ -238,9 +413,10 @@ extension ReaderView {
         )
     }
 
-    private func iosBuildPage(at globalIndex: Int, identity: ReaderCurlIdentity) -> AnyView {
-        let paper = readerPaper(at: globalIndex, useSpread: identity.useSpread)
+    private func iosBuildPage(at globalIndex: Int, identity: ReaderCurlIdentity, paperSide: Int? = nil) -> AnyView {
+        let paper = readerPaper(at: paperSide ?? globalIndex, useSpread: paperSide != nil || identity.useSpread)
         guard identity == curlIdentity,
+              (0..<flatTotalPages).contains(globalIndex),
               let mapping = flatSegmentAndPage(forGlobalIndex: globalIndex),
               let segment = readerDisplaySegment(for: mapping.segmentID)
         else { return AnyView(paper) }
@@ -346,16 +522,38 @@ extension ReaderView {
     }
     #endif
 
-    private func readerTitleBar(canExpandRail: Bool) -> some View {
-        HStack(spacing: 0) {
-            readerIconButton("chevron.left", label: "Library") { iosDismiss() }
-            Text(book.title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(readerPalette.ink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .frame(maxWidth: .infinity)
-                .accessibilityAddTraits(.isHeader)
+    private func readerTitleBar(canExpandRail: Bool, spine: ReaderLeaves?, optionsMaxHeight: CGFloat) -> some View {
+        let gap = spine.map { $0.right.minX - $0.left.maxX } ?? 0
+        return HStack(spacing: gap) {
+            HStack(spacing: 0) {
+                readerIconButton("chevron.left", label: "Library") { iosDismiss() }
+                Text(book.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(readerPalette.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .padding(.leading, readerTitleBarInset)
+            .frame(width: spine?.left.width)
+            HStack(spacing: 0) {
+                readerTitleActions(
+                    canExpandRail: canExpandRail, optionsMaxHeight: optionsMaxHeight,
+                    optionsMaxWidth: spine.map { max(44, $0.right.width - 24) } ?? 280
+                )
+            }
+            .padding(.trailing, readerTitleBarInset)
+            .frame(width: spine?.right.width, alignment: .trailing)
+        }
+        .frame(height: readerTitleBarHeight)
+        .background(readerPalette.chrome)
+        .background(readerPalette.paper)
+        .overlay(alignment: .bottom) { readerChromeRule.frame(height: 1) }
+    }
+
+    @ViewBuilder
+    private func readerTitleActions(canExpandRail: Bool, optionsMaxHeight: CGFloat, optionsMaxWidth: CGFloat) -> some View {
             typographyButton
                 .buttonStyle(ReaderTypographyToolbarStyle(palette: readerPalette, size: readerToolbarButtonSize))
             readerIconButton("list.bullet", label: "Contents", size: readerToolbarButtonSize) {
@@ -382,7 +580,7 @@ extension ReaderView {
                             readerOptionsHeight = $0
                         }
                     }
-                    .frame(width: 280, height: min(readerOptionsHeight, 400))
+                    .frame(width: min(280, optionsMaxWidth), height: min(readerOptionsHeight, optionsMaxHeight))
                     .background(readerPalette.paper)
                     .presentationBackground(readerPalette.paper)
                     .presentationCompactAdaptation(.popover)
@@ -393,15 +591,9 @@ extension ReaderView {
                         if let action { Task { @MainActor in action() } }
                     }
                 }
-        }
-        .padding(.horizontal, readerTitleBarInset)
-        .frame(height: readerTitleBarHeight)
-        .background(readerPalette.chrome)
-        .background(readerPalette.paper)
-        .overlay(alignment: .bottom) { readerChromeRule.frame(height: 1) }
     }
 
-    private func readerRail(canExpand: Bool, expanded: Bool) -> some View {
+    private func readerRail(canExpand: Bool, expanded: Bool, sidebarWidth: CGFloat) -> some View {
         HStack(spacing: 0) {
             VStack(spacing: 4) {
                 ForEach(SidebarTab.allCases, id: \.self) { tab in
@@ -420,7 +612,7 @@ extension ReaderView {
             if expanded {
                 readerChromeRule.frame(width: 1)
                 sidebarTabContent()
-                    .frame(width: readerSidebarWidth)
+                    .frame(width: max(1, sidebarWidth))
             }
         }
         .background(expanded ? readerPalette.paper : readerPalette.chrome)
@@ -431,6 +623,7 @@ extension ReaderView {
         switch tab {
         case .chapters: "list.bullet"
         case .bookmarks: "bookmark"
+        case .highlights: "highlighter"
         case .notes: "text.bubble"
         }
     }
@@ -468,18 +661,29 @@ extension ReaderView {
 
     private var readerChromeRule: some View { readerPalette.line.allowsHitTesting(false) }
 
-    private func readerBottomOverlay(canExpandRail: Bool, compactPanel: Bool) -> some View {
-        let showSwitch = iosChromeHidden && attachProgress == nil && showSwitchToAudioBar
+    private func readerBottomOverlay(canExpandRail: Bool, compactPanel: Bool, seated: Bool) -> some View {
+        let showSwitch = !seated && iosChromeHidden && attachProgress == nil && showSwitchToAudioBar
         return ReaderBottomOverlay(
             bookID: book.id, palette: readerPalette, hasAttachedAudio: book.audiobookFileURL != nil,
-            canShowFloating: iosChromeHidden && attachProgress == nil && audioIsThisBook,
+            canShowFloating: !seated && iosChromeHidden && attachProgress == nil && audioIsThisBook,
             showSwitch: showSwitch, audioClearance: $readerAudioClearance,
             onExpand: toggleReaderChrome, onSwitch: activateThisBookAudio
         ) {
-            VStack(spacing: 0) {
-                readerNotices
-                if !showSwitch {
-                    readerAudioFooter(canExpandRail: canExpandRail, compactPanel: compactPanel)
+            if seated {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        readerNotices
+                        readerAudioFooter(canExpandRail: canExpandRail, compactPanel: false, alwaysVisible: true)
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .background(readerPalette.paper)
+            } else {
+                VStack(spacing: 0) {
+                    readerNotices
+                    if !showSwitch {
+                        readerAudioFooter(canExpandRail: canExpandRail, compactPanel: compactPanel)
+                    }
                 }
             }
         }
@@ -494,14 +698,14 @@ extension ReaderView {
     }
 
     @ViewBuilder
-    private func readerAudioFooter(canExpandRail: Bool, compactPanel: Bool) -> some View {
+    private func readerAudioFooter(canExpandRail: Bool, compactPanel: Bool, alwaysVisible: Bool = false) -> some View {
         if attachProgress != nil {
             attachAudiobookBar
         } else if showSwitchToAudioBar {
             switchToAudiobookBar(immersive: false)
         } else if let error = audioLoadErrorMessage {
             ReaderAudioLoadError(palette: readerPalette, message: error, onRetry: retryAudioLoad)
-        } else if !iosChromeHidden {
+        } else if alwaysVisible || !iosChromeHidden {
             if book.audiobookFileURL != nil {
                 ReaderAudioPanel(
                     bookID: book.id,
@@ -517,7 +721,8 @@ extension ReaderView {
                         else { iosShowChapterSheet = true }
                     },
                     onAlign: alignment.canBeginBookFileOperation(for: book.id) ? { runAlignment() } : nil,
-                    onSentenceStep: denseWords.isEmpty ? nil : { seekToSentence(offset: $0) }
+                    onSentenceStep: denseWords.isEmpty ? nil : { seekToSentence(offset: $0) },
+                    onBedside: audioIsThisBook && !readerRunsOnMac ? { bedsidePresentation = .manual } : nil
                 )
             } else {
                 attachAudiobookBar
@@ -576,10 +781,36 @@ private struct ReaderBottomOverlay<Chrome: View>: View {
     }
 }
 
-private struct ReaderSlot: Equatable {
-    let size: CGSize
-    let allowSpread: Bool
-    let audioClearance: CGFloat?
+private struct ReaderViewport {
+    let page: CGRect
+    let rail: CGRect
+    let title: CGRect
+    let deck: CGRect
+    let footer: CGRect
+    let leaves: ReaderLeaves?
+    let spine: ReaderLeaves?
+    let singleLeaf: CGRect?
+    let display: ReaderDisplayArea
+    let seated: Bool
+    let usesRail: Bool
+    let canExpandRail: Bool
+    let expanded: Bool
+    let compactPanel: Bool
+    let outerLandscape: Bool
+}
+
+private extension View {
+    func readerFrame(in rect: CGRect, alignment: Alignment = .center) -> some View {
+        frame(width: max(0, rect.width), height: max(0, rect.height), alignment: alignment)
+            .position(x: rect.midX, y: rect.midY)
+    }
+
+    func clippedReaderFrame(in rect: CGRect) -> some View {
+        frame(width: max(0, rect.width), height: max(0, rect.height))
+            .clipped()
+            .contentShape(Rectangle())
+            .position(x: rect.midX, y: rect.midY)
+    }
 }
 
 private struct ReaderTypographyToolbarStyle: ButtonStyle {
@@ -595,7 +826,7 @@ private struct ReaderTypographyToolbarStyle: ButtonStyle {
     }
 }
 
-private struct ReaderCurlIdentity: Hashable {
+struct ReaderCurlIdentity: Hashable {
     // The ReaderView bumps this when a new page geometry or page sequence commits.
     let revision: Int
     let useSpread: Bool
@@ -605,6 +836,13 @@ private struct ReaderCurlIdentity: Hashable {
     let hasAlignment: Bool
     let alignmentFileRevision: Int
     let paletteKey: String
+}
+
+struct ReaderCurlContentVersion: Equatable {
+    let identity: ReaderCurlIdentity
+    let leaves: ReaderLeaves?
+    let singleLeaf: CGRect?
+    let pairing: ReaderPagePairing
 }
 
 extension View {

@@ -18,6 +18,10 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
     /// horizontal pan instant-flips the page. Programmatic flips also
     /// drop the commit animation.
     var animationsEnabled: Bool = true
+    /// The adaptive single-curl controller is retained across reflow. Its
+    /// hosted pages must refresh when their content or leaf geometry changes.
+    var contentVersion: ReaderCurlContentVersion?
+    var protectedHorizontalRange: ClosedRange<CGFloat>?
 
     func makeUIViewController(context: Context) -> UIPageViewController {
         let options: [UIPageViewController.OptionsKey: Any] = useSpread
@@ -86,6 +90,10 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ pvc: UIPageViewController, context: Context) {
+        reconcile(pvc, coordinator: context.coordinator)
+    }
+
+    private func reconcile(_ pvc: UIPageViewController, coordinator: Coordinator) {
         // A user curl may be mid-flight (finger holding a half-turned page).
         // Refreshing the coordinator's `parent` snapshot, re-applying gesture
         // state, OR calling `setViewControllers` during that transition
@@ -94,24 +102,30 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         // measured pagination updates geometry), so this overlap is real, not
         // theoretical. Touch NOTHING until the gesture finishes;
         // `didFinishAnimating` flips the flag and the next update reconciles.
-        guard !context.coordinator.isUserTransitioning else { return }
+        guard !coordinator.isUserTransitioning, !coordinator.isProgrammaticTurnInFlight else {
+            if contentVersion != nil { coordinator.pendingParent = self }
+            return
+        }
         // Coordinator's `parent` is captured at init — refresh so toggles
         // (animationsEnabled, page count, content) reflect the latest snapshot.
-        context.coordinator.parent = self
-        applyAnimationMode(to: pvc, coordinator: context.coordinator)
+        let contentChanged = coordinator.parent.contentVersion != contentVersion
+        coordinator.parent = self
+        applyAnimationMode(to: pvc, coordinator: coordinator)
         guard totalPages > 0 else { return }
         let safe = max(0, min(currentIndex, totalPages - 1))
         let visible = pvc.viewControllers?.compactMap { ($0 as? IndexedHostingController)?.pageIndex } ?? []
-        let animated = context.coordinator.consumeAnimatedFlip()
+        let animated = coordinator.consumeAnimatedFlip() && !contentChanged
         let target = useSpread ? (safe / 2) * 2 : safe
-        guard let firstShown = visible.first, firstShown != target else { return }
+        let firstShown = visible.first ?? target
+        guard contentChanged || firstShown != target else { return }
         let direction: UIPageViewController.NavigationDirection = target > firstShown ? .forward : .reverse
         #if targetEnvironment(macCatalyst)
-        let completion = animated ? context.coordinator.beginProgrammaticTurn() : nil
-        setControllers(on: pvc, animated: animated, direction: direction, override: target, completion: completion)
+        let tracksTurn = animated
         #else
-        setControllers(on: pvc, animated: animated, direction: direction, override: target)
+        let tracksTurn = animated && contentVersion != nil
         #endif
+        let completion = tracksTurn ? coordinator.beginProgrammaticTurn(on: pvc) : nil
+        setControllers(on: pvc, animated: animated, direction: direction, override: target, completion: completion)
     }
 
     private func setControllers(
@@ -164,9 +178,8 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         /// One-shot — consumed by the next `updateUIViewController` so
         /// chapter picks and progress restore still snap.
         private var pendingAnimatedFlip = false
-        #if targetEnvironment(macCatalyst)
-        private var isProgrammaticTurnInFlight = false
-        #endif
+        private(set) var isProgrammaticTurnInFlight = false
+        var pendingParent: PageCurlReaderContainer?
         /// True from `willTransitionTo` until `didFinishAnimating` — i.e.
         /// while a gesture-driven curl owns the page controller. Binding
         /// reconciliation must not call `setViewControllers` in that window.
@@ -200,9 +213,10 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
 
         @discardableResult
         func flipPage(forward: Bool) -> Bool {
-            guard isActive, !isUserTransitioning else { return false }
+            guard isActive, !isUserTransitioning, !isProgrammaticTurnInFlight else { return false }
+            if parent.contentVersion != nil && pendingAnimatedFlip { return false }
             #if targetEnvironment(macCatalyst)
-            guard !pendingAnimatedFlip, !isProgrammaticTurnInFlight else { return false }
+            if pendingAnimatedFlip { return false }
             #endif
             // Spread mode steps by two from the normalized LEFT index — a ±1
             // step lands on the odd half of the same visible pair, which the
@@ -228,13 +242,23 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
             return v
         }
 
-        #if targetEnvironment(macCatalyst)
-        func beginProgrammaticTurn() -> (Bool) -> Void {
+        func beginProgrammaticTurn(on controller: UIPageViewController) -> (Bool) -> Void {
             // A held arrow key can repeat while UIKit still owns the curl.
             isProgrammaticTurnInFlight = true
-            return { [weak self] _ in self?.isProgrammaticTurnInFlight = false }
+            return { @Sendable [weak self, weak controller] _ in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.isProgrammaticTurnInFlight = false
+                    if let controller { self.reconcilePending(on: controller) }
+                }
+            }
         }
-        #endif
+
+        private func reconcilePending(on controller: UIPageViewController) {
+            guard isActive, let pending = pendingParent else { return }
+            pendingParent = nil
+            pending.reconcile(controller, coordinator: self)
+        }
 
         func pageViewController(
             _ pageViewController: UIPageViewController,
@@ -269,20 +293,20 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
             previousViewControllers: [UIViewController],
             transitionCompleted completed: Bool
         ) {
-            isUserTransitioning = false
-            guard finished, completed,
-                  let current = pageViewController.viewControllers?.first as? IndexedHostingController
-            else { return }
-            let landed = max(0, min(current.pageIndex, parent.totalPages - 1))
-            let landedOnFiller = current.pageIndex != landed
+            let page = (pageViewController.viewControllers?.first as? IndexedHostingController)?.pageIndex
             // Defer everything out of this delegate callback. Calling
             // `setViewControllers` synchronously from inside `didFinishAnimating`
             // re-enters UIPageViewController's transition machinery and corrupts
             // it (the displayed page desyncs from the binding and gestures wedge).
             DispatchQueue.main.async {
-                // A resize can replace this controller before the callback runs.
                 guard self.isActive else { return }
-                if landedOnFiller {
+                self.isUserTransitioning = false
+                defer { self.reconcilePending(on: pageViewController) }
+                guard finished, completed, let page else { return }
+                // A fold or new page sequence won while the gesture was in flight.
+                if let pending = self.pendingParent, pending.contentVersion != self.parent.contentVersion { return }
+                let landed = max(0, min(page, self.parent.totalPages - 1))
+                if page != landed {
                     // Curled onto a boundary filler past an end. Snap straight
                     // back to the real page — the binding may already equal
                     // `landed` (we curled off the last real page), so a SwiftUI
@@ -329,8 +353,10 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
             _ g: UIGestureRecognizer,
             shouldReceive touch: UITouch
         ) -> Bool {
-            guard g is UITapGestureRecognizer, let container = pageView else { return true }
+            guard let container = pageView else { return true }
             let point = touch.location(in: container)
+            if parent.protectedHorizontalRange?.contains(point.x) == true { return false }
+            guard g is UITapGestureRecognizer else { return true }
             let edge = PageCurlReaderContainer.edgeTapWidth
             guard point.x < edge || point.x > container.bounds.width - edge else { return false }
             var v: UIView? = touch.view

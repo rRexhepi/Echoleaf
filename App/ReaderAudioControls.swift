@@ -93,6 +93,7 @@ struct ReaderAudioPanel: View {
     let onChapters: () -> Void
     let onAlign: (() -> Void)?
     let onSentenceStep: ((Int) -> Void)?
+    let onBedside: (() -> Void)?
 
     var body: some View {
         Group {
@@ -135,15 +136,43 @@ struct ReaderAudioPanel: View {
     }
 
     private var menus: some View {
-        HStack(spacing: compact ? 5 : 8) {
-            rateMenu
-            sleepMenu
-            readAlongMenu
-            Button(action: onChapters) { chip("Chapters") }
-                .readerButtonStyle(ink: palette.ink)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: compact ? 5 : 8) {
+                rateMenu
+                sleepMenu
+                readAlongMenu
+                chaptersButton
+                bedsideButton
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    rateMenu
+                    sleepMenu
+                    readAlongMenu
+                }
+                HStack(spacing: 8) {
+                    chaptersButton
+                    bedsideButton
+                }
+            }
         }
         .menuStyle(.borderlessButton)
         .font((compact ? Font.caption : .footnote).weight(.medium))
+    }
+
+    private var chaptersButton: some View {
+        Button(action: onChapters) { chip("Chapters") }
+            .readerButtonStyle(ink: palette.ink)
+    }
+
+    @ViewBuilder
+    private var bedsideButton: some View {
+        if let onBedside {
+            Button(action: onBedside) { chip("Bedside") }
+                .readerButtonStyle(ink: palette.ink)
+                .accessibilityIdentifier("reader.audio.bedside")
+        }
     }
 
     private var rateMenu: some View {
