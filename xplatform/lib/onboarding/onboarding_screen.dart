@@ -142,60 +142,130 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               );
             }
 
-            // Vertical fold (unfolded Fold or book posture): artwork on the
-            // leading half, copy + actions on the trailing half so nothing
-            // crosses the crease and neither half is blank.
-            final verticalFold = metrics.primaryVerticalFold?.toLocal(
+            // Vertical fold(s) (unfolded Fold, book posture, off-center fold,
+            // or trifold): keep artwork and copy/actions strictly inside
+            // fold-free panes so nothing crosses any crease.
+            final localVerticalFolds = projectFoldsToLocal(
+              metrics.verticalFolds,
               localOrigin: localOrigin,
               localSize: localSize,
             );
-            if (verticalFold != null &&
-                verticalFold.start >= 240.0 &&
-                localSize.width - verticalFold.end >= 280.0) {
+            if (localVerticalFolds.isNotEmpty) {
+              final panes = computeFoldFreeSpans(
+                localSize.width,
+                localVerticalFolds,
+              );
+              final usablePanes = [
+                for (final pane in panes)
+                  if (pane.length >= 240.0) pane,
+              ];
               final compactHeight = constraints.maxHeight < 460;
-              return Row(
-                children: [
-                  SizedBox(
-                    width: verticalFold.start,
-                    child: Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: OnboardingSlideArtwork(
-                          key: ValueKey<int>(_index),
-                          slide: kOnboardingSlides[_index],
-                          colors: colors,
-                          compact: compactHeight,
-                        ),
-                      ),
-                    ),
-                  ),
-                  SizedBox(width: verticalFold.thickness),
-                  Expanded(
-                    child: Column(
-                      children: [
-                        Expanded(
-                          child: PageView.builder(
-                            controller: _controller,
-                            itemCount: kOnboardingSlides.length,
-                            onPageChanged: (i) => setState(() => _index = i),
-                            itemBuilder: (_, i) => OnboardingSlideView(
-                              slide: kOnboardingSlides[i],
+              if (usablePanes.length >= 2) {
+                final artPane = usablePanes[0];
+                var copyPane = usablePanes[1];
+                for (var i = 2; i < usablePanes.length; i++) {
+                  if (usablePanes[i].length > copyPane.length) {
+                    copyPane = usablePanes[i];
+                  }
+                }
+                if (copyPane.length >= 280.0) {
+                  final betweenGap = (copyPane.start - artPane.end)
+                      .clamp(0.0, double.infinity)
+                      .toDouble();
+                  final trailingGap = (localSize.width - copyPane.end)
+                      .clamp(0.0, double.infinity)
+                      .toDouble();
+                  return Row(
+                    children: [
+                      if (artPane.start > 0) SizedBox(width: artPane.start),
+                      SizedBox(
+                        width: artPane.length,
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: OnboardingSlideArtwork(
+                              key: ValueKey<int>(_index),
+                              slide: kOnboardingSlides[_index],
                               colors: colors,
-                              showArtwork: false,
+                              compact: compactHeight,
                             ),
                           ),
                         ),
-                        _buildControls(
-                          colors,
-                          isLast: isLast,
-                          compactHeight: compactHeight,
-                          coverHeight: false,
+                      ),
+                      if (betweenGap > 0) SizedBox(width: betweenGap),
+                      SizedBox(
+                        width: copyPane.length,
+                        child: Column(
+                          children: [
+                            Expanded(
+                              child: PageView.builder(
+                                controller: _controller,
+                                itemCount: kOnboardingSlides.length,
+                                onPageChanged: (i) =>
+                                    setState(() => _index = i),
+                                itemBuilder: (_, i) => OnboardingSlideView(
+                                  slide: kOnboardingSlides[i],
+                                  colors: colors,
+                                  showArtwork: false,
+                                ),
+                              ),
+                            ),
+                            _buildControls(
+                              colors,
+                              isLast: isLast,
+                              compactHeight: compactHeight,
+                              coverHeight: false,
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
+                      if (trailingGap > 0) SizedBox(width: trailingGap),
+                    ],
+                  );
+                }
+              }
+              if (usablePanes.isNotEmpty) {
+                var widest = usablePanes.first;
+                for (var i = 1; i < usablePanes.length; i++) {
+                  if (usablePanes[i].length > widest.length) {
+                    widest = usablePanes[i];
+                  }
+                }
+                final coverHeight = constraints.maxHeight <= 420;
+                final trailingGap = (localSize.width - widest.end)
+                    .clamp(0.0, double.infinity)
+                    .toDouble();
+                return Row(
+                  children: [
+                    if (widest.start > 0) SizedBox(width: widest.start),
+                    SizedBox(
+                      width: widest.length,
+                      child: Column(
+                        children: [
+                          Expanded(
+                            child: PageView.builder(
+                              controller: _controller,
+                              itemCount: kOnboardingSlides.length,
+                              onPageChanged: (i) => setState(() => _index = i),
+                              itemBuilder: (_, i) => OnboardingSlideView(
+                                slide: kOnboardingSlides[i],
+                                colors: colors,
+                              ),
+                            ),
+                          ),
+                          _buildControls(
+                            colors,
+                            isLast: isLast,
+                            compactHeight: compactHeight,
+                            coverHeight: coverHeight,
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
-              );
+                    if (trailingGap > 0) SizedBox(width: trailingGap),
+                  ],
+                );
+              }
             }
 
             // Standard / cover / desktop single-column layout.

@@ -331,19 +331,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
     required double maxExtent,
   }) {
     const foldHalfGap = 12.0;
+    final paneContentStarts = <double>[];
     final paneInnerWidths = <double>[];
     final paneCols = <int>[];
     var uniformTileWidth = double.infinity;
 
-    for (var i = 0; i < panes.length; i++) {
-      final leftPad = i == 0 ? horizontalPad : foldHalfGap;
-      final rightPad = i == panes.length - 1 ? horizontalPad : foldHalfGap;
-      final paneInner = math.max(1.0, panes[i].length - leftPad - rightPad);
+    for (final pane in panes) {
+      final leftPad = pane.start <= 0.5 ? horizontalPad : foldHalfGap;
+      final rightPad =
+          pane.end >= availableWidth - 0.5 ? horizontalPad : foldHalfGap;
+      final paneInner = math.max(1.0, pane.length - leftPad - rightPad);
       final cols = math.max(
         1,
         ((paneInner + spacing) / (maxExtent + spacing)).ceil(),
       );
       final tileW = (paneInner - spacing * (cols - 1)) / cols;
+      paneContentStarts.add(pane.start + leftPad);
       paneInnerWidths.add(paneInner);
       paneCols.add(cols);
       if (tileW < uniformTileWidth) uniformTileWidth = tileW;
@@ -353,24 +356,36 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final rowCount = (books.length / totalColsPerRow).ceil();
     final mainAxisExtent = _tileMainAxisExtent(context, uniformTileWidth);
 
+    final heroPaneStart = paneContentStarts.first;
+    final heroPaneInner = paneInnerWidths.first;
+    final heroRightInset = math.max(
+      horizontalPad,
+      availableWidth - (heroPaneStart + heroPaneInner),
+    );
+
     return CustomScrollView(
       slivers: [
         if (hero != null)
           SliverPadding(
             padding: EdgeInsets.fromLTRB(
-              horizontalPad,
+              heroPaneStart,
               16,
-              math.max(
-                horizontalPad,
-                availableWidth - (panes.first.end - foldHalfGap),
-              ),
+              heroRightInset,
               4,
             ),
             sliver: SliverToBoxAdapter(
-              child: ContinueBookCard(
-                book: hero,
-                colors: colors,
-                onTap: () => _openReader(hero),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: math.min(640.0, heroPaneInner),
+                  ),
+                  child: ContinueBookCard(
+                    book: hero,
+                    colors: colors,
+                    onTap: () => _openReader(hero),
+                  ),
+                ),
               ),
             ),
           ),
@@ -379,15 +394,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
           sliver: SliverList(
             delegate: SliverChildBuilderDelegate((context, rowIndex) {
               var bookCursor = rowIndex * totalColsPerRow;
+              var cursor = 0.0;
               final rowChildren = <Widget>[];
               for (var p = 0; p < panes.length; p++) {
-                final leftGap = p == 0
-                    ? horizontalPad
-                    : (panes[p].start - panes[p - 1].end) + foldHalfGap;
-                final rightGap = p == panes.length - 1
-                    ? horizontalPad
-                    : foldHalfGap;
-                if (leftGap > 0) rowChildren.add(SizedBox(width: leftGap));
+                final contentStart = paneContentStarts[p];
+                final paneInner = paneInnerWidths[p];
+                final leadingGap = contentStart - cursor;
+                if (leadingGap > 0) rowChildren.add(SizedBox(width: leadingGap));
 
                 final cols = paneCols[p];
                 final paneTiles = <Widget>[];
@@ -413,7 +426,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 }
                 rowChildren.add(
                   SizedBox(
-                    width: paneInnerWidths[p],
+                    width: paneInner,
                     height: mainAxisExtent,
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -421,7 +434,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ),
                   ),
                 );
-                if (rightGap > 0) rowChildren.add(SizedBox(width: rightGap));
+                cursor = contentStart + paneInner;
+              }
+              final trailingGap = availableWidth - cursor;
+              if (trailingGap > 0) {
+                rowChildren.add(SizedBox(width: trailingGap));
               }
 
               return Padding(
@@ -539,8 +556,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
           );
         }
 
-        // Vertical fold(s) (Fold unfolded, book posture, trifold): split book
-        // columns around the fold bounds so no cover or card straddles it.
+        // Vertical fold(s) (Fold unfolded, book posture, off-center fold,
+        // trifold): keep columns strictly inside usable fold-free panes (>= 160
+        // dp) so a narrow side strip never causes a fallback across a crease.
         final localVerticalFolds = projectFoldsToLocal(
           metrics.verticalFolds,
           localOrigin: localOrigin,
@@ -551,13 +569,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
             bodySize.width,
             localVerticalFolds,
           );
-          if (panes.length >= 2 && panes.every((p) => p.length >= 160.0)) {
+          final usablePanes = [
+            for (final pane in panes)
+              if (pane.length >= 160.0) pane,
+          ];
+          if (usablePanes.isNotEmpty) {
             return _buildVerticalFoldBookCollection(
               context,
               books,
               hero,
               colors,
-              panes,
+              usablePanes,
               availableWidth: bodySize.width,
               horizontalPad: horizontalPad,
               spacing: spacing,
@@ -647,26 +669,39 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 ? LibraryEmptyState(colors: context.colors)
                 : _buildBookCollection(context, widget.store.books);
             final metrics = WindowMetrics.of(context);
-            final bannerMaxWidth =
-                metrics.hasVerticalFold &&
-                    metrics.horizontalPanes.isNotEmpty &&
-                    metrics.horizontalPanes.first.length >= 260.0
-                ? math.min(640.0, metrics.horizontalPanes.first.length)
+            FoldFreeSpan? bannerPane;
+            if (metrics.hasVerticalFold && metrics.horizontalPanes.isNotEmpty) {
+              for (final pane in metrics.horizontalPanes) {
+                if (pane.length >= 260.0) {
+                  bannerPane = pane;
+                  break;
+                }
+              }
+              bannerPane ??= metrics.horizontalPanes.reduce(
+                (a, b) => a.length >= b.length ? a : b,
+              );
+            }
+            final bannerLeftOffset = bannerPane?.start ?? 0.0;
+            final bannerMaxWidth = bannerPane != null
+                ? math.min(640.0, bannerPane.length)
                 : 640.0;
             return Column(
               children: [
                 if (updateRelease != null)
                   Align(
                     alignment: Alignment.centerLeft,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(maxWidth: bannerMaxWidth),
-                      child: UpdateNoticeBanner(
-                        release: updateRelease,
-                        downloadUri: controller!.downloadUri,
-                        urlLauncher: widget.updateUrlLauncher,
-                        claimAnnouncement: controller.claimAnnouncementFor,
-                        onLater: () => unawaited(
-                          controller.dismissForVersion(updateRelease.version),
+                    child: Padding(
+                      padding: EdgeInsets.only(left: bannerLeftOffset),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: bannerMaxWidth),
+                        child: UpdateNoticeBanner(
+                          release: updateRelease,
+                          downloadUri: controller!.downloadUri,
+                          urlLauncher: widget.updateUrlLauncher,
+                          claimAnnouncement: controller.claimAnnouncementFor,
+                          onLater: () => unawaited(
+                            controller.dismissForVersion(updateRelease.version),
+                          ),
                         ),
                       ),
                     ),

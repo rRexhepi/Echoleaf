@@ -211,40 +211,41 @@ class _SettingsShellState extends State<SettingsShell> {
             );
           }
 
-          // Pin the sidebar divider to the leading vertical fold/hinge when
-          // both sides have enough room (handles Fold 50/50 and trifolds).
-          final verticalFold =
-              (metrics.verticalFolds.isNotEmpty
-                      ? metrics.verticalFolds.first
-                      : null)
-                  ?.toLocal(localOrigin: localOrigin, localSize: bodySize);
-          final pinToFold =
-              verticalFold != null &&
-              verticalFold.start >= 220.0 &&
-              bodySize.width - verticalFold.end >= 280.0;
-          final sidebarWidth = pinToFold
-              ? verticalFold.start
-              : kSettingsSidebarWidth;
-          final dividerWidth = pinToFold
-              ? math.max(1.0, verticalFold.thickness)
-              : 1.0;
+          // Constrain sidebar and detail panes strictly within fold-free spans
+          // when one or more vertical folds/hinges split the viewport (handles
+          // 50/50 Folds, off-center folds, and multi-fold trifolds).
+          final localVerticalFolds = projectFoldsToLocal(
+            metrics.verticalFolds,
+            localOrigin: localOrigin,
+            localSize: bodySize,
+          );
+          if (localVerticalFolds.isNotEmpty) {
+            final panes = computeFoldFreeSpans(
+              bodySize.width,
+              localVerticalFolds,
+            );
+            final splitLayout = _buildVerticalFoldWideLayout(
+              bodyContext,
+              colors,
+              panes: panes,
+              totalWidth: bodySize.width,
+            );
+            if (splitLayout != null) {
+              return splitLayout;
+            }
+          }
 
           return Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               SizedBox(
-                width: sidebarWidth,
+                width: kSettingsSidebarWidth,
                 child: widget.folderListBuilder(bodyContext, true),
               ),
-              SizedBox(
-                width: dividerWidth,
-                child: Center(
-                  child: VerticalDivider(
-                    width: 1,
-                    thickness: 1,
-                    color: colors.hairline,
-                  ),
-                ),
+              VerticalDivider(
+                width: 1,
+                thickness: 1,
+                color: colors.hairline,
               ),
               Expanded(
                 child: Align(
@@ -259,6 +260,129 @@ class _SettingsShellState extends State<SettingsShell> {
           );
         },
       ),
+    );
+  }
+
+  Widget? _buildVerticalFoldWideLayout(
+    BuildContext context,
+    InkAndEchoColors colors, {
+    required List<FoldFreeSpan> panes,
+    required double totalWidth,
+  }) {
+    if (panes.length < 2) return null;
+
+    // 1. Prefer two distinct fold-free panes (sidebar + detail), keeping
+    // detail strictly within its single pane so it never straddles a second
+    // fold on a trifold.
+    FoldFreeSpan? sidebarPane;
+    FoldFreeSpan? detailPane;
+    for (var i = 0; i < panes.length - 1; i++) {
+      final candidateSidebar = panes[i];
+      if (candidateSidebar.length < 200.0) continue;
+      FoldFreeSpan? bestDetail;
+      for (var j = i + 1; j < panes.length; j++) {
+        final candidateDetail = panes[j];
+        if (candidateDetail.length < 220.0) continue;
+        if (bestDetail == null || candidateDetail.length > bestDetail.length) {
+          bestDetail = candidateDetail;
+        }
+      }
+      if (bestDetail != null) {
+        sidebarPane = candidateSidebar;
+        detailPane = bestDetail;
+        break;
+      }
+    }
+
+    if (sidebarPane != null && detailPane != null) {
+      final leadingGap = sidebarPane.start;
+      final betweenGap = math.max(0.0, detailPane.start - sidebarPane.end);
+      final dividerWidth = math.max(1.0, betweenGap);
+      // When the fold is zero-width (betweenGap == 0), trim 1 px from the
+      // trailing edge of the sidebar slot so total width stays exact.
+      final sidebarWidth = betweenGap >= 1.0
+          ? sidebarPane.length
+          : math.max(0.0, sidebarPane.length - 1.0);
+      final trailingGap = math.max(0.0, totalWidth - detailPane.end);
+
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (leadingGap > 0) SizedBox(width: leadingGap),
+          SizedBox(
+            width: sidebarWidth,
+            child: widget.folderListBuilder(context, true),
+          ),
+          SizedBox(
+            width: dividerWidth,
+            child: Center(
+              child: VerticalDivider(
+                width: 1,
+                thickness: 1,
+                color: colors.hairline,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: detailPane.length,
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 640),
+                child: _buildDetailColumn(context, colors),
+              ),
+            ),
+          ),
+          if (trailingGap > 0) SizedBox(width: trailingGap),
+        ],
+      );
+    }
+
+    // 2. Off-center fold where one side is too narrow to host a pane: keep
+    // both sidebar and detail strictly inside the widest fold-free pane.
+    var widest = panes.first;
+    for (var i = 1; i < panes.length; i++) {
+      if (panes[i].length > widest.length) widest = panes[i];
+    }
+    if (widest.length < 440.0) return null;
+
+    final sidebarWidth = widest.length >= kSettingsSidebarWidth + 280.0
+        ? kSettingsSidebarWidth
+        : (widest.length * 0.38).clamp(180.0, kSettingsSidebarWidth).toDouble();
+    final trailingGap = math.max(0.0, totalWidth - widest.end);
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (widest.start > 0) SizedBox(width: widest.start),
+        SizedBox(
+          width: widest.length,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                width: sidebarWidth,
+                child: widget.folderListBuilder(context, true),
+              ),
+              VerticalDivider(
+                width: 1,
+                thickness: 1,
+                color: colors.hairline,
+              ),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 640),
+                    child: _buildDetailColumn(context, colors),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (trailingGap > 0) SizedBox(width: trailingGap),
+      ],
     );
   }
 

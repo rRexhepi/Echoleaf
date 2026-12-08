@@ -407,110 +407,205 @@ class _AlignmentProgressScreenState extends State<AlignmentProgressScreen> {
                       );
                     }
 
-                    // Vertical fold (unfolded Fold or book posture):
-                    // book cover + title on the left pane, progress + actions
-                    // on the right pane so nothing crosses the crease.
-                    final verticalFold = metrics.primaryVerticalFold?.toLocal(
+                    // Vertical fold(s) (unfolded Fold, book posture, off-center
+                    // fold, or trifold): keep cover/title and progress/actions
+                    // strictly inside fold-free panes.
+                    final localVerticalFolds = projectFoldsToLocal(
+                      metrics.verticalFolds,
                       localOrigin: localOrigin,
                       localSize: localSize,
                     );
-                    if (verticalFold != null &&
-                        verticalFold.start >= 240.0 &&
-                        localSize.width - verticalFold.end >= 300.0) {
-                      return Row(
-                        children: [
-                          SizedBox(
-                            width: verticalFold.start,
-                            child: Center(
-                              child: SingleChildScrollView(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 24,
-                                  vertical: 20,
-                                ),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    _AlignmentCoverThumb(
-                                      book: widget.book,
-                                      palette: palette,
+                    if (localVerticalFolds.isNotEmpty) {
+                      final panes = computeFoldFreeSpans(
+                        localSize.width,
+                        localVerticalFolds,
+                      );
+                      final usablePanes = [
+                        for (final pane in panes)
+                          if (pane.length >= 240.0) pane,
+                      ];
+                      if (usablePanes.length >= 2) {
+                        final coverPane = usablePanes[0];
+                        var progressPane = usablePanes[1];
+                        for (var i = 2; i < usablePanes.length; i++) {
+                          if (usablePanes[i].length > progressPane.length) {
+                            progressPane = usablePanes[i];
+                          }
+                        }
+                        if (progressPane.length >= 280.0) {
+                          final betweenGap =
+                              (progressPane.start - coverPane.end)
+                                  .clamp(0.0, double.infinity)
+                                  .toDouble();
+                          final trailingGap =
+                              (localSize.width - progressPane.end)
+                                  .clamp(0.0, double.infinity)
+                                  .toDouble();
+                          return Row(
+                            children: [
+                              if (coverPane.start > 0)
+                                SizedBox(width: coverPane.start),
+                              SizedBox(
+                                width: coverPane.length,
+                                child: Center(
+                                  child: SingleChildScrollView(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 24,
+                                      vertical: 20,
                                     ),
-                                    const SizedBox(height: 18),
-                                    Text(
-                                      widget.book.title,
-                                      textAlign: TextAlign.center,
-                                      maxLines: 3,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: palette.ink,
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    if (widget.book.author
-                                        .trim()
-                                        .isNotEmpty) ...[
-                                      const SizedBox(height: 6),
-                                      Text(
-                                        widget.book.author,
-                                        textAlign: TextAlign.center,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: palette.muted,
-                                          fontSize: 13,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                          SizedBox(width: verticalFold.thickness),
-                          Expanded(
-                            child: SingleChildScrollView(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 28,
-                                vertical: 20,
-                              ),
-                              child: ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  minHeight: (constraints.maxHeight - 40).clamp(
-                                    0.0,
-                                    double.infinity,
-                                  ),
-                                  minWidth: double.infinity,
-                                ),
-                                child: Column(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  crossAxisAlignment: CrossAxisAlignment.center,
-                                  children: [
-                                    const SizedBox(height: 8),
-                                    Column(
+                                    child: Column(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        buildStatusHeader(),
-                                        const SizedBox(height: 14),
-                                        buildDescription(),
-                                        const SizedBox(height: 24),
-                                        buildProgressAndPhases(),
+                                        _AlignmentCoverThumb(
+                                          book: widget.book,
+                                          palette: palette,
+                                        ),
+                                        const SizedBox(height: 18),
+                                        Text(
+                                          widget.book.title,
+                                          textAlign: TextAlign.center,
+                                          maxLines: 3,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: palette.ink,
+                                            fontSize: 18,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        if (widget.book.author
+                                            .trim()
+                                            .isNotEmpty) ...[
+                                          const SizedBox(height: 6),
+                                          Text(
+                                            widget.book.author,
+                                            textAlign: TextAlign.center,
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: palette.muted,
+                                              fontSize: 13,
+                                            ),
+                                          ),
+                                        ],
                                       ],
                                     ),
-                                    Padding(
-                                      padding: const EdgeInsets.only(
-                                        top: 24,
-                                        bottom: 8,
-                                      ),
-                                      child: buildActions(),
+                                  ),
+                                ),
+                              ),
+                              if (betweenGap > 0) SizedBox(width: betweenGap),
+                              SizedBox(
+                                width: progressPane.length,
+                                child: SingleChildScrollView(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 28,
+                                    vertical: 20,
+                                  ),
+                                  child: ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      minHeight: (constraints.maxHeight - 40)
+                                          .clamp(0.0, double.infinity),
+                                      minWidth: double.infinity,
                                     ),
-                                  ],
+                                    child: Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.center,
+                                      children: [
+                                        const SizedBox(height: 8),
+                                        Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            buildStatusHeader(),
+                                            const SizedBox(height: 14),
+                                            buildDescription(),
+                                            const SizedBox(height: 24),
+                                            buildProgressAndPhases(),
+                                          ],
+                                        ),
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 24,
+                                            bottom: 8,
+                                          ),
+                                          child: buildActions(),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (trailingGap > 0) SizedBox(width: trailingGap),
+                            ],
+                          );
+                        }
+                      }
+                      if (usablePanes.isNotEmpty) {
+                        var widest = usablePanes.first;
+                        for (var i = 1; i < usablePanes.length; i++) {
+                          if (usablePanes[i].length > widest.length) {
+                            widest = usablePanes[i];
+                          }
+                        }
+                        final trailingGap = (localSize.width - widest.end)
+                            .clamp(0.0, double.infinity)
+                            .toDouble();
+                        return Row(
+                          children: [
+                            if (widest.start > 0) SizedBox(width: widest.start),
+                            SizedBox(
+                              width: widest.length,
+                              child: SingleChildScrollView(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 28,
+                                  vertical: 20,
+                                ),
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    minHeight: (constraints.maxHeight - 40)
+                                        .clamp(0.0, double.infinity),
+                                    minWidth: double.infinity,
+                                  ),
+                                  child: Column(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.center,
+                                    children: [
+                                      const SizedBox(height: 8),
+                                      Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.center,
+                                        children: [
+                                          _AlignmentCoverThumb(
+                                            book: widget.book,
+                                            palette: palette,
+                                          ),
+                                          const SizedBox(height: 28),
+                                          buildStatusHeader(),
+                                          const SizedBox(height: 14),
+                                          buildDescription(),
+                                          const SizedBox(height: 26),
+                                          buildProgressAndPhases(),
+                                        ],
+                                      ),
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          top: 28,
+                                          bottom: 8,
+                                        ),
+                                        child: buildActions(),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        ],
-                      );
+                            if (trailingGap > 0) SizedBox(width: trailingGap),
+                          ],
+                        );
+                      }
                     }
 
                     // Standard single-column layout (phone, cover, desktop).

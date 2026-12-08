@@ -88,62 +88,143 @@ class LibraryEmptyState extends StatelessWidget {
             ],
           );
         }
-        final verticalFold = metrics.primaryVerticalFold?.toLocal(
+        final localVerticalFolds = projectFoldsToLocal(
+          metrics.verticalFolds,
           localOrigin: localOrigin,
           localSize: constraints.biggest,
         );
-        if (verticalFold != null &&
-            verticalFold.start >= 220.0 &&
-            constraints.maxWidth - verticalFold.end >= 240.0) {
-          return Row(
-            children: [
-              SizedBox(
-                width: verticalFold.start,
-                child: Center(
-                  child: Icon(
-                    Icons.menu_book_outlined,
-                    size: 72,
-                    color: colors.inkMuted,
+        if (localVerticalFolds.isNotEmpty) {
+          final panes = computeFoldFreeSpans(
+            constraints.maxWidth,
+            localVerticalFolds,
+          );
+          final usablePanes = [
+            for (final pane in panes)
+              if (pane.length >= 220.0) pane,
+          ];
+          if (usablePanes.length >= 2) {
+            final artPane = usablePanes[0];
+            var copyPane = usablePanes[1];
+            for (var i = 2; i < usablePanes.length; i++) {
+              if (usablePanes[i].length > copyPane.length) {
+                copyPane = usablePanes[i];
+              }
+            }
+            final betweenGap = (copyPane.start - artPane.end)
+                .clamp(0.0, double.infinity)
+                .toDouble();
+            final trailingGap = (constraints.maxWidth - copyPane.end)
+                .clamp(0.0, double.infinity)
+                .toDouble();
+            return Row(
+              children: [
+                if (artPane.start > 0) SizedBox(width: artPane.start),
+                SizedBox(
+                  width: artPane.length,
+                  child: Center(
+                    child: Icon(
+                      Icons.menu_book_outlined,
+                      size: 72,
+                      color: colors.inkMuted,
+                    ),
                   ),
                 ),
-              ),
-              SizedBox(width: verticalFold.thickness),
-              Expanded(
-                child: Center(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 28),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 420),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'Your library is quiet.',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: colors.ink,
-                              fontSize: 22,
-                              fontWeight: FontWeight.w500,
+                if (betweenGap > 0) SizedBox(width: betweenGap),
+                SizedBox(
+                  width: copyPane.length,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 28),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 420),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Your library is quiet.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: colors.ink,
+                                fontSize: 22,
+                                fontWeight: FontWeight.w500,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            'Import an EPUB to begin. Attach an audiobook from the reader.',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: colors.inkMuted,
-                              fontSize: 14,
-                              height: 1.4,
+                            const SizedBox(height: 8),
+                            Text(
+                              'Import an EPUB to begin. Attach an audiobook from the reader.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: colors.inkMuted,
+                                fontSize: 14,
+                                height: 1.4,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ],
-          );
+                if (trailingGap > 0) SizedBox(width: trailingGap),
+              ],
+            );
+          }
+          if (usablePanes.length == 1) {
+            final pane = usablePanes.single;
+            final trailingGap = (constraints.maxWidth - pane.end)
+                .clamp(0.0, double.infinity)
+                .toDouble();
+            return Row(
+              children: [
+                if (pane.start > 0) SizedBox(width: pane.start),
+                SizedBox(
+                  width: pane.length,
+                  child: Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 36,
+                        vertical: 16,
+                      ),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 440),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.menu_book_outlined,
+                              size: 64,
+                              color: colors.inkMuted,
+                            ),
+                            const SizedBox(height: 18),
+                            Text(
+                              'Your library is quiet.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: colors.ink,
+                                fontSize: 22,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Import an EPUB to begin. Attach an audiobook from the reader.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: colors.inkMuted,
+                                fontSize: 14,
+                                height: 1.4,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (trailingGap > 0) SizedBox(width: trailingGap),
+              ],
+            );
+          }
         }
         return Center(
           child: SingleChildScrollView(

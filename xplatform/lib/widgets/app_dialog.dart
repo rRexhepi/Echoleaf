@@ -544,9 +544,12 @@ Rect? _resolveFlatFoldModalSubScreen(
         Rect.fromLTRB(span.start, 0, span.end, media.size.height),
     ];
     if (panes.length > 1) {
-      final chosen = _closestRectToPoint(panes, capped);
-      if (chosen.width >= minVerticalPaneWidth) {
-        return chosen;
+      final eligible = [
+        for (final pane in panes)
+          if (pane.width >= minVerticalPaneWidth) pane,
+      ];
+      if (eligible.isNotEmpty) {
+        return _closestRectToPoint(eligible, capped);
       }
     }
   }
@@ -556,9 +559,12 @@ Rect? _resolveFlatFoldModalSubScreen(
         Rect.fromLTRB(0, span.start, media.size.width, span.end),
     ];
     if (panes.length > 1) {
-      final chosen = _closestRectToPoint(panes, capped);
-      if (chosen.height >= minHorizontalPaneHeight) {
-        return chosen;
+      final eligible = [
+        for (final pane in panes)
+          if (pane.height >= minHorizontalPaneHeight) pane,
+      ];
+      if (eligible.isNotEmpty) {
+        return _closestRectToPoint(eligible, capped);
       }
     }
   }

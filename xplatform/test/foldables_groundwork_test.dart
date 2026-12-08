@@ -30,6 +30,8 @@ import 'package:ink_and_echo/theme.dart';
 import 'package:ink_and_echo/widgets/app_choice_controls.dart';
 import 'package:ink_and_echo/widgets/app_context_menu.dart';
 import 'package:ink_and_echo/widgets/app_dialog.dart';
+import 'package:ink_and_echo/widgets/app_header.dart';
+import 'package:ink_and_echo/widgets/app_scaffold.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -113,17 +115,17 @@ ui.DisplayFeature _horizontalTabletopFold(Size size, {double thickness = 0}) {
   );
 }
 
-ui.DisplayFeature _verticalFold(
-  Size size, {
+ui.DisplayFeature _verticalFoldAt(
+  Size size,
+  double x, {
   ui.DisplayFeatureState state = ui.DisplayFeatureState.postureFlat,
   double thickness = 0,
 }) {
-  final midX = size.width / 2;
   return ui.DisplayFeature(
     bounds: Rect.fromLTRB(
-      midX - thickness / 2,
+      x - thickness / 2,
       0,
-      midX + thickness / 2,
+      x + thickness / 2,
       size.height,
     ),
     type: thickness > 0
@@ -131,6 +133,14 @@ ui.DisplayFeature _verticalFold(
         : ui.DisplayFeatureType.fold,
     state: state,
   );
+}
+
+ui.DisplayFeature _verticalFold(
+  Size size, {
+  ui.DisplayFeatureState state = ui.DisplayFeatureState.postureFlat,
+  double thickness = 0,
+}) {
+  return _verticalFoldAt(size, size.width / 2, state: state, thickness: thickness);
 }
 
 Widget _foldTestApp({
@@ -957,6 +967,457 @@ void main() {
         expect(
           find.byKey(const ValueKey<String>('alignment_continue_in_background')),
           findsOneWidget,
+        );
+      },
+    );
+  });
+
+  group('Trifold and off-center vertical fold geometry', () {
+    void expectClearsAllVerticalFolds(
+      Rect rect,
+      List<ui.DisplayFeature> folds,
+      String label,
+    ) {
+      for (final fold in folds) {
+        final clears =
+            rect.right <= fold.bounds.left + 0.5 ||
+            rect.left >= fold.bounds.right - 0.5;
+        expect(
+          clears,
+          isTrue,
+          reason: '$label ($rect) must not cross vertical fold ${fold.bounds}',
+        );
+      }
+    }
+
+    testWidgets(
+      'Settings keeps sidebar and detail strictly within single panes on a 1080x900 trifold and an off-center 840x900 fold',
+      (tester) async {
+        // 1. Trifold: 1080x900 with folds at x=360 and x=720.
+        const trifoldSize = Size(1080, 900);
+        final trifoldFolds = [
+          _verticalFoldAt(trifoldSize, 360),
+          _verticalFoldAt(trifoldSize, 720),
+        ];
+        tester.view.physicalSize = trifoldSize;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        Widget buildSettings(Size size, List<ui.DisplayFeature> features) =>
+            _foldTestApp(
+              size: size,
+              displayFeatures: features,
+              home: SettingsScreen(
+                currentTheme: AppThemeChoice.reading,
+                onThemeChanged: (_) {},
+                pageTurnMode: PageTurnMode.slide,
+                onPageTurnModeChanged: (_) {},
+                defaultHighlightColor: HighlightColor.amber,
+                onDefaultHighlightColorChanged: (_) {},
+                swipeToFlipEnabled: false,
+                onSwipeToFlipChanged: (_) {},
+                readAlongMode: ReadAlongMode.sentence,
+                onReadAlongModeChanged: (_) {},
+                appVersion: '0.2.4',
+                modelDownloadedChecker: (_) async => false,
+                mobileFormFactorOverride: true,
+              ),
+            );
+
+        await tester.pumpWidget(buildSettings(trifoldSize, trifoldFolds));
+        await tester.pumpAndSettle();
+
+        for (final tile in tester.widgetList<AppFolderTile>(
+          find.byType(AppFolderTile),
+        )) {
+          final rect = tester.getRect(find.byWidget(tile));
+          expect(rect.right, lessThanOrEqualTo(360.5));
+        }
+
+        final pickerRect = tester.getRect(
+          find.byType(AppChoicePicker<AppThemeChoice>),
+        );
+        expect(pickerRect.left, greaterThanOrEqualTo(359.5));
+        expect(pickerRect.right, lessThanOrEqualTo(720.5));
+        expectClearsAllVerticalFolds(pickerRect, trifoldFolds, 'Settings picker');
+
+        // 2. Off-center fold: 840x900 with narrow leading strip [0, 120].
+        const offCenterSize = Size(840, 900);
+        final offCenterFolds = [_verticalFoldAt(offCenterSize, 120)];
+        tester.view.physicalSize = offCenterSize;
+
+        await tester.pumpWidget(buildSettings(offCenterSize, offCenterFolds));
+        await tester.pumpAndSettle();
+
+        for (final tile in tester.widgetList<AppFolderTile>(
+          find.byType(AppFolderTile),
+        )) {
+          final rect = tester.getRect(find.byWidget(tile));
+          expect(rect.left, greaterThanOrEqualTo(119.5));
+        }
+        final offCenterPicker = tester.getRect(
+          find.byType(AppChoicePicker<AppThemeChoice>),
+        );
+        expect(offCenterPicker.left, greaterThanOrEqualTo(119.5));
+      },
+    );
+
+    testWidgets(
+      'Library stays crease-safe on a 1080x900 trifold and an off-center 840x900 fold with a <160 dp strip',
+      (tester) async {
+        final temp = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('echoleaf_trifold_lib_'),
+        );
+        addTearDown(() => temp!.delete(recursive: true));
+        final storage = LibraryStorage(root: Directory('${temp!.path}/Books'));
+        for (var i = 1; i <= 6; i++) {
+          await tester.runAsync(
+            () => storage.save(
+              _sampleBook('tb$i', 'Trifold Novel $i', opened: i == 1),
+            ),
+          );
+        }
+        final store = LibraryStore(storage: storage);
+        await tester.runAsync(store.load);
+        addTearDown(store.dispose);
+
+        Widget buildLib(Size size, List<ui.DisplayFeature> features) =>
+            _foldTestApp(
+              size: size,
+              displayFeatures: features,
+              home: LibraryScreen(
+                store: store,
+                currentTheme: AppThemeChoice.reading,
+                onThemeChanged: (_) {},
+                pageTurnMode: PageTurnMode.slide,
+                onPageTurnModeChanged: (_) {},
+                defaultHighlightColor: HighlightColor.amber,
+                onDefaultHighlightColorChanged: (_) {},
+                swipeToFlipEnabled: false,
+                onSwipeToFlipChanged: (_) {},
+                readAlongMode: ReadAlongMode.sentence,
+                onReadAlongModeChanged: (_) {},
+                onOpenBook: (_) {},
+              ),
+            );
+
+        // 1. Trifold 1080x900 (folds at x=360 and x=720).
+        const trifoldSize = Size(1080, 900);
+        final trifoldFolds = [
+          _verticalFoldAt(trifoldSize, 360),
+          _verticalFoldAt(trifoldSize, 720),
+        ];
+        tester.view.physicalSize = trifoldSize;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(buildLib(trifoldSize, trifoldFolds));
+        await tester.pumpAndSettle();
+
+        expectClearsAllVerticalFolds(
+          tester.getRect(
+            find.byKey(const ValueKey<String>('library_continue_card')),
+          ),
+          trifoldFolds,
+          'Trifold ContinueBookCard',
+        );
+        final trifoldTiles = find.byType(BookTile);
+        expect(trifoldTiles.evaluate().length, 6);
+        for (var i = 0; i < trifoldTiles.evaluate().length; i++) {
+          expectClearsAllVerticalFolds(
+            tester.getRect(trifoldTiles.at(i)),
+            trifoldFolds,
+            'Trifold BookTile #$i',
+          );
+        }
+
+        // 2. Off-center fold at x=120 (< 160 dp strip) on 840x900.
+        const offCenterSize = Size(840, 900);
+        final offCenterFolds = [_verticalFoldAt(offCenterSize, 120)];
+        tester.view.physicalSize = offCenterSize;
+
+        await tester.pumpWidget(buildLib(offCenterSize, offCenterFolds));
+        await tester.pumpAndSettle();
+
+        final continueRect = tester.getRect(
+          find.byKey(const ValueKey<String>('library_continue_card')),
+        );
+        expect(continueRect.left, greaterThanOrEqualTo(120.0));
+        final offCenterTiles = find.byType(BookTile);
+        expect(offCenterTiles.evaluate().length, greaterThanOrEqualTo(4));
+        for (var i = 0; i < offCenterTiles.evaluate().length; i++) {
+          final rect = tester.getRect(offCenterTiles.at(i));
+          expect(
+            rect.left,
+            greaterThanOrEqualTo(120.0),
+            reason: 'Off-center BookTile #$i ($rect) must clear x=120 fold',
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      'AppHeader constrains long titles to a fold-free pane on trifold and off-center folds',
+      (tester) async {
+        const longTitle =
+            'A Very Long Echoleaf Header Title That Would Otherwise Cross The Fold';
+
+        // 1. Trifold 1080x900: title constrained inside leading pane [0, 360].
+        const trifoldSize = Size(1080, 900);
+        final trifoldFolds = [
+          _verticalFoldAt(trifoldSize, 360),
+          _verticalFoldAt(trifoldSize, 720),
+        ];
+        tester.view.physicalSize = trifoldSize;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          _foldTestApp(
+            size: trifoldSize,
+            displayFeatures: trifoldFolds,
+            home: AppScaffold(
+              header: AppHeader(
+                title: longTitle,
+                leading: AppHeaderAction(
+                  icon: Icons.chevron_left,
+                  onTap: () {},
+                  tooltip: 'Back',
+                ),
+              ),
+              body: const SizedBox.expand(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final trifoldTitleRect = tester.getRect(find.text(longTitle));
+        expect(trifoldTitleRect.right, lessThanOrEqualTo(360.0));
+
+        // 2. Off-center fold at x=120 on 840x900: leading pane too cramped
+        // after leading icon, so title shifts strictly into [120, 840].
+        const offCenterSize = Size(840, 900);
+        final offCenterFolds = [_verticalFoldAt(offCenterSize, 120)];
+        tester.view.physicalSize = offCenterSize;
+
+        await tester.pumpWidget(
+          _foldTestApp(
+            size: offCenterSize,
+            displayFeatures: offCenterFolds,
+            home: AppScaffold(
+              header: AppHeader(
+                title: longTitle,
+                leading: AppHeaderAction(
+                  icon: Icons.chevron_left,
+                  onTap: () {},
+                  tooltip: 'Back',
+                ),
+              ),
+              body: const SizedBox.expand(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final offCenterTitleRect = tester.getRect(find.text(longTitle));
+        expect(offCenterTitleRect.left, greaterThanOrEqualTo(120.0));
+      },
+    );
+
+    testWidgets(
+      'flat-fold modal fallback uses a wider alternate pane when preferred pane is too narrow',
+      (tester) async {
+        // 1. Fold at x=700 on 840x900: default trailing-right anchor points into
+        // narrow [700, 840] (140 dp < 300 dp), so modals use wider [0, 700].
+        const size = Size(840, 900);
+        final rightEdgeFold = _verticalFoldAt(size, 700);
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        late BuildContext hostContext;
+        await tester.pumpWidget(
+          _foldTestApp(
+            size: size,
+            displayFeatures: [rightEdgeFold],
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) {
+                  hostContext = ctx;
+                  return const SizedBox.expand();
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        unawaited(
+          showAppDialog<void>(
+            context: hostContext,
+            builder: (_) => const AlertDialog(
+              key: ValueKey<String>('fallback_left_dialog'),
+              title: Text('Wide left fallback'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final dialogRect = tester.getRect(
+          find.byKey(const ValueKey<String>('fallback_left_dialog')),
+        );
+        expect(dialogRect.right, lessThanOrEqualTo(700.5));
+        Navigator.of(hostContext).pop();
+        await tester.pumpAndSettle();
+
+        unawaited(
+          showAppModalBottomSheet<void>(
+            context: hostContext,
+            builder: (_) => const SizedBox(
+              key: ValueKey<String>('fallback_left_sheet'),
+              height: 180,
+              child: Center(child: Text('Sheet in wide pane')),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final sheetRect = tester.getRect(
+          find.byKey(const ValueKey<String>('fallback_left_sheet')),
+        );
+        expect(sheetRect.right, lessThanOrEqualTo(700.5));
+        Navigator.of(hostContext).pop();
+        await tester.pumpAndSettle();
+
+        // 2. Fold at x=140 with explicit left anchorPoint (60, 300): narrow
+        // [0, 140] falls back to wider [140, 840].
+        final leftEdgeFold = _verticalFoldAt(size, 140);
+        await tester.pumpWidget(
+          _foldTestApp(
+            size: size,
+            displayFeatures: [leftEdgeFold],
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) {
+                  hostContext = ctx;
+                  return const SizedBox.expand();
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        unawaited(
+          showAppDialog<void>(
+            context: hostContext,
+            anchorPoint: const Offset(60, 300),
+            builder: (_) => const AlertDialog(
+              key: ValueKey<String>('fallback_right_dialog'),
+              title: Text('Wide right fallback'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final rightDialogRect = tester.getRect(
+          find.byKey(const ValueKey<String>('fallback_right_dialog')),
+        );
+        expect(rightDialogRect.left, greaterThanOrEqualTo(139.5));
+        Navigator.of(hostContext).pop();
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'Onboarding and AlignmentProgressScreen stay crease-safe on 1080x900 trifold and 840x900 off-center fold',
+      (tester) async {
+        const trifoldSize = Size(1080, 900);
+        final trifoldFolds = [
+          _verticalFoldAt(trifoldSize, 360),
+          _verticalFoldAt(trifoldSize, 720),
+        ];
+        tester.view.physicalSize = trifoldSize;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        // Onboarding on trifold: artwork in [0, 360], text + CTA in [360, 720].
+        await tester.pumpWidget(
+          _foldTestApp(
+            size: trifoldSize,
+            displayFeatures: trifoldFolds,
+            home: OnboardingScreen(onDone: () {}),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expectClearsAllVerticalFolds(
+          tester.getRect(find.byType(OnboardingSlideArtwork)),
+          trifoldFolds,
+          'Trifold Onboarding artwork',
+        );
+        expectClearsAllVerticalFolds(
+          tester.getRect(find.text('Echoleaf')),
+          trifoldFolds,
+          'Trifold Onboarding title',
+        );
+        expectClearsAllVerticalFolds(
+          tester.getRect(find.text('Continue')),
+          trifoldFolds,
+          'Trifold Onboarding CTA',
+        );
+
+        // AlignmentProgressScreen on trifold and off-center fold (x=200).
+        final store = LibraryStore(storage: _EmptyLibraryStorage());
+        addTearDown(store.dispose);
+        final book = _sampleBook('align_tri', 'Trifold Classic');
+        final job = AlignmentJob(book.id, bookTitle: book.title);
+        addTearDown(job.dispose);
+
+        await tester.pumpWidget(
+          _foldTestApp(
+            size: trifoldSize,
+            displayFeatures: trifoldFolds,
+            home: AlignmentProgressScreen(store: store, book: book, job: job),
+          ),
+        );
+        await tester.pump();
+        expectClearsAllVerticalFolds(
+          tester.getRect(find.byType(LinearProgressIndicator)),
+          trifoldFolds,
+          'Trifold Alignment progress',
+        );
+        expectClearsAllVerticalFolds(
+          tester.getRect(
+            find.byKey(
+              const ValueKey<String>('alignment_continue_in_background'),
+            ),
+          ),
+          trifoldFolds,
+          'Trifold Alignment action',
+        );
+
+        const offCenterSize = Size(840, 900);
+        final offCenterFolds = [_verticalFoldAt(offCenterSize, 200)];
+        tester.view.physicalSize = offCenterSize;
+
+        await tester.pumpWidget(
+          _foldTestApp(
+            size: offCenterSize,
+            displayFeatures: offCenterFolds,
+            home: AlignmentProgressScreen(store: store, book: book, job: job),
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester.getRect(find.byType(LinearProgressIndicator)).left,
+          greaterThanOrEqualTo(200.0),
+        );
+        expect(
+          tester
+              .getRect(
+                find.byKey(
+                  const ValueKey<String>('alignment_continue_in_background'),
+                ),
+              )
+              .left,
+          greaterThanOrEqualTo(200.0),
         );
       },
     );
