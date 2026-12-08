@@ -397,6 +397,7 @@ extension ReaderView {
         .padding(.horizontal, readerTitleBarInset)
         .frame(height: readerTitleBarHeight)
         .background(readerPalette.chrome)
+        .background(readerPalette.paper)
         .overlay(alignment: .bottom) { readerChromeRule.frame(height: 1) }
     }
 

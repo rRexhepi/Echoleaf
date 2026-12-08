@@ -41,6 +41,51 @@ final class ReaderLayoutTests: XCTestCase {
         }
     }
 
+    func testParchmentTitleBarHidesScrolledText() throws {
+        try assertTitleBarHidesScrolledText(theme: "paper")
+    }
+
+    func testMidnightTitleBarHidesScrolledText() throws {
+        try assertTitleBarHidesScrolledText(theme: "midnight")
+    }
+
+    private func assertTitleBarHidesScrolledText(theme: String) throws {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            // Open a chapter in paginated mode so a clean iPad resumes on text.
+            launchReader(theme: theme)
+        }
+        launchReader(theme: theme, paginated: false)
+        let scroll = app.scrollViews.firstMatch
+        XCTAssertTrue(scroll.exists)
+        let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.67))
+        let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
+        let options = app.buttons["Reader options"]
+        XCTAssertTrue(options.isHittable)
+        let bar = options.frame
+        let width = scroll.frame.width
+        // Sample above and below the centered title and buttons, inside the text column.
+        let strips = [bar.minY + 1, bar.maxY - 9].map { y in
+            CGRect(x: width / 4, y: y, width: width / 2, height: 8)
+        }
+        let covered = XCUIScreen.main.screenshot()
+        capture("titlebar-\(theme)", screenshot: covered)
+
+        let paragraph = try XCTUnwrap(scroll.textViews.allElementsBoundByIndex.first(where: \.isHittable))
+        let paragraphFrame = paragraph.frame
+        scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        XCTAssertTrue(options.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(paragraph.frame, paragraphFrame, "Hiding the controls should keep the text in place")
+        let exposed = XCUIScreen.main.screenshot()
+        capture("titlebar-\(theme)-uncovered", screenshot: exposed)
+        let stripsWithText = try strips.filter { try colorVariation(in: $0, image: exposed.image) > 20 }
+        XCTAssertFalse(stripsWithText.isEmpty, "The uncovered reference must show text beneath a sampled strip")
+        for strip in stripsWithText {
+            XCTAssertLessThanOrEqual(try colorVariation(in: strip, image: covered.image), 3,
+                                     "Page text shows through the title bar")
+        }
+    }
+
     func testPageLaysOutBesideTheNotesSidebar() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         for size in [14, 19, 30] {
@@ -55,42 +100,52 @@ final class ReaderLayoutTests: XCTestCase {
                 let name = "notes-\(size)pt-\(orientation == .portrait ? "portrait" : "landscape")"
                 // Repagination follows the sidebar after a short delay.
                 Thread.sleep(forTimeInterval: 2)
-                capture(name)
                 // The 52 pt rail, its rule and the 252 pt sidebar.
                 let sidebarEdge: CGFloat = 305
-                let pageTexts = app.textViews.allElementsBoundByIndex.filter(\.isHittable)
-                XCTAssertFalse(pageTexts.isEmpty, name)
-                for text in pageTexts {
-                    XCTAssertGreaterThanOrEqual(text.frame.minX, sidebarEdge, name)
-                }
-                // The sidebar row carries the same label. The margin marker is the small one.
-                let markers = noteButtons.allElementsBoundByIndex.filter { $0.frame.width < 40 && $0.isHittable }
+                assertPageBesideSidebar(edge: sidebarEdge, name: name)
+
+                // The new page boundaries can move the note off the current page.
+                let sidebarNote = try XCTUnwrap(noteButtons.allElementsBoundByIndex.first {
+                    $0.frame.width >= 40 && $0.isHittable
+                }, name)
+                sidebarNote.tap()
+                let marginNotes = noteButtons.matching(NSPredicate(format: "label BEGINSWITH 'Note: '"))
+                XCTAssertTrue(marginNotes.firstMatch.waitForExistence(timeout: 5), name)
+                let markers = marginNotes.allElementsBoundByIndex.filter { $0.frame.width < 40 && $0.isHittable }
                 XCTAssertFalse(markers.isEmpty, name)
                 for icon in markers {
                     XCTAssertGreaterThanOrEqual(icon.frame.minX, sidebarEdge, name)
                 }
+                assertPageBesideSidebar(edge: sidebarEdge, name: name)
+                capture(name)
                 if orientation == .landscapeLeft {
-                    // The first spread's left leaf is the cover. Turn once so text sits beside the sidebar.
+                    let progress = app.buttons.matching(NSPredicate(format: "label CONTAINS 'min left in chapter'")).firstMatch
+                    let beforeTurn = progress.label
                     app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.4))
                         .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4)))
                     Thread.sleep(forTimeInterval: 2)
+                    XCTAssertNotEqual(progress.label, beforeTurn, name)
                     capture(name + "-turned")
-                    let turned = app.textViews.allElementsBoundByIndex.filter(\.isHittable)
-                    XCTAssertFalse(turned.isEmpty, name)
-                    for text in turned {
-                        XCTAssertGreaterThanOrEqual(text.frame.minX, sidebarEdge, name + "-turned")
-                    }
+                    assertPageBesideSidebar(edge: sidebarEdge, name: name + "-turned")
                 }
                 app.terminate()
             }
         }
     }
 
-    private func launchReader(theme: String, size: Int? = nil) {
+    private func assertPageBesideSidebar(edge: CGFloat, name: String) {
+        let pageTexts = app.textViews.allElementsBoundByIndex.filter(\.isHittable)
+        XCTAssertFalse(pageTexts.isEmpty, name)
+        for text in pageTexts {
+            XCTAssertGreaterThanOrEqual(text.frame.minX, edge, name)
+        }
+    }
+
+    private func launchReader(theme: String, size: Int? = nil, paginated: Bool = true) {
         app.launchArguments = [
             "-inkandecho.reader.theme", theme,
             "-inkandecho.theme", "readingTheme",
-            "-inkandecho.paginated", "YES"
+            "-inkandecho.paginated", paginated ? "YES" : "NO"
         ]
         if let size { app.launchArguments += ["-inkandecho.reader.size", String(size)] }
         app.launch()
@@ -124,12 +179,19 @@ final class ReaderLayoutTests: XCTestCase {
 
     private func showControls() {
         let options = app.buttons["Reader options"]
+        let audioControls = app.buttons["Show audio controls"]
         _ = options.waitForExistence(timeout: 3)
         for _ in 0..<4 {
             if options.isHittable { break }
-            // Below the cover, which takes taps itself and is taller on iPad.
-            let belowCover = UIDevice.current.userInterfaceIdiom == .pad ? 0.89 : 0.78
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: belowCover)).tap()
+            if audioControls.isHittable {
+                audioControls.tap()
+            } else if let paragraph = app.textViews.allElementsBoundByIndex.first(where: \.isHittable) {
+                paragraph.tap()
+            } else {
+                // Below the cover, which takes taps itself and is taller on iPad.
+                let belowCover = UIDevice.current.userInterfaceIdiom == .pad ? 0.89 : 0.78
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: belowCover)).tap()
+            }
             _ = options.waitForExistence(timeout: 2)
         }
         XCTAssertTrue(options.isHittable)
@@ -186,8 +248,12 @@ final class ReaderLayoutTests: XCTestCase {
         // The floating capsule has a hidden twin of this button.
         let buttons = app.buttons.matching(identifier: "Back 15 seconds").allElementsBoundByIndex
         let back = try XCTUnwrap(buttons.first(where: \.isHittable))
-        let image = XCUIScreen.main.screenshot().image
         let area = CGRect(x: 4, y: back.frame.minY, width: back.frame.minX - 12, height: back.frame.height)
+        XCTAssertLessThanOrEqual(try colorVariation(in: area, image: XCUIScreen.main.screenshot().image), 3,
+                                 "Page text shows through the player")
+    }
+
+    private func colorVariation(in area: CGRect, image: UIImage) throws -> Int {
         let scale = image.scale
         let crop = try XCTUnwrap(image.cgImage?.cropping(to: area.applying(.init(scaleX: scale, y: scale))))
         var pixels = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
@@ -199,14 +265,15 @@ final class ReaderLayoutTests: XCTestCase {
             ))
             context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
         }
-        for channel in 0..<3 {
+        let ranges = (0..<3).map { channel in
             let values = stride(from: channel, to: pixels.count, by: 4).map { Int(pixels[$0]) }
-            XCTAssertLessThanOrEqual(values.max()! - values.min()!, 3, "Page text shows through the player")
+            return values.max()! - values.min()!
         }
+        return ranges.max()!
     }
 
-    private func capture(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+    private func capture(_ name: String, screenshot: XCUIScreenshot? = nil) {
+        let attachment = XCTAttachment(screenshot: screenshot ?? XCUIScreen.main.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
