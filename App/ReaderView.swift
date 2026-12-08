@@ -147,8 +147,7 @@ struct ReaderView: View {
     @State var iosChromeHidden = true
     /// Keyboard and desktop controls use the active pager's own flip action.
     @State var iosFlipController: ((Bool) -> Bool)?
-    @State var iosLeafFlipController: ((Bool) -> Bool)?
-    @State var iosSymmetricSpreadFlipController: ((Bool) -> Bool)?
+    @State var iosSpreadFlipController: ((Bool) -> Bool)?
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) var readerReduceMotion
     @Environment(\.dismiss) var iosDismiss

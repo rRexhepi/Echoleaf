@@ -67,57 +67,47 @@ public struct ReaderPagePairing: Equatable, Sendable {
         guard pageCount > 0 else { return 0 }
         return spread(containing: pageCount - 1) + 1
     }
+
+    /// The native mid-spine pager uses even/odd slot indices, including the
+    /// leading blank slot when the outer page lands on the right on unfold.
+    public func curlSlot(forPage page: Int) -> Int { page + shift }
+
+    public func page(atCurlSlot slot: Int) -> Int { slot - shift }
 }
 
-/// The two faces of one turning leaf and the page it uncovers. Indices
-/// outside the book represent blank paper at either end of the sequence.
-public struct ReaderLeafTurn: Equatable, Sendable {
-    public enum Side: Hashable, Sendable {
-        case left, right
+/// Places a centered native curl over an asymmetric reading viewport without
+/// changing the measured paper sizes. The overflow is clipped by the viewport.
+public struct ReaderCurlCanvas: Equatable, Sendable {
+    /// In viewport coordinates, before clipping.
+    public let frame: CGRect
+    /// The unclipped part of the canvas, in the native pager's coordinates.
+    public let visibleBounds: CGRect
+    /// The paper frames relative to their individual native half-controllers.
+    public let leftPage: CGRect
+    public let rightPage: CGRect
+    /// The physical crease, in viewport coordinates.
+    public let gutter: CGRect
 
-        public var opposite: Self { self == .left ? .right : .left }
+    public init(viewport: CGRect, leftPaper: CGRect, rightPaper: CGRect) {
+        let spine = (leftPaper.maxX + rightPaper.minX) / 2
+        let half = max(spine - viewport.minX, viewport.maxX - spine)
+        frame = CGRect(x: spine - half, y: viewport.minY, width: half * 2, height: viewport.height)
+        visibleBounds = viewport.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        leftPage = leftPaper.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        rightPage = rightPaper.offsetBy(dx: -spine, dy: -frame.minY)
+        gutter = CGRect(x: leftPaper.maxX, y: viewport.minY,
+                        width: rightPaper.minX - leftPaper.maxX, height: viewport.height)
     }
 
-    public let source: Side
-    public let targetSpread: Int
-    public let frontPage: Int
-    public let backPage: Int
-    public let revealedPage: Int
-    public let landingPage: Int
-
-    public init?(spread: Int, forward: Bool, pairing: ReaderPagePairing, pageCount: Int) {
-        let spreads = 0..<pairing.spreadCount(pageCount: pageCount)
-        let target = spread + (forward ? 1 : -1)
-        guard spreads.contains(spread), spreads.contains(target) else { return nil }
-
-        let currentLeft = pairing.firstPage(in: spread)
-        let targetLeft = pairing.firstPage(in: target)
-        source = forward ? .right : .left
-        targetSpread = target
-        frontPage = currentLeft + (forward ? 1 : 0)
-        backPage = targetLeft + (forward ? 0 : 1)
-        revealedPage = targetLeft + (forward ? 1 : 0)
-        landingPage = max(0, targetLeft)
+    public func acceptsTouch(at point: CGPoint) -> Bool {
+        let viewportX = point.x + frame.minX
+        return visibleBounds.contains(point) && !(gutter.minX...gutter.maxX).contains(viewportX)
     }
 
-    public struct Pose: Equatable, Sendable {
-        public let showsBack: Bool
-        public let pivotX: CGFloat
-        public let angle: CGFloat
-        public let restFrame: CGRect
-    }
-
-    /// Both faces rotate about the center of the real gutter and meet edge-on
-    /// halfway. Each opens onto its own resting width, even off-center.
-    public func pose(progress: CGFloat, left: CGRect, right: CGRect) -> Pose {
-        let showsBack = progress >= 0.5
-        let side = showsBack ? source.opposite : source
-        let rotation = (showsBack ? progress - 1 : progress) * CGFloat.pi
-        return Pose(
-            showsBack: showsBack,
-            pivotX: (left.maxX + right.minX) / 2,
-            angle: source == .right ? -rotation : rotation,
-            restFrame: side == .left ? left : right
-        )
+    public func edgeTurnsForward(at point: CGPoint, width: CGFloat) -> Bool? {
+        guard acceptsTouch(at: point) else { return nil }
+        if point.x < visibleBounds.minX + width { return false }
+        if point.x > visibleBounds.maxX - width { return true }
+        return nil
     }
 }

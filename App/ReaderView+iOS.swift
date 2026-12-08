@@ -329,17 +329,14 @@ extension ReaderView {
         #endif
     }
 
-    /// Keep the single-page controller available across posture changes.
-    /// UIKit's two-controller curl is used when the spine is centered in
-    /// the page area. A reserved spine instead turns the physical leaf.
+    /// Retain both native controllers across posture changes. The spread
+    /// controller's bounds move so its midpoint stays on the physical hinge.
     private func adaptiveCurlSurface(_ layout: ReaderViewport) -> some View {
         let identity = curlIdentity
         let leaves = identity.useSpread ? layout.leaves : nil
-        let hingeLeaves = layout.spine == nil ? nil : leaves
-        let pairing = readerPagePairing
         let raw = iosCurlBinding(identity: identity)
         let version = ReaderCurlContentVersion(
-            identity: identity, leaves: leaves, singleLeaf: layout.singleLeaf, pairing: pairing
+            identity: identity, leaves: leaves, singleLeaf: layout.singleLeaf, pairing: readerPagePairing
         )
         let gutter = layout.spine.map { $0.left.maxX...$0.right.minX }
         let animate = animationsEnabled && !readerReduceMotion
@@ -367,45 +364,67 @@ extension ReaderView {
             .allowsHitTesting(leaves == nil)
             .accessibilityHidden(leaves != nil)
 
-            ReaderLeafPager(
-                version: version, leaves: hingeLeaves, totalPages: flatTotalPages,
-                currentIndex: raw, flipController: $iosLeafFlipController,
-                paperColor: UIColor(readerPalette.paper), gutterColor: UIColor(readerPalette.line.opacity(0.35)),
-                animationsEnabled: animate,
-                page: { index, side in
-                    let leftContent = side == .left ? hingeLeaves?.left : nil
-                    return iosBuildPage(
-                        at: index, identity: identity, paperSide: side == .left ? 0 : 1,
-                        contentFrame: leftContent.flatMap { $0.minX > 0 ? $0 : nil }
-                    )
-                },
-                manualTurnChanged: { followState.isTurningLeaf = $0 }
-            )
-            .opacity(hingeLeaves != nil ? 1 : 0)
-            .allowsHitTesting(hingeLeaves != nil)
-            .accessibilityHidden(hingeLeaves == nil)
-
-            if leaves != nil, hingeLeaves == nil {
-                // The native mid-spine controller indexes display slots in
-                // pairs starting at zero, including a possible leading filler.
-                let first = pairing.firstPage(in: 0)
-                let slots = Binding(
-                    get: { raw.wrappedValue - first },
-                    set: { raw.wrappedValue = max(0, $0 + first) }
-                )
-                PageCurlReaderContainer(
-                    totalPages: flatTotalPages - first,
-                    currentIndex: slots,
-                    useSpread: true,
-                    paperColor: UIColor(readerPalette.paper),
-                    pageBuilder: { iosBuildPage(at: $0 + first, identity: identity, paperSide: $0) },
-                    fillerBuilder: { AnyView(readerPaper(at: $0, useSpread: true)) },
-                    flipController: $iosSymmetricSpreadFlipController,
-                    animationsEnabled: animate,
-                    contentVersion: version
-                )
-            }
+            adaptiveSpread(layout, version: version, raw: raw, animate: animate)
+                .opacity(leaves != nil ? 1 : 0)
+                .allowsHitTesting(leaves != nil)
+                .accessibilityHidden(leaves == nil)
         }
+    }
+
+    private func adaptiveSpread(
+        _ layout: ReaderViewport, version: ReaderCurlContentVersion, raw: Binding<Int>, animate: Bool
+    ) -> some View {
+        let viewport = CGRect(origin: .zero, size: layout.page.size)
+        let leaves = version.leaves
+        let canvas = layout.spine == nil ? nil : leaves.map {
+            ReaderCurlCanvas(viewport: viewport, leftPaper: $0.leftPaper, rightPaper: $0.right)
+        }
+        let frame = canvas?.frame ?? viewport
+        let pairing = version.pairing
+        let slots = Binding(
+            get: { pairing.curlSlot(forPage: raw.wrappedValue) },
+            set: { raw.wrappedValue = max(0, pairing.page(atCurlSlot: $0)) }
+        )
+        let buildPage: (Int) -> AnyView = { slot in
+            let index = pairing.page(atCurlSlot: slot)
+            guard let canvas, let leaves else {
+                return iosBuildPage(at: index, identity: version.identity, paperSide: slot)
+            }
+            let left = slot.isMultiple(of: 2)
+            let inset = left && leaves.left.minX > 0 ? leaves.left : nil
+            let page = iosBuildPage(at: index, identity: version.identity, paperSide: slot, contentFrame: inset)
+            return AnyView(GeometryReader { _ in
+                page.clippedReaderFrame(in: left ? canvas.leftPage : canvas.rightPage)
+            })
+        }
+        return ZStack(alignment: .topLeading) {
+            if let canvas {
+                readerPalette.line.opacity(0.35)
+                    .readerFrame(in: canvas.gutter)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            PageCurlReaderContainer(
+                totalPages: leaves == nil ? 0 : pairing.curlSlot(forPage: flatTotalPages),
+                currentIndex: slots,
+                useSpread: true,
+                paperColor: UIColor(readerPalette.paper),
+                pageBuilder: buildPage,
+                fillerBuilder: { slot in
+                    if canvas != nil { return buildPage(slot) }
+                    return AnyView(readerPaper(at: slot, useSpread: true))
+                },
+                flipController: $iosSpreadFlipController,
+                animationsEnabled: animate,
+                contentVersion: version,
+                curlCanvas: canvas,
+                turnActivityChanged: canvas == nil ? nil : { followState.isTurningLeaf = $0 }
+            )
+            .readerFrame(in: frame)
+        }
+        .frame(width: viewport.width, height: viewport.height)
+        .clipped()
+        .contentShape(Rectangle())
     }
 
     private var curlIdentity: ReaderCurlIdentity {
@@ -518,7 +537,7 @@ extension ReaderView {
     /// which scrolls the page in scrolling mode.
     private func readerKeyboardShortcuts(_ layout: ReaderViewport) -> some View {
         let flip = readerUsesAdaptivePager && flatBoundariesUseSpread && layout.leaves != nil
-            ? (layout.spine == nil ? iosSymmetricSpreadFlipController : iosLeafFlipController)
+            ? iosSpreadFlipController
             : iosFlipController
         return Group {
             ForEach(

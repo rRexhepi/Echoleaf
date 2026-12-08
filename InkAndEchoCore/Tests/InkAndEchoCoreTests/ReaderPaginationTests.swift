@@ -2,65 +2,57 @@ import Foundation
 import Testing
 @testable import InkAndEchoCore
 
-@Test func spreadTurnsExposeTheBackAndNextPageOfOneLeaf() throws {
-    let pairing = ReaderPagePairing()
-    let forward = try #require(ReaderLeafTurn(spread: 0, forward: true, pairing: pairing, pageCount: 5))
-    #expect(forward.source == .right)
-    #expect(forward.frontPage == 1)
-    #expect(forward.backPage == 2)
-    #expect(forward.revealedPage == 3)
-    #expect(forward.landingPage == 2)
-
-    let reverse = try #require(ReaderLeafTurn(spread: 1, forward: false, pairing: pairing, pageCount: 5))
-    #expect(reverse.source == .left)
-    #expect(reverse.frontPage == forward.backPage)
-    #expect(reverse.backPage == forward.frontPage)
-    #expect(reverse.revealedPage == 0)
-    #expect(reverse.landingPage == 0)
-
-    let last = try #require(ReaderLeafTurn(spread: 1, forward: true, pairing: pairing, pageCount: 5))
-    #expect(last.backPage == 4)
-    #expect(last.revealedPage == 5) // Trailing filler stays on the right.
-    #expect(ReaderLeafTurn(spread: 2, forward: true, pairing: pairing, pageCount: 5) == nil)
-    #expect(ReaderLeafTurn(spread: 0, forward: false, pairing: pairing, pageCount: 5) == nil)
+@Test func nativeCurlSlotsPreserveBothTurnDirectionsAndEndFillers() {
+    let ordinary = ReaderPagePairing()
+    let onUnfold = ReaderPagePairing(rightPage: 0)
+    // Native forward reads slots 1 -> 2 (front and back), revealing slot 3.
+    // Native reverse reads slots 2 -> 1, revealing slot 0.
+    #expect([1, 2, 3].map(ordinary.page(atCurlSlot:)) == [1, 2, 3])
+    #expect([2, 1, 0].map(ordinary.page(atCurlSlot:)) == [2, 1, 0])
+    #expect([1, 2, 3].map(onUnfold.page(atCurlSlot:)) == [0, 1, 2])
+    #expect([2, 1, 0].map(onUnfold.page(atCurlSlot:)) == [1, 0, -1])
+    #expect(onUnfold.curlSlot(forPage: 0) == 1)
+    #expect(onUnfold.curlSlot(forPage: 3) == 4)
+    #expect(ordinary.page(atCurlSlot: 5) == 5) // Past page 4, a trailing filler.
 }
 
-@Test func spreadTurnsKeepTheShiftedUnfoldPairingAndLeadingFiller() throws {
-    let pairing = ReaderPagePairing(rightPage: 0)
-    let forward = try #require(ReaderLeafTurn(spread: 0, forward: true, pairing: pairing, pageCount: 3))
-    #expect(forward.frontPage == 0)
-    #expect(forward.backPage == 1)
-    #expect(forward.revealedPage == 2)
-    #expect(forward.landingPage == 1)
+@Test(arguments: [390.0, 486.0])
+func nativeCurlExpandsAroundTheHingeWithoutResizingThePaper(foldX: CGFloat) throws {
+    let viewport = CGRect(x: 0, y: 0, width: 900, height: 600)
+    let hinge = ReaderDivision(frame: CGRect(x: foldX, y: 0, width: 24, height: 600))
+    let leaves = try #require(hinge.split(viewport))
+    let canvas = ReaderCurlCanvas(viewport: viewport, leftPaper: leaves.first, rightPaper: leaves.second)
 
-    let reverse = try #require(ReaderLeafTurn(spread: 1, forward: false, pairing: pairing, pageCount: 3))
-    #expect(reverse.frontPage == 1)
-    #expect(reverse.backPage == 0)
-    #expect(reverse.revealedPage == -1)
-    #expect(reverse.landingPage == 0)
+    #expect(canvas.frame.midX == hinge.frame.midX)
+    #expect(canvas.frame.width == 996)
+    #expect(canvas.frame.contains(viewport))
+    #expect(canvas.leftPage.offsetBy(dx: canvas.frame.minX, dy: canvas.frame.minY) == leaves.first)
+    #expect(canvas.rightPage.offsetBy(dx: canvas.frame.midX, dy: canvas.frame.minY) == leaves.second)
+    #expect(canvas.gutter == hinge.frame)
+
+    // The rail is an inset within the unchanged left paper, even when the
+    // native half has extra empty space before that paper.
+    let rail: CGFloat = 52
+    #expect(canvas.leftPage.minX + rail + canvas.frame.minX == rail)
+    #expect(canvas.leftPage.width - rail == leaves.first.width - rail)
 }
 
-@Test func bothLeafFacesPivotOnTheAsymmetricGutter() throws {
-    let bounds = CGRect(x: 0, y: 0, width: 900, height: 600)
-    let hinge = ReaderDivision(frame: CGRect(x: 390, y: 0, width: 24, height: 600))
-    let leaves = try #require(hinge.split(bounds))
-    let pairing = ReaderPagePairing()
-    let forward = try #require(ReaderLeafTurn(spread: 0, forward: true, pairing: pairing, pageCount: 4))
-    let reverse = try #require(ReaderLeafTurn(spread: 1, forward: false, pairing: pairing, pageCount: 4))
+@Test(arguments: [390.0, 486.0])
+func nativeCurlUsesTheVisibleEdgesAndRejectsTouchesOnTheCrease(foldX: CGFloat) throws {
+    let viewport = CGRect(x: 0, y: 0, width: 900, height: 600)
+    let hinge = ReaderDivision(frame: CGRect(x: foldX, y: 0, width: 24, height: 600))
+    let leaves = try #require(hinge.split(viewport))
+    let canvas = ReaderCurlCanvas(viewport: viewport, leftPaper: leaves.first, rightPaper: leaves.second)
+    func point(_ viewportX: CGFloat) -> CGPoint { CGPoint(x: viewportX - canvas.frame.minX, y: 320) }
 
-    let start = forward.pose(progress: 0, left: leaves.first, right: leaves.second)
-    let end = forward.pose(progress: 1, left: leaves.first, right: leaves.second)
-    #expect(start.restFrame == CGRect(x: 414, y: 0, width: 486, height: 600))
-    #expect(end.restFrame == CGRect(x: 0, y: 0, width: 390, height: 600))
-    #expect(start.angle == 0 && end.angle == 0)
-    #expect(!start.showsBack && end.showsBack)
-
-    for progress in [0.0, 0.25, 0.5, 0.75, 1.0] {
-        let forwardPose = forward.pose(progress: progress, left: leaves.first, right: leaves.second)
-        let reversePose = reverse.pose(progress: progress, left: leaves.first, right: leaves.second)
-        #expect(forwardPose.pivotX == 402 && reversePose.pivotX == 402)
-        #expect(forwardPose.angle == -reversePose.angle)
-    }
+    #expect(canvas.edgeTurnsForward(at: point(8), width: 24) == false)
+    #expect(canvas.edgeTurnsForward(at: point(892), width: 24) == true)
+    #expect(canvas.edgeTurnsForward(at: point(280), width: 24) == nil)
+    #expect(!canvas.acceptsTouch(at: point(foldX)))
+    #expect(!canvas.acceptsTouch(at: point(foldX + 12)))
+    #expect(!canvas.acceptsTouch(at: point(foldX + 24)))
+    #expect(!canvas.acceptsTouch(at: point(-8)))
+    #expect(!canvas.acceptsTouch(at: point(908)))
 }
 
 @Test func measuredReaderReflowKeepsTheSameWordAcrossSuccessiveGeometries() throws {

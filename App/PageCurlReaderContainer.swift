@@ -1,4 +1,5 @@
 #if os(iOS)
+import InkAndEchoCore
 import SwiftUI
 import UIKit
 
@@ -22,6 +23,8 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
     /// hosted pages must refresh when their content or leaf geometry changes.
     var contentVersion: ReaderCurlContentVersion?
     var protectedHorizontalRange: ClosedRange<CGFloat>?
+    var curlCanvas: ReaderCurlCanvas?
+    var turnActivityChanged: ((Bool) -> Void)?
 
     func makeUIViewController(context: Context) -> UIPageViewController {
         let options: [UIPageViewController.OptionsKey: Any] = useSpread
@@ -37,10 +40,11 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         pvc.delegate = context.coordinator
         // Some UIKit versions use white for the curl back face regardless
         // of the controller background. The front and fillers use the theme.
-        pvc.view.backgroundColor = paperColor
-        pvc.view.isOpaque = true
+        applyPaper(to: pvc)
         context.coordinator.pageView = pvc.view
-        if totalPages > 0 {
+        if totalPages > 0 || useSpread {
+            // The retained spread controller can start hidden. Its midpoint
+            // still needs two controllers, so start it with paper fillers.
             setControllers(on: pvc, animated: false, direction: .forward)
         }
         // UITextView (HighlightableTextView) inside each page has greedy
@@ -80,14 +84,24 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
 
     static func dismantleUIViewController(_ pvc: UIPageViewController, coordinator: Coordinator) {
         coordinator.isActive = false
+        if coordinator.isUserTransitioning || coordinator.isProgrammaticTurnInFlight {
+            coordinator.parent.turnActivityChanged?(false)
+        }
+    }
+
+    private func applyPaper(to pvc: UIPageViewController) {
+        pvc.view.backgroundColor = curlCanvas == nil ? paperColor : .clear
+        pvc.view.isOpaque = curlCanvas == nil
     }
 
     private func applyAnimationMode(to pvc: UIPageViewController, coordinator: Coordinator) {
         for g in pvc.gestureRecognizers {
-            g.isEnabled = animationsEnabled
+            g.isEnabled = animationsEnabled && (curlCanvas == nil || !(g is UITapGestureRecognizer))
         }
         coordinator.instantPan?.isEnabled = !animationsEnabled
-        coordinator.edgeTap?.isEnabled = !animationsEnabled
+        // UIKit's taps look for the edges of its entire canvas. On a clipped
+        // spread the visible edge can be well inside one native half.
+        coordinator.edgeTap?.isEnabled = !animationsEnabled || curlCanvas != nil
     }
 
     func updateUIViewController(_ pvc: UIPageViewController, context: Context) {
@@ -110,6 +124,10 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         // Coordinator's `parent` is captured at init — refresh so toggles
         // (animationsEnabled, page count, content) reflect the latest snapshot.
         let contentChanged = coordinator.parent.contentVersion != contentVersion
+            || coordinator.parent.curlCanvas != curlCanvas
+        if coordinator.parent.paperColor != paperColor || (coordinator.parent.curlCanvas == nil) != (curlCanvas == nil) {
+            applyPaper(to: pvc)
+        }
         coordinator.parent = self
         applyAnimationMode(to: pvc, coordinator: coordinator)
         guard totalPages > 0 else { return }
@@ -163,7 +181,16 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         // count's final spread. `didFinishAnimating` clamps the landing back
         // onto a real page, so the curl simply bounces at the ends.
         let content = index >= 0 && index < totalPages ? pageBuilder(index) : fillerBuilder(index)
-        return IndexedHostingController(pageIndex: index, rootView: content, paperColor: paperColor)
+        let page = IndexedHostingController(pageIndex: index, rootView: content, paperColor: paperColor)
+        if curlCanvas != nil {
+            // The SwiftUI page colors only its measured frame. The native
+            // half's extra area is clear, including the gutter and overflow.
+            page.safeAreaRegions = []
+            page.view.backgroundColor = .clear
+            page.view.isOpaque = false
+            page.view.layer.isOpaque = false
+        }
+        return page
     }
 
     func makeCoordinator() -> Coordinator {
@@ -185,6 +212,7 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         /// while a gesture-driven curl owns the page controller. Binding
         /// reconciliation must not call `setViewControllers` in that window.
         private(set) var isUserTransitioning = false
+        private var userTurnStartIndex: Int?
 
         init(parent: PageCurlReaderContainer) {
             self.parent = parent
@@ -202,14 +230,18 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         }
 
         @objc func handleEdgeTap(_ g: UITapGestureRecognizer) {
-            guard let view = g.view else { return }
-            let p = g.location(in: view)
+            guard let view = g.view, let forward = edgeDirection(at: g.location(in: view), in: view) else { return }
+            flipPage(forward: forward)
+        }
+
+        private func edgeDirection(at point: CGPoint, in view: UIView) -> Bool? {
             let edge = PageCurlReaderContainer.edgeTapWidth
-            if p.x < edge {
-                flipPage(forward: false)
-            } else if p.x > view.bounds.width - edge {
-                flipPage(forward: true)
+            if let canvas = parent.curlCanvas {
+                return canvas.edgeTurnsForward(at: point, width: edge)
             }
+            if point.x < edge { return false }
+            if point.x > view.bounds.width - edge { return true }
+            return nil
         }
 
         @discardableResult
@@ -219,6 +251,13 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
             #if targetEnvironment(macCatalyst)
             if pendingAnimatedFlip { return false }
             #endif
+            guard let target = flipTarget(forward: forward) else { return false }
+            pendingAnimatedFlip = parent.animationsEnabled
+            parent.currentIndex = target
+            return true
+        }
+
+        private func flipTarget(forward: Bool) -> Int? {
             // Spread mode steps by two from the normalized LEFT index — a ±1
             // step lands on the odd half of the same visible pair, which the
             // reconciler normalizes straight back: every other key press or
@@ -231,10 +270,7 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
             } else {
                 target = forward ? parent.currentIndex + 1 : parent.currentIndex - 1
             }
-            guard target >= 0, target < parent.totalPages else { return false }
-            pendingAnimatedFlip = parent.animationsEnabled
-            parent.currentIndex = target
-            return true
+            return (0..<parent.totalPages).contains(target) ? target : nil
         }
 
         func consumeAnimatedFlip() -> Bool {
@@ -246,10 +282,12 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         func beginProgrammaticTurn(on controller: UIPageViewController) -> (Bool) -> Void {
             // A held arrow key can repeat while UIKit still owns the curl.
             isProgrammaticTurnInFlight = true
+            parent.turnActivityChanged?(true)
             return { @Sendable [weak self, weak controller] _ in
                 DispatchQueue.main.async {
-                    guard let self else { return }
+                    guard let self, self.isActive else { return }
                     self.isProgrammaticTurnInFlight = false
+                    self.parent.turnActivityChanged?(false)
                     if let controller { self.reconcilePending(on: controller) }
                 }
             }
@@ -286,6 +324,8 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
             willTransitionTo pendingViewControllers: [UIViewController]
         ) {
             isUserTransitioning = true
+            if parent.curlCanvas != nil { userTurnStartIndex = parent.currentIndex }
+            parent.turnActivityChanged?(true)
         }
 
         func pageViewController(
@@ -302,10 +342,20 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
             DispatchQueue.main.async {
                 guard self.isActive else { return }
                 self.isUserTransitioning = false
-                defer { self.reconcilePending(on: pageViewController) }
+                defer {
+                    self.userTurnStartIndex = nil
+                    self.parent.turnActivityChanged?(false)
+                    self.reconcilePending(on: pageViewController)
+                }
                 guard finished, completed, let page else { return }
                 // A fold or new page sequence won while the gesture was in flight.
-                if let pending = self.pendingParent, pending.contentVersion != self.parent.contentVersion { return }
+                if let pending = self.pendingParent,
+                   pending.contentVersion != self.parent.contentVersion || pending.curlCanvas != self.parent.curlCanvas {
+                    return
+                }
+                // A navigation action during the drag takes precedence over
+                // the old gesture's landing index on the hinge spread.
+                if let start = self.userTurnStartIndex, self.parent.currentIndex != start { return }
                 let landed = max(0, min(page, self.parent.totalPages - 1))
                 if page != landed {
                     // Curled onto a boundary filler past an end. Snap straight
@@ -340,12 +390,16 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
             other is UILongPressGestureRecognizer
         }
 
-        // Instant-pan only fires for mostly-horizontal motion so vertical
-        // drags (e.g. text selection) still reach the text view.
+        // Leave vertical drags to the text view. At the ends of a clipped
+        // spread, keep the native pan from turning onto a filler spread.
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-            guard g === instantPan, let pan = g as? UIPanGestureRecognizer else { return true }
+            guard let pan = g as? UIPanGestureRecognizer, g === instantPan || parent.curlCanvas != nil else { return true }
             let v = pan.velocity(in: pan.view)
-            return abs(v.x) > abs(v.y)
+            guard abs(v.x) > abs(v.y) else { return false }
+            if parent.curlCanvas != nil {
+                return !isUserTransitioning && !isProgrammaticTurnInFlight && flipTarget(forward: v.x < 0) != nil
+            }
+            return true
         }
 
         // UIKit and instant-turn taps own the same outer strip. Center
@@ -356,10 +410,10 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         ) -> Bool {
             guard let container = pageView else { return true }
             let point = touch.location(in: container)
+            if let canvas = parent.curlCanvas, !canvas.acceptsTouch(at: point) { return false }
             if parent.protectedHorizontalRange?.contains(point.x) == true { return false }
             guard g is UITapGestureRecognizer else { return true }
-            let edge = PageCurlReaderContainer.edgeTapWidth
-            guard point.x < edge || point.x > container.bounds.width - edge else { return false }
+            guard edgeDirection(at: point, in: container) != nil else { return false }
             var v: UIView? = touch.view
             while let cur = v, cur !== container {
                 if cur is UITextView || cur is UIControl { return false }
