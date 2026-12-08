@@ -495,12 +495,16 @@ class _FlatFoldModalSubScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.maybeOf(context);
-    if (media == null || media.displayFeatures.isEmpty) return child;
+    if (media == null || media.displayFeatures.isEmpty) {
+      return _stableWrapper(data: media, child: child);
+    }
     final resolvedAnchor =
         anchorPoint ??
         resolveFoldSafeModalAnchor(context, preferBottomOnHorizontalFold: true);
     final pane = _resolveFlatFoldModalSubScreen(media, resolvedAnchor);
-    if (pane == null) return child;
+    if (pane == null) {
+      return _stableWrapper(data: media, child: child);
+    }
 
     return Padding(
       padding: EdgeInsets.only(
@@ -509,10 +513,21 @@ class _FlatFoldModalSubScreen extends StatelessWidget {
         right: math.max(0.0, media.size.width - pane.right),
         bottom: math.max(0.0, media.size.height - pane.bottom),
       ),
-      child: MediaQuery(
-        data: media.removeDisplayFeatures(pane),
-        child: child,
-      ),
+      child: MediaQuery(data: media.removeDisplayFeatures(pane), child: child),
+    );
+  }
+
+  /// Wraps [child] in a stable subtree so Flutter does not remount
+  /// stateful descendants when fold state changes cause the parent
+  /// to cross different conditional branches.
+  ///
+  /// Passes through [MediaQuery] data (and restores the original data
+  /// when [data] is null) with zero padding so that widget identity
+  /// is preserved across remount triggers.
+  Widget _stableWrapper({MediaQueryData? data, required Widget child}) {
+    return Padding(
+      padding: EdgeInsets.zero,
+      child: data == null ? child : MediaQuery(data: data, child: child),
     );
   }
 }

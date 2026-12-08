@@ -35,6 +35,43 @@ import 'package:ink_and_echo/widgets/app_scaffold.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class _FoldDraftDialog extends StatefulWidget {
+  const _FoldDraftDialog();
+
+  @override
+  State<_FoldDraftDialog> createState() => _FoldDraftDialogState();
+}
+
+class _FoldDraftDialogState extends State<_FoldDraftDialog> {
+  final _controller = TextEditingController();
+  final _focus = FocusNode();
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Note'),
+      content: TextField(
+        controller: _controller,
+        focusNode: _focus,
+        autofocus: true,
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text),
+          child: const Text('Save draft'),
+        ),
+      ],
+    );
+  }
+}
+
 class _EmptyLibraryStorage extends LibraryStorage {
   @override
   Future<List<StoredBook>> loadAll() async => const [];
@@ -734,6 +771,73 @@ void main() {
         expect(pickerRect.top, greaterThanOrEqualTo(hFold.bounds.bottom - 1.0));
       },
     );
+  });
+
+  testWidgets('an open note keeps its draft through fold and unfold', (
+    tester,
+  ) async {
+    const inner = Size(840, 900);
+    const cover = Size(360, 380);
+    final innerMedia = MediaQueryData(
+      size: inner,
+      displayFeatures: [_verticalFold(inner)],
+    );
+    final media = ValueNotifier(innerMedia);
+    addTearDown(media.dispose);
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = inner;
+
+    late Future<String?> result;
+    await tester.pumpWidget(
+      ValueListenableBuilder<MediaQueryData>(
+        valueListenable: media,
+        builder: (_, data, child) => _foldTestApp(
+          size: data.size,
+          displayFeatures: data.displayFeatures,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () {
+                  result = showAppDialog<String>(
+                    context: context,
+                    builder: (_) => const _FoldDraftDialog(),
+                  );
+                },
+                child: const Text('Add note'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Add note'));
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    const draft = 'A note that has not been saved';
+    const selection = TextSelection(baseOffset: 2, extentOffset: 7);
+    await tester.enterText(field, draft);
+    final editor = tester.widget<TextField>(field);
+    editor.controller!.selection = selection;
+    await tester.pump();
+    expect(editor.focusNode!.hasFocus, isTrue);
+
+    for (final posture in [const MediaQueryData(size: cover), innerMedia]) {
+      tester.view.physicalSize = posture.size;
+      media.value = posture;
+      await tester.pumpAndSettle();
+
+      final current = tester.widget<TextField>(field);
+      expect(current.controller, same(editor.controller));
+      expect(current.focusNode, same(editor.focusNode));
+      expect(current.controller!.text, draft);
+      expect(current.controller!.selection, selection);
+      expect(current.focusNode!.hasFocus, isTrue);
+    }
+
+    await tester.tap(find.text('Save draft'));
+    await tester.pumpAndSettle();
+    expect(await result, draft);
   });
 
   group('Library and AlignmentProgressScreen crease safety', () {
