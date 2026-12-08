@@ -13,6 +13,7 @@ import '../state/library_store.dart';
 import 'audio_coordinator.dart';
 import 'audio_player.dart';
 import 'audiobook_chapters.dart';
+import 'continue_listening_widget_sync.dart';
 
 /// Stable browse folder IDs exposed to Android Auto and media browsers.
 const kBrowseContinueListeningId = 'continue_listening';
@@ -183,6 +184,7 @@ class EcholeafAudioHandler extends BaseAudioHandler {
   final Duration _browseRefreshThrottle;
   final DateTime Function() _clock;
   final NotifyPlatformChildrenChanged _notifyPlatformChildrenChanged;
+  final ContinueListeningWidgetSync _widgetSync;
 
   final Map<String, BehaviorSubject<Map<String, dynamic>>> _childrenSubjects =
       {};
@@ -209,19 +211,29 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     Duration browseRefreshThrottle = const Duration(milliseconds: 250),
     DateTime Function()? clock,
     NotifyPlatformChildrenChanged? onNotifyChildrenChanged,
+    ContinueListeningWidgetSync? widgetSync,
   }) : _isAndroid = isAndroid ?? Platform.isAndroid,
        _browseRefreshThrottle = browseRefreshThrottle,
        _clock = clock ?? DateTime.now,
        _notifyPlatformChildrenChanged =
-           onNotifyChildrenChanged ?? _defaultNotifyPlatformChildrenChanged {
+           onNotifyChildrenChanged ?? _defaultNotifyPlatformChildrenChanged,
+       _widgetSync =
+           widgetSync ??
+           ContinueListeningWidgetSync(
+             isAndroid: isAndroid ?? Platform.isAndroid,
+           ) {
     coordinator.addListener(_onCoordinatorChanged);
     coordinator.store.addListener(_onStoreChanged);
     _lastObservedOwnershipRevision = coordinator.ownershipRevision;
     _lastObservedCatalogRevision = coordinator.store.catalogRevision;
     _syncMetadata();
     _syncPlaybackState(force: true);
+    _syncWidget();
     _captureBrowseSignatures();
   }
+
+  /// Waits for any queued Android Continue Listening widget updates to finish.
+  Future<void> flushWidgetSync() => _widgetSync.flush();
 
   static Future<void> _defaultNotifyPlatformChildrenChanged(
     String parentId,
@@ -244,6 +256,7 @@ class EcholeafAudioHandler extends BaseAudioHandler {
   Future<void> notifyStartupReady() async {
     if (_disposed) return;
     _captureBrowseSignatures();
+    _syncWidget(refreshCoverStat: true);
     await _notifyParents(const [
       AudioService.browsableRootId,
       AudioService.recentRootId,
@@ -516,15 +529,19 @@ class EcholeafAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> play() async {
-    if (coordinator.hasAudio) {
+    if (coordinator.hasAudio && coordinator.player.isReady) {
       coordinator.markMediaSessionActive();
       await coordinator.play();
       _syncPlaybackState(force: true);
+      _syncWidget();
       return;
     }
     await coordinator.store.ensureLoaded();
     final recent = coordinator.continueListeningBooks();
-    if (recent.isEmpty) return;
+    if (recent.isEmpty) {
+      _syncWidget();
+      return;
+    }
     final ok = await coordinator.switchToBook(
       recent.first,
       autoPlay: true,
@@ -536,12 +553,38 @@ class EcholeafAudioHandler extends BaseAudioHandler {
       _syncMetadata();
       _syncPlaybackState(force: true);
     }
+    _syncWidget(refreshCoverStat: true);
+  }
+
+  Future<bool> _ensureLoadedForColdTransport() async {
+    if (coordinator.hasAudio && coordinator.player.isReady) {
+      coordinator.markMediaSessionActive();
+      return true;
+    }
+    await coordinator.store.ensureLoaded();
+    final recent = coordinator.continueListeningBooks();
+    if (recent.isEmpty) {
+      _syncWidget();
+      return false;
+    }
+    final ok = await coordinator.switchToBook(
+      recent.first,
+      autoPlay: false,
+      fromMediaSession: true,
+    );
+    if (!ok) {
+      _emitPlaybackError('Audiobook file missing');
+      _syncWidget(refreshCoverStat: true);
+      return false;
+    }
+    return true;
   }
 
   @override
   Future<void> pause() async {
     await coordinator.pause();
     _syncPlaybackState(force: true);
+    _syncWidget();
   }
 
   @override
@@ -555,6 +598,7 @@ class EcholeafAudioHandler extends BaseAudioHandler {
         playing: false,
       ),
     );
+    _syncWidget(refreshCoverStat: true);
   }
 
   @override
@@ -562,20 +606,25 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     await coordinator.seekSeconds(position.inMilliseconds / 1000.0);
     _syncMetadata();
     _syncPlaybackState(force: true);
+    _syncWidget();
   }
 
   @override
   Future<void> fastForward() async {
+    if (!await _ensureLoadedForColdTransport()) return;
     await coordinator.skip(skipInterval);
     _syncMetadata();
     _syncPlaybackState(force: true);
+    _syncWidget();
   }
 
   @override
   Future<void> rewind() async {
+    if (!await _ensureLoadedForColdTransport()) return;
     await coordinator.skip(-skipInterval);
     _syncMetadata();
     _syncPlaybackState(force: true);
+    _syncWidget();
   }
 
   @override
@@ -642,6 +691,7 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     }
     _syncMetadata(refreshCoverStat: ownershipChanged);
     _syncPlaybackState(force: false);
+    _syncWidget(refreshCoverStat: ownershipChanged);
     if (ownershipChanged) {
       _notifyChangedBrowseParents(includeLibrary: false);
     }
@@ -682,8 +732,37 @@ class EcholeafAudioHandler extends BaseAudioHandler {
   void _runStoreBrowseRefresh() {
     _lastStoreBrowseRefreshAt = _clock();
     _invalidateCoverCache();
+    _widgetSync.invalidateCoverCache();
     _syncMetadata(refreshCoverStat: true);
+    _syncWidget(refreshCoverStat: true);
     _notifyChangedBrowseParents(includeLibrary: true);
+  }
+
+  StoredBook? _bookForWidget() {
+    final loaded = coordinator.loadedBook;
+    if (loaded != null && coordinator.hasExistingAudioFile(loaded)) {
+      return loaded;
+    }
+    final recent = coordinator.continueListeningBooks();
+    return recent.isNotEmpty ? recent.first : null;
+  }
+
+  void _syncWidget({bool refreshCoverStat = false}) {
+    if (_disposed || !_isAndroid) return;
+    if (!coordinator.hasAudio && !coordinator.store.isLoaded) return;
+    final book = _bookForWidget();
+    final isLoadedBook = book != null && coordinator.loadedBookId == book.id;
+    final chapterTitle = isLoadedBook
+        ? coordinator.currentChapter()?.title
+        : null;
+    final isPlaying = isLoadedBook && coordinator.player.isPlaying;
+    final snapshot = _widgetSync.buildSnapshot(
+      book: book,
+      chapterTitle: chapterTitle,
+      isPlaying: isPlaying,
+      refreshCoverStat: refreshCoverStat,
+    );
+    unawaited(_widgetSync.sync(snapshot));
   }
 
   void _invalidateCoverCache() {
@@ -931,6 +1010,7 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     _disposed = true;
     _storeBrowseRefreshTimer?.cancel();
     _storeBrowseRefreshTimer = null;
+    _widgetSync.dispose();
     coordinator.removeListener(_onCoordinatorChanged);
     coordinator.store.removeListener(_onStoreChanged);
     for (final subject in _childrenSubjects.values) {
