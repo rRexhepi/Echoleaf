@@ -28,8 +28,18 @@ class _MemStorage extends LibraryStorage {
   _MemStorage()
     : _dir = Directory.systemTemp.createTempSync('echoleaf-f37-reader-');
 
-  void cleanUp() {
-    if (_dir.existsSync()) _dir.deleteSync(recursive: true);
+  Future<void> cleanUpAsync() async {
+    if (!_dir.existsSync()) return;
+    for (var attempt = 0; attempt < 5; attempt++) {
+      try {
+        await _dir.delete(recursive: true);
+        return;
+      } on FileSystemException {
+        if (!_dir.existsSync()) return;
+        if (attempt == 4) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+    }
   }
 
   @override
@@ -44,6 +54,44 @@ class _MemStorage extends LibraryStorage {
 
   @override
   Future<void> save(StoredBook book) async {}
+}
+
+/// Unmounts [ReaderScreen], awaits all pending [AnnotationStore] and
+/// [LibraryStore] disk queues inside real async I/O, and deletes the temp
+/// fixture so Windows never hits sharing-violation errno 32 on teardown.
+Future<void> _unmountAndCleanUpReader(
+  WidgetTester tester, {
+  required _MemStorage storage,
+  required LibraryStore store,
+  required String bookId,
+  AnnotationStore? annotations,
+}) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pump();
+  await tester.runAsync(() async {
+    if (annotations != null) {
+      await annotations.flushPendingWrites();
+    }
+    await AnnotationStore.flushQueueFor(storage, bookId);
+    await store.flushPendingWrites();
+    await storage.cleanUpAsync();
+  });
+}
+
+void _registerReaderFixtureTearDown(
+  WidgetTester tester, {
+  required _MemStorage storage,
+  required LibraryStore store,
+  required String bookId,
+}) {
+  addTearDown(() async {
+    await tester.runAsync(() async {
+      await AnnotationStore.flushQueueFor(storage, bookId);
+      await store.flushPendingWrites();
+      await storage.cleanUpAsync();
+    });
+    store.dispose();
+  });
 }
 
 class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
@@ -690,12 +738,16 @@ void main() {
   group('Real ReaderScreen foldable widget tests', () {
     testWidgets('840x900 Fold (flat + book + uneven SafeArea): spread at fold, chrome & pill clear of crease', (tester) async {
       final storage = _MemStorage();
-      addTearDown(storage.cleanUp);
       final store = LibraryStore(storage: storage);
-      addTearDown(store.dispose);
       final player = _FakePlayer();
       addTearDown(player.dispose);
       final (:book, :alignment) = _makeTestBook(withAudio: true);
+      _registerReaderFixtureTearDown(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
 
       await tester.binding.setSurfaceSize(const Size(840, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -785,16 +837,26 @@ void main() {
         gapEnd: 420,
         reason: 'Uneven SafeArea book posture',
       );
+      await _unmountAndCleanUpReader(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
     });
 
     testWidgets('900x840 landscape off-center 24dp hinge uses unequal leaves & no-spread fills other pane', (tester) async {
       final storage = _MemStorage();
-      addTearDown(storage.cleanUp);
       final store = LibraryStore(storage: storage);
-      addTearDown(store.dispose);
       final player = _FakePlayer();
       addTearDown(player.dispose);
       final (:book, :alignment) = _makeTestBook(withAudio: true);
+      _registerReaderFixtureTearDown(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
 
       await tester.binding.setSurfaceSize(const Size(900, 840));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -869,16 +931,26 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.getRect(companion).left, greaterThanOrEqualTo(584.0));
       _expectNoTextCrossesVerticalGap(tester, gapStart: 560, gapEnd: 584);
+      await _unmountAndCleanUpReader(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
     });
 
     testWidgets('trifold (multiple vertical hinges) keeps content outside BOTH gaps in spread and single modes', (tester) async {
       final storage = _MemStorage();
-      addTearDown(storage.cleanUp);
       final store = LibraryStore(storage: storage);
-      addTearDown(store.dispose);
       final player = _FakePlayer();
       addTearDown(player.dispose);
       final (:book, :alignment) = _makeTestBook(withAudio: true);
+      _registerReaderFixtureTearDown(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
 
       await tester.binding.setSurfaceSize(const Size(1020, 840));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -938,14 +1010,24 @@ void main() {
       );
       _expectNoTextCrossesVerticalGap(tester, gapStart: 330, gapEnd: 342);
       _expectNoTextCrossesVerticalGap(tester, gapStart: 678, gapEnd: 690);
+      await _unmountAndCleanUpReader(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
     });
 
     testWidgets('cutout DisplayFeature is never treated as a fold in ReaderScreen', (tester) async {
       final storage = _MemStorage();
-      addTearDown(storage.cleanUp);
       final store = LibraryStore(storage: storage);
-      addTearDown(store.dispose);
       final (:book, :alignment) = _makeTestBook(withAudio: false);
+      _registerReaderFixtureTearDown(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
 
       await tester.binding.setSurfaceSize(const Size(840, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -979,16 +1061,26 @@ void main() {
 
       // At 840dp with 19pt default and NO real fold, Auto stays single-page.
       expect(tester.widget<CurlPageView>(find.byType(CurlPageView)).spread, isFalse);
+      await _unmountAndCleanUpReader(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
     });
 
     testWidgets('tabletop (Part C): page above fold, full audio deck below, flattens cleanly on zero-height hinge & avoids occluding hinge', (tester) async {
       final storage = _MemStorage();
-      addTearDown(storage.cleanUp);
       final store = LibraryStore(storage: storage);
-      addTearDown(store.dispose);
       final player = _FakePlayer();
       addTearDown(player.dispose);
       final (:book, :alignment) = _makeTestBook(withAudio: true);
+      _registerReaderFixtureTearDown(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
 
       await tester.binding.setSurfaceSize(const Size(900, 840));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -1078,16 +1170,26 @@ void main() {
       expect(deckFinder, findsNothing);
       expect(find.byType(ReaderAudioBar), findsNothing);
       expect(tester.getRect(find.byType(CurlPageView)).bottom, lessThanOrEqualTo(408.0));
+      await _unmountAndCleanUpReader(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
     });
 
     testWidgets('cover transition (360x380) -> unfold (840x900): right-hand anchor, read-along auto-turn, audio & Navigator history retained', (tester) async {
       final storage = _MemStorage();
-      addTearDown(storage.cleanUp);
       final store = LibraryStore(storage: storage);
-      addTearDown(store.dispose);
       final player = _FakePlayer();
       addTearDown(player.dispose);
       final (:book, :alignment) = _makeTestBook(withAudio: true);
+      _registerReaderFixtureTearDown(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
 
       await tester.binding.setSurfaceSize(const Size(360, 380));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -1223,14 +1325,24 @@ void main() {
       navKey.currentState!.pop();
       await tester.pumpAndSettle();
       expect(find.text('Open Book'), findsOneWidget);
+      await _unmountAndCleanUpReader(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
     });
 
     testWidgets('ebook-only book (no audio): silent unfold keeps right-hand anchor, scroll keeps anchor, Two pages Never shows rail companion', (tester) async {
       final storage = _MemStorage();
-      addTearDown(storage.cleanUp);
       final store = LibraryStore(storage: storage);
-      addTearDown(store.dispose);
       final (:book, :alignment) = _makeTestBook(withAudio: false);
+      _registerReaderFixtureTearDown(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
 
       await tester.binding.setSurfaceSize(const Size(360, 380));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -1321,18 +1433,29 @@ void main() {
         _visibleParagraphs(tester).any((p) => p.text.contains(coverAnchorSnippet)),
         isTrue,
       );
+      await _unmountAndCleanUpReader(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
     });
 
     testWidgets('Notes on the other half (Part E): split at fold, tap note moves page, list follows audio', (tester) async {
       final storage = _MemStorage();
-      addTearDown(storage.cleanUp);
       final store = LibraryStore(storage: storage);
-      addTearDown(store.dispose);
       final player = _FakePlayer();
       addTearDown(player.dispose);
       final (:book, :alignment) = _makeTestBook(withAudio: true);
+      _registerReaderFixtureTearDown(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
       final annotations = AnnotationStore(storage: storage, book: book);
       await tester.runAsync(() async {
+        await annotations.load();
         await annotations.add(
           Annotation(
             id: 'note-early',
@@ -1355,6 +1478,7 @@ void main() {
             createdAt: DateTime.utc(2026, 12, 7, 2),
           ),
         );
+        await annotations.flushPendingWrites();
       });
 
       await tester.binding.setSurfaceSize(const Size(840, 900));
@@ -1437,14 +1561,25 @@ void main() {
         find.byKey(const ValueKey<String>('sidebar-annotation-active-note-early')),
         findsOneWidget,
       );
+      await _unmountAndCleanUpReader(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+        annotations: annotations,
+      );
     });
 
     testWidgets('no-feature regression: desktop 1280x800 spreads & phone 412x915 stays single with bottom sheet', (tester) async {
       final storage = _MemStorage();
-      addTearDown(storage.cleanUp);
       final store = LibraryStore(storage: storage);
-      addTearDown(store.dispose);
       final (:book, :alignment) = _makeTestBook(withAudio: false);
+      _registerReaderFixtureTearDown(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
+      );
 
       // Desktop wide window, no display features (using 14pt so Flutter's wide
       // 1-em Ahem test font exceeds the 45-char desktop spread threshold).
@@ -1497,6 +1632,12 @@ void main() {
       expect(
         find.byKey(const ValueKey<String>('reader_chapters_sheet_surface')),
         findsOneWidget,
+      );
+      await _unmountAndCleanUpReader(
+        tester,
+        storage: storage,
+        store: store,
+        bookId: book.id,
       );
     });
   });
