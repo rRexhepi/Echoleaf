@@ -364,6 +364,8 @@ class ReaderSettingsSheet extends StatelessWidget {
                       palette: palette,
                       onSelectMargins: (margins) =>
                           _commit(settings.copyWith(margins: margins)),
+                      onSelectTwoPages: (twoPages) =>
+                          _commit(settings.copyWith(twoPages: twoPages)),
                       onToggleJustify: (v) =>
                           _commit(settings.copyWith(justify: v)),
                       onToggleIndent: (v) =>
@@ -1416,6 +1418,7 @@ class _LayoutTabBody extends StatelessWidget {
   final ReaderSettings settings;
   final ReaderPalette palette;
   final ValueChanged<ReaderMargins> onSelectMargins;
+  final ValueChanged<ReaderTwoPagesMode> onSelectTwoPages;
   final ValueChanged<bool> onToggleJustify;
   final ValueChanged<bool> onToggleIndent;
   final ValueChanged<bool> onToggleDropCap;
@@ -1425,6 +1428,7 @@ class _LayoutTabBody extends StatelessWidget {
     required this.settings,
     required this.palette,
     required this.onSelectMargins,
+    required this.onSelectTwoPages,
     required this.onToggleJustify,
     required this.onToggleIndent,
     required this.onToggleDropCap,
@@ -1448,8 +1452,19 @@ class _LayoutTabBody extends StatelessWidget {
           palette: palette,
           onSelected: onSelectMargins,
         ),
+        const SizedBox(height: 8),
+        _LabeledSegmentedRow<ReaderTwoPagesMode>(
+          sectionKey: const ValueKey<String>('reader_two_pages_section'),
+          label: 'Two pages',
+          values: ReaderTwoPagesMode.values,
+          selected: settings.twoPages,
+          labelOf: (m) => m.label,
+          semanticLabelOf: (m) => 'Two pages ${m.label}',
+          palette: palette,
+          onSelected: onSelectTwoPages,
+        ),
         Padding(
-          padding: const EdgeInsets.only(top: 10, bottom: 2),
+          padding: const EdgeInsets.only(top: 8, bottom: 2),
           child: Divider(height: 1, thickness: 1, color: palette.line),
         ),
         _ToggleRow(

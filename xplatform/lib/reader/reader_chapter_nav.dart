@@ -19,6 +19,10 @@ class ReaderChapterRail extends StatelessWidget {
   final VoidCallback onSettings;
   final Future<String?> Function()? onExportAnnotations;
   final Future<String?> Function()? onImportAnnotations;
+  final double? expandedWidth;
+  final bool showCollapseButton;
+  final ValueListenable<({String segmentId, int wordIndex})?>? activeAudioLocation;
+  final List<SegmentParagraph> Function(TextSegment segment)? paragraphsForSegment;
 
   const ReaderChapterRail({
     super.key,
@@ -37,6 +41,10 @@ class ReaderChapterRail extends StatelessWidget {
     required this.onSettings,
     this.onExportAnnotations,
     this.onImportAnnotations,
+    this.expandedWidth,
+    this.showCollapseButton = true,
+    this.activeAudioLocation,
+    this.paragraphsForSegment,
   });
 
   @override
@@ -57,6 +65,10 @@ class ReaderChapterRail extends StatelessWidget {
         colors: colors,
         onExportAnnotations: onExportAnnotations,
         onImportAnnotations: onImportAnnotations,
+        width: expandedWidth ?? 280.0,
+        showCollapseButton: showCollapseButton,
+        activeAudioLocation: activeAudioLocation,
+        paragraphsForSegment: paragraphsForSegment,
       );
     }
     return _CollapsedRail(
@@ -356,6 +368,10 @@ class _ExpandedSidebar extends StatelessWidget {
   final InkAndEchoColors colors;
   final Future<String?> Function()? onExportAnnotations;
   final Future<String?> Function()? onImportAnnotations;
+  final double width;
+  final bool showCollapseButton;
+  final ValueListenable<({String segmentId, int wordIndex})?>? activeAudioLocation;
+  final List<SegmentParagraph> Function(TextSegment segment)? paragraphsForSegment;
 
   const _ExpandedSidebar({
     required this.book,
@@ -369,12 +385,16 @@ class _ExpandedSidebar extends StatelessWidget {
     required this.colors,
     this.onExportAnnotations,
     this.onImportAnnotations,
+    this.width = 280.0,
+    this.showCollapseButton = true,
+    this.activeAudioLocation,
+    this.paragraphsForSegment,
   });
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 280,
+      width: width,
       color: colors.canvasCool,
       child: Column(
         children: [
@@ -410,12 +430,14 @@ class _ExpandedSidebar extends StatelessWidget {
                     ],
                   ),
                 ),
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  onPressed: onCollapse,
-                  icon: Icon(Icons.menu_open,
-                      size: 18, color: colors.inkMuted),
-                ),
+                if (showCollapseButton)
+                  IconButton(
+                    tooltip: 'Collapse contents',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: onCollapse,
+                    icon: Icon(Icons.menu_open,
+                        size: 18, color: colors.inkMuted),
+                  ),
               ],
             ),
           ),
@@ -437,6 +459,7 @@ class _ExpandedSidebar extends StatelessWidget {
                       currentSegmentIndex: currentSegmentIndex,
                       onPickChapter: onPickChapter,
                       colors: colors,
+                      activeAudioLocation: activeAudioLocation,
                     );
                   case ReaderSidebarTab.bookmarks:
                     return _SidebarAnnotationPane(
@@ -455,6 +478,8 @@ class _ExpandedSidebar extends StatelessWidget {
                           'Long-press a paragraph to bookmark or highlight it.',
                       onExport: onExportAnnotations,
                       onImport: onImportAnnotations,
+                      activeAudioLocation: activeAudioLocation,
+                      paragraphsForSegment: paragraphsForSegment,
                     );
                   case ReaderSidebarTab.notes:
                     return _SidebarAnnotationPane(
@@ -468,6 +493,8 @@ class _ExpandedSidebar extends StatelessWidget {
                       emptyLabel: 'Long-press a paragraph to add a note.',
                       onExport: onExportAnnotations,
                       onImport: onImportAnnotations,
+                      activeAudioLocation: activeAudioLocation,
+                      paragraphsForSegment: paragraphsForSegment,
                     );
                 }
               },
@@ -539,75 +566,172 @@ class _SidebarTabBar extends StatelessWidget {
   }
 }
 
-class _ChapterList extends StatelessWidget {
+class _ChapterList extends StatefulWidget {
   final StoredBook book;
   final int currentSegmentIndex;
   final ValueChanged<int> onPickChapter;
   final InkAndEchoColors colors;
+  final ValueListenable<({String segmentId, int wordIndex})?>? activeAudioLocation;
   const _ChapterList({
     required this.book,
     required this.currentSegmentIndex,
     required this.onPickChapter,
     required this.colors,
+    this.activeAudioLocation,
   });
 
   @override
+  State<_ChapterList> createState() => _ChapterListState();
+}
+
+class _ChapterListState extends State<_ChapterList> {
+  final ScrollController _scrollController = ScrollController();
+  final Map<int, GlobalKey> _itemKeys = {};
+  int? _lastFollowedIndex;
+  bool _userScrolling = false;
+
+  int _resolveActiveIndex() {
+    final loc = widget.activeAudioLocation?.value;
+    if (loc != null) {
+      final audioIdx =
+          widget.book.segments.indexWhere((s) => s.id == loc.segmentId);
+      if (audioIdx >= 0) return audioIdx;
+    }
+    return widget.currentSegmentIndex;
+  }
+
+  void _onAudioLocationChanged() {
+    if (!mounted) return;
+    final nextIdx = _resolveActiveIndex();
+    if (nextIdx != _lastFollowedIndex) {
+      setState(() {});
+      _scheduleScrollTo(nextIdx);
+    }
+  }
+
+  void _scheduleScrollTo(int index) {
+    if (_userScrolling || index < 0 || index >= widget.book.segments.length) {
+      return;
+    }
+    _lastFollowedIndex = index;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _userScrolling || !_scrollController.hasClients) return;
+      final itemCtx = _itemKeys[index]?.currentContext;
+      if (itemCtx != null) {
+        Scrollable.ensureVisible(
+          itemCtx,
+          alignment: 0.3,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        );
+        return;
+      }
+      final estimatedOffset = (index * 44.0).clamp(
+        0.0,
+        _scrollController.position.maxScrollExtent,
+      );
+      _scrollController.jumpTo(estimatedOffset);
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.activeAudioLocation?.addListener(_onAudioLocationChanged);
+    _lastFollowedIndex = _resolveActiveIndex();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ChapterList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeAudioLocation != widget.activeAudioLocation) {
+      oldWidget.activeAudioLocation?.removeListener(_onAudioLocationChanged);
+      widget.activeAudioLocation?.addListener(_onAudioLocationChanged);
+    }
+    final activeIdx = _resolveActiveIndex();
+    if (activeIdx != _lastFollowedIndex) {
+      _scheduleScrollTo(activeIdx);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.activeAudioLocation?.removeListener(_onAudioLocationChanged);
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return ListView.separated(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      itemCount: book.segments.length,
-      separatorBuilder: (_, _) =>
-          Divider(height: 1, color: colors.hairline),
-      itemBuilder: (_, i) {
-        final s = book.segments[i];
-        final selected = i == currentSegmentIndex;
-        final title = s.title?.trim().isNotEmpty == true
-            ? s.title!.trim()
-            : 'Section ${i + 1}';
-        return Material(
-          color: selected ? colors.canvas : Colors.transparent,
-          child: InkWell(
-            onTap: () => onPickChapter(i),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(18, 12, 12, 12),
-              child: Row(
-                children: [
-                  Container(
-                    width: 3,
-                    height: 16,
-                    color: selected ? colors.accent : Colors.transparent,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      title,
-                      style: TextStyle(
-                        color: selected ? colors.accent : colors.ink,
-                        fontSize: 13,
-                        fontWeight:
-                            selected ? FontWeight.w600 : FontWeight.w400,
+    final activeIdx = _resolveActiveIndex();
+    final colors = widget.colors;
+    return NotificationListener<ScrollNotification>(
+      onNotification: (n) {
+        if (n is ScrollStartNotification && n.dragDetails != null) {
+          _userScrolling = true;
+        } else if (n is ScrollEndNotification) {
+          _userScrolling = false;
+        }
+        return false;
+      },
+      child: ListView.separated(
+        controller: _scrollController,
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        itemCount: widget.book.segments.length,
+        separatorBuilder: (_, _) => Divider(height: 1, color: colors.hairline),
+        itemBuilder: (_, i) {
+          final s = widget.book.segments[i];
+          final selected = i == activeIdx;
+          final title = s.title?.trim().isNotEmpty == true
+              ? s.title!.trim()
+              : 'Section ${i + 1}';
+          final key = _itemKeys.putIfAbsent(i, GlobalKey.new);
+          return Material(
+            key: key,
+            color: selected ? colors.canvas : Colors.transparent,
+            child: InkWell(
+              onTap: () => widget.onPickChapter(i),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 12, 12, 12),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 3,
+                      height: 16,
+                      color: selected ? colors.accent : Colors.transparent,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: TextStyle(
+                          color: selected ? colors.accent : colors.ink,
+                          fontSize: 13,
+                          fontWeight:
+                              selected ? FontWeight.w600 : FontWeight.w400,
+                        ),
                       ),
                     ),
-                  ),
-                  Text(
-                    '${i + 1}',
-                    style: TextStyle(
-                      color: colors.inkMuted,
-                      fontSize: 10,
-                      fontFamilyFallback: const [
-                        'JetBrains Mono',
-                        'Cascadia Code',
-                        'Roboto Mono',
-                        'monospace',
-                      ],
+                    Text(
+                      '${i + 1}',
+                      style: TextStyle(
+                        color: colors.inkMuted,
+                        fontSize: 10,
+                        fontFamilyFallback: const [
+                          'JetBrains Mono',
+                          'Cascadia Code',
+                          'Roboto Mono',
+                          'monospace',
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }
@@ -621,6 +745,8 @@ class _SidebarAnnotationPane extends StatefulWidget {
   final InkAndEchoColors colors;
   final Future<String?> Function()? onExport;
   final Future<String?> Function()? onImport;
+  final ValueListenable<({String segmentId, int wordIndex})?>? activeAudioLocation;
+  final List<SegmentParagraph> Function(TextSegment segment)? paragraphsForSegment;
 
   const _SidebarAnnotationPane({
     required this.annotations,
@@ -631,6 +757,8 @@ class _SidebarAnnotationPane extends StatefulWidget {
     required this.colors,
     this.onExport,
     this.onImport,
+    this.activeAudioLocation,
+    this.paragraphsForSegment,
   });
 
   @override
@@ -760,6 +888,8 @@ class _SidebarAnnotationPaneState extends State<_SidebarAnnotationPane> {
             onJumpTo: widget.onJumpTo,
             emptyLabel: widget.emptyLabel,
             colors: colors,
+            activeAudioLocation: widget.activeAudioLocation,
+            paragraphsForSegment: widget.paragraphsForSegment,
           ),
         ),
       ],
@@ -767,89 +897,240 @@ class _SidebarAnnotationPaneState extends State<_SidebarAnnotationPane> {
   }
 }
 
-class _AnnotationList extends StatelessWidget {
+class _AnnotationList extends StatefulWidget {
   final List<Annotation> annotations;
   final StoredBook book;
   final ValueChanged<Annotation> onJumpTo;
   final String emptyLabel;
   final InkAndEchoColors colors;
+  final ValueListenable<({String segmentId, int wordIndex})?>? activeAudioLocation;
+  final List<SegmentParagraph> Function(TextSegment segment)? paragraphsForSegment;
+
   const _AnnotationList({
     required this.annotations,
     required this.book,
     required this.onJumpTo,
     required this.emptyLabel,
     required this.colors,
+    this.activeAudioLocation,
+    this.paragraphsForSegment,
   });
 
   @override
+  State<_AnnotationList> createState() => _AnnotationListState();
+}
+
+class _AnnotationListState extends State<_AnnotationList> {
+  final ScrollController _scrollController = ScrollController();
+  final Map<String, GlobalKey> _itemKeys = {};
+  String? _lastFollowedId;
+  bool _userScrolling = false;
+
+  int _startWordFor(Annotation a) {
+    final seg = widget.book.segments
+        .where((s) => s.id == a.segmentId)
+        .firstOrNull;
+    if (seg == null) return 0;
+    final paragraphs = widget.paragraphsForSegment?.call(seg) ??
+        splitSegmentParagraphsWithOffsets(seg.text);
+    if (a.paragraphIndex < 0 || a.paragraphIndex >= paragraphs.length) {
+      return 0;
+    }
+    var word = paragraphs[a.paragraphIndex].startWordIndex;
+    if (a.quoteStart != null && a.quoteStart! > 0) {
+      final pText = paragraphs[a.paragraphIndex].text;
+      word += _scrollWordIndexAtCharOffset(
+        pText,
+        a.quoteStart!.clamp(0, pText.length),
+      );
+    }
+    return word;
+  }
+
+  String? _resolveActiveAnnotationId(List<Annotation> sorted) {
+    final loc = widget.activeAudioLocation?.value;
+    if (loc == null || sorted.isEmpty) return null;
+    String? bestId;
+    var bestWord = -1;
+    for (final a in sorted) {
+      if (a.segmentId != loc.segmentId) continue;
+      final w = _startWordFor(a);
+      if (w <= loc.wordIndex && w >= bestWord) {
+        bestWord = w;
+        bestId = a.id;
+      }
+    }
+    return bestId;
+  }
+
+  void _onAudioLocationChanged() {
+    if (!mounted) return;
+    final sorted = [...widget.annotations]
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final activeId = _resolveActiveAnnotationId(sorted);
+    if (activeId != _lastFollowedId) {
+      setState(() {});
+      if (activeId != null) {
+        final idx = sorted.indexWhere((a) => a.id == activeId);
+        if (idx >= 0) _scheduleScrollTo(activeId, idx);
+      } else {
+        _lastFollowedId = null;
+      }
+    }
+  }
+
+  void _scheduleScrollTo(String id, int index) {
+    if (_userScrolling) return;
+    _lastFollowedId = id;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _userScrolling || !_scrollController.hasClients) return;
+      final itemCtx = _itemKeys[id]?.currentContext;
+      if (itemCtx != null) {
+        Scrollable.ensureVisible(
+          itemCtx,
+          alignment: 0.3,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        );
+        return;
+      }
+      final estimatedOffset = (index * 72.0).clamp(
+        0.0,
+        _scrollController.position.maxScrollExtent,
+      );
+      _scrollController.jumpTo(estimatedOffset);
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.activeAudioLocation?.addListener(_onAudioLocationChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _AnnotationList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeAudioLocation != widget.activeAudioLocation) {
+      oldWidget.activeAudioLocation?.removeListener(_onAudioLocationChanged);
+      widget.activeAudioLocation?.addListener(_onAudioLocationChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.activeAudioLocation?.removeListener(_onAudioLocationChanged);
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    if (annotations.isEmpty) {
+    final colors = widget.colors;
+    if (widget.annotations.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 24),
           child: Text(
-            emptyLabel,
+            widget.emptyLabel,
             textAlign: TextAlign.center,
             style: TextStyle(color: colors.inkMuted, fontSize: 12),
           ),
         ),
       );
     }
-    final sorted = [...annotations]
+    final sorted = [...widget.annotations]
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    return ListView.separated(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      itemCount: sorted.length,
-      separatorBuilder: (_, _) =>
-          Divider(height: 1, color: colors.hairline),
-      itemBuilder: (_, i) {
-        final a = sorted[i];
-        final segTitle = book.segments
-                .firstWhere((s) => s.id == a.segmentId,
-                    orElse: () => book.segments.first)
-                .title ??
-            'Section';
-        return InkWell(
-          onTap: () => onJumpTo(a),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 10, 12, 10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  segTitle.toUpperCase(),
-                  style: TextStyle(
-                    color: colors.inkMuted,
-                    fontSize: 9,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 1.2,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  a.quote,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: colors.ink, fontSize: 12),
-                ),
-                if (a.note?.isNotEmpty == true) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    a.note!,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: colors.inkSoft,
-                      fontSize: 11,
-                      fontStyle: FontStyle.italic,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        );
+    final activeId = _resolveActiveAnnotationId(sorted);
+
+    return NotificationListener<ScrollNotification>(
+      onNotification: (n) {
+        if (n is ScrollStartNotification && n.dragDetails != null) {
+          _userScrolling = true;
+        } else if (n is ScrollEndNotification) {
+          _userScrolling = false;
+        }
+        return false;
       },
+      child: ListView.separated(
+        controller: _scrollController,
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        itemCount: sorted.length,
+        separatorBuilder: (_, _) => Divider(height: 1, color: colors.hairline),
+        itemBuilder: (_, i) {
+          final a = sorted[i];
+          final isActive = a.id == activeId;
+          final segTitle = widget.book.segments
+                  .firstWhere((s) => s.id == a.segmentId,
+                      orElse: () => widget.book.segments.first)
+                  .title ??
+              'Section';
+          final key = _itemKeys.putIfAbsent(a.id, GlobalKey.new);
+          return Material(
+            key: key,
+            color: isActive ? colors.canvas : Colors.transparent,
+            child: InkWell(
+              key: ValueKey<String>(
+                isActive
+                    ? 'sidebar-annotation-active-${a.id}'
+                    : 'sidebar-annotation-${a.id}',
+              ),
+              onTap: () => widget.onJumpTo(a),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 3,
+                      height: 32,
+                      margin: const EdgeInsets.only(top: 2),
+                      color: isActive ? colors.accent : Colors.transparent,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            segTitle.toUpperCase(),
+                            style: TextStyle(
+                              color: isActive ? colors.accent : colors.inkMuted,
+                              fontSize: 9,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 1.2,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            a.quote,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: colors.ink, fontSize: 12),
+                          ),
+                          if (a.note?.isNotEmpty == true) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              a.note!,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: colors.inkSoft,
+                                fontSize: 11,
+                                fontStyle: FontStyle.italic,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 }

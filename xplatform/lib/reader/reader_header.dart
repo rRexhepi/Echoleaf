@@ -14,6 +14,7 @@ class ReaderHeader extends StatelessWidget {
   final FocusNode? readerSettingsFocusNode;
   final VoidCallback onChapters;
   final VoidCallback onOverflow;
+  final List<FoldFeature> verticalFolds;
 
   const ReaderHeader({
     super.key,
@@ -24,6 +25,7 @@ class ReaderHeader extends StatelessWidget {
     this.readerSettingsFocusNode,
     required this.onChapters,
     required this.onOverflow,
+    this.verticalFolds = const [],
   });
 
   @override
@@ -43,21 +45,164 @@ class ReaderHeader extends StatelessWidget {
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final tight = constraints.maxWidth < 240;
+          final maxWidth = constraints.maxWidth;
+          final tight = maxWidth < 240;
           final btnSize = tight ? 30.0 : 36.0;
           final hPad = tight ? 4.0 : 10.0;
           final gap = tight ? 0.0 : 2.0;
+
+          final backBtn = _HeaderActionBtn(
+            tooltip: 'Back to library',
+            size: btnSize,
+            palette: palette,
+            onTap: onBack,
+            child: const Icon(CupertinoIcons.chevron_back, size: 20),
+          );
+          final aaBtn = _HeaderActionBtn(
+            tooltip: 'Reading settings',
+            size: btnSize,
+            palette: palette,
+            focusNode: readerSettingsFocusNode,
+            onTap: onReaderSettings,
+            child: Text(
+              'Aa',
+              style: TextStyle(
+                color: palette.accent,
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.2,
+              ),
+            ),
+          );
+          final contentsBtn = _HeaderActionBtn(
+            tooltip: 'Contents',
+            size: btnSize,
+            palette: palette,
+            onTap: onChapters,
+            child: const Icon(Icons.menu, size: 20),
+          );
+          final moreBtn = _HeaderActionBtn(
+            tooltip: 'More options',
+            size: btnSize,
+            palette: palette,
+            onTap: onOverflow,
+            child: const Icon(Icons.more_horiz, size: 20),
+          );
+
+          if (verticalFolds.isNotEmpty) {
+            final spans = computeFoldFreeSpans(maxWidth, verticalFolds);
+            if (spans.length >= 2) {
+              final leftSpan = spans.first;
+              final rightSpan = spans.last;
+              final actionsNeeded = 3 * btnSize + 2 * gap + 2 * hPad;
+              if (leftSpan.length >= btnSize + 48.0 &&
+                  rightSpan.length >= actionsNeeded) {
+                return Row(
+                  children: [
+                    if (leftSpan.start > 0) SizedBox(width: leftSpan.start),
+                    SizedBox(
+                      width: leftSpan.length,
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(horizontal: hPad),
+                        child: Row(
+                          children: [
+                            backBtn,
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                title,
+                                textAlign: TextAlign.start,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: palette.ink,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: math.max(0.0, rightSpan.start - leftSpan.end),
+                    ),
+                    SizedBox(
+                      width: rightSpan.length,
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(horizontal: hPad),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            aaBtn,
+                            SizedBox(width: gap),
+                            contentsBtn,
+                            SizedBox(width: gap),
+                            moreBtn,
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (maxWidth - rightSpan.end > 0)
+                      SizedBox(width: maxWidth - rightSpan.end),
+                  ],
+                );
+              }
+              // Extreme off-center fold: place full header in the widest pane.
+              var best = spans.first;
+              for (final s in spans.skip(1)) {
+                if (s.length > best.length) best = s;
+              }
+              return Row(
+                children: [
+                  if (best.start > 0) SizedBox(width: best.start),
+                  SizedBox(
+                    width: best.length,
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: hPad),
+                      child: Row(
+                        children: [
+                          backBtn,
+                          Expanded(
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: tight ? 4 : 8,
+                              ),
+                              child: Text(
+                                title,
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: palette.ink,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ),
+                          aaBtn,
+                          SizedBox(width: gap),
+                          contentsBtn,
+                          SizedBox(width: gap),
+                          moreBtn,
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (maxWidth - best.end > 0)
+                    SizedBox(width: maxWidth - best.end),
+                ],
+              );
+            }
+          }
+
           return Padding(
             padding: EdgeInsets.symmetric(horizontal: hPad),
             child: Row(
               children: [
-                _HeaderActionBtn(
-                  tooltip: 'Back to library',
-                  size: btnSize,
-                  palette: palette,
-                  onTap: onBack,
-                  child: const Icon(CupertinoIcons.chevron_back, size: 20),
-                ),
+                backBtn,
                 Expanded(
                   child: Padding(
                     padding: EdgeInsets.symmetric(horizontal: tight ? 4 : 8),
@@ -74,38 +219,11 @@ class ReaderHeader extends StatelessWidget {
                     ),
                   ),
                 ),
-                _HeaderActionBtn(
-                  tooltip: 'Reading settings',
-                  size: btnSize,
-                  palette: palette,
-                  focusNode: readerSettingsFocusNode,
-                  onTap: onReaderSettings,
-                  child: Text(
-                    'Aa',
-                    style: TextStyle(
-                      color: palette.accent,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.2,
-                    ),
-                  ),
-                ),
+                aaBtn,
                 SizedBox(width: gap),
-                _HeaderActionBtn(
-                  tooltip: 'Contents',
-                  size: btnSize,
-                  palette: palette,
-                  onTap: onChapters,
-                  child: const Icon(Icons.menu, size: 20),
-                ),
+                contentsBtn,
                 SizedBox(width: gap),
-                _HeaderActionBtn(
-                  tooltip: 'More options',
-                  size: btnSize,
-                  palette: palette,
-                  onTap: onOverflow,
-                  child: const Icon(Icons.more_horiz, size: 20),
-                ),
+                moreBtn,
               ],
             ),
           );

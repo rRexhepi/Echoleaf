@@ -287,6 +287,9 @@ class _ReaderLayoutInputs {
   final double fontSize;
   final double lineSpacing;
   final ReaderMargins margins;
+  final ReaderTwoPagesMode twoPagesMode;
+  final bool isTabletop;
+  final List<FoldFeature> verticalFolds;
   final bool justify;
   final bool indent;
   final bool dropCap;
@@ -309,6 +312,9 @@ class _ReaderLayoutInputs {
     required this.fontSize,
     required this.lineSpacing,
     required this.margins,
+    required this.twoPagesMode,
+    required this.isTabletop,
+    required this.verticalFolds,
     required this.justify,
     required this.indent,
     required this.dropCap,
@@ -329,6 +335,8 @@ class _ReaderLayoutInputs {
     required bool isMobilePlatform,
     required bool compact,
     required ReaderSettings settings,
+    bool isTabletop = false,
+    List<FoldFeature> verticalFolds = const [],
   }) {
     final flooredHeight = viewportHeight.floor();
     final ceiledInset = bottomReservedInset.isFinite && bottomReservedInset > 0
@@ -346,6 +354,9 @@ class _ReaderLayoutInputs {
       fontSize: settings.fontSize(compact: compact),
       lineSpacing: settings.lineSpacing,
       margins: settings.margins,
+      twoPagesMode: settings.twoPages,
+      isTabletop: isTabletop,
+      verticalFolds: verticalFolds,
       justify: settings.justify,
       indent: settings.indent,
       dropCap: settings.dropCap,
@@ -372,6 +383,9 @@ class _ReaderLayoutInputs {
       other.fontSize == fontSize &&
       other.lineSpacing == lineSpacing &&
       other.margins == margins &&
+      other.twoPagesMode == twoPagesMode &&
+      other.isTabletop == isTabletop &&
+      listEquals(other.verticalFolds, verticalFolds) &&
       other.justify == justify &&
       other.indent == indent &&
       other.dropCap == dropCap &&
@@ -395,6 +409,9 @@ class _ReaderLayoutInputs {
     fontSize,
     lineSpacing,
     margins,
+    twoPagesMode,
+    isTabletop,
+    Object.hashAll(verticalFolds),
     justify,
     indent,
     dropCap,
@@ -421,6 +438,10 @@ class _ReaderPageMetrics {
   final double leafWidth;
   final double leafHeight;
   final double horizontalPadding;
+  final double leftPadding;
+  final double rightPadding;
+  final SpreadLeafLayout? spreadLayout;
+  final List<FoldFeature> verticalFolds;
   final double topPadding;
   final double bottomPadding;
   final double contentWidth;
@@ -457,6 +478,10 @@ class _ReaderPageMetrics {
     required this.leafWidth,
     required this.leafHeight,
     required this.horizontalPadding,
+    required this.leftPadding,
+    required this.rightPadding,
+    required this.spreadLayout,
+    required this.verticalFolds,
     required this.topPadding,
     required this.bottomPadding,
     required this.contentWidth,
@@ -556,6 +581,9 @@ class _ReaderPageMetrics {
       marginFraction: inputs.margins.fraction,
       avgCharWidth: avgCharWidth,
       caretMargin: _CachedParagraphLayout._kRenderEditableCaretMargin,
+      twoPagesMode: inputs.twoPagesMode,
+      verticalFolds: inputs.verticalFolds,
+      isTabletop: inputs.isTabletop,
     );
 
     final column = computePageColumnGeometry(
@@ -566,6 +594,7 @@ class _ReaderPageMetrics {
       avgCharWidth: avgCharWidth,
       caretMargin: _CachedParagraphLayout._kRenderEditableCaretMargin,
       bottomReservedInset: bottomReservedInset,
+      verticalFolds: inputs.verticalFolds,
     );
 
     final lineTp = _CachedParagraphLayout.createTextPainter(
@@ -601,6 +630,10 @@ class _ReaderPageMetrics {
       leafWidth: column.leafWidth,
       leafHeight: column.leafHeight,
       horizontalPadding: column.horizontalPadding,
+      leftPadding: column.leftPadding,
+      rightPadding: column.rightPadding,
+      spreadLayout: column.spreadLayout,
+      verticalFolds: inputs.verticalFolds,
       topPadding: column.topPadding,
       bottomPadding: column.bottomPadding,
       contentWidth: column.contentWidth,
@@ -780,6 +813,36 @@ class _ReaderPageMetrics {
     return h;
   }
 
+  ({double left, double right}) horizontalPaddingForSide(LeafSide side) {
+    final layout = spreadLayout;
+    if (spread && layout != null) {
+      if (side == LeafSide.left) {
+        return (
+          left: layout.leftLeafLeftPadding,
+          right: layout.leftLeafRightPadding,
+        );
+      }
+      if (side == LeafSide.right) {
+        return (
+          left: layout.rightLeafLeftPadding,
+          right: layout.rightLeafRightPadding,
+        );
+      }
+    }
+    return (left: leftPadding, right: rightPadding);
+  }
+
+  CurlSpreadGeometry? get curlSpreadGeometry {
+    final layout = spreadLayout;
+    if (!spread || layout == null) return null;
+    return CurlSpreadGeometry(
+      leftStart: layout.leftLeafStart,
+      leftWidth: layout.leftLeafWidth,
+      rightStart: layout.rightLeafStart,
+      rightWidth: layout.rightLeafWidth,
+    );
+  }
+
   @override
   bool operator ==(Object other) =>
       other is _ReaderPageMetrics &&
@@ -788,6 +851,10 @@ class _ReaderPageMetrics {
       other.bottomReservedInset == bottomReservedInset &&
       other.spread == spread &&
       other.horizontalPadding == horizontalPadding &&
+      other.leftPadding == leftPadding &&
+      other.rightPadding == rightPadding &&
+      other.spreadLayout == spreadLayout &&
+      listEquals(other.verticalFolds, verticalFolds) &&
       other.topPadding == topPadding &&
       other.bottomPadding == bottomPadding &&
       other.contentWidth == contentWidth &&
@@ -815,6 +882,10 @@ class _ReaderPageMetrics {
         bottomReservedInset,
         spread,
         horizontalPadding,
+        leftPadding,
+        rightPadding,
+        spreadLayout,
+        Object.hashAll(verticalFolds),
         topPadding,
         bottomPadding,
         contentWidth,
@@ -1053,7 +1124,7 @@ class _ReaderCoverPage extends StatelessWidget {
     required this.metrics,
   });
 
-  Widget _buildTypographicFallback() {
+  Widget _buildTypographicFallback(double leftPad, double rightPad) {
     final cleanAuthor = book.author.trim();
     final hasAuthor = cleanAuthor.isNotEmpty &&
         cleanAuthor.toLowerCase() != 'unknown' &&
@@ -1085,9 +1156,11 @@ class _ReaderCoverPage extends StatelessWidget {
     if (metrics.bottomReservedInset <= 0) {
       return Center(
         child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: metrics.horizontalPadding,
-            vertical: metrics.topPadding,
+          padding: EdgeInsets.fromLTRB(
+            leftPad,
+            metrics.topPadding,
+            rightPad,
+            metrics.topPadding,
           ),
           child: fallbackColumn,
         ),
@@ -1095,9 +1168,9 @@ class _ReaderCoverPage extends StatelessWidget {
     }
     return Padding(
       padding: EdgeInsets.fromLTRB(
-        metrics.horizontalPadding,
+        leftPad,
         metrics.topPadding,
-        metrics.horizontalPadding,
+        rightPad,
         metrics.topPadding + metrics.bottomReservedInset,
       ),
       child: ClipRect(
@@ -1113,16 +1186,17 @@ class _ReaderCoverPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final hPad = metrics.horizontalPaddingForSide(LeafSideScope.of(context));
     final coverPath = book.coverPath;
     final coverFile = coverPath != null ? File(coverPath) : null;
     if (coverFile == null || !coverFile.existsSync()) {
-      return _buildTypographicFallback();
+      return _buildTypographicFallback(hPad.left, hPad.right);
     }
     return Padding(
       padding: EdgeInsets.fromLTRB(
-        metrics.horizontalPadding,
+        hPad.left,
         metrics.topPadding,
-        metrics.horizontalPadding,
+        hPad.right,
         metrics.bottomPadding + metrics.bottomReservedInset + 8,
       ),
       child: Center(
@@ -1132,7 +1206,8 @@ class _ReaderCoverPage extends StatelessWidget {
             coverFile,
             fit: BoxFit.contain,
             semanticLabel: '${book.title} cover',
-            errorBuilder: (_, _, _) => _buildTypographicFallback(),
+            errorBuilder: (_, _, _) =>
+                _buildTypographicFallback(hPad.left, hPad.right),
           ),
         ),
       ),
@@ -1223,6 +1298,8 @@ Widget _buildReaderParagraphRow({
   required bool isContinuationEnd,
   required bool isLast,
   double horizontalMargin = 0.0,
+  double? leftMargin,
+  double? rightMargin,
   required FutureOr<void> Function(Offset globalPos) onMenu,
   ValueChanged<_ParaAction>? onDirectAction,
   VoidCallback? onTap,
@@ -1278,6 +1355,8 @@ Widget _buildReaderParagraphRow({
     isContinuationEnd: isContinuationEnd,
     isLastOnPage: isLast,
     horizontalMargin: horizontalMargin,
+    leftMargin: leftMargin,
+    rightMargin: rightMargin,
     resolvedAnnotations: resolved,
     colors: colors,
     bodyStyle: metrics.bodyStyle,
@@ -1358,6 +1437,8 @@ class _PageView extends StatelessWidget {
       );
     }
 
+    final side = LeafSideScope.of(context);
+    final hPad = metrics.horizontalPaddingForSide(side);
     final colors = context.colors;
     final openingLayout =
         (pageIdx == 0 && opening.hasHeader) ? metrics.openingLayoutFor(opening) : null;
@@ -1386,8 +1467,9 @@ class _PageView extends StatelessWidget {
             children: [
               if (openingLayout != null)
                 Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: metrics.horizontalPadding,
+                  padding: EdgeInsets.only(
+                    left: hPad.left,
+                    right: hPad.right,
                   ),
                   child: _ChapterOpeningHeader(
                     opening: opening,
@@ -1415,6 +1497,8 @@ class _PageView extends StatelessWidget {
                       i == page.items.length - 1 && page.endsContinuation,
                   isLast: i == page.items.length - 1,
                   horizontalMargin: metrics.horizontalPadding,
+                  leftMargin: hPad.left,
+                  rightMargin: hPad.right,
                   onMenu: (globalPos) =>
                       onParagraphLongPress(page.items[i], globalPos),
                   onDirectAction: (action) =>
@@ -1452,6 +1536,8 @@ class _ParagraphRow extends StatefulWidget {
   final bool isContinuationEnd;
   final bool isLastOnPage;
   final double horizontalMargin;
+  final double? leftMargin;
+  final double? rightMargin;
   final _ResolvedChunkAnnotations resolvedAnnotations;
   final InkAndEchoColors? colors;
   final TextStyle? bodyStyle;
@@ -1488,6 +1574,8 @@ class _ParagraphRow extends StatefulWidget {
     required this.isContinuationEnd,
     required this.isLastOnPage,
     this.horizontalMargin = 0.0,
+    this.leftMargin,
+    this.rightMargin,
     required this.resolvedAnnotations,
     this.colors,
     this.bodyStyle,
@@ -1821,9 +1909,14 @@ class _ParagraphRowState extends State<_ParagraphRow> {
       ),
     );
 
-    if (widget.horizontalMargin > 0) {
+    final effectiveLeftMargin = widget.leftMargin ?? widget.horizontalMargin;
+    final effectiveRightMargin = widget.rightMargin ?? widget.horizontalMargin;
+    if (effectiveLeftMargin > 0 || effectiveRightMargin > 0) {
       rowContent = Padding(
-        padding: EdgeInsets.symmetric(horizontal: widget.horizontalMargin),
+        padding: EdgeInsets.only(
+          left: effectiveLeftMargin,
+          right: effectiveRightMargin,
+        ),
         child: rowContent,
       );
     }
@@ -1832,11 +1925,11 @@ class _ParagraphRowState extends State<_ParagraphRow> {
       final fontSize = baseStyle.fontSize ?? _kBodyFontSize;
       final lineHeight = fontSize * (baseStyle.height ?? _kBodyLineHeight);
       final triggerLayout = _computeHoverTriggerLayout(
-        horizontalMargin: widget.horizontalMargin,
+        horizontalMargin: effectiveRightMargin,
         lineHeight: lineHeight,
       );
-      final bookmarkStart = widget.horizontalMargin > 0
-          ? math.max(2.0, widget.horizontalMargin - 18.0)
+      final bookmarkStart = effectiveLeftMargin > 0
+          ? math.max(2.0, effectiveLeftMargin - 18.0)
           : -18.0;
       rowContent = Stack(
         clipBehavior: Clip.none,

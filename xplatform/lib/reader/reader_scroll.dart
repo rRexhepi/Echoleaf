@@ -545,15 +545,23 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     return data;
   }
 
-  /// Resolves centered single-column padding and width from shared
-  /// [_ReaderPageMetrics] + [computePageColumnGeometry]. Scroll mode stays
-  /// single-column (~65-char cap) even on spread-eligible wide screens.
-  ({double horizontalPadding, double contentWidth, double viewportHeight})
+  /// Resolves single-column padding and width from shared [_ReaderPageMetrics]
+  /// + [computePageColumnGeometry]. Scroll mode stays single-column (~65-char
+  /// cap) and keeps lines clear of any vertical fold.
+  ({
+    double horizontalPadding,
+    double leftPadding,
+    double rightPadding,
+    double contentWidth,
+    double viewportHeight,
+  })
       _resolveScrollColumn(_ReaderPageMetrics metrics) {
     final vh = metrics.viewportHeight.toDouble();
     if (!metrics.spread) {
       return (
         horizontalPadding: metrics.horizontalPadding,
+        leftPadding: metrics.leftPadding,
+        rightPadding: metrics.rightPadding,
         contentWidth: metrics.contentWidth,
         viewportHeight: vh,
       );
@@ -565,9 +573,12 @@ extension _ReaderScreenScroll on _ReaderScreenState {
       marginFraction: activeReaderSettings.value.margins.fraction,
       avgCharWidth: metrics.avgCharWidth,
       caretMargin: _CachedParagraphLayout._kRenderEditableCaretMargin,
+      verticalFolds: metrics.verticalFolds,
     );
     return (
       horizontalPadding: column.horizontalPadding,
+      leftPadding: column.leftPadding,
+      rightPadding: column.rightPadding,
       contentWidth: column.contentWidth,
       viewportHeight: vh,
     );
@@ -772,7 +783,8 @@ extension _ReaderScreenScroll on _ReaderScreenState {
             segIdx: segIdx,
             palette: palette,
             metrics: metrics,
-            horizontalPadding: column.horizontalPadding,
+            leftPadding: column.leftPadding,
+            rightPadding: column.rightPadding,
             viewportHeight: column.viewportHeight,
           )
         : _buildContinuousChapterScrollView(
@@ -782,6 +794,8 @@ extension _ReaderScreenScroll on _ReaderScreenState {
             palette: palette,
             metrics: metrics,
             horizontalPadding: column.horizontalPadding,
+            leftPadding: column.leftPadding,
+            rightPadding: column.rightPadding,
             viewportHeight: column.viewportHeight,
           );
 
@@ -863,7 +877,8 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     required int segIdx,
     required ReaderPalette palette,
     required _ReaderPageMetrics metrics,
-    required double horizontalPadding,
+    required double leftPadding,
+    required double rightPadding,
     required double viewportHeight,
   }) {
     return ScrollConfiguration(
@@ -892,7 +907,8 @@ extension _ReaderScreenScroll on _ReaderScreenState {
                 context,
                 segIdx: segIdx,
                 palette: palette,
-                horizontalPadding: horizontalPadding,
+                leftPadding: leftPadding,
+                rightPadding: rightPadding,
                 viewportHeight: viewportHeight,
                 bottomReservedInset: metrics.bottomReservedInset,
               ),
@@ -910,6 +926,8 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     required ReaderPalette palette,
     required _ReaderPageMetrics metrics,
     required double horizontalPadding,
+    required double leftPadding,
+    required double rightPadding,
     required double viewportHeight,
   }) {
     final seg = _book.segments[segIdx];
@@ -934,9 +952,9 @@ extension _ReaderScreenScroll on _ReaderScreenState {
       if (openingLayout != null && linearIdx == 0) {
         return Padding(
           padding: EdgeInsets.fromLTRB(
-            horizontalPadding,
+            leftPadding,
             metrics.topPadding,
-            horizontalPadding,
+            rightPadding,
             0,
           ),
           child: _ChapterOpeningHeader(
@@ -952,7 +970,8 @@ extension _ReaderScreenScroll on _ReaderScreenState {
           ctx,
           segIdx: segIdx,
           palette: palette,
-          horizontalPadding: horizontalPadding,
+          leftPadding: leftPadding,
+          rightPadding: rightPadding,
           viewportHeight: viewportHeight,
           bottomReservedInset: metrics.bottomReservedInset,
         );
@@ -980,6 +999,8 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         isContinuationEnd: false,
         isLast: bodyIdx == segData.bodyParagraphs.length - 1,
         horizontalMargin: horizontalPadding,
+        leftMargin: leftPadding,
+        rightMargin: rightPadding,
         onMenu: (globalPos) => _onParagraphLongPress(segIdx, item, globalPos),
         onDirectAction: (action) => _applyParagraphAction(segIdx, item, action),
         onTap: () {
@@ -1046,7 +1067,8 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     BuildContext context, {
     required int segIdx,
     required ReaderPalette palette,
-    required double horizontalPadding,
+    required double leftPadding,
+    required double rightPadding,
     required double viewportHeight,
     double bottomReservedInset = 0.0,
   }) {
@@ -1058,9 +1080,9 @@ extension _ReaderScreenScroll on _ReaderScreenState {
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
-        horizontalPadding,
+        leftPadding,
         28,
-        horizontalPadding,
+        rightPadding,
         bottomBreathing,
       ),
       child: Column(

@@ -8,6 +8,52 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_shaders/flutter_shaders.dart';
 
 import 'page_turn_mode.dart';
+import 'reader_layout.dart' show alignSpreadAnchor;
+
+/// Explicit horizontal leaf placement for spread mode in [CurlPageView]-local
+/// coordinates. Supports unequal leaf widths and physical fold/hinge gaps
+/// without placing either leaf across the fold.
+@immutable
+class CurlSpreadGeometry {
+  const CurlSpreadGeometry({
+    required this.leftStart,
+    required this.leftWidth,
+    required this.rightStart,
+    required this.rightWidth,
+  });
+
+  final double leftStart;
+  final double leftWidth;
+  final double rightStart;
+  final double rightWidth;
+
+  double get leftEnd => leftStart + leftWidth;
+  double get rightEnd => rightStart + rightWidth;
+
+  Rect rectForSide(LeafSide side, double height) {
+    switch (side) {
+      case LeafSide.left:
+        return Rect.fromLTWH(leftStart, 0, leftWidth, height);
+      case LeafSide.right:
+        return Rect.fromLTWH(rightStart, 0, rightWidth, height);
+      case LeafSide.single:
+        return Rect.fromLTWH(0, 0, rightEnd, height);
+    }
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CurlSpreadGeometry &&
+          other.leftStart == leftStart &&
+          other.leftWidth == leftWidth &&
+          other.rightStart == rightStart &&
+          other.rightWidth == rightWidth;
+
+  @override
+  int get hashCode =>
+      Object.hash(leftStart, leftWidth, rightStart, rightWidth);
+}
 
 // Velocity threshold (logical px/s) that lets a quick flick commit or cancel
 // a drag even before crossing [CurlPageView.commitThreshold].
@@ -130,6 +176,8 @@ class CurlPageView extends StatefulWidget {
     this.onUserTurnInteraction,
     this.spread = false,
     this.spreadGutter,
+    this.spreadGeometry,
+    this.spreadParity = 0,
     this.commitThreshold = 0.35,
     this.commitDuration = const Duration(milliseconds: 360),
     this.slideDuration = const Duration(milliseconds: 260),
@@ -182,6 +230,15 @@ class CurlPageView extends StatefulWidget {
 
   /// Optional separator widget shown between the two pages in spread mode.
   final Widget? spreadGutter;
+
+  /// Optional explicit horizontal bounds for the left and right spread leaves
+  /// (e.g. split at an off-center fold or thick hinge). When `null`, leaves
+  /// split symmetrically at half the viewport width.
+  final CurlSpreadGeometry? spreadGeometry;
+
+  /// Anchor parity in spread mode (`0` for `(0,1),(2,3)...`; `1` for
+  /// `(1,2),(3,4)...` when unfolding places an even page on the right leaf).
+  final int spreadParity;
 
   /// Drag travel as a fraction of the page width that the user must cross
   /// before release commits to the next/previous page (unless flicked).
@@ -276,6 +333,8 @@ class _CurlPageViewState extends State<CurlPageView>
     }
     if (old.pageTurnMode != widget.pageTurnMode ||
         old.spread != widget.spread ||
+        old.spreadGeometry != widget.spreadGeometry ||
+        old.spreadParity != widget.spreadParity ||
         (old.swipeEnabled && !widget.swipeEnabled && _isDragging)) {
       _resetTransientState();
     }
@@ -297,16 +356,28 @@ class _CurlPageViewState extends State<CurlPageView>
 
   int get _step => widget.spread ? 2 : 1;
 
-  int _alignPage(int page) => widget.spread ? page & ~1 : page;
+  int _alignPage(int page) =>
+      widget.spread ? alignSpreadAnchor(page, widget.spreadParity) : page;
 
   int get _currentPage => _alignPage(widget.controller._page);
 
   bool _hasPage(int idx) => idx >= 0 && idx < widget.pageCount;
 
-  int _adjacentTarget(CurlDirection dir) =>
-      dir == CurlDirection.forward ? _currentPage + _step : _currentPage - _step;
+  int _adjacentTarget(CurlDirection dir) {
+    if (dir == CurlDirection.forward) {
+      return _currentPage + _step;
+    }
+    final raw = _currentPage - _step;
+    if (widget.spread && _currentPage > 0 && raw < 0) {
+      return 0;
+    }
+    return raw;
+  }
 
-  bool _canTurn(CurlDirection dir) => _hasPage(_adjacentTarget(dir));
+  bool _canTurn(CurlDirection dir) {
+    final target = _adjacentTarget(dir);
+    return target != _currentPage && _hasPage(target);
+  }
 
   /// Page revealed underneath the curling leaf — i.e. what the bottom
   /// layer should show on the flipping side.
@@ -590,16 +661,28 @@ class _CurlPageViewState extends State<CurlPageView>
     }
   }
 
-  // Card rect for a leaf at [side] in viewport coords. Right-side
-  // leaves anchor at x=_leafWidth, everything else at x=0.
+  Rect _leafRectForSide(LeafSide side) {
+    if (!widget.spread || side == LeafSide.single) {
+      return Rect.fromLTWH(0, 0, _viewportWidth, _leafHeight);
+    }
+    final geo = widget.spreadGeometry;
+    if (geo != null) {
+      return geo.rectForSide(side, _leafHeight);
+    }
+    return side == LeafSide.right
+        ? Rect.fromLTWH(_leafWidth, 0, _viewportWidth - _leafWidth, _leafHeight)
+        : Rect.fromLTWH(0, 0, _leafWidth, _leafHeight);
+  }
+
+  // Card rect for a leaf at [side] in viewport coords.
   Rect _cardRectForSide(LeafSide side) {
     final p = _effectivePageInsets(side);
-    final leafX = side == LeafSide.right ? _leafWidth : 0.0;
+    final leaf = _leafRectForSide(side);
     return Rect.fromLTRB(
-      leafX + p.left,
+      leaf.left + p.left,
       p.top,
-      leafX + _leafWidth - p.right,
-      _leafHeight - p.bottom,
+      leaf.right - p.right,
+      leaf.bottom - p.bottom,
     );
   }
 
@@ -609,11 +692,6 @@ class _CurlPageViewState extends State<CurlPageView>
     return _activeDirection == CurlDirection.forward
         ? LeafSide.right
         : LeafSide.left;
-  }
-
-  LeafSide _sideForIdx(int idx) {
-    if (!widget.spread) return LeafSide.single;
-    return idx.isEven ? LeafSide.left : LeafSide.right;
   }
 
   // Card rect of the flipping leaf; feeds the shader's container uniform.
@@ -741,8 +819,9 @@ class _CurlPageViewState extends State<CurlPageView>
     final edge = _viewportWidth * widget.edgeTapFraction;
     final base = _effectiveCurrentPage;
     if (x < edge) {
-      final target = base - _step;
-      if (_hasPage(target)) {
+      final rawTarget = base - _step;
+      final target = (widget.spread && base > 0 && rawTarget < 0) ? 0 : rawTarget;
+      if (target != base && _hasPage(target)) {
         _animateTo(target, fromUser: true);
         return;
       }
@@ -1096,21 +1175,23 @@ class _CurlPageViewState extends State<CurlPageView>
     if (!widget.spread) {
       return _buildIndexedCard(baseIdx, LeafSide.single);
     }
-    final leftIdx = baseIdx & ~1;
+    final leftIdx = _alignPage(baseIdx);
     final rightIdx = leftIdx + 1;
+    final leftRect = _leafRectForSide(LeafSide.left);
+    final rightRect = _leafRectForSide(LeafSide.right);
     return Stack(
       fit: StackFit.expand,
       children: [
         Positioned.fromRect(
           key: ValueKey('slide-leaf-$leftIdx'),
-          rect: Rect.fromLTWH(0, 0, _leafWidth, _leafHeight),
+          rect: leftRect,
           child: _hasPage(leftIdx)
               ? _buildIndexedCard(leftIdx, LeafSide.left)
               : const SizedBox.shrink(),
         ),
         Positioned.fromRect(
           key: ValueKey('slide-leaf-$rightIdx'),
-          rect: Rect.fromLTWH(_leafWidth, 0, _leafWidth, _leafHeight),
+          rect: rightRect,
           child: _hasPage(rightIdx)
               ? _buildIndexedCard(rightIdx, LeafSide.right)
               : const SizedBox.shrink(),
@@ -1166,19 +1247,21 @@ class _CurlPageViewState extends State<CurlPageView>
           ),
         ];
       }
-      final leftIdx = page & ~1;
+      final leftIdx = _alignPage(page);
       final rightIdx = leftIdx + 1;
+      final leftRect = _leafRectForSide(LeafSide.left);
+      final rightRect = _leafRectForSide(LeafSide.right);
       return [
         Positioned.fromRect(
           key: ValueKey('page-slot-$leftIdx'),
-          rect: Rect.fromLTWH(0, 0, _leafWidth, _leafHeight),
+          rect: leftRect,
           child: _hasPage(leftIdx)
               ? _buildIndexedCard(leftIdx, LeafSide.left)
               : const SizedBox.shrink(),
         ),
         Positioned.fromRect(
           key: ValueKey('page-slot-$rightIdx'),
-          rect: Rect.fromLTWH(_leafWidth, 0, _leafWidth, _leafHeight),
+          rect: rightRect,
           child: _hasPage(rightIdx)
               ? _buildIndexedCard(rightIdx, LeafSide.right)
               : const SizedBox.shrink(),
@@ -1198,42 +1281,35 @@ class _CurlPageViewState extends State<CurlPageView>
       ];
     }
 
-    final leftIdx = page & ~1;
+    final leftIdx = _alignPage(page);
     final rightIdx = leftIdx + 1;
 
-    final flippingIdx = dir == CurlDirection.backward ? leftIdx : rightIdx;
-    final staticIdx = dir == CurlDirection.backward ? rightIdx : leftIdx;
+    final isBackward = dir == CurlDirection.backward;
+    final flippingIdx = isBackward ? leftIdx : rightIdx;
+    final staticIdx = isBackward ? rightIdx : leftIdx;
+    final flippingSide = isBackward ? LeafSide.left : LeafSide.right;
+    final staticSide = isBackward ? LeafSide.right : LeafSide.left;
 
     return [
       Positioned.fromRect(
-        rect: Rect.fromLTWH(
-          _sideForIdx(staticIdx) == LeafSide.right ? _leafWidth : 0,
-          0,
-          _leafWidth,
-          _leafHeight,
-        ),
+        rect: _leafRectForSide(staticSide),
         child: _hasPage(staticIdx)
             ? _hostedPage(
                 staticIdx,
                 key: ValueKey('static-$staticIdx'),
                 captureKey: _boundaryKeyFor(staticIdx),
-                side: _sideForIdx(staticIdx),
+                side: staticSide,
               )
             : const SizedBox.shrink(),
       ),
       Positioned.fromRect(
-        rect: Rect.fromLTWH(
-          _sideForIdx(flippingIdx) == LeafSide.right ? _leafWidth : 0,
-          0,
-          _leafWidth,
-          _leafHeight,
-        ),
+        rect: _leafRectForSide(flippingSide),
         child: _hasPage(flippingIdx)
             ? _hostedPage(
                 flippingIdx,
                 key: _flippingKey,
                 captureKey: _boundaryKeyFor(flippingIdx),
-                side: _sideForIdx(flippingIdx),
+                side: flippingSide,
               )
             : const SizedBox.shrink(),
       ),
@@ -1297,19 +1373,16 @@ class _CurlPageViewState extends State<CurlPageView>
     if (dir == null || _flippingSnapshot == null) return const [];
     final idx = _revealedPage;
     if (idx == null || !_hasPage(idx)) return const [];
-    final side = _sideForIdx(idx);
+    final side = !widget.spread
+        ? LeafSide.single
+        : (dir == CurlDirection.forward ? LeafSide.right : LeafSide.left);
     final revealCard = _buildUnkeyedCard(idx, side);
     if (!widget.spread) {
       return [Positioned.fill(child: revealCard)];
     }
     return [
       Positioned.fromRect(
-        rect: Rect.fromLTWH(
-          side == LeafSide.right ? _leafWidth : 0,
-          0,
-          _leafWidth,
-          _leafHeight,
-        ),
+        rect: _leafRectForSide(side),
         child: revealCard,
       ),
     ];
@@ -1321,8 +1394,9 @@ class _CurlPageViewState extends State<CurlPageView>
   // (Opacity(0) would short-circuit paint and leave the snapshot empty).
   List<Widget> _buildHiddenBackLeafLayer() {
     final backIdx = _backOfLeafPage;
-    if (backIdx == null || !_hasPage(backIdx)) return const [];
-    final side = _sideForIdx(backIdx);
+    final dir = _activeDirection;
+    if (backIdx == null || dir == null || !_hasPage(backIdx)) return const [];
+    final side = dir == CurlDirection.forward ? LeafSide.left : LeafSide.right;
     return [
       Positioned.fromRect(
         rect: _cardRectForSide(side),

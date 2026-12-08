@@ -22,6 +22,7 @@ const kReaderFontPref = 'inkandecho.reader.font';
 const kReaderSizePref = 'inkandecho.reader.size';
 const kReaderLineSpacingPref = 'inkandecho.reader.lineSpacing';
 const kReaderMarginsPref = 'inkandecho.reader.margins';
+const kReaderTwoPagesPref = 'inkandecho.reader.twoPages';
 const kReaderJustifyPref = 'inkandecho.reader.justify';
 const kReaderIndentPref = 'inkandecho.reader.indent';
 const kReaderScrollPref = 'inkandecho.reader.scroll';
@@ -228,6 +229,38 @@ enum ReaderMargins {
   static ReaderMargins? tryParse(String? raw) {
     if (raw == null) return null;
     for (final value in ReaderMargins.values) {
+      if (value.name == raw) return value;
+    }
+    return null;
+  }
+}
+
+/// User preference for two-page spread mode (matches Apple Brief 36 "Two pages").
+///
+/// - [auto]: spreads on vertical folds (unfolded Fold, book posture) and wide
+///   desktop/tablet viewports (preserving existing desktop/tablet behavior).
+/// - [always]: enables a two-page spread whenever viewport width and height can
+///   sustain two readable leaves.
+/// - [never]: stays single-column (on foldables, pairs with a companion pane).
+enum ReaderTwoPagesMode {
+  auto,
+  always,
+  never;
+
+  String get label {
+    switch (this) {
+      case ReaderTwoPagesMode.auto:
+        return 'Auto';
+      case ReaderTwoPagesMode.always:
+        return 'Always';
+      case ReaderTwoPagesMode.never:
+        return 'Never';
+    }
+  }
+
+  static ReaderTwoPagesMode? tryParse(String? raw) {
+    if (raw == null) return null;
+    for (final value in ReaderTwoPagesMode.values) {
       if (value.name == raw) return value;
     }
     return null;
@@ -863,6 +896,7 @@ class ReaderSettings {
 
   final double lineSpacing;
   final ReaderMargins margins;
+  final ReaderTwoPagesMode twoPages;
   final bool justify;
   final bool indent;
   final bool scroll;
@@ -875,6 +909,7 @@ class ReaderSettings {
     this.size,
     this.lineSpacing = defaultLineSpacing,
     this.margins = ReaderMargins.normal,
+    this.twoPages = ReaderTwoPagesMode.auto,
     this.justify = false,
     this.indent = true,
     this.scroll = false,
@@ -934,6 +969,7 @@ class ReaderSettings {
     bool clearSize = false,
     double? lineSpacing,
     ReaderMargins? margins,
+    ReaderTwoPagesMode? twoPages,
     bool? justify,
     bool? indent,
     bool? scroll,
@@ -948,6 +984,7 @@ class ReaderSettings {
           ? normalizeLineSpacing(lineSpacing)
           : this.lineSpacing,
       margins: margins ?? this.margins,
+      twoPages: twoPages ?? this.twoPages,
       justify: justify ?? this.justify,
       indent: indent ?? this.indent,
       scroll: scroll ?? this.scroll,
@@ -965,6 +1002,7 @@ class ReaderSettings {
           size == other.size &&
           lineSpacing == other.lineSpacing &&
           margins == other.margins &&
+          twoPages == other.twoPages &&
           justify == other.justify &&
           indent == other.indent &&
           scroll == other.scroll &&
@@ -978,6 +1016,7 @@ class ReaderSettings {
         size,
         lineSpacing,
         margins,
+        twoPages,
         justify,
         indent,
         scroll,
@@ -988,7 +1027,7 @@ class ReaderSettings {
   String toString() =>
       'ReaderSettings(theme: ${theme.name}, customColors: ${_savedCustomColors?.toStorageString() ?? 'unset'}, '
       'font: ${font.name}, size: $size, lineSpacing: $lineSpacing, '
-      'margins: ${margins.name}, justify: $justify, indent: $indent, '
+      'margins: ${margins.name}, twoPages: ${twoPages.name}, justify: $justify, indent: $indent, '
       'scroll: $scroll, dropCap: $dropCap)';
 }
 
@@ -1149,6 +1188,9 @@ ReaderSettings loadReaderSettings(SharedPreferences? prefs) {
   final margins =
       ReaderMargins.tryParse(_readString(prefs, kReaderMarginsPref)) ??
       ReaderMargins.normal;
+  final twoPages =
+      ReaderTwoPagesMode.tryParse(_readString(prefs, kReaderTwoPagesPref)) ??
+      ReaderTwoPagesMode.auto;
   final justify = _readBool(prefs, kReaderJustifyPref) ?? false;
   final indent = _readBool(prefs, kReaderIndentPref) ?? true;
   final scroll = _readBool(prefs, kReaderScrollPref) ?? false;
@@ -1161,6 +1203,7 @@ ReaderSettings loadReaderSettings(SharedPreferences? prefs) {
     size: size,
     lineSpacing: lineSpacing,
     margins: margins,
+    twoPages: twoPages,
     justify: justify,
     indent: indent,
     scroll: scroll,
@@ -1198,6 +1241,7 @@ Future<void> saveReaderSettings(
     ReaderSettings.normalizeLineSpacing(settings.lineSpacing),
   );
   await prefs.setString(kReaderMarginsPref, settings.margins.name);
+  await prefs.setString(kReaderTwoPagesPref, settings.twoPages.name);
   await prefs.setBool(kReaderJustifyPref, settings.justify);
   await prefs.setBool(kReaderIndentPref, settings.indent);
   await prefs.setBool(kReaderScrollPref, settings.scroll);
