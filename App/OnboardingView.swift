@@ -15,17 +15,22 @@ struct OnboardingView: View {
     private let totalPages = 4
 
     var body: some View {
-        VStack(spacing: 0) {
-            TabView(selection: $page) {
-                welcome.tag(0)
-                howItWorks.tag(1)
-                privacy.tag(2)
-                ready.tag(3)
-            }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        GeometryReader { geometry in
+            let division = SurfaceDivisionLayout(geometry: geometry)
+            let layout = division.map { AnyLayout($0) } ?? AnyLayout(VStackLayout(spacing: 0))
+            layout {
+                TabView(selection: $page) {
+                    onboardingPage(welcome).tag(0)
+                    onboardingPage(howItWorks).tag(1)
+                    onboardingPage(privacy).tag(2)
+                    onboardingPage(ready).tag(3)
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
 
-            footer
+                footer
+            }
         }
         .background(theme.canvas.ignoresSafeArea())
         .appPresentationSurface(theme)
@@ -33,6 +38,16 @@ struct OnboardingView: View {
     }
 
     // MARK: - Screens
+
+    private func onboardingPage<Content: View>(_ content: Content) -> some View {
+        GeometryReader { geometry in
+            ScrollView {
+                content
+                    .frame(maxWidth: 540, minHeight: geometry.size.height)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+    }
 
     private var welcome: some View {
         VStack(spacing: 32) {
@@ -136,6 +151,8 @@ struct OnboardingView: View {
                     .padding(.vertical, 12)
                     .background(theme.accent)
                     .clipShape(Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .padding(.top, 12)
@@ -204,55 +221,73 @@ struct OnboardingView: View {
     }
 
     private var footer: some View {
-        HStack {
-            HStack(spacing: 6) {
-                ForEach(0..<totalPages, id: \.self) { idx in
-                    Circle()
-                        .fill(idx == page ? theme.accent : theme.hairlineStrong)
-                        .frame(width: 6, height: 6)
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                pageIndicator
+                Spacer(minLength: 8)
+                footerButtons
             }
-            Spacer()
-            HStack(spacing: 8) {
-                if page > 0 {
-                    Button {
-                        withAnimation { page -= 1 }
-                    } label: {
-                        Text("Back")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(theme.inkSoft)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(theme.canvasCool)
-                            .overlay(
-                                Capsule().stroke(theme.hairline, lineWidth: 1)
-                            )
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-                Button {
-                    if page < totalPages - 1 {
-                        withAnimation { page += 1 }
-                    } else {
-                        onFinish()
-                    }
-                } label: {
-                    Text(page < totalPages - 1 ? "Continue" : "Import a book")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(theme.onAccent)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(theme.accent)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
+            VStack(spacing: 8) {
+                pageIndicator
+                footerButtons
             }
         }
         .padding(.horizontal, 24)
-        .padding(.vertical, 16)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 540)
+        .frame(maxWidth: .infinity)
         .background(theme.canvasCool)
         .overlay(Rectangle().fill(theme.hairline).frame(height: 1), alignment: .top)
+    }
+
+    private var pageIndicator: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<totalPages, id: \.self) { idx in
+                Circle()
+                    .fill(idx == page ? theme.accent : theme.hairlineStrong)
+                    .frame(width: 6, height: 6)
+            }
+        }
+    }
+
+    private var footerButtons: some View {
+        HStack(spacing: 8) {
+            if page > 0 {
+                Button {
+                    withAnimation { page -= 1 }
+                } label: {
+                    Text("Back")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(theme.inkSoft)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(theme.canvasCool)
+                        .overlay(Capsule().stroke(theme.hairline, lineWidth: 1))
+                        .clipShape(Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            Button {
+                if page < totalPages - 1 {
+                    withAnimation { page += 1 }
+                } else {
+                    onFinish()
+                }
+            } label: {
+                Text(page < totalPages - 1 ? "Continue" : "Import a book")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.onAccent)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(theme.accent)
+                    .clipShape(Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
     }
 }
 #endif

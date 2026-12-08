@@ -137,8 +137,7 @@ struct SettingsView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let showsSplit = UIDevice.current.userInterfaceIdiom != .phone
-                && horizontalSizeClass == .regular
+            let showsSplit = horizontalSizeClass == .regular
                 && geometry.size.width >= 700
             ZStack {
                 if showsSplit {

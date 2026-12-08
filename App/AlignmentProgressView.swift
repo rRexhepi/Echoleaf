@@ -9,45 +9,71 @@ struct AlignmentProgressView: View {
     @Environment(\.modelContext) private var modelContext
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Image(systemName: "waveform")
-                    .font(.title2)
-                    .foregroundStyle(palette.accent)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Aligning audiobook")
-                        .font(.system(.largeTitle, design: .serif))
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityFocused($titleFocused)
-                        .accessibilityIdentifier("alignment.progress")
-                    if let title = alignment.currentBookTitle {
-                        Text(title).foregroundStyle(palette.muted)
+        GeometryReader { geometry in
+            let division = SurfaceDivisionLayout(geometry: geometry)
+            let layout = division.map { AnyLayout($0) } ?? AnyLayout(VStackLayout())
+            layout {
+                scrollPane {
+                    VStack(alignment: .leading, spacing: 20) {
+                        status
+                        if division == nil { actionGroup }
                     }
                 }
-                palette.line.frame(height: 1).accessibilityHidden(true)
-                progress
-                if alignment.lowMatchWarning != nil {
-                    Label(
-                        "Very few matches so far. Check that this audiobook matches the book.",
-                        systemImage: "exclamationmark.triangle"
-                    )
-                    .font(.callout)
-                    .foregroundStyle(palette.ink)
-                }
-                ViewThatFits {
-                    HStack(spacing: 16) { actions }
-                    VStack(alignment: .leading, spacing: 12) { actions }
+                if division != nil {
+                    scrollPane { actionGroup }
                 }
             }
-            .frame(maxWidth: 460, alignment: .leading)
-            .padding(24)
-            .frame(maxWidth: .infinity)
         }
-        .defaultScrollAnchor(.center)
         .background(palette.paper.ignoresSafeArea())
         .readerAppearance(palette)
         .onAppear { titleFocused = true }
+    }
+
+    private var status: some View {
+        Group {
+            Image(systemName: "waveform")
+                .font(.title2)
+                .foregroundStyle(palette.accent)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Aligning audiobook")
+                    .font(.system(.largeTitle, design: .serif))
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityFocused($titleFocused)
+                    .accessibilityIdentifier("alignment.progress")
+                if let title = alignment.currentBookTitle {
+                    Text(title).foregroundStyle(palette.muted)
+                }
+            }
+            palette.line.frame(height: 1).accessibilityHidden(true)
+            progress
+            if alignment.lowMatchWarning != nil {
+                Label(
+                    "Very few matches so far. Check that this audiobook matches the book.",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(.callout)
+                .foregroundStyle(palette.ink)
+            }
+        }
+    }
+
+    private var actionGroup: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) { actions }
+            VStack(alignment: .leading, spacing: 12) { actions }
+        }
+    }
+
+    private func scrollPane<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            content()
+                .frame(maxWidth: 460, alignment: .leading)
+                .padding(24)
+                .frame(maxWidth: .infinity)
+        }
+        .defaultScrollAnchor(.center)
+        .clipped()
     }
 
     private var progress: some View {
@@ -133,8 +159,9 @@ struct AlignmentResultBanner: View {
             .accessibilityIdentifier(isBackup ? "syncBackup.result" : "alignment.result")
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
-                    .padding(8)
                     .foregroundStyle(palette.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isBackup ? "Dismiss sync backup result" : "Dismiss alignment result")
