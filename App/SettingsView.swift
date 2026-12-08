@@ -254,7 +254,11 @@ struct SettingsView: View {
         Form {
             switch folder {
             case .appearance: appearance
-            case .reading: reading
+            case .reading:
+                reading
+                #if os(iOS) && !targetEnvironment(macCatalyst)
+                if #available(iOS 27.1, *) { DuoCoverSettings() }
+                #endif
             case .audio: readAlongAndAudio
             case .support: support
             case .about: about

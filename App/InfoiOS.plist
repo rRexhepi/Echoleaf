@@ -90,6 +90,8 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Echoleaf uses the camera only so it can show your book's cover on the outside screen of iPhone Duo. Nothing is recorded or saved.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Rexhep Rexhepi</string>
 	<key>UIAppFonts</key>

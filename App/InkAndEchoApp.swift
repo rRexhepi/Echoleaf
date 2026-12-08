@@ -67,6 +67,12 @@ struct InkAndEchoApp: App {
     private var librarySceneContent: some View {
         #if targetEnvironment(macCatalyst)
         MacFileOpenWindow { libraryContent }
+        #elseif os(iOS)
+        if #available(iOS 27.1, *) {
+            DuoCoverScene(content: libraryContent)
+        } else {
+            libraryContent
+        }
         #else
         libraryContent
         #endif
