@@ -2,6 +2,67 @@ import Foundation
 import Testing
 @testable import InkAndEchoCore
 
+@Test func spreadTurnsExposeTheBackAndNextPageOfOneLeaf() throws {
+    let pairing = ReaderPagePairing()
+    let forward = try #require(ReaderLeafTurn(spread: 0, forward: true, pairing: pairing, pageCount: 5))
+    #expect(forward.source == .right)
+    #expect(forward.frontPage == 1)
+    #expect(forward.backPage == 2)
+    #expect(forward.revealedPage == 3)
+    #expect(forward.landingPage == 2)
+
+    let reverse = try #require(ReaderLeafTurn(spread: 1, forward: false, pairing: pairing, pageCount: 5))
+    #expect(reverse.source == .left)
+    #expect(reverse.frontPage == forward.backPage)
+    #expect(reverse.backPage == forward.frontPage)
+    #expect(reverse.revealedPage == 0)
+    #expect(reverse.landingPage == 0)
+
+    let last = try #require(ReaderLeafTurn(spread: 1, forward: true, pairing: pairing, pageCount: 5))
+    #expect(last.backPage == 4)
+    #expect(last.revealedPage == 5) // Trailing filler stays on the right.
+    #expect(ReaderLeafTurn(spread: 2, forward: true, pairing: pairing, pageCount: 5) == nil)
+    #expect(ReaderLeafTurn(spread: 0, forward: false, pairing: pairing, pageCount: 5) == nil)
+}
+
+@Test func spreadTurnsKeepTheShiftedUnfoldPairingAndLeadingFiller() throws {
+    let pairing = ReaderPagePairing(rightPage: 0)
+    let forward = try #require(ReaderLeafTurn(spread: 0, forward: true, pairing: pairing, pageCount: 3))
+    #expect(forward.frontPage == 0)
+    #expect(forward.backPage == 1)
+    #expect(forward.revealedPage == 2)
+    #expect(forward.landingPage == 1)
+
+    let reverse = try #require(ReaderLeafTurn(spread: 1, forward: false, pairing: pairing, pageCount: 3))
+    #expect(reverse.frontPage == 1)
+    #expect(reverse.backPage == 0)
+    #expect(reverse.revealedPage == -1)
+    #expect(reverse.landingPage == 0)
+}
+
+@Test func bothLeafFacesPivotOnTheAsymmetricGutter() throws {
+    let bounds = CGRect(x: 0, y: 0, width: 900, height: 600)
+    let hinge = ReaderDivision(frame: CGRect(x: 390, y: 0, width: 24, height: 600))
+    let leaves = try #require(hinge.split(bounds))
+    let pairing = ReaderPagePairing()
+    let forward = try #require(ReaderLeafTurn(spread: 0, forward: true, pairing: pairing, pageCount: 4))
+    let reverse = try #require(ReaderLeafTurn(spread: 1, forward: false, pairing: pairing, pageCount: 4))
+
+    let start = forward.pose(progress: 0, left: leaves.first, right: leaves.second)
+    let end = forward.pose(progress: 1, left: leaves.first, right: leaves.second)
+    #expect(start.restFrame == CGRect(x: 414, y: 0, width: 486, height: 600))
+    #expect(end.restFrame == CGRect(x: 0, y: 0, width: 390, height: 600))
+    #expect(start.angle == 0 && end.angle == 0)
+    #expect(!start.showsBack && end.showsBack)
+
+    for progress in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let forwardPose = forward.pose(progress: progress, left: leaves.first, right: leaves.second)
+        let reversePose = reverse.pose(progress: progress, left: leaves.first, right: leaves.second)
+        #expect(forwardPose.pivotX == 402 && reversePose.pivotX == 402)
+        #expect(forwardPose.angle == -reversePose.angle)
+    }
+}
+
 @Test func measuredReaderReflowKeepsTheSameWordAcrossSuccessiveGeometries() throws {
     let paragraphs = [
         "The chapter opens with a short first paragraph.",

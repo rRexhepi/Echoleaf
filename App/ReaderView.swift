@@ -145,12 +145,12 @@ struct ReaderView: View {
     /// iPhone ambient mode: when true, the header + audio bar slide off so
     /// the page is the only thing on screen. Tap the page to toggle.
     @State var iosChromeHidden = true
-    /// Filled by `PageCurlReaderContainer.makeUIViewController` so the
-    /// SwiftUI tap zones can request an animated page flip (left half →
-    /// back, right half → forward). The container clears `nil` checks
-    /// before invoking, so transient nil during reconfigure is safe.
+    /// Keyboard and desktop controls use the active pager's own flip action.
     @State var iosFlipController: ((Bool) -> Bool)?
+    @State var iosLeafFlipController: ((Bool) -> Bool)?
+    @State var iosSymmetricSpreadFlipController: ((Bool) -> Bool)?
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) var readerReduceMotion
     @Environment(\.dismiss) var iosDismiss
     #endif
 
@@ -2044,7 +2044,7 @@ struct ReaderView: View {
         // about this book's pages.
         guard audioIsThisBook else { return }
         guard readAlongMode != .off, engine.state == .playing else { return }
-        guard !isRestoringProgress else { return }
+        guard !isRestoringProgress, !followState.isTurningLeaf else { return }
         if let until = followState.suspendedUntil, Date() < until { return }
         guard let aw = activeWordTracker.current,
               let segment = currentSegment else { return }
@@ -3221,6 +3221,7 @@ final class FollowState {
     /// The page the last follow-driven turn targeted; consumed by the
     /// `currentPageIndex` onChange so manual turns stay distinguishable.
     var drivenPage: Int?
+    var isTurningLeaf = false
     var scrollLines: ReaderScrollLines?
 }
 

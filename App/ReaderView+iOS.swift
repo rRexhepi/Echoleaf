@@ -227,14 +227,14 @@ extension ReaderView {
                 markReaderScrollInteraction()
                 return .ignored
             }
-            return turnPage(for: press.key) ? .handled : .ignored
+            return turnPage(for: press.key, using: iosFlipController) ? .handled : .ignored
         }
         .onKeyPress(keys: [.escape]) { press in
             guard isUnmodifiedReaderKey(press) else { return .ignored }
             return handleReaderEscape() ? .handled : .ignored
         }
         #else
-        .background { readerKeyboardShortcuts }
+        .background { readerKeyboardShortcuts(layout) }
         #endif
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Reading page")
@@ -329,66 +329,83 @@ extension ReaderView {
         #endif
     }
 
-    /// UIKit's native two-controller spine can only sit at the midpoint.
-    /// Treat the entire spread as one curl surface so the same controller
-    /// can also display an asymmetric spread, a single leaf, or a seated page.
+    /// Keep the single-page controller available across posture changes.
+    /// UIKit's two-controller curl is used when the spine is centered in
+    /// the page area. A reserved spine instead turns the physical leaf.
     private func adaptiveCurlSurface(_ layout: ReaderViewport) -> some View {
         let identity = curlIdentity
         let leaves = identity.useSpread ? layout.leaves : nil
+        let hingeLeaves = layout.spine == nil ? nil : leaves
         let pairing = readerPagePairing
         let raw = iosCurlBinding(identity: identity)
-        let spreadIndex = Binding(
-            get: { leaves == nil ? raw.wrappedValue : pairing.spread(containing: raw.wrappedValue) },
-            set: { raw.wrappedValue = leaves == nil ? $0 : max(0, pairing.firstPage(in: $0)) }
-        )
-        let count = leaves == nil ? flatTotalPages : pairing.spreadCount(pageCount: flatTotalPages)
         let version = ReaderCurlContentVersion(
             identity: identity, leaves: leaves, singleLeaf: layout.singleLeaf, pairing: pairing
         )
         let gutter = layout.spine.map { $0.left.maxX...$0.right.minX }
-        return PageCurlReaderContainer(
-            totalPages: count,
-            currentIndex: spreadIndex,
-            useSpread: false,
-            paperColor: UIColor(readerPalette.paper),
-            pageBuilder: { index in
-                if let leaves {
-                    let left = pairing.firstPage(in: index)
-                    return AnyView(
-                        ZStack(alignment: .topLeading) {
-                            readerPalette.paper
-                            let x = leaves.left.maxX
-                            let gap = leaves.right.minX - x
-                            if gap > 0 {
-                                readerPalette.line.opacity(0.35)
-                                    .frame(width: gap, height: leaves.left.height)
-                                    .position(x: x + gap / 2, y: leaves.left.midY)
-                                    .allowsHitTesting(false)
-                                    .accessibilityHidden(true)
-                            }
-                            iosBuildPage(
-                                at: left, identity: identity, paperSide: 0,
-                                contentFrame: leaves.left.minX > 0 ? leaves.left : nil
-                            )
-                            .clippedReaderFrame(in: leaves.leftPaper)
-                            iosBuildPage(at: left + 1, identity: identity, paperSide: 1)
-                                .clippedReaderFrame(in: leaves.right)
-                        }
+        let animate = animationsEnabled && !readerReduceMotion
+        return ZStack {
+            PageCurlReaderContainer(
+                totalPages: leaves == nil ? flatTotalPages : 0,
+                currentIndex: raw,
+                useSpread: false,
+                paperColor: UIColor(readerPalette.paper),
+                pageBuilder: { index in
+                    let page = iosBuildPage(at: index, identity: identity)
+                    if let leaf = layout.singleLeaf {
+                        // A new crease took effect before its measured spread did.
+                        return AnyView(page.clippedReaderFrame(in: leaf))
+                    }
+                    return page
+                },
+                fillerBuilder: { _ in AnyView(readerPalette.paper.accessibilityHidden(true)) },
+                flipController: $iosFlipController,
+                animationsEnabled: animate,
+                contentVersion: version,
+                protectedHorizontalRange: layout.page.minX == 0 ? gutter : nil
+            )
+            .opacity(leaves == nil ? 1 : 0)
+            .allowsHitTesting(leaves == nil)
+            .accessibilityHidden(leaves != nil)
+
+            ReaderLeafPager(
+                version: version, leaves: hingeLeaves, totalPages: flatTotalPages,
+                currentIndex: raw, flipController: $iosLeafFlipController,
+                paperColor: UIColor(readerPalette.paper), gutterColor: UIColor(readerPalette.line.opacity(0.35)),
+                animationsEnabled: animate,
+                page: { index, side in
+                    let leftContent = side == .left ? hingeLeaves?.left : nil
+                    return iosBuildPage(
+                        at: index, identity: identity, paperSide: side == .left ? 0 : 1,
+                        contentFrame: leftContent.flatMap { $0.minX > 0 ? $0 : nil }
                     )
-                }
-                let page = iosBuildPage(at: index, identity: identity)
-                if let leaf = layout.singleLeaf {
-                    // A new crease took effect before its measured spread did.
-                    return AnyView(page.clippedReaderFrame(in: leaf))
-                }
-                return page
-            },
-            fillerBuilder: { _ in AnyView(readerPalette.paper.accessibilityHidden(true)) },
-            flipController: $iosFlipController,
-            animationsEnabled: animationsEnabled,
-            contentVersion: version,
-            protectedHorizontalRange: layout.page.minX == 0 ? gutter : nil
-        )
+                },
+                manualTurnChanged: { followState.isTurningLeaf = $0 }
+            )
+            .opacity(hingeLeaves != nil ? 1 : 0)
+            .allowsHitTesting(hingeLeaves != nil)
+            .accessibilityHidden(hingeLeaves == nil)
+
+            if leaves != nil, hingeLeaves == nil {
+                // The native mid-spine controller indexes display slots in
+                // pairs starting at zero, including a possible leading filler.
+                let first = pairing.firstPage(in: 0)
+                let slots = Binding(
+                    get: { raw.wrappedValue - first },
+                    set: { raw.wrappedValue = max(0, $0 + first) }
+                )
+                PageCurlReaderContainer(
+                    totalPages: flatTotalPages - first,
+                    currentIndex: slots,
+                    useSpread: true,
+                    paperColor: UIColor(readerPalette.paper),
+                    pageBuilder: { iosBuildPage(at: $0 + first, identity: identity, paperSide: $0) },
+                    fillerBuilder: { AnyView(readerPaper(at: $0, useSpread: true)) },
+                    flipController: $iosSymmetricSpreadFlipController,
+                    animationsEnabled: animate,
+                    contentVersion: version
+                )
+            }
+        }
     }
 
     private var curlIdentity: ReaderCurlIdentity {
@@ -473,9 +490,9 @@ extension ReaderView {
         }
     }
 
-    private func turnPage(for key: KeyEquivalent) -> Bool {
+    private func turnPage(for key: KeyEquivalent, using flip: ((Bool) -> Bool)?) -> Bool {
         let forward: [KeyEquivalent] = [.rightArrow, .downArrow, .pageDown, .space]
-        return iosFlipController?(forward.contains(key)) == true
+        return flip?(forward.contains(key)) == true
     }
 
     private func handleReaderEscape() -> Bool {
@@ -499,12 +516,15 @@ extension ReaderView {
     /// focus: a focused page makes iOS raise the software keyboard whenever a
     /// menu opens over it. A disabled shortcut leaves the key to the system,
     /// which scrolls the page in scrolling mode.
-    private var readerKeyboardShortcuts: some View {
-        Group {
+    private func readerKeyboardShortcuts(_ layout: ReaderViewport) -> some View {
+        let flip = readerUsesAdaptivePager && flatBoundariesUseSpread && layout.leaves != nil
+            ? (layout.spine == nil ? iosSymmetricSpreadFlipController : iosLeafFlipController)
+            : iosFlipController
+        return Group {
             ForEach(
                 [KeyEquivalent.leftArrow, .rightArrow, .upArrow, .downArrow, .pageUp, .pageDown], id: \.character
             ) { key in
-                Button("Turn page") { _ = turnPage(for: key) }
+                Button("Turn page") { _ = turnPage(for: key, using: flip) }
                     .keyboardShortcut(key, modifiers: [])
                     .disabled(readerPresentationActive || !paginated)
             }
@@ -515,7 +535,7 @@ extension ReaderView {
                 .disabled(showCustomTypographyEditorActive || (readerPresentationActive && !showTypographyPopover))
             Button("Play or pause") {
                 if canToggleReaderPlayback { audio.toggleReaderPlayback() }
-                else { _ = turnPage(for: .space) }
+                else { _ = turnPage(for: .space, using: flip) }
             }
             .keyboardShortcut(.space, modifiers: [])
             .buttonRepeatBehavior(.disabled)

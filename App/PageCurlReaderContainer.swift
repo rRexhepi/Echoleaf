@@ -32,6 +32,7 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
             navigationOrientation: .horizontal,
             options: options
         )
+        if useSpread { pvc.isDoubleSided = true }
         pvc.dataSource = context.coordinator
         pvc.delegate = context.coordinator
         // Some UIKit versions use white for the curl back face regardless

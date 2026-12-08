@@ -50,6 +50,7 @@
 		6E75038DE472E6A69D802AED /* sync-backup-annotations.inkecho-sync.json in Resources */ = {isa = PBXBuildFile; fileRef = DB9A83BFDD0F17EDC9E39C73 /* sync-backup-annotations.inkecho-sync.json */; };
 		7206520BAF3E16B93BAFA5EE /* Literata-Italic-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = F3EF3D65F84658DEBECFA4DC /* Literata-Italic-Variable.ttf */; };
 		7692D7E86E62D225F5AC52B2 /* AnnotationsListSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D6D732825890C6C364C9CCC /* AnnotationsListSheet.swift */; };
+		7762830869FB61349C2EBD4B /* ReaderLeafPager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C08FF99CB33B46AE4C62DE1 /* ReaderLeafPager.swift */; };
 		77EFCA88A949ABE58F940263 /* AtkinsonHyperlegibleNext-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 9660C39440D778B0CDA7A33E /* AtkinsonHyperlegibleNext-Variable.ttf */; };
 		79AD8477A481F21592381EDE /* PhoneWatchTransfers.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD65D61F4EDF1AEFBCC31CF0 /* PhoneWatchTransfers.swift */; };
 		7AFCCE1C7D303196D1DD1C63 /* ReaderBedsideFace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EE564E3A098C27CAEA30AEE /* ReaderBedsideFace.swift */; };
@@ -198,6 +199,7 @@
 		69C3608EC889E5E785DDFB60 /* ReaderTypographySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderTypographySheet.swift; sourceTree = "<group>"; };
 		6A9DFB6DC24420D6E9F7D75B /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		6ABD175DE7EF03A98AB0C1C6 /* WatchRemoteConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRemoteConnection.swift; sourceTree = "<group>"; };
+		6C08FF99CB33B46AE4C62DE1 /* ReaderLeafPager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderLeafPager.swift; sourceTree = "<group>"; };
 		6C23F6EE04C1596093E0F95F /* MacFileOpenRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacFileOpenRouter.swift; sourceTree = "<group>"; };
 		6CACC4D4B8B0AE62BF01D7A9 /* demo-book.epub */ = {isa = PBXFileReference; path = "demo-book.epub"; sourceTree = "<group>"; };
 		6D66AA5105FAB49C6890973B /* ParagraphRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParagraphRow.swift; sourceTree = "<group>"; };
@@ -451,6 +453,7 @@
 				40AE811C56F6735842903C0A /* ReaderCustomThemeSheet.swift */,
 				E739452425F187FF1B79ABEC /* ReaderDialog.swift */,
 				7FD280EBEC824A01124F3654 /* ReaderDuoLayout.swift */,
+				6C08FF99CB33B46AE4C62DE1 /* ReaderLeafPager.swift */,
 				0B9FCDCA9B83684969F8DC82 /* ReaderPreferences.swift */,
 				69C3608EC889E5E785DDFB60 /* ReaderTypographySheet.swift */,
 				92C483244FFA8A3AF439FA53 /* ReaderView.swift */,
@@ -801,6 +804,7 @@
 				36061CC08D76F4EAF210B6E8 /* ReaderCustomThemeSheet.swift in Sources */,
 				67416D3B43C562FF142F51C8 /* ReaderDialog.swift in Sources */,
 				2FFFCC080F91EFC5825A61DC /* ReaderDuoLayout.swift in Sources */,
+				7762830869FB61349C2EBD4B /* ReaderLeafPager.swift in Sources */,
 				DF9BD6DB0467C3B01C600113 /* ReaderPreferences.swift in Sources */,
 				87ED2358D0C5DF5E559CA729 /* ReaderTypographySheet.swift in Sources */,
 				B71DCBC65E976EFB410364FA /* ReaderView+iOS.swift in Sources */,
