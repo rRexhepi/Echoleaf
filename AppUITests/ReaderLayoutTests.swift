@@ -41,6 +41,33 @@ final class ReaderLayoutTests: XCTestCase {
         }
     }
 
+    func testParchmentTitleBarHidesScrolledText() throws {
+        try assertTitleBarHidesScrolledText(theme: "paper")
+    }
+
+    func testMidnightTitleBarHidesScrolledText() throws {
+        try assertTitleBarHidesScrolledText(theme: "midnight")
+    }
+
+    private func assertTitleBarHidesScrolledText(theme: String) throws {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            // Open a chapter in paginated mode so a clean iPad resumes on text.
+            launchReader(theme: theme)
+        }
+        launchReader(theme: theme, paginated: false)
+        let scroll = app.scrollViews.firstMatch
+        XCTAssertTrue(scroll.exists)
+        let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.67))
+        let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
+        let options = app.buttons["Reader options"]
+        XCTAssertTrue(options.isHittable)
+        capture("titlebar-\(theme)")
+        // Between the top edge and the centered title and button glyphs.
+        let area = CGRect(x: 16, y: options.frame.minY + 1, width: options.frame.minX - 16, height: 8)
+        try assertFlatStrip(area, "Page text shows through the title bar")
+    }
+
     func testPageLaysOutBesideTheNotesSidebar() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         for size in [14, 19, 30] {
@@ -86,11 +113,11 @@ final class ReaderLayoutTests: XCTestCase {
         }
     }
 
-    private func launchReader(theme: String, size: Int? = nil) {
+    private func launchReader(theme: String, size: Int? = nil, paginated: Bool = true) {
         app.launchArguments = [
             "-inkandecho.reader.theme", theme,
             "-inkandecho.theme", "readingTheme",
-            "-inkandecho.paginated", "YES"
+            "-inkandecho.paginated", paginated ? "YES" : "NO"
         ]
         if let size { app.launchArguments += ["-inkandecho.reader.size", String(size)] }
         app.launch()
@@ -124,12 +151,19 @@ final class ReaderLayoutTests: XCTestCase {
 
     private func showControls() {
         let options = app.buttons["Reader options"]
+        let audioControls = app.buttons["Show audio controls"]
         _ = options.waitForExistence(timeout: 3)
         for _ in 0..<4 {
             if options.isHittable { break }
-            // Below the cover, which takes taps itself and is taller on iPad.
-            let belowCover = UIDevice.current.userInterfaceIdiom == .pad ? 0.89 : 0.78
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: belowCover)).tap()
+            if audioControls.isHittable {
+                audioControls.tap()
+            } else if let paragraph = app.textViews.allElementsBoundByIndex.first(where: \.isHittable) {
+                paragraph.tap()
+            } else {
+                // Below the cover, which takes taps itself and is taller on iPad.
+                let belowCover = UIDevice.current.userInterfaceIdiom == .pad ? 0.89 : 0.78
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: belowCover)).tap()
+            }
             _ = options.waitForExistence(timeout: 2)
         }
         XCTAssertTrue(options.isHittable)
@@ -186,8 +220,12 @@ final class ReaderLayoutTests: XCTestCase {
         // The floating capsule has a hidden twin of this button.
         let buttons = app.buttons.matching(identifier: "Back 15 seconds").allElementsBoundByIndex
         let back = try XCTUnwrap(buttons.first(where: \.isHittable))
-        let image = XCUIScreen.main.screenshot().image
         let area = CGRect(x: 4, y: back.frame.minY, width: back.frame.minX - 12, height: back.frame.height)
+        try assertFlatStrip(area, "Page text shows through the player")
+    }
+
+    private func assertFlatStrip(_ area: CGRect, _ message: String) throws {
+        let image = XCUIScreen.main.screenshot().image
         let scale = image.scale
         let crop = try XCTUnwrap(image.cgImage?.cropping(to: area.applying(.init(scaleX: scale, y: scale))))
         var pixels = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
@@ -201,7 +239,7 @@ final class ReaderLayoutTests: XCTestCase {
         }
         for channel in 0..<3 {
             let values = stride(from: channel, to: pixels.count, by: 4).map { Int(pixels[$0]) }
-            XCTAssertLessThanOrEqual(values.max()! - values.min()!, 3, "Page text shows through the player")
+            XCTAssertLessThanOrEqual(values.max()! - values.min()!, 3, message)
         }
     }
 
