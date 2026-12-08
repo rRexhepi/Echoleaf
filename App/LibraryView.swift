@@ -24,8 +24,8 @@ enum LibrarySort: String, CaseIterable, Identifiable {
 
 struct LibraryView: View {
     @Environment(\.modelContext) private var modelContext
-    @Environment(AlignmentCoordinator.self) private var alignment
-    @Environment(AudioCoordinator.self) private var audio
+    let alignment: AlignmentCoordinator
+    let audio: AudioCoordinator
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var appScheme
     @Environment(\.deviceColorScheme) private var deviceScheme
@@ -39,9 +39,9 @@ struct LibraryView: View {
     }
     #if os(iOS) && !targetEnvironment(macCatalyst)
     @Environment(PhoneWatchTransfers.self) private var watchTransfers: PhoneWatchTransfers?
-    @State private var didRestoreInitialBook = false
     @State private var didEnterBackground = false
     #endif
+    @State private var didRestoreInitialBook = false
     @Query private var books: [Book]
     @AppStorage("inkandecho.librarySort") private var librarySortRaw: String = LibrarySort.lastRead.rawValue
     @State private var selectedBook: Book?
@@ -110,36 +110,29 @@ struct LibraryView: View {
         libraryContent
             .background(theme.canvas.ignoresSafeArea())
             .focusedSceneValue(\.libraryCommands, libraryCommands)
-            .onAppear {
-                if resumeBookRouter.isPending {
-                    resumeLastBookIfRequested()
-                } else {
-                    restoreLastBookIfNeeded()
+            .task(id: bookRestoreTrigger) {
+                guard bookRestoreTrigger != .inactive else { return }
+                // UIKit can ask for navigation and status-bar preferences
+                // while attaching or rotating the foreground scene.
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.main.async { continuation.resume() }
                 }
-            }
-            .onChange(of: resumeBookRouter.isPending) { _, _ in
-                resumeLastBookIfRequested()
+                guard !Task.isCancelled else { return }
+                restoreBookForActiveScene()
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
-                if phase == .background, hasBeenActive {
+                if phase == .active {
+                    hasBeenActive = true
+                } else if phase == .background, hasBeenActive {
                     audio.discardLaunchPlayback()
                     #if os(iOS) && !targetEnvironment(macCatalyst)
                     didEnterBackground = true
                     #endif
                 }
-                guard phase == .active else { return }
-                hasBeenActive = true
-                guard !resumeLastBookIfRequested() else { return }
-                #if os(iOS) && !targetEnvironment(macCatalyst)
-                if didEnterBackground {
-                    didEnterBackground = false
-                    restoreCarPlayBookIfNeeded()
-                }
-                #endif
             }
             .onChange(of: selectedBook) { _, newValue in
-                if let book = newValue {
-                    lastOpenedBookID = book.id.uuidString
+                if let id = newValue?.id.uuidString, id != lastOpenedBookID {
+                    lastOpenedBookID = id
                 }
                 #if targetEnvironment(macCatalyst)
                 audiobookHandoff.setTarget(newValue?.id)
@@ -296,13 +289,17 @@ struct LibraryView: View {
                 .appNavigationBar(theme)
                 .navigationBarTitleDisplayMode(libraryTitleDisplayMode)
                 .navigationDestination(item: $selectedBook) { book in
-                    ReaderView(book: book).id(book.id)
+                    ReaderView(book: book, audio: audio, alignment: alignment)
+                        .environment(audio)
+                        .environment(\.modelContext, modelContext)
+                        .id(book.id)
                 }
                 .toolbar {
                     libraryToolbar
                 }
         }
         .tint(theme.accent)
+        .environment(audio)
         .environment(\.libraryPresentationActive, !canUseLibraryCommands)
     }
 
@@ -822,12 +819,29 @@ struct LibraryView: View {
         }
     }
 
-    private func restoreLastBookIfNeeded() {
+    private enum BookRestoreTrigger {
+        case inactive, activation, shortcut
+    }
+
+    private var bookRestoreTrigger: BookRestoreTrigger {
+        guard scenePhase == .active else { return .inactive }
+        return resumeBookRouter.isPending ? .shortcut : .activation
+    }
+
+    private func restoreBookForActiveScene() {
+        guard scenePhase == .active else { return }
+        if resumeLastBookIfRequested() { return }
         #if os(iOS) && !targetEnvironment(macCatalyst)
+        if !didRestoreInitialBook || didEnterBackground {
+            didEnterBackground = false
+            if restoreCarPlayBookIfNeeded() {
+                didRestoreInitialBook = true
+                return
+            }
+        }
+        #endif
         guard !didRestoreInitialBook else { return }
         didRestoreInitialBook = true
-        if restoreCarPlayBookIfNeeded() { return }
-        #endif
         if selectedBook == nil { selectedBook = lastOpenedBook }
     }
 
@@ -836,11 +850,10 @@ struct LibraryView: View {
         return modelContext.book(withID: id)
     }
 
-    @discardableResult
     private func resumeLastBookIfRequested() -> Bool {
-        guard scenePhase == .active, resumeBookRouter.consume() else { return false }
-        #if os(iOS) && !targetEnvironment(macCatalyst)
+        guard resumeBookRouter.consume() else { return false }
         didRestoreInitialBook = true
+        #if os(iOS) && !targetEnvironment(macCatalyst)
         didEnterBackground = false
         #endif
         if let book = lastOpenedBook {

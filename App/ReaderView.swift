@@ -34,7 +34,7 @@ struct ReaderView: View {
     /// computed `engine` below keeps every existing `engine.foo` call working
     /// while the instance now outlives this view — audio keeps playing when
     /// the reader is popped.
-    @Environment(AudioCoordinator.self) var audio
+    let audio: AudioCoordinator
     var engine: AudioEngine { audio.engine }
     /// True when the engine is loaded with THIS book's audiobook. Gates
     /// read-along, audio-position saving, and live transport UI — in
@@ -69,7 +69,7 @@ struct ReaderView: View {
     /// Alignment progress + completion banner are sourced from the
     /// app-level `AlignmentCoordinator`. Going `back` while alignment is
     /// running pops this view but the coordinator keeps the job alive.
-    @Environment(AlignmentCoordinator.self) var alignment
+    let alignment: AlignmentCoordinator
 
     var alignmentRunning: Bool { alignment.isRunning(for: book.id) }
     var alignmentStage: AlignmentStage { alignment.stage ?? .aligning }
