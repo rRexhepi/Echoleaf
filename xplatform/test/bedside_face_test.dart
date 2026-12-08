@@ -1011,7 +1011,53 @@ void main() {
         lessThanOrEqualTo(landscape.height - cutouts.bottom),
       );
 
-      // 5. Ownership mismatch when another book owns AudioCoordinator.
+      // 5. Trifold (two vertical hinges) — Play/Pause stays in a hinge-free pane.
+      const trifoldSize = Size(1020, 840);
+      await tester.binding.setSurfaceSize(trifoldSize);
+      await tester.pumpWidget(
+        MediaQuery(
+          data: MediaQueryData(
+            size: trifoldSize,
+            displayFeatures: [
+              DisplayFeature(
+                bounds: Rect.fromLTWH(330, 0, 12, 840),
+                type: DisplayFeatureType.hinge,
+                state: DisplayFeatureState.postureFlat,
+              ),
+              DisplayFeature(
+                bounds: Rect.fromLTWH(678, 0, 12, 840),
+                type: DisplayFeatureType.hinge,
+                state: DisplayFeatureState.postureFlat,
+              ),
+            ],
+          ),
+          child: MaterialApp(
+            home: BedsideListeningFace(
+              book: _sampleBook(),
+              player: player,
+              alignment: _sampleAlignment(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      final playRect =
+          tester.getRect(find.byKey(const ValueKey<String>('bedside_play_pause_button')));
+      final hinge1 = const Rect.fromLTWH(330, 0, 12, 840);
+      final hinge2 = const Rect.fromLTWH(678, 0, 12, 840);
+      expect(
+        !playRect.overlaps(hinge1),
+        isTrue,
+        reason: 'Play/Pause rect $playRect must not overlap hinge $hinge1',
+      );
+      expect(
+        !playRect.overlaps(hinge2),
+        isTrue,
+        reason: 'Play/Pause rect $playRect must not overlap hinge $hinge2',
+      );
+
+      // 6. Ownership mismatch when another book owns AudioCoordinator.
       final storage = _InMemoryStorage();
       final store = LibraryStore(storage: storage);
       final bookA = _sampleBook(id: 'book-a', title: 'Book A');
