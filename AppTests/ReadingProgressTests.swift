@@ -133,6 +133,73 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(b.progress?.audioPositionIsImported, false)
     }
 
+    func testResumeShortcutContinuesPreviouslyPlayingBookAtSavedPosition() throws {
+        for readerLoadsFirst in [false, true] {
+            try withShortcutAudioFixture { book, defaults in
+                do {
+                    let previous = AudioCoordinator(playbackDefaults: defaults)
+                    XCTAssertTrue(previous.switchTo(book: book))
+                    previous.engine.seek(to: 25)
+                    try previous.engine.play()
+                }
+                // The normal reader can start loading before perform() runs.
+                // Age the checkpoint enough to detect an accidental rewind.
+                let progress = try XCTUnwrap(book.progress)
+                progress.lastReadAt = .distantPast
+                let current = AudioCoordinator(playbackDefaults: defaults)
+                defer { current.unload() }
+                if readerLoadsFirst {
+                    XCTAssertTrue(current.present(book: book, backgroundMode: false))
+                    XCTAssertEqual(current.engine.state, .ready)
+                    XCTAssertEqual(current.engine.currentTime, 25 - AudioEngine.smartRewindSeconds)
+                }
+                current.resumePlaybackForShortcut(for: book)
+                XCTAssertTrue(current.isLoaded(book))
+                XCTAssertEqual(current.engine.state, .playing)
+                XCTAssertEqual(current.engine.currentTime, 25)
+
+                current.engine.seek(to: 31)
+                current.resumePlaybackForShortcut(for: book)
+                XCTAssertEqual(current.engine.state, .playing)
+                XCTAssertEqual(current.engine.currentTime, 31)
+            }
+        }
+    }
+
+    func testResumeShortcutLeavesPausedBookPausedAcrossRelaunch() throws {
+        try withShortcutAudioFixture { book, defaults in
+            do {
+                let previous = AudioCoordinator(playbackDefaults: defaults)
+                XCTAssertTrue(previous.switchTo(book: book))
+                previous.engine.seek(to: 25)
+                try previous.engine.play()
+                previous.engine.pause()
+                previous.resumePlaybackForShortcut(for: book)
+                XCTAssertEqual(previous.engine.state, .paused)
+            }
+
+            let current = AudioCoordinator(playbackDefaults: defaults)
+            defer { current.unload() }
+            XCTAssertTrue(current.present(book: book, backgroundMode: false))
+            current.resumePlaybackForShortcut(for: book)
+            XCTAssertEqual(current.engine.state, .ready)
+            XCTAssertEqual(current.engine.currentTime, book.progress?.savedAudioSeconds)
+        }
+    }
+
+    private func withShortcutAudioFixture(_ test: (Book, UserDefaults) throws -> Void) throws {
+        let suite = "ResumeCurrentBookTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let schema = Schema(versionedSchema: InkAndEchoSchemaV3.self)
+        let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let audio = try XCTUnwrap(Bundle.main.url(forResource: "demo-book", withExtension: "m4b"))
+        let book = Book(title: "Fixture", author: "Tester", audiobookFileURL: audio)
+        container.mainContext.insert(book)
+        try container.mainContext.save()
+        try test(book, defaults)
+    }
+
     private func backupURL(_ name: String) throws -> URL {
         try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "inkecho-sync.json"))
     }

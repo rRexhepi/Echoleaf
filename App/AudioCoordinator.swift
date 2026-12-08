@@ -47,6 +47,9 @@ final class AudioCoordinator {
     private(set) var loadedAuthor: String = ""
     private(set) var loadedCoverData: Data?
     @ObservationIgnored private var progressContext: ModelContext?
+    @ObservationIgnored private let playbackDefaults: UserDefaults
+    @ObservationIgnored private var launchPlayingBookID: UUID?
+    private static let playingBookKey = "inkandecho.playingBookID"
     private static let logger = Logger(subsystem: "com.rexhep.InkAndEcho", category: "Playback")
 
     #if os(iOS) && !targetEnvironment(macCatalyst)
@@ -58,7 +61,10 @@ final class AudioCoordinator {
     @ObservationIgnored var watchPlaybackCheckpoint: ((UUID, PhoneWatchAudioSource, TimeInterval, Date, Bool) -> Void)?
     #endif
 
-    init() {
+    init(playbackDefaults: UserDefaults = .standard) {
+        self.playbackDefaults = playbackDefaults
+        launchPlayingBookID = playbackDefaults.string(forKey: Self.playingBookKey).flatMap(UUID.init(uuidString:))
+        playbackDefaults.removeObject(forKey: Self.playingBookKey)
         engine.onPlaybackProgress = { [weak self] in self?.savePlaybackProgress() }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         engine.configurePlaybackRateCommand(supportedRates: Self.playbackRates) { [weak self] rate in
@@ -239,6 +245,32 @@ final class AudioCoordinator {
     /// gate for read-along, audio-position saving, and live transport UI.
     func isLoaded(_ book: Book) -> Bool { loadedBookID == book.id }
 
+    func resumePlaybackForShortcut(for book: Book) {
+        guard launchPlayingBookID == book.id else { return }
+        discardLaunchPlayback()
+        // A live transport owns its state. If initial reader restoration ran
+        // first, only its freshly prepared, untouched playhead can be adjusted.
+        if isLoaded(book) {
+            guard engine.state == .ready else { return }
+            if let saved = book.progress?.savedAudioSeconds, saved > engine.currentTime {
+                guard saved < engine.duration - 0.05 else { return }
+                let context = progressContext
+                progressContext = nil
+                engine.seek(to: saved)
+                progressContext = context
+            }
+        } else {
+            guard loadedBookID == nil, switchTo(book: book) else { return }
+        }
+        // Playing at EOF would restart the audiobook from the beginning.
+        guard engine.currentTime < engine.duration - 0.05 else { return }
+        try? engine.play()
+    }
+
+    /// After the app has been backgrounded, its live transport is the source
+    /// of truth even if the only action since launch was to load a book.
+    func discardLaunchPlayback() { launchPlayingBookID = nil }
+
     /// Drop the current audio (e.g. the playing book was deleted, or its
     /// audiobook was replaced and must be reloaded fresh).
     func unload(ifBookID id: UUID? = nil) {
@@ -246,6 +278,7 @@ final class AudioCoordinator {
         cancelSleepTimer()
         disarmShadowing()
         progressContext = nil
+        recordPlayingBook(nil)
         engine.stop()
         loadedBookID = nil
         loadedTitle = ""
@@ -275,6 +308,7 @@ final class AudioCoordinator {
         do {
             try engine.load(url: url)
             // Only a successful load replaces the previous audiobook and its timer.
+            if launchPlayingBookID != book.id { recordPlayingBook(nil) }
             cancelSleepTimer()
             disarmShadowing()
             #if os(iOS) && !targetEnvironment(macCatalyst)
@@ -326,6 +360,7 @@ final class AudioCoordinator {
     private func savePlaybackProgress() {
         guard let id = loadedBookID, let context = progressContext,
               let book = context.book(withID: id) else { return }
+        recordPlayingBook(engine.state == .playing ? id : nil)
         let progress: ReadingProgress
         if let existing = book.progress ?? book.consolidatedProgress() {
             progress = existing
@@ -360,10 +395,19 @@ final class AudioCoordinator {
         if engine.state == .playing { savePlaybackProgress() }
     }
 
+    private func recordPlayingBook(_ id: UUID?) {
+        discardLaunchPlayback()
+        let value = id?.uuidString
+        if playbackDefaults.string(forKey: Self.playingBookKey) != value {
+            playbackDefaults.set(value, forKey: Self.playingBookKey)
+        }
+    }
+
     /// Move the loaded engine with the database, without treating the restore
     /// as a new transport action (or publishing it to Watch as local playback).
     func applyBackupPlayhead(_ seconds: TimeInterval?, for book: Book) {
         guard isLoaded(book) else { return }
+        recordPlayingBook(nil)
         let context = progressContext
         progressContext = nil
         defer { progressContext = context }
@@ -384,6 +428,7 @@ final class AudioCoordinator {
 
     func applyWatchPlayhead(_ seconds: TimeInterval, bookID: UUID, source: PhoneWatchAudioSource) {
         guard loadedBookID == bookID, loadedWatchAudioSource == source, source.isCurrent() else { return }
+        recordPlayingBook(nil)
         // Engine.seek calls the same persistence hook as a user transport
         // event. Suppress it during a received seek so it cannot echo a
         // remote checkpoint as fresh listening.

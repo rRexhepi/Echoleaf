@@ -50,6 +50,8 @@ struct LibraryView: View {
     @State private var showSettings = false
     @State private var showSourceGuide = false
     @AppStorage("inkandecho.lastOpenedBookID") private var lastOpenedBookID: String = ""
+    private let resumeBookRouter = ResumeCurrentBookRouter.shared
+    @State private var hasBeenActive = false
     @AppStorage("inkandecho.hasCompletedOnboarding") private var hasCompletedOnboarding: Bool = false
     /// UUID of the installed demo book — "Try it" opens the existing copy
     /// instead of installing a second one. Cleared implicitly by deletion:
@@ -99,18 +101,32 @@ struct LibraryView: View {
             .background(theme.canvas.ignoresSafeArea())
             .focusedSceneValue(\.libraryCommands, libraryCommands)
             .onAppear {
-                restoreLastBookIfNeeded()
+                if resumeBookRouter.isPending {
+                    resumeLastBookIfRequested()
+                } else {
+                    restoreLastBookIfNeeded()
+                }
             }
-            #if os(iOS) && !targetEnvironment(macCatalyst)
-            .onChange(of: scenePhase) { _, phase in
-                if phase == .background {
+            .onChange(of: resumeBookRouter.isPending) { _, _ in
+                resumeLastBookIfRequested()
+            }
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase == .background, hasBeenActive {
+                    audio.discardLaunchPlayback()
+                    #if os(iOS) && !targetEnvironment(macCatalyst)
                     didEnterBackground = true
-                } else if phase == .active, didEnterBackground {
+                    #endif
+                }
+                guard phase == .active else { return }
+                hasBeenActive = true
+                guard !resumeLastBookIfRequested() else { return }
+                #if os(iOS) && !targetEnvironment(macCatalyst)
+                if didEnterBackground {
                     didEnterBackground = false
                     restoreCarPlayBookIfNeeded()
                 }
+                #endif
             }
-            #endif
             .onChange(of: selectedBook) { _, newValue in
                 if let book = newValue {
                     lastOpenedBookID = book.id.uuidString
@@ -708,11 +724,26 @@ struct LibraryView: View {
         didRestoreInitialBook = true
         if restoreCarPlayBookIfNeeded() { return }
         #endif
-        guard selectedBook == nil,
-              !lastOpenedBookID.isEmpty,
-              let uuid = UUID(uuidString: lastOpenedBookID),
-              let match = books.first(where: { $0.id == uuid }) else { return }
-        selectedBook = match
+        if selectedBook == nil { selectedBook = lastOpenedBook }
+    }
+
+    private var lastOpenedBook: Book? {
+        guard let id = UUID(uuidString: lastOpenedBookID) else { return nil }
+        return modelContext.book(withID: id)
+    }
+
+    @discardableResult
+    private func resumeLastBookIfRequested() -> Bool {
+        guard scenePhase == .active, resumeBookRouter.consume() else { return false }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        didRestoreInitialBook = true
+        didEnterBackground = false
+        #endif
+        if let book = lastOpenedBook {
+            audio.resumePlaybackForShortcut(for: book)
+            if selectedBook?.id != book.id { selectedBook = book }
+        }
+        return true
     }
 
     #if os(iOS) && !targetEnvironment(macCatalyst)
