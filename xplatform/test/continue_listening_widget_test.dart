@@ -592,6 +592,158 @@ void main() {
     );
 
     test(
+      'a cold widget seek targets the rendered book even when a different book was played last',
+      () async {
+        final last = await _seedBook(
+          storage,
+          id: 'last_played',
+          title: 'Last played',
+          author: 'Author A',
+          lastPlayedAt: DateTime.utc(2026, 12, 7),
+          currentAudioSeconds: 120,
+        );
+        final rendered = await _seedBook(
+          storage,
+          id: 'rendered',
+          title: 'Rendered book',
+          author: 'Author B',
+          currentAudioSeconds: 75,
+        );
+        final store = LibraryStore(storage: storage);
+        final player = _FakePlayer();
+        final coordinator = AudioCoordinator(
+          store: store,
+          player: player,
+          chapterLoader: AudiobookChapterLoader(
+            storage: storage,
+            readEmbedded: null,
+          ),
+        );
+        final widgetStore = _RecordingWidgetStore();
+        final handler = EcholeafAudioHandler(
+          coordinator: coordinator,
+          isAndroid: true,
+          onNotifyChildrenChanged: (_) async {},
+          widgetSync: ContinueListeningWidgetSync(
+            isAndroid: true,
+            store: widgetStore,
+          ),
+        );
+        addTearDown(() async {
+          await handler.dispose();
+          coordinator.dispose();
+          store.dispose();
+        });
+
+        expect(coordinator.hasAudio, isFalse);
+        await handler.customAction(kActionWidgetCommand, {
+          'command': kWidgetCommandForward,
+          'token': 'targeted_forward',
+          'bookId': rendered.id,
+        });
+
+        expect(coordinator.loadedBookId, rendered.id);
+        expect(player.isPlaying, isFalse);
+        expect((await storage.find(rendered.id))?.currentAudioSeconds, 90);
+        expect((await storage.find(last.id))?.currentAudioSeconds, 120);
+        expect(
+          widgetStore.data[ContinueListeningWidgetKeys.lastCommandToken],
+          'targeted_forward',
+        );
+        final snapshot = jsonDecode(
+          widgetStore.updates.last['widget_snapshot'] as String,
+        ) as Map<String, dynamic>;
+        expect(snapshot['book_id'], rendered.id);
+        expect(snapshot['title'], rendered.title);
+
+        await handler.customAction(kActionWidgetCommand, {
+          'command': kWidgetCommandRewind,
+          'token': 'targeted_back',
+          'bookId': rendered.id,
+        });
+        expect((await storage.find(rendered.id))?.currentAudioSeconds, 75);
+        expect((await storage.find(last.id))?.currentAudioSeconds, 120);
+      },
+    );
+
+    test(
+      'legacy, missing and stale widget targets cannot control another book',
+      () async {
+        final loaded = await _seedBook(
+          storage,
+          id: 'loaded',
+          title: 'Loaded book',
+          author: 'Author A',
+          lastPlayedAt: DateTime.utc(2026, 12, 7),
+          currentAudioSeconds: 100,
+        );
+        final other = await _seedBook(
+          storage,
+          id: 'other',
+          title: 'Other book',
+          author: 'Author B',
+          currentAudioSeconds: 75,
+        );
+        final store = LibraryStore(storage: storage);
+        final player = _FakePlayer();
+        final coordinator = AudioCoordinator(
+          store: store,
+          player: player,
+          chapterLoader: AudiobookChapterLoader(
+            storage: storage,
+            readEmbedded: null,
+          ),
+        );
+        final widgetStore = _RecordingWidgetStore();
+        final handler = EcholeafAudioHandler(
+          coordinator: coordinator,
+          isAndroid: true,
+          onNotifyChildrenChanged: (_) async {},
+          widgetSync: ContinueListeningWidgetSync(
+            isAndroid: true,
+            store: widgetStore,
+          ),
+        );
+        addTearDown(() async {
+          await handler.dispose();
+          coordinator.dispose();
+          store.dispose();
+        });
+
+        for (final target in [null, 'removed']) {
+          final token = 'target_$target';
+          await handler.customAction(kActionWidgetCommand, {
+            'command': kWidgetCommandRewind,
+            'token': token,
+            'bookId': ?target,
+          });
+          expect(coordinator.hasAudio, isFalse);
+          expect(
+            widgetStore.data[ContinueListeningWidgetKeys.lastCommandToken],
+            token,
+          );
+        }
+
+        await store.ensureLoaded();
+        expect(await coordinator.switchToBook(loaded), isTrue);
+        await handler.customAction(kActionWidgetCommand, {
+          'command': kWidgetCommandToggle,
+          'token': 'stale_other',
+          'bookId': other.id,
+        });
+        expect(player.isPlaying, isFalse);
+        expect(coordinator.loadedBookId, loaded.id);
+        expect((await storage.find(loaded.id))?.currentAudioSeconds, 100);
+        expect((await storage.find(other.id))?.currentAudioSeconds, 75);
+        expect(
+          widgetStore.data[ContinueListeningWidgetKeys.lastCommandToken],
+          'stale_other',
+        );
+      },
+    );
+
+
+    test(
       'non-Android platforms never write widget data and plugin errors never break sync',
       () async {
         final desktopStore = _RecordingWidgetStore();
@@ -755,6 +907,7 @@ void main() {
           final cmdFuture = handler.customAction(kActionWidgetCommand, const {
             'command': kWidgetCommandRewind,
             'token': 'tok_rewind_1',
+            'bookId': 'slow_book',
           });
           // Let store.ensureLoaded() finish and reach gated loadFile().
           await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -822,6 +975,7 @@ void main() {
           final cmdFuture = handler.customAction(kActionWidgetCommand, const {
             'command': kWidgetCommandToggle,
             'token': 'tok_play_1',
+            'bookId': 'slow_book',
           });
           await Future<void>.delayed(const Duration(milliseconds: 20));
           expect(player.isPlaying, isFalse);

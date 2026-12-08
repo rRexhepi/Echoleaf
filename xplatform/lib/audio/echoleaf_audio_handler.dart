@@ -717,28 +717,73 @@ class EcholeafAudioHandler extends BaseAudioHandler {
       case kActionWidgetCommand:
         final command = extras?['command'] as String?;
         final token = extras?['token'] as String?;
-        await _handleWidgetCommand(command, token: token);
+        final rawBookId = extras?['bookId'];
+        final bookId = rawBookId is String && rawBookId.trim().isNotEmpty
+            ? rawBookId
+            : null;
+        await _handleWidgetCommand(command, token: token, bookId: bookId);
         return true;
       default:
         return null;
     }
   }
 
-  Future<void> _handleWidgetCommand(String? command, {String? token}) async {
+  Future<bool> _prepareWidgetBook(String bookId) async {
+    if (_disposed || coordinator.isSwitching || _inFlightColdRecovery != null) {
+      return false;
+    }
+    if (coordinator.hasAudio) return coordinator.isLoaded(bookId);
+
+    await coordinator.store.ensureLoaded();
+    if (_disposed || coordinator.isSwitching || _inFlightColdRecovery != null) {
+      return false;
+    }
+    if (coordinator.hasAudio) return coordinator.isLoaded(bookId);
+
+    final target = coordinator.store.bookById(bookId);
+    if (target == null) return false;
+    return coordinator.switchToBook(target, fromMediaSession: true);
+  }
+
+  Future<void> _applyWidgetCommand(String? command, String? bookId) async {
+    if (bookId == null ||
+        (command != kWidgetCommandToggle &&
+            command != kWidgetCommandRewind &&
+            command != kWidgetCommandForward)) {
+      return;
+    }
+    if (!await _prepareWidgetBook(bookId) ||
+        _disposed ||
+        coordinator.isSwitching ||
+        !coordinator.isLoaded(bookId)) {
+      return;
+    }
+
+    coordinator.markMediaSessionActive();
+    switch (command) {
+      case kWidgetCommandToggle:
+        if (coordinator.player.isPlaying) {
+          await coordinator.pause(expectedBookId: bookId);
+        } else {
+          await coordinator.play(expectedBookId: bookId);
+          await _waitForPlayingState(bookId);
+        }
+      case kWidgetCommandRewind:
+        await coordinator.skip(-skipInterval, expectedBookId: bookId);
+      case kWidgetCommandForward:
+        await coordinator.skip(skipInterval, expectedBookId: bookId);
+    }
+    _syncMetadata();
+    _syncPlaybackState(force: true);
+  }
+
+  Future<void> _handleWidgetCommand(
+    String? command, {
+    String? token,
+    String? bookId,
+  }) async {
     try {
-      switch (command) {
-        case kWidgetCommandToggle:
-          if (coordinator.player.isPlaying) {
-            await pause();
-          } else {
-            await play();
-            await _waitForPlayingState();
-          }
-        case kWidgetCommandRewind:
-          await rewind();
-        case kWidgetCommandForward:
-          await fastForward();
-      }
+      await _applyWidgetCommand(command, bookId);
       await coordinator.flushPendingPersistence();
       await coordinator.store.flushPendingWrites();
       _syncWidget(refreshSelection: true, force: true);
@@ -750,23 +795,28 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     }
   }
 
-  Future<void> _waitForPlayingState({
+  Future<void> _waitForPlayingState(
+    String bookId, {
     Duration timeout = const Duration(seconds: 2),
   }) async {
-    if (_disposed || !coordinator.hasAudio || coordinator.player.isPlaying) {
-      return;
-    }
+    bool reachedEnd() =>
+        _disposed ||
+        coordinator.isSwitching ||
+        !coordinator.isLoaded(bookId) ||
+        coordinator.player.isPlaying;
+    if (reachedEnd()) return;
+
     final completer = Completer<void>();
     void listener() {
-      if (_disposed || !coordinator.hasAudio || coordinator.player.isPlaying) {
-        if (!completer.isCompleted) completer.complete();
-      }
+      if (reachedEnd() && !completer.isCompleted) completer.complete();
     }
 
+    coordinator.addListener(listener);
     coordinator.player.addListener(listener);
     try {
       await completer.future.timeout(timeout, onTimeout: () {});
     } finally {
+      coordinator.removeListener(listener);
       coordinator.player.removeListener(listener);
     }
   }

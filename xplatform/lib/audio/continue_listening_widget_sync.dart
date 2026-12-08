@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' show File, FileSystemEntityType, FileSystemException;
 
 import 'package:flutter/foundation.dart';
@@ -12,6 +13,7 @@ import '../persistence/library_storage.dart';
 abstract final class ContinueListeningWidgetKeys {
   static const androidProviderName = 'ContinueListeningWidgetProvider';
   static const bookId = 'book_id';
+  static const snapshot = 'widget_snapshot';
   static const title = 'title';
   static const subtitle = 'subtitle';
   static const coverPath = 'cover_path';
@@ -248,6 +250,19 @@ class ContinueListeningWidgetSync {
 
   Future<bool> _writeSnapshot(ContinueListeningWidgetSnapshot snapshot) async {
     try {
+      // System-driven launcher refreshes can interleave with separate
+      // preference writes. Publish the rendered metadata and target as one.
+      await _store.saveData<String>(
+        ContinueListeningWidgetKeys.snapshot,
+        jsonEncode({
+          ContinueListeningWidgetKeys.bookId: snapshot.bookId,
+          ContinueListeningWidgetKeys.title: snapshot.title,
+          ContinueListeningWidgetKeys.subtitle: snapshot.subtitle,
+          ContinueListeningWidgetKeys.coverPath: snapshot.coverPath,
+          ContinueListeningWidgetKeys.isPlaying: snapshot.isPlaying,
+          ContinueListeningWidgetKeys.hasBook: snapshot.hasBook,
+        }),
+      );
       await _store.saveData<bool>(
         ContinueListeningWidgetKeys.hasBook,
         snapshot.hasBook,

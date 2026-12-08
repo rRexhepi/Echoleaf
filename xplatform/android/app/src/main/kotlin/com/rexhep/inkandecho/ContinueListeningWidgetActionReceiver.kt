@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -31,7 +32,10 @@ import java.util.concurrent.atomic.AtomicLong
 class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
-        val command = when (intent?.action) {
+        if (intent == null) return
+        val bookId = intent.getStringExtra(EXTRA_BOOK_ID)?.takeIf { it.isNotBlank() } ?: return
+
+        val command = when (intent.action) {
             ACTION_TOGGLE_PLAY_PAUSE -> COMMAND_TOGGLE
             ACTION_REWIND_15S -> COMMAND_REWIND
             ACTION_FORWARD_15S -> COMMAND_FORWARD
@@ -43,6 +47,7 @@ class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
         WidgetMediaDispatcher(
             appContext = context.applicationContext,
             command = command,
+            bookId = bookId,
             token = token,
             pendingResult = pendingResult,
         ).start()
@@ -51,6 +56,7 @@ class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
     private class WidgetMediaDispatcher(
         private val appContext: Context,
         private val command: String,
+        private val bookId: String,
         private val token: String,
         private val pendingResult: PendingResult,
     ) {
@@ -189,6 +195,7 @@ class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
             dispatched = true
 
             val extras = Bundle().apply {
+                putString(EXTRA_BOOK_ID, bookId)
                 putString(EXTRA_COMMAND, command)
                 putString(EXTRA_TOKEN, token)
             }
@@ -243,6 +250,7 @@ class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
         const val ACTION_FORWARD_15S = "com.rexhep.inkandecho.widget.ACTION_FORWARD_15S"
 
         private const val ACTION_WIDGET_COMMAND = "com.rexhep.inkandecho.action.WIDGET_COMMAND"
+        private const val EXTRA_BOOK_ID = "bookId"
         private const val EXTRA_COMMAND = "command"
         private const val EXTRA_TOKEN = "token"
         private const val COMMAND_TOGGLE = "toggle"
@@ -259,9 +267,19 @@ class ContinueListeningWidgetActionReceiver : BroadcastReceiver() {
 
         private val tokenCounter = AtomicLong(0)
 
-        fun buildPendingIntent(context: Context, action: String): PendingIntent {
+        fun buildPendingIntent(
+            context: Context,
+            action: String,
+            bookId: String,
+        ): PendingIntent {
             val intent = Intent(context, ContinueListeningWidgetActionReceiver::class.java).apply {
                 this.action = action
+                putExtra(EXTRA_BOOK_ID, bookId)
+                data = Uri.Builder()
+                    .scheme("echoleaf")
+                    .authority("continue-listening-widget")
+                    .appendPath(bookId)
+                    .build()
             }
             val requestCode = when (action) {
                 ACTION_TOGGLE_PLAY_PAUSE -> REQ_TOGGLE

@@ -19,6 +19,8 @@ import es.antonborri.home_widget.HomeWidgetPlugin
 import es.antonborri.home_widget.HomeWidgetProvider
 import java.io.File
 import java.io.IOException
+import org.json.JSONException
+import org.json.JSONObject
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -76,14 +78,32 @@ class ContinueListeningWidgetProvider : HomeWidgetProvider() {
             R.layout.widget_continue_listening
         }
 
-        val hasBookFlag = widgetData.getBoolean(KEY_HAS_BOOK, false)
-        val title = widgetData.getString(KEY_TITLE, null)?.trim().orEmpty()
-        val subtitle = widgetData.getString(KEY_SUBTITLE, null)?.trim().orEmpty()
-        val coverPath = widgetData.getString(KEY_COVER_PATH, null)
-        // Only trust stored `is_playing` when this process has received a live
-        // update from Dart; after process death or reboot, show paused/Play.
-        val isPlaying = hasLiveSessionUpdate && widgetData.getBoolean(KEY_IS_PLAYING, false)
-        val hasBook = hasBookFlag && title.isNotEmpty()
+        val snapshot = widgetData.getString(KEY_SNAPSHOT, null)?.let {
+            try {
+                JSONObject(it)
+            } catch (_: JSONException) {
+                null
+            }
+        }
+        fun text(key: String): String? = if (snapshot == null) {
+            widgetData.getString(key, null)
+        } else {
+            snapshot.optString(key, "").takeUnless { snapshot.isNull(key) }
+        }
+        fun flag(key: String): Boolean =
+            snapshot?.optBoolean(key) ?: widgetData.getBoolean(key, false)
+
+        // Old preferences can supply display metadata after upgrade. Enable
+        // transport only with an identity from an atomically published view.
+        val bookId = snapshot?.let {
+            if (it.isNull(KEY_BOOK_ID)) null else it.optString(KEY_BOOK_ID).takeIf(String::isNotBlank)
+        }
+        val title = text(KEY_TITLE)?.trim().orEmpty()
+        val subtitle = text(KEY_SUBTITLE)?.trim().orEmpty()
+        val coverPath = text(KEY_COVER_PATH)
+        // After process death or reboot the widget shows paused/Play.
+        val isPlaying = hasLiveSessionUpdate && flag(KEY_IS_PLAYING)
+        val hasBook = flag(KEY_HAS_BOOK) && title.isNotEmpty()
 
         val launchAppIntent = HomeWidgetLaunchIntent.getActivity(
             context,
@@ -156,17 +176,18 @@ class ContinueListeningWidgetProvider : HomeWidgetProvider() {
         views.setImageViewResource(R.id.widget_btn_play_pause, playIconRes)
         views.setContentDescription(R.id.widget_btn_play_pause, context.getString(playDescRes))
 
-        val iconAlpha = if (hasBook) 255 else 110
+        val iconAlpha = if (hasBook && bookId != null) 255 else 110
         views.setInt(R.id.widget_btn_rewind, "setImageAlpha", iconAlpha)
         views.setInt(R.id.widget_btn_play_pause, "setImageAlpha", iconAlpha)
         views.setInt(R.id.widget_btn_forward, "setImageAlpha", iconAlpha)
 
-        if (hasBook) {
+        if (hasBook && bookId != null) {
             views.setOnClickPendingIntent(
                 R.id.widget_btn_rewind,
                 ContinueListeningWidgetActionReceiver.buildPendingIntent(
                     context,
                     ContinueListeningWidgetActionReceiver.ACTION_REWIND_15S,
+                    bookId,
                 ),
             )
             views.setOnClickPendingIntent(
@@ -174,6 +195,7 @@ class ContinueListeningWidgetProvider : HomeWidgetProvider() {
                 ContinueListeningWidgetActionReceiver.buildPendingIntent(
                     context,
                     ContinueListeningWidgetActionReceiver.ACTION_TOGGLE_PLAY_PAUSE,
+                    bookId,
                 ),
             )
             views.setOnClickPendingIntent(
@@ -181,6 +203,7 @@ class ContinueListeningWidgetProvider : HomeWidgetProvider() {
                 ContinueListeningWidgetActionReceiver.buildPendingIntent(
                     context,
                     ContinueListeningWidgetActionReceiver.ACTION_FORWARD_15S,
+                    bookId,
                 ),
             )
         } else {
@@ -264,6 +287,7 @@ class ContinueListeningWidgetProvider : HomeWidgetProvider() {
 
     companion object {
         const val KEY_BOOK_ID = "book_id"
+        const val KEY_SNAPSHOT = "widget_snapshot"
         const val KEY_TITLE = "title"
         const val KEY_SUBTITLE = "subtitle"
         const val KEY_COVER_PATH = "cover_path"
