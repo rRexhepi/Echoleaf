@@ -137,7 +137,7 @@ final class ReaderSurfaceTests: XCTestCase {
             "-inkandecho.reader.theme", theme,
             "-inkandecho.reader.customColors", "D9D2F0:21173F:513A75",
             "-inkandecho.theme", appAppearance,
-            "-inkandecho.reader.paginated", "NO"
+            "-inkandecho.paginated", "NO"
         ]
         app.launchEnvironment["ECHOLEAF_TEST_ALIGNMENT_SECONDS"] = String(seconds)
         app.launch()
