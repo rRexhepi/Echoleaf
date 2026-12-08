@@ -40,6 +40,7 @@ import '../widgets/app_file_io.dart';
 import 'alignment_notice_host.dart';
 import 'alignment_progress_screen.dart';
 import 'audio_sheet.dart';
+import 'bedside_face.dart';
 import 'curl_page_view.dart';
 import 'page_turn_mode.dart';
 import 'paginator.dart';
@@ -220,9 +221,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
   DateTime? _pendingSeekDeadline;
   final Set<Object> _activeSelectionTokens = {};
   bool _paragraphMenuOpen = false;
+  bool _bedsideOpen = false;
 
   bool get _isFollowHeldByUi =>
-      _activeSelectionTokens.isNotEmpty || _paragraphMenuOpen;
+      _activeSelectionTokens.isNotEmpty || _paragraphMenuOpen || _bedsideOpen;
   bool _aligning = false;
   bool _audioOperationInProgress = false;
   AlignStage? _alignStage;
@@ -2449,6 +2451,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
           Navigator.of(sheet).pop();
           _runAlign();
         },
+        onBedside: () {
+          Navigator.of(sheet).pop();
+          unawaited(_openBedsideFace(modalCtx));
+        },
       ),
     );
   }
@@ -2853,7 +2859,43 @@ class _ReaderScreenState extends State<ReaderScreen> {
         onAttach: _attachAudio,
         onAlign: _runAlign,
         onChapters: () => _openContents(themedCtx, palette),
+        onBedside: () => unawaited(_openBedsideFace(themedCtx)),
       );
+
+  Future<void> _openBedsideFace(BuildContext navCtx) async {
+    if (_bedsideOpen || _book.audioPath == null || !mounted) return;
+    final navigatorCtx = navCtx.mounted ? navCtx : context;
+    _bedsideOpen = true;
+    try {
+      await Navigator.of(navigatorCtx).push<void>(
+        MaterialPageRoute<void>(
+          settings: const RouteSettings(name: '/reader/bedside'),
+          builder: (_) => BedsideListeningFace(
+            book: _book,
+            player: _player,
+            coordinator: _coordinator,
+            alignment: _alignment,
+            tracker: _tracker,
+            fallbackChapterLabel:
+                _book.segments.isEmpty
+                    ? ''
+                    : _displayChapterLabel(_segmentIndex),
+            fallbackSegmentIndex: _segmentIndex,
+          ),
+        ),
+      );
+    } finally {
+      _bedsideOpen = false;
+      if (mounted &&
+          _isActiveAudioBook &&
+          _player.isPlaying &&
+          _effectiveReadAlongMode != ReadAlongMode.off) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _syncReadAlong(allowFollow: true);
+        });
+      }
+    }
+  }
 
   Widget _buildFloatingAudio(ReaderPalette palette) =>
       ReaderFloatingAudioControl(

@@ -24,6 +24,7 @@ class ReaderAudioBar extends StatelessWidget {
   final VoidCallback onAttach;
   final VoidCallback onAlign;
   final VoidCallback onChapters;
+  final VoidCallback? onBedside;
 
   const ReaderAudioBar({
     super.key,
@@ -42,6 +43,7 @@ class ReaderAudioBar extends StatelessWidget {
     required this.onAttach,
     required this.onAlign,
     required this.onChapters,
+    this.onBedside,
   });
 
   @override
@@ -67,6 +69,7 @@ class ReaderAudioBar extends StatelessWidget {
       isAligning: isAligning,
       onAlign: onAlign,
       onChapters: onChapters,
+      onBedside: onBedside,
     );
   }
 }
@@ -859,6 +862,7 @@ class _FullAudioPanel extends StatelessWidget {
   final bool isAligning;
   final VoidCallback onAlign;
   final VoidCallback onChapters;
+  final VoidCallback? onBedside;
 
   const _FullAudioPanel({
     required this.player,
@@ -870,6 +874,7 @@ class _FullAudioPanel extends StatelessWidget {
     required this.isAligning,
     required this.onAlign,
     required this.onChapters,
+    this.onBedside,
   });
 
   @override
@@ -1145,6 +1150,13 @@ class _FullAudioPanel extends StatelessWidget {
       palette: palette,
       onTap: onChapters,
     ),
+    if (onBedside != null)
+      _ActionChip(
+        key: const ValueKey<String>('reader-bedside-chip'),
+        label: 'Bedside',
+        palette: palette,
+        onTap: onBedside!,
+      ),
   ];
 
   static TextStyle _timeStyle(Color c) => TextStyle(
@@ -1306,6 +1318,7 @@ class _ActionChip extends StatelessWidget {
   final VoidCallback onTap;
 
   const _ActionChip({
+    super.key,
     required this.label,
     required this.palette,
     required this.onTap,

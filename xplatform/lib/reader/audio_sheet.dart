@@ -15,6 +15,7 @@ class AudioSheet extends StatelessWidget {
   final bool hasAlignment;
   final bool isAligning;
   final VoidCallback onAlign;
+  final VoidCallback? onBedside;
   final ReaderPalette? palette;
 
   const AudioSheet({
@@ -24,6 +25,7 @@ class AudioSheet extends StatelessWidget {
     required this.hasAlignment,
     required this.isAligning,
     required this.onAlign,
+    this.onBedside,
     this.palette,
   });
 
@@ -190,6 +192,14 @@ class AudioSheet extends StatelessWidget {
                         accent: accent,
                         onAccent: onAccent,
                       ),
+                      if (onBedside != null)
+                        _BedsidePill(
+                          onTap: onBedside!,
+                          chipBg: chipBg,
+                          ink: ink,
+                          accent: accent,
+                          line: line,
+                        ),
                     ],
                   ),
                   SizedBox(height: bottomGap),
@@ -444,6 +454,48 @@ class _AlignPill extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BedsidePill extends StatelessWidget {
+  final VoidCallback onTap;
+  final Color chipBg;
+  final Color ink;
+  final Color accent;
+  final Color line;
+
+  const _BedsidePill({
+    required this.onTap,
+    required this.chipBg,
+    required this.ink,
+    required this.accent,
+    required this.line,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: 'Bedside',
+      excludeSemantics: true,
+      child: Material(
+        key: const ValueKey<String>('audio_sheet_bedside_pill'),
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(999),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: _Pill(
+            text: 'Bedside',
+            icon: Icons.nights_stay_outlined,
+            chipBg: chipBg,
+            ink: ink,
+            accent: accent,
+            line: line,
           ),
         ),
       ),
