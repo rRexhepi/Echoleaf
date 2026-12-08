@@ -82,34 +82,44 @@ final class ReaderLayoutTests: XCTestCase {
                 let name = "notes-\(size)pt-\(orientation == .portrait ? "portrait" : "landscape")"
                 // Repagination follows the sidebar after a short delay.
                 Thread.sleep(forTimeInterval: 2)
-                capture(name)
                 // The 52 pt rail, its rule and the 252 pt sidebar.
                 let sidebarEdge: CGFloat = 305
-                let pageTexts = app.textViews.allElementsBoundByIndex.filter(\.isHittable)
-                XCTAssertFalse(pageTexts.isEmpty, name)
-                for text in pageTexts {
-                    XCTAssertGreaterThanOrEqual(text.frame.minX, sidebarEdge, name)
-                }
-                // The sidebar row carries the same label. The margin marker is the small one.
-                let markers = noteButtons.allElementsBoundByIndex.filter { $0.frame.width < 40 && $0.isHittable }
+                assertPageBesideSidebar(edge: sidebarEdge, name: name)
+
+                // The new page boundaries can move the note off the current page.
+                let sidebarNote = try XCTUnwrap(noteButtons.allElementsBoundByIndex.first {
+                    $0.frame.width >= 40 && $0.isHittable
+                }, name)
+                sidebarNote.tap()
+                let marginNotes = noteButtons.matching(NSPredicate(format: "label BEGINSWITH 'Note: '"))
+                XCTAssertTrue(marginNotes.firstMatch.waitForExistence(timeout: 5), name)
+                let markers = marginNotes.allElementsBoundByIndex.filter { $0.frame.width < 40 && $0.isHittable }
                 XCTAssertFalse(markers.isEmpty, name)
                 for icon in markers {
                     XCTAssertGreaterThanOrEqual(icon.frame.minX, sidebarEdge, name)
                 }
+                assertPageBesideSidebar(edge: sidebarEdge, name: name)
+                capture(name)
                 if orientation == .landscapeLeft {
-                    // The first spread's left leaf is the cover. Turn once so text sits beside the sidebar.
+                    let progress = app.buttons.matching(NSPredicate(format: "label CONTAINS 'min left in chapter'")).firstMatch
+                    let beforeTurn = progress.label
                     app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.4))
                         .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.4)))
                     Thread.sleep(forTimeInterval: 2)
+                    XCTAssertNotEqual(progress.label, beforeTurn, name)
                     capture(name + "-turned")
-                    let turned = app.textViews.allElementsBoundByIndex.filter(\.isHittable)
-                    XCTAssertFalse(turned.isEmpty, name)
-                    for text in turned {
-                        XCTAssertGreaterThanOrEqual(text.frame.minX, sidebarEdge, name + "-turned")
-                    }
+                    assertPageBesideSidebar(edge: sidebarEdge, name: name + "-turned")
                 }
                 app.terminate()
             }
+        }
+    }
+
+    private func assertPageBesideSidebar(edge: CGFloat, name: String) {
+        let pageTexts = app.textViews.allElementsBoundByIndex.filter(\.isHittable)
+        XCTAssertFalse(pageTexts.isEmpty, name)
+        for text in pageTexts {
+            XCTAssertGreaterThanOrEqual(text.frame.minX, edge, name)
         }
     }
 
