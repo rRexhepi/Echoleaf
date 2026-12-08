@@ -428,8 +428,11 @@ struct LibraryView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .defaultScrollAnchor(.center)
+                    .scrollContentBackground(.hidden)
+                    .background(theme.canvas)
                 }
             }
+            .background(theme.canvas.ignoresSafeArea())
         }
     }
 
