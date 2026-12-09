@@ -463,6 +463,9 @@ class _ExpandedSidebar extends StatelessWidget {
                     );
                   case ReaderSidebarTab.bookmarks:
                     return _SidebarAnnotationPane(
+                      key: const ValueKey<ReaderSidebarTab>(
+                        ReaderSidebarTab.bookmarks,
+                      ),
                       annotations: annotations.items
                           .where(
                             (a) =>
@@ -483,6 +486,9 @@ class _ExpandedSidebar extends StatelessWidget {
                     );
                   case ReaderSidebarTab.notes:
                     return _SidebarAnnotationPane(
+                      key: const ValueKey<ReaderSidebarTab>(
+                        ReaderSidebarTab.notes,
+                      ),
                       annotations: annotations.items
                           .where((a) => a.kind == AnnotationKind.note)
                           .toList(),
@@ -585,10 +591,15 @@ class _LazyListFollowController<T extends Object> {
   final BuildContext? Function(int index) contextForIndex;
 
   int _generation = 0;
+  int _revealToken = 0;
+  int? _activeRevealToken;
+  int? _scheduledStopRevealToken;
   T? _activeSearchTarget;
   T? _lastFollowedTarget;
   T? _suppressedTarget;
   bool _userScrolling = false;
+  bool _detachedWhileUserScrolling = false;
+  double? _lastViewportDimension;
 
   _LazyListFollowController({
     required this.scrollController,
@@ -600,7 +611,33 @@ class _LazyListFollowController<T extends Object> {
     required this.contextForIndex,
   });
 
+  void handlePositionDetached(ScrollPosition position) {
+    _detachedWhileUserScrolling = _userScrolling;
+    _userScrolling = false;
+    _lastViewportDimension = null;
+  }
+
+  void handlePositionAttached(ScrollPosition position) {
+    final absorbedUserScroll =
+        position.isScrollingNotifier.value &&
+        (position.userScrollDirection.name != 'idle' ||
+            (_detachedWhileUserScrolling && _activeRevealToken == null));
+    _detachedWhileUserScrolling = false;
+    if (absorbedUserScroll) {
+      _userScrolling = true;
+      _suppressedTarget ??= resolveActiveTarget();
+      cancel(stopRailMotion: false);
+      return;
+    }
+    _userScrolling = false;
+    if (!position.isScrollingNotifier.value) {
+      _activeRevealToken = null;
+      _scheduledStopRevealToken = null;
+    }
+  }
+
   bool handleScrollNotification(ScrollNotification notification) {
+    if (notification.depth != 0) return false;
     if ((notification is ScrollStartNotification &&
             notification.dragDetails != null) ||
         (notification is ScrollUpdateNotification &&
@@ -610,35 +647,124 @@ class _LazyListFollowController<T extends Object> {
         (notification is UserScrollNotification &&
             notification.direction.name != 'idle')) {
       _userScrolling = true;
+      _activeRevealToken = null;
+      _scheduledStopRevealToken = null;
       _suppressedTarget = resolveActiveTarget();
-      cancel();
+      cancel(stopRailMotion: false);
     } else if (notification is ScrollEndNotification) {
       _userScrolling = false;
+      _activeRevealToken = null;
+      _scheduledStopRevealToken = null;
     }
     return false;
   }
 
-  void cancel() {
-    _generation++;
-    _activeSearchTarget = null;
+  bool handleScrollMetricsNotification(
+    ScrollMetricsNotification notification,
+  ) {
+    if (notification.depth != 0) return false;
+    final viewport = notification.metrics.viewportDimension;
+    if (!viewport.isFinite) return false;
+    final previous = _lastViewportDimension;
+    _lastViewportDimension = viewport;
+    if (previous == null || (viewport - previous).abs() <= 0.5) {
+      return false;
+    }
+    if (viewport <= 0 ||
+        !isMounted() ||
+        _userScrolling ||
+        _activeSearchTarget != null) {
+      return false;
+    }
+    final target = resolveActiveTarget();
+    if (target == null ||
+        _suppressedTarget == target ||
+        _lastFollowedTarget != target) {
+      return false;
+    }
+    final targetIndex = indexOfTarget(target);
+    if (targetIndex < 0 || targetIndex >= itemCount()) return false;
+    final targetCtx = contextForIndex(targetIndex);
+    if (targetCtx != null && _isRowVisibleInViewport(targetCtx)) {
+      return false;
+    }
+    _startFollow(target);
+    return false;
   }
 
-  void clearTarget() {
-    cancel();
+  void _cancelRailMotion({bool deferMotionCancel = false}) {
+    final token = _activeRevealToken;
+    if (token == null) return;
+    if (_userScrolling || !isMounted() || !scrollController.hasClients) {
+      _activeRevealToken = null;
+      _scheduledStopRevealToken = null;
+      return;
+    }
+    final inBuild =
+        deferMotionCancel ||
+        WidgetsBinding.instance.schedulerPhase.name == 'persistentCallbacks';
+    if (inBuild) {
+      if (_scheduledStopRevealToken == token) return;
+      _scheduledStopRevealToken = token;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scheduledStopRevealToken == token) {
+          _scheduledStopRevealToken = null;
+        }
+        if (_activeRevealToken != token) return;
+        _stopRailMotionNow();
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+      return;
+    }
+    _stopRailMotionNow();
+  }
+
+  void _stopRailMotionNow() {
+    _activeRevealToken = null;
+    _scheduledStopRevealToken = null;
+    if (!isMounted() || _userScrolling || !scrollController.hasClients) return;
+    for (final position in List<ScrollPosition>.of(
+      scrollController.positions,
+    )) {
+      if (!position.hasPixels || !position.isScrollingNotifier.value) {
+        continue;
+      }
+      if (position.userScrollDirection.name != 'idle') continue;
+      position.jumpTo(position.pixels);
+    }
+  }
+
+  void cancel({bool stopRailMotion = true, bool deferMotionCancel = false}) {
+    _generation++;
+    _activeSearchTarget = null;
+    if (stopRailMotion) {
+      _cancelRailMotion(deferMotionCancel: deferMotionCancel);
+    }
+  }
+
+  void clearTarget({bool deferMotionCancel = false}) {
+    cancel(deferMotionCancel: deferMotionCancel);
     _lastFollowedTarget = null;
     _suppressedTarget = null;
   }
 
-  void invalidateOrder({bool clearFollowed = true}) {
-    cancel();
+  void invalidateOrder({
+    bool clearFollowed = true,
+    bool deferMotionCancel = false,
+  }) {
+    cancel(deferMotionCancel: deferMotionCancel);
     if (clearFollowed) {
       _lastFollowedTarget = null;
     }
   }
 
-  void syncTarget(T? target, {bool forceRestart = false}) {
+  void syncTarget(
+    T? target, {
+    bool forceRestart = false,
+    bool deferMotionCancel = false,
+  }) {
     if (target == null) {
-      clearTarget();
+      clearTarget(deferMotionCancel: deferMotionCancel);
       return;
     }
     if (_suppressedTarget != null && _suppressedTarget != target) {
@@ -646,7 +772,7 @@ class _LazyListFollowController<T extends Object> {
     }
     if (_userScrolling) {
       _suppressedTarget = target;
-      cancel();
+      cancel(stopRailMotion: false);
       return;
     }
     if (_suppressedTarget == target) {
@@ -656,7 +782,7 @@ class _LazyListFollowController<T extends Object> {
         (_lastFollowedTarget == target || _activeSearchTarget == target)) {
       return;
     }
-    _startFollow(target);
+    _startFollow(target, deferMotionCancel: deferMotionCancel);
   }
 
   static RenderBox? _viewportBoxFor(BuildContext rowContext) {
@@ -700,10 +826,11 @@ class _LazyListFollowController<T extends Object> {
     return rowRect.top <= centerY && rowRect.bottom >= centerY;
   }
 
-  void _startFollow(T target) {
+  void _startFollow(T target, {bool deferMotionCancel = false}) {
     final generation = ++_generation;
     _activeSearchTarget = target;
     _lastFollowedTarget = null;
+    _cancelRailMotion(deferMotionCancel: deferMotionCancel);
 
     double? lowerOffset;
     double? upperOffset;
@@ -767,12 +894,22 @@ class _LazyListFollowController<T extends Object> {
           return;
         }
         revealAttempts++;
-        Scrollable.ensureVisible(
+        final revealToken = ++_revealToken;
+        final revealFuture = Scrollable.ensureVisible(
           targetCtx,
           alignment: 0.3,
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOutCubic,
-        ).then((_) {
+        );
+        if (!_userScrolling &&
+            scrollController.hasClients &&
+            scrollController.position.isScrollingNotifier.value) {
+          _activeRevealToken = revealToken;
+        }
+        revealFuture.then((_) {
+          if (_activeRevealToken == revealToken) {
+            _activeRevealToken = null;
+          }
           if (generation != _generation || !isMounted() || _userScrolling) {
             return;
           }
@@ -964,10 +1101,16 @@ class _ChapterList extends StatefulWidget {
 }
 
 class _ChapterListState extends State<_ChapterList> {
-  final ScrollController _scrollController = ScrollController();
+  late final ScrollController _scrollController;
   final Map<int, GlobalKey> _itemKeys = {};
   late final _LazyListFollowController<int> _follow;
   int? _renderedActiveIndex;
+
+  void _handleScrollPositionAttached(ScrollPosition position) =>
+      _follow.handlePositionAttached(position);
+
+  void _handleScrollPositionDetached(ScrollPosition position) =>
+      _follow.handlePositionDetached(position);
 
   static bool _sameSegmentOrder(List<TextSegment> a, List<TextSegment> b) {
     if (a.length != b.length) return false;
@@ -997,17 +1140,29 @@ class _ChapterListState extends State<_ChapterList> {
     _scheduleScrollTo(nextIdx);
   }
 
-  void _scheduleScrollTo(int index, {bool forceRestart = false}) {
+  void _scheduleScrollTo(
+    int index, {
+    bool forceRestart = false,
+    bool deferMotionCancel = false,
+  }) {
     if (index < 0 || index >= widget.book.segments.length) {
-      _follow.clearTarget();
+      _follow.clearTarget(deferMotionCancel: deferMotionCancel);
       return;
     }
-    _follow.syncTarget(index, forceRestart: forceRestart);
+    _follow.syncTarget(
+      index,
+      forceRestart: forceRestart,
+      deferMotionCancel: deferMotionCancel,
+    );
   }
 
   @override
   void initState() {
     super.initState();
+    _scrollController = ScrollController(
+      onAttach: _handleScrollPositionAttached,
+      onDetach: _handleScrollPositionDetached,
+    );
     _follow = _LazyListFollowController<int>(
       scrollController: _scrollController,
       estimatedItemExtent: 44.0,
@@ -1042,16 +1197,20 @@ class _ChapterListState extends State<_ChapterList> {
       _itemKeys.removeWhere(
         (index, _) => index >= widget.book.segments.length,
       );
-      _follow.invalidateOrder();
+      _follow.invalidateOrder(deferMotionCancel: true);
     }
     final activeIdx = _resolveActiveIndex();
     _renderedActiveIndex = activeIdx;
-    _scheduleScrollTo(activeIdx, forceRestart: orderChanged);
+    _scheduleScrollTo(
+      activeIdx,
+      forceRestart: orderChanged,
+      deferMotionCancel: true,
+    );
   }
 
   @override
   void dispose() {
-    _follow.cancel();
+    _follow.cancel(stopRailMotion: false);
     widget.activeAudioLocation?.removeListener(_onAudioLocationChanged);
     _scrollController.dispose();
     super.dispose();
@@ -1062,7 +1221,7 @@ class _ChapterListState extends State<_ChapterList> {
     final activeIdx = _resolveActiveIndex();
     _renderedActiveIndex = activeIdx;
     final colors = widget.colors;
-    return NotificationListener<ScrollNotification>(
+    final list = NotificationListener<ScrollNotification>(
       onNotification: _follow.handleScrollNotification,
       child: ListView.separated(
         controller: _scrollController,
@@ -1123,6 +1282,10 @@ class _ChapterListState extends State<_ChapterList> {
         },
       ),
     );
+    return NotificationListener<ScrollMetricsNotification>(
+      onNotification: _follow.handleScrollMetricsNotification,
+      child: list,
+    );
   }
 }
 
@@ -1139,6 +1302,7 @@ class _SidebarAnnotationPane extends StatefulWidget {
   final List<SegmentParagraph> Function(TextSegment segment)? paragraphsForSegment;
 
   const _SidebarAnnotationPane({
+    super.key,
     required this.annotations,
     required this.hasAnyAnnotations,
     required this.book,
@@ -1311,11 +1475,17 @@ class _AnnotationList extends StatefulWidget {
 }
 
 class _AnnotationListState extends State<_AnnotationList> {
-  final ScrollController _scrollController = ScrollController();
+  late final ScrollController _scrollController;
   final Map<String, GlobalKey> _itemKeys = {};
   late final _LazyListFollowController<String> _follow;
   List<Annotation> _sorted = const [];
   String? _renderedActiveId;
+
+  void _handleScrollPositionAttached(ScrollPosition position) =>
+      _follow.handlePositionAttached(position);
+
+  void _handleScrollPositionDetached(ScrollPosition position) =>
+      _follow.handlePositionDetached(position);
 
   static List<Annotation> _computeSorted(List<Annotation> items) =>
       [...items]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
@@ -1375,13 +1545,25 @@ class _AnnotationListState extends State<_AnnotationList> {
     _scheduleScrollTo(activeId);
   }
 
-  void _scheduleScrollTo(String? id, {bool forceRestart = false}) {
-    _follow.syncTarget(id, forceRestart: forceRestart);
+  void _scheduleScrollTo(
+    String? id, {
+    bool forceRestart = false,
+    bool deferMotionCancel = false,
+  }) {
+    _follow.syncTarget(
+      id,
+      forceRestart: forceRestart,
+      deferMotionCancel: deferMotionCancel,
+    );
   }
 
   @override
   void initState() {
     super.initState();
+    _scrollController = ScrollController(
+      onAttach: _handleScrollPositionAttached,
+      onDetach: _handleScrollPositionDetached,
+    );
     _sorted = _computeSorted(widget.annotations);
     _follow = _LazyListFollowController<String>(
       scrollController: _scrollController,
@@ -1416,16 +1598,20 @@ class _AnnotationListState extends State<_AnnotationList> {
     if (orderChanged) {
       final validIds = _sorted.map((a) => a.id).toSet();
       _itemKeys.removeWhere((id, _) => !validIds.contains(id));
-      _follow.invalidateOrder();
+      _follow.invalidateOrder(deferMotionCancel: true);
     }
     final activeId = _resolveActiveAnnotationId(_sorted);
     _renderedActiveId = activeId;
-    _scheduleScrollTo(activeId, forceRestart: orderChanged);
+    _scheduleScrollTo(
+      activeId,
+      forceRestart: orderChanged,
+      deferMotionCancel: true,
+    );
   }
 
   @override
   void dispose() {
-    _follow.cancel();
+    _follow.cancel(stopRailMotion: false);
     widget.activeAudioLocation?.removeListener(_onAudioLocationChanged);
     _scrollController.dispose();
     super.dispose();
@@ -1450,7 +1636,7 @@ class _AnnotationListState extends State<_AnnotationList> {
     final activeId = _resolveActiveAnnotationId(sorted);
     _renderedActiveId = activeId;
 
-    return NotificationListener<ScrollNotification>(
+    final list = NotificationListener<ScrollNotification>(
       onNotification: _follow.handleScrollNotification,
       child: ListView.separated(
         controller: _scrollController,
@@ -1531,6 +1717,10 @@ class _AnnotationListState extends State<_AnnotationList> {
           );
         },
       ),
+    );
+    return NotificationListener<ScrollMetricsNotification>(
+      onNotification: _follow.handleScrollMetricsNotification,
+      child: list,
     );
   }
 }

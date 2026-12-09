@@ -2359,5 +2359,391 @@ void main() {
         await tester.runAsync(annotations.flushPendingWrites);
       },
     );
+
+    Future<(StoredBook, AnnotationStore, List<SegmentParagraph>)>
+    makeCompactNotesFixture(
+      WidgetTester tester,
+      _MemStorage storage, {
+      required String id,
+      int count = 24,
+    }) async {
+      final book = StoredBook(
+        id: id,
+        title: 'Rail Follow Notes',
+        author: 'Test Author',
+        segments: [
+          TextSegment(
+            id: 'ch0',
+            title: 'Chapter 1',
+            text: List.generate(
+              count,
+              (i) => 'Paragraph number $i.',
+            ).join('\n\n'),
+          ),
+        ],
+        addedAt: DateTime.utc(2026, 12, 7),
+      );
+      final paragraphs = splitSegmentParagraphsWithOffsets(
+        book.segments.single.text,
+      );
+      final annotations = AnnotationStore(storage: storage, book: book);
+      await tester.runAsync(() async {
+        await annotations.load();
+        for (var i = 0; i < count; i++) {
+          final tag = i.toString().padLeft(2, '0');
+          await annotations.add(
+            Annotation(
+              id: 'note-$tag',
+              segmentId: 'ch0',
+              paragraphIndex: i,
+              kind: AnnotationKind.note,
+              quote: 'Short quote $i',
+              note: 'Note $i',
+              createdAt: DateTime.utc(2026, 12, 7, 0, i),
+            ),
+          );
+        }
+        await annotations.flushPendingWrites();
+      });
+      return (book, annotations, paragraphs);
+    }
+
+    testWidgets(
+      'Notes rail recovers follow after switching to empty Bookmarks mid-fling',
+      (tester) async {
+        final storage = _MemStorage();
+        addTearDown(() => tester.runAsync(storage.cleanUpAsync));
+        final (book, annotations, paragraphs) = await makeCompactNotesFixture(
+          tester,
+          storage,
+          id: 'rail-follow-fling-empty-tab',
+        );
+        final activeAudio = ValueNotifier<({String segmentId, int wordIndex})?>(
+          (segmentId: 'ch0', wordIndex: paragraphs[23].startWordIndex),
+        );
+        final tab = ValueNotifier<ReaderSidebarTab>(ReaderSidebarTab.notes);
+        addTearDown(activeAudio.dispose);
+        addTearDown(tab.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: Scaffold(
+              body: SizedBox(
+                width: 220,
+                height: 250,
+                child: ValueListenableBuilder<ReaderSidebarTab>(
+                  valueListenable: tab,
+                  builder: (_, selectedTab, _) => ReaderChapterRail(
+                    book: book,
+                    annotations: annotations,
+                    currentSegmentIndex: 0,
+                    tab: selectedTab,
+                    expanded: true,
+                    onTabChange: (next) => tab.value = next,
+                    onTabAndExpand: (_) {},
+                    onCollapse: () {},
+                    onExpand: () {},
+                    onPickChapter: (_) {},
+                    onJumpToAnnotation: (_) {},
+                    onSettings: () {},
+                    expandedWidth: 220,
+                    showCollapseButton: false,
+                    activeAudioLocation: activeAudio,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final list = find.byType(ListView);
+        await tester.fling(list, const Offset(0, -100), 1200);
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(
+          tester.widget<ListView>(list).controller!.position.isScrollingNotifier.value,
+          isTrue,
+        );
+
+        await tester.tap(find.text('Bookmarks'));
+        await tester.pumpAndSettle();
+        expect(list, findsNothing);
+
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[1].startWordIndex,
+        );
+        await tester.tap(find.text('Notes'));
+        await tester.pumpAndSettle();
+        expectHitTestableInListViewport(
+          tester,
+          find.byKey(const ValueKey<String>('sidebar-annotation-active-note-01')),
+          label: 'Active note-01 after returning from empty Bookmarks',
+        );
+
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[3].startWordIndex,
+        );
+        await tester.pumpAndSettle();
+        expectHitTestableInListViewport(
+          tester,
+          find.byKey(const ValueKey<String>('sidebar-annotation-active-note-03')),
+          label: 'Subsequent active note-03 after returning from empty Bookmarks',
+        );
+      },
+    );
+
+    testWidgets(
+      'Clearing active audio target cancels rail reveal animation without disrupting user fling or emitting build notifications',
+      (tester) async {
+        final storage = _MemStorage();
+        addTearDown(() => tester.runAsync(storage.cleanUpAsync));
+        final (book, annotations, paragraphs) = await makeCompactNotesFixture(
+          tester,
+          storage,
+          id: 'rail-follow-clear-target',
+          count: 15,
+        );
+        final activeAudio = ValueNotifier<({String segmentId, int wordIndex})?>(
+          (segmentId: 'ch0', wordIndex: paragraphs[14].startWordIndex),
+        );
+        final attachAudio = ValueNotifier<bool>(true);
+        addTearDown(activeAudio.dispose);
+        addTearDown(attachAudio.dispose);
+
+        var buildPhaseScrollNotifications = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: Scaffold(
+              body: NotificationListener<ScrollNotification>(
+                onNotification: (_) {
+                  if (WidgetsBinding.instance.schedulerPhase.name ==
+                      'persistentCallbacks') {
+                    buildPhaseScrollNotifications++;
+                  }
+                  return false;
+                },
+                child: SizedBox(
+                  width: 220,
+                  height: 250,
+                  child: ValueListenableBuilder<bool>(
+                    valueListenable: attachAudio,
+                    builder: (_, enabled, _) => ReaderChapterRail(
+                      book: book,
+                      annotations: annotations,
+                      currentSegmentIndex: 0,
+                      tab: ReaderSidebarTab.notes,
+                      expanded: true,
+                      onTabChange: (_) {},
+                      onTabAndExpand: (_) {},
+                      onCollapse: () {},
+                      onExpand: () {},
+                      onPickChapter: (_) {},
+                      onJumpToAnnotation: (_) {},
+                      onSettings: () {},
+                      expandedWidth: 220,
+                      showCollapseButton: false,
+                      activeAudioLocation: enabled ? activeAudio : null,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        double offset() =>
+            tester.widget<ListView>(find.byType(ListView)).controller!.offset;
+
+        // 1. Clearing audio value mid-ensureVisible stops the rail animation.
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[11].startWordIndex,
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 40));
+        final offsetWhenCleared = offset();
+        expect(offsetWhenCleared, greaterThan(5.0));
+
+        activeAudio.value = null;
+        await tester.pumpAndSettle();
+        expect(
+          offset(),
+          closeTo(offsetWhenCleared, 1.0),
+          reason: 'Rail reveal must stop at its current offset when target clears',
+        );
+        expect(buildPhaseScrollNotifications, 0);
+
+        // 2. Detaching activeAudioLocation during build stops rail reveal
+        //    without emitting synchronous scroll notifications during build.
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[14].startWordIndex,
+        );
+        await tester.pumpAndSettle();
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[11].startWordIndex,
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 40));
+        final offsetWhenDetached = offset();
+        expect(offsetWhenDetached, greaterThan(5.0));
+
+        attachAudio.value = false;
+        await tester.pump();
+        final offsetAfterBuildDetach = offset();
+        await tester.pumpAndSettle();
+        expect(
+          offset(),
+          closeTo(offsetAfterBuildDetach, 1.0),
+          reason: 'Widget-driven target clear must halt in-flight rail reveal',
+        );
+        expect(buildPhaseScrollNotifications, 0);
+
+        // 3. Clearing target during an active user fling preserves the fling.
+        attachAudio.value = true;
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[14].startWordIndex,
+        );
+        await tester.pumpAndSettle();
+
+        final list = find.byType(ListView);
+        await tester.fling(list, const Offset(0, -100), 1200);
+        await tester.pump(const Duration(milliseconds: 16));
+        final offsetDuringFling = offset();
+        expect(
+          tester.widget<ListView>(list).controller!.position.isScrollingNotifier.value,
+          isTrue,
+        );
+        activeAudio.value = null;
+        await tester.pumpAndSettle();
+        expect(
+          offset() - offsetDuringFling,
+          greaterThan(10.0),
+          reason: 'Clearing audio target must preserve an active user fling',
+        );
+        expect(buildPhaseScrollNotifications, 0);
+      },
+    );
+
+    testWidgets(
+      'Shrinking rail viewport re-reveals hidden settled target while preserving manual-scroll suppression',
+      (tester) async {
+        final storage = _MemStorage();
+        addTearDown(() => tester.runAsync(storage.cleanUpAsync));
+        final (book, annotations, paragraphs) = await makeCompactNotesFixture(
+          tester,
+          storage,
+          id: 'rail-follow-resize',
+        );
+        final activeAudio = ValueNotifier<({String segmentId, int wordIndex})?>(
+          (segmentId: 'ch0', wordIndex: paragraphs[11].startWordIndex),
+        );
+        addTearDown(activeAudio.dispose);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.binding.setSurfaceSize(const Size(600, 600));
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: Scaffold(
+              body: SizedBox(
+                width: 220,
+                height: 600,
+                child: ReaderChapterRail(
+                  book: book,
+                  annotations: annotations,
+                  currentSegmentIndex: 0,
+                  tab: ReaderSidebarTab.notes,
+                  expanded: true,
+                  onTabChange: (_) {},
+                  onTabAndExpand: (_) {},
+                  onCollapse: () {},
+                  onExpand: () {},
+                  onPickChapter: (_) {},
+                  onJumpToAnnotation: (_) {},
+                  onSettings: () {},
+                  expandedWidth: 220,
+                  showCollapseButton: false,
+                  activeAudioLocation: activeAudio,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final target = find.byKey(
+          const ValueKey<String>('sidebar-annotation-active-note-11'),
+        );
+        expectHitTestableInListViewport(
+          tester,
+          target,
+          label: 'Settled note-11 at height 600',
+        );
+
+        // Shrink viewport 600 -> 280 so settled note-11 falls below the fold,
+        // then send a same-target audio tick.
+        await tester.binding.setSurfaceSize(const Size(600, 280));
+        await tester.pumpAndSettle();
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[11].startWordIndex + 1,
+        );
+        await tester.pumpAndSettle();
+        expectHitTestableInListViewport(
+          tester,
+          target,
+          label: 'Re-revealed note-11 after shrinking rail to height 280',
+        );
+
+        // Manual scroll away from note-11 must stay suppressed across resize.
+        await tester.binding.setSurfaceSize(const Size(600, 600));
+        await tester.pumpAndSettle();
+        final list = find.byType(ListView);
+        await tester.drag(list, const Offset(0, 400));
+        await tester.pumpAndSettle();
+        final suppressedOffset =
+            tester.widget<ListView>(list).controller!.offset;
+
+        await tester.binding.setSurfaceSize(const Size(600, 280));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<ListView>(list).controller!.offset,
+          closeTo(suppressedOffset, 1.0),
+          reason: 'Viewport resize must preserve manual-scroll suppression',
+        );
+
+        // A target that stays visible after shrinking must not jump/animate.
+        await tester.binding.setSurfaceSize(const Size(600, 600));
+        await tester.pumpAndSettle();
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[23].startWordIndex,
+        );
+        await tester.pumpAndSettle();
+        final visibleTopOffset =
+            tester.widget<ListView>(list).controller!.offset;
+
+        await tester.binding.setSurfaceSize(const Size(600, 280));
+        await tester.pumpAndSettle();
+        expectHitTestableInListViewport(
+          tester,
+          find.byKey(const ValueKey<String>('sidebar-annotation-active-note-23')),
+          label: 'Already-visible top note-23 after shrink',
+        );
+        expect(
+          tester.widget<ListView>(list).controller!.offset,
+          closeTo(visibleTopOffset, 1.0),
+          reason: 'Resize must not scroll when tracked target stays visible',
+        );
+      },
+    );
   });
 }
