@@ -6,47 +6,151 @@ import InkAndEchoCore
 
 @MainActor
 final class ReadingProgressTests: XCTestCase {
-    func testDuoRapidUnfoldSurvivesAnUncommittedFoldAndSinglePageReflow() {
+    private let manual = ReaderDuoContinuity.Anchor(segmentID: "manual", word: 80)
+    private let narrated = ReaderDuoContinuity.Anchor(segmentID: "narrated", word: 12)
+
+    func testDuoUnfoldDuringInitialRestoreLeavesSavedPositionInControl() {
         var continuity = ReaderDuoContinuity()
-        continuity.observe(.inner, spread: true)
-        let outer = continuity.observe(.possibleOuter, spread: false)
-        XCTAssertFalse(outer.followsNarration)
-        XCTAssertFalse(outer.placesPageOnRight)
+        _ = observe(.possibleOuter, in: &continuity, restored: false)
+        let first = observe(.inner, in: &continuity, spread: true, restored: false)
+        XCTAssertNil(continuity.resolvePosition(
+            for: first, didRestoreProgress: false, reading: manual,
+            narration: { XCTFail("Initial layout must restore saved progress"); return nil },
+            pageIndex: { _ in 2 }
+        ))
 
-        // The outer slot never commits. The intermediate size fits neither display.
-        continuity.observe(.ordinary, spread: false)
-        let singlePage = continuity.observe(.inner, spread: false)
-        XCTAssertFalse(continuity.isCurrent(outer))
-        XCTAssertTrue(singlePage.followsNarration)
-        XCTAssertFalse(singlePage.placesPageOnRight)
-        continuity.finishInnerReflow(placedOnRight: singlePage.placesPageOnRight)
-
-        let ordinary = continuity.observe(.ordinary, spread: true)
-        XCTAssertFalse(ordinary.followsNarration)
-        XCTAssertFalse(ordinary.placesPageOnRight)
-        let spread = continuity.observe(.inner, spread: true)
-        XCTAssertFalse(spread.followsNarration)
-        XCTAssertTrue(spread.placesPageOnRight)
-        continuity.finishInnerReflow(placedOnRight: spread.placesPageOnRight)
-
-        let repeated = continuity.observe(.inner, spread: true)
-        XCTAssertFalse(repeated.followsNarration)
-        XCTAssertFalse(repeated.placesPageOnRight)
+        let reflow = observe(.inner, in: &continuity, spread: true)
+        let position = resolve(reflow, in: &continuity)
+        XCTAssertEqual(position?.anchor, manual)
+        XCTAssertEqual(position?.placesPageOnRight, false)
     }
 
-    func testDuoNewUnfoldInvalidatesAnOlderInnerPagination() {
+    func testDuoUnresolvedUnfoldCannotChangeTheNextReflow() {
         var continuity = ReaderDuoContinuity()
-        continuity.observe(.possibleOuter, spread: false)
-        let firstUnfold = continuity.observe(.inner, spread: true)
+        _ = observe(.possibleOuter, in: &continuity)
+        let unfold = observe(.inner, in: &continuity, spread: true)
+        XCTAssertNil(continuity.resolvePosition(
+            for: unfold, didRestoreProgress: true, reading: nil, narration: { narrated },
+            pageIndex: { _ in nil }
+        ))
 
-        let closed = continuity.observe(.possibleOuter, spread: false)
-        XCTAssertFalse(closed.followsNarration)
-        XCTAssertFalse(closed.placesPageOnRight)
-        let latestUnfold = continuity.observe(.inner, spread: true)
-        XCTAssertFalse(continuity.isCurrent(firstUnfold))
-        XCTAssertTrue(continuity.isCurrent(latestUnfold))
-        XCTAssertTrue(latestUnfold.followsNarration)
-        XCTAssertTrue(latestUnfold.placesPageOnRight)
+        let reflow = observe(.inner, in: &continuity, spread: true)
+        let position = resolve(reflow, in: &continuity)
+        XCTAssertEqual(position?.anchor, manual)
+        XCTAssertEqual(position?.placesPageOnRight, false)
+    }
+
+    func testDuoMissingNarratedPageFallsBackToTheManualAnchor() {
+        var continuity = ReaderDuoContinuity()
+        _ = observe(.possibleOuter, in: &continuity)
+        let unfold = observe(.inner, in: &continuity, spread: true)
+        let position = continuity.resolvePosition(
+            for: unfold, didRestoreProgress: true, reading: manual, narration: { narrated },
+            pageIndex: { $0 == self.manual ? 2 : nil }
+        )
+        XCTAssertEqual(position?.anchor, manual)
+        XCTAssertEqual(position?.page, 2)
+        XCTAssertEqual(position?.placesPageOnRight, true)
+    }
+
+    func testDuoRapidSlotsInvalidateOldPaginationAndPlaceTheUnfoldedAnchor() {
+        var continuity = ReaderDuoContinuity()
+        _ = observe(.inner, in: &continuity, spread: true)
+        let outer = observe(.possibleOuter, in: &continuity)
+        XCTAssertEqual(resolve(outer, in: &continuity)?.anchor, manual)
+        let oldUnfold = observe(.inner, in: &continuity, spread: true)
+
+        // These slots are delivered even though their pagination never commits.
+        let transientOuter = observe(.possibleOuter, in: &continuity)
+        _ = observe(.ordinary, in: &continuity)
+        let single = observe(.inner, in: &continuity)
+        XCTAssertNil(resolve(oldUnfold, in: &continuity))
+        XCTAssertNil(resolve(transientOuter, in: &continuity))
+        let singlePosition = resolve(single, in: &continuity)
+        XCTAssertEqual(singlePosition?.anchor, narrated)
+        XCTAssertEqual(singlePosition?.placesPageOnRight, false)
+
+        let spread = observe(.inner, in: &continuity, spread: true)
+        let spreadPosition = continuity.resolvePosition(
+            for: spread, didRestoreProgress: true, reading: singlePosition?.anchor,
+            narration: { XCTFail("The single-page reflow already followed narration"); return nil },
+            pageIndex: { _ in 4 }
+        )
+        XCTAssertEqual(spreadPosition?.anchor, narrated)
+        XCTAssertEqual(spreadPosition?.page, 4)
+        XCTAssertEqual(spreadPosition?.placesPageOnRight, true)
+
+        let later = observe(.inner, in: &continuity, spread: true)
+        XCTAssertEqual(resolve(later, in: &continuity)?.placesPageOnRight, false)
+    }
+
+    func testDuoNavigationWhileSinglePageCancelsDeferredRightPagePlacement() {
+        var continuity = ReaderDuoContinuity()
+        _ = observe(.possibleOuter, in: &continuity)
+        let single = observe(.inner, in: &continuity)
+        XCTAssertEqual(resolve(single, in: &continuity)?.anchor, narrated)
+
+        let spread = observe(.inner, in: &continuity, spread: true)
+        // A page turn, chapter jump or scroll can arrive during replacement pagination.
+        continuity.cancelUnfold()
+        let position = resolve(spread, in: &continuity)
+        XCTAssertEqual(position?.anchor, manual)
+        XCTAssertEqual(position?.placesPageOnRight, false)
+    }
+
+    func testDuoDeferredPlacementExpiresAfterSinglePageSettles() {
+        var continuity = ReaderDuoContinuity()
+        let opened = ContinuousClock.now
+        _ = observe(.possibleOuter, in: &continuity, now: opened)
+        let single = observe(.inner, in: &continuity, now: opened)
+        XCTAssertEqual(resolve(single, in: &continuity)?.anchor, narrated)
+
+        let spread = observe(.inner, in: &continuity, spread: true, now: opened.advanced(by: .seconds(2)))
+        XCTAssertEqual(resolve(spread, in: &continuity)?.placesPageOnRight, false)
+    }
+
+    func testDuoDeferredPlacementCannotCarryAcrossReaderSettings() {
+        let options: [ReaderDuoContinuity.Preferences] = [
+            .init(configuration: "larger font", twoPages: .auto, paginated: true, sidebarOpen: false),
+            .init(configuration: "body", twoPages: .never, paginated: true, sidebarOpen: false),
+            .init(configuration: "body", twoPages: .auto, paginated: false, sidebarOpen: false),
+            .init(configuration: "body", twoPages: .auto, paginated: true, sidebarOpen: true)
+        ]
+        let opened = ContinuousClock.now
+        for preference in options {
+            var continuity = ReaderDuoContinuity()
+            _ = observe(.possibleOuter, in: &continuity, preferences: preference, now: opened)
+            let single = observe(.inner, in: &continuity, preferences: preference, now: opened)
+            XCTAssertEqual(resolve(single, in: &continuity)?.anchor, narrated)
+
+            let spread = observe(.inner, in: &continuity, spread: true, now: opened)
+            let position = resolve(spread, in: &continuity)
+            XCTAssertEqual(position?.anchor, manual)
+            XCTAssertEqual(position?.placesPageOnRight, false)
+        }
+    }
+
+    private func observe(
+        _ display: ReaderDisplayArea, in continuity: inout ReaderDuoContinuity, spread: Bool = false,
+        restored: Bool = true,
+        preferences: ReaderDuoContinuity.Preferences = .init(
+            configuration: "body", twoPages: .auto, paginated: true, sidebarOpen: false
+        ),
+        now: ContinuousClock.Instant = .now
+    ) -> ReaderDuoContinuity.Reflow {
+        let slot = ReaderSlot(
+            size: CGSize(width: spread ? 950 : 466, height: 640), leafWidth: spread ? 460 : nil,
+            audioClearance: 80, display: display, duoPreferences: preferences
+        )
+        return continuity.observe(slot, spread: spread, didRestoreProgress: restored, now: now)
+    }
+
+    private func resolve(
+        _ reflow: ReaderDuoContinuity.Reflow, in continuity: inout ReaderDuoContinuity
+    ) -> ReaderDuoContinuity.Position? {
+        continuity.resolvePosition(
+            for: reflow, didRestoreProgress: true, reading: manual, narration: { narrated }, pageIndex: { _ in 2 }
+        )
     }
 
     func testBackupImportsAndExportsPlaceAcrossBothFixtureSources() async throws {

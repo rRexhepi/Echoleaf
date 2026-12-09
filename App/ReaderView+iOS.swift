@@ -197,12 +197,19 @@ extension ReaderView {
             size: CGSize(width: layout.page.width.rounded(.down), height: layout.page.height.rounded(.down)),
             leafWidth: layout.leaves?.narrowestWidth.rounded(.down),
             audioClearance: layout.seated ? 0 : attachedAudioClearance,
-            display: layout.display
+            display: layout.display,
+            duoPreferences: readerUsesAdaptivePager ? duoLayoutPreferences : nil
         )
         return pageSlot(layout)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+            .onChange(of: slot, initial: true) { _, observed in
+                // Record each delivered adaptive slot before a new slot can
+                // supersede it. Only the pagination work is asynchronous.
+                if observed.duoPreferences != nil { updateReaderGeometry(observed) }
+            }
             .task(id: slot) {
+                guard slot.duoPreferences == nil else { return }
                 #if targetEnvironment(macCatalyst)
                 if paginationRevision != 0 {
                     do { try await Task.sleep(for: .milliseconds(150)) }
@@ -451,6 +458,9 @@ extension ReaderView {
                 // the reading anchor into a different flat sequence.
                 guard paginated, identity == curlIdentity,
                       let mapping = flatSegmentAndPage(forGlobalIndex: newGlobal) else { return }
+                if mapping.segmentID != selectedSegmentID || mapping.pageIdx != currentPageIndex {
+                    cancelDuoUnfold()
+                }
                 if mapping.segmentID != selectedSegmentID {
                     isRestoringProgress = true
                     selectedSegmentID = mapping.segmentID

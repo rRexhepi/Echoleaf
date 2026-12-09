@@ -48,31 +48,68 @@ enum ReaderDisplayArea: Equatable {
 }
 
 struct ReaderDuoContinuity {
+    struct Preferences: Equatable {
+        let configuration: String
+        let twoPages: ReaderTwoPages
+        let paginated: Bool
+        let sidebarOpen: Bool
+    }
+
     struct Reflow {
         fileprivate let measurement: Int
-        let followsNarration: Bool
+        fileprivate let spread: Bool
+        let isUnfolding: Bool
+    }
+
+    struct Anchor: Equatable {
+        let segmentID: String
+        let word: Int
+    }
+
+    struct Position {
+        let anchor: Anchor
+        let page: Int
         let placesPageOnRight: Bool
     }
 
-    private var lastDisplay: ReaderDisplayArea?
-    private var measurement = 0
-    private var needsNarrationOnUnfold = false
-    private var needsRightPageOnUnfold = false
+    private struct Unfold {
+        let deadline: ContinuousClock.Instant
+        let allowsRightPage: Bool
+        var followsNarration = true
+    }
 
-    @discardableResult
-    mutating func observe(_ display: ReaderDisplayArea, spread: Bool) -> Reflow {
+    private var lastDisplay: ReaderDisplayArea?
+    private var lastPreferences: Preferences?
+    private var measurement = 0
+    private var unfold: Unfold?
+
+    mutating func observe(
+        _ slot: ReaderSlot, spread: Bool, didRestoreProgress: Bool, now: ContinuousClock.Instant = .now
+    ) -> Reflow {
         measurement &+= 1
+        let display = slot.display
+        let preferences = slot.duoPreferences
+        if preferences != lastPreferences || unfold.map({ now > $0.deadline }) == true {
+            cancelUnfold()
+        }
         // An intermediate measurement may identify neither display.
         if display != .ordinary, display != lastDisplay {
-            let unfolded = lastDisplay == .possibleOuter && display == .inner
+            unfold = nil
+            if lastDisplay == .possibleOuter, display == .inner, didRestoreProgress,
+               let preferences, preferences == lastPreferences {
+                // Accept brief single-page measurements while the inner frames settle.
+                // Apply the deadline to observations, even if pagination finishes later.
+                unfold = Unfold(
+                    deadline: now.advanced(by: .seconds(1)),
+                    allowsRightPage: preferences.paginated && preferences.twoPages != .never && !preferences.sidebarOpen
+                )
+            }
             lastDisplay = display
-            needsNarrationOnUnfold = unfolded
-            needsRightPageOnUnfold = unfolded
         }
+        lastPreferences = preferences
         return Reflow(
-            measurement: measurement,
-            followsNarration: display == .inner && needsNarrationOnUnfold,
-            placesPageOnRight: display == .inner && spread && needsRightPageOnUnfold
+            measurement: measurement, spread: spread,
+            isUnfolding: display == .inner && unfold != nil
         )
     }
 
@@ -80,9 +117,32 @@ struct ReaderDuoContinuity {
         measurement == reflow.measurement
     }
 
-    mutating func finishInnerReflow(placedOnRight: Bool) {
-        needsNarrationOnUnfold = false
-        if placedOnRight { needsRightPageOnUnfold = false }
+    mutating func cancelUnfold() {
+        unfold = nil
+    }
+
+    /// Resolve against the replacement pages and settle the intent even when there is no destination.
+    mutating func resolvePosition(
+        for reflow: Reflow, didRestoreProgress: Bool, reading: Anchor?,
+        narration: () -> Anchor?, pageIndex: (Anchor) -> Int?
+    ) -> Position? {
+        guard isCurrent(reflow) else { return nil }
+        let transition = reflow.isUnfolding ? unfold : nil
+        let placeOnRight = reflow.spread && transition?.allowsRightPage == true
+        func resolve(_ anchor: Anchor) -> Position? {
+            guard let page = pageIndex(anchor) else { return nil }
+            return Position(anchor: anchor, page: page, placesPageOnRight: placeOnRight)
+        }
+        let narrated = didRestoreProgress && transition?.followsNarration == true ? narration() : nil
+        let position = didRestoreProgress ? narrated.flatMap(resolve) ?? reading.flatMap(resolve) : nil
+        if let transition {
+            if position == nil || reflow.spread || !transition.allowsRightPage {
+                cancelUnfold()
+            } else {
+                unfold?.followsNarration = false
+            }
+        }
+        return position
     }
 }
 
@@ -91,6 +151,7 @@ struct ReaderSlot: Equatable {
     let leafWidth: CGFloat?
     let audioClearance: CGFloat?
     let display: ReaderDisplayArea
+    let duoPreferences: ReaderDuoContinuity.Preferences?
 }
 
 struct ReaderLeaves: Equatable {
