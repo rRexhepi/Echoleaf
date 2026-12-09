@@ -1271,51 +1271,26 @@ void main() {
         // No audio bar (chrome hidden; floating audio will appear).
         expect(find.byType(ReaderAudioBar), findsNothing);
 
-        // --- Phase 3: Floating pill appears; Pause Tooltip is hit-testable ---
-        final pillFinder = find.byKey(
+        final floatingPill = find.byKey(
           const ValueKey<String>('reader-floating-audio-pill'),
-        ).first;
-        expect(pillFinder, findsOneWidget);
+        ).hitTestable();
+        expect(floatingPill, findsOneWidget);
 
-        // Find the Pause Tooltip inside the pill; assert hit-testable and
-        // its hit box avoids the hinge (bottom <= 305).
-        final pauseTooltip = find.descendant(
-          of: pillFinder,
-          matching: find.byWidgetPredicate(
-            (Widget w) => w is Tooltip && (w as Tooltip).message == 'Pause',
-          ),
-        ).first;
-        expect(pauseTooltip, findsOneWidget, reason: 'Pause tooltip must exist');
+        final pause = find.descendant(
+          of: floatingPill,
+          matching: find.byTooltip('Pause'),
+        ).hitTestable();
+        expect(pause, findsOneWidget);
+        expect(tester.getRect(pause).bottom, lessThanOrEqualTo(305.0));
 
-        final pauseRect = tester.getRect(pauseTooltip);
-        expect(
-          pauseRect.bottom <= 305.0,
-          isTrue,
-          reason: 'Pause hit box must avoid hinge (bottom <= 305)',
-        );
-
-        // Tap Pause and verify playback stops.
-        final pauseCenter = tester.getCenter(pauseTooltip);
-        await tester.tapAt(pauseCenter);
+        await tester.tap(pause);
         await tester.pumpAndSettle();
-
         expect(player.isPlaying, isFalse);
-
-        // --- Phase 4: Verify no overflow, hanger geometry, pager identity ---
-        final pagerRectPinch =
-            tester.getRect(find.byType(CurlPageView));
+        expect(tester.takeException(), isNull);
         expect(
-          pagerRectPinch.bottom,
+          tester.getRect(find.byType(CurlPageView)).bottom,
           lessThanOrEqualTo(305.0),
           reason: 'Page must stay above hinge top (305)',
-        );
-
-        final size = media.value.size;
-        final pagerBottom = tester.getRect(find.byType(CurlPageView)).bottom;
-        expect(
-          pagerBottom <= size.height,
-          isTrue,
-          reason: 'Pager must not overflow viewport bottom ($size)',
         );
 
         // Same pager State — pager was not remounted.
