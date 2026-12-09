@@ -1664,14 +1664,21 @@ class _ReaderScreenState extends State<ReaderScreen> {
     });
   }
 
-  void _syncAnchorToSpokenWordIfPlaying() {
-    if (!_isActiveAudioBook || !_player.isPlaying || _tracker == null) return;
+  void _syncAnchorToSpokenWord({required bool collapsingSpread}) {
+    final tracker = _tracker;
+    if (!_isActiveAudioBook ||
+        tracker == null ||
+        _effectiveReadAlongMode == ReadAlongMode.off) {
+      return;
+    }
+    final isPlaying = _player.isPlaying;
+    if (!isPlaying && (!collapsingSpread || !_pageController.hasClients)) return;
     if (_pageController.isUserInteracting || _isFollowHeldByUi) return;
     final suspendedUntil = _followSuspendedUntil;
     if (suspendedUntil != null && _now().isBefore(suspendedUntil)) return;
     final posSeconds =
         _player.position.inMicroseconds / Duration.microsecondsPerSecond;
-    final hl = _tracker!.highlightAt(
+    final hl = tracker.highlightAt(
       positionSeconds: posSeconds,
       playbackRate: _player.rate,
       mode: ReadAlongMode.word,
@@ -1681,6 +1688,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _flushSegmentOffsets();
     final segIdx = _segmentIndexById[hl.segmentId];
     if (segIdx == null) return;
+    if (!isPlaying) {
+      // Resolve against the outgoing spread before layout replaces its pages.
+      final oldPages = _activeSegmentPages[segIdx];
+      if (oldPages == null) return;
+      final page = pageIndexForWordOrNull(oldPages, hl.wordIndex);
+      if (page == null ||
+          _globalIndex(segIdx, page) != _displayedPageAnchor() + 1) {
+        return;
+      }
+    }
     _segmentIndex = segIdx;
     _anchorWordIndex = hl.wordIndex;
   }
@@ -1741,18 +1758,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
     final wantsSpread = metrics.spread;
     final spreadChanged = wantsSpread != wasSpread;
+    final collapsingSpread = wasSpread && !wantsSpread && !settings.scroll;
     final foldChanged =
         prevMetrics != null &&
         !listEquals(prevMetrics.verticalFolds, verticalFolds);
 
     if (!_useMeasuredPagination) {
+      if (!settings.scroll && !wasUninitialized && (spreadChanged || foldChanged)) {
+        _syncAnchorToSpokenWord(collapsingSpread: collapsingSpread);
+      }
       _activeMetrics = metrics;
       if (settings.scroll) {
         _needsPageSyncFromScroll = true;
         return;
-      }
-      if (!wasUninitialized && (spreadChanged || foldChanged)) {
-        _syncAnchorToSpokenWordIfPlaying();
       }
       if ((resyncFromScroll || spreadChanged || foldChanged) &&
           _book.segments.isNotEmpty) {
@@ -1802,7 +1820,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
 
     if (!wasUninitialized && (spreadChanged || foldChanged)) {
-      _syncAnchorToSpokenWordIfPlaying();
+      _syncAnchorToSpokenWord(collapsingSpread: collapsingSpread);
     }
 
     _spreadMode = wantsSpread;
