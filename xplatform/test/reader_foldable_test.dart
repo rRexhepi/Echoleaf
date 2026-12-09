@@ -1333,6 +1333,119 @@ void main() {
       );
     });
 
+    for (final wordsPerPageOverride in [null, 32]) {
+      final pagination = wordsPerPageOverride == null ? 'measured' : 'fallback';
+      testWidgets(
+        'folding keeps paused right-leaf narration visible ($pagination)',
+        (tester) async {
+          final storage = _MemStorage();
+          final store = LibraryStore(storage: storage);
+          final player = _FakePlayer();
+          addTearDown(player.dispose);
+          final (:book, :alignment) = _makeTestBook();
+          _registerReaderFixtureTearDown(
+            tester,
+            storage: storage,
+            store: store,
+            bookId: book.id,
+          );
+
+          await tester.binding.setSurfaceSize(const Size(840, 900));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+          final media = ValueNotifier<MediaQueryData>(
+            const MediaQueryData(
+              size: Size(840, 900),
+              displayFeatures: [
+                ui.DisplayFeature(
+                  bounds: Rect.fromLTWH(420, 0, 0, 900),
+                  type: ui.DisplayFeatureType.fold,
+                  state: ui.DisplayFeatureState.postureFlat,
+                ),
+              ],
+            ),
+          );
+          addTearDown(media.dispose);
+          await tester.pumpWidget(
+            _FoldableTestHost(
+              mediaNotifier: media,
+              child: ReaderScreen(
+                store: store,
+                book: book,
+                player: player,
+                initialAlignment: alignment,
+                pageTurnMode: PageTurnMode.none,
+                readAlongMode: ReadAlongMode.word,
+                wordsPerPageOverride: wordsPerPageOverride,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final pager = find.byType(CurlPageView);
+          final spread = tester.widget<CurlPageView>(pager);
+          expect(spread.spread, isTrue);
+          final spreadAnchor = spread.controller.effectivePage;
+          final spreadRect = tester.getRect(pager);
+          final paragraphs = _visibleParagraphs(tester);
+          final rightTags = paragraphs
+              .where(
+                (p) =>
+                    p.side == LeafSide.right &&
+                    spreadRect.contains(p.rect.topLeft),
+              )
+              .expand((p) => RegExp(r'\bALPHA\d{2}\b').allMatches(p.text));
+          expect(rightTags, isNotEmpty);
+          final spokenWord = rightTags.first.group(0)!;
+          expect(
+            paragraphs.any(
+              (p) => p.side == LeafSide.left && p.text.contains(spokenWord),
+            ),
+            isFalse,
+          );
+          final segment = book.segments.first;
+          final wordIndex = tokenizeWords(segment.text).indexOf(spokenWord);
+          final timing = alignment.words.singleWhere(
+            (word) =>
+                word.segmentId == segment.id && word.wordIndex == wordIndex,
+          );
+
+          player.emitNarration(playing: true, seconds: 0.1);
+          await tester.pumpAndSettle();
+          player.emitPositionTick(timing.startSeconds + 0.1);
+          await tester.pumpAndSettle();
+          expect(player.isPlaying, isTrue);
+          expect(spread.controller.effectivePage, spreadAnchor);
+          await player.pause();
+          await tester.pumpAndSettle();
+
+          await tester.binding.setSurfaceSize(const Size(360, 380));
+          media.value = const MediaQueryData(size: Size(360, 380));
+          await tester.pumpAndSettle();
+
+          expect(tester.widget<CurlPageView>(pager).spread, isFalse);
+          expect(player.isPlaying, isFalse);
+          final coverRect = tester.getRect(pager);
+          expect(
+            _visibleParagraphs(tester).any(
+              (p) =>
+                  p.side == LeafSide.single &&
+                  coverRect.contains(p.rect.topLeft) &&
+                  p.text.contains(spokenWord),
+            ),
+            isTrue,
+            reason:
+                'The single page must still show the paused word $spokenWord',
+          );
+          await _unmountAndCleanUpReader(
+            tester,
+            storage: storage,
+            store: store,
+            bookId: book.id,
+          );
+        },
+      );
+    }
+
     testWidgets('ebook-only book (no audio): silent unfold keeps right-hand anchor, scroll keeps anchor, Two pages Never shows rail companion', (tester) async {
       final storage = _MemStorage();
       final store = LibraryStore(storage: storage);
