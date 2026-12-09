@@ -34,8 +34,10 @@ extension GeometryProxy {
 enum ReaderDisplayArea: Equatable {
     case ordinary, inner, possibleOuter
 
-    init(division: ReaderDivision?, window: CGSize) {
-        if division != nil {
+    init(division: ReaderDivision?, window: CGSize, pageSize: CGSize) {
+        if !ReaderSlot.isUsable(pageSize) || !ReaderSlot.isUsable(window) {
+            self = .ordinary
+        } else if division != nil {
             self = .inner
         } else if min(window.width, window.height) <= 490, max(window.width, window.height) <= 710 {
             // The outer display is 466 × 678 pt. Geometry only nominates a
@@ -52,7 +54,8 @@ struct ReaderDuoContinuity {
         let configuration: String
         let twoPages: ReaderTwoPages
         let paginated: Bool
-        let sidebarOpen: Bool
+        // Track changes to the request separately from whether the window can honor it.
+        let sidebarRequested: Bool
     }
 
     struct Reflow {
@@ -74,7 +77,7 @@ struct ReaderDuoContinuity {
 
     private struct Unfold {
         let deadline: ContinuousClock.Instant
-        let allowsRightPage: Bool
+        var allowsRightPage: Bool
         var followsNarration = true
     }
 
@@ -85,7 +88,9 @@ struct ReaderDuoContinuity {
 
     mutating func observe(
         _ slot: ReaderSlot, spread: Bool, didRestoreProgress: Bool, now: ContinuousClock.Instant = .now
-    ) -> Reflow {
+    ) -> Reflow? {
+        // A collapsed slot must leave the last observation and its pagination current.
+        guard ReaderSlot.isUsable(slot.size) else { return nil }
         measurement &+= 1
         let display = slot.display
         let preferences = slot.duoPreferences
@@ -101,11 +106,12 @@ struct ReaderDuoContinuity {
                 // Apply the deadline to observations, even if pagination finishes later.
                 unfold = Unfold(
                     deadline: now.advanced(by: .seconds(1)),
-                    allowsRightPage: preferences.paginated && preferences.twoPages != .never && !preferences.sidebarOpen
+                    allowsRightPage: preferences.paginated && preferences.twoPages != .never
                 )
             }
             lastDisplay = display
         }
+        if display == .inner && slot.sidebarExpanded { unfold?.allowsRightPage = false }
         lastPreferences = preferences
         return Reflow(
             measurement: measurement, spread: spread,
@@ -152,6 +158,23 @@ struct ReaderSlot: Equatable {
     let audioClearance: CGFloat?
     let display: ReaderDisplayArea
     let duoPreferences: ReaderDuoContinuity.Preferences?
+    let sidebarExpanded: Bool
+
+    static func isUsable(_ size: CGSize) -> Bool {
+        size.width.isFinite && size.height.isFinite && size.width >= 2 && size.height >= 2
+    }
+}
+
+struct ReaderRailLayout {
+    let usesRail: Bool
+    let canExpand: Bool
+    let expanded: Bool
+
+    init(width: CGFloat, seated: Bool, prefersRail: Bool, hasSpine: Bool, sidebarRequested: Bool) {
+        usesRail = !seated && (prefersRail || hasSpine) && width >= 520
+        canExpand = usesRail && (hasSpine || width >= 700)
+        expanded = canExpand && sidebarRequested
+    }
 }
 
 struct ReaderLeaves: Equatable {

@@ -9,41 +9,138 @@ final class ReadingProgressTests: XCTestCase {
     private let manual = ReaderDuoContinuity.Anchor(segmentID: "manual", word: 80)
     private let narrated = ReaderDuoContinuity.Anchor(segmentID: "narrated", word: 12)
 
-    func testDuoUnfoldDuringInitialRestoreLeavesSavedPositionInControl() {
+    func testDuoCollapsedSlotLeavesPreviousPaginationCurrent() throws {
         var continuity = ReaderDuoContinuity()
-        _ = observe(.possibleOuter, in: &continuity, restored: false)
-        let first = observe(.inner, in: &continuity, spread: true, restored: false)
+        let innerWindow = CGSize(width: 669, height: 951)
+        let inner = duoSlot(window: innerWindow, division: portraitDivision, spread: true)
+        let first = try XCTUnwrap(continuity.observe(inner, spread: true, didRestoreProgress: true))
+
+        // The window can include safe-area insets even when the page collapses.
+        let collapsed = duoSlot(window: CGSize(width: 90, height: 120), size: CGSize(width: 0, height: 1))
+        XCTAssertEqual(collapsed.display, .ordinary)
+        XCTAssertNil(continuity.observe(collapsed, spread: false, didRestoreProgress: true))
+        XCTAssertTrue(continuity.isCurrent(first))
+
+        let emptyWindow = duoSlot(window: .zero, size: CGSize(width: 1, height: 1))
+        XCTAssertEqual(emptyWindow.display, .ordinary)
+        XCTAssertNil(continuity.observe(emptyWindow, spread: false, didRestoreProgress: true))
+        XCTAssertTrue(continuity.isCurrent(first))
+
+        let next = try XCTUnwrap(continuity.observe(inner, spread: true, didRestoreProgress: true))
+        let position = continuity.resolvePosition(
+            for: next, didRestoreProgress: true, reading: manual,
+            narration: { XCTFail("A collapsed slot is not a fold"); return narrated }, pageIndex: { _ in 2 }
+        )
+        XCTAssertEqual(position?.anchor, manual)
+        XCTAssertEqual(position?.placesPageOnRight, false)
+
+        let outer = duoSlot(window: CGSize(width: 466, height: 678), audioClearance: nil)
+        XCTAssertEqual(outer.display, .possibleOuter)
+        // A real outer observation counts before the clearance is ready to paginate.
+        XCTAssertNotNil(continuity.observe(outer, spread: false, didRestoreProgress: true))
+        let unfold = try XCTUnwrap(continuity.observe(inner, spread: true, didRestoreProgress: true))
+        let unfoldedPosition = resolve(unfold, in: &continuity)
+        XCTAssertEqual(unfoldedPosition?.anchor, narrated)
+        XCTAssertEqual(unfoldedPosition?.placesPageOnRight, true)
+    }
+
+    func testDuoSidebarRequestBlocksRightPageOnlyWhenTheRailExpands() throws {
+        let options = ReaderDuoContinuity.Preferences(
+            configuration: "body", twoPages: .always, paginated: true, sidebarRequested: true
+        )
+        let outer = duoSlot(window: CGSize(width: 466, height: 678), preferences: options)
+        let portrait = duoSlot(window: CGSize(width: 669, height: 951), division: portraitDivision,
+                              spread: true, preferences: options)
+        let landscapeDivision = ReaderDivision(
+            frame: CGRect(x: 0, y: 300, width: 951, height: 0), isActive: false
+        )
+        let expanded = duoSlot(window: CGSize(width: 951, height: 669), division: landscapeDivision,
+                               spread: true, preferences: options)
+        XCTAssertFalse(outer.sidebarExpanded)
+        XCTAssertFalse(portrait.sidebarExpanded)
+        XCTAssertTrue(expanded.sidebarExpanded)
+
+        for inner in [portrait, expanded] {
+            var continuity = ReaderDuoContinuity()
+            _ = continuity.observe(outer, spread: false, didRestoreProgress: true)
+            let unfold = try XCTUnwrap(continuity.observe(inner, spread: true, didRestoreProgress: true))
+            let position = resolve(unfold, in: &continuity)
+            XCTAssertEqual(position?.anchor, narrated)
+            XCTAssertEqual(position?.placesPageOnRight, !inner.sidebarExpanded)
+        }
+
+        var continuity = ReaderDuoContinuity()
+        let seated = duoSlot(
+            window: CGSize(width: 951, height: 669),
+            division: ReaderDivision(frame: CGRect(x: 0, y: 288, width: 951, height: 24)), preferences: options
+        )
+        XCTAssertFalse(seated.sidebarExpanded)
+        let now = ContinuousClock.now
+        _ = continuity.observe(outer, spread: false, didRestoreProgress: true, now: now)
+        let single = try XCTUnwrap(continuity.observe(seated, spread: false, didRestoreProgress: true, now: now))
+        XCTAssertEqual(resolve(single, in: &continuity)?.anchor, narrated)
+        let spread = try XCTUnwrap(continuity.observe(portrait, spread: true, didRestoreProgress: true, now: now))
+        XCTAssertEqual(resolve(spread, in: &continuity)?.placesPageOnRight, true)
+    }
+
+    private var portraitDivision: ReaderDivision {
+        ReaderDivision(frame: CGRect(x: 0, y: 475, width: 669, height: 0), isActive: false)
+    }
+
+    private func duoSlot(
+        window: CGSize, size: CGSize? = nil, division: ReaderDivision? = nil,
+        spread: Bool = false, audioClearance: CGFloat? = 80,
+        preferences: ReaderDuoContinuity.Preferences = .init(
+            configuration: "body", twoPages: .always, paginated: true, sidebarRequested: false
+        )
+    ) -> ReaderSlot {
+        let hasSpine = division?.axis == .vertical
+        let seated = division?.axis == .horizontal && division?.isActive == true
+        let rail = ReaderRailLayout(width: window.width, seated: seated, prefersRail: true,
+                                   hasSpine: hasSpine, sidebarRequested: preferences.sidebarRequested)
+        let size = size ?? CGSize(width: window.width, height: window.height - 44)
+        return ReaderSlot(
+            size: size, leafWidth: spread ? 320 : nil, audioClearance: audioClearance,
+            display: ReaderDisplayArea(division: division, window: window, pageSize: size),
+            duoPreferences: preferences, sidebarExpanded: rail.expanded
+        )
+    }
+
+    func testDuoUnfoldDuringInitialRestoreLeavesSavedPositionInControl() throws {
+        var continuity = ReaderDuoContinuity()
+        _ = try observe(.possibleOuter, in: &continuity, restored: false)
+        let first = try observe(.inner, in: &continuity, spread: true, restored: false)
         XCTAssertNil(continuity.resolvePosition(
             for: first, didRestoreProgress: false, reading: manual,
             narration: { XCTFail("Initial layout must restore saved progress"); return nil },
             pageIndex: { _ in 2 }
         ))
 
-        let reflow = observe(.inner, in: &continuity, spread: true)
+        let reflow = try observe(.inner, in: &continuity, spread: true)
         let position = resolve(reflow, in: &continuity)
         XCTAssertEqual(position?.anchor, manual)
         XCTAssertEqual(position?.placesPageOnRight, false)
     }
 
-    func testDuoUnresolvedUnfoldCannotChangeTheNextReflow() {
+    func testDuoUnresolvedUnfoldCannotChangeTheNextReflow() throws {
         var continuity = ReaderDuoContinuity()
-        _ = observe(.possibleOuter, in: &continuity)
-        let unfold = observe(.inner, in: &continuity, spread: true)
+        _ = try observe(.possibleOuter, in: &continuity)
+        let unfold = try observe(.inner, in: &continuity, spread: true)
         XCTAssertNil(continuity.resolvePosition(
             for: unfold, didRestoreProgress: true, reading: nil, narration: { narrated },
             pageIndex: { _ in nil }
         ))
 
-        let reflow = observe(.inner, in: &continuity, spread: true)
+        let reflow = try observe(.inner, in: &continuity, spread: true)
         let position = resolve(reflow, in: &continuity)
         XCTAssertEqual(position?.anchor, manual)
         XCTAssertEqual(position?.placesPageOnRight, false)
     }
 
-    func testDuoMissingNarratedPageFallsBackToTheManualAnchor() {
+    func testDuoMissingNarratedPageFallsBackToTheManualAnchor() throws {
         var continuity = ReaderDuoContinuity()
-        _ = observe(.possibleOuter, in: &continuity)
-        let unfold = observe(.inner, in: &continuity, spread: true)
+        _ = try observe(.possibleOuter, in: &continuity)
+        let unfold = try observe(.inner, in: &continuity, spread: true)
         let position = continuity.resolvePosition(
             for: unfold, didRestoreProgress: true, reading: manual, narration: { narrated },
             pageIndex: { $0 == self.manual ? 2 : nil }
@@ -53,24 +150,24 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(position?.placesPageOnRight, true)
     }
 
-    func testDuoRapidSlotsInvalidateOldPaginationAndPlaceTheUnfoldedAnchor() {
+    func testDuoRapidSlotsInvalidateOldPaginationAndPlaceTheUnfoldedAnchor() throws {
         var continuity = ReaderDuoContinuity()
-        _ = observe(.inner, in: &continuity, spread: true)
-        let outer = observe(.possibleOuter, in: &continuity)
+        _ = try observe(.inner, in: &continuity, spread: true)
+        let outer = try observe(.possibleOuter, in: &continuity)
         XCTAssertEqual(resolve(outer, in: &continuity)?.anchor, manual)
-        let oldUnfold = observe(.inner, in: &continuity, spread: true)
+        let oldUnfold = try observe(.inner, in: &continuity, spread: true)
 
         // These slots are delivered even though their pagination never commits.
-        let transientOuter = observe(.possibleOuter, in: &continuity)
-        _ = observe(.ordinary, in: &continuity)
-        let single = observe(.inner, in: &continuity)
+        let transientOuter = try observe(.possibleOuter, in: &continuity)
+        _ = try observe(.ordinary, in: &continuity)
+        let single = try observe(.inner, in: &continuity)
         XCTAssertNil(resolve(oldUnfold, in: &continuity))
         XCTAssertNil(resolve(transientOuter, in: &continuity))
         let singlePosition = resolve(single, in: &continuity)
         XCTAssertEqual(singlePosition?.anchor, narrated)
         XCTAssertEqual(singlePosition?.placesPageOnRight, false)
 
-        let spread = observe(.inner, in: &continuity, spread: true)
+        let spread = try observe(.inner, in: &continuity, spread: true)
         let spreadPosition = continuity.resolvePosition(
             for: spread, didRestoreProgress: true, reading: singlePosition?.anchor,
             narration: { XCTFail("The single-page reflow already followed narration"); return nil },
@@ -80,17 +177,17 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(spreadPosition?.page, 4)
         XCTAssertEqual(spreadPosition?.placesPageOnRight, true)
 
-        let later = observe(.inner, in: &continuity, spread: true)
+        let later = try observe(.inner, in: &continuity, spread: true)
         XCTAssertEqual(resolve(later, in: &continuity)?.placesPageOnRight, false)
     }
 
-    func testDuoNavigationWhileSinglePageCancelsDeferredRightPagePlacement() {
+    func testDuoNavigationWhileSinglePageCancelsDeferredRightPagePlacement() throws {
         var continuity = ReaderDuoContinuity()
-        _ = observe(.possibleOuter, in: &continuity)
-        let single = observe(.inner, in: &continuity)
+        _ = try observe(.possibleOuter, in: &continuity)
+        let single = try observe(.inner, in: &continuity)
         XCTAssertEqual(resolve(single, in: &continuity)?.anchor, narrated)
 
-        let spread = observe(.inner, in: &continuity, spread: true)
+        let spread = try observe(.inner, in: &continuity, spread: true)
         // A page turn, chapter jump or scroll can arrive during replacement pagination.
         continuity.cancelUnfold()
         let position = resolve(spread, in: &continuity)
@@ -98,35 +195,52 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(position?.placesPageOnRight, false)
     }
 
-    func testDuoDeferredPlacementExpiresAfterSinglePageSettles() {
+    func testDuoDeferredPlacementExpiresAfterSinglePageSettles() throws {
         var continuity = ReaderDuoContinuity()
         let opened = ContinuousClock.now
-        _ = observe(.possibleOuter, in: &continuity, now: opened)
-        let single = observe(.inner, in: &continuity, now: opened)
+        _ = try observe(.possibleOuter, in: &continuity, now: opened)
+        let single = try observe(.inner, in: &continuity, now: opened)
         XCTAssertEqual(resolve(single, in: &continuity)?.anchor, narrated)
 
-        let spread = observe(.inner, in: &continuity, spread: true, now: opened.advanced(by: .seconds(2)))
+        let spread = try observe(.inner, in: &continuity, spread: true, now: opened.advanced(by: .seconds(2)))
         XCTAssertEqual(resolve(spread, in: &continuity)?.placesPageOnRight, false)
     }
 
-    func testDuoDeferredPlacementCannotCarryAcrossReaderSettings() {
+    func testDuoDeferredPlacementCannotCarryAcrossReaderSettings() throws {
         let options: [ReaderDuoContinuity.Preferences] = [
-            .init(configuration: "larger font", twoPages: .auto, paginated: true, sidebarOpen: false),
-            .init(configuration: "body", twoPages: .never, paginated: true, sidebarOpen: false),
-            .init(configuration: "body", twoPages: .auto, paginated: false, sidebarOpen: false),
-            .init(configuration: "body", twoPages: .auto, paginated: true, sidebarOpen: true)
+            .init(configuration: "larger font", twoPages: .auto, paginated: true, sidebarRequested: false),
+            .init(configuration: "body", twoPages: .auto, paginated: true, sidebarRequested: true)
         ]
         let opened = ContinuousClock.now
         for preference in options {
             var continuity = ReaderDuoContinuity()
-            _ = observe(.possibleOuter, in: &continuity, preferences: preference, now: opened)
-            let single = observe(.inner, in: &continuity, preferences: preference, now: opened)
+            _ = try observe(.possibleOuter, in: &continuity, now: opened)
+            let single = try observe(.inner, in: &continuity, now: opened)
             XCTAssertEqual(resolve(single, in: &continuity)?.anchor, narrated)
 
-            let spread = observe(.inner, in: &continuity, spread: true, now: opened)
+            let spread = try observe(.inner, in: &continuity, spread: true, preferences: preference, now: opened)
             let position = resolve(spread, in: &continuity)
             XCTAssertEqual(position?.anchor, manual)
             XCTAssertEqual(position?.placesPageOnRight, false)
+        }
+    }
+
+    func testDuoDisallowingPreferenceSettlesUnfoldThroughLaterReflow() throws {
+        let options: [ReaderDuoContinuity.Preferences] = [
+            .init(configuration: "body", twoPages: .never, paginated: true, sidebarRequested: false),
+            .init(configuration: "body", twoPages: .always, paginated: false, sidebarRequested: false)
+        ]
+        let now = ContinuousClock.now
+        for preference in options {
+            var continuity = ReaderDuoContinuity()
+            _ = try observe(.possibleOuter, in: &continuity, preferences: preference, now: now)
+            let single = try observe(.inner, in: &continuity, preferences: preference, now: now)
+            let position = resolve(single, in: &continuity)
+            XCTAssertEqual(position?.anchor, narrated)
+            XCTAssertEqual(position?.placesPageOnRight, false)
+
+            let next = try observe(.inner, in: &continuity, preferences: preference, now: now)
+            XCTAssertFalse(next.isUnfolding)
         }
     }
 
@@ -134,15 +248,15 @@ final class ReadingProgressTests: XCTestCase {
         _ display: ReaderDisplayArea, in continuity: inout ReaderDuoContinuity, spread: Bool = false,
         restored: Bool = true,
         preferences: ReaderDuoContinuity.Preferences = .init(
-            configuration: "body", twoPages: .auto, paginated: true, sidebarOpen: false
+            configuration: "body", twoPages: .auto, paginated: true, sidebarRequested: false
         ),
         now: ContinuousClock.Instant = .now
-    ) -> ReaderDuoContinuity.Reflow {
+    ) throws -> ReaderDuoContinuity.Reflow {
         let slot = ReaderSlot(
             size: CGSize(width: spread ? 950 : 466, height: 640), leafWidth: spread ? 460 : nil,
-            audioClearance: 80, display: display, duoPreferences: preferences
+            audioClearance: 80, display: display, duoPreferences: preferences, sidebarExpanded: false
         )
-        return continuity.observe(slot, spread: spread, didRestoreProgress: restored, now: now)
+        return try XCTUnwrap(continuity.observe(slot, spread: spread, didRestoreProgress: restored, now: now))
     }
 
     private func resolve(

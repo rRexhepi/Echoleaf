@@ -61,15 +61,16 @@ extension ReaderView {
         let division = geometry.duoDivision(includeInactive: true).flatMap { division in
             division.split(bounds) == nil ? nil : division
         }
-        let display = ReaderDisplayArea(division: division, window: window)
         let pageBounds = CGRect(x: 0, y: 0, width: bounds.width, height: max(1, bounds.height - 44))
         let crease = division?.split(bounds, minimumGutter: division?.axis == .vertical ? 18 : 0)
         let seated = division?.isActive == true && division?.axis == .horizontal && crease != nil
         let spine = division?.axis == .vertical
             ? crease.map { ReaderLeaves(left: $0.first, right: $0.second) } : nil
-        let usesRail = !seated && (readerUsesRail || spine != nil) && bounds.width >= 520
-        let canExpandRail = usesRail && (spine != nil || bounds.width >= 700)
-        let expanded = canExpandRail && iosSidebarVisible && !iosChromeHidden
+        let railLayout = ReaderRailLayout(
+            width: bounds.width, seated: seated, prefersRail: readerUsesRail,
+            hasSpine: spine != nil, sidebarRequested: readerSidebarRequested
+        )
+        let expanded = railLayout.expanded
         let compactPanel = !seated && bounds.width >= 580 && (readerRunsOnMac || bounds.height < 520)
 
         let dedicatedDeck = seated ? crease?.second : nil
@@ -83,7 +84,7 @@ extension ReaderView {
             let left = CGRect(x: spine.left.minX, y: 0, width: spine.left.width, height: page.height)
             let right = CGRect(x: spine.right.minX, y: 0, width: spine.right.width, height: page.height)
             // Keep the same measured text area when the collapsed rail appears.
-            let railMargin = usesRail ? min(readerRailWidth, left.width) : 0
+            let railMargin = railLayout.usesRail ? min(readerRailWidth, left.width) : 0
             let leftContent = CGRect(x: left.minX + railMargin, y: left.minY,
                                      width: left.width - railMargin, height: left.height)
             let candidate = ReaderLeaves(left: leftContent, right: right)
@@ -123,6 +124,7 @@ extension ReaderView {
         let deck = CGRect(x: deckX, y: deckTop, width: deckWidth, height: max(1, footer.minY - deckTop))
         let titleY = dedicatedDeck?.minY ?? page.minY
         let title = CGRect(x: 0, y: titleY, width: bounds.width, height: readerTitleBarHeight)
+        let display = ReaderDisplayArea(division: division, window: window, pageSize: page.size)
         let outerLandscape = display == .possibleOuter && window.width > window.height
         #if DEBUG && !targetEnvironment(macCatalyst)
         let debugTent = ReaderDebugDuoPose.current == .tent && window.width > window.height
@@ -132,7 +134,8 @@ extension ReaderView {
         return ReaderViewport(
             page: page, rail: rail, title: title, deck: deck, footer: footer,
             leaves: leaves, spine: spine, singleLeaf: singleLeaf, display: display,
-            seated: seated, usesRail: usesRail, canExpandRail: canExpandRail, expanded: expandedSidebar,
+            seated: seated, usesRail: railLayout.usesRail, canExpandRail: railLayout.canExpand,
+            expanded: expandedSidebar, sidebarExpanded: expanded,
             compactPanel: compactPanel && spine == nil, outerLandscape: outerLandscape || debugTent
         )
     }
@@ -198,7 +201,8 @@ extension ReaderView {
             leafWidth: layout.leaves?.narrowestWidth.rounded(.down),
             audioClearance: layout.seated ? 0 : attachedAudioClearance,
             display: layout.display,
-            duoPreferences: readerUsesAdaptivePager ? duoLayoutPreferences : nil
+            duoPreferences: readerUsesAdaptivePager ? duoLayoutPreferences : nil,
+            sidebarExpanded: layout.sidebarExpanded
         )
         return pageSlot(layout)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -861,6 +865,8 @@ private struct ReaderViewport {
     let usesRail: Bool
     let canExpandRail: Bool
     let expanded: Bool
+    // The spine can also temporarily reserve a leaf for a rail while a spread settles.
+    let sidebarExpanded: Bool
     let compactPanel: Bool
     let outerLandscape: Bool
 }

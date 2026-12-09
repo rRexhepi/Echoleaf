@@ -1635,10 +1635,12 @@ struct ReaderView: View {
         }
     }
 
+    var readerSidebarRequested: Bool { iosSidebarVisible && !iosChromeHidden }
+
     var duoLayoutPreferences: ReaderDuoContinuity.Preferences {
         ReaderDuoContinuity.Preferences(
             configuration: readerConfigurationKey, twoPages: readerPreferences.twoPages,
-            paginated: !readerPreferences.scroll, sidebarOpen: iosSidebarVisible && !iosChromeHidden
+            paginated: !readerPreferences.scroll, sidebarRequested: readerSidebarRequested
         )
     }
 
@@ -1678,14 +1680,13 @@ struct ReaderView: View {
     /// Keep the old pages interactive while the replacement is measured.
     /// Layout and the flat page sequence commit together with the latest word.
     func updateReaderGeometry(_ slot: ReaderSlot, force: Bool = false) {
-        let usableSize = slot.size.width > 1 && slot.size.height > 1
-        guard usableSize || slot.duoPreferences != nil else { return }
-        readerSlot = slot
         let scroll = readerPreferences.scroll
         let spread = !scroll && slot.leafWidth != nil
-        let reflow = duoContinuity.observe(slot, spread: spread, didRestoreProgress: didRestoreProgress)
+        guard let reflow = duoContinuity.observe(slot, spread: spread, didRestoreProgress: didRestoreProgress)
+        else { return }
+        readerSlot = slot
         paginationTask?.cancel()
-        guard usableSize, let audioClearance = slot.audioClearance else { return }
+        guard let audioClearance = slot.audioClearance else { return }
         let area = CGSize(width: spread ? (slot.leafWidth ?? slot.size.width) : slot.size.width, height: slot.size.height)
         let configuration = readerConfigurationKey
         guard force || readerPages.isEmpty || committedDisplayArea != slot.display
