@@ -6,6 +6,49 @@ import InkAndEchoCore
 
 @MainActor
 final class ReadingProgressTests: XCTestCase {
+    func testDuoRapidUnfoldSurvivesAnUncommittedFoldAndSinglePageReflow() {
+        var continuity = ReaderDuoContinuity()
+        continuity.observe(.inner, spread: true)
+        let outer = continuity.observe(.possibleOuter, spread: false)
+        XCTAssertFalse(outer.followsNarration)
+        XCTAssertFalse(outer.placesPageOnRight)
+
+        // The outer slot never commits. The intermediate size fits neither display.
+        continuity.observe(.ordinary, spread: false)
+        let singlePage = continuity.observe(.inner, spread: false)
+        XCTAssertFalse(continuity.isCurrent(outer))
+        XCTAssertTrue(singlePage.followsNarration)
+        XCTAssertFalse(singlePage.placesPageOnRight)
+        continuity.finishInnerReflow(placedOnRight: singlePage.placesPageOnRight)
+
+        let ordinary = continuity.observe(.ordinary, spread: true)
+        XCTAssertFalse(ordinary.followsNarration)
+        XCTAssertFalse(ordinary.placesPageOnRight)
+        let spread = continuity.observe(.inner, spread: true)
+        XCTAssertFalse(spread.followsNarration)
+        XCTAssertTrue(spread.placesPageOnRight)
+        continuity.finishInnerReflow(placedOnRight: spread.placesPageOnRight)
+
+        let repeated = continuity.observe(.inner, spread: true)
+        XCTAssertFalse(repeated.followsNarration)
+        XCTAssertFalse(repeated.placesPageOnRight)
+    }
+
+    func testDuoNewUnfoldInvalidatesAnOlderInnerPagination() {
+        var continuity = ReaderDuoContinuity()
+        continuity.observe(.possibleOuter, spread: false)
+        let firstUnfold = continuity.observe(.inner, spread: true)
+
+        let closed = continuity.observe(.possibleOuter, spread: false)
+        XCTAssertFalse(closed.followsNarration)
+        XCTAssertFalse(closed.placesPageOnRight)
+        let latestUnfold = continuity.observe(.inner, spread: true)
+        XCTAssertFalse(continuity.isCurrent(firstUnfold))
+        XCTAssertTrue(continuity.isCurrent(latestUnfold))
+        XCTAssertTrue(latestUnfold.followsNarration)
+        XCTAssertTrue(latestUnfold.placesPageOnRight)
+    }
+
     func testBackupImportsAndExportsPlaceAcrossBothFixtureSources() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

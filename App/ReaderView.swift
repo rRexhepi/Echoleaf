@@ -212,8 +212,7 @@ struct ReaderView: View {
     var attachedAudioClearance: CGFloat? { book.audiobookFileURL == nil ? 0 : readerAudioClearance }
     @State private var readerSlot: ReaderSlot?
     @State private var committedDisplayArea: ReaderDisplayArea?
-    @State private var lastDuoDisplayArea: ReaderDisplayArea?
-    @State private var needsRightPageOnUnfold = false
+    @State private var duoContinuity = ReaderDuoContinuity()
     @State var paginationRevision = 0
     @State private var paginationTask: Task<Void, Never>?
     @State private var readerPages: [String: [PageContent]] = [:]
@@ -1667,16 +1666,19 @@ struct ReaderView: View {
     func updateReaderGeometry(_ slot: ReaderSlot, force: Bool = false) {
         guard slot.size.width > 1, slot.size.height > 1 else { return }
         readerSlot = slot
-        guard let audioClearance = slot.audioClearance else { return }
-        paginationTask?.cancel()
         let scroll = readerPreferences.scroll
         let spread = !scroll && slot.leafWidth != nil
+        // Observe the fold even if this slot never finishes pagination.
+        let reflow = duoContinuity.observe(slot.display, spread: spread)
+        paginationTask?.cancel()
+        guard let audioClearance = slot.audioClearance else { return }
         let area = CGSize(width: spread ? (slot.leafWidth ?? slot.size.width) : slot.size.width, height: slot.size.height)
         let configuration = readerConfigurationKey
         guard force || readerPages.isEmpty || committedDisplayArea != slot.display
                 || readerGeometry?.area != area || flatBoundariesUseSpread != spread
                 || readerGeometry?.audioClearance != audioClearance
-                || readerGeometry?.configuration != configuration else { return }
+                || readerGeometry?.configuration != configuration
+                || reflow.followsNarration || reflow.placesPageOnRight else { return }
         let geometry = ReaderGeometry(
             area: area, audioClearance: audioClearance, marginFraction: readerPreferences.margins.fraction,
             typography: readerTypography, scroll: scroll, configuration: configuration
@@ -1709,8 +1711,10 @@ struct ReaderView: View {
             } onCancel: {
                 pagination.cancel()
             }
-            guard !Task.isCancelled, let result else { return }
-            commitReaderPages(result, orderedIDs: orderedIDs, geometry: geometry, spread: spread, display: slot.display)
+            guard !Task.isCancelled, duoContinuity.isCurrent(reflow), let result else { return }
+            commitReaderPages(
+                result, orderedIDs: orderedIDs, geometry: geometry, spread: spread, display: slot.display, reflow: reflow
+            )
         }
     }
 
@@ -2420,19 +2424,10 @@ struct ReaderView: View {
 
     private func commitReaderPages(
         _ pages: [String: [PageContent]], orderedIDs: [String], geometry: ReaderGeometry, spread: Bool,
-        display: ReaderDisplayArea
+        display: ReaderDisplayArea, reflow: ReaderDuoContinuity.Reflow
     ) {
         let wasScroll = readerGeometry?.scroll == true
-        let unfolded = lastDuoDisplayArea == .possibleOuter && display == .inner
-        let folded = lastDuoDisplayArea == .inner && display == .possibleOuter
-        // Resizing can briefly produce a window that fits neither display.
-        // Keep the last identifiable side of the fold until the next one.
-        if display != .ordinary { lastDuoDisplayArea = display }
-        if unfolded { needsRightPageOnUnfold = true }
-        if display == .possibleOuter { needsRightPageOnUnfold = false }
-        let placeOnRight = spread && display == .inner && needsRightPageOnUnfold
-        let narration = (folded || unfolded || placeOnRight)
-                && audioIsThisBook && engine.state == .playing ? activeDenseWord() : nil
+        let narration = reflow.followsNarration && audioIsThisBook && engine.state == .playing ? activeDenseWord() : nil
         let anchor = narration?.wordIndex ?? (wasScroll ? currentScrollWord() : (stableReadingWord ?? currentPageFirstWord()))
         let anchorSegment = narration.flatMap { readerDisplaySegment(for: $0.segmentId) } ?? currentSegment
         if !wasScroll && geometry.scroll { scrollPosition.reset() }
@@ -2451,10 +2446,10 @@ struct ReaderView: View {
             }
             readingAnchor = (segment.id, page, anchor)
             currentPageIndex = page
-            if placeOnRight {
+            if reflow.placesPageOnRight {
                 readerPagePairing = ReaderPagePairing(rightPage: flatGlobalIndex(segmentID: segment.id, pageIdx: page))
-                needsRightPageOnUnfold = false
             }
+            if display == .inner { duoContinuity.finishInnerReflow(placedOnRight: reflow.placesPageOnRight) }
             if geometry.scroll {
                 scrollFollowTarget = nil
                 scrollTargetWord = anchor

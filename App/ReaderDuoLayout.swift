@@ -47,6 +47,45 @@ enum ReaderDisplayArea: Equatable {
     }
 }
 
+struct ReaderDuoContinuity {
+    struct Reflow {
+        fileprivate let measurement: Int
+        let followsNarration: Bool
+        let placesPageOnRight: Bool
+    }
+
+    private var lastDisplay: ReaderDisplayArea?
+    private var measurement = 0
+    private var needsNarrationOnUnfold = false
+    private var needsRightPageOnUnfold = false
+
+    @discardableResult
+    mutating func observe(_ display: ReaderDisplayArea, spread: Bool) -> Reflow {
+        measurement &+= 1
+        // An intermediate measurement may identify neither display.
+        if display != .ordinary, display != lastDisplay {
+            let unfolded = lastDisplay == .possibleOuter && display == .inner
+            lastDisplay = display
+            needsNarrationOnUnfold = unfolded
+            needsRightPageOnUnfold = unfolded
+        }
+        return Reflow(
+            measurement: measurement,
+            followsNarration: display == .inner && needsNarrationOnUnfold,
+            placesPageOnRight: display == .inner && spread && needsRightPageOnUnfold
+        )
+    }
+
+    func isCurrent(_ reflow: Reflow) -> Bool {
+        measurement == reflow.measurement
+    }
+
+    mutating func finishInnerReflow(placedOnRight: Bool) {
+        needsNarrationOnUnfold = false
+        if placedOnRight { needsRightPageOnUnfold = false }
+    }
+}
+
 struct ReaderSlot: Equatable {
     let size: CGSize
     let leafWidth: CGFloat?
