@@ -1641,4 +1641,149 @@ void main() {
       );
     });
   });
+
+  // --- Opening-chapters-reveals-active-chapter tests ---
+
+  testWidgets('opening chapters reveals the active chapter', (tester) async {
+    final storage = _MemStorage();
+    final store = LibraryStore(storage: storage);
+    addTearDown(store.dispose);
+
+    // Build a multi-chapter book so chapter 21 (index 20) sits far below the
+    // initial viewport in the 280×210 rail.  Preceding titles are long enough
+    // to genuinely wrap at 13pt in a 280-wide column, producing variable row
+    // heights and keeping the target outside the list viewport.
+    final segments = <TextSegment>[];
+    final wrapTitles = [
+      'First Chapter: The Beginning of Our Great Journey and Adventure',
+      'Second Chapter: When the Sun Rose Over the Quiet Forest Valley',
+      'Third Chapter: The Children Gathered in the Ancient Stone Garden',
+      'Fourth Chapter: They Found a Hidden Path Through the Tall Grass',
+      'Fifth Chapter: Birds Sang Sweetly Among the Blooming Peach Trees',
+      'Sixth Chapter: A Gentle Stream Flowed Beneath the Old Oak Tree',
+      'Seventh Chapter: The Little Rabbit Hopped Across the Meadow',
+      'Eighth Chapter: Clouds Drifted Slowly Across the Wide Blue Sky',
+      'Ninth Chapter: The Garden Bloomed Brightly in the Spring Light',
+      'Tenth Chapter: Friends Shared Stories Under the Warm Sunset Glow',
+      'Eleventh Chapter: Footsteps Echoed Along the Winding Country Path',
+      'Twelfth Chapter: A Gentle Breeze Carried the Scent of Wild Roses',
+      'Thirteenth Chapter: The Old Clock Ticked Softly in the Corner',
+      'Fourteenth Chapter: Butterflies Danced Among the Lavender Bushes',
+      'Fifteenth Chapter: Moonlight Illuminated the Quiet Sleeping Lake',
+      'Sixteenth Chapter: The Garden Wall Was Covered in Morning Dew',
+      'Seventeenth Chapter: Stars Appeared One by One in the Dark Sky',
+      'Eighteenth Chapter: The Children Laughter Filled the Warm Night',
+      'Nineteenth Chapter: A Tiny Frog Croaked in the Shallow Pond',
+      'Twentieth Chapter: The First Snow Flakes Drifted Gently Down',
+      'Section 21',
+      'Section 22',
+      'Section 23',
+      'Section 24',
+      'Section 25',
+    ];
+    for (var c = 0; c < 25; c++) {
+      segments.add(TextSegment(
+        id: 'ch$c',
+        title: wrapTitles[c],
+        text: 'Para 0. ',
+      ));
+    }
+    final book = StoredBook(
+      id: 'opening-chapters-book',
+      title: 'Opening Chapters Test',
+      author: 'Test Author',
+      segments: segments,
+      addedAt: DateTime.utc(2026, 12, 7),
+    );
+
+    final annotations = AnnotationStore(storage: storage, book: book);
+    await tester.runAsync(() async {
+      await annotations.load();
+      await annotations.flushPendingWrites();
+    });
+
+    // Chapter 21 is active (index 20).
+    const activeChapterIndex = 20;
+    final activeSegmentId = segments[activeChapterIndex].id;
+    final activeAudioLocation = ValueNotifier<({
+      String segmentId,
+      int wordIndex,
+    })?>(
+      (segmentId: activeSegmentId, wordIndex: 0),
+    );
+    addTearDown(activeAudioLocation.dispose);
+
+    var pickedIndex = -1;
+
+    // Build the rail at 280×210 — rail is expanded from the start.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        home: Scaffold(
+          body: SizedBox(
+            width: 280,
+            height: 210,
+            child: ReaderChapterRail(
+              book: book,
+              annotations: annotations,
+              currentSegmentIndex: activeChapterIndex,
+              tab: ReaderSidebarTab.chapters,
+              expanded: true,
+              onTabChange: (_) {},
+              onTabAndExpand: (_) {},
+              onCollapse: () {},
+              onExpand: () {},
+              onPickChapter: (int idx) => pickedIndex = idx,
+              onJumpToAnnotation: (_) {},
+              onSettings: () {},
+              expandedWidth: 280,
+              showCollapseButton: false,
+              activeAudioLocation: activeAudioLocation,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // Pump once to let the widget mount and the initial follow post-frame fire.
+    await tester.pump();
+    // Let the ensureVisible animation (220ms) settle.
+    await tester.pumpAndSettle();
+
+    // Find the target row by its unique title text and make it hit-testable.
+    final targetFinder = find.text('Section 21').hitTestable();
+    expect(targetFinder, findsOneWidget, reason: 'Chapter 21 row should exist');
+
+    final targetRect = tester.getRect(targetFinder);
+    final listRect = tester.getRect(find.byType(ListView));
+
+    // Target row center must be inside the list viewport.
+    final targetCenter = targetRect.center;
+    expect(
+      targetCenter.dx >= listRect.left &&
+          targetCenter.dx <= listRect.right,
+      isTrue,
+      reason:
+          'Target row center ($targetCenter) must be inside list viewport ($listRect)',
+    );
+    expect(
+      targetCenter.dy >= listRect.top && targetCenter.dy <= listRect.bottom,
+      isTrue,
+      reason:
+          'Target row center ($targetCenter) must be inside list viewport ($listRect)',
+    );
+
+    // Target row must be hit-testable (InkWell inside Material).
+    expect(targetFinder, findsOneWidget);
+
+    // Tap the target row and verify it selects chapter 20 (0-indexed).
+    await tester.tap(targetFinder);
+    await tester.pump();
+    expect(pickedIndex, equals(20));
+
+    await tester.runAsync(() async {
+      await annotations.flushPendingWrites();
+      await storage.cleanUpAsync();
+    });
+  });
 }

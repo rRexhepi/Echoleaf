@@ -609,6 +609,85 @@ class _ChapterListState extends State<_ChapterList> {
     }
   }
 
+  void _scheduleInitialFollow(int index) {
+    if (index < 0 || index >= widget.book.segments.length) return;
+    double? lowerOffset;
+    double? upperOffset;
+    var probes = 0;
+
+    void probe(Duration _) {
+      if (!mounted ||
+          _userScrolling ||
+          _resolveActiveIndex() != index ||
+          !_scrollController.hasClients ||
+          !_scrollController.position.hasContentDimensions ||
+          ++probes > 24) {
+        return;
+      }
+
+      final row = _itemKeys[index]?.currentContext;
+      if (row != null) {
+        Scrollable.ensureVisible(
+          row,
+          alignment: 0.3,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        );
+        return;
+      }
+
+      final position = _scrollController.position;
+      final pixels = position.pixels;
+      void jumpAndProbe(double offset) {
+        final next = offset.clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        );
+        if ((next - pixels).abs() <= 0.5) return;
+        _scrollController.jumpTo(next);
+        WidgetsBinding.instance.addPostFrameCallback(probe);
+      }
+
+      // Use the approximate row height only for the first jump.
+      if (probes == 1) {
+        final estimate = (index * 44.0).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        );
+        if ((estimate - pixels).abs() > 0.5) {
+          jumpAndProbe(estimate);
+          return;
+        }
+      }
+
+      // Lazy rows become available after each jump. Narrow the search in
+      // pixels using their indices, since row heights can vary.
+      var first = widget.book.segments.length;
+      var last = -1;
+      for (final entry in _itemKeys.entries) {
+        if (entry.value.currentContext == null) continue;
+        first = math.min(first, entry.key);
+        last = math.max(last, entry.key);
+      }
+      if (last < 0) return;
+      if (index < first) {
+        upperOffset = pixels;
+      } else if (index > last) {
+        lowerOffset = pixels;
+      } else {
+        return;
+      }
+
+      final upper = upperOffset;
+      final lower = lowerOffset ?? position.minScrollExtent;
+      jumpAndProbe(
+        upper == null ? position.maxScrollExtent : (lower + upper) / 2,
+      );
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback(probe);
+  }
+
   void _scheduleScrollTo(int index) {
     if (_userScrolling || index < 0 || index >= widget.book.segments.length) {
       return;
@@ -638,7 +717,9 @@ class _ChapterListState extends State<_ChapterList> {
   void initState() {
     super.initState();
     widget.activeAudioLocation?.addListener(_onAudioLocationChanged);
-    _lastFollowedIndex = _resolveActiveIndex();
+    final activeIndex = _resolveActiveIndex();
+    _lastFollowedIndex = activeIndex;
+    _scheduleInitialFollow(activeIndex);
   }
 
   @override
