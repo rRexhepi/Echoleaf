@@ -1178,6 +1178,165 @@ void main() {
       );
     });
 
+    // Regression: tabletop audio deck disappears on pinch-to-half-open hinge,
+    // floating audio pill appears, Pause is hit-testable, no overflow, same
+    // pager State. Also confirms existing tabletop Part C behaviour.
+    testWidgets(
+      'tabletop audio deck -> pinch hinge: deck vanishes, floating pill appears, Pause toggles playback',
+      (tester) async {
+        final storage = _MemStorage();
+        final store = LibraryStore(storage: storage);
+        final player = _FakePlayer();
+        addTearDown(player.dispose);
+        final (:book, :alignment) = _makeTestBook(withAudio: true);
+        _registerReaderFixtureTearDown(
+          tester,
+          storage: storage,
+          store: store,
+          bookId: book.id,
+        );
+
+        // --- Phase 1: Full 900×840 tabletop (half-open fold at y=410) ---
+        await tester.binding.setSurfaceSize(const Size(900, 840));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final media = ValueNotifier<MediaQueryData>(
+          const MediaQueryData(
+            size: Size(900, 840),
+            displayFeatures: [
+              ui.DisplayFeature(
+                bounds: Rect.fromLTWH(0, 410, 900, 20),
+                type: ui.DisplayFeatureType.fold,
+                state: ui.DisplayFeatureState.postureHalfOpened,
+              ),
+            ],
+          ),
+        );
+        addTearDown(media.dispose);
+
+        await tester.pumpWidget(
+          _FoldableTestHost(
+            mediaNotifier: media,
+            child: ReaderScreen(
+              store: store,
+              book: book,
+              player: player,
+              initialAlignment: alignment,
+              pageTurnMode: PageTurnMode.slide,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Verify existing tabletop (Part C) behaviour: audio deck present,
+        // no floating pill, page above fold.
+        final deckFinder =
+            find.byKey(const ValueKey<String>('reader-tabletop-audio-deck'));
+        expect(deckFinder, findsOneWidget);
+        expect(find.byType(ReaderAudioBar), findsOneWidget);
+        expect(
+          find.byType(ReaderFloatingAudioControl),
+          findsNothing,
+          reason: 'Tabletop should NOT show floating audio pill',
+        );
+
+        final pagerStateTabletop =
+            tester.state(find.byType(CurlPageView));
+        final pagerRectTabletop = tester.getRect(
+          find.byType(CurlPageView),
+        );
+        expect(pagerRectTabletop.bottom, lessThanOrEqualTo(410.0));
+
+        // Start playback
+        player.emitNarration(playing: true, seconds: 1.0);
+        await tester.pumpAndSettle();
+        expect(player.isPlaying, isTrue);
+
+        // --- Phase 2: Pinch to half-open hinge 900×390 (y=305–325) ---
+        await tester.binding.setSurfaceSize(const Size(900, 390));
+        media.value = const MediaQueryData(
+          size: Size(900, 390),
+          displayFeatures: [
+            ui.DisplayFeature(
+              bounds: Rect.fromLTWH(0, 305, 900, 20),
+              type: ui.DisplayFeatureType.hinge,
+              state: ui.DisplayFeatureState.postureHalfOpened,
+            ),
+          ],
+        );
+        await tester.pumpAndSettle();
+
+        // Full tabletop deck should be gone.
+        expect(deckFinder, findsNothing);
+        // No audio bar (chrome hidden; floating audio will appear).
+        expect(find.byType(ReaderAudioBar), findsNothing);
+
+        // --- Phase 3: Floating pill appears; Pause Tooltip is hit-testable ---
+        final pillFinder = find.byKey(
+          const ValueKey<String>('reader-floating-audio-pill'),
+        ).first;
+        expect(pillFinder, findsOneWidget);
+
+        // Find the Pause Tooltip inside the pill; assert hit-testable and
+        // its hit box avoids the hinge (bottom <= 305).
+        final pauseTooltip = find.descendant(
+          of: pillFinder,
+          matching: find.byWidgetPredicate(
+            (Widget w) => w is Tooltip && (w as Tooltip).message == 'Pause',
+          ),
+        ).first;
+        expect(pauseTooltip, findsOneWidget, reason: 'Pause tooltip must exist');
+
+        final pauseRect = tester.getRect(pauseTooltip);
+        expect(
+          pauseRect.bottom <= 305.0,
+          isTrue,
+          reason: 'Pause hit box must avoid hinge (bottom <= 305)',
+        );
+
+        // Tap Pause and verify playback stops.
+        final pauseCenter = tester.getCenter(pauseTooltip);
+        await tester.tapAt(pauseCenter);
+        await tester.pumpAndSettle();
+
+        expect(player.isPlaying, isFalse);
+
+        // --- Phase 4: Verify no overflow, hanger geometry, pager identity ---
+        final pagerRectPinch =
+            tester.getRect(find.byType(CurlPageView));
+        expect(
+          pagerRectPinch.bottom,
+          lessThanOrEqualTo(305.0),
+          reason: 'Page must stay above hinge top (305)',
+        );
+
+        final size = media.value.size;
+        final pagerBottom = tester.getRect(find.byType(CurlPageView)).bottom;
+        expect(
+          pagerBottom <= size.height,
+          isTrue,
+          reason: 'Pager must not overflow viewport bottom ($size)',
+        );
+
+        // Same pager State — pager was not remounted.
+        expect(
+          identical(
+            pagerStateTabletop,
+            tester.state(find.byType(CurlPageView)),
+          ),
+          isTrue,
+          reason: 'Pager State must be preserved across fold transition',
+        );
+
+        await _unmountAndCleanUpReader(
+          tester,
+          storage: storage,
+          store: store,
+          bookId: book.id,
+        );
+      },
+    );
+
     testWidgets('cover transition (360x380) -> unfold (840x900): right-hand anchor, read-along auto-turn, audio & Navigator history retained', (tester) async {
       final storage = _MemStorage();
       final store = LibraryStore(storage: storage);

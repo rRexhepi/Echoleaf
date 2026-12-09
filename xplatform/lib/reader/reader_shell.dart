@@ -203,6 +203,11 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
       !listEquals(oldDelegate.verticalFolds, verticalFolds);
 }
 
+bool _tabletopFits(FoldFeature fold, double height) =>
+    height.isFinite &&
+    fold.bounds.top >= 112.0 &&
+    fold.bounds.bottom <= height - 80.0;
+
 class ReaderShell extends StatelessWidget {
   static const _kBodySlotKey = ValueKey<String>('reader-shell-body');
   static const _kPageSlotKey = ValueKey<String>('reader-shell-page');
@@ -374,12 +379,10 @@ class ReaderShell extends StatelessWidget {
                   ? maxHeight
                   : MediaQuery.sizeOf(context).height;
 
+              final candidate = tabletopFold;
               final activeTabletop =
-                  (tabletopFold != null &&
-                      maxHeight.isFinite &&
-                      tabletopFold!.bounds.top >= 112.0 &&
-                      tabletopFold!.bounds.bottom <= maxHeight - 80.0)
-                  ? tabletopFold
+                  (candidate != null && _tabletopFits(candidate, maxHeight))
+                  ? candidate
                   : null;
               final activeOccludingHinge =
                   (activeTabletop == null &&

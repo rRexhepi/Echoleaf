@@ -3270,12 +3270,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   ];
 
                   // Dedicated tabletop activates ONLY on half-opened horizontal
-                  // posture; flat zero-height horizontal hinges return to normal
-                  // reader chrome while physically occluding horizontal hinges
-                  // (thickness > 0) still keep page/chrome out of the hinge gap.
+                  // posture; pinch-shrunk viewports fall back to normal reader
+                  // chrome. Mirrors ReaderShell `_tabletopFits` guard.
                   FoldFeature? activeTabletopFold;
                   for (final f in shellHorizontalFolds) {
-                    if (f.isHalfOpened) {
+                    if (f.isHalfOpened && _tabletopFits(f, shellSize.height)) {
                       activeTabletopFold = f;
                       break;
                     }
