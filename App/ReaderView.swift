@@ -209,7 +209,15 @@ struct ReaderView: View {
     @State var readerPagePairing = ReaderPagePairing()
     @State private var readerGeometry: ReaderGeometry?
     @State var readerAudioClearance: CGFloat?
-    var attachedAudioClearance: CGFloat? { book.audiobookFileURL == nil ? 0 : readerAudioClearance }
+    @State var readerExpandedDeckHeight: CGFloat = 0
+    var committedAudioClearance: CGFloat { readerGeometry?.audioClearance ?? 0 }
+
+    func attachedAudioClearance(reservingExpandedDeck: Bool) -> CGFloat? {
+        guard book.audiobookFileURL != nil else { return 0 }
+        return readerAudioClearance.map { compactHeight in
+            reservingExpandedDeck ? max(compactHeight, readerExpandedDeckHeight) : compactHeight
+        }
+    }
     @State private var readerSlot: ReaderSlot?
     @State private var committedDisplayArea: ReaderDisplayArea?
     @State private var duoContinuity = ReaderDuoContinuity()

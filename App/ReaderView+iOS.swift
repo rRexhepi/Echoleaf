@@ -162,7 +162,8 @@ extension ReaderView {
                     ))
             }
             readerBottomOverlay(
-                canExpandRail: layout.canExpandRail, compactPanel: layout.compactPanel, seated: layout.seated
+                canExpandRail: layout.canExpandRail, compactPanel: layout.compactPanel, seated: layout.seated,
+                reservesExpandedDeck: reservesExpandedDeck(in: layout)
             )
             .frame(maxWidth: .infinity)
             .padding(.top, layout.seated && !iosChromeHidden ? readerTitleBarHeight : 0)
@@ -194,12 +195,19 @@ extension ReaderView {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    private func reservesExpandedDeck(in layout: ReaderViewport) -> Bool {
+        layout.spine != nil && !iosChromeHidden && book.audiobookFileURL != nil
+    }
+
     /// The root viewport measures the slot independently of UIKit curl children.
     private func iosPageContent(_ layout: ReaderViewport) -> some View {
         let slot = ReaderSlot(
             size: CGSize(width: layout.page.width.rounded(.down), height: layout.page.height.rounded(.down)),
             leafWidth: layout.leaves?.narrowestWidth.rounded(.down),
-            audioClearance: layout.seated ? 0 : attachedAudioClearance,
+            // Both leaves share a page sequence, so its height must fit the right leaf.
+            audioClearance: layout.seated ? 0 : attachedAudioClearance(
+                reservingExpandedDeck: reservesExpandedDeck(in: layout)
+            ),
             display: layout.display,
             duoPreferences: Self.slotCarriesDuoPreferences(
                 adaptiveSelected: readerUsesAdaptivePager, display: layout.display,
@@ -787,8 +795,13 @@ extension ReaderView {
 
     private var readerChromeRule: some View { readerPalette.line.allowsHitTesting(false) }
 
-    private func readerBottomOverlay(canExpandRail: Bool, compactPanel: Bool, seated: Bool) -> some View {
+    private func readerBottomOverlay(
+        canExpandRail: Bool, compactPanel: Bool, seated: Bool, reservesExpandedDeck: Bool
+    ) -> some View {
         let showSwitch = !seated && iosChromeHidden && attachProgress == nil && showSwitchToAudioBar
+        let committedClearance = committedAudioClearance
+        let deckIsReady = !reservesExpandedDeck
+            || (readerExpandedDeckHeight > 0 && readerExpandedDeckHeight <= committedClearance)
         return ReaderBottomOverlay(
             bookID: book.id, palette: readerPalette, hasAttachedAudio: book.audiobookFileURL != nil,
             canShowFloating: !seated && iosChromeHidden && attachProgress == nil && audioIsThisBook,
@@ -811,6 +824,19 @@ extension ReaderView {
                         readerAudioFooter(canExpandRail: canExpandRail, compactPanel: compactPanel)
                     }
                 }
+                .fixedSize(horizontal: false, vertical: reservesExpandedDeck)
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    reservesExpandedDeck ? geometry.size.height.rounded(.up) : 0
+                } action: { height in
+                    readerExpandedDeckHeight = height
+                }
+                // Measure at the deck's full width before the asynchronous page reflow.
+                // Use the live height so a growing deck also waits for enough room.
+                .visualEffect { content, geometry in
+                    content.opacity(!reservesExpandedDeck || geometry.size.height <= committedClearance ? 1 : 0)
+                }
+                .allowsHitTesting(deckIsReady)
+                .accessibilityHidden(!deckIsReady)
             }
         }
     }

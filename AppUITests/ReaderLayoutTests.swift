@@ -41,6 +41,52 @@ final class ReaderLayoutTests: XCTestCase {
         }
     }
 
+    func testDuoExpandedPlayerReflowsAboveTheDeckAndRestoresTheSpread() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Uses an iPad to inject a wide Duo spine")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchReader(theme: "paper", size: 19, duoPose: "book", openChapter: false)
+
+        let bodyTap = app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.37))
+        let sleep = app.buttons["Sleep timer"]
+        let scrubber = app.descendants(matching: .any)["Audiobook position"].firstMatch
+        let progress = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "min left in chapter")).firstMatch
+        XCTAssertTrue(app.buttons["Show audio controls"].waitForExistence(timeout: 10))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.38)).tap()
+
+        func rightLeafBottom() -> CGFloat? {
+            let viewport = app.frame
+            return app.textViews.allElementsBoundByIndex.map(\.frame)
+                .filter { !$0.isEmpty && $0.minX > viewport.midX && $0.maxX <= viewport.maxX }
+                .map(\.maxY).max()
+        }
+
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        let compactBottom = try XCTUnwrap(rightLeafBottom())
+        let readingPosition = progress.label
+        let compactControl = app.buttons["Show audio controls"]
+        let compactControlFrame = compactControl.frame
+        compactControl.tap()
+        XCTAssertTrue(sleep.waitForExistence(timeout: 5))
+        XCTAssertTrue(scrubber.exists)
+        let deckTop = scrubber.frame.minY - 8 // The stacked panel's top padding.
+        let expandedBottom = try XCTUnwrap(rightLeafBottom())
+        print("Duo clearance: compact control \(compactControlFrame), compact text bottom \(compactBottom), deck top \(deckTop), expanded text bottom \(expandedBottom)")
+        capture("duo-expanded-clearance")
+        XCTAssertGreaterThan(compactBottom, deckTop, "The fixture must fill the rows the deck would cover")
+        XCTAssertLessThanOrEqual(expandedBottom, deckTop, "Right-leaf text must clear the expanded deck")
+        XCTAssertEqual(progress.label, readingPosition)
+        bodyTap.tap()
+        XCTAssertTrue(sleep.waitForNonExistence(timeout: 5))
+        let restored = NSPredicate { _, _ in
+            guard let bottom = rightLeafBottom() else { return false }
+            return abs(bottom - compactBottom) <= 1
+        }
+        expectation(for: restored, evaluatedWith: app)
+        waitForExpectations(timeout: 5)
+        XCTAssertEqual(progress.label, readingPosition)
+        capture("duo-collapsed-clearance")
+    }
+
     func testParchmentTitleBarHidesScrolledText() throws {
         try assertTitleBarHidesScrolledText(theme: "paper")
     }
@@ -141,13 +187,16 @@ final class ReaderLayoutTests: XCTestCase {
         }
     }
 
-    private func launchReader(theme: String, size: Int? = nil, paginated: Bool = true) {
+    private func launchReader(
+        theme: String, size: Int? = nil, paginated: Bool = true, duoPose: String? = nil, openChapter: Bool = true
+    ) {
         app.launchArguments = [
             "-inkandecho.reader.theme", theme,
             "-inkandecho.theme", "readingTheme",
             "-inkandecho.paginated", paginated ? "YES" : "NO"
         ]
         if let size { app.launchArguments += ["-inkandecho.reader.size", String(size)] }
+        if let duoPose { app.launchArguments += ["-debugDuoPose", duoPose] }
         app.launch()
 
         let next = app.buttons["Continue"]
@@ -161,8 +210,10 @@ final class ReaderLayoutTests: XCTestCase {
             XCTAssertTrue(demo.waitForExistence(timeout: 5))
             demo.tap()
         }
-        showControls()
-        openTextPage()
+        if openChapter {
+            showControls()
+            openTextPage()
+        }
     }
 
     /// The demo opens on its cover. Layout checks need a page of text.
