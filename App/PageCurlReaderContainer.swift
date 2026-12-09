@@ -117,11 +117,7 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         // measured pagination updates geometry), so this overlap is real, not
         // theoretical. Defer UIKit changes until the transition finishes.
         guard !coordinator.isUserTransitioning, !coordinator.isProgrammaticTurnInFlight else {
-            // Catalyst's legacy pager also tracks programmatic curls, even
-            // without a content version. Keep the latest update for completion.
-            if contentVersion != nil || coordinator.isProgrammaticTurnInFlight {
-                coordinator.pendingParent = self
-            }
+            coordinator.deferUpdate(self)
             return
         }
         // Coordinator's `parent` is captured at init — refresh so toggles
@@ -209,8 +205,10 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         /// One-shot — consumed by the next `updateUIViewController` so
         /// chapter picks and progress restore still snap.
         private var pendingAnimatedFlip = false
-        private(set) var isProgrammaticTurnInFlight = false
-        var pendingParent: PageCurlReaderContainer?
+        private var programmaticTurnIndex: Int?
+        var isProgrammaticTurnInFlight: Bool { programmaticTurnIndex != nil }
+        private(set) var pendingParent: PageCurlReaderContainer?
+        private var hasPendingLegacyJump = false
         /// True from `willTransitionTo` until `didFinishAnimating` — i.e.
         /// while a gesture-driven curl owns the page controller. Binding
         /// reconciliation must not call `setViewControllers` in that window.
@@ -282,14 +280,25 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
             return v
         }
 
+        func deferUpdate(_ snapshot: PageCurlReaderContainer) {
+            let turnIndex = programmaticTurnIndex ?? userTurnStartIndex
+            guard snapshot.contentVersion != nil || turnIndex != nil else { return }
+            pendingParent = snapshot
+            // Remember navigation even if a later jump targets the original
+            // page again. The snapshot's live binding supplies the latest target.
+            if snapshot.contentVersion == nil, let turnIndex, snapshot.currentIndex != turnIndex {
+                hasPendingLegacyJump = true
+            }
+        }
+
         func beginProgrammaticTurn(on controller: UIPageViewController) -> (Bool) -> Void {
             // A held arrow key can repeat while UIKit still owns the curl.
-            isProgrammaticTurnInFlight = true
+            programmaticTurnIndex = parent.currentIndex
             parent.turnActivityChanged?(true)
             return { @Sendable [weak self, weak controller] _ in
                 DispatchQueue.main.async {
                     guard let self, self.isActive else { return }
-                    self.isProgrammaticTurnInFlight = false
+                    self.programmaticTurnIndex = nil
                     self.parent.turnActivityChanged?(false)
                     if let controller { self.reconcilePending(on: controller) }
                 }
@@ -297,7 +306,9 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         }
 
         private func reconcilePending(on controller: UIPageViewController) {
-            guard isActive, let pending = pendingParent else { return }
+            guard isActive, !isUserTransitioning, !isProgrammaticTurnInFlight else { return }
+            hasPendingLegacyJump = false
+            guard let pending = pendingParent else { return }
             pendingParent = nil
             pending.reconcile(controller, coordinator: self)
         }
@@ -327,7 +338,13 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
             willTransitionTo pendingViewControllers: [UIViewController]
         ) {
             isUserTransitioning = true
-            if parent.curlCanvas != nil { userTurnStartIndex = parent.currentIndex }
+            if parent.curlCanvas != nil {
+                userTurnStartIndex = parent.currentIndex
+            } else if parent.contentVersion == nil {
+                // The live binding may already hold a jump queued during the
+                // programmatic curl. Compare against that curl's original index.
+                userTurnStartIndex = programmaticTurnIndex
+            }
             parent.turnActivityChanged?(true)
         }
 
@@ -356,8 +373,9 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
                    pending.contentVersion != self.parent.contentVersion || pending.curlCanvas != self.parent.curlCanvas {
                     return
                 }
-                // A navigation action during the drag takes precedence over
-                // the old gesture's landing index on the hinge spread.
+                // A newer navigation action takes precedence over the landing
+                // index during a hinge drag or overlapping legacy drag.
+                if self.hasPendingLegacyJump { return }
                 if let start = self.userTurnStartIndex, self.parent.currentIndex != start { return }
                 let landed = max(0, min(page, self.parent.totalPages - 1))
                 if page != landed {
@@ -365,12 +383,16 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
                     // back to the real page — the binding may already equal
                     // `landed` (we curled off the last real page), so a SwiftUI
                     // reconcile alone wouldn't replace the blank filler.
-                    self.parent.setControllers(
-                        on: pageViewController,
-                        animated: false,
-                        direction: .reverse,
-                        override: landed
-                    )
+                    if self.isProgrammaticTurnInFlight {
+                        self.pendingParent = self.pendingParent ?? self.parent
+                    } else {
+                        self.parent.setControllers(
+                            on: pageViewController,
+                            animated: false,
+                            direction: .reverse,
+                            override: landed
+                        )
+                    }
                 }
                 self.parent.currentIndex = landed
             }
