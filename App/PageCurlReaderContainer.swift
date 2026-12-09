@@ -115,10 +115,13 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         // corrupts the pageCurl's internal state — and re-renders are frequent
         // (narration-follow writes the bound index from 30 Hz audio ticks;
         // measured pagination updates geometry), so this overlap is real, not
-        // theoretical. Touch NOTHING until the gesture finishes;
-        // `didFinishAnimating` flips the flag and the next update reconciles.
+        // theoretical. Defer UIKit changes until the transition finishes.
         guard !coordinator.isUserTransitioning, !coordinator.isProgrammaticTurnInFlight else {
-            if contentVersion != nil { coordinator.pendingParent = self }
+            // Catalyst's legacy pager also tracks programmatic curls, even
+            // without a content version. Keep the latest update for completion.
+            if contentVersion != nil || coordinator.isProgrammaticTurnInFlight {
+                coordinator.pendingParent = self
+            }
             return
         }
         // Coordinator's `parent` is captured at init — refresh so toggles
