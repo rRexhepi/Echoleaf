@@ -463,9 +463,7 @@ class _ExpandedSidebar extends StatelessWidget {
                     );
                   case ReaderSidebarTab.bookmarks:
                     return _SidebarAnnotationPane(
-                      key: const ValueKey<ReaderSidebarTab>(
-                        ReaderSidebarTab.bookmarks,
-                      ),
+                      tab: ReaderSidebarTab.bookmarks,
                       annotations: annotations.items
                           .where(
                             (a) =>
@@ -486,9 +484,7 @@ class _ExpandedSidebar extends StatelessWidget {
                     );
                   case ReaderSidebarTab.notes:
                     return _SidebarAnnotationPane(
-                      key: const ValueKey<ReaderSidebarTab>(
-                        ReaderSidebarTab.notes,
-                      ),
+                      tab: ReaderSidebarTab.notes,
                       annotations: annotations.items
                           .where((a) => a.kind == AnnotationKind.note)
                           .toList(),
@@ -600,6 +596,7 @@ class _LazyListFollowController<T extends Object> {
   bool _userScrolling = false;
   bool _detachedWhileUserScrolling = false;
   double? _lastViewportDimension;
+  bool _revalidationScheduled = false;
 
   _LazyListFollowController({
     required this.scrollController,
@@ -659,6 +656,13 @@ class _LazyListFollowController<T extends Object> {
     return false;
   }
 
+  bool handleSizeChangedLayoutNotification(
+    SizeChangedLayoutNotification notification,
+  ) {
+    _scheduleSettledTargetRevalidation();
+    return true;
+  }
+
   bool handleScrollMetricsNotification(
     ScrollMetricsNotification notification,
   ) {
@@ -666,30 +670,50 @@ class _LazyListFollowController<T extends Object> {
     final viewport = notification.metrics.viewportDimension;
     if (!viewport.isFinite) return false;
     final previous = _lastViewportDimension;
+    if (previous == null) {
+      _lastViewportDimension = viewport;
+      return false;
+    }
+    if ((viewport - previous).abs() <= 0.5) {
+      return false;
+    }
+    _scheduleSettledTargetRevalidation();
+    return false;
+  }
+
+  void _scheduleSettledTargetRevalidation() {
+    if (_revalidationScheduled || !isMounted()) return;
+    _revalidationScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _revalidationScheduled = false;
+      _revalidateSettledTarget();
+    });
+    if (WidgetsBinding.instance.schedulerPhase.name != 'persistentCallbacks') {
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+  }
+
+  void _revalidateSettledTarget() {
+    if (!isMounted() || !scrollController.hasClients) return;
+    final position = scrollController.position;
+    if (!position.hasViewportDimension) return;
+    final viewport = position.viewportDimension;
+    if (!viewport.isFinite || viewport <= 0) return;
     _lastViewportDimension = viewport;
-    if (previous == null || (viewport - previous).abs() <= 0.5) {
-      return false;
-    }
-    if (viewport <= 0 ||
-        !isMounted() ||
-        _userScrolling ||
-        _activeSearchTarget != null) {
-      return false;
-    }
+    if (_userScrolling || _activeSearchTarget != null) return;
     final target = resolveActiveTarget();
     if (target == null ||
         _suppressedTarget == target ||
         _lastFollowedTarget != target) {
-      return false;
+      return;
     }
     final targetIndex = indexOfTarget(target);
-    if (targetIndex < 0 || targetIndex >= itemCount()) return false;
+    if (targetIndex < 0 || targetIndex >= itemCount()) return;
     final targetCtx = contextForIndex(targetIndex);
     if (targetCtx != null && _isRowVisibleInViewport(targetCtx)) {
-      return false;
+      return;
     }
     _startFollow(target);
-    return false;
   }
 
   void _cancelRailMotion({bool deferMotionCancel = false}) {
@@ -1282,14 +1306,20 @@ class _ChapterListState extends State<_ChapterList> {
         },
       ),
     );
-    return NotificationListener<ScrollMetricsNotification>(
-      onNotification: _follow.handleScrollMetricsNotification,
-      child: list,
+    return NotificationListener<SizeChangedLayoutNotification>(
+      onNotification: _follow.handleSizeChangedLayoutNotification,
+      child: SizeChangedLayoutNotifier(
+        child: NotificationListener<ScrollMetricsNotification>(
+          onNotification: _follow.handleScrollMetricsNotification,
+          child: list,
+        ),
+      ),
     );
   }
 }
 
 class _SidebarAnnotationPane extends StatefulWidget {
+  final ReaderSidebarTab tab;
   final List<Annotation> annotations;
   final bool hasAnyAnnotations;
   final StoredBook book;
@@ -1302,7 +1332,7 @@ class _SidebarAnnotationPane extends StatefulWidget {
   final List<SegmentParagraph> Function(TextSegment segment)? paragraphsForSegment;
 
   const _SidebarAnnotationPane({
-    super.key,
+    required this.tab,
     required this.annotations,
     required this.hasAnyAnnotations,
     required this.book,
@@ -1437,6 +1467,7 @@ class _SidebarAnnotationPaneState extends State<_SidebarAnnotationPane> {
         ],
         Expanded(
           child: _AnnotationList(
+            key: ValueKey<ReaderSidebarTab>(widget.tab),
             annotations: widget.annotations,
             book: widget.book,
             onJumpTo: widget.onJumpTo,
@@ -1461,6 +1492,7 @@ class _AnnotationList extends StatefulWidget {
   final List<SegmentParagraph> Function(TextSegment segment)? paragraphsForSegment;
 
   const _AnnotationList({
+    super.key,
     required this.annotations,
     required this.book,
     required this.onJumpTo,
@@ -1718,9 +1750,14 @@ class _AnnotationListState extends State<_AnnotationList> {
         },
       ),
     );
-    return NotificationListener<ScrollMetricsNotification>(
-      onNotification: _follow.handleScrollMetricsNotification,
-      child: list,
+    return NotificationListener<SizeChangedLayoutNotification>(
+      onNotification: _follow.handleSizeChangedLayoutNotification,
+      child: SizeChangedLayoutNotifier(
+        child: NotificationListener<ScrollMetricsNotification>(
+          onNotification: _follow.handleScrollMetricsNotification,
+          child: list,
+        ),
+      ),
     );
   }
 }

@@ -2366,6 +2366,7 @@ void main() {
       _MemStorage storage, {
       required String id,
       int count = 24,
+      String? quote,
     }) async {
       final book = StoredBook(
         id: id,
@@ -2397,7 +2398,7 @@ void main() {
               segmentId: 'ch0',
               paragraphIndex: i,
               kind: AnnotationKind.note,
-              quote: 'Short quote $i',
+              quote: quote ?? 'Short quote $i',
               note: 'Note $i',
               createdAt: DateTime.utc(2026, 12, 7, 0, i),
             ),
@@ -2742,6 +2743,260 @@ void main() {
           tester.widget<ListView>(list).controller!.offset,
           closeTo(visibleTopOffset, 1.0),
           reason: 'Resize must not scroll when tracked target stays visible',
+        );
+
+        // Gradual 0.5px height shrink from 600 -> 280 without any extra audio
+        // tick must still re-reveal a settled row once it crosses out of view.
+        await tester.binding.setSurfaceSize(const Size(600, 600));
+        await tester.pumpAndSettle();
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[11].startWordIndex,
+        );
+        await tester.pumpAndSettle();
+        expectHitTestableInListViewport(
+          tester,
+          target,
+          label: 'Settled note-11 at height 600 before incremental shrink',
+        );
+        for (var h = 599.5; h >= 280.0; h -= 0.5) {
+          await tester.binding.setSurfaceSize(Size(600, h));
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+        expectHitTestableInListViewport(
+          tester,
+          target,
+          label: 'Re-revealed note-11 after 0.5px incremental shrink to 280',
+        );
+      },
+    );
+
+    testWidgets(
+      'Switching between Notes and Bookmarks preserves in-flight annotation transfer state and result',
+      (tester) async {
+        final storage = _MemStorage();
+        addTearDown(() => tester.runAsync(storage.cleanUpAsync));
+        final (book, annotations, _) = await makeCompactNotesFixture(
+          tester,
+          storage,
+          id: 'rail-pane-transfer-state',
+        );
+        final activeAudio = ValueNotifier<({String segmentId, int wordIndex})?>(
+          null,
+        );
+        final tab = ValueNotifier<ReaderSidebarTab>(ReaderSidebarTab.notes);
+        addTearDown(activeAudio.dispose);
+        addTearDown(tab.dispose);
+
+        final importCompleter = Completer<String?>();
+        var importCalls = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: Scaffold(
+              body: SizedBox(
+                width: 480,
+                height: 600,
+                child: ValueListenableBuilder<ReaderSidebarTab>(
+                  valueListenable: tab,
+                  builder: (_, selectedTab, _) => ReaderChapterRail(
+                    book: book,
+                    annotations: annotations,
+                    currentSegmentIndex: 0,
+                    tab: selectedTab,
+                    expanded: true,
+                    onTabChange: (next) => tab.value = next,
+                    onTabAndExpand: (_) {},
+                    onCollapse: () {},
+                    onExpand: () {},
+                    onPickChapter: (_) {},
+                    onJumpToAnnotation: (_) {},
+                    onSettings: () {},
+                    onImportAnnotations: () {
+                      importCalls++;
+                      return importCompleter.future;
+                    },
+                    expandedWidth: 480,
+                    showCollapseButton: false,
+                    activeAudioLocation: activeAudio,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final importButton = find.byKey(
+          const ValueKey<String>('sidebar_annotations_import_button'),
+        );
+        await tester.tap(importButton);
+        await tester.pumpAndSettle();
+        expect(importCalls, 1);
+        expect(tester.widget<OutlinedButton>(importButton).onPressed, isNull);
+
+        await tester.tap(find.text('Bookmarks'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<OutlinedButton>(importButton).onPressed,
+          isNull,
+          reason:
+              'In-flight import must keep Import disabled after switching to Bookmarks',
+        );
+
+        importCompleter.complete('Imported 2 notes');
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(
+            const ValueKey<String>('sidebar_annotations_import_result'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Imported 2 notes'), findsOneWidget);
+        expect(
+          tester.widget<OutlinedButton>(importButton).onPressed,
+          isNotNull,
+        );
+
+        await tester.tap(find.text('Notes'));
+        await tester.pumpAndSettle();
+        expect(find.text('Imported 2 notes'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Narrowing rail width at constant height re-reveals wrapped settled target while respecting visibility and suppression',
+      (tester) async {
+        final storage = _MemStorage();
+        addTearDown(() => tester.runAsync(storage.cleanUpAsync));
+        final (book, annotations, paragraphs) = await makeCompactNotesFixture(
+          tester,
+          storage,
+          id: 'rail-follow-width-wrap',
+          quote: 'Morning light shines on the hills above the water.',
+        );
+        final activeAudio = ValueNotifier<({String segmentId, int wordIndex})?>(
+          (segmentId: 'ch0', wordIndex: paragraphs[19].startWordIndex),
+        );
+        final railWidth = ValueNotifier<double>(675);
+        addTearDown(activeAudio.dispose);
+        addTearDown(railWidth.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: Scaffold(
+              body: ValueListenableBuilder<double>(
+                valueListenable: railWidth,
+                builder: (_, width, _) => SizedBox(
+                  width: width,
+                  height: 250,
+                  child: ReaderChapterRail(
+                    book: book,
+                    annotations: annotations,
+                    currentSegmentIndex: 0,
+                    tab: ReaderSidebarTab.notes,
+                    expanded: true,
+                    onTabChange: (_) {},
+                    onTabAndExpand: (_) {},
+                    onCollapse: () {},
+                    onExpand: () {},
+                    onPickChapter: (_) {},
+                    onJumpToAnnotation: (_) {},
+                    onSettings: () {},
+                    expandedWidth: width,
+                    showCollapseButton: false,
+                    activeAudioLocation: activeAudio,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final list = find.byType(ListView);
+        final target = find.byKey(
+          const ValueKey<String>('sidebar-annotation-active-note-19'),
+        );
+        final controller = tester.widget<ListView>(list).controller!;
+        final wideViewport = tester.getRect(list);
+        final wideRow = tester.getRect(target);
+        expect(wideViewport.contains(wideRow.center), isTrue);
+
+        // Narrow rail width at constant viewport height with no extra audio tick.
+        railWidth.value = 480;
+        await tester.pumpAndSettle();
+
+        final narrowViewport = tester.getRect(list);
+        final narrowRow = tester.getRect(target);
+        expect(tester.widget<ListView>(list).controller, same(controller));
+        expect(narrowViewport.height, wideViewport.height);
+        expect(narrowRow.height, greaterThan(wideRow.height));
+        expect(
+          narrowRow.top,
+          greaterThanOrEqualTo(narrowViewport.top - 0.5),
+        );
+        expect(
+          narrowRow.bottom,
+          lessThanOrEqualTo(narrowViewport.bottom + 0.5),
+        );
+
+        // When the active row remains fully visible across width changes, do
+        // not animate or scroll.
+        railWidth.value = 675;
+        await tester.pumpAndSettle();
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[23].startWordIndex,
+        );
+        await tester.pumpAndSettle();
+        final topTarget = find.byKey(
+          const ValueKey<String>('sidebar-annotation-active-note-23'),
+        );
+        expectHitTestableInListViewport(
+          tester,
+          topTarget,
+          label: 'Top note-23 visible at width 675',
+        );
+        final offsetBeforeNarrow = controller.offset;
+
+        railWidth.value = 480;
+        await tester.pump();
+        expect(
+          controller.position.isScrollingNotifier.value,
+          isFalse,
+          reason:
+              'Width change must not start a scroll animation when active row stays fully visible',
+        );
+        await tester.pumpAndSettle();
+        expect(controller.offset, closeTo(offsetBeforeNarrow, 0.5));
+        expectHitTestableInListViewport(
+          tester,
+          topTarget,
+          label: 'Top note-23 still visible at width 480',
+        );
+
+        // Manual-scroll suppression must also survive width-only narrowing.
+        railWidth.value = 675;
+        await tester.pumpAndSettle();
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[19].startWordIndex,
+        );
+        await tester.pumpAndSettle();
+        await tester.drag(list, const Offset(0, -400));
+        await tester.pumpAndSettle();
+        final suppressedOffset = controller.offset;
+
+        railWidth.value = 480;
+        await tester.pumpAndSettle();
+        expect(
+          controller.offset,
+          closeTo(suppressedOffset, 1.0),
+          reason: 'Width resize must preserve manual-scroll suppression',
         );
       },
     );
