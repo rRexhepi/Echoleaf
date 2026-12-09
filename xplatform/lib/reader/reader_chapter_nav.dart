@@ -566,6 +566,385 @@ class _SidebarTabBar extends StatelessWidget {
   }
 }
 
+/// Shared bounded pixel-search and reveal helper for lazy rail lists
+/// (`_ChapterList` and `_AnnotationList`). Recovers from both undershoot and
+/// overshoot on variable-height rows, verifies viewport visibility after
+/// [Scrollable.ensureVisible] settles before marking a target followed,
+/// protects active manual drags, and drops stale work when the active target
+/// or list ordering changes.
+class _LazyListFollowController<T extends Object> {
+  static const int _maxProbes = 28;
+  static const int _maxRevealAttempts = 3;
+
+  final ScrollController scrollController;
+  final double estimatedItemExtent;
+  final bool Function() isMounted;
+  final T? Function() resolveActiveTarget;
+  final int Function() itemCount;
+  final int Function(T target) indexOfTarget;
+  final BuildContext? Function(int index) contextForIndex;
+
+  int _generation = 0;
+  T? _activeSearchTarget;
+  T? _lastFollowedTarget;
+  T? _suppressedTarget;
+  bool _userScrolling = false;
+
+  _LazyListFollowController({
+    required this.scrollController,
+    required this.estimatedItemExtent,
+    required this.isMounted,
+    required this.resolveActiveTarget,
+    required this.itemCount,
+    required this.indexOfTarget,
+    required this.contextForIndex,
+  });
+
+  bool handleScrollNotification(ScrollNotification notification) {
+    if ((notification is ScrollStartNotification &&
+            notification.dragDetails != null) ||
+        (notification is ScrollUpdateNotification &&
+            notification.dragDetails != null) ||
+        (notification is OverscrollNotification &&
+            notification.dragDetails != null) ||
+        (notification is UserScrollNotification &&
+            notification.direction.name != 'idle')) {
+      _userScrolling = true;
+      _suppressedTarget = resolveActiveTarget();
+      cancel();
+    } else if (notification is ScrollEndNotification) {
+      _userScrolling = false;
+    }
+    return false;
+  }
+
+  void cancel() {
+    _generation++;
+    _activeSearchTarget = null;
+  }
+
+  void clearTarget() {
+    cancel();
+    _lastFollowedTarget = null;
+    _suppressedTarget = null;
+  }
+
+  void invalidateOrder({bool clearFollowed = true}) {
+    cancel();
+    if (clearFollowed) {
+      _lastFollowedTarget = null;
+    }
+  }
+
+  void syncTarget(T? target, {bool forceRestart = false}) {
+    if (target == null) {
+      clearTarget();
+      return;
+    }
+    if (_suppressedTarget != null && _suppressedTarget != target) {
+      _suppressedTarget = null;
+    }
+    if (_userScrolling) {
+      _suppressedTarget = target;
+      cancel();
+      return;
+    }
+    if (_suppressedTarget == target) {
+      return;
+    }
+    if (!forceRestart &&
+        (_lastFollowedTarget == target || _activeSearchTarget == target)) {
+      return;
+    }
+    _startFollow(target);
+  }
+
+  static RenderBox? _viewportBoxFor(BuildContext rowContext) {
+    final obj = Scrollable.maybeOf(rowContext)?.context.findRenderObject();
+    if (obj is RenderBox && obj.attached && obj.hasSize) return obj;
+    return null;
+  }
+
+  static Rect? _rowRectInViewport(
+    BuildContext rowContext, [
+    RenderBox? viewportBox,
+  ]) {
+    final rowObj = rowContext.findRenderObject();
+    if (rowObj is! RenderBox || !rowObj.attached || !rowObj.hasSize) {
+      return null;
+    }
+    final vp = viewportBox ?? _viewportBoxFor(rowContext);
+    if (vp == null) return null;
+    final topLeft = rowObj.localToGlobal(Offset.zero, ancestor: vp);
+    return topLeft & rowObj.size;
+  }
+
+  static bool _isRowVisibleInViewport(BuildContext rowContext) {
+    final vp = _viewportBoxFor(rowContext);
+    if (vp == null) return false;
+    final rowRect = _rowRectInViewport(rowContext, vp);
+    if (rowRect == null || rowRect.isEmpty) return false;
+    final viewportRect = Offset.zero & vp.size;
+    if (viewportRect.isEmpty) return false;
+
+    final horizontallyVisible =
+        rowRect.right > viewportRect.left + 0.5 &&
+        rowRect.left < viewportRect.right - 0.5;
+    if (!horizontallyVisible) return false;
+
+    if (rowRect.height <= viewportRect.height + 0.5) {
+      return rowRect.top >= viewportRect.top - 0.5 &&
+          rowRect.bottom <= viewportRect.bottom + 0.5;
+    }
+    final centerY = viewportRect.center.dy;
+    return rowRect.top <= centerY && rowRect.bottom >= centerY;
+  }
+
+  void _startFollow(T target) {
+    final generation = ++_generation;
+    _activeSearchTarget = target;
+    _lastFollowedTarget = null;
+
+    double? lowerOffset;
+    double? upperOffset;
+    var probes = 0;
+    var revealAttempts = 0;
+    var triedEstimate = false;
+
+    void scheduleNext(void Function(Duration) callback) {
+      WidgetsBinding.instance.addPostFrameCallback(callback);
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+
+    void finishInactive() {
+      if (_activeSearchTarget == target) _activeSearchTarget = null;
+    }
+
+    late void Function(Duration) probe;
+    probe = (Duration _) {
+      if (generation != _generation || !isMounted() || _userScrolling) {
+        return;
+      }
+      if (resolveActiveTarget() != target) {
+        finishInactive();
+        return;
+      }
+      final count = itemCount();
+      final targetIndex = indexOfTarget(target);
+      if (targetIndex < 0 || targetIndex >= count) {
+        finishInactive();
+        return;
+      }
+      if (!scrollController.hasClients ||
+          !scrollController.position.hasContentDimensions ||
+          !scrollController.position.hasViewportDimension) {
+        if (++probes <= _maxProbes) {
+          scheduleNext(probe);
+        } else {
+          finishInactive();
+        }
+        return;
+      }
+      if (++probes > _maxProbes) {
+        finishInactive();
+        return;
+      }
+
+      // Target row is attached: reveal it and verify visibility after
+      // ensureVisible finishes before recording success.
+      final targetCtx = contextForIndex(targetIndex);
+      if (targetCtx != null) {
+        if (revealAttempts > 0 && _isRowVisibleInViewport(targetCtx)) {
+          _lastFollowedTarget = target;
+          finishInactive();
+          return;
+        }
+        if (revealAttempts >= _maxRevealAttempts) {
+          if (_isRowVisibleInViewport(targetCtx)) {
+            _lastFollowedTarget = target;
+          }
+          finishInactive();
+          return;
+        }
+        revealAttempts++;
+        Scrollable.ensureVisible(
+          targetCtx,
+          alignment: 0.3,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        ).then((_) {
+          if (generation != _generation || !isMounted() || _userScrolling) {
+            return;
+          }
+          scheduleNext((_) {
+            if (generation != _generation || !isMounted() || _userScrolling) {
+              return;
+            }
+            if (resolveActiveTarget() != target) {
+              finishInactive();
+              return;
+            }
+            final settledIndex = indexOfTarget(target);
+            if (settledIndex < 0 || settledIndex >= itemCount()) {
+              finishInactive();
+              return;
+            }
+            final settledCtx = contextForIndex(settledIndex);
+            if (settledCtx != null && _isRowVisibleInViewport(settledCtx)) {
+              _lastFollowedTarget = target;
+              finishInactive();
+              return;
+            }
+            if (settledCtx == null) {
+              lowerOffset = null;
+              upperOffset = null;
+              triedEstimate = false;
+            }
+            probe(Duration.zero);
+          });
+        });
+        return;
+      }
+
+      final position = scrollController.position;
+      final pixels = position.pixels;
+      final minExtent = position.minScrollExtent;
+      final maxExtent = position.maxScrollExtent;
+      final viewportExtent = position.viewportDimension;
+
+      void jumpAndProbe(double rawOffset) {
+        final next = rawOffset.clamp(minExtent, maxExtent);
+        if ((next - pixels).abs() <= 0.5) {
+          finishInactive();
+          return;
+        }
+        scrollController.jumpTo(next);
+        scheduleNext(probe);
+      }
+
+      // Inspect attached rows to locate our position relative to targetIndex
+      // and estimate local row stride for variable-height content.
+      RenderBox? viewportBox;
+      var first = count;
+      var last = -1;
+      double? firstTop;
+      double? lastBottom;
+      for (var i = 0; i < count; i++) {
+        final ctx = contextForIndex(i);
+        if (ctx == null) continue;
+        viewportBox ??= _viewportBoxFor(ctx);
+        final rect = _rowRectInViewport(ctx, viewportBox);
+        if (i < first) {
+          first = i;
+          firstTop = rect?.top;
+        }
+        if (i > last) {
+          last = i;
+          lastBottom = rect?.bottom;
+        }
+      }
+
+      if (last < 0) {
+        if (!triedEstimate) {
+          triedEstimate = true;
+          jumpAndProbe(targetIndex * estimatedItemExtent);
+          return;
+        }
+        if (pixels > maxExtent + 0.5) {
+          jumpAndProbe(maxExtent);
+          return;
+        }
+        if (pixels > minExtent + 0.5) {
+          jumpAndProbe(minExtent);
+          return;
+        }
+        finishInactive();
+        return;
+      }
+
+      if (targetIndex >= first && targetIndex <= last) {
+        // Target sits within the attached index span; allow a frame to mount.
+        scheduleNext(probe);
+        return;
+      }
+
+      var localStride = estimatedItemExtent;
+      if (firstTop != null && lastBottom != null && last >= first) {
+        final span = lastBottom - firstTop;
+        if (span > 0) {
+          localStride = (span / (last - first + 1)).clamp(20.0, 400.0);
+        }
+      }
+
+      if (targetIndex < first) {
+        upperOffset = pixels;
+        if (lowerOffset != null && lowerOffset! >= upperOffset! - 1.0) {
+          lowerOffset = null;
+        }
+      } else {
+        lowerOffset = pixels;
+        if (upperOffset != null && upperOffset! <= lowerOffset! + 1.0) {
+          upperOffset = null;
+        }
+      }
+
+      // Use attached row locations for the first directed jump, then fall back
+      // to bounded binary search in pixel space to recover from any under- or
+      // overshoot caused by variable row heights.
+      if (!triedEstimate) {
+        triedEstimate = true;
+        if (targetIndex == 0) {
+          jumpAndProbe(minExtent);
+          return;
+        }
+        if (targetIndex == count - 1) {
+          jumpAndProbe(maxExtent);
+          return;
+        }
+        double estimate;
+        if (targetIndex > last && lastBottom != null) {
+          estimate =
+              pixels +
+              lastBottom +
+              (targetIndex - last - 1) * localStride -
+              viewportExtent * 0.3;
+          final minForward =
+              pixels + math.max(viewportExtent * 0.5, localStride);
+          if (estimate < minForward) estimate = minForward;
+        } else if (targetIndex < first && firstTop != null) {
+          estimate =
+              pixels +
+              firstTop -
+              (first - targetIndex) * localStride -
+              viewportExtent * 0.3;
+          final maxBackward =
+              pixels - math.max(viewportExtent * 0.5, localStride);
+          if (estimate > maxBackward) estimate = maxBackward;
+        } else {
+          estimate = targetIndex * estimatedItemExtent;
+        }
+        final lo = lowerOffset ?? minExtent;
+        final hi = upperOffset ?? maxExtent;
+        final clamped = estimate.clamp(lo, hi);
+        if ((clamped - pixels).abs() > 0.5) {
+          jumpAndProbe(clamped);
+          return;
+        }
+      }
+
+      final upper = upperOffset;
+      final lower = lowerOffset ?? minExtent;
+      if (upper == null) {
+        jumpAndProbe(maxExtent);
+      } else {
+        jumpAndProbe((lower + upper) / 2.0);
+      }
+    };
+
+    scheduleNext(probe);
+  }
+}
+
 class _ChapterList extends StatefulWidget {
   final StoredBook book;
   final int currentSegmentIndex;
@@ -587,8 +966,16 @@ class _ChapterList extends StatefulWidget {
 class _ChapterListState extends State<_ChapterList> {
   final ScrollController _scrollController = ScrollController();
   final Map<int, GlobalKey> _itemKeys = {};
-  int? _lastFollowedIndex;
-  bool _userScrolling = false;
+  late final _LazyListFollowController<int> _follow;
+  int? _renderedActiveIndex;
+
+  static bool _sameSegmentOrder(List<TextSegment> a, List<TextSegment> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id) return false;
+    }
+    return true;
+  }
 
   int _resolveActiveIndex() {
     final loc = widget.activeAudioLocation?.value;
@@ -603,123 +990,41 @@ class _ChapterListState extends State<_ChapterList> {
   void _onAudioLocationChanged() {
     if (!mounted) return;
     final nextIdx = _resolveActiveIndex();
-    if (nextIdx != _lastFollowedIndex) {
+    if (nextIdx != _renderedActiveIndex) {
+      _renderedActiveIndex = nextIdx;
       setState(() {});
-      _scheduleScrollTo(nextIdx);
     }
+    _scheduleScrollTo(nextIdx);
   }
 
-  void _scheduleInitialFollow(int index) {
-    if (index < 0 || index >= widget.book.segments.length) return;
-    double? lowerOffset;
-    double? upperOffset;
-    var probes = 0;
-
-    void probe(Duration _) {
-      if (!mounted ||
-          _userScrolling ||
-          _resolveActiveIndex() != index ||
-          !_scrollController.hasClients ||
-          !_scrollController.position.hasContentDimensions ||
-          ++probes > 24) {
-        return;
-      }
-
-      final row = _itemKeys[index]?.currentContext;
-      if (row != null) {
-        Scrollable.ensureVisible(
-          row,
-          alignment: 0.3,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-        );
-        return;
-      }
-
-      final position = _scrollController.position;
-      final pixels = position.pixels;
-      void jumpAndProbe(double offset) {
-        final next = offset.clamp(
-          position.minScrollExtent,
-          position.maxScrollExtent,
-        );
-        if ((next - pixels).abs() <= 0.5) return;
-        _scrollController.jumpTo(next);
-        WidgetsBinding.instance.addPostFrameCallback(probe);
-      }
-
-      // Use the approximate row height only for the first jump.
-      if (probes == 1) {
-        final estimate = (index * 44.0).clamp(
-          position.minScrollExtent,
-          position.maxScrollExtent,
-        );
-        if ((estimate - pixels).abs() > 0.5) {
-          jumpAndProbe(estimate);
-          return;
-        }
-      }
-
-      // Lazy rows become available after each jump. Narrow the search in
-      // pixels using their indices, since row heights can vary.
-      var first = widget.book.segments.length;
-      var last = -1;
-      for (final entry in _itemKeys.entries) {
-        if (entry.value.currentContext == null) continue;
-        first = math.min(first, entry.key);
-        last = math.max(last, entry.key);
-      }
-      if (last < 0) return;
-      if (index < first) {
-        upperOffset = pixels;
-      } else if (index > last) {
-        lowerOffset = pixels;
-      } else {
-        return;
-      }
-
-      final upper = upperOffset;
-      final lower = lowerOffset ?? position.minScrollExtent;
-      jumpAndProbe(
-        upper == null ? position.maxScrollExtent : (lower + upper) / 2,
-      );
-    }
-
-    WidgetsBinding.instance.addPostFrameCallback(probe);
-  }
-
-  void _scheduleScrollTo(int index) {
-    if (_userScrolling || index < 0 || index >= widget.book.segments.length) {
+  void _scheduleScrollTo(int index, {bool forceRestart = false}) {
+    if (index < 0 || index >= widget.book.segments.length) {
+      _follow.clearTarget();
       return;
     }
-    _lastFollowedIndex = index;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _userScrolling || !_scrollController.hasClients) return;
-      final itemCtx = _itemKeys[index]?.currentContext;
-      if (itemCtx != null) {
-        Scrollable.ensureVisible(
-          itemCtx,
-          alignment: 0.3,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-        );
-        return;
-      }
-      final estimatedOffset = (index * 44.0).clamp(
-        0.0,
-        _scrollController.position.maxScrollExtent,
-      );
-      _scrollController.jumpTo(estimatedOffset);
-    });
+    _follow.syncTarget(index, forceRestart: forceRestart);
   }
 
   @override
   void initState() {
     super.initState();
+    _follow = _LazyListFollowController<int>(
+      scrollController: _scrollController,
+      estimatedItemExtent: 44.0,
+      isMounted: () => mounted,
+      resolveActiveTarget: () {
+        final idx = _resolveActiveIndex();
+        return (idx >= 0 && idx < widget.book.segments.length) ? idx : null;
+      },
+      itemCount: () => widget.book.segments.length,
+      indexOfTarget: (index) =>
+          (index >= 0 && index < widget.book.segments.length) ? index : -1,
+      contextForIndex: (index) => _itemKeys[index]?.currentContext,
+    );
     widget.activeAudioLocation?.addListener(_onAudioLocationChanged);
     final activeIndex = _resolveActiveIndex();
-    _lastFollowedIndex = activeIndex;
-    _scheduleInitialFollow(activeIndex);
+    _renderedActiveIndex = activeIndex;
+    _scheduleScrollTo(activeIndex);
   }
 
   @override
@@ -729,14 +1034,24 @@ class _ChapterListState extends State<_ChapterList> {
       oldWidget.activeAudioLocation?.removeListener(_onAudioLocationChanged);
       widget.activeAudioLocation?.addListener(_onAudioLocationChanged);
     }
-    final activeIdx = _resolveActiveIndex();
-    if (activeIdx != _lastFollowedIndex) {
-      _scheduleScrollTo(activeIdx);
+    final orderChanged = !_sameSegmentOrder(
+      oldWidget.book.segments,
+      widget.book.segments,
+    );
+    if (orderChanged) {
+      _itemKeys.removeWhere(
+        (index, _) => index >= widget.book.segments.length,
+      );
+      _follow.invalidateOrder();
     }
+    final activeIdx = _resolveActiveIndex();
+    _renderedActiveIndex = activeIdx;
+    _scheduleScrollTo(activeIdx, forceRestart: orderChanged);
   }
 
   @override
   void dispose() {
+    _follow.cancel();
     widget.activeAudioLocation?.removeListener(_onAudioLocationChanged);
     _scrollController.dispose();
     super.dispose();
@@ -745,16 +1060,10 @@ class _ChapterListState extends State<_ChapterList> {
   @override
   Widget build(BuildContext context) {
     final activeIdx = _resolveActiveIndex();
+    _renderedActiveIndex = activeIdx;
     final colors = widget.colors;
     return NotificationListener<ScrollNotification>(
-      onNotification: (n) {
-        if (n is ScrollStartNotification && n.dragDetails != null) {
-          _userScrolling = true;
-        } else if (n is ScrollEndNotification) {
-          _userScrolling = false;
-        }
-        return false;
-      },
+      onNotification: _follow.handleScrollNotification,
       child: ListView.separated(
         controller: _scrollController,
         padding: const EdgeInsets.symmetric(vertical: 4),
@@ -1004,8 +1313,20 @@ class _AnnotationList extends StatefulWidget {
 class _AnnotationListState extends State<_AnnotationList> {
   final ScrollController _scrollController = ScrollController();
   final Map<String, GlobalKey> _itemKeys = {};
-  String? _lastFollowedId;
-  bool _userScrolling = false;
+  late final _LazyListFollowController<String> _follow;
+  List<Annotation> _sorted = const [];
+  String? _renderedActiveId;
+
+  static List<Annotation> _computeSorted(List<Annotation> items) =>
+      [...items]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+  static bool _sameAnnotationOrder(List<Annotation> a, List<Annotation> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id) return false;
+    }
+    return true;
+  }
 
   int _startWordFor(Annotation a) {
     final seg = widget.book.segments
@@ -1046,47 +1367,38 @@ class _AnnotationListState extends State<_AnnotationList> {
 
   void _onAudioLocationChanged() {
     if (!mounted) return;
-    final sorted = [...widget.annotations]
-      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    final activeId = _resolveActiveAnnotationId(sorted);
-    if (activeId != _lastFollowedId) {
+    final activeId = _resolveActiveAnnotationId(_sorted);
+    if (activeId != _renderedActiveId) {
+      _renderedActiveId = activeId;
       setState(() {});
-      if (activeId != null) {
-        final idx = sorted.indexWhere((a) => a.id == activeId);
-        if (idx >= 0) _scheduleScrollTo(activeId, idx);
-      } else {
-        _lastFollowedId = null;
-      }
     }
+    _scheduleScrollTo(activeId);
   }
 
-  void _scheduleScrollTo(String id, int index) {
-    if (_userScrolling) return;
-    _lastFollowedId = id;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _userScrolling || !_scrollController.hasClients) return;
-      final itemCtx = _itemKeys[id]?.currentContext;
-      if (itemCtx != null) {
-        Scrollable.ensureVisible(
-          itemCtx,
-          alignment: 0.3,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-        );
-        return;
-      }
-      final estimatedOffset = (index * 72.0).clamp(
-        0.0,
-        _scrollController.position.maxScrollExtent,
-      );
-      _scrollController.jumpTo(estimatedOffset);
-    });
+  void _scheduleScrollTo(String? id, {bool forceRestart = false}) {
+    _follow.syncTarget(id, forceRestart: forceRestart);
   }
 
   @override
   void initState() {
     super.initState();
+    _sorted = _computeSorted(widget.annotations);
+    _follow = _LazyListFollowController<String>(
+      scrollController: _scrollController,
+      estimatedItemExtent: 72.0,
+      isMounted: () => mounted,
+      resolveActiveTarget: () => _resolveActiveAnnotationId(_sorted),
+      itemCount: () => _sorted.length,
+      indexOfTarget: (id) => _sorted.indexWhere((a) => a.id == id),
+      contextForIndex: (index) {
+        if (index < 0 || index >= _sorted.length) return null;
+        return _itemKeys[_sorted[index].id]?.currentContext;
+      },
+    );
     widget.activeAudioLocation?.addListener(_onAudioLocationChanged);
+    final activeId = _resolveActiveAnnotationId(_sorted);
+    _renderedActiveId = activeId;
+    _scheduleScrollTo(activeId);
   }
 
   @override
@@ -1096,10 +1408,24 @@ class _AnnotationListState extends State<_AnnotationList> {
       oldWidget.activeAudioLocation?.removeListener(_onAudioLocationChanged);
       widget.activeAudioLocation?.addListener(_onAudioLocationChanged);
     }
+    final nextSorted = _computeSorted(widget.annotations);
+    final orderChanged =
+        oldWidget.book.id != widget.book.id ||
+        !_sameAnnotationOrder(_sorted, nextSorted);
+    _sorted = nextSorted;
+    if (orderChanged) {
+      final validIds = _sorted.map((a) => a.id).toSet();
+      _itemKeys.removeWhere((id, _) => !validIds.contains(id));
+      _follow.invalidateOrder();
+    }
+    final activeId = _resolveActiveAnnotationId(_sorted);
+    _renderedActiveId = activeId;
+    _scheduleScrollTo(activeId, forceRestart: orderChanged);
   }
 
   @override
   void dispose() {
+    _follow.cancel();
     widget.activeAudioLocation?.removeListener(_onAudioLocationChanged);
     _scrollController.dispose();
     super.dispose();
@@ -1108,7 +1434,7 @@ class _AnnotationListState extends State<_AnnotationList> {
   @override
   Widget build(BuildContext context) {
     final colors = widget.colors;
-    if (widget.annotations.isEmpty) {
+    if (_sorted.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -1120,19 +1446,12 @@ class _AnnotationListState extends State<_AnnotationList> {
         ),
       );
     }
-    final sorted = [...widget.annotations]
-      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final sorted = _sorted;
     final activeId = _resolveActiveAnnotationId(sorted);
+    _renderedActiveId = activeId;
 
     return NotificationListener<ScrollNotification>(
-      onNotification: (n) {
-        if (n is ScrollStartNotification && n.dragDetails != null) {
-          _userScrolling = true;
-        } else if (n is ScrollEndNotification) {
-          _userScrolling = false;
-        }
-        return false;
-      },
+      onNotification: _follow.handleScrollNotification,
       child: ListView.separated(
         controller: _scrollController,
         padding: const EdgeInsets.symmetric(vertical: 4),

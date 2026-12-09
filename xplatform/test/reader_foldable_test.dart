@@ -13,6 +13,7 @@ import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/platform/form_factor.dart';
 import 'package:ink_and_echo/reader/curl_page_view.dart';
 import 'package:ink_and_echo/reader/page_turn_mode.dart';
+import 'package:ink_and_echo/reader/paginator.dart';
 import 'package:ink_and_echo/reader/read_along_tracker.dart';
 import 'package:ink_and_echo/reader/reader_layout.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
@@ -1785,5 +1786,578 @@ void main() {
       await annotations.flushPendingWrites();
       await storage.cleanUpAsync();
     });
+  });
+
+  // --- Subsequent active row follow in Chapters, Notes, and Bookmarks rail ---
+
+  group('ReaderChapterRail subsequent active row follow', () {
+    void expectHitTestableInListViewport(
+      WidgetTester tester,
+      Finder finder, {
+      required String label,
+    }) {
+      final hitTestable = finder.hitTestable();
+      expect(
+        hitTestable,
+        findsOneWidget,
+        reason: '$label must be mounted and hit-testable inside the list viewport',
+      );
+      final targetRect = tester.getRect(hitTestable);
+      final listRect = tester.getRect(find.byType(ListView));
+      final center = targetRect.center;
+      expect(
+        center.dx >= listRect.left && center.dx <= listRect.right,
+        isTrue,
+        reason: '$label center ($center) must be horizontally inside $listRect',
+      );
+      expect(
+        center.dy >= listRect.top && center.dy <= listRect.bottom,
+        isTrue,
+        reason: '$label center ($center) must be vertically inside $listRect',
+      );
+    }
+
+    StoredBook makeWrappedChaptersBook({String id = 'rail-follow-chapters'}) {
+      final segments = <TextSegment>[];
+      for (var c = 0; c < 30; c++) {
+        final title = c < 22
+            ? 'Chapter ${c + 1}: The Long Winding Forest Road Through the Ancient Garden Valley'
+            : 'Section ${c + 1}';
+        segments.add(
+          TextSegment(
+            id: 'ch$c',
+            title: title,
+            text: 'Paragraph zero for chapter ${c + 1}.',
+          ),
+        );
+      }
+      return StoredBook(
+        id: id,
+        title: 'Rail Follow Chapters',
+        author: 'Test Author',
+        segments: segments,
+        addedAt: DateTime.utc(2026, 12, 7),
+      );
+    }
+
+    StoredBook makeMultiParagraphBook({
+      required String id,
+      int paragraphCount = 30,
+    }) {
+      final paras = <String>[
+        for (var p = 0; p < paragraphCount; p++)
+          'PARA${p.toString().padLeft(2, '0')} Every afternoon the children walked '
+              'along the sunlit garden wall beneath the blossoms.',
+      ];
+      return StoredBook(
+        id: id,
+        title: 'Rail Follow Annotations',
+        author: 'Test Author',
+        segments: [
+          TextSegment(
+            id: 'ch0',
+            title: 'Chapter 1: The Garden',
+            text: paras.join('\n\n'),
+          ),
+        ],
+        addedAt: DateTime.utc(2026, 12, 7),
+      );
+    }
+
+    testWidgets(
+      'Chapters rail reveals distant subsequent chapter, then reverses direction on the same live rail',
+      (tester) async {
+        final storage = _MemStorage();
+        addTearDown(() => tester.runAsync(storage.cleanUpAsync));
+        final book = makeWrappedChaptersBook();
+        final annotations = AnnotationStore(storage: storage, book: book);
+        await tester.runAsync(() async {
+          await annotations.load();
+          await annotations.flushPendingWrites();
+        });
+
+        final activeSegment = ValueNotifier<int>(0);
+        addTearDown(activeSegment.dispose);
+        final activeAudio = ValueNotifier<({String segmentId, int wordIndex})?>(
+          null,
+        );
+        addTearDown(activeAudio.dispose);
+        var pickedIndex = -1;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: Scaffold(
+              body: SizedBox(
+                width: 280,
+                height: 260,
+                child: ValueListenableBuilder<int>(
+                  valueListenable: activeSegment,
+                  builder: (_, segIdx, _) => ReaderChapterRail(
+                    book: book,
+                    annotations: annotations,
+                    currentSegmentIndex: segIdx,
+                    tab: ReaderSidebarTab.chapters,
+                    expanded: true,
+                    onTabChange: (_) {},
+                    onTabAndExpand: (_) {},
+                    onCollapse: () {},
+                    onExpand: () {},
+                    onPickChapter: (idx) => pickedIndex = idx,
+                    onJumpToAnnotation: (_) {},
+                    onSettings: () {},
+                    expandedWidth: 280,
+                    showCollapseButton: false,
+                    activeAudioLocation: activeAudio,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expectHitTestableInListViewport(
+          tester,
+          find.text(book.segments[0].title!),
+          label: 'Initial chapter 1',
+        );
+
+        // Move active chapter far down past many wrapped rows (no user scroll).
+        activeSegment.value = 24;
+        await tester.pumpAndSettle();
+
+        expectHitTestableInListViewport(
+          tester,
+          find.text('Section 25'),
+          label: 'Subsequent distant chapter 25',
+        );
+        await tester.tap(find.text('Section 25').hitTestable());
+        await tester.pump();
+        expect(pickedIndex, equals(24));
+
+        // Reverse direction via activeAudioLocation to a distant earlier row,
+        // replacing an in-flight intermediate target mid-search.
+        activeAudio.value = (segmentId: 'ch14', wordIndex: 0);
+        await tester.pump();
+        activeAudio.value = (segmentId: 'ch1', wordIndex: 0);
+        await tester.pumpAndSettle();
+
+        expectHitTestableInListViewport(
+          tester,
+          find.text(book.segments[1].title!),
+          label: 'Reversed active chapter 2',
+        );
+        await tester.tap(find.text(book.segments[1].title!).hitTestable());
+        await tester.pump();
+        expect(pickedIndex, equals(1));
+
+        await tester.runAsync(annotations.flushPendingWrites);
+      },
+    );
+
+    testWidgets(
+      'Notes rail reveals distant wrapped note on audio change and handles stale reverse target',
+      (tester) async {
+        final storage = _MemStorage();
+        addTearDown(() => tester.runAsync(storage.cleanUpAsync));
+        final book = makeMultiParagraphBook(
+          id: 'rail-follow-notes',
+          paragraphCount: 28,
+        );
+        final paragraphs = splitSegmentParagraphsWithOffsets(
+          book.segments.first.text,
+        );
+        final annotations = AnnotationStore(storage: storage, book: book);
+
+        // Create 28 wrapped notes. List sorts newest-first, so note-27 is at
+        // index 0 and note-03 is near the bottom (index 24) behind 24 tall
+        // multi-line quote+note rows.
+        await tester.runAsync(() async {
+          await annotations.load();
+          for (var i = 0; i < 28; i++) {
+            final tag = i.toString().padLeft(2, '0');
+            await annotations.add(
+              Annotation(
+                id: 'note-$tag',
+                segmentId: 'ch0',
+                paragraphIndex: i,
+                kind: AnnotationKind.note,
+                quote:
+                    'NOTE-$tag Long wrapped quotation from paragraph $i describing '
+                    'the quiet orchard blossoms swaying in the warm spring wind.',
+                note:
+                    'Extended commentary for note $tag explaining why this passage '
+                    'anchors the narrative turn in the chapter.',
+                createdAt: DateTime.utc(2026, 12, 7, 0, i),
+              ),
+            );
+          }
+          await annotations.flushPendingWrites();
+        });
+
+        final activeAudio = ValueNotifier<({String segmentId, int wordIndex})?>(
+          (segmentId: 'ch0', wordIndex: paragraphs[27].startWordIndex),
+        );
+        addTearDown(activeAudio.dispose);
+        Annotation? jumped;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: Scaffold(
+              body: SizedBox(
+                width: 280,
+                height: 280,
+                child: ReaderChapterRail(
+                  book: book,
+                  annotations: annotations,
+                  currentSegmentIndex: 0,
+                  tab: ReaderSidebarTab.notes,
+                  expanded: true,
+                  onTabChange: (_) {},
+                  onTabAndExpand: (_) {},
+                  onCollapse: () {},
+                  onExpand: () {},
+                  onPickChapter: (_) {},
+                  onJumpToAnnotation: (a) => jumped = a,
+                  onSettings: () {},
+                  expandedWidth: 280,
+                  showCollapseButton: false,
+                  activeAudioLocation: activeAudio,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expectHitTestableInListViewport(
+          tester,
+          find.byKey(const ValueKey<String>('sidebar-annotation-active-note-27')),
+          label: 'Initial top note-27',
+        );
+
+        // Advance audio to paragraph 3 (note-03 sits at sorted index 24).
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[3].startWordIndex,
+        );
+        await tester.pumpAndSettle();
+
+        final deepNoteFinder = find.byKey(
+          const ValueKey<String>('sidebar-annotation-active-note-03'),
+        );
+        expectHitTestableInListViewport(
+          tester,
+          deepNoteFinder,
+          label: 'Distant wrapped note-03',
+        );
+        await tester.tap(deepNoteFinder.hitTestable());
+        await tester.pump();
+        expect(jumped?.id, equals('note-03'));
+
+        // Trigger a target mid-list, pump one frame, then supersede it with a
+        // target in the opposite direction near the top (note-25, index 2).
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[14].startWordIndex,
+        );
+        await tester.pump();
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[25].startWordIndex,
+        );
+        await tester.pumpAndSettle();
+
+        final reversedNoteFinder = find.byKey(
+          const ValueKey<String>('sidebar-annotation-active-note-25'),
+        );
+        expectHitTestableInListViewport(
+          tester,
+          reversedNoteFinder,
+          label: 'Reversed wrapped note-25',
+        );
+        await tester.tap(reversedNoteFinder.hitTestable());
+        await tester.pump();
+        expect(jumped?.id, equals('note-25'));
+
+        await tester.runAsync(annotations.flushPendingWrites);
+      },
+    );
+
+    testWidgets(
+      'Bookmarks rail reveals distant wrapped bookmark and recovers from overshoot on compact rows',
+      (tester) async {
+        final storage = _MemStorage();
+        addTearDown(() => tester.runAsync(storage.cleanUpAsync));
+        final book = makeMultiParagraphBook(
+          id: 'rail-follow-bookmarks',
+          paragraphCount: 30,
+        );
+        final paragraphs = splitSegmentParagraphsWithOffsets(
+          book.segments.first.text,
+        );
+        final annotations = AnnotationStore(storage: storage, book: book);
+
+        // Mix compact rows (shorter than 72px estimate -> tests overshoot
+        // recovery) and tall wrapped bookmark rows (taller than 72px -> tests
+        // undershoot recovery).
+        await tester.runAsync(() async {
+          await annotations.load();
+          for (var i = 0; i < 30; i++) {
+            final tag = i.toString().padLeft(2, '0');
+            final isWrapped = i >= 12;
+            await annotations.add(
+              Annotation(
+                id: 'bm-$tag',
+                segmentId: 'ch0',
+                paragraphIndex: i,
+                kind: AnnotationKind.bookmark,
+                quote: isWrapped
+                    ? 'BM-$tag Extended bookmarked passage spanning three lines '
+                        'in the narrow rail column so estimated offsets miss.'
+                    : 'BM-$tag Short',
+                createdAt: DateTime.utc(2026, 12, 7, 0, i),
+              ),
+            );
+          }
+          await annotations.flushPendingWrites();
+        });
+
+        final activeAudio = ValueNotifier<({String segmentId, int wordIndex})?>(
+          (segmentId: 'ch0', wordIndex: paragraphs[29].startWordIndex),
+        );
+        addTearDown(activeAudio.dispose);
+        Annotation? jumped;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: Scaffold(
+              body: SizedBox(
+                width: 280,
+                height: 260,
+                child: ReaderChapterRail(
+                  book: book,
+                  annotations: annotations,
+                  currentSegmentIndex: 0,
+                  tab: ReaderSidebarTab.bookmarks,
+                  expanded: true,
+                  onTabChange: (_) {},
+                  onTabAndExpand: (_) {},
+                  onCollapse: () {},
+                  onExpand: () {},
+                  onPickChapter: (_) {},
+                  onJumpToAnnotation: (a) => jumped = a,
+                  onSettings: () {},
+                  expandedWidth: 280,
+                  showCollapseButton: false,
+                  activeAudioLocation: activeAudio,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expectHitTestableInListViewport(
+          tester,
+          find.byKey(const ValueKey<String>('sidebar-annotation-active-bm-29')),
+          label: 'Initial top bookmark bm-29',
+        );
+
+        // Move audio down to bm-04 (sorted index 25, past 18 wrapped rows + 7 compact rows).
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[4].startWordIndex,
+        );
+        await tester.pumpAndSettle();
+
+        final deepBmFinder = find.byKey(
+          const ValueKey<String>('sidebar-annotation-active-bm-04'),
+        );
+        expectHitTestableInListViewport(
+          tester,
+          deepBmFinder,
+          label: 'Distant bookmark bm-04',
+        );
+        await tester.tap(deepBmFinder.hitTestable());
+        await tester.pump();
+        expect(jumped?.id, equals('bm-04'));
+
+        // Move audio back up to bm-27 (sorted index 2).
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[27].startWordIndex,
+        );
+        await tester.pumpAndSettle();
+
+        final reversedBmFinder = find.byKey(
+          const ValueKey<String>('sidebar-annotation-active-bm-27'),
+        );
+        expectHitTestableInListViewport(
+          tester,
+          reversedBmFinder,
+          label: 'Reversed wrapped bookmark bm-27',
+        );
+        await tester.tap(reversedBmFinder.hitTestable());
+        await tester.pump();
+        expect(jumped?.id, equals('bm-27'));
+
+        await tester.runAsync(annotations.flushPendingWrites);
+      },
+    );
+
+    testWidgets(
+      'Rail protects manual drag and recovers when list ordering shifts active note',
+      (tester) async {
+        final storage = _MemStorage();
+        addTearDown(() => tester.runAsync(storage.cleanUpAsync));
+        final book = makeMultiParagraphBook(
+          id: 'rail-follow-drag-order',
+          paragraphCount: 30,
+        );
+        final paragraphs = splitSegmentParagraphsWithOffsets(
+          book.segments.first.text,
+        );
+        final annotations = AnnotationStore(storage: storage, book: book);
+
+        await tester.runAsync(() async {
+          await annotations.load();
+          for (var i = 0; i < 20; i++) {
+            final tag = i.toString().padLeft(2, '0');
+            await annotations.add(
+              Annotation(
+                id: 'drag-note-$tag',
+                segmentId: 'ch0',
+                paragraphIndex: i,
+                kind: AnnotationKind.note,
+                quote:
+                    'DRAG-$tag Long wrapped quotation from paragraph $i with '
+                    'extra text so rows wrap cleanly in the rail viewport.',
+                note: 'Manual drag protection note $tag commentary line.',
+                createdAt: DateTime.utc(2026, 12, 7, 0, i),
+              ),
+            );
+          }
+          await annotations.flushPendingWrites();
+        });
+
+        final activeAudio = ValueNotifier<({String segmentId, int wordIndex})?>(
+          (segmentId: 'ch0', wordIndex: paragraphs[19].startWordIndex),
+        );
+        addTearDown(activeAudio.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: Scaffold(
+              body: SizedBox(
+                width: 280,
+                height: 260,
+                child: ReaderChapterRail(
+                  book: book,
+                  annotations: annotations,
+                  currentSegmentIndex: 0,
+                  tab: ReaderSidebarTab.notes,
+                  expanded: true,
+                  onTabChange: (_) {},
+                  onTabAndExpand: (_) {},
+                  onCollapse: () {},
+                  onExpand: () {},
+                  onPickChapter: (_) {},
+                  onJumpToAnnotation: (_) {},
+                  onSettings: () {},
+                  expandedWidth: 280,
+                  showCollapseButton: false,
+                  activeAudioLocation: activeAudio,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Start a manual drag and keep the finger down while audio jumps far away.
+        final listRect = tester.getRect(find.byType(ListView));
+        final drag = await tester.startGesture(
+          Offset(listRect.center.dx, listRect.bottom - 12),
+        );
+        await drag.moveBy(const Offset(0, -24));
+        await tester.pump();
+        await drag.moveBy(const Offset(0, -80));
+        await tester.pump();
+
+        final offsetDuringDrag =
+            tester.widget<ListView>(find.byType(ListView)).controller!.offset;
+        expect(offsetDuringDrag, greaterThan(50.0));
+
+        // Active target changes to a distant row during the drag -> must NOT jump.
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[1].startWordIndex,
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        final offsetAfterAudioChange =
+            tester.widget<ListView>(find.byType(ListView)).controller!.offset;
+        expect(
+          offsetAfterAudioChange,
+          closeTo(offsetDuringDrag, 1.0),
+          reason: 'Auto-follow must not override an active manual drag',
+        );
+
+        await drag.up();
+        await tester.pumpAndSettle();
+
+        // After the drag settles, a new active target resumes following.
+        activeAudio.value = (
+          segmentId: 'ch0',
+          wordIndex: paragraphs[18].startWordIndex,
+        );
+        await tester.pumpAndSettle();
+        expectHitTestableInListViewport(
+          tester,
+          find.byKey(
+            const ValueKey<String>('sidebar-annotation-active-drag-note-18'),
+          ),
+          label: 'Post-drag active note drag-note-18',
+        );
+
+        // Insert 10 newer notes so drag-note-18 shifts from index 1 down to
+        // index 11 (far below the 260px viewport). The rail must re-reveal it
+        // cleanly at its new list position.
+        await tester.runAsync(() async {
+          for (var i = 20; i < 30; i++) {
+            await annotations.add(
+              Annotation(
+                id: 'newer-note-$i',
+                segmentId: 'ch0',
+                paragraphIndex: i,
+                kind: AnnotationKind.note,
+                quote:
+                    'NEW-$i Newly added wrapped note pushing earlier notes far '
+                    'down the sorted annotation list.',
+                note: 'Extra commentary line for newer note $i.',
+                createdAt: DateTime.utc(2026, 12, 7, 1, i),
+              ),
+            );
+          }
+          await annotations.flushPendingWrites();
+        });
+        await tester.pumpAndSettle();
+
+        expectHitTestableInListViewport(
+          tester,
+          find.byKey(
+            const ValueKey<String>('sidebar-annotation-active-drag-note-18'),
+          ),
+          label: 'Reordered active note drag-note-18',
+        );
+
+        await tester.runAsync(annotations.flushPendingWrites);
+      },
+    );
   });
 }
