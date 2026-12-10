@@ -1368,6 +1368,7 @@ void main() {
                             initialAlignment: alignment,
                             pageTurnMode: PageTurnMode.none,
                             readAlongMode: ReadAlongMode.word,
+                            clock: tester.binding.clock.now,
                           ),
                         ),
                       );
