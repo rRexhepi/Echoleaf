@@ -15,6 +15,7 @@ class AudioSheet extends StatelessWidget {
   final bool hasAlignment;
   final bool isAligning;
   final VoidCallback onAlign;
+  final VoidCallback? onBedside;
   final ReaderPalette? palette;
 
   const AudioSheet({
@@ -24,6 +25,7 @@ class AudioSheet extends StatelessWidget {
     required this.hasAlignment,
     required this.isAligning,
     required this.onAlign,
+    this.onBedside,
     this.palette,
   });
 
@@ -40,19 +42,24 @@ class AudioSheet extends StatelessWidget {
     final line = effectivePalette.line;
     final chipBg = colors.canvasCool;
 
-    final isShortViewport = MediaQuery.sizeOf(context).height < 500;
-    final handleGap = isShortViewport ? 10.0 : 18.0;
-    final authorGap = isShortViewport ? 8.0 : 22.0;
-    final transportGap = isShortViewport ? 8.0 : 14.0;
-    final pillsGap = isShortViewport ? 12.0 : 22.0;
-    final bottomGap = isShortViewport ? 12.0 : 24.0;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availableHeight = constraints.hasBoundedHeight
+            ? constraints.maxHeight
+            : MediaQuery.sizeOf(context).height;
+        final isShortViewport = availableHeight < 500;
+        final handleGap = isShortViewport ? 10.0 : 18.0;
+        final authorGap = isShortViewport ? 8.0 : 22.0;
+        final transportGap = isShortViewport ? 8.0 : 14.0;
+        final pillsGap = isShortViewport ? 12.0 : 22.0;
+        final bottomGap = isShortViewport ? 12.0 : 24.0;
 
-    return Theme(
-      data: buildReaderThemeData(
-        effectivePalette,
-        platform: Theme.of(context).platform,
-      ),
-      child: DraggableScrollableSheet(
+        return Theme(
+          data: buildReaderThemeData(
+            effectivePalette,
+            platform: Theme.of(context).platform,
+          ),
+          child: DraggableScrollableSheet(
       initialChildSize: isShortViewport ? 0.88 : 0.55,
       minChildSize: 0.40,
       maxChildSize: isShortViewport ? 0.96 : 0.90,
@@ -190,6 +197,14 @@ class AudioSheet extends StatelessWidget {
                         accent: accent,
                         onAccent: onAccent,
                       ),
+                      if (onBedside != null && book.audioPath != null)
+                        _BedsidePill(
+                          onTap: onBedside!,
+                          chipBg: chipBg,
+                          ink: ink,
+                          accent: accent,
+                          line: line,
+                        ),
                     ],
                   ),
                   SizedBox(height: bottomGap),
@@ -201,6 +216,8 @@ class AudioSheet extends StatelessWidget {
         ),
       ),
       ),
+        );
+      },
     );
   }
 
@@ -444,6 +461,50 @@ class _AlignPill extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BedsidePill extends StatelessWidget {
+  final VoidCallback onTap;
+  final Color chipBg;
+  final Color ink;
+  final Color accent;
+  final Color line;
+
+  const _BedsidePill({
+    required this.onTap,
+    required this.chipBg,
+    required this.ink,
+    required this.accent,
+    required this.line,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      enabled: true,
+      label: 'Bedside',
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Material(
+        key: const ValueKey<String>('audio_sheet_bedside_pill'),
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(999),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: _Pill(
+            text: 'Bedside',
+            icon: Icons.nights_stay_outlined,
+            chipBg: chipBg,
+            ink: ink,
+            accent: accent,
+            line: line,
           ),
         ),
       ),

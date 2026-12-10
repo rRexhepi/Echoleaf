@@ -60,6 +60,25 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </receiver>
+        <!-- Home screen and Samsung Galaxy Flip Flex Window "Continue listening" widget. -->
+        <receiver
+            android:name=".ContinueListeningWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_continue_listening_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/continue_listening_widget_info" />
+            <meta-data
+                android:name="com.samsung.android.appwidget.provider"
+                android:resource="@xml/continue_listening_sub_screen_widget_info" />
+        </receiver>
+        <!-- Internal receiver routing widget play/pause and 15s skip taps into AudioService. -->
+        <receiver
+            android:name=".ContinueListeningWidgetActionReceiver"
+            android:exported="false" />
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

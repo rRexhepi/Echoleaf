@@ -4,11 +4,26 @@ import 'package:flutter/material.dart';
 
 import '../alignment/alignment_types.dart';
 import '../import/epub_reader_presentation.dart';
+import '../platform/form_factor.dart';
 import 'paginator.dart';
+import 'reader_settings.dart';
 
 /// Minimum average characters per column required to activate a two-page
 /// spread (after left rail, outer/inner margins, and editable caret margin).
 const double kMinSpreadCharsPerColumn = 45.0;
+
+/// Minimum average characters per column required for a fold-driven or
+/// user-forced ("Always") spread leaf so narrow off-center panes or huge text
+/// sizes never crush lines into unreadable slivers.
+const double kMinFoldSpreadCharsPerColumn = 12.0;
+
+/// Minimum leaf width (logical dp) required for a fold-driven spread.
+const double kMinFoldSpreadLeafWidth = 180.0;
+
+/// Minimum leaf width (logical dp) required for a non-fold "Always" spread
+/// (prevents squashing two leaves into a portrait phone or a half-pane beside
+/// an open sidebar).
+const double kMinAlwaysSpreadLeafWidth = 220.0;
 
 /// Maximum target line length in average characters so wide desktop/tablet
 /// columns stay comfortable to read.
@@ -215,16 +230,117 @@ bool isCompactReaderScreen(
     isMobilePlatform &&
     screenSize.shortestSide < kCompactShortestSideBreakpoint;
 
+/// Aligns [globalPage] to the left-hand anchor index of its spread pair under
+/// [spreadParity] (`0` for standard `(0,1),(2,3)...` spreads; `1` for
+/// `(1,2),(3,4)...` spreads when unfolding puts an even cover page on the right).
+int alignSpreadAnchor(int globalPage, int spreadParity) {
+  if (globalPage <= 0) return 0;
+  if (spreadParity == 0) return globalPage & ~1;
+  return globalPage.isOdd ? globalPage : globalPage - 1;
+}
+
+/// Raw horizontal spans of the left and right spread leaves in page-viewport
+/// coordinates (strictly outside any vertical fold/hinge gap).
+@immutable
+class SpreadLeafSpans {
+  final double leftStart;
+  final double leftWidth;
+  final double rightStart;
+  final double rightWidth;
+
+  const SpreadLeafSpans({
+    required this.leftStart,
+    required this.leftWidth,
+    required this.rightStart,
+    required this.rightWidth,
+  });
+
+  double get leftEnd => leftStart + leftWidth;
+  double get rightEnd => rightStart + rightWidth;
+  double get gapStart => leftEnd;
+  double get gapEnd => rightStart;
+  double get gapWidth => math.max(0.0, rightStart - leftEnd);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SpreadLeafSpans &&
+          other.leftStart == leftStart &&
+          other.leftWidth == leftWidth &&
+          other.rightStart == rightStart &&
+          other.rightWidth == rightWidth;
+
+  @override
+  int get hashCode =>
+      Object.hash(leftStart, leftWidth, rightStart, rightWidth);
+}
+
+/// Computes the left and right leaf spans for [viewportWidth] and
+/// [verticalFolds] (in viewport-local coordinates).
+///
+/// With no folds, splits at `floor(viewportWidth / 2)` (legacy behavior).
+/// With one or more vertical folds, selects the adjacent fold-free pair with
+/// the largest minimum leaf width so neither leaf crosses any fold gap.
+SpreadLeafSpans? resolveSpreadLeafSpans(
+  double viewportWidth,
+  List<FoldFeature> verticalFolds,
+) {
+  final vw = viewportWidth.floorToDouble();
+  if (vw <= 0) return null;
+  if (verticalFolds.isEmpty) {
+    final half = (vw / 2.0).floorToDouble();
+    if (half <= 0) return null;
+    return SpreadLeafSpans(
+      leftStart: 0.0,
+      leftWidth: half,
+      rightStart: half,
+      rightWidth: vw - half,
+    );
+  }
+  final spans = computeFoldFreeSpans(vw, verticalFolds);
+  if (spans.length < 2) return null;
+
+  SpreadLeafSpans? best;
+  var bestMin = -1.0;
+  var bestCenterDist = double.infinity;
+  final mid = vw / 2.0;
+  for (var i = 0; i < spans.length - 1; i++) {
+    final ls = spans[i].start.ceilToDouble();
+    final le = spans[i].end.floorToDouble();
+    final rs = spans[i + 1].start.ceilToDouble();
+    final re = spans[i + 1].end.floorToDouble();
+    final lw = math.max(0.0, le - ls);
+    final rw = math.max(0.0, re - rs);
+    final minW = math.min(lw, rw);
+    if (minW <= 0) continue;
+    final pairCenter = ((le + rs) / 2.0 - mid).abs();
+    if (minW > bestMin || (minW == bestMin && pairCenter < bestCenterDist)) {
+      bestMin = minW;
+      bestCenterDist = pairCenter;
+      best = SpreadLeafSpans(
+        leftStart: ls,
+        leftWidth: lw,
+        rightStart: rs,
+        rightWidth: rw,
+      );
+    }
+  }
+  return best;
+}
+
 /// Decides whether the post-rail reading viewport should render a two-page
 /// spread.
 ///
-/// Rules (PLAN.md item 8 / Brief 21 item 8):
-/// - Phone portrait and phone landscape (`isMobilePlatform && shortestSide < 600`)
-///   always stay single-page.
-/// - Otherwise, use a spread only when the viewport is tall enough and each
-///   actual column (half the post-rail viewport minus its horizontal margins
-///   and caret margin) holds at least [kMinSpreadCharsPerColumn] (45) average
-///   glyphs at the chosen typography and text scale.
+/// Rules:
+/// - [ReaderTwoPagesMode.never]: always single-page.
+/// - [ReaderTwoPagesMode.always]: spreads whenever two readable leaves fit.
+/// - [ReaderTwoPagesMode.auto]:
+///   - Tabletop posture stays single-page above the fold.
+///   - A vertical fold splitting the page viewport spreads across the fold
+///     (unless window height is compact, e.g. open Flip landscape).
+///   - Without a vertical fold, preserves legacy desktop & tablet behavior:
+///     compact mobile screens stay single-page and wider viewports spread when
+///     each leaf holds at least [kMinSpreadCharsPerColumn] (45) avg chars.
 bool shouldUseSpread({
   required double viewportWidth,
   required double viewportHeight,
@@ -233,25 +349,114 @@ bool shouldUseSpread({
   required double marginFraction,
   required double avgCharWidth,
   double caretMargin = kReaderEditableCaretMargin,
+  ReaderTwoPagesMode twoPagesMode = ReaderTwoPagesMode.auto,
+  List<FoldFeature> verticalFolds = const [],
+  bool isTabletop = false,
 }) {
-  if (isCompactReaderScreen(screenSize, isMobilePlatform: isMobilePlatform)) {
-    return false;
-  }
+  if (twoPagesMode == ReaderTwoPagesMode.never) return false;
   if (viewportWidth <= 0 || viewportHeight < kMinSpreadViewportHeight) {
     return false;
   }
   if (avgCharWidth <= 0) return false;
 
-  final leafWidth = (viewportWidth / 2.0).floorToDouble();
+  final spans = resolveSpreadLeafSpans(viewportWidth, verticalFolds);
+  if (spans == null) return false;
+  final minLeafWidth = math.min(spans.leftWidth, spans.rightWidth);
+  if (minLeafWidth <= 0) return false;
+
   final sideMargin = math.max(
     kMinHorizontalMargin,
-    (leafWidth * marginFraction).roundToDouble(),
+    (minLeafWidth * marginFraction).roundToDouble(),
   );
-  final textWidth = leafWidth - 2.0 * sideMargin - caretMargin;
+  final textWidth = minLeafWidth - 2.0 * sideMargin - caretMargin;
   if (textWidth <= 0) return false;
 
   final charsPerColumn = textWidth / avgCharWidth;
+
+  if (twoPagesMode == ReaderTwoPagesMode.always) {
+    if (verticalFolds.isNotEmpty) {
+      return minLeafWidth >= kMinFoldSpreadLeafWidth &&
+          charsPerColumn + 1e-9 >= kMinFoldSpreadCharsPerColumn;
+    }
+    if (isCompactReaderScreen(screenSize, isMobilePlatform: isMobilePlatform) &&
+        viewportWidth < 480.0) {
+      return false;
+    }
+    return minLeafWidth >= kMinAlwaysSpreadLeafWidth &&
+        charsPerColumn + 1e-9 >= kMinFoldSpreadCharsPerColumn;
+  }
+
+  if (isTabletop) return false;
+
+  if (verticalFolds.isNotEmpty) {
+    if (windowHeightClassFor(screenSize.height) == WindowHeightClass.compact) {
+      return false;
+    }
+    return minLeafWidth >= kMinFoldSpreadLeafWidth &&
+        charsPerColumn + 1e-9 >= kMinFoldSpreadCharsPerColumn;
+  }
+
+  if (isCompactReaderScreen(screenSize, isMobilePlatform: isMobilePlatform)) {
+    return false;
+  }
   return charsPerColumn + 1e-9 >= kMinSpreadCharsPerColumn;
+}
+
+/// Exact per-leaf placement and horizontal margins for a two-page spread
+/// (supporting unequal leaf widths and physical fold/hinge gaps while keeping
+/// identical text `contentWidth` on both leaves for pagination parity).
+@immutable
+class SpreadLeafLayout {
+  final double leftLeafStart;
+  final double leftLeafWidth;
+  final double leftLeafLeftPadding;
+  final double leftLeafRightPadding;
+  final double rightLeafStart;
+  final double rightLeafWidth;
+  final double rightLeafLeftPadding;
+  final double rightLeafRightPadding;
+
+  const SpreadLeafLayout({
+    required this.leftLeafStart,
+    required this.leftLeafWidth,
+    required this.leftLeafLeftPadding,
+    required this.leftLeafRightPadding,
+    required this.rightLeafStart,
+    required this.rightLeafWidth,
+    required this.rightLeafLeftPadding,
+    required this.rightLeafRightPadding,
+  });
+
+  double get leftLeafEnd => leftLeafStart + leftLeafWidth;
+  double get rightLeafEnd => rightLeafStart + rightLeafWidth;
+  double get gapStart => leftLeafEnd;
+  double get gapEnd => rightLeafStart;
+  double get gapWidth => math.max(0.0, rightLeafStart - leftLeafEnd);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SpreadLeafLayout &&
+          other.leftLeafStart == leftLeafStart &&
+          other.leftLeafWidth == leftLeafWidth &&
+          other.leftLeafLeftPadding == leftLeafLeftPadding &&
+          other.leftLeafRightPadding == leftLeafRightPadding &&
+          other.rightLeafStart == rightLeafStart &&
+          other.rightLeafWidth == rightLeafWidth &&
+          other.rightLeafLeftPadding == rightLeafLeftPadding &&
+          other.rightLeafRightPadding == rightLeafRightPadding;
+
+  @override
+  int get hashCode => Object.hash(
+        leftLeafStart,
+        leftLeafWidth,
+        leftLeafLeftPadding,
+        leftLeafRightPadding,
+        rightLeafStart,
+        rightLeafWidth,
+        rightLeafLeftPadding,
+        rightLeafRightPadding,
+      );
 }
 
 /// Computed per-leaf padding and measured column bounds shared identically by
@@ -261,29 +466,37 @@ class PageColumnGeometry {
   final double leafWidth;
   final double leafHeight;
   final double horizontalPadding;
+  final double leftPadding;
+  final double rightPadding;
   final double topPadding;
   final double bottomPadding;
   final double contentWidth;
   final double contentHeight;
   final double avgCharWidth;
   final double estimatedCharsPerLine;
+  final SpreadLeafLayout? spreadLayout;
 
   const PageColumnGeometry({
     required this.spread,
     required this.leafWidth,
     required this.leafHeight,
     required this.horizontalPadding,
+    double? leftPadding,
+    double? rightPadding,
     required this.topPadding,
     required this.bottomPadding,
     required this.contentWidth,
     required this.contentHeight,
     required this.avgCharWidth,
     required this.estimatedCharsPerLine,
-  });
+    this.spreadLayout,
+  })  : leftPadding = leftPadding ?? horizontalPadding,
+        rightPadding = rightPadding ?? horizontalPadding;
 }
 
-/// Computes symmetric leaf padding and line-length-capped column bounds
-/// (~65 characters max) for a single page or one spread leaf.
+/// Computes per-leaf padding and line-length-capped column bounds (~65 chars
+/// max) for a single page or two-page spread, keeping every line outside
+/// [verticalFolds] (including off-center folds and multiple folds).
 PageColumnGeometry computePageColumnGeometry({
   required double viewportWidth,
   required double viewportHeight,
@@ -292,26 +505,11 @@ PageColumnGeometry computePageColumnGeometry({
   required double avgCharWidth,
   double caretMargin = kReaderEditableCaretMargin,
   double bottomReservedInset = 0.0,
+  List<FoldFeature> verticalFolds = const [],
 }) {
   final vw = math.max(0.0, viewportWidth.floorToDouble());
   final vh = math.max(0.0, viewportHeight.floorToDouble());
-  final leafWidth = spread ? (vw / 2.0).floorToDouble() : vw;
   final leafHeight = vh;
-
-  final minSideMargin = math.max(
-    kMinHorizontalMargin,
-    (leafWidth * marginFraction).roundToDouble(),
-  );
-  final unboundedWidth = math.max(0.0, leafWidth - 2.0 * minSideMargin);
-  final maxLineWidth = avgCharWidth > 0
-      ? (kMaxCharsPerLine * avgCharWidth + caretMargin)
-      : unboundedWidth;
-  final targetContentWidth = math.min(unboundedWidth, maxLineWidth);
-  final horizontalPadding = math.max(
-    minSideMargin,
-    ((leafWidth - targetContentWidth) / 2.0).floorToDouble(),
-  );
-  final contentWidth = math.max(0.0, leafWidth - 2.0 * horizontalPadding);
 
   final topPadding = vh >= 650.0 ? 24.0 : 14.0;
   final bottomPadding = vh >= 650.0 ? 12.0 : 8.0;
@@ -323,18 +521,127 @@ PageColumnGeometry computePageColumnGeometry({
     leafHeight - topPadding - bottomPadding - reserved,
   );
 
-  final editableWidth = math.max(0.0, contentWidth - caretMargin);
+  ({double padding, double contentWidth}) computeColumnForWidth(double width) {
+    final minSideMargin = math.max(
+      kMinHorizontalMargin,
+      (width * marginFraction).roundToDouble(),
+    );
+    final unboundedWidth = math.max(0.0, width - 2.0 * minSideMargin);
+    final maxLineWidth = avgCharWidth > 0
+        ? (kMaxCharsPerLine * avgCharWidth + caretMargin)
+        : unboundedWidth;
+    final targetContentWidth = math.min(unboundedWidth, maxLineWidth);
+    final horizontalPadding = math.max(
+      minSideMargin,
+      ((width - targetContentWidth) / 2.0).floorToDouble(),
+    );
+    final contentWidth = math.max(0.0, width - 2.0 * horizontalPadding);
+    return (padding: horizontalPadding, contentWidth: contentWidth);
+  }
+
+  if (spread) {
+    final spans = resolveSpreadLeafSpans(vw, verticalFolds) ??
+        SpreadLeafSpans(
+          leftStart: 0.0,
+          leftWidth: (vw / 2.0).floorToDouble(),
+          rightStart: (vw / 2.0).floorToDouble(),
+          rightWidth: (vw / 2.0).floorToDouble(),
+        );
+    final minLeafWidth = math.min(spans.leftWidth, spans.rightWidth);
+    final col = computeColumnForWidth(minLeafWidth);
+
+    // Preserve exact `col.contentWidth` on BOTH leaves (even when leaf widths
+    // differ or have odd pixel parity) so measured pagination matches rendering.
+    final leftSlack = math.max(0.0, spans.leftWidth - col.contentWidth);
+    final leftL = (leftSlack / 2.0).floorToDouble();
+    final leftR = leftSlack - leftL;
+    final rightSlack = math.max(0.0, spans.rightWidth - col.contentWidth);
+    final rightL = (rightSlack / 2.0).floorToDouble();
+    final rightR = rightSlack - rightL;
+
+    final editableWidth = math.max(0.0, col.contentWidth - caretMargin);
+    final estimatedChars =
+        avgCharWidth > 0 ? editableWidth / avgCharWidth : 0.0;
+
+    return PageColumnGeometry(
+      spread: true,
+      leafWidth: minLeafWidth,
+      leafHeight: leafHeight,
+      horizontalPadding: col.padding,
+      leftPadding: col.padding,
+      rightPadding: col.padding,
+      topPadding: topPadding,
+      bottomPadding: bottomPadding,
+      contentWidth: col.contentWidth,
+      contentHeight: contentHeight,
+      avgCharWidth: avgCharWidth,
+      estimatedCharsPerLine: estimatedChars,
+      spreadLayout: SpreadLeafLayout(
+        leftLeafStart: spans.leftStart,
+        leftLeafWidth: spans.leftWidth,
+        leftLeafLeftPadding: leftL,
+        leftLeafRightPadding: leftR,
+        rightLeafStart: spans.rightStart,
+        rightLeafWidth: spans.rightWidth,
+        rightLeafLeftPadding: rightL,
+        rightLeafRightPadding: rightR,
+      ),
+    );
+  }
+
+  // Single-page / scroll column: if any vertical fold still splits this
+  // viewport, place the column strictly inside the largest fold-free pane
+  // (preferring the right-hand pane on ties) so no line ever crosses a fold.
+  if (verticalFolds.isNotEmpty) {
+    final panes = computeFoldFreeSpans(vw, verticalFolds);
+    FoldFreeSpan? chosen;
+    for (final pane in panes) {
+      if (chosen == null || pane.length >= chosen.length) {
+        chosen = pane;
+      }
+    }
+    if (chosen != null && chosen.length > 0) {
+      final paneStart = chosen.start.ceilToDouble();
+      final paneEnd = chosen.end.floorToDouble();
+      final paneWidth = math.max(0.0, paneEnd - paneStart);
+      final col = computeColumnForWidth(paneWidth);
+      final leftPad = paneStart + col.padding;
+      final rightPad = math.max(0.0, vw - paneEnd) + col.padding;
+      final editableWidth = math.max(0.0, col.contentWidth - caretMargin);
+      final estimatedChars =
+          avgCharWidth > 0 ? editableWidth / avgCharWidth : 0.0;
+      return PageColumnGeometry(
+        spread: false,
+        leafWidth: paneWidth,
+        leafHeight: leafHeight,
+        horizontalPadding: col.padding,
+        leftPadding: leftPad,
+        rightPadding: rightPad,
+        topPadding: topPadding,
+        bottomPadding: bottomPadding,
+        contentWidth: col.contentWidth,
+        contentHeight: contentHeight,
+        avgCharWidth: avgCharWidth,
+        estimatedCharsPerLine: estimatedChars,
+      );
+    }
+  }
+
+  final col = computeColumnForWidth(vw);
+  final editableWidth = math.max(0.0, col.contentWidth - caretMargin);
   final estimatedChars =
       avgCharWidth > 0 ? editableWidth / avgCharWidth : 0.0;
 
   return PageColumnGeometry(
-    spread: spread,
-    leafWidth: leafWidth,
+    spread: false,
+    leafWidth: vw,
     leafHeight: leafHeight,
-    horizontalPadding: horizontalPadding,
+    horizontalPadding: col.padding,
+    leftPadding: col.padding,
+    rightPadding: col.padding,
     topPadding: topPadding,
     bottomPadding: bottomPadding,
-    contentWidth: contentWidth,
+    contentWidth: col.contentWidth,
     contentHeight: contentHeight,
     avgCharWidth: avgCharWidth,
     estimatedCharsPerLine: estimatedChars,

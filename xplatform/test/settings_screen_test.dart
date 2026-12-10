@@ -1062,6 +1062,14 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(choice, AlignmentChoice.fast);
+        // Collapsing from wide to narrow retains the active folder by pushing
+        // its detail route once the popup menu closes.
+        expect(find.byType(SettingsDetailRoutePage), findsOneWidget);
+        expect(find.text('Fast'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(find.byType(SettingsDetailRoutePage), findsNothing);
         expect(find.text('Sentence · Fast'), findsOneWidget);
       },
     );

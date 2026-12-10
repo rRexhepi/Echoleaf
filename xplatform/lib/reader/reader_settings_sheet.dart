@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../widgets/app_dialog.dart';
 import 'custom_theme_editor.dart';
 import 'reader_settings.dart';
 import 'reader_theme.dart';
@@ -44,10 +45,11 @@ Future<void> showReaderSettingsSheet(
 }) {
   final isPhoneSheet = isCompactReaderContext(context);
   if (isPhoneSheet) {
-    return showModalBottomSheet<void>(
+    return showAppModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
+      maxWidth: kAppModalSheetMaxWidth,
       backgroundColor: Colors.transparent,
       barrierColor: const Color.fromRGBO(0, 0, 0, 0.22),
       builder: (sheetContext) => ReaderSettingsSheet(
@@ -60,52 +62,68 @@ Future<void> showReaderSettingsSheet(
     );
   }
 
-  return showGeneralDialog<void>(
+  return showAppGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Dismiss reading settings',
     barrierColor: const Color.fromRGBO(0, 0, 0, 0.14),
     transitionDuration: const Duration(milliseconds: 160),
     pageBuilder: (dialogContext, animation, secondaryAnimation) {
-      final media = MediaQuery.of(dialogContext);
-      final topInset = media.padding.top;
-      final bottomInset = media.padding.bottom;
-      final topOffset = topInset + 56.0;
-      final maxPopoverWidth = math.min(
-        396.0,
-        math.max(260.0, media.size.width - 32.0),
-      );
-      final maxPopoverHeight = math.max(
-        220.0,
-        media.size.height - topOffset - bottomInset - 16.0,
-      );
       return SafeArea(
         top: false,
         bottom: false,
-        child: Align(
-          alignment: Alignment.topRight,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              16,
-              topOffset,
-              16,
-              bottomInset + 16,
-            ),
-            child: ConstrainedBox(
-              key: const ValueKey<String>('reader_settings_popover_container'),
-              constraints: BoxConstraints(
-                maxWidth: maxPopoverWidth,
-                maxHeight: maxPopoverHeight,
+        child: LayoutBuilder(
+          builder: (layoutContext, constraints) {
+            final media = MediaQuery.of(layoutContext);
+            final subScreen = appModalSubScreenOf(layoutContext);
+            final shiftedBelowHorizontalFold = subScreen.top > 0;
+            final topInset = media.padding.top;
+            final bottomInset = media.padding.bottom;
+            final topOffset = shiftedBelowHorizontalFold
+                ? 12.0
+                : topInset + 56.0;
+            final availWidth = constraints.hasBoundedWidth
+                ? constraints.maxWidth
+                : media.size.width;
+            final availHeight = constraints.hasBoundedHeight
+                ? constraints.maxHeight
+                : media.size.height;
+            final maxPopoverWidth = math.min(
+              396.0,
+              math.max(260.0, availWidth - 32.0),
+            );
+            final maxPopoverHeight = math.max(
+              220.0,
+              availHeight - topOffset - bottomInset - 16.0,
+            );
+            return Align(
+              alignment: Alignment.topRight,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  topOffset,
+                  16,
+                  bottomInset + 16,
+                ),
+                child: ConstrainedBox(
+                  key: const ValueKey<String>(
+                    'reader_settings_popover_container',
+                  ),
+                  constraints: BoxConstraints(
+                    maxWidth: maxPopoverWidth,
+                    maxHeight: maxPopoverHeight,
+                  ),
+                  child: ReaderSettingsSheet(
+                    settingsNotifier: settingsNotifier,
+                    tabNotifier: tabNotifier,
+                    prefs: prefs,
+                    colorPicker: colorPicker,
+                    isPopover: true,
+                  ),
+                ),
               ),
-              child: ReaderSettingsSheet(
-                settingsNotifier: settingsNotifier,
-                tabNotifier: tabNotifier,
-                prefs: prefs,
-                colorPicker: colorPicker,
-                isPopover: true,
-              ),
-            ),
-          ),
+            );
+          },
         ),
       );
     },
@@ -348,6 +366,8 @@ class ReaderSettingsSheet extends StatelessWidget {
                       palette: palette,
                       onSelectMargins: (margins) =>
                           _commit(settings.copyWith(margins: margins)),
+                      onSelectTwoPages: (twoPages) =>
+                          _commit(settings.copyWith(twoPages: twoPages)),
                       onToggleJustify: (v) =>
                           _commit(settings.copyWith(justify: v)),
                       onToggleIndent: (v) =>
@@ -1400,6 +1420,7 @@ class _LayoutTabBody extends StatelessWidget {
   final ReaderSettings settings;
   final ReaderPalette palette;
   final ValueChanged<ReaderMargins> onSelectMargins;
+  final ValueChanged<ReaderTwoPagesMode> onSelectTwoPages;
   final ValueChanged<bool> onToggleJustify;
   final ValueChanged<bool> onToggleIndent;
   final ValueChanged<bool> onToggleDropCap;
@@ -1409,6 +1430,7 @@ class _LayoutTabBody extends StatelessWidget {
     required this.settings,
     required this.palette,
     required this.onSelectMargins,
+    required this.onSelectTwoPages,
     required this.onToggleJustify,
     required this.onToggleIndent,
     required this.onToggleDropCap,
@@ -1432,8 +1454,19 @@ class _LayoutTabBody extends StatelessWidget {
           palette: palette,
           onSelected: onSelectMargins,
         ),
+        const SizedBox(height: 8),
+        _LabeledSegmentedRow<ReaderTwoPagesMode>(
+          sectionKey: const ValueKey<String>('reader_two_pages_section'),
+          label: 'Two pages',
+          values: ReaderTwoPagesMode.values,
+          selected: settings.twoPages,
+          labelOf: (m) => m.label,
+          semanticLabelOf: (m) => 'Two pages ${m.label}',
+          palette: palette,
+          onSelected: onSelectTwoPages,
+        ),
         Padding(
-          padding: const EdgeInsets.only(top: 10, bottom: 2),
+          padding: const EdgeInsets.only(top: 8, bottom: 2),
           child: Divider(height: 1, thickness: 1, color: palette.line),
         ),
         _ToggleRow(

@@ -463,16 +463,33 @@ class AudioCoordinator extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> play() async {
-    if (!hasAudio) return;
+  // A launcher command is tied to the book rendered by its PendingIntent.
+  // Discard a late command continuation if audio ownership changes mid-command.
+  bool _matchesCommandOwner(String? expectedBookId, int generation) {
+    return expectedBookId == null ||
+        (!_disposed &&
+            !_isSwitching &&
+            generation == _loadGeneration &&
+            _loadedBookId == expectedBookId &&
+            player.currentPath == _loadedAudioPath);
+  }
+
+  Future<void> play({String? expectedBookId}) async {
+    final generation = _loadGeneration;
+    if (!hasAudio || !_matchesCommandOwner(expectedBookId, generation)) return;
     await player.initSession();
+    if (!_matchesCommandOwner(expectedBookId, generation)) return;
     await persistLoadedBookPosition(touchLastPlayedAt: true, notifyStore: true);
+    if (!_matchesCommandOwner(expectedBookId, generation)) return;
     _justPersistedPlayStart = true;
     await player.play();
   }
 
-  Future<void> pause() async {
+  Future<void> pause({String? expectedBookId}) async {
+    final generation = _loadGeneration;
+    if (!_matchesCommandOwner(expectedBookId, generation)) return;
     await player.pause();
+    if (!_matchesCommandOwner(expectedBookId, generation)) return;
     await persistLoadedBookPosition(touchLastPlayedAt: false);
   }
 
@@ -490,9 +507,15 @@ class AudioCoordinator extends ChangeNotifier {
     await persistLoadedBookPosition(touchLastPlayedAt: player.isPlaying);
   }
 
-  Future<void> skip(Duration delta) async {
-    if (!hasAudio || !player.isReady) return;
+  Future<void> skip(Duration delta, {String? expectedBookId}) async {
+    final generation = _loadGeneration;
+    if (!hasAudio ||
+        !player.isReady ||
+        !_matchesCommandOwner(expectedBookId, generation)) {
+      return;
+    }
     await player.skip(delta);
+    if (!_matchesCommandOwner(expectedBookId, generation)) return;
     await persistLoadedBookPosition(touchLastPlayedAt: player.isPlaying);
   }
 

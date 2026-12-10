@@ -136,6 +136,21 @@ class AudiobookChapterLoader {
       return const [];
     }
     if (map == null || map.words.isEmpty) return const [];
+    return fromAlignment(
+      book.segments,
+      map,
+      durationSeconds: durationSeconds,
+    );
+  }
+
+  /// Derives chapter starts from an in-memory [AlignmentMap] and [segments]
+  /// using the same confidence and outlier filter as [_loadAlignedChapters].
+  static List<AudiobookChapter> fromAlignment(
+    List<TextSegment> segments,
+    AlignmentMap map, {
+    double? durationSeconds,
+  }) {
+    if (segments.isEmpty || map.words.isEmpty) return const [];
 
     final anchorsBySegment = <String, List<WordAnchor>>{};
     for (final word in map.words) {
@@ -145,7 +160,7 @@ class AudiobookChapterLoader {
 
     final chapters = <AudiobookChapter>[];
     var previousStart = double.negativeInfinity;
-    for (final segment in book.segments) {
+    for (final segment in segments) {
       final words = anchorsBySegment[segment.id];
       if (words == null || words.isEmpty) continue;
       final start = _alignedStart(words);

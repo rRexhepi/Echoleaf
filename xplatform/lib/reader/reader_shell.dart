@@ -9,18 +9,15 @@ part of 'reader_screen.dart';
 ///   a single keyed [Expanded] page slot inside the body [Column] (with a
 ///   persistent [CustomMultiChildLayout] around [pageView] for
 ///   [progressFooter], [floatingAudio], and [floatingAudioReservation]).
-///   Mounting or unmounting [rail], [header], [alignBanner], [audioBar],
-///   [progressFooter], [floatingAudio], or [floatingAudioReservation]
-///   therefore never remounts [pageView] or resets its state.
+///   Mounting or unmounting [rail], [trailingPane], [header], [alignBanner],
+///   [audioBar], [tabletopBottomPane], [progressFooter], [floatingAudio], or
+///   [floatingAudioReservation] therefore never remounts [pageView] or resets
+///   its state.
 /// - Measures [progressFooter] and [floatingAudioReservation] before laying out
 ///   [pageView], delivering [ReaderPageSlotConstraints] with the real scaled
 ///   bottom strip inset synchronously in the same layout pass.
-/// - Constrains [audioBar] against tight viewport heights so short landscape
-///   or small desktop windows cannot trigger vertical RenderFlex overflow.
-/// Exposes the actual post-SafeArea body height inside [ReaderShell] so
-/// [ReaderHeader] and [ReaderAudioBar] can switch to compact chrome on short
-/// landscape, split-screen, or resized desktop panes regardless of outer
-/// [MediaQuery] window dimensions.
+/// - Keeps all content and chrome outside vertical fold gaps, horizontal
+///   tabletop folds, and occluding horizontal hinges.
 class _ReaderShellMetrics extends InheritedWidget {
   final double viewportHeight;
 
@@ -90,7 +87,26 @@ enum _ReaderPageSlotId {
 }
 
 class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
-  _ReaderPageSlotDelegate();
+  final List<FoldFeature> verticalFolds;
+
+  _ReaderPageSlotDelegate({this.verticalFolds = const []});
+
+  FoldFreeSpan? _preferredFloatingPane(double maxWidth) {
+    if (verticalFolds.isEmpty) return null;
+    final spans = computeFoldFreeSpans(maxWidth, verticalFolds);
+    if (spans.isEmpty) return null;
+    FoldFreeSpan? rightmostUsable;
+    FoldFreeSpan? widest;
+    for (final span in spans) {
+      if (widest == null || span.length > widest.length) {
+        widest = span;
+      }
+      if (span.length >= 180.0) {
+        rightmostUsable = span;
+      }
+    }
+    return rightmostUsable ?? widest;
+  }
 
   @override
   void performLayout(Size size) {
@@ -118,9 +134,12 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
             math.max(_kFloatingAudioMinViewportHeight, pageAreaHeight - 48.0),
           )
         : 0.0;
+    final floatingPane = _preferredFloatingPane(maxWidth);
+    final floatingPaneStart = floatingPane?.start ?? 0.0;
+    final floatingPaneWidth = floatingPane?.length ?? maxWidth;
     final stripConstraints = BoxConstraints(
       minWidth: 0.0,
-      maxWidth: maxWidth,
+      maxWidth: floatingPaneWidth,
       minHeight: 0.0,
       maxHeight: maxStripHeight,
     );
@@ -140,7 +159,7 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
       final floatingConstraints = hasReservation
           ? BoxConstraints(
               minWidth: 0.0,
-              maxWidth: maxWidth,
+              maxWidth: floatingPaneWidth,
               minHeight: 0.0,
               maxHeight: stripHeight,
             )
@@ -152,7 +171,12 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
       if (!hasReservation) {
         stripHeight = floatingSize.height.clamp(0.0, maxStripHeight);
       }
-      final dx = ((maxWidth - floatingSize.width) / 2.0).clamp(0.0, maxWidth);
+      final dx =
+          floatingPaneStart +
+          ((floatingPaneWidth - floatingSize.width) / 2.0).clamp(
+            0.0,
+            floatingPaneWidth,
+          );
       final dy = math.max(0.0, pageAreaHeight - floatingSize.height);
       positionChild(_ReaderPageSlotId.floatingAudio, Offset(dx, dy));
     }
@@ -175,8 +199,14 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
   }
 
   @override
-  bool shouldRelayout(covariant _ReaderPageSlotDelegate oldDelegate) => false;
+  bool shouldRelayout(covariant _ReaderPageSlotDelegate oldDelegate) =>
+      !listEquals(oldDelegate.verticalFolds, verticalFolds);
 }
+
+bool _tabletopFits(FoldFeature fold, double height) =>
+    height.isFinite &&
+    fold.bounds.top >= 112.0 &&
+    fold.bounds.bottom <= height - 80.0;
 
 class ReaderShell extends StatelessWidget {
   static const _kBodySlotKey = ValueKey<String>('reader-shell-body');
@@ -191,8 +221,27 @@ class ReaderShell extends StatelessWidget {
   static const _kFloatingReservationSlotKey = ValueKey<String>(
     'reader-shell-floating-reservation',
   );
+  static const _kTabletopFoldGapKey = ValueKey<String>(
+    'reader-shell-tabletop-fold-gap',
+  );
+  static const _kTabletopBottomPaneKey = ValueKey<String>(
+    'reader-shell-tabletop-bottom-pane',
+  );
+  static const _kOccludingHingeGapKey = ValueKey<String>(
+    'reader-shell-occluding-hinge-gap',
+  );
 
   final Widget? rail;
+  final Widget? trailingPane;
+  final double? leadingPaneWidth;
+  final double leadingFoldGapWidth;
+  final double? trailingPaneWidth;
+  final double trailingFoldGapWidth;
+  final List<FoldFeature> bodyVerticalFolds;
+  final FoldFeature? tabletopFold;
+  final Widget? tabletopBottomPane;
+  final FoldFeature? occludingHorizontalHinge;
+  final Widget? bottomBarLeftCompanion;
   final Widget? header;
   final Widget? alignBanner;
   final Widget pageView;
@@ -206,6 +255,16 @@ class ReaderShell extends StatelessWidget {
     super.key,
     required this.pageView,
     this.rail,
+    this.trailingPane,
+    this.leadingPaneWidth,
+    this.leadingFoldGapWidth = 0.0,
+    this.trailingPaneWidth,
+    this.trailingFoldGapWidth = 0.0,
+    this.bodyVerticalFolds = const [],
+    this.tabletopFold,
+    this.tabletopBottomPane,
+    this.occludingHorizontalHinge,
+    this.bottomBarLeftCompanion,
     this.header,
     this.alignBanner,
     this.progressFooter,
@@ -215,23 +274,130 @@ class ReaderShell extends StatelessWidget {
     this.dividerColor,
   });
 
+  Widget _buildPaneSeparator(double gapWidth, Color lineColor) {
+    if (gapWidth <= 0) {
+      return Container(width: 1, color: lineColor);
+    }
+    return Container(
+      width: gapWidth,
+      decoration: BoxDecoration(
+        border: Border.symmetric(
+          vertical: BorderSide(color: lineColor, width: 0.5),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFoldSafeAlignBanner(Widget banner, double maxWidth) {
+    if (bodyVerticalFolds.isEmpty) return banner;
+    final spans = computeFoldFreeSpans(maxWidth, bodyVerticalFolds);
+    if (spans.isEmpty) return banner;
+    var best = spans.first;
+    for (final span in spans.skip(1)) {
+      if (span.length >= best.length) best = span;
+    }
+    return Row(
+      children: [
+        if (best.start > 0) SizedBox(width: best.start),
+        SizedBox(width: best.length, child: banner),
+        if (maxWidth - best.end > 0) SizedBox(width: maxWidth - best.end),
+      ],
+    );
+  }
+
+  Widget _buildFoldSafeBottomAudioBar(
+    Widget bar,
+    double maxWidth,
+    Color lineColor,
+  ) {
+    if (bodyVerticalFolds.isEmpty) return bar;
+    final spans = computeFoldFreeSpans(maxWidth, bodyVerticalFolds);
+    if (spans.isEmpty) return bar;
+    if (spans.length == 1) {
+      final only = spans.first;
+      return Row(
+        children: [
+          if (only.start > 0) SizedBox(width: only.start),
+          SizedBox(width: only.length, child: bar),
+          if (maxWidth - only.end > 0) SizedBox(width: maxWidth - only.end),
+        ],
+      );
+    }
+    final left = spans.first;
+    final right = spans.last;
+    final gapWidth = math.max(0.0, right.start - left.end);
+    final putBarOnRight = right.length >= 240.0 || right.length >= left.length;
+    final companion = bottomBarLeftCompanion ?? const SizedBox.shrink();
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        if (left.start > 0) SizedBox(width: left.start),
+        SizedBox(
+          width: left.length,
+          child: putBarOnRight ? companion : bar,
+        ),
+        SizedBox(width: gapWidth),
+        SizedBox(
+          width: right.length,
+          child: putBarOnRight ? bar : companion,
+        ),
+        if (maxWidth - right.end > 0) SizedBox(width: maxWidth - right.end),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final lineColor = dividerColor ?? context.colors.hairline;
     return Row(
       children: [
         if (rail != null) ...[
-          rail!,
-          Container(width: 1, color: lineColor),
-        ],
+          if (leadingPaneWidth != null && leadingFoldGapWidth <= 0)
+            Container(
+              width: leadingPaneWidth,
+              decoration: BoxDecoration(
+                border: Border(right: BorderSide(color: lineColor, width: 1)),
+              ),
+              child: rail!,
+            )
+          else ...[
+            if (leadingPaneWidth != null)
+              SizedBox(width: leadingPaneWidth, child: rail!)
+            else
+              rail!,
+            _buildPaneSeparator(leadingFoldGapWidth, lineColor),
+          ],
+        ] else if (leadingFoldGapWidth > 0)
+          SizedBox(width: leadingFoldGapWidth),
         Expanded(
           key: _kBodySlotKey,
           child: LayoutBuilder(
             builder: (context, constraints) {
+              final maxWidth = constraints.maxWidth;
               final maxHeight = constraints.maxHeight;
               final effectiveHeight = maxHeight.isFinite
                   ? maxHeight
                   : MediaQuery.sizeOf(context).height;
+
+              final candidate = tabletopFold;
+              final activeTabletop =
+                  (candidate != null && _tabletopFits(candidate, maxHeight))
+                  ? candidate
+                  : null;
+              final tabletopBottomHeight = activeTabletop != null
+                  ? math.max(0.0, maxHeight - activeTabletop.bounds.bottom)
+                  : 0.0;
+              final activeOccludingHinge =
+                  (activeTabletop == null &&
+                      occludingHorizontalHinge != null &&
+                      occludingHorizontalHinge!.thickness > 0 &&
+                      maxHeight.isFinite &&
+                      occludingHorizontalHinge!.bounds.top >= 112.0 &&
+                      occludingHorizontalHinge!.bounds.bottom <=
+                          maxHeight - 16.0)
+                  ? occludingHorizontalHinge
+                  : null;
+
               final headerBudget = header != null
                   ? (effectiveHeight < 460 ? _kHeaderHeight : 50.0)
                   : 0.0;
@@ -243,23 +409,46 @@ class ReaderShell extends StatelessWidget {
                       maxHeight - headerBudget - bannerBudget - minPageBudget,
                     )
                   : double.infinity;
-              final constrainedAudio =
-                  (audioBar != null && maxAudioHeight > 0)
-                  ? ConstrainedBox(
-                      constraints: BoxConstraints(maxHeight: maxAudioHeight),
-                      child: audioBar!,
-                    )
-                  : null;
+
+              final Widget? constrainedAudio;
+              if (activeTabletop != null) {
+                constrainedAudio = null;
+              } else if (audioBar != null && maxAudioHeight > 0) {
+                final rawAudio = ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: maxAudioHeight),
+                  child: audioBar!,
+                );
+                constrainedAudio =
+                    (maxWidth.isFinite && bodyVerticalFolds.isNotEmpty)
+                    ? _buildFoldSafeBottomAudioBar(
+                        rawAudio,
+                        maxWidth,
+                        lineColor,
+                      )
+                    : rawAudio;
+              } else {
+                constrainedAudio = null;
+              }
+
+              final Widget? positionedAlignBanner =
+                  (alignBanner != null &&
+                      maxWidth.isFinite &&
+                      bodyVerticalFolds.isNotEmpty)
+                  ? _buildFoldSafeAlignBanner(alignBanner!, maxWidth)
+                  : alignBanner;
+
               return _ReaderShellMetrics(
                 viewportHeight: effectiveHeight,
                 child: Column(
                   children: [
                     ?header,
-                    ?alignBanner,
+                    ?positionedAlignBanner,
                     Expanded(
                       key: _kPageSlotKey,
                       child: CustomMultiChildLayout(
-                        delegate: _ReaderPageSlotDelegate(),
+                        delegate: _ReaderPageSlotDelegate(
+                          verticalFolds: bodyVerticalFolds,
+                        ),
                         children: [
                           LayoutId(
                             key: _kPageViewSlotKey,
@@ -291,13 +480,68 @@ class ReaderShell extends StatelessWidget {
                         ],
                       ),
                     ),
-                    ?constrainedAudio,
+                    if (activeTabletop != null) ...[
+                      if (activeTabletop.thickness > 0)
+                        SizedBox(
+                          key: _kTabletopFoldGapKey,
+                          height: activeTabletop.thickness,
+                        ),
+                      SizedBox(
+                        key: _kTabletopBottomPaneKey,
+                        height: tabletopBottomHeight,
+                        width: double.infinity,
+                        child: _ReaderShellMetrics(
+                          viewportHeight: tabletopBottomHeight,
+                          child:
+                              tabletopBottomPane ??
+                              audioBar ??
+                              const SizedBox.shrink(),
+                        ),
+                      ),
+                    ] else if (activeOccludingHinge != null) ...[
+                      SizedBox(
+                        key: _kOccludingHingeGapKey,
+                        height: activeOccludingHinge.thickness,
+                      ),
+                      SizedBox(
+                        height: math.max(
+                          0.0,
+                          maxHeight - activeOccludingHinge.bounds.bottom,
+                        ),
+                        width: double.infinity,
+                        child: constrainedAudio != null
+                            ? Align(
+                                alignment: Alignment.bottomCenter,
+                                child: constrainedAudio,
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                    ] else
+                      ?constrainedAudio,
                   ],
                 ),
               );
             },
           ),
         ),
+        if (trailingPane != null) ...[
+          if (trailingPaneWidth != null && trailingFoldGapWidth <= 0)
+            Container(
+              width: trailingPaneWidth,
+              decoration: BoxDecoration(
+                border: Border(left: BorderSide(color: lineColor, width: 1)),
+              ),
+              child: trailingPane!,
+            )
+          else ...[
+            _buildPaneSeparator(trailingFoldGapWidth, lineColor),
+            if (trailingPaneWidth != null)
+              SizedBox(width: trailingPaneWidth, child: trailingPane!)
+            else
+              trailingPane!,
+          ],
+        ] else if (trailingFoldGapWidth > 0)
+          SizedBox(width: trailingFoldGapWidth),
       ],
     );
   }

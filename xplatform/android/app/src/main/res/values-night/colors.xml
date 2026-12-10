@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_canvas">#1B1815</color>
+    <color name="widget_canvas_cool">#26221D</color>
+    <color name="widget_canvas_deep">#12100E</color>
+    <color name="widget_ink">#E9E2D4</color>
+    <color name="widget_ink_muted">#9C9486</color>
+    <color name="widget_hairline">#3A332B</color>
+    <color name="widget_accent">#C99A6A</color>
+    <color name="widget_on_accent">#1B1815</color>
+</resources>
