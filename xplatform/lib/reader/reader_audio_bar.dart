@@ -385,6 +385,8 @@ class _ReaderFloatingAudioControlState
           ),
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
+            // Absorb taps on the pill without advertising a tap action.
+            excludeFromSemantics: true,
             onTap: () {},
             child: Container(
               key: const ValueKey<String>('reader-floating-audio-pill'),
@@ -441,6 +443,7 @@ class _ReaderFloatingAudioControlState
                             : null,
                       ),
                       Semantics(
+                        container: true,
                         label: 'Audio progress',
                         value: '${(progress * 100).round()}%',
                         child: SizedBox(
