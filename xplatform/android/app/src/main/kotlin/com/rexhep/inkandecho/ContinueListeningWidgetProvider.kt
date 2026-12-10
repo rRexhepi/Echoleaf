@@ -295,9 +295,10 @@ class ContinueListeningWidgetProvider : HomeWidgetProvider() {
         const val KEY_HAS_BOOK = "has_book"
         const val KEY_LAST_COMMAND_TOKEN = "last_command_token"
 
-        // Matches widget_continue_listening_tall.xml worst-case vertical budget (~261dp)
-        // with headroom while still activating on Flip Flex Window (~339dp) and tall 4x4 grids.
-        private const val TALL_LAYOUT_MIN_HEIGHT_DP = 270
+        // Reserves tall layout's fixed cover/controls footprint (196dp) plus
+        // scaled status/2-line title/subtitle text (52sp) up to 1.5x font scale
+        // (~297dp) while still activating on Flip Flex Window (~339dp) and tall 4x4 grids.
+        private const val TALL_LAYOUT_MIN_HEIGHT_DP = 304
         private const val COVER_MAX_PX = 256
 
         @Volatile

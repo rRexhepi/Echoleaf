@@ -28,6 +28,7 @@ class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   bool _hasSleepTimer = false;
   Completer<void>? pendingLoadGate;
   Completer<void>? pendingPlayGate;
+  Completer<void>? pendingPauseGate;
   final _readAlong = StreamController<Duration>.broadcast(sync: true);
 
   @override
@@ -118,6 +119,11 @@ class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
 
   @override
   Future<void> pause() async {
+    final gate = pendingPauseGate;
+    if (gate != null) {
+      pendingPauseGate = null;
+      await gate.future;
+    }
     _playing = false;
     notifyListeners();
   }
@@ -180,10 +186,15 @@ class _RecordingWidgetStore implements ContinueListeningWidgetStore {
   final List<String> events = [];
   Completer<void>? gate;
   Object? errorToThrow;
+  String? errorOnKey;
+  Object? errorOnUpdateWidget;
 
   @override
   Future<void> saveData<T>(String key, T? value) async {
     if (errorToThrow != null) throw errorToThrow!;
+    if (errorOnKey != null && key == errorOnKey) {
+      throw PlatformException(code: 'IO', message: 'failed writing $key');
+    }
     if (gate != null) {
       await gate!.future;
     }
@@ -194,6 +205,7 @@ class _RecordingWidgetStore implements ContinueListeningWidgetStore {
   @override
   Future<void> updateWidget() async {
     if (errorToThrow != null) throw errorToThrow!;
+    if (errorOnUpdateWidget != null) throw errorOnUpdateWidget!;
     updates.add(Map<String, Object?>.from(data));
     events.add('update');
   }
@@ -863,6 +875,192 @@ void main() {
     );
 
     test(
+      'half-written or failed updateWidget clears _lastSynced so returning to prior snapshot is not suppressed',
+      () async {
+        final widgetStore = _RecordingWidgetStore();
+        final sync = ContinueListeningWidgetSync(
+          isAndroid: true,
+          store: widgetStore,
+        );
+        const pausedSnapshot = ContinueListeningWidgetSnapshot(
+          bookId: 'b_partial',
+          title: 'Partial Write Book',
+          subtitle: 'Chapter 1',
+          isPlaying: false,
+        );
+        const playingSnapshot = ContinueListeningWidgetSnapshot(
+          bookId: 'b_partial',
+          title: 'Partial Write Book',
+          subtitle: 'Chapter 1',
+          isPlaying: true,
+        );
+
+        // 1. Initial publish succeeds for pausedSnapshot.
+        await sync.sync(pausedSnapshot);
+        expect(widgetStore.updates, hasLength(1));
+
+        // 2. Publish playingSnapshot writes widget_snapshot JSON, then fails on updateWidget().
+        widgetStore.errorOnUpdateWidget = PlatformException(
+          code: 'WIDGET',
+          message: 'updateWidget failed',
+        );
+        await sync.sync(playingSnapshot);
+        expect(widgetStore.updates, hasLength(1));
+        final staleJson =
+            jsonDecode(
+                  widgetStore.data[ContinueListeningWidgetKeys.snapshot]
+                      as String,
+                )
+                as Map<String, dynamic>;
+        expect(staleJson[ContinueListeningWidgetKeys.isPlaying], isTrue);
+
+        // 3. Error clears and state returns to pausedSnapshot: must NOT be deduped!
+        widgetStore.errorOnUpdateWidget = null;
+        await sync.sync(pausedSnapshot);
+        expect(widgetStore.updates, hasLength(2));
+        final restoredJson =
+            jsonDecode(
+                  widgetStore.updates.last[ContinueListeningWidgetKeys.snapshot]
+                      as String,
+                )
+                as Map<String, dynamic>;
+        expect(restoredJson[ContinueListeningWidgetKeys.isPlaying], isFalse);
+
+        // 4. Mid-key failure after widget_snapshot also clears _lastSynced.
+        widgetStore.errorOnKey = ContinueListeningWidgetKeys.isPlaying;
+        await sync.sync(playingSnapshot);
+        expect(widgetStore.updates, hasLength(2));
+
+        widgetStore.errorOnKey = null;
+        await sync.sync(pausedSnapshot);
+        expect(widgetStore.updates, hasLength(3));
+        final restoredAfterMidKey =
+            jsonDecode(
+                  widgetStore.updates.last[ContinueListeningWidgetKeys.snapshot]
+                      as String,
+                )
+                as Map<String, dynamic>;
+        expect(
+          restoredAfterMidKey[ContinueListeningWidgetKeys.isPlaying],
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'serializes rapid parallel widget toggle commands so pause and play settle in order',
+      () async {
+        await _seedBook(
+          storage,
+          id: 'rapid_book',
+          title: 'Rapid Toggle Book',
+          author: 'Author R',
+          lastPlayedAt: DateTime.utc(2026, 12, 7, 15),
+          currentAudioSeconds: 45.0,
+        );
+        final store = LibraryStore(storage: storage);
+        await store.load();
+        final player = _FakePlayer();
+        final coordinator = AudioCoordinator(
+          store: store,
+          player: player,
+          chapterLoader: AudiobookChapterLoader(
+            storage: storage,
+            readEmbedded: null,
+          ),
+        );
+        final widgetStore = _RecordingWidgetStore();
+        final handler = EcholeafAudioHandler(
+          coordinator: coordinator,
+          isAndroid: true,
+          onNotifyChildrenChanged: (_) async {},
+          widgetSync: ContinueListeningWidgetSync(
+            isAndroid: true,
+            store: widgetStore,
+          ),
+        );
+        addTearDown(() async {
+          await coordinator.flushPendingPersistence();
+          await handler.dispose();
+          coordinator.dispose();
+          store.dispose();
+        });
+
+        await handler.play();
+        await handler.flushWidgetSync();
+        expect(player.isPlaying, isTrue);
+
+        // 1. Two quick toggles while playing: first pauses, second resumes.
+        final pauseGate = Completer<void>();
+        player.pendingPauseGate = pauseGate;
+        final t1 = handler.customAction(kActionWidgetCommand, const {
+          'command': kWidgetCommandToggle,
+          'token': 'rapid_tok_1',
+          'bookId': 'rapid_book',
+        });
+        final t2 = handler.customAction(kActionWidgetCommand, const {
+          'command': kWidgetCommandToggle,
+          'token': 'rapid_tok_2',
+          'bookId': 'rapid_book',
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(player.isPlaying, isTrue);
+
+        pauseGate.complete();
+        await Future.wait([t1, t2]);
+        expect(player.isPlaying, isTrue);
+        expect(
+          widgetStore.updates.last[ContinueListeningWidgetKeys.isPlaying],
+          isTrue,
+        );
+        final ack1Idx = widgetStore.events.indexOf(
+          'save:${ContinueListeningWidgetKeys.lastCommandToken}=rapid_tok_1',
+        );
+        final ack2Idx = widgetStore.events.indexOf(
+          'save:${ContinueListeningWidgetKeys.lastCommandToken}=rapid_tok_2',
+        );
+        expect(ack1Idx, greaterThanOrEqualTo(0));
+        expect(ack2Idx, greaterThan(ack1Idx));
+
+        // 2. Two quick toggles while paused: first plays, second pauses.
+        await handler.pause();
+        await handler.flushWidgetSync();
+        expect(player.isPlaying, isFalse);
+
+        final playGate = Completer<void>();
+        player.pendingPlayGate = playGate;
+        final t3 = handler.customAction(kActionWidgetCommand, const {
+          'command': kWidgetCommandToggle,
+          'token': 'rapid_tok_3',
+          'bookId': 'rapid_book',
+        });
+        final t4 = handler.customAction(kActionWidgetCommand, const {
+          'command': kWidgetCommandToggle,
+          'token': 'rapid_tok_4',
+          'bookId': 'rapid_book',
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(player.isPlaying, isFalse);
+
+        playGate.complete();
+        await Future.wait([t3, t4]);
+        expect(player.isPlaying, isFalse);
+        expect(
+          widgetStore.updates.last[ContinueListeningWidgetKeys.isPlaying],
+          isFalse,
+        );
+        final ack3Idx = widgetStore.events.indexOf(
+          'save:${ContinueListeningWidgetKeys.lastCommandToken}=rapid_tok_3',
+        );
+        final ack4Idx = widgetStore.events.indexOf(
+          'save:${ContinueListeningWidgetKeys.lastCommandToken}=rapid_tok_4',
+        );
+        expect(ack3Idx, greaterThanOrEqualTo(0));
+        expect(ack4Idx, greaterThan(ack3Idx));
+      },
+    );
+
+    test(
       'cold widget command acknowledges token only after slow load, skip/play, disk persistence, and widget update',
       () async {
         await _seedBook(
@@ -1397,7 +1595,8 @@ void main() {
         expect(widgetInfo, contains('android:widgetCategory="home_screen|keyguard"'));
         expect(widgetInfo, contains('android:resizeMode="horizontal|vertical"'));
         expect(widgetInfo, contains('android:minResizeWidth="230dp"'));
-        expect(widgetInfo, contains('android:minResizeHeight="100dp"'));
+        expect(widgetInfo, contains('android:minHeight="120dp"'));
+        expect(widgetInfo, contains('android:minResizeHeight="120dp"'));
 
         final subScreenInfo = File(
           'android/app/src/main/res/xml/continue_listening_sub_screen_widget_info.xml',
@@ -1410,7 +1609,7 @@ void main() {
         ).readAsStringSync();
         expect(providerKt, contains('TRIGGERED_FROM_HOME_WIDGET'));
         expect(providerKt, contains('hasLiveSessionUpdate'));
-        expect(providerKt, contains('TALL_LAYOUT_MIN_HEIGHT_DP = 270'));
+        expect(providerKt, contains('TALL_LAYOUT_MIN_HEIGHT_DP = 304'));
 
         final receiverKt = File(
           'android/app/src/main/kotlin/com/rexhep/inkandecho/ContinueListeningWidgetActionReceiver.kt',
@@ -1419,6 +1618,201 @@ void main() {
         expect(receiverKt, contains('ACTION_WIDGET_COMMAND'));
         expect(receiverKt, contains('browser.disconnect()'));
         expect(receiverKt, isNot(contains('if (browser.isConnected)')));
+      },
+    );
+
+    test(
+      'widget static min heights and tall threshold reserve cover, controls, and sp-scaled text up to 1.5x font scale',
+      () {
+        int parseAttrDp(String xml, String attr) {
+          final m = RegExp('android:$attr="(\\d+)dp"').firstMatch(xml);
+          expect(m, isNotNull, reason: 'Missing $attr in dp');
+          return int.parse(m!.group(1)!);
+        }
+
+        String elementById(String xml, String id) {
+          final m = RegExp(
+            '<[A-Za-z0-9_.]+\\b[^>]*android:id="@\\+id/$id"[^>]*>',
+          ).firstMatch(xml);
+          expect(m, isNotNull, reason: 'Missing view @+id/$id');
+          return m!.group(0)!;
+        }
+
+        int optAttrDp(String element, String attr) {
+          final m = RegExp('android:$attr="(\\d+)dp"').firstMatch(element);
+          return m == null ? 0 : int.parse(m.group(1)!);
+        }
+
+        int parseTextSizeSp(String element, String id) {
+          expect(
+            RegExp(r'android:textSize="\d+dp"').hasMatch(element),
+            isFalse,
+            reason: '$id must use sp, not hard-coded dp',
+          );
+          final m = RegExp(r'android:textSize="(\d+)sp"').firstMatch(element);
+          expect(m, isNotNull, reason: 'Missing sp textSize on $id');
+          return int.parse(m!.group(1)!);
+        }
+
+        int parseMaxLines(String element, String id) {
+          final m = RegExp(r'android:maxLines="(\d+)"').firstMatch(element);
+          expect(m, isNotNull, reason: 'Missing maxLines on $id');
+          return int.parse(m!.group(1)!);
+        }
+
+        final widgetInfo = File(
+          'android/app/src/main/res/xml/continue_listening_widget_info.xml',
+        ).readAsStringSync();
+        final compactXml = File(
+          'android/app/src/main/res/layout/widget_continue_listening.xml',
+        ).readAsStringSync();
+        final tallXml = File(
+          'android/app/src/main/res/layout/widget_continue_listening_tall.xml',
+        ).readAsStringSync();
+        final providerKt = File(
+          'android/app/src/main/kotlin/com/rexhep/inkandecho/ContinueListeningWidgetProvider.kt',
+        ).readAsStringSync();
+
+        final minHeightDp = parseAttrDp(widgetInfo, 'minHeight');
+        final minResizeHeightDp = parseAttrDp(widgetInfo, 'minResizeHeight');
+        final minWidthDp = parseAttrDp(widgetInfo, 'minWidth');
+        final minResizeWidthDp = parseAttrDp(widgetInfo, 'minResizeWidth');
+        final tallThresholdMatch = RegExp(
+          r'TALL_LAYOUT_MIN_HEIGHT_DP\s*=\s*(\d+)',
+        ).firstMatch(providerKt);
+        expect(tallThresholdMatch, isNotNull);
+        final tallThresholdDp = int.parse(tallThresholdMatch!.group(1)!);
+
+        // Android ignores minResize* when larger than min*.
+        expect(minResizeHeightDp, lessThanOrEqualTo(minHeightDp));
+        expect(minResizeWidthDp, lessThanOrEqualTo(minWidthDp));
+
+        // Conservative Android sans-serif line-height multiplier for includeFontPadding=false.
+        const lineHeightFactor = 1.30;
+
+        // Compact layout budget.
+        final compactRoot = elementById(compactXml, 'widget_root');
+        final compactCover = elementById(compactXml, 'widget_cover_container');
+        final compactTitle = elementById(compactXml, 'widget_title');
+        final compactSubtitle = elementById(compactXml, 'widget_subtitle');
+        final compactRewind = elementById(compactXml, 'widget_btn_rewind');
+        final compactPlay = elementById(compactXml, 'widget_btn_play_pause');
+        final compactForward = elementById(compactXml, 'widget_btn_forward');
+
+        final compactRootPadV =
+            optAttrDp(compactRoot, 'paddingTop') +
+            optAttrDp(compactRoot, 'paddingBottom');
+        final compactRootPadH =
+            optAttrDp(compactRoot, 'paddingStart') +
+            optAttrDp(compactRoot, 'paddingEnd');
+        final compactCoverHeight = optAttrDp(compactCover, 'layout_height');
+        final compactCoverWidth =
+            optAttrDp(compactCover, 'layout_width') +
+            optAttrDp(compactCover, 'layout_marginEnd');
+        final compactButtonsRowHeight = optAttrDp(compactPlay, 'layout_height');
+        final compactButtonsRowWidth =
+            optAttrDp(compactRewind, 'layout_width') +
+            optAttrDp(compactPlay, 'layout_marginStart') +
+            optAttrDp(compactPlay, 'layout_width') +
+            optAttrDp(compactPlay, 'layout_marginEnd') +
+            optAttrDp(compactForward, 'layout_width');
+        // Controls row top margin in widget_continue_listening.xml.
+        final compactControlsMarginTop = RegExp(
+          r'android:layout_marginTop="(\d+)dp"\s+android:gravity="start\|center_vertical"',
+        ).firstMatch(compactXml);
+        expect(compactControlsMarginTop, isNotNull);
+        final compactFixedVerticalDp =
+            compactRootPadV +
+            optAttrDp(compactSubtitle, 'layout_marginTop') +
+            int.parse(compactControlsMarginTop!.group(1)!) +
+            compactButtonsRowHeight;
+        final compactTextSp =
+            parseTextSizeSp(compactTitle, 'widget_title') *
+                parseMaxLines(compactTitle, 'widget_title') +
+            parseTextSizeSp(compactSubtitle, 'widget_subtitle') *
+                parseMaxLines(compactSubtitle, 'widget_subtitle');
+
+        expect(
+          compactRootPadV + compactCoverHeight,
+          lessThanOrEqualTo(minResizeHeightDp),
+        );
+        expect(
+          compactRootPadH + compactCoverWidth + compactButtonsRowWidth,
+          lessThanOrEqualTo(minResizeWidthDp),
+        );
+        for (final fontScale in [1.0, 1.3, 1.5]) {
+          final requiredCompactHeight =
+              compactFixedVerticalDp +
+              compactTextSp * fontScale * lineHeightFactor;
+          expect(
+            requiredCompactHeight,
+            lessThanOrEqualTo(minResizeHeightDp),
+            reason:
+                'Compact layout needs ${requiredCompactHeight.toStringAsFixed(1)}dp at ${fontScale}x font scale',
+          );
+        }
+
+        // Tall layout budget.
+        final tallRoot = elementById(tallXml, 'widget_root');
+        final tallStatus = elementById(tallXml, 'widget_status');
+        final tallCover = elementById(tallXml, 'widget_cover_container');
+        final tallTitle = elementById(tallXml, 'widget_title');
+        final tallSubtitle = elementById(tallXml, 'widget_subtitle');
+        final tallRewind = elementById(tallXml, 'widget_btn_rewind');
+        final tallPlay = elementById(tallXml, 'widget_btn_play_pause');
+        final tallForward = elementById(tallXml, 'widget_btn_forward');
+
+        final tallRootPadV =
+            optAttrDp(tallRoot, 'paddingTop') +
+            optAttrDp(tallRoot, 'paddingBottom');
+        final tallRootPadH =
+            optAttrDp(tallRoot, 'paddingStart') +
+            optAttrDp(tallRoot, 'paddingEnd');
+        final tallCoverTotalH =
+            optAttrDp(tallCover, 'layout_marginTop') +
+            optAttrDp(tallCover, 'layout_height') +
+            optAttrDp(tallCover, 'layout_marginBottom');
+        final tallButtonsRowHeight = optAttrDp(tallPlay, 'layout_height');
+        final tallButtonsRowWidth =
+            optAttrDp(tallRewind, 'layout_width') +
+            optAttrDp(tallPlay, 'layout_marginStart') +
+            optAttrDp(tallPlay, 'layout_width') +
+            optAttrDp(tallPlay, 'layout_marginEnd') +
+            optAttrDp(tallForward, 'layout_width');
+        final tallControlsMarginTop = RegExp(
+          r'android:layout_marginTop="(\d+)dp"\s+android:gravity="center"\s+android:orientation="horizontal"',
+        ).firstMatch(tallXml);
+        expect(tallControlsMarginTop, isNotNull);
+        final tallFixedVerticalDp =
+            tallRootPadV +
+            tallCoverTotalH +
+            optAttrDp(tallSubtitle, 'layout_marginTop') +
+            int.parse(tallControlsMarginTop!.group(1)!) +
+            tallButtonsRowHeight;
+        final tallTextSp =
+            parseTextSizeSp(tallStatus, 'widget_status') *
+                parseMaxLines(tallStatus, 'widget_status') +
+            parseTextSizeSp(tallTitle, 'widget_title') *
+                parseMaxLines(tallTitle, 'widget_title') +
+            parseTextSizeSp(tallSubtitle, 'widget_subtitle') *
+                parseMaxLines(tallSubtitle, 'widget_subtitle');
+
+        expect(
+          tallRootPadH + tallButtonsRowWidth,
+          lessThanOrEqualTo(minResizeWidthDp),
+        );
+        // Must still activate on Flip Flex Window (~339dp tall).
+        expect(tallThresholdDp, lessThan(339));
+        for (final fontScale in [1.0, 1.3, 1.5]) {
+          final requiredTallHeight =
+              tallFixedVerticalDp + tallTextSp * fontScale * lineHeightFactor;
+          expect(
+            requiredTallHeight,
+            lessThanOrEqualTo(tallThresholdDp),
+            reason:
+                'Tall layout needs ${requiredTallHeight.toStringAsFixed(1)}dp at ${fontScale}x font scale',
+          );
+        }
       },
     );
   });

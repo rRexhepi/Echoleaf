@@ -211,6 +211,7 @@ class EcholeafAudioHandler extends BaseAudioHandler {
   Timer? _storeBrowseRefreshTimer;
   bool _storeBrowseRefreshPending = false;
   Future<bool>? _inFlightColdRecovery;
+  Future<void> _widgetCommandQueue = Future<void>.value();
   StoredBook? _cachedWidgetFallbackBook;
   bool _widgetFallbackComputed = false;
   bool _disposed = false;
@@ -781,18 +782,24 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     String? command, {
     String? token,
     String? bookId,
-  }) async {
-    try {
-      await _applyWidgetCommand(command, bookId);
-      await coordinator.flushPendingPersistence();
-      await coordinator.store.flushPendingWrites();
-      _syncWidget(refreshSelection: true, force: true);
-      await flushWidgetSync();
-    } finally {
-      if (token != null && token.isNotEmpty) {
-        await _widgetSync.acknowledgeCommand(token);
+  }) {
+    final run = _widgetCommandQueue.then((_) async {
+      try {
+        if (_disposed) return;
+        await _applyWidgetCommand(command, bookId);
+        if (_disposed) return;
+        await coordinator.flushPendingPersistence();
+        await coordinator.store.flushPendingWrites();
+        _syncWidget(refreshSelection: true, force: true);
+        await flushWidgetSync();
+      } finally {
+        if (token != null && token.isNotEmpty) {
+          await _widgetSync.acknowledgeCommand(token);
+        }
       }
-    }
+    });
+    _widgetCommandQueue = run.catchError((Object _, StackTrace _) {});
+    return run;
   }
 
   Future<void> _waitForPlayingState(

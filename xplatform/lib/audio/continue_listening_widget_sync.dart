@@ -234,9 +234,7 @@ class ContinueListeningWidgetSync {
         _pending = null;
         _writing = next;
         final ok = await _writeSnapshot(next);
-        if (ok) {
-          _lastSynced = next;
-        }
+        _lastSynced = ok ? next : null;
         _writing = null;
       }
     } finally {
