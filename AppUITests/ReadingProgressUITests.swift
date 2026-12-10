@@ -83,6 +83,46 @@ final class ReadingProgressUITests: XCTestCase {
         assertTransport(playing: false, floating: false)
     }
 
+    /// With another book's audio loaded, the reader offers one switch bar in
+    /// place of the transport, chrome shown or hidden, and it plays this book.
+    func testAnotherBooksAudioOffersOneSwitchBar() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        try launchLibrary(theme: "paper", paginated: true, backgroundAudio: true)
+        open(a)
+        showControls()
+        app.buttons["Play"].tap()
+        XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 5), "Play should switch to Pause")
+        closeBook()
+
+        open(b)
+        _ = showPageNumber()
+        _ = turnPage() // Off the cover, which takes the tap that hides the chrome.
+        showControls()
+        let switchBar = app.buttons["Play this audiobook"]
+        assertOneSwitchBar(playing: a)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        XCTAssertTrue(app.buttons["Reader options"].waitForNonExistence(timeout: 5))
+        assertOneSwitchBar(playing: a)
+
+        switchBar.tap()
+        XCTAssertTrue(switchBar.waitForNonExistence(timeout: 5), "The switch bar should give way to B's player")
+        XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 5), "B's audio should be playing")
+        showControls()
+        let playing = NSPredicate { _, _ in (self.audioSeconds() ?? 0) >= 1 }
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: playing, object: nil)], timeout: 8),
+                       .completed, "B's audio position should advance")
+    }
+
+    private func assertOneSwitchBar(playing title: String, line: UInt = #line) {
+        let switchBar = app.buttons["Play this audiobook"]
+        XCTAssertTrue(switchBar.waitForExistence(timeout: 5), line: line)
+        XCTAssertEqual(app.buttons.matching(identifier: "Play this audiobook").count, 1, line: line)
+        XCTAssertTrue(switchBar.isHittable, line: line)
+        XCTAssertTrue(app.frame.contains(switchBar.frame), "The switch bar should be on screen", line: line)
+        XCTAssertTrue((switchBar.value as? String ?? "").contains(title), line: line)
+        XCTAssertFalse(app.buttons["Pause"].exists, "Another book's transport should not show", line: line)
+    }
+
     private func assertTransport(playing: Bool, floating: Bool, visible: Bool = true, line: UInt = #line) {
         for (label, count) in [("Play", visible && !playing ? 1 : 0), ("Pause", visible && playing ? 1 : 0),
                                ("Back 15 seconds", visible ? 1 : 0), ("Forward 15 seconds", visible ? 1 : 0),
@@ -91,7 +131,7 @@ final class ReadingProgressUITests: XCTestCase {
         }
     }
 
-    private func launchLibrary(theme: String, paginated: Bool) throws {
+    private func launchLibrary(theme: String, paginated: Bool, backgroundAudio: Bool = false) throws {
         XCUIDevice.shared.orientation = .portrait
         let epub = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "front_matter_sample", withExtension: "epub"))
         app.launchEnvironment["ECHOLEAF_TEST_PROGRESS_LIBRARY"] = UUID().uuidString
@@ -104,7 +144,7 @@ final class ReadingProgressUITests: XCTestCase {
             "-inkandecho.theme", "readingTheme",
             "-inkandecho.paginated", paginated ? "YES" : "NO",
             "-inkandecho.readAlongMode", "off",
-            "-inkandecho.backgroundAudio", "NO",
+            "-inkandecho.backgroundAudio", backgroundAudio ? "YES" : "NO",
         ]
         app.launch()
         XCTAssertTrue(book(named: a).waitForExistence(timeout: 12))
@@ -196,7 +236,11 @@ final class ReadingProgressUITests: XCTestCase {
             app.coordinate(withNormalizedOffset: offset).tap()
             if options.waitForExistence(timeout: 2) { break }
         }
-        XCTAssertTrue(options.exists)
+        // Stop tapping once the button exists, since a further tap hides the
+        // chrome again, but require it to settle on screen and uncovered.
+        let hittable = NSPredicate { _, _ in options.isHittable }
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: hittable, object: nil)], timeout: 3),
+                       .completed, "Reader options should be hittable")
     }
 
     private func closeBook() {
