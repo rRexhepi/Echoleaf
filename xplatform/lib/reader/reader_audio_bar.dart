@@ -726,41 +726,48 @@ class _SwitchToAudiobookBar extends StatelessWidget {
         color: readerSurfaceChrome(palette),
         child: InkWell(
           onTap: onTap,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-            decoration: BoxDecoration(
-              border: Border(top: BorderSide(color: palette.line, width: 0.5)),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.play_circle_filled, size: 24, color: palette.accent),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'Play this audiobook',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: palette.ink,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 1),
-                      Text(
-                        subtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: palette.muted, fontSize: 12),
-                      ),
-                    ],
+          child: SingleChildScrollView(
+            physics: const ClampingScrollPhysics(),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: palette.line, width: 0.5)),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.play_circle_filled,
+                    size: 24,
+                    color: palette.accent,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Play this audiobook',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: palette.ink,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: palette.muted, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -904,28 +911,32 @@ class _FullAudioPanel extends StatelessWidget {
                   constraints.hasBoundedHeight && constraints.maxHeight < 170;
               final compact = shortViewport || tightHeight;
 
+              final body = Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 680),
+                  child: compact
+                      ? _buildCompactBody(
+                          context,
+                          pos: pos,
+                          dur: dur,
+                          maxMs: maxMs,
+                          valMs: valMs,
+                        )
+                      : _buildStandardBody(
+                          context,
+                          pos: pos,
+                          dur: dur,
+                          maxMs: maxMs,
+                          valMs: valMs,
+                        ),
+                ),
+              );
+              if (!constraints.hasBoundedHeight) {
+                return body;
+              }
               return SingleChildScrollView(
                 physics: const ClampingScrollPhysics(),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 680),
-                    child: compact
-                        ? _buildCompactBody(
-                            context,
-                            pos: pos,
-                            dur: dur,
-                            maxMs: maxMs,
-                            valMs: valMs,
-                          )
-                        : _buildStandardBody(
-                            context,
-                            pos: pos,
-                            dur: dur,
-                            maxMs: maxMs,
-                            valMs: valMs,
-                          ),
-                  ),
-                ),
+                child: body,
               );
             },
           ),
@@ -952,8 +963,19 @@ class _FullAudioPanel extends StatelessWidget {
           const SizedBox(height: 2),
           Row(
             children: [
-              Text(formatDuration(pos), style: _timeStyle(palette.muted)),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    formatDuration(pos),
+                    maxLines: 1,
+                    style: _timeStyle(palette.muted),
+                  ),
+                ),
+              ),
               Expanded(
+                flex: 2,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   child: Text(
@@ -965,7 +987,17 @@ class _FullAudioPanel extends StatelessWidget {
                   ),
                 ),
               ),
-              Text(formatDuration(dur), style: _timeStyle(palette.muted)),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    formatDuration(dur),
+                    maxLines: 1,
+                    style: _timeStyle(palette.muted),
+                  ),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -1033,13 +1065,34 @@ class _FullAudioPanel extends StatelessWidget {
         children: [
           Row(
             children: [
-              Text(formatDuration(pos), style: _timeStyle(palette.muted)),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    formatDuration(pos),
+                    maxLines: 1,
+                    style: _timeStyle(palette.muted),
+                  ),
+                ),
+              ),
               const SizedBox(width: 8),
               Expanded(
+                flex: 2,
                 child: _buildScrubber(context, maxMs: maxMs, valMs: valMs),
               ),
               const SizedBox(width: 8),
-              Text(formatDuration(dur), style: _timeStyle(palette.muted)),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    formatDuration(dur),
+                    maxLines: 1,
+                    style: _timeStyle(palette.muted),
+                  ),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 6),

@@ -98,11 +98,17 @@ void _registerReaderFixtureTearDown(
 class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   bool _ready = true;
   bool _playing = false;
-  Duration _position = Duration.zero;
-  final Duration _duration = const Duration(minutes: 20);
+  Duration _position;
+  final Duration _duration;
   double _rate = 1.0;
   String? _currentPath;
   final _posController = StreamController<Duration>.broadcast(sync: true);
+
+  _FakePlayer({
+    Duration position = Duration.zero,
+    Duration duration = const Duration(minutes: 20),
+  }) : _position = position,
+       _duration = duration;
 
   void emitNarration({required bool playing, required double seconds}) {
     _playing = playing;
@@ -2100,6 +2106,662 @@ void main() {
         bookId: book.id,
       );
     });
+
+    testWidgets(
+      'L2: tabletop audio deck handles short lower pane & high text scale without overflow while keeping transport tappable and pager stable',
+      (tester) async {
+        final storage = _MemStorage();
+        final store = LibraryStore(storage: storage);
+        final player = _FakePlayer(
+          position: const Duration(hours: 10, minutes: 15, seconds: 30),
+          duration: const Duration(hours: 12, minutes: 34, seconds: 56),
+        );
+        addTearDown(player.dispose);
+        final (:book, :alignment) = _makeTestBook(withAudio: true);
+        _registerReaderFixtureTearDown(
+          tester,
+          storage: storage,
+          store: store,
+          bookId: book.id,
+        );
+
+        // Phase 1: Narrow Flip tabletop (360x780) with minimum 80 dp lower pane
+        // and 2.0x system text scale + multi-hour timestamps.
+        await tester.binding.setSurfaceSize(const Size(360, 780));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final media = ValueNotifier<MediaQueryData>(
+          const MediaQueryData(
+            size: Size(360, 780),
+            textScaler: TextScaler.linear(2.0),
+            displayFeatures: [
+              ui.DisplayFeature(
+                bounds: Rect.fromLTWH(0, 680, 360, 20),
+                type: ui.DisplayFeatureType.fold,
+                state: ui.DisplayFeatureState.postureHalfOpened,
+              ),
+            ],
+          ),
+        );
+        addTearDown(media.dispose);
+
+        await tester.pumpWidget(
+          _FoldableTestHost(
+            mediaNotifier: media,
+            child: ReaderScreen(
+              store: store,
+              book: book,
+              player: player,
+              initialAlignment: alignment,
+              pageTurnMode: PageTurnMode.slide,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        final pagerState = tester.state(find.byType(CurlPageView));
+        final deckFinder = find.byKey(
+          const ValueKey<String>('reader-tabletop-audio-deck'),
+        );
+        expect(deckFinder, findsOneWidget);
+        expect(tester.getRect(find.byType(CurlPageView)).bottom, lessThanOrEqualTo(680.0));
+        expect(tester.getRect(deckFinder).top, greaterThanOrEqualTo(700.0));
+
+        // Scoped compact layout is active (40 dp play button, not tall 52 dp).
+        final playFinder = find.descendant(
+          of: deckFinder,
+          matching: find.byTooltip('Play'),
+        );
+        expect(playFinder, findsOneWidget);
+        expect(tester.getRect(playFinder).width, 40.0);
+
+        await tester.ensureVisible(playFinder);
+        await tester.pumpAndSettle();
+        await tester.tap(playFinder.hitTestable());
+        await tester.pumpAndSettle();
+        expect(player.isPlaying, isTrue);
+
+        final fwdFinder = find.descendant(
+          of: deckFinder,
+          matching: find.byTooltip('Forward 15 seconds'),
+        );
+        final beforeSkip = player.position;
+        await tester.tap(fwdFinder.hitTestable());
+        await tester.pumpAndSettle();
+        expect(player.position, beforeSkip + const Duration(seconds: 15));
+
+        final pauseFinder = find.descendant(
+          of: deckFinder,
+          matching: find.byTooltip('Pause'),
+        );
+        await tester.tap(pauseFinder.hitTestable());
+        await tester.pumpAndSettle();
+        expect(player.isPlaying, isFalse);
+        expect(tester.takeException(), isNull);
+
+        // Phase 2: Extreme 2.5x text scale on the same 80 dp lower pane.
+        media.value = const MediaQueryData(
+          size: Size(360, 780),
+          textScaler: TextScaler.linear(2.5),
+          displayFeatures: [
+            ui.DisplayFeature(
+              bounds: Rect.fromLTWH(0, 680, 360, 20),
+              type: ui.DisplayFeatureType.fold,
+              state: ui.DisplayFeatureState.postureHalfOpened,
+            ),
+          ],
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(identical(pagerState, tester.state(find.byType(CurlPageView))), isTrue);
+        expect(tester.getRect(find.byType(CurlPageView)).bottom, lessThanOrEqualTo(680.0));
+        expect(tester.getRect(deckFinder).top, greaterThanOrEqualTo(700.0));
+
+        await tester.ensureVisible(playFinder);
+        await tester.pumpAndSettle();
+        await tester.tap(playFinder.hitTestable());
+        await tester.pumpAndSettle();
+        expect(player.isPlaying, isTrue);
+        expect(tester.takeException(), isNull);
+
+        // Phase 3: Fold tabletop (900x840) with short 180 dp lower pane at 2.0x scale:
+        // scoped _ReaderShellMetrics selects compact layout (40 dp transport) so
+        // controls fit cleanly without clipping.
+        await tester.binding.setSurfaceSize(const Size(900, 840));
+        media.value = const MediaQueryData(
+          size: Size(900, 840),
+          textScaler: TextScaler.linear(2.0),
+          displayFeatures: [
+            ui.DisplayFeature(
+              bounds: Rect.fromLTWH(0, 640, 900, 20),
+              type: ui.DisplayFeatureType.fold,
+              state: ui.DisplayFeatureState.postureHalfOpened,
+            ),
+          ],
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(identical(pagerState, tester.state(find.byType(CurlPageView))), isTrue);
+        expect(tester.getRect(find.byType(CurlPageView)).bottom, lessThanOrEqualTo(640.0));
+        expect(tester.getRect(deckFinder).top, greaterThanOrEqualTo(660.0));
+        expect(tester.getRect(pauseFinder).width, 40.0);
+        await tester.tap(pauseFinder.hitTestable());
+        await tester.pumpAndSettle();
+        expect(player.isPlaying, isFalse);
+
+        await _unmountAndCleanUpReader(
+          tester,
+          storage: storage,
+          store: store,
+          bookId: book.id,
+        );
+      },
+    );
+
+    testWidgets(
+      'L2: tabletop switch-to-audiobook bar scrolls without overflow at 80 dp height and 2.5x text scale',
+      (tester) async {
+        final player = _FakePlayer();
+        addTearDown(player.dispose);
+        final (:book, alignment: _) = _makeTestBook(withAudio: true);
+        var switched = false;
+
+        await tester.binding.setSurfaceSize(const Size(360, 780));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(
+              size: Size(360, 780),
+              textScaler: TextScaler.linear(2.5),
+            ),
+            child: MaterialApp(
+              theme: buildTheme(Brightness.light)
+                  .copyWith(platform: TargetPlatform.android),
+              home: Scaffold(
+                body: ReaderShell(
+                  tabletopFold: const FoldFeature(
+                    bounds: Rect.fromLTWH(0, 680, 360, 20),
+                    type: ui.DisplayFeatureType.fold,
+                    orientation: FoldOrientation.horizontal,
+                    posture: FoldPosture.halfOpened,
+                  ),
+                  pageView: const ColoredBox(color: Color(0xFFF4EFE6)),
+                  tabletopBottomPane: ReaderAudioBar(
+                    player: player,
+                    book: book,
+                    palette: ReaderPalette.paper,
+                    chapterLabel: 'Chapter 1',
+                    readAlongMode: ReadAlongMode.word,
+                    onReadAlongModeChanged: (_) {},
+                    hasAlignment: true,
+                    isAligning: false,
+                    showSwitchToAudioBar: true,
+                    activeBookTitle: 'Another Very Long Audiobook Title',
+                    activeBookPlaying: true,
+                    onSwitchToThisBook: () => switched = true,
+                    onAttach: () {},
+                    onAlign: () {},
+                    onChapters: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        final switchBar = find.byKey(
+          const ValueKey<String>('reader-switch-audio-bar'),
+        );
+        expect(switchBar, findsOneWidget);
+        expect(tester.getRect(switchBar).top, greaterThanOrEqualTo(700.0));
+        await tester.tap(switchBar.hitTestable());
+        await tester.pump();
+        expect(switched, isTrue);
+      },
+    );
+
+    testWidgets(
+      'L3: desktop and tablet non-fold single->spread transitions keep standard even/odd pairing and reading place',
+      (tester) async {
+        final storage = _MemStorage();
+        final store = LibraryStore(storage: storage);
+        final (:book, :alignment) = _makeTestBook(withAudio: false);
+        _registerReaderFixtureTearDown(
+          tester,
+          storage: storage,
+          store: store,
+          bookId: book.id,
+        );
+
+        // 1. Desktop narrow -> wide resize on an even page > 0 (wordsPerPageOverride
+        // ensures deterministic exact global page index 2 -> even).
+        activeReaderSettings.value = const ReaderSettings(size: 14.0);
+        await tester.binding.setSurfaceSize(const Size(500, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final media = ValueNotifier<MediaQueryData>(
+          const MediaQueryData(size: Size(500, 800), displayFeatures: []),
+        );
+        addTearDown(media.dispose);
+
+        await tester.pumpWidget(
+          _FoldableTestHost(
+            mediaNotifier: media,
+            platform: TargetPlatform.linux,
+            child: ReaderScreen(
+              store: store,
+              book: book,
+              initialAlignment: alignment,
+              pageTurnMode: PageTurnMode.none,
+              wordsPerPageOverride: 60,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.widget<CurlPageView>(find.byType(CurlPageView)).spread, isFalse);
+        // Flip forward twice to reach global page 2 (even, > 0).
+        await tester.tapAt(const Offset(480, 400));
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(480, 400));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<CurlPageView>(find.byType(CurlPageView)).controller.page,
+          2,
+        );
+        final desktopPage2Snippet = _visibleParagraphs(tester).first.text.substring(0, 14);
+
+        // Widen desktop window past spread threshold (no folds).
+        await tester.binding.setSurfaceSize(const Size(1600, 900));
+        media.value = const MediaQueryData(size: Size(1600, 900), displayFeatures: []);
+        await tester.pumpAndSettle();
+
+        final desktopCurl = tester.widget<CurlPageView>(find.byType(CurlPageView));
+        expect(desktopCurl.spread, isTrue);
+        expect(
+          desktopCurl.spreadParity,
+          0,
+          reason: 'Desktop resize single->spread must keep standard (even, odd) parity 0',
+        );
+        expect(desktopCurl.controller.page, 2);
+        final desktopLeft = _visibleParagraphs(tester)
+            .where((p) => p.side == LeafSide.left)
+            .toList();
+        expect(
+          desktopLeft.any((p) => p.text.contains(desktopPage2Snippet)),
+          isTrue,
+          reason: 'Even page 2 must stay on the LEFT leaf on desktop widen',
+        );
+
+        // 2. Measured desktop font-size step down (32pt single -> 14pt spread)
+        // and desktop rail collapse on 1600x900 keep parity 0 & reading place
+        // even when the reading anchor lands on an even page > 0.
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+
+        activeReaderSettings.value = const ReaderSettings(size: 32.0);
+        await tester.binding.setSurfaceSize(const Size(1600, 900));
+        media.value = const MediaQueryData(size: Size(1600, 900), displayFeatures: []);
+        await tester.pumpWidget(
+          _FoldableTestHost(
+            mediaNotifier: media,
+            platform: TargetPlatform.linux,
+            child: ReaderScreen(
+              store: store,
+              book: book,
+              initialAlignment: alignment,
+              pageTurnMode: PageTurnMode.none,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<CurlPageView>(find.byType(CurlPageView)).spread, isFalse);
+
+        // Advance deep enough that at 14pt the anchor sits on an even page > 0.
+        for (var i = 0; i < 12; i++) {
+          await tester.tapAt(const Offset(1560, 450));
+          await tester.pumpAndSettle();
+        }
+        final desktopAnchorBeforeFontStep =
+            _visibleParagraphs(tester).first.text.substring(0, 14);
+
+        activeReaderSettings.value = const ReaderSettings(size: 14.0);
+        await tester.pumpAndSettle();
+        final afterFontCurl = tester.widget<CurlPageView>(find.byType(CurlPageView));
+        expect(afterFontCurl.spread, isTrue);
+        expect(
+          afterFontCurl.spreadParity,
+          0,
+          reason: 'Font-size preference step down must keep parity 0',
+        );
+        expect(afterFontCurl.controller.page, greaterThanOrEqualTo(2));
+        expect(afterFontCurl.controller.page.isEven, isTrue);
+        expect(
+          _visibleParagraphs(tester)
+              .any((p) => p.text.contains(desktopAnchorBeforeFontStep)),
+          isTrue,
+          reason: 'Reading place must survive font-size step down to spread',
+        );
+
+        // Desktop rail open (collapses 1600x900 spread to single) -> collapse rail
+        // back to spread on even page 2 keeps parity 0.
+        await tester.tapAt(const Offset(800, 450));
+        await tester.pumpAndSettle();
+        await tester.tap(find.bySemanticsLabel('Contents'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<CurlPageView>(find.byType(CurlPageView)).spread, isFalse);
+        final desktopAnchorBeforeRailClose =
+            _visibleParagraphs(tester).first.text.substring(0, 14);
+
+        await tester.tap(find.byTooltip('Collapse contents'));
+        await tester.pumpAndSettle();
+        final afterDesktopRailCurl =
+            tester.widget<CurlPageView>(find.byType(CurlPageView));
+        expect(afterDesktopRailCurl.spread, isTrue);
+        expect(
+          afterDesktopRailCurl.spreadParity,
+          0,
+          reason: 'Desktop rail collapse must keep standard (even, odd) parity 0',
+        );
+        expect(afterDesktopRailCurl.controller.page.isEven, isTrue);
+        expect(
+          _visibleParagraphs(tester)
+              .any((p) => p.text.contains(desktopAnchorBeforeRailClose)),
+          isTrue,
+        );
+
+        // 3. Tablet 768x1024 (non-compact, no folds): Two pages Auto -> Always
+        // on even page 2 keeps parity 0 and reading place.
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+
+        activeReaderSettings.value = const ReaderSettings(
+          twoPages: ReaderTwoPagesMode.auto,
+        );
+        await tester.binding.setSurfaceSize(const Size(768, 1024));
+        media.value = const MediaQueryData(size: Size(768, 1024), displayFeatures: []);
+        await tester.pumpWidget(
+          _FoldableTestHost(
+            mediaNotifier: media,
+            platform: TargetPlatform.android,
+            child: ReaderScreen(
+              store: store,
+              book: book,
+              initialAlignment: alignment,
+              pageTurnMode: PageTurnMode.none,
+              wordsPerPageOverride: 60,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<CurlPageView>(find.byType(CurlPageView)).spread, isFalse);
+
+        await tester.tapAt(const Offset(740, 500));
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(740, 500));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<CurlPageView>(find.byType(CurlPageView)).controller.page,
+          2,
+        );
+        final tabletPage2Snippet = _visibleParagraphs(tester).first.text.substring(0, 14);
+
+        activeReaderSettings.value = const ReaderSettings(
+          twoPages: ReaderTwoPagesMode.always,
+        );
+        await tester.pumpAndSettle();
+
+        final tabletCurl = tester.widget<CurlPageView>(find.byType(CurlPageView));
+        expect(tabletCurl.spread, isTrue);
+        expect(
+          tabletCurl.spreadParity,
+          0,
+          reason: 'Tablet Two pages Always toggle must keep parity 0',
+        );
+        expect(tabletCurl.controller.page, 2);
+        expect(
+          _visibleParagraphs(tester)
+              .where((p) => p.side == LeafSide.left)
+              .any((p) => p.text.contains(tabletPage2Snippet)),
+          isTrue,
+        );
+
+        await _unmountAndCleanUpReader(
+          tester,
+          storage: storage,
+          store: store,
+          bookId: book.id,
+        );
+      },
+    );
+
+    testWidgets(
+      'L3: unfolded Fold rail/preference/posture transitions keep parity 0 while compact non-fold cover->unfold uses right-leaf pairing',
+      (tester) async {
+        final storage = _MemStorage();
+        final store = LibraryStore(storage: storage);
+        final (:book, :alignment) = _makeTestBook(withAudio: false);
+        _registerReaderFixtureTearDown(
+          tester,
+          storage: storage,
+          store: store,
+          bookId: book.id,
+        );
+
+        const unfoldedFold = MediaQueryData(
+          size: Size(840, 900),
+          displayFeatures: [
+            ui.DisplayFeature(
+              bounds: Rect.fromLTWH(420, 0, 0, 900),
+              type: ui.DisplayFeatureType.fold,
+              state: ui.DisplayFeatureState.postureFlat,
+            ),
+          ],
+        );
+
+        await tester.binding.setSurfaceSize(const Size(840, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final media = ValueNotifier<MediaQueryData>(unfoldedFold);
+        addTearDown(media.dispose);
+
+        await tester.pumpWidget(
+          _FoldableTestHost(
+            mediaNotifier: media,
+            platform: TargetPlatform.android,
+            child: ReaderScreen(
+              store: store,
+              book: book,
+              initialAlignment: alignment,
+              pageTurnMode: PageTurnMode.none,
+              wordsPerPageOverride: 60,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<CurlPageView>(find.byType(CurlPageView)).spread, isTrue);
+        expect(tester.widget<CurlPageView>(find.byType(CurlPageView)).spreadParity, 0);
+
+        // 1. Open Notes/Chapters rail on unfolded Fold (collapses spread to single
+        // beside rail, bodyVerticalFolds empty), advance to even page 2, then close rail.
+        await tester.tapAt(const Offset(630, 450));
+        await tester.pumpAndSettle();
+        await tester.tap(find.bySemanticsLabel('Contents'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<CurlPageView>(find.byType(CurlPageView)).spread, isFalse);
+
+        await tester.tapAt(const Offset(820, 450));
+        await tester.pumpAndSettle();
+        await tester.tapAt(const Offset(820, 450));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<CurlPageView>(find.byType(CurlPageView)).controller.page,
+          2,
+        );
+        final railPage2Snippet = _visibleParagraphs(tester).first.text.substring(0, 14);
+
+        // Collapse rail back to unfolded spread -> must keep parity 0!
+        await tester.tap(find.byTooltip('Collapse contents'));
+        await tester.pumpAndSettle();
+        final afterRailCurl = tester.widget<CurlPageView>(find.byType(CurlPageView));
+        expect(afterRailCurl.spread, isTrue);
+        expect(
+          afterRailCurl.spreadParity,
+          0,
+          reason: 'Collapsing rail on an already-unfolded Fold must keep parity 0',
+        );
+        expect(afterRailCurl.controller.page, 2);
+        expect(
+          _visibleParagraphs(tester)
+              .where((p) => p.side == LeafSide.left)
+              .any((p) => p.text.contains(railPage2Snippet)),
+          isTrue,
+        );
+
+        // 2. Two pages: Never -> Auto while already unfolded keeps parity 0.
+        activeReaderSettings.value = const ReaderSettings(
+          twoPages: ReaderTwoPagesMode.never,
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<CurlPageView>(find.byType(CurlPageView)).spread, isFalse);
+        expect(
+          tester.widget<CurlPageView>(find.byType(CurlPageView)).controller.page,
+          2,
+        );
+        activeReaderSettings.value = const ReaderSettings(
+          twoPages: ReaderTwoPagesMode.auto,
+        );
+        await tester.pumpAndSettle();
+        final afterPrefCurl = tester.widget<CurlPageView>(find.byType(CurlPageView));
+        expect(afterPrefCurl.spread, isTrue);
+        expect(
+          afterPrefCurl.spreadParity,
+          0,
+          reason: 'Two pages Never->Auto while unfolded must keep parity 0',
+        );
+        expect(afterPrefCurl.controller.page, 2);
+
+        // 3. Tabletop (horizontal fold, non-compact) -> vertical fold spread keeps parity 0.
+        await tester.binding.setSurfaceSize(const Size(900, 840));
+        media.value = const MediaQueryData(
+          size: Size(900, 840),
+          displayFeatures: [
+            ui.DisplayFeature(
+              bounds: Rect.fromLTWH(0, 410, 900, 20),
+              type: ui.DisplayFeatureType.fold,
+              state: ui.DisplayFeatureState.postureHalfOpened,
+            ),
+          ],
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<CurlPageView>(find.byType(CurlPageView)).spread, isFalse);
+        expect(
+          tester.widget<CurlPageView>(find.byType(CurlPageView)).controller.page,
+          2,
+        );
+
+        await tester.binding.setSurfaceSize(const Size(840, 900));
+        media.value = unfoldedFold;
+        await tester.pumpAndSettle();
+        final afterTabletopCurl = tester.widget<CurlPageView>(find.byType(CurlPageView));
+        expect(afterTabletopCurl.spread, isTrue);
+        expect(
+          afterTabletopCurl.spreadParity,
+          0,
+          reason: 'Tabletop -> vertical fold spread is not a cover unfold and keeps parity 0',
+        );
+        expect(afterTabletopCurl.controller.page, 2);
+
+        // 4. Unfolded Flip portrait (compact width WITH horizontal fold) rotated
+        // to landscape vertical fold under Two pages Always is NOT a non-fold
+        // cover transition, so it keeps parity 0.
+        activeReaderSettings.value = const ReaderSettings(
+          twoPages: ReaderTwoPagesMode.always,
+        );
+        await tester.binding.setSurfaceSize(const Size(412, 915));
+        media.value = const MediaQueryData(
+          size: Size(412, 915),
+          displayFeatures: [
+            ui.DisplayFeature(
+              bounds: Rect.fromLTWH(0, 457, 412, 0),
+              type: ui.DisplayFeatureType.fold,
+              state: ui.DisplayFeatureState.postureFlat,
+            ),
+          ],
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<CurlPageView>(find.byType(CurlPageView)).spread, isFalse);
+        expect(
+          tester.widget<CurlPageView>(find.byType(CurlPageView)).controller.page,
+          2,
+        );
+
+        await tester.binding.setSurfaceSize(const Size(915, 412));
+        media.value = const MediaQueryData(
+          size: Size(915, 412),
+          displayFeatures: [
+            ui.DisplayFeature(
+              bounds: Rect.fromLTWH(457, 0, 0, 412),
+              type: ui.DisplayFeatureType.fold,
+              state: ui.DisplayFeatureState.postureFlat,
+            ),
+          ],
+        );
+        await tester.pumpAndSettle();
+        final afterFlipRotateCurl =
+            tester.widget<CurlPageView>(find.byType(CurlPageView));
+        expect(afterFlipRotateCurl.spread, isTrue);
+        expect(
+          afterFlipRotateCurl.spreadParity,
+          0,
+          reason: 'Rotating an already-unfolded Flip (with horizontal fold) must keep parity 0',
+        );
+        expect(afterFlipRotateCurl.controller.page, 2);
+
+        // 5. Actual compact non-fold cover (360x380) -> unfold (840x900 vertical fold)
+        // on even page 2 DOES activate right-leaf pairing (parity 1 -> spread (1, 2)).
+        activeReaderSettings.value = const ReaderSettings();
+        await tester.binding.setSurfaceSize(const Size(360, 380));
+        media.value = const MediaQueryData(size: Size(360, 380), displayFeatures: []);
+        await tester.pumpAndSettle();
+        expect(tester.widget<CurlPageView>(find.byType(CurlPageView)).spread, isFalse);
+        expect(
+          tester.widget<CurlPageView>(find.byType(CurlPageView)).controller.page,
+          2,
+        );
+        final coverPage2Snippet = _visibleParagraphs(tester).first.text.substring(0, 14);
+
+        await tester.binding.setSurfaceSize(const Size(840, 900));
+        media.value = unfoldedFold;
+        await tester.pumpAndSettle();
+        final afterUnfoldCurl = tester.widget<CurlPageView>(find.byType(CurlPageView));
+        expect(afterUnfoldCurl.spread, isTrue);
+        expect(
+          afterUnfoldCurl.spreadParity,
+          1,
+          reason: 'Actual compact non-fold cover -> vertically folding spread on even page 2 must use parity 1',
+        );
+        expect(afterUnfoldCurl.controller.page, 1);
+        expect(
+          _visibleParagraphs(tester)
+              .where((p) => p.side == LeafSide.right)
+              .any((p) => p.text.contains(coverPage2Snippet)),
+          isTrue,
+          reason: 'Cover page 2 must land on the RIGHT leaf on unfold',
+        );
+
+        await _unmountAndCleanUpReader(
+          tester,
+          storage: storage,
+          store: store,
+          bookId: book.id,
+        );
+      },
+    );
   });
 
   // --- Opening-chapters-reveals-active-chapter tests ---

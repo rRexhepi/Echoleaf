@@ -287,9 +287,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   // Two-page spread (iPad-landscape parity, `.mid` spineLocation on iOS).
   // `_spreadParity` is `0` for standard `(0,1),(2,3)...` spreads and `1` when
-  // unfolding places an even cover-screen page on the right leaf `(p-1, p)`.
+  // unfolding from a compact non-fold cover onto a vertically folding spread
+  // places an even cover-screen page on the right leaf `(p-1, p)`.
   bool _spreadMode = false;
   int _spreadParity = 0;
+  bool _wasCompactNonFoldCover = false;
 
   // Lightweight cached average glyph advance width used by `build` when
   // resolving fold-shell layout synchronously before `LayoutBuilder` runs.
@@ -1750,6 +1752,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     required ReaderSettings settings,
     bool isTabletop = false,
     List<FoldFeature> verticalFolds = const [],
+    bool hasWindowFolds = false,
   }) {
     final resyncFromScroll = !settings.scroll && _needsPageSyncFromScroll;
     if (resyncFromScroll) {
@@ -1775,6 +1778,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
         !annotationsChanged &&
         !resyncFromScroll &&
         _activeMetrics != null) {
+      _wasCompactNonFoldCover =
+          compact && !hasWindowFolds && verticalFolds.isEmpty && !_spreadMode;
       return;
     }
 
@@ -1784,6 +1789,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final prevMetrics = _activeMetrics;
     final wasUninitialized = prevMetrics == null;
     final wasSpread = _spreadMode;
+    final wasCompactNonFoldCover = _wasCompactNonFoldCover;
     final _ReaderPageMetrics metrics;
     final bool metricsChanged;
     if (inputsChanged || prevMetrics == null) {
@@ -1800,12 +1806,21 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final foldChanged =
         prevMetrics != null &&
         !listEquals(prevMetrics.verticalFolds, verticalFolds);
+    final unfoldFromCompactCover =
+        !wasUninitialized &&
+        !wasSpread &&
+        wantsSpread &&
+        verticalFolds.isNotEmpty &&
+        wasCompactNonFoldCover;
+    final isCompactNonFoldCover =
+        compact && !hasWindowFolds && verticalFolds.isEmpty && !wantsSpread;
 
     if (!_useMeasuredPagination) {
       if (!settings.scroll && !wasUninitialized && (spreadChanged || foldChanged)) {
         _syncAnchorToSpokenWord(collapsingSpread: collapsingSpread);
       }
       _activeMetrics = metrics;
+      _wasCompactNonFoldCover = isCompactNonFoldCover;
       if (settings.scroll) {
         _needsPageSyncFromScroll = true;
         return;
@@ -1822,7 +1837,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         final globalIdx = _totalPages == 0
             ? 0
             : _globalIndex(_segmentIndex, _pageInChapter);
-        if (!wasUninitialized && !wasSpread && wantsSpread && globalIdx > 0) {
+        if (unfoldFromCompactCover && globalIdx > 0) {
           _spreadParity = globalIdx.isEven ? 1 : 0;
         } else {
           _spreadParity = 0;
@@ -1854,6 +1869,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         !metricsChanged &&
         !notesChanged &&
         !resyncFromScroll) {
+      _wasCompactNonFoldCover = isCompactNonFoldCover;
       return;
     }
 
@@ -1863,6 +1879,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
     _spreadMode = wantsSpread;
     _activeMetrics = metrics;
+    _wasCompactNonFoldCover = isCompactNonFoldCover;
 
     if (metricsChanged) {
       _resetSegmentState();
@@ -1913,11 +1930,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
 
     final targetGlobal = _globalIndex(_segmentIndex, _pageInChapter);
-    if (!wasUninitialized && !wasSpread && wantsSpread && targetGlobal > 0) {
-      // Part D: unfolding places the cover/single-screen page on the RIGHT
-      // leaf with the previous page on the LEFT.
+    if (unfoldFromCompactCover && targetGlobal > 0) {
+      // Part D: unfolding from a compact non-fold cover onto a vertically
+      // folding spread places the cover page on the RIGHT leaf with the
+      // previous page on the LEFT.
       _spreadParity = targetGlobal.isEven ? 1 : 0;
-    } else if (!wantsSpread || wasUninitialized) {
+    } else if (!wantsSpread ||
+        wasUninitialized ||
+        spreadChanged ||
+        targetGlobal == 0) {
       _spreadParity = 0;
     }
     final targetAnchor = _alignSpreadPage(targetGlobal);
@@ -3016,7 +3037,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
           color: readerSurfaceChrome(palette),
           border: Border(top: BorderSide(color: palette.line, width: 0.5)),
         ),
-        child: Center(child: audioPanel),
+        child: Center(
+          child: SingleChildScrollView(
+            physics: const ClampingScrollPhysics(),
+            child: audioPanel,
+          ),
+        ),
       );
     }
     return Container(
@@ -3639,6 +3665,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                             pageView: _readerPageView(
                               isTabletop: isActiveTabletop,
                               verticalFolds: bodyVerticalFolds,
+                              hasWindowFolds: windowMetrics.hasFolds,
                             ),
                             progressFooter: _buildReaderProgress(
                               verticalFolds: bodyVerticalFolds,
@@ -4004,6 +4031,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Widget _readerPageView({
     bool isTabletop = false,
     List<FoldFeature> verticalFolds = const [],
+    bool hasWindowFolds = false,
   }) {
     final settings = activeReaderSettings.value;
     final palette = settings.resolvePalette(
@@ -4035,6 +4063,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           settings: settings,
           isTabletop: isTabletop,
           verticalFolds: verticalFolds,
+          hasWindowFolds: hasWindowFolds,
         );
         final activeSpread = _spreadMode;
         final Widget readingBody = settings.scroll && _activeMetrics != null

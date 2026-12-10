@@ -384,6 +384,9 @@ class ReaderShell extends StatelessWidget {
                   (candidate != null && _tabletopFits(candidate, maxHeight))
                   ? candidate
                   : null;
+              final tabletopBottomHeight = activeTabletop != null
+                  ? math.max(0.0, maxHeight - activeTabletop.bounds.bottom)
+                  : 0.0;
               final activeOccludingHinge =
                   (activeTabletop == null &&
                       occludingHorizontalHinge != null &&
@@ -485,12 +488,15 @@ class ReaderShell extends StatelessWidget {
                         ),
                       SizedBox(
                         key: _kTabletopBottomPaneKey,
-                        height: math.max(
-                          0.0,
-                          maxHeight - activeTabletop.bounds.bottom,
-                        ),
+                        height: tabletopBottomHeight,
                         width: double.infinity,
-                        child: tabletopBottomPane ?? audioBar ?? const SizedBox.shrink(),
+                        child: _ReaderShellMetrics(
+                          viewportHeight: tabletopBottomHeight,
+                          child:
+                              tabletopBottomPane ??
+                              audioBar ??
+                              const SizedBox.shrink(),
+                        ),
                       ),
                     ] else if (activeOccludingHinge != null) ...[
                       SizedBox(
