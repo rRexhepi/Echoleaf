@@ -298,6 +298,9 @@ final class DuoCoverLifecycleTests: XCTestCase {
             fixture.fullScreen = fullScreen
             fixture.refresh()
         }
+        fixture.setFullyOpen(false)
+        fixture.setFullyOpen(true)
+        XCTAssertTrue(fixture.cover.policy.isSceneActive)
         XCTAssertEqual(fixture.camera.stops, [first])
         XCTAssertEqual(fixture.camera.starts, [first])
         XCTAssertTrue(fixture.cover.isEnabled)
@@ -338,11 +341,8 @@ final class DuoCoverLifecycleTests: XCTestCase {
         XCTAssertTrue(fixture.cover.isEnabled)
         XCTAssertEqual(fixture.camera.stops, [first, second])
 
-        for fullScreen in [false, true] {
-            fixture.fullScreen = fullScreen
-            fixture.refresh()
-            fixture.cover.accessoryAvailabilityChanged(true, registration: second)
-        }
+        fixture.refresh()
+        fixture.cover.accessoryAvailabilityChanged(true, registration: second)
         XCTAssertTrue(fixture.cover.policy.systemRejectedAccessory)
         XCTAssertEqual(fixture.camera.starts, [first, second])
         XCTAssertTrue(fixture.cover.accessoryRegistrations.isEmpty)
@@ -381,17 +381,79 @@ final class DuoCoverLifecycleTests: XCTestCase {
 
             fixture.cover.accessoryEnabledChanged(false, registration: run)
             fixture.cover.accessoryAvailabilityChanged(true, registration: run)
-            fixture.fullScreen = false
-            fixture.refresh()
-            fixture.fullScreen = true
             fixture.refresh()
             XCTAssertEqual(fixture.camera.starts, [run])
             XCTAssertEqual(fixture.camera.stops, [run])
 
             fixture.activation = .foregroundInactive
             fixture.refresh()
+            XCTAssertTrue(fixture.cover.policy.systemRejectedAccessory)
+            XCTAssertEqual(fixture.camera.starts, [run])
             fixture.activation = .foregroundActive
             fixture.refresh()
+            XCTAssertFalse(fixture.cover.policy.systemRejectedAccessory)
+            XCTAssertEqual(fixture.camera.starts.count, 2)
+        }
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testRefoldRetriesRejectedAccessoryInTheSameActiveScene() async throws {
+        let fixture = Fixture(authorized: true, savedConsent: true)
+        let first = try XCTUnwrap(fixture.camera.starts.first)
+        fixture.cover.captureEvent(.started, run: first)
+        fixture.cover.accessoryEnabledChanged(false, registration: first)
+        XCTAssertTrue(fixture.cover.policy.systemRejectedAccessory)
+        XCTAssertTrue(fixture.cover.policy.isSceneActive)
+        XCTAssertEqual(fixture.camera.stops, [first])
+
+        fixture.setFullyOpen(false)
+        XCTAssertTrue(fixture.cover.policy.isSceneActive)
+        XCTAssertFalse(fixture.cover.policy.isFullScreenOnOpenDuo)
+        XCTAssertFalse(fixture.cover.policy.systemRejectedAccessory)
+        XCTAssertEqual(fixture.camera.starts, [first])
+
+        fixture.setFullyOpen(true)
+        XCTAssertTrue(fixture.cover.policy.isSceneActive)
+        XCTAssertTrue(fixture.cover.policy.isFullScreenOnOpenDuo)
+        XCTAssertFalse(fixture.cover.policy.systemRejectedAccessory)
+        XCTAssertEqual(fixture.camera.starts.count, 2)
+        let second = try XCTUnwrap(fixture.camera.starts.last)
+        XCTAssertNotEqual(first, second)
+        fixture.cover.captureEvent(.started, run: second)
+        XCTAssertEqual(fixture.cover.accessoryRegistrations, [second])
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testRefoldRestoresEnableActionAfterRejectionAndPowerRecovery() async throws {
+        for restriction in [DuoCoverPolicy.PowerRestriction.lowPower, .thermal] {
+            let fixture = Fixture(authorized: true, savedConsent: true)
+            let first = try XCTUnwrap(fixture.camera.starts.first)
+            fixture.cover.captureEvent(.started, run: first)
+            fixture.cover.accessoryEnabledChanged(false, registration: first)
+            XCTAssertTrue(fixture.cover.policy.systemRejectedAccessory)
+
+            fixture.powerRestriction = restriction
+            fixture.refresh()
+            XCTAssertFalse(fixture.cover.isEnabled)
+            XCTAssertFalse(fixture.savedConsent)
+
+            fixture.powerRestriction = nil
+            fixture.refresh()
+            XCTAssertTrue(fixture.cover.policy.systemRejectedAccessory)
+            XCTAssertEqual(fixture.cover.policy.enableAction, .ignore)
+
+            fixture.setFullyOpen(false)
+            fixture.setFullyOpen(true)
+            XCTAssertTrue(fixture.cover.policy.isSceneActive)
+            XCTAssertFalse(fixture.cover.policy.systemRejectedAccessory)
+            XCTAssertEqual(fixture.cover.policy.enableAction, .enable)
+            XCTAssertFalse(fixture.cover.isEnabled)
+            XCTAssertEqual(fixture.camera.starts, [first])
+
+            fixture.cover.setEnabled(true)
+            XCTAssertTrue(fixture.cover.isEnabled)
             XCTAssertEqual(fixture.camera.starts.count, 2)
         }
     }
@@ -553,8 +615,14 @@ private final class Fixture: DuoCoverWindowProbe {
         authorization = authorized ? .authorized : .undetermined
         UserDefaults(suiteName: suite)?.set(savedConsent, forKey: Self.preferenceKey)
         cover.setBook(Book(title: "Test Book", author: "Test Author"))
-        cover.hingeChanged(DuoHingeSnapshot(isAvailable: true, isFullyOpen: true, suggestsTent: false, angle: 180))
+        setFullyOpen(true)
         cover.scenePhaseChanged(.active)
+    }
+
+    func setFullyOpen(_ fullyOpen: Bool) {
+        cover.hingeChanged(DuoHingeSnapshot(
+            isAvailable: true, isFullyOpen: fullyOpen, suggestsTent: false, angle: fullyOpen ? 180 : 0
+        ))
     }
 
     func refresh() { cover.refresh() }
