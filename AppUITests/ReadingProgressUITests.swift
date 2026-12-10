@@ -77,7 +77,15 @@ final class ReadingProgressUITests: XCTestCase {
         var secondsA = 0
         if playing {
             showControls()
-            app.buttons["Play"].firstMatch.tap()
+            // The hidden floating player also exposes a Play button to XCTest.
+            let play = try XCTUnwrap(app.buttons.matching(identifier: "Play")
+                .allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled })
+            play.tap()
+            let pause = NSPredicate { _, _ in
+                self.app.buttons.matching(identifier: "Pause").allElementsBoundByIndex.contains(where: \.isHittable)
+            }
+            XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: pause, object: nil)], timeout: 5),
+                           .completed, "Play should switch to Pause")
             let playingPosition = NSPredicate { _, _ in (self.audioSeconds() ?? 0) >= 2 }
             let moved = XCTNSPredicateExpectation(predicate: playingPosition, object: nil)
             XCTAssertEqual(XCTWaiter().wait(for: [moved], timeout: 8), .completed)
