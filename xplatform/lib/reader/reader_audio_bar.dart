@@ -470,6 +470,7 @@ class _ReaderFloatingAudioControlState
                       Semantics(
                         button: true,
                         label: 'Show audio controls',
+                        onTap: widget.onExpand,
                         excludeSemantics: true,
                         child: Tooltip(
                           message: 'Show audio controls',
@@ -525,7 +526,9 @@ class _FloatingSkipBtn extends StatelessWidget {
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
+      enabled: onTap != null,
       label: tooltip,
+      onTap: onTap,
       excludeSemantics: true,
       child: Tooltip(
         message: tooltip,
@@ -819,6 +822,7 @@ class _AttachAudiobookBar extends StatelessWidget {
                   Semantics(
                     button: true,
                     label: 'Attach audiobook',
+                    onTap: onTap,
                     excludeSemantics: true,
                     child: Material(
                       color: palette.accent,
@@ -1238,9 +1242,12 @@ class _CirclePlayBtn extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final label = player.isPlaying ? 'Pause' : 'Play';
+    final onTap = player.isReady ? (onPressed ?? player.togglePlay) : null;
     return Semantics(
       button: true,
+      enabled: onTap != null,
       label: label,
+      onTap: onTap,
       excludeSemantics: true,
       child: Tooltip(
         message: label,
@@ -1249,7 +1256,7 @@ class _CirclePlayBtn extends StatelessWidget {
           shape: const CircleBorder(),
           child: InkWell(
             customBorder: const CircleBorder(),
-            onTap: player.isReady ? (onPressed ?? player.togglePlay) : null,
+            onTap: onTap,
             child: SizedBox(
               width: diameter,
               height: diameter,
@@ -1287,7 +1294,9 @@ class _PanelSkipBtn extends StatelessWidget {
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
+      enabled: onTap != null,
       label: tooltip,
+      onTap: onTap,
       excludeSemantics: true,
       child: Tooltip(
         message: tooltip,
@@ -1606,16 +1615,19 @@ class _AlignChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final onPressed = isAligning ? null : onTap;
     return Semantics(
       button: true,
+      enabled: onPressed != null,
       label: isAligning ? 'Aligning audio' : 'Align audio with text',
+      onTap: onPressed,
       excludeSemantics: true,
       child: Material(
         color: Colors.transparent,
         borderRadius: BorderRadius.circular(16),
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          onTap: isAligning ? null : onTap,
+          onTap: onPressed,
           child: _PanelChipSurface(
             label: isAligning ? 'Aligning…' : 'Align',
             palette: palette,

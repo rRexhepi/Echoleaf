@@ -77,6 +77,11 @@ class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
     notifyListeners();
   }
 
+  void setReady(bool ready) {
+    _ready = ready;
+    notifyListeners();
+  }
+
   void setPosition(Duration d) {
     _position = d;
     notifyListeners();
@@ -252,6 +257,54 @@ Future<void> _tapPageSurface(WidgetTester tester) async {
   // floating audio pill at bottom, and bottom progress footer).
   await tester.tapAt(Offset(pageRect.center.dx, pageRect.top + 8));
   await tester.pump();
+}
+
+SemanticsFinder _audioButton(String label) => find.semantics.byPredicate(
+  (node) =>
+      node.label == label && node.getSemanticsData().flagsCollection.isButton,
+);
+
+void _expectAudioButton(String label, {bool hasTap = true}) {
+  final nodes = _audioButton(label).evaluate();
+  expect(nodes, hasLength(1), reason: label);
+  expect(
+    nodes.single.getSemanticsData().hasAction(SemanticsAction.tap),
+    hasTap,
+    reason: label,
+  );
+}
+
+Future<void> _tapAudioButton(WidgetTester tester, String label) async {
+  _expectAudioButton(label);
+  tester.semantics.tap(_audioButton(label));
+  await tester.pump();
+}
+
+Future<void> _pumpAudioReader(WidgetTester tester, _FakePlayer player) async {
+  await tester.binding.setSurfaceSize(const Size(412, 915));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  final storage = _InMemoryStorage();
+  final book = _makeBook();
+  await storage.save(book);
+  final store = LibraryStore(storage: storage);
+  await store.load();
+  addTearDown(() {
+    store.dispose();
+    storage.cleanUp();
+  });
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: buildTheme(Brightness.light),
+      home: ReaderScreen(
+        store: store,
+        book: book,
+        player: player,
+        pageTurnMode: PageTurnMode.none,
+        wordsPerPageOverride: 100,
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -527,6 +580,183 @@ void main() {
       );
       await tester.pump();
       expect(find.byTooltip('Show audio controls'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'floating and expanded transport buttons run playback actions through semantics',
+    (tester) async {
+      final player = _FakePlayer();
+      addTearDown(player.dispose);
+      await _pumpAudioReader(tester, player);
+      player.setPlaying(true);
+      await tester.pump();
+
+      const back = 'Back 15 seconds';
+      const forward = 'Forward 15 seconds';
+      player.setReady(false);
+      await tester.pump();
+      for (final label in [back, 'Pause', forward]) {
+        _expectAudioButton(label, hasTap: false);
+      }
+      _expectAudioButton('Show audio controls');
+      player.setReady(true);
+      await tester.pump();
+
+      final position = player.position;
+      const skip = Duration(seconds: 15);
+      await _tapAudioButton(tester, back);
+      expect(player.position, position - skip);
+      await _tapAudioButton(tester, forward);
+      expect(player.position, position);
+      await _tapAudioButton(tester, 'Pause');
+      expect(player.isPlaying, isFalse);
+      await _tapAudioButton(tester, 'Play');
+      expect(player.isPlaying, isTrue);
+      await _tapAudioButton(tester, 'Show audio controls');
+      expect(find.byType(ReaderAudioBar), findsOneWidget);
+      expect(find.semantics.byLabel('Show audio controls').evaluate(), isEmpty);
+
+      await _tapAudioButton(tester, forward);
+      expect(player.position, position + skip);
+      await _tapAudioButton(tester, back);
+      expect(player.position, position);
+      await _tapAudioButton(tester, 'Pause');
+      expect(player.isPlaying, isFalse);
+      await _tapAudioButton(tester, 'Play');
+      expect(player.isPlaying, isTrue);
+
+      player.setReady(false);
+      await tester.pump();
+      for (final label in [back, 'Pause', forward]) {
+        _expectAudioButton(label, hasTap: false);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'expanded player chips, attach and switch activate through their labeled semantics',
+    (tester) async {
+      final player = _FakePlayer();
+      addTearDown(player.dispose);
+      final book = _makeBook();
+      var readAlongMode = ReadAlongMode.sentence;
+      var attachments = 0;
+      var alignments = 0;
+      var chapterRequests = 0;
+      var bedsideRequests = 0;
+      var switches = 0;
+
+      Future<void> pumpPanel(
+        StoredBook book, {
+        bool hasAlignment = true,
+        bool isAligning = false,
+        bool showSwitch = false,
+        VoidCallback? onSwitch,
+      }) => tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: ReaderAudioBar(
+                player: player,
+                book: book,
+                palette: ReaderPalette.paper,
+                chapterLabel: 'Chapter 1',
+                readAlongMode: readAlongMode,
+                onReadAlongModeChanged: (mode) => readAlongMode = mode,
+                hasAlignment: hasAlignment,
+                isAligning: isAligning,
+                showSwitchToAudioBar: showSwitch,
+                activeBookTitle: 'Other book',
+                activeBookPlaying: true,
+                onSwitchToThisBook: onSwitch,
+                onAttach: () => attachments++,
+                onAlign: () => alignments++,
+                onChapters: () => chapterRequests++,
+                onBedside: () => bedsideRequests++,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await pumpPanel(book);
+      await _tapAudioButton(tester, 'Chapters');
+      expect(chapterRequests, 1);
+      await _tapAudioButton(tester, 'Bedside');
+      expect(bedsideRequests, 1);
+
+      await _tapAudioButton(tester, 'Playback speed 1×');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('1.25×'));
+      await tester.pumpAndSettle();
+      expect(player.rate, 1.25);
+
+      await _tapAudioButton(tester, 'Sleep timer Sleep');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('15 min'));
+      await tester.pumpAndSettle();
+      expect(player.sleepRemaining, const Duration(minutes: 15));
+
+      await _tapAudioButton(tester, 'Read-along highlight Sentence');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Word'));
+      await tester.pumpAndSettle();
+      expect(readAlongMode, ReadAlongMode.word);
+
+      await pumpPanel(book, hasAlignment: false);
+      await _tapAudioButton(tester, 'Align audio with text');
+      expect(alignments, 1);
+      await pumpPanel(book, hasAlignment: false, isAligning: true);
+      _expectAudioButton('Aligning audio', hasTap: false);
+
+      await pumpPanel(_makeBook(withAudio: false));
+      await _tapAudioButton(tester, 'Attach audiobook');
+      expect(attachments, 1);
+
+      await pumpPanel(book, showSwitch: true, onSwitch: () => switches++);
+      await _tapAudioButton(tester, 'Play this audiobook');
+      expect(switches, 1);
+      await pumpPanel(book, showSwitch: true);
+      _expectAudioButton('Play this audiobook', hasTap: false);
+    },
+  );
+
+  testWidgets(
+    'Enter activates a focused floating button and Space turns the focused reader page',
+    (tester) async {
+      final player = _FakePlayer();
+      addTearDown(player.dispose);
+      await _pumpAudioReader(tester, player);
+      final readerFocus = Focus.of(tester.element(find.byType(ReaderShell)));
+      player.setPlaying(true);
+      await tester.pump();
+
+      final pauseFocus = Focus.of(tester.element(find.byIcon(Icons.pause)));
+      pauseFocus.requestFocus();
+      await tester.pump();
+      expect(pauseFocus.hasPrimaryFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(player.isPlaying, isFalse);
+      expect(find.byTooltip('Play'), findsOneWidget);
+
+      readerFocus.requestFocus();
+      await tester.pump();
+      expect(readerFocus.hasPrimaryFocus, isTrue);
+      final controller = tester
+          .widget<CurlPageView>(find.byType(CurlPageView))
+          .controller;
+      final page = controller.effectivePage;
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(controller.effectivePage, page + 1);
+      expect(player.isPlaying, isFalse);
 
       await tester.pumpWidget(const SizedBox.shrink());
     },
