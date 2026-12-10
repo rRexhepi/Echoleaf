@@ -303,8 +303,12 @@ final class ReaderLayoutTests: XCTestCase {
             _ = options.waitForExistence(timeout: 2)
         }
         XCTAssertTrue(options.isHittable)
-        let switchAudio = app.buttons["Play this audiobook"]
-        if switchAudio.exists { switchAudio.tap() }
+        // The measured, hidden switch bar can appear in XCTest alongside the player.
+        if !app.buttons["Sleep timer"].exists,
+           let switchAudio = app.buttons.matching(identifier: "Play this audiobook")
+            .allElementsBoundByIndex.first(where: \.isHittable) {
+            switchAudio.tap()
+        }
     }
 
     /// Returns every button labelled with the note, adding the note on first use.
