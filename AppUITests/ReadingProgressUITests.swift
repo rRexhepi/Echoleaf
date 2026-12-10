@@ -26,7 +26,13 @@ final class ReadingProgressUITests: XCTestCase {
         open(a)
         openLaterChapter()
         let chapterStart = showPageNumber()
-        let page = app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.69))
+        // Start the drag in the text when the expanded player overlaps the page.
+        let viewport = app.frame
+        let scrubber = audioScrubber
+        let dragStart = scrubber.isHittable
+            ? min(0.69, (scrubber.frame.minY - viewport.minY - 24) / viewport.height)
+            : 0.69
+        let page = app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: dragStart))
         let above = app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.27))
         // One drag moves less than a screen. How far past it depends on
         // momentum, so keep going until the page number changes.
@@ -186,8 +192,12 @@ final class ReadingProgressUITests: XCTestCase {
         label.split(separator: " ").prefix(2).joined(separator: " ")
     }
 
+    private var audioScrubber: XCUIElement {
+        app.descendants(matching: .any)["Audiobook position"].firstMatch
+    }
+
     private func audioSeconds() -> Int? {
-        let scrubber = app.descendants(matching: .any)["Audiobook position"].firstMatch
+        let scrubber = audioScrubber
         guard scrubber.exists, let value = scrubber.value as? String, let time = value.split(separator: " ").first else { return nil }
         let parts = time.split(separator: ":").compactMap { Int($0) }
         return parts.isEmpty ? nil : parts.reduce(0) { $0 * 60 + $1 }
