@@ -2909,6 +2909,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return showAppDialog<String>(
       context: context,
       maxWidth: kAppModalDialogMaxWidth,
+      preferBottomOnHorizontalFold: false,
       builder: (_) => Theme(
         data: readerTheme,
         child: _NotePromptDialog(initial: initial, palette: palette),

@@ -153,11 +153,13 @@ class _MobileHeader extends StatelessWidget {
       color: colors.canvas,
       child: SizedBox(
         height: 44,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
+        child: ViewportOriginLayoutBuilder(
+          fallbackOrigin: (_, _) =>
+              Offset(media.viewPadding.left, media.viewPadding.top),
+          builder: (context, constraints, localOrigin) {
             final localFolds = projectFoldsToLocal(
               metrics.verticalFolds,
-              localOrigin: Offset(media.padding.left, media.padding.top),
+              localOrigin: localOrigin,
               localSize: constraints.biggest,
             );
             final leadingReserved = 8.0 + (leading != null ? 44.0 : 4.0);

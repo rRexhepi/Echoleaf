@@ -62,8 +62,6 @@ Future<void> showReaderSettingsSheet(
     );
   }
 
-  final subScreen = resolveAppModalSubScreen(context);
-  final shiftedBelowHorizontalFold = subScreen.top > 0;
   return showAppGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
@@ -71,15 +69,19 @@ Future<void> showReaderSettingsSheet(
     barrierColor: const Color.fromRGBO(0, 0, 0, 0.14),
     transitionDuration: const Duration(milliseconds: 160),
     pageBuilder: (dialogContext, animation, secondaryAnimation) {
-      final media = MediaQuery.of(dialogContext);
-      final topInset = media.padding.top;
-      final bottomInset = media.padding.bottom;
-      final topOffset = shiftedBelowHorizontalFold ? 12.0 : topInset + 56.0;
       return SafeArea(
         top: false,
         bottom: false,
         child: LayoutBuilder(
           builder: (layoutContext, constraints) {
+            final media = MediaQuery.of(layoutContext);
+            final subScreen = appModalSubScreenOf(layoutContext);
+            final shiftedBelowHorizontalFold = subScreen.top > 0;
+            final topInset = media.padding.top;
+            final bottomInset = media.padding.bottom;
+            final topOffset = shiftedBelowHorizontalFold
+                ? 12.0
+                : topInset + 56.0;
             final availWidth = constraints.hasBoundedWidth
                 ? constraints.maxWidth
                 : media.size.width;

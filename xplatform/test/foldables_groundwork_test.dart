@@ -152,6 +152,22 @@ ui.DisplayFeature _horizontalTabletopFold(Size size, {double thickness = 0}) {
   );
 }
 
+ui.DisplayFeature _horizontalFlatFold(Size size, {double thickness = 0}) {
+  final midY = size.height / 2;
+  return ui.DisplayFeature(
+    bounds: Rect.fromLTRB(
+      0,
+      midY - thickness / 2,
+      size.width,
+      midY + thickness / 2,
+    ),
+    type: thickness > 0
+        ? ui.DisplayFeatureType.hinge
+        : ui.DisplayFeatureType.fold,
+    state: ui.DisplayFeatureState.postureFlat,
+  );
+}
+
 ui.DisplayFeature _verticalFoldAt(
   Size size,
   double x, {
@@ -184,11 +200,16 @@ Widget _foldTestApp({
   required Size size,
   List<ui.DisplayFeature> displayFeatures = const [],
   TextScaler textScaler = TextScaler.noScaling,
+  EdgeInsets padding = EdgeInsets.zero,
+  EdgeInsets viewInsets = EdgeInsets.zero,
   required Widget home,
 }) {
   return MediaQuery(
     data: MediaQueryData(
       size: size,
+      padding: padding,
+      viewPadding: padding,
+      viewInsets: viewInsets,
       displayFeatures: displayFeatures,
       textScaler: textScaler,
     ),
@@ -367,7 +388,8 @@ void main() {
         Navigator.of(hostContext).pop();
         await tester.pumpAndSettle();
 
-        // 5. Material RGB color dialog -> below fold, <= 420 wide.
+        // 5. Material RGB color dialog (text-entry hex field) -> above fold so
+        //    it stays clear of the soft keyboard in tabletop, <= 420 wide.
         unawaited(
           showMaterialRgbColorDialog(
             hostContext,
@@ -380,7 +402,7 @@ void main() {
         final colorRect = tester.getRect(
           find.byKey(const ValueKey<String>('custom_color_picker_dialog')),
         );
-        expect(colorRect.top, greaterThanOrEqualTo(tabletopFold.bounds.bottom));
+        expect(colorRect.bottom, lessThanOrEqualTo(tabletopFold.bounds.top + 0.5));
         expect(colorRect.width, lessThanOrEqualTo(420.5));
         Navigator.of(hostContext).pop();
         await tester.pumpAndSettle();
@@ -1523,6 +1545,917 @@ void main() {
               .left,
           greaterThanOrEqualTo(200.0),
         );
+      },
+    );
+  });
+
+  group('Brief 37 adaptive follow-ups (keyboard, live offsets, SafeArea, state)', () {
+    testWidgets(
+      'open text-entry modal keeps draft, selection, and focus through flat horizontal fold, keyboard insets, tabletop, book posture, and cover',
+      (tester) async {
+        const landscape = Size(900, 840);
+        const portrait = Size(840, 900);
+        const cover = Size(360, 380);
+        final flatHorizontal = MediaQueryData(
+          size: landscape,
+          displayFeatures: [_horizontalFlatFold(landscape)],
+        );
+        final media = ValueNotifier<MediaQueryData>(flatHorizontal);
+        addTearDown(media.dispose);
+        addTearDown(tester.view.reset);
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = landscape;
+
+        late Future<String?> result;
+        await tester.pumpWidget(
+          ValueListenableBuilder<MediaQueryData>(
+            valueListenable: media,
+            builder: (_, data, _) => _foldTestApp(
+              size: data.size,
+              displayFeatures: data.displayFeatures,
+              viewInsets: data.viewInsets,
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) => TextButton(
+                    onPressed: () {
+                      result = showAppDialog<String>(
+                        context: context,
+                        preferBottomOnHorizontalFold: false,
+                        builder: (_) => const _FoldDraftDialog(),
+                      );
+                    },
+                    child: const Text('Open draft'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open draft'));
+        await tester.pumpAndSettle();
+
+        final field = find.byType(TextField);
+        const draft = 'Tabletop draft with keyboard active';
+        const selection = TextSelection(baseOffset: 3, extentOffset: 11);
+        await tester.enterText(field, draft);
+        final initial = tester.widget<TextField>(field);
+        initial.controller!.selection = selection;
+        await tester.pump();
+        expect(initial.focusNode!.hasFocus, isTrue);
+
+        final transitions = <MediaQueryData>[
+          // Keyboard opens on flat horizontal fold (pane drops to full window).
+          MediaQueryData(
+            size: landscape,
+            displayFeatures: [_horizontalFlatFold(landscape)],
+            viewInsets: const EdgeInsets.only(bottom: 300),
+          ),
+          // Keyboard closes on flat horizontal fold (pane returns).
+          flatHorizontal,
+          // Transitions to half-open tabletop with keyboard open.
+          MediaQueryData(
+            size: landscape,
+            displayFeatures: [_horizontalTabletopFold(landscape)],
+            viewInsets: const EdgeInsets.only(bottom: 300),
+          ),
+          // Rotates to flat vertical fold, then book posture, then cover.
+          MediaQueryData(
+            size: portrait,
+            displayFeatures: [_verticalFold(portrait)],
+          ),
+          MediaQueryData(
+            size: portrait,
+            displayFeatures: [
+              _verticalFold(
+                portrait,
+                state: ui.DisplayFeatureState.postureHalfOpened,
+              ),
+            ],
+          ),
+          const MediaQueryData(size: cover),
+        ];
+
+        for (final next in transitions) {
+          tester.view.physicalSize = next.size;
+          media.value = next;
+          await tester.pumpAndSettle();
+
+          final current = tester.widget<TextField>(field);
+          expect(current.controller, same(initial.controller));
+          expect(current.focusNode, same(initial.focusNode));
+          expect(current.controller!.text, draft);
+          expect(current.controller!.selection, selection);
+          expect(current.focusNode!.hasFocus, isTrue);
+        }
+
+        await tester.tap(find.text('Save draft'));
+        await tester.pumpAndSettle();
+        expect(await result, draft);
+      },
+    );
+
+    testWidgets(
+      'tabletop with keyboard keeps note prompt and hex color dialog above hinge while transport and Aa stay below hinge',
+      (tester) async {
+        const tabletopSize = Size(900, 840);
+        final hFold = _horizontalTabletopFold(tabletopSize);
+        const keyboard = EdgeInsets.only(bottom: 300);
+        tester.view.physicalSize = tabletopSize;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final prefs = await SharedPreferences.getInstance();
+        final book = _sampleBook('tt_kb', 'Tabletop Keyboard Book', opened: true);
+        final store = LibraryStore(storage: _EmptyLibraryStorage());
+        addTearDown(store.dispose);
+        final player = _FakeAudioPlayer();
+        addTearDown(player.dispose);
+
+        // 1. ReaderScreen note prompt via paragraph menu -> opens ABOVE hinge
+        //    even with a 300 dp soft keyboard active.
+        await tester.pumpWidget(
+          _foldTestApp(
+            size: tabletopSize,
+            displayFeatures: [hFold],
+            viewInsets: keyboard,
+            home: ReaderScreen(
+              store: store,
+              book: book,
+              player: player,
+              pageTurnMode: PageTurnMode.none,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        final firstParagraph = find.byType(SelectableText).first;
+        final mouse = await tester.createGesture(
+          kind: ui.PointerDeviceKind.mouse,
+        );
+        await mouse.addPointer();
+        addTearDown(mouse.removePointer);
+        await mouse.moveTo(tester.getCenter(firstParagraph));
+        await tester.pump();
+
+        final actionsBtn = find.byTooltip('Paragraph actions');
+        expect(actionsBtn, findsOneWidget);
+        await tester.tap(actionsBtn);
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Add note'));
+        await tester.pumpAndSettle();
+
+        final noteRect = tester.getRect(
+          find.byKey(const ValueKey<String>('reader_note_dialog')),
+        );
+        expect(noteRect.bottom, lessThanOrEqualTo(hFold.bounds.top + 0.5));
+        expect(noteRect.height, greaterThanOrEqualTo(180.0));
+        expect(tester.takeException(), isNull);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        // 2. Material RGB hex dialog opens ABOVE hinge with keyboard active,
+        //    while AudioSheet and Aa popover remain BELOW hinge.
+        late BuildContext hostContext;
+        await tester.pumpWidget(
+          _foldTestApp(
+            size: tabletopSize,
+            displayFeatures: [hFold],
+            viewInsets: keyboard,
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) {
+                  hostContext = ctx;
+                  return const SizedBox.expand();
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        unawaited(
+          showMaterialRgbColorDialog(
+            hostContext,
+            title: 'Page colour',
+            initialColor: const Color(0xFFF6F1E6),
+            sheetPalette: const ReaderSettings().resolvePalette(Brightness.light),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final colorRect = tester.getRect(
+          find.byKey(const ValueKey<String>('custom_color_picker_dialog')),
+        );
+        expect(colorRect.bottom, lessThanOrEqualTo(hFold.bounds.top + 0.5));
+        expect(colorRect.height, greaterThanOrEqualTo(250.0));
+        expect(tester.takeException(), isNull);
+        Navigator.of(hostContext).pop();
+        await tester.pumpAndSettle();
+
+        // Controls (AudioSheet and Aa popover) stay below the hinge (no keyboard).
+        await tester.pumpWidget(
+          _foldTestApp(
+            size: tabletopSize,
+            displayFeatures: [hFold],
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) {
+                  hostContext = ctx;
+                  return const SizedBox.expand();
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        unawaited(
+          showAppModalBottomSheet<void>(
+            context: hostContext,
+            backgroundColor: Colors.transparent,
+            isScrollControlled: true,
+            useSafeArea: true,
+            builder: (_) => AudioSheet(
+              player: player,
+              book: book,
+              hasAlignment: true,
+              isAligning: false,
+              onAlign: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .getRect(
+                find.byKey(const ValueKey<String>('reader_audio_sheet_surface')),
+              )
+              .top,
+          greaterThanOrEqualTo(hFold.bounds.bottom),
+        );
+        Navigator.of(hostContext).pop();
+        await tester.pumpAndSettle();
+
+        unawaited(showReaderSettingsSheet(hostContext, prefs: prefs));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .getRect(
+                find.byKey(
+                  const ValueKey<String>('reader_settings_popover_container'),
+                ),
+              )
+              .top,
+          greaterThanOrEqualTo(hFold.bounds.bottom),
+        );
+        Navigator.of(hostContext).pop();
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'Aa popover updates its top offset live when posture transitions tabletop <-> flat while open',
+      (tester) async {
+        const size = Size(900, 840);
+        const topPadding = EdgeInsets.only(top: 24);
+        final hFold = _horizontalTabletopFold(size);
+        final prefs = await SharedPreferences.getInstance();
+
+        final features = ValueNotifier<List<ui.DisplayFeature>>([hFold]);
+        addTearDown(features.dispose);
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        late BuildContext hostContext;
+        await tester.pumpWidget(
+          ValueListenableBuilder<List<ui.DisplayFeature>>(
+            valueListenable: features,
+            builder: (_, displayFeatures, _) => _foldTestApp(
+              size: size,
+              padding: topPadding,
+              displayFeatures: displayFeatures,
+              home: Scaffold(
+                body: Builder(
+                  builder: (ctx) {
+                    hostContext = ctx;
+                    return const SizedBox.expand();
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Open in tabletop -> 12 dp below hinge (420 + 12 = 432).
+        unawaited(showReaderSettingsSheet(hostContext, prefs: prefs));
+        await tester.pumpAndSettle();
+        final popoverFinder = find.byKey(
+          const ValueKey<String>('reader_settings_popover_container'),
+        );
+        expect(tester.getRect(popoverFinder).top, closeTo(432.0, 1.5));
+
+        // 2. Lay flat (no fold) while still open -> topInset (24) + 56 = 80,
+        //    never stuck at y = 12 over the status bar and header.
+        features.value = const [];
+        await tester.pumpAndSettle();
+        expect(tester.getRect(popoverFinder).top, closeTo(80.0, 1.5));
+
+        // 3. Fold back to tabletop while open -> drops back to 420 + 12 = 432
+        //    without keeping the 56 dp header gap inside the bottom pane.
+        features.value = [hFold];
+        await tester.pumpAndSettle();
+        expect(tester.getRect(popoverFinder).top, closeTo(432.0, 1.5));
+
+        Navigator.of(hostContext).pop();
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'selection menu respects anchor pane on horizontal folds and updates live when posture changes while open',
+      (tester) async {
+        const size = Size(900, 840);
+        final flatHFold = _horizontalFlatFold(size);
+        final tabletopHFold = _horizontalTabletopFold(size);
+        final features = ValueNotifier<List<ui.DisplayFeature>>([flatHFold]);
+        final paragraphTop = ValueNotifier<double>(120.0);
+        addTearDown(features.dispose);
+        addTearDown(paragraphTop.dispose);
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          ValueListenableBuilder<List<ui.DisplayFeature>>(
+            valueListenable: features,
+            builder: (_, displayFeatures, _) => ValueListenableBuilder<double>(
+              valueListenable: paragraphTop,
+              builder: (_, topOffset, _) => _foldTestApp(
+                size: size,
+                displayFeatures: displayFeatures,
+                home: Scaffold(
+                  body: Stack(
+                    children: [
+                      Positioned(
+                        left: 120,
+                        top: topOffset,
+                        width: 480,
+                        child: const ReaderParagraphRowTestHarness(
+                          text:
+                              'A paragraph placed in either pane to test selection menu anchoring.',
+                          wordCount: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final mouse = await tester.createGesture(
+          kind: ui.PointerDeviceKind.mouse,
+        );
+        await mouse.addPointer();
+        addTearDown(mouse.removePointer);
+
+        // 1. Top-half paragraph on flat horizontal fold -> menu opens in TOP pane.
+        await mouse.moveTo(tester.getCenter(find.byType(SelectableText)));
+        await tester.pump();
+        await tester.tap(find.byTooltip('Paragraph actions'));
+        await tester.pumpAndSettle();
+
+        final highlightItem = find.text('Highlight');
+        expect(highlightItem, findsOneWidget);
+        expect(
+          tester.getRect(highlightItem).bottom,
+          lessThanOrEqualTo(flatHFold.bounds.top),
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+
+        // 2. Top-half paragraph in tabletop -> menu stays in TOP pane near paragraph.
+        features.value = [tabletopHFold];
+        await tester.pumpAndSettle();
+        await mouse.moveTo(tester.getCenter(find.byType(SelectableText)));
+        await tester.pump();
+        await tester.tap(find.byTooltip('Paragraph actions'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(highlightItem).bottom,
+          lessThanOrEqualTo(tabletopHFold.bounds.top),
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+
+        // 3. Bottom-half paragraph on flat horizontal fold -> opens in BOTTOM
+        //    pane; clearing the fold while open keeps the menu near y=600
+        //    instead of jumping to the top half via stale subScreen.top.
+        paragraphTop.value = 600.0;
+        features.value = [flatHFold];
+        await tester.pumpAndSettle();
+        await mouse.moveTo(tester.getCenter(find.byType(SelectableText)));
+        await tester.pump();
+        await tester.tap(find.byTooltip('Paragraph actions'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(highlightItem).top,
+          greaterThanOrEqualTo(flatHFold.bounds.bottom),
+        );
+
+        features.value = const [];
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(highlightItem).bottom,
+          greaterThan(flatHFold.bounds.bottom),
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'Settings and Library project folds using measured viewport origin under SafeArea padding and bottom viewInsets',
+      (tester) async {
+        // 1. Settings (mobile) with left/top/bottom SafeArea padding + vertical fold.
+        const portrait = Size(840, 900);
+        const safePadding = EdgeInsets.only(left: 48, top: 28, bottom: 32);
+        final vFold = _verticalFold(portrait);
+        tester.view.physicalSize = portrait;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          _foldTestApp(
+            size: portrait,
+            padding: safePadding,
+            displayFeatures: [vFold],
+            home: SettingsScreen(
+              currentTheme: AppThemeChoice.reading,
+              onThemeChanged: (_) {},
+              pageTurnMode: PageTurnMode.slide,
+              onPageTurnModeChanged: (_) {},
+              defaultHighlightColor: HighlightColor.amber,
+              onDefaultHighlightColorChanged: (_) {},
+              swipeToFlipEnabled: false,
+              onSwipeToFlipChanged: (_) {},
+              readAlongMode: ReadAlongMode.sentence,
+              onReadAlongModeChanged: (_) {},
+              appVersion: '0.2.4',
+              modelDownloadedChecker: (_) async => false,
+              mobileFormFactorOverride: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final dividerRect = tester.getRect(find.byType(VerticalDivider));
+        expect(dividerRect.center.dx, closeTo(vFold.bounds.left, 2.0));
+        for (final tile in tester.widgetList<AppFolderTile>(
+          find.byType(AppFolderTile),
+        )) {
+          expect(
+            tester.getRect(find.byWidget(tile)).right,
+            lessThanOrEqualTo(vFold.bounds.left + 1.0),
+          );
+        }
+        expect(
+          tester.getRect(find.byType(AppChoicePicker<AppThemeChoice>)).left,
+          greaterThanOrEqualTo(vFold.bounds.right - 1.0),
+        );
+
+        // 2. Settings (mobile) in tabletop with SafeArea padding AND bottom
+        //    viewInsets (keyboard) -> divider stays at real hinge y=420.
+        const tabletopSize = Size(900, 840);
+        final hFold = _horizontalTabletopFold(tabletopSize);
+        tester.view.physicalSize = tabletopSize;
+        await tester.pumpWidget(
+          _foldTestApp(
+            size: tabletopSize,
+            padding: safePadding,
+            viewInsets: const EdgeInsets.only(bottom: 180),
+            displayFeatures: [hFold],
+            home: SettingsScreen(
+              currentTheme: AppThemeChoice.reading,
+              onThemeChanged: (_) {},
+              pageTurnMode: PageTurnMode.slide,
+              onPageTurnModeChanged: (_) {},
+              defaultHighlightColor: HighlightColor.amber,
+              onDefaultHighlightColorChanged: (_) {},
+              swipeToFlipEnabled: false,
+              onSwipeToFlipChanged: (_) {},
+              readAlongMode: ReadAlongMode.sentence,
+              onReadAlongModeChanged: (_) {},
+              appVersion: '0.2.4',
+              modelDownloadedChecker: (_) async => false,
+              mobileFormFactorOverride: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          tester.getRect(find.byType(AppFolderTile).first).bottom,
+          lessThanOrEqualTo(hFold.bounds.top + 1.0),
+        );
+        expect(
+          tester.getRect(find.byType(AppChoicePicker<AppThemeChoice>)).top,
+          greaterThanOrEqualTo(hFold.bounds.bottom - 1.0),
+        );
+
+        // 3. Library wrapped in SafeArea left inset (48 dp) with vertical fold
+        //    and tabletop with bottom viewInsets -> tiles clear real folds.
+        final temp = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('echoleaf_safearea_lib_'),
+        );
+        addTearDown(() => temp!.delete(recursive: true));
+        final storage = LibraryStorage(root: Directory('${temp!.path}/Books'));
+        for (var i = 1; i <= 6; i++) {
+          await tester.runAsync(
+            () => storage.save(
+              _sampleBook('sa$i', 'SafeArea Book $i', opened: i == 1),
+            ),
+          );
+        }
+        final store = LibraryStore(storage: storage);
+        await tester.runAsync(store.load);
+        addTearDown(store.dispose);
+
+        Widget buildSafeAreaLibrary({
+          required Size size,
+          required List<ui.DisplayFeature> displayFeatures,
+          EdgeInsets viewInsets = EdgeInsets.zero,
+        }) => _foldTestApp(
+          size: size,
+          padding: safePadding,
+          viewInsets: viewInsets,
+          displayFeatures: displayFeatures,
+          home: SafeArea(
+            top: false,
+            bottom: false,
+            child: LibraryScreen(
+              store: store,
+              currentTheme: AppThemeChoice.reading,
+              onThemeChanged: (_) {},
+              pageTurnMode: PageTurnMode.slide,
+              onPageTurnModeChanged: (_) {},
+              defaultHighlightColor: HighlightColor.amber,
+              onDefaultHighlightColorChanged: (_) {},
+              swipeToFlipEnabled: false,
+              onSwipeToFlipChanged: (_) {},
+              readAlongMode: ReadAlongMode.sentence,
+              onReadAlongModeChanged: (_) {},
+              onOpenBook: (_) {},
+            ),
+          ),
+        );
+
+        tester.view.physicalSize = portrait;
+        await tester.pumpWidget(
+          buildSafeAreaLibrary(size: portrait, displayFeatures: [vFold]),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .getRect(
+                find.byKey(const ValueKey<String>('library_continue_card')),
+              )
+              .right,
+          lessThanOrEqualTo(vFold.bounds.left + 0.5),
+        );
+        final vTiles = find.byType(BookTile);
+        expect(vTiles.evaluate().length, greaterThanOrEqualTo(4));
+        for (var i = 0; i < vTiles.evaluate().length; i++) {
+          final rect = tester.getRect(vTiles.at(i));
+          final clears =
+              rect.right <= vFold.bounds.left + 0.5 ||
+              rect.left >= vFold.bounds.right - 0.5;
+          expect(
+            clears,
+            isTrue,
+            reason: 'SafeArea BookTile #$i ($rect) must clear ${vFold.bounds}',
+          );
+        }
+
+        tester.view.physicalSize = tabletopSize;
+        await tester.pumpWidget(
+          buildSafeAreaLibrary(
+            size: tabletopSize,
+            displayFeatures: [hFold],
+            viewInsets: const EdgeInsets.only(bottom: 160),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .getRect(
+                find.byKey(const ValueKey<String>('library_continue_card')),
+              )
+              .bottom,
+          lessThanOrEqualTo(hFold.bounds.top + 0.5),
+        );
+        final hTiles = find.byType(BookTile);
+        expect(hTiles.evaluate().length, greaterThanOrEqualTo(2));
+        for (var i = 0; i < hTiles.evaluate().length; i++) {
+          expect(
+            tester.getRect(hTiles.at(i)).top,
+            greaterThanOrEqualTo(hFold.bounds.bottom - 0.5),
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      'Onboarding preserves active slide, artwork, dots, and button through cover -> unfolded -> tabletop -> cover transitions',
+      (tester) async {
+        const cover = Size(360, 380);
+        const unfolded = Size(840, 900);
+        const tabletop = Size(900, 840);
+        final media = ValueNotifier<MediaQueryData>(
+          const MediaQueryData(size: cover),
+        );
+        addTearDown(media.dispose);
+        tester.view.physicalSize = cover;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        var doneCount = 0;
+        await tester.pumpWidget(
+          ValueListenableBuilder<MediaQueryData>(
+            valueListenable: media,
+            builder: (_, data, _) => _foldTestApp(
+              size: data.size,
+              displayFeatures: data.displayFeatures,
+              home: OnboardingScreen(onDone: () => doneCount++),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Advance from slide 0 -> slide 2 on cover screen.
+        await tester.tap(find.text('Continue'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Continue'));
+        await tester.pumpAndSettle();
+        expect(find.text(kOnboardingSlides[2].title), findsOneWidget);
+
+        // Unfold to two-pane vertical fold (840x900) -> slide 2 copy in right
+        // pane, slide 2 artwork in left pane, Continue button still shown.
+        tester.view.physicalSize = unfolded;
+        media.value = MediaQueryData(
+          size: unfolded,
+          displayFeatures: [_verticalFold(unfolded)],
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(kOnboardingSlides[2].title), findsOneWidget);
+        expect(find.text(kOnboardingSlides[0].title), findsNothing);
+        final unfoldedArt = tester.widget<OnboardingSlideArtwork>(
+          find.byType(OnboardingSlideArtwork),
+        );
+        expect(unfoldedArt.slide, same(kOnboardingSlides[2]));
+        expect(find.text('Continue'), findsOneWidget);
+
+        // Switch to tabletop (900x840) -> slide 2 remains active.
+        tester.view.physicalSize = tabletop;
+        media.value = MediaQueryData(
+          size: tabletop,
+          displayFeatures: [_horizontalTabletopFold(tabletop)],
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(kOnboardingSlides[2].title), findsOneWidget);
+        expect(find.text(kOnboardingSlides[0].title), findsNothing);
+        expect(find.text('Continue'), findsOneWidget);
+
+        // Fold back to cover (360x380) -> slide 2 remains active; tap Continue
+        // to reach final slide (index 3, "Start").
+        tester.view.physicalSize = cover;
+        media.value = const MediaQueryData(size: cover);
+        await tester.pumpAndSettle();
+        expect(find.text(kOnboardingSlides[2].title), findsOneWidget);
+        await tester.tap(find.text('Continue'));
+        await tester.pumpAndSettle();
+        expect(find.text(kOnboardingSlides[3].title), findsOneWidget);
+        expect(find.text('Start'), findsOneWidget);
+
+        // Unfold on final slide -> slide 3 copy + artwork + Start button match.
+        tester.view.physicalSize = unfolded;
+        media.value = MediaQueryData(
+          size: unfolded,
+          displayFeatures: [_verticalFold(unfolded)],
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(kOnboardingSlides[3].title), findsOneWidget);
+        expect(
+          tester
+              .widget<OnboardingSlideArtwork>(
+                find.byType(OnboardingSlideArtwork),
+              )
+              .slide,
+          same(kOnboardingSlides[3]),
+        );
+        expect(find.text('Start'), findsOneWidget);
+        await tester.tap(find.text('Start'));
+        await tester.pumpAndSettle();
+        expect(doneCount, 1);
+      },
+    );
+
+    testWidgets(
+      'Library and Settings retain scroll position across vertical fold <-> tabletop transitions',
+      (tester) async {
+        const unfolded = Size(840, 900);
+        const tabletop = Size(900, 840);
+        final temp = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('echoleaf_scroll_ret_'),
+        );
+        addTearDown(() => temp!.delete(recursive: true));
+        final storage = LibraryStorage(root: Directory('${temp!.path}/Books'));
+        for (var i = 1; i <= 20; i++) {
+          await tester.runAsync(
+            () => storage.save(
+              _sampleBook('sr$i', 'Scroll Novel $i', opened: i == 1),
+            ),
+          );
+        }
+        final store = LibraryStore(storage: storage);
+        await tester.runAsync(store.load);
+        addTearDown(store.dispose);
+
+        final media = ValueNotifier<MediaQueryData>(
+          MediaQueryData(
+            size: unfolded,
+            displayFeatures: [_verticalFold(unfolded)],
+          ),
+        );
+        addTearDown(media.dispose);
+        tester.view.physicalSize = unfolded;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          ValueListenableBuilder<MediaQueryData>(
+            valueListenable: media,
+            builder: (_, data, _) => _foldTestApp(
+              size: data.size,
+              displayFeatures: data.displayFeatures,
+              home: LibraryScreen(
+                store: store,
+                currentTheme: AppThemeChoice.reading,
+                onThemeChanged: (_) {},
+                pageTurnMode: PageTurnMode.slide,
+                onPageTurnModeChanged: (_) {},
+                defaultHighlightColor: HighlightColor.amber,
+                onDefaultHighlightColorChanged: (_) {},
+                swipeToFlipEnabled: false,
+                onSwipeToFlipChanged: (_) {},
+                readAlongMode: ReadAlongMode.sentence,
+                onReadAlongModeChanged: (_) {},
+                onOpenBook: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final libScrollFinder = find.byKey(
+          const PageStorageKey<String>('library_books_scroll'),
+        );
+        await tester.drag(libScrollFinder, const Offset(0, -300));
+        await tester.pumpAndSettle();
+        final initialLibOffset = tester
+            .state<ScrollableState>(
+              find.descendant(
+                of: libScrollFinder,
+                matching: find.byType(Scrollable),
+              ),
+            )
+            .position
+            .pixels;
+        expect(initialLibOffset, greaterThan(100.0));
+
+        // Switch to tabletop and back to vertical fold -> scroll offset survives.
+        tester.view.physicalSize = tabletop;
+        media.value = MediaQueryData(
+          size: tabletop,
+          displayFeatures: [_horizontalTabletopFold(tabletop)],
+        );
+        await tester.pumpAndSettle();
+        final tabletopLibOffset = tester
+            .state<ScrollableState>(
+              find.descendant(
+                of: libScrollFinder,
+                matching: find.byType(Scrollable),
+              ),
+            )
+            .position
+            .pixels;
+        expect(tabletopLibOffset, greaterThan(100.0));
+
+        tester.view.physicalSize = unfolded;
+        media.value = MediaQueryData(
+          size: unfolded,
+          displayFeatures: [_verticalFold(unfolded)],
+        );
+        await tester.pumpAndSettle();
+        final restoredLibOffset = tester
+            .state<ScrollableState>(
+              find.descendant(
+                of: libScrollFinder,
+                matching: find.byType(Scrollable),
+              ),
+            )
+            .position
+            .pixels;
+        expect(restoredLibOffset, greaterThan(100.0));
+
+        // Settings detail pane scroll retention across vertical fold <-> tabletop.
+        await tester.pumpWidget(
+          ValueListenableBuilder<MediaQueryData>(
+            valueListenable: media,
+            builder: (_, data, _) => _foldTestApp(
+              size: data.size,
+              displayFeatures: data.displayFeatures,
+              textScaler: const TextScaler.linear(2.0),
+              home: SettingsScreen(
+                currentTheme: AppThemeChoice.reading,
+                onThemeChanged: (_) {},
+                pageTurnMode: PageTurnMode.slide,
+                onPageTurnModeChanged: (_) {},
+                defaultHighlightColor: HighlightColor.amber,
+                onDefaultHighlightColorChanged: (_) {},
+                swipeToFlipEnabled: false,
+                onSwipeToFlipChanged: (_) {},
+                readAlongMode: ReadAlongMode.sentence,
+                onReadAlongModeChanged: (_) {},
+                appVersion: '0.2.4',
+                modelDownloadedChecker: (_) async => false,
+                mobileFormFactorOverride: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Read-along & Audio'));
+        await tester.pumpAndSettle();
+
+        final detailListFinder = find.byKey(
+          const PageStorageKey<SettingsFolder>(
+            SettingsFolder.readAlongAndAudio,
+          ),
+        );
+        await tester.drag(detailListFinder, const Offset(0, -180));
+        await tester.pumpAndSettle();
+        final initialDetailOffset = tester
+            .state<ScrollableState>(
+              find.descendant(
+                of: detailListFinder,
+                matching: find.byType(Scrollable),
+              ),
+            )
+            .position
+            .pixels;
+        expect(initialDetailOffset, greaterThan(40.0));
+
+        tester.view.physicalSize = tabletop;
+        media.value = MediaQueryData(
+          size: tabletop,
+          displayFeatures: [_horizontalTabletopFold(tabletop)],
+        );
+        await tester.pumpAndSettle();
+        final tabletopDetailOffset = tester
+            .state<ScrollableState>(
+              find.descendant(
+                of: detailListFinder,
+                matching: find.byType(Scrollable),
+              ),
+            )
+            .position
+            .pixels;
+        expect(tabletopDetailOffset, greaterThan(40.0));
+
+        tester.view.physicalSize = unfolded;
+        media.value = MediaQueryData(
+          size: unfolded,
+          displayFeatures: [_verticalFold(unfolded)],
+        );
+        await tester.pumpAndSettle();
+        final restoredDetailOffset = tester
+            .state<ScrollableState>(
+              find.descendant(
+                of: detailListFinder,
+                matching: find.byType(Scrollable),
+              ),
+            )
+            .position
+            .pixels;
+        expect(restoredDetailOffset, greaterThan(40.0));
       },
     );
   });

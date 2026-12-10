@@ -159,12 +159,18 @@ class _SettingsShellState extends State<SettingsShell> {
           tooltip: 'Back',
         ),
       ),
-      body: LayoutBuilder(
-        builder: (bodyContext, bodyConstraints) {
+      body: ViewportOriginLayoutBuilder(
+        fallbackOrigin: (_, bodyConstraints) => Offset(
+          mobileLayout ? media.viewPadding.left : 0.0,
+          math.max(
+            0.0,
+            media.size.height -
+                bodyConstraints.maxHeight -
+                media.viewInsets.bottom,
+          ),
+        ),
+        builder: (bodyContext, bodyConstraints, localOrigin) {
           final bodySize = bodyConstraints.biggest;
-          final bodyLeft = mobileLayout ? media.padding.left : 0.0;
-          final bodyTop = math.max(0.0, media.size.height - bodySize.height);
-          final localOrigin = Offset(bodyLeft, bodyTop);
 
           // Tabletop (horizontal half-opened fold or horizontal hinge):
           // folders in the upper viewing half, interactive controls below.

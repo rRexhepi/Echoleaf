@@ -364,6 +364,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
 
     return CustomScrollView(
+      key: const PageStorageKey<String>('library_books_scroll'),
       slivers: [
         if (hero != null)
           SliverPadding(
@@ -462,15 +463,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final colors = context.colors;
     final media = MediaQuery.of(context);
     final metrics = WindowMetrics.of(context);
-    return LayoutBuilder(
-      builder: (context, constraints) {
+    return ViewportOriginLayoutBuilder(
+      fallbackOrigin: (_, constraints) => Offset(
+        isMobile ? media.viewPadding.left : 0.0,
+        math.max(
+          0.0,
+          media.size.height - constraints.maxHeight - media.viewInsets.bottom,
+        ),
+      ),
+      builder: (context, constraints, localOrigin) {
         const horizontalPad = 16.0;
         const spacing = 20.0;
         const maxExtent = 200.0;
         final bodySize = constraints.biggest;
-        final bodyLeft = isMobile ? media.padding.left : 0.0;
-        final bodyTop = math.max(0.0, media.size.height - bodySize.height);
-        final localOrigin = Offset(bodyLeft, bodyTop);
 
         // Tabletop (horizontal half-opened fold or horizontal hinge):
         // Continue card (or library summary) above the fold, scrollable book
@@ -538,6 +543,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ),
               Expanded(
                 child: CustomScrollView(
+                  key: const PageStorageKey<String>('library_books_scroll'),
                   slivers: [
                     _buildStandardGridSliver(
                       context,
@@ -589,6 +595,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         }
 
         return CustomScrollView(
+          key: const PageStorageKey<String>('library_books_scroll'),
           slivers: [
             if (hero != null)
               SliverPadding(

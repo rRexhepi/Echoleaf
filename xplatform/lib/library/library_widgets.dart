@@ -16,12 +16,14 @@ class LibraryEmptyState extends StatelessWidget {
   Widget build(BuildContext context) {
     final metrics = WindowMetrics.of(context);
     final media = MediaQuery.of(context);
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final bodyTop = (media.size.height - constraints.maxHeight)
+    return ViewportOriginLayoutBuilder(
+      fallbackOrigin: (_, constraints) => Offset(
+        isMobile ? media.viewPadding.left : 0.0,
+        (media.size.height - constraints.maxHeight - media.viewInsets.bottom)
             .clamp(0.0, double.infinity)
-            .toDouble();
-        final localOrigin = Offset(isMobile ? media.padding.left : 0.0, bodyTop);
+            .toDouble(),
+      ),
+      builder: (context, constraints, localOrigin) {
         final tabletopFold = metrics.tabletopFold?.toLocal(
           localOrigin: localOrigin,
           localSize: constraints.biggest,

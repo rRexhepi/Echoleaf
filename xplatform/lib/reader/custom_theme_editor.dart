@@ -121,6 +121,7 @@ Future<Color?> showMaterialRgbColorDialog(
   return showAppDialog<Color>(
     context: context,
     maxWidth: 420.0,
+    preferBottomOnHorizontalFold: false,
     builder: (dialogContext) => Theme(
       data: scopedTheme,
       child: _MaterialRgbColorDialog(

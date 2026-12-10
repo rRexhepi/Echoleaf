@@ -489,6 +489,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _buildFolderList(BuildContext context, bool isWide) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     return ListView.separated(
+      key: const PageStorageKey<String>('settings_folder_list'),
       padding: EdgeInsets.fromLTRB(0, 8, 0, 16 + bottomInset),
       itemCount: SettingsFolder.values.length,
       separatorBuilder: (context, _) => Divider(
@@ -526,7 +527,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       SettingsFolder.about => _buildAboutFolder(context),
     };
     return ListView(
-      key: ValueKey<SettingsFolder>(activeFolder),
+      key: PageStorageKey<SettingsFolder>(activeFolder),
       padding: EdgeInsets.fromLTRB(0, 8, 0, 16 + bottomInset),
       children: children,
     );

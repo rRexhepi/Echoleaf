@@ -3925,7 +3925,6 @@ Future<_ParaAction?> _showSelectionMenu({
   ReaderPalette? palette,
 }) {
   final effectivePalette = palette ?? _defaultReaderPalette(context);
-  final subScreen = resolveAppModalSubScreen(context, anchorPoint: anchor);
   final readerTheme = buildReaderThemeData(
     effectivePalette,
     platform: Theme.of(context).platform,
@@ -3933,6 +3932,7 @@ Future<_ParaAction?> _showSelectionMenu({
   return showAppGeneralDialog<_ParaAction>(
     context: context,
     anchorPoint: anchor,
+    preferBottomOnHorizontalFold: false,
     barrierDismissible: true,
     barrierLabel: 'Paragraph actions',
     barrierColor: Colors.black.withValues(alpha: 0.14),
@@ -3941,6 +3941,7 @@ Future<_ParaAction?> _showSelectionMenu({
       data: readerTheme,
       child: LayoutBuilder(
         builder: (layoutCtx, constraints) {
+          final subScreen = appModalSubScreenOf(layoutCtx);
           final size = Size(
             constraints.hasBoundedWidth
                 ? constraints.maxWidth

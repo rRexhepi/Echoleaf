@@ -359,3 +359,68 @@ class WindowMetrics {
   int get hashCode =>
       Object.hash(size, widthClass, heightClass, Object.hashAll(folds));
 }
+
+/// A [LayoutBuilder] that also supplies its measured global origin in logical
+/// viewport coordinates (`RenderBox.localToGlobal(Offset.zero)`).
+///
+/// On the first layout pass before a render box has been positioned, it uses
+/// [fallbackOrigin] (defaulting to [Offset.zero]), then measures the exact
+/// global origin post-frame and rebuilds once only if the origin changed.
+class ViewportOriginLayoutBuilder extends StatefulWidget {
+  final Offset Function(BuildContext context, BoxConstraints constraints)?
+  fallbackOrigin;
+  final Widget Function(
+    BuildContext context,
+    BoxConstraints constraints,
+    Offset localOrigin,
+  )
+  builder;
+
+  const ViewportOriginLayoutBuilder({
+    super.key,
+    this.fallbackOrigin,
+    required this.builder,
+  });
+
+  @override
+  State<ViewportOriginLayoutBuilder> createState() =>
+      _ViewportOriginLayoutBuilderState();
+}
+
+class _ViewportOriginLayoutBuilderState
+    extends State<ViewportOriginLayoutBuilder> {
+  Offset? _measuredOrigin;
+  bool _measureScheduled = false;
+
+  void _scheduleMeasure() {
+    if (_measureScheduled) return;
+    _measureScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _measureScheduled = false;
+      if (!mounted) return;
+      final ro = context.findRenderObject();
+      if (ro is! RenderBox || !ro.hasSize || !ro.attached) return;
+      final origin = ro.localToGlobal(Offset.zero);
+      if (_measuredOrigin == null ||
+          (origin.dx - _measuredOrigin!.dx).abs() > 0.5 ||
+          (origin.dy - _measuredOrigin!.dy).abs() > 0.5) {
+        setState(() => _measuredOrigin = origin);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _scheduleMeasure();
+    return LayoutBuilder(
+      builder: (layoutContext, constraints) {
+        _scheduleMeasure();
+        final origin =
+            _measuredOrigin ??
+            widget.fallbackOrigin?.call(layoutContext, constraints) ??
+            Offset.zero;
+        return widget.builder(layoutContext, constraints, origin);
+      },
+    );
+  }
+}

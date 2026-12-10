@@ -19,8 +19,10 @@ const double kAppModalDialogMaxWidth = 520.0;
 /// Resolves the default fold-safe [DisplayFeatureSubScreen.anchorPoint].
 ///
 /// Anchors controls below a horizontal half-opened fold (tabletop) by setting
-/// `dy = double.maxFinite`, and preserves [preferredAnchor.dx] (or picks the
-/// trailing side for LTR/RTL) across vertical splits.
+/// `dy = double.maxFinite` when [preferBottomOnHorizontalFold] is true; when
+/// false, preserves [preferredAnchor.dy] or falls back to `0.0` (top pane,
+/// clear of the soft keyboard in tabletop). Preserves [preferredAnchor.dx] (or
+/// picks the trailing side for LTR/RTL) across vertical splits.
 Offset resolveFoldSafeModalAnchor(
   BuildContext context, {
   Offset? preferredAnchor,
@@ -31,8 +33,21 @@ Offset resolveFoldSafeModalAnchor(
   final dx = preferredAnchor?.dx ?? defaultDx;
   final dy = preferBottomOnHorizontalFold
       ? double.maxFinite
-      : (preferredAnchor?.dy ?? double.maxFinite);
+      : (preferredAnchor?.dy ?? 0.0);
   return Offset(dx, dy);
+}
+
+/// Returns the live effective modal sub-screen rect in viewport coordinates for
+/// the enclosing centralized modal route (`showAppDialog`,
+/// `showAppModalBottomSheet`, `showAppGeneralDialog`).
+///
+/// Subscribes to posture, fold, and viewport changes while the modal stays
+/// open. Falls back to the full viewport rect when called outside a
+/// centralized modal route.
+Rect appModalSubScreenOf(BuildContext context) {
+  final scoped = _AppModalSubScreenScope.maybeOf(context);
+  if (scoped != null) return scoped;
+  return Offset.zero & MediaQuery.sizeOf(context);
 }
 
 /// Returns the effective modal sub-screen rect in viewport coordinates for
@@ -483,6 +498,25 @@ class _FoldSafeRawDialogRoute<T> extends RawDialogRoute<T> {
 /// When no flat fold is present, or when [DisplayFeatureSubScreen] already
 /// splits the screen (tabletop, book posture, physical hinge), this widget is a
 /// pass-through.
+class _AppModalSubScreenScope extends InheritedWidget {
+  final Rect? subScreen;
+
+  const _AppModalSubScreenScope({
+    required this.subScreen,
+    required super.child,
+  });
+
+  static Rect? maybeOf(BuildContext context) {
+    return context
+        .dependOnInheritedWidgetOfExactType<_AppModalSubScreenScope>()
+        ?.subScreen;
+  }
+
+  @override
+  bool updateShouldNotify(_AppModalSubScreenScope oldWidget) =>
+      subScreen != oldWidget.subScreen;
+}
+
 class _FlatFoldModalSubScreen extends StatelessWidget {
   final Offset? anchorPoint;
   final Widget child;
@@ -495,39 +529,43 @@ class _FlatFoldModalSubScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.maybeOf(context);
-    if (media == null || media.displayFeatures.isEmpty) {
-      return _stableWrapper(data: media, child: child);
-    }
-    final resolvedAnchor =
-        anchorPoint ??
-        resolveFoldSafeModalAnchor(context, preferBottomOnHorizontalFold: true);
-    final pane = _resolveFlatFoldModalSubScreen(media, resolvedAnchor);
-    if (pane == null) {
-      return _stableWrapper(data: media, child: child);
-    }
+    final resolvedAnchor = media == null
+        ? anchorPoint
+        : (anchorPoint ??
+              resolveFoldSafeModalAnchor(
+                context,
+                preferBottomOnHorizontalFold: true,
+              ));
+    final flatPane = (media == null || media.displayFeatures.isEmpty)
+        ? null
+        : _resolveFlatFoldModalSubScreen(media, resolvedAnchor!);
+    final effectiveSubScreen = media == null
+        ? null
+        : (flatPane ??
+              _resolveEffectiveModalSubScreen(media, resolvedAnchor!));
+    final padding = (flatPane == null || media == null)
+        ? EdgeInsets.zero
+        : EdgeInsets.only(
+            left: math.max(0.0, flatPane.left),
+            top: math.max(0.0, flatPane.top),
+            right: math.max(0.0, media.size.width - flatPane.right),
+            bottom: math.max(0.0, media.size.height - flatPane.bottom),
+          );
+    final mediaData = media == null
+        ? null
+        : (flatPane == null ? media : media.removeDisplayFeatures(flatPane));
 
-    return Padding(
-      padding: EdgeInsets.only(
-        left: math.max(0.0, pane.left),
-        top: math.max(0.0, pane.top),
-        right: math.max(0.0, media.size.width - pane.right),
-        bottom: math.max(0.0, media.size.height - pane.bottom),
+    // Always return the same wrapper shape so Flutter does not remount
+    // stateful descendants (preserving typed text, focus, and scroll) when
+    // fold state or keyboard insets change while a modal is open.
+    return _AppModalSubScreenScope(
+      subScreen: effectiveSubScreen,
+      child: Padding(
+        padding: padding,
+        child: mediaData == null
+            ? child
+            : MediaQuery(data: mediaData, child: child),
       ),
-      child: MediaQuery(data: media.removeDisplayFeatures(pane), child: child),
-    );
-  }
-
-  /// Wraps [child] in a stable subtree so Flutter does not remount
-  /// stateful descendants when fold state changes cause the parent
-  /// to cross different conditional branches.
-  ///
-  /// Passes through [MediaQuery] data (and restores the original data
-  /// when [data] is null) with zero padding so that widget identity
-  /// is preserved across remount triggers.
-  Widget _stableWrapper({MediaQueryData? data, required Widget child}) {
-    return Padding(
-      padding: EdgeInsets.zero,
-      child: data == null ? child : MediaQuery(data: data, child: child),
     );
   }
 }
@@ -568,7 +606,7 @@ Rect? _resolveFlatFoldModalSubScreen(
       }
     }
   }
-  if (metrics.hasHorizontalFold && media.viewInsets.bottom == 0) {
+  if (metrics.hasHorizontalFold) {
     final panes = [
       for (final span in metrics.verticalPanes)
         Rect.fromLTRB(0, span.start, media.size.width, span.end),
@@ -576,7 +614,13 @@ Rect? _resolveFlatFoldModalSubScreen(
     if (panes.length > 1) {
       final eligible = [
         for (final pane in panes)
-          if (pane.height >= minHorizontalPaneHeight) pane,
+          if (pane.height -
+                  math.max(
+                    0.0,
+                    media.viewInsets.bottom - (media.size.height - pane.bottom),
+                  ) >=
+              minHorizontalPaneHeight)
+            pane,
       ];
       if (eligible.isNotEmpty) {
         return _closestRectToPoint(eligible, capped);

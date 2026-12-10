@@ -17,12 +17,30 @@ class OnboardingScreen extends StatefulWidget {
 
 class _OnboardingScreenState extends State<OnboardingScreen> {
   final _controller = PageController();
+  final _pageViewKey = GlobalKey();
   int _index = 0;
 
   @override
   void dispose() {
     _controller.dispose();
     super.dispose();
+  }
+
+  Widget _buildSlidePageView(
+    InkAndEchoColors colors, {
+    bool showArtwork = true,
+  }) {
+    return PageView.builder(
+      key: _pageViewKey,
+      controller: _controller,
+      itemCount: kOnboardingSlides.length,
+      onPageChanged: (i) => setState(() => _index = i),
+      itemBuilder: (_, i) => OnboardingSlideView(
+        slide: kOnboardingSlides[i],
+        colors: colors,
+        showArtwork: showArtwork,
+      ),
+    );
   }
 
   void _advance() {
@@ -115,15 +133,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 children: [
                   SizedBox(
                     height: horizontalFold.start,
-                    child: PageView.builder(
-                      controller: _controller,
-                      itemCount: kOnboardingSlides.length,
-                      onPageChanged: (i) => setState(() => _index = i),
-                      itemBuilder: (_, i) => OnboardingSlideView(
-                        slide: kOnboardingSlides[i],
-                        colors: colors,
-                      ),
-                    ),
+                    child: _buildSlidePageView(colors),
                   ),
                   SizedBox(height: horizontalFold.thickness),
                   Expanded(
@@ -198,16 +208,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         child: Column(
                           children: [
                             Expanded(
-                              child: PageView.builder(
-                                controller: _controller,
-                                itemCount: kOnboardingSlides.length,
-                                onPageChanged: (i) =>
-                                    setState(() => _index = i),
-                                itemBuilder: (_, i) => OnboardingSlideView(
-                                  slide: kOnboardingSlides[i],
-                                  colors: colors,
-                                  showArtwork: false,
-                                ),
+                              child: _buildSlidePageView(
+                                colors,
+                                showArtwork: false,
                               ),
                             ),
                             _buildControls(
@@ -242,17 +245,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       width: widest.length,
                       child: Column(
                         children: [
-                          Expanded(
-                            child: PageView.builder(
-                              controller: _controller,
-                              itemCount: kOnboardingSlides.length,
-                              onPageChanged: (i) => setState(() => _index = i),
-                              itemBuilder: (_, i) => OnboardingSlideView(
-                                slide: kOnboardingSlides[i],
-                                colors: colors,
-                              ),
-                            ),
-                          ),
+                          Expanded(child: _buildSlidePageView(colors)),
                           _buildControls(
                             colors,
                             isLast: isLast,
@@ -273,17 +266,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             final coverHeight = constraints.maxHeight <= 420;
             return Column(
               children: [
-                Expanded(
-                  child: PageView.builder(
-                    controller: _controller,
-                    itemCount: kOnboardingSlides.length,
-                    onPageChanged: (i) => setState(() => _index = i),
-                    itemBuilder: (_, i) => OnboardingSlideView(
-                      slide: kOnboardingSlides[i],
-                      colors: colors,
-                    ),
-                  ),
-                ),
+                Expanded(child: _buildSlidePageView(colors)),
                 _buildControls(
                   colors,
                   isLast: isLast,
