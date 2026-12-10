@@ -74,6 +74,7 @@ targets:
         LSApplicationCategoryType: public.app-category.education
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        NSCameraUsageDescription: "Echoleaf uses the camera only so it can show your book's cover on the outside screen of iPhone Duo. Nothing is recorded or saved."
         UILaunchScreen:
           UIColorName: ""
         UIRequiredDeviceCapabilities:

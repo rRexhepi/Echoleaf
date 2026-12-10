@@ -67,6 +67,12 @@ struct InkAndEchoApp: App {
     private var librarySceneContent: some View {
         #if targetEnvironment(macCatalyst)
         MacFileOpenWindow { libraryContent }
+        #elseif os(iOS)
+        if #available(iOS 27.1, *) {
+            DuoCoverScene(content: libraryContent)
+        } else {
+            libraryContent
+        }
         #else
         libraryContent
         #endif
@@ -85,7 +91,7 @@ struct InkAndEchoApp: App {
 
     private var migratedLibrary: some View {
         MigrationGate {
-            LibraryView()
+            LibraryView(alignment: alignment, audio: Self.audio)
                 .environment(alignment as AlignmentCoordinator?)
                 .environment(Self.audio)
                 .environment(tipJar)

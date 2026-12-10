@@ -137,8 +137,7 @@ struct SettingsView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let showsSplit = UIDevice.current.userInterfaceIdiom != .phone
-                && horizontalSizeClass == .regular
+            let showsSplit = horizontalSizeClass == .regular
                 && geometry.size.width >= 700
             ZStack {
                 if showsSplit {
@@ -254,7 +253,11 @@ struct SettingsView: View {
         Form {
             switch folder {
             case .appearance: appearance
-            case .reading: reading
+            case .reading:
+                reading
+                #if os(iOS) && !targetEnvironment(macCatalyst)
+                if #available(iOS 27.1, *) { DuoCoverSettings() }
+                #endif
             case .audio: readAlongAndAudio
             case .support: support
             case .about: about

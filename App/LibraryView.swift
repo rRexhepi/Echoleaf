@@ -24,13 +24,14 @@ enum LibrarySort: String, CaseIterable, Identifiable {
 
 struct LibraryView: View {
     @Environment(\.modelContext) private var modelContext
-    @Environment(AlignmentCoordinator.self) private var alignment
-    @Environment(AudioCoordinator.self) private var audio
+    let alignment: AlignmentCoordinator
+    let audio: AudioCoordinator
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var appScheme
     @Environment(\.deviceColorScheme) private var deviceScheme
     @Environment(\.appTheme) private var theme
     @State private var announcedAlignmentNotice: UUID?
+    @State private var alignmentBannerInsets = EdgeInsets()
     private var readerPreferences = ReaderPreferences()
 
     private var alignmentPalette: ReaderPalette {
@@ -38,9 +39,9 @@ struct LibraryView: View {
     }
     #if os(iOS) && !targetEnvironment(macCatalyst)
     @Environment(PhoneWatchTransfers.self) private var watchTransfers: PhoneWatchTransfers?
-    @State private var didRestoreInitialBook = false
     @State private var didEnterBackground = false
     #endif
+    @State private var didRestoreInitialBook = false
     @Query private var books: [Book]
     @AppStorage("inkandecho.librarySort") private var librarySortRaw: String = LibrarySort.lastRead.rawValue
     @State private var selectedBook: Book?
@@ -50,6 +51,8 @@ struct LibraryView: View {
     @State private var showSettings = false
     @State private var showSourceGuide = false
     @AppStorage("inkandecho.lastOpenedBookID") private var lastOpenedBookID: String = ""
+    private let resumeBookRouter = ResumeCurrentBookRouter.shared
+    @State private var hasBeenActive = false
     @AppStorage("inkandecho.hasCompletedOnboarding") private var hasCompletedOnboarding: Bool = false
     /// UUID of the installed demo book — "Try it" opens the existing copy
     /// instead of installing a second one. Cleared implicitly by deletion:
@@ -65,27 +68,19 @@ struct LibraryView: View {
 
     var body: some View {
         libraryPresentations
+            .onGeometryChange(for: EdgeInsets.self) { geometry in
+                guard let division = SurfaceDivisionLayout(geometry: geometry),
+                      division.first.maxX < division.second.minX else { return EdgeInsets() }
+                let pane = division.first.width >= division.second.width ? division.first : division.second
+                return EdgeInsets(top: 0, leading: pane.minX, bottom: 0, trailing: geometry.size.width - pane.maxX)
+            } action: { insets in
+                alignmentBannerInsets = insets
+            }
             .allowsHitTesting(!alignment.showsProgress)
             .accessibilityHidden(alignment.showsProgress)
             .overlay {
                 if alignment.showsProgress {
                     AlignmentProgressView(alignment: alignment, palette: alignmentPalette)
-                }
-            }
-            .overlay(alignment: .top) {
-                if !alignment.showsProgress, scenePhase == .active, let notice = alignment.backupNotice ?? alignment.notice {
-                    AlignmentResultBanner(notice: notice, palette: alignmentPalette, isBackup: alignment.backupNotice?.id == notice.id) {
-                        alignment.dismissNotice(notice.id)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.top, 52)
-                    .onAppear {
-                        guard announcedAlignmentNotice != notice.id else { return }
-                        announcedAlignmentNotice = notice.id
-                        AccessibilityNotification.Announcement(
-                            "\(notice.bookTitle). \(notice.message)"
-                        ).post()
-                    }
                 }
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
@@ -95,25 +90,44 @@ struct LibraryView: View {
     }
 
     private var libraryPresentations: some View {
-        libraryContent
+        let restoreTrigger = bookRestoreTrigger
+        return libraryContent
             .background(theme.canvas.ignoresSafeArea())
             .focusedSceneValue(\.libraryCommands, libraryCommands)
-            .onAppear {
-                restoreLastBookIfNeeded()
+            .task(id: restoreTrigger) {
+                guard restoreTrigger != .inactive else { return }
+                // UIKit can ask for navigation and status-bar preferences
+                // while attaching or rotating the foreground scene.
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.main.async { continuation.resume() }
+                }
+                // Leave time for App Intents to deliver a cold request before
+                // the initial book opens. A request restarts this task and
+                // skips the delay. A live scene never gets this grace period.
+                if restoreTrigger == .activation, !didRestoreInitialBook, selectedBook == nil,
+                   audio.hasLaunchPlaybackCandidate {
+                    do { try await Task.sleep(for: .milliseconds(500)) }
+                    catch { return }
+                }
+                guard !Task.isCancelled else { return }
+                if !didRestoreInitialBook && selectedBook != nil { audio.discardLaunchPlayback() }
+                restoreBookForActiveScene()
             }
-            #if os(iOS) && !targetEnvironment(macCatalyst)
-            .onChange(of: scenePhase) { _, phase in
-                if phase == .background {
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase == .active {
+                    hasBeenActive = true
+                } else if phase == .background, hasBeenActive {
+                    // The initial restore task can be cancelled by a fast
+                    // departure before it gets its turn on the main queue.
+                    audio.discardLaunchPlayback()
+                    #if os(iOS) && !targetEnvironment(macCatalyst)
                     didEnterBackground = true
-                } else if phase == .active, didEnterBackground {
-                    didEnterBackground = false
-                    restoreCarPlayBookIfNeeded()
+                    #endif
                 }
             }
-            #endif
             .onChange(of: selectedBook) { _, newValue in
-                if let book = newValue {
-                    lastOpenedBookID = book.id.uuidString
+                if let id = newValue?.id.uuidString, id != lastOpenedBookID {
+                    lastOpenedBookID = id
                 }
                 #if targetEnvironment(macCatalyst)
                 audiobookHandoff.setTarget(newValue?.id)
@@ -266,63 +280,123 @@ struct LibraryView: View {
     private var rootLayout: some View {
         NavigationStack {
             libraryGrid
+                .safeAreaInset(edge: .top, spacing: 0) { alignmentBanner }
                 .navigationTitle("Library")
                 .appNavigationBar(theme)
                 .navigationBarTitleDisplayMode(libraryTitleDisplayMode)
                 .navigationDestination(item: $selectedBook) { book in
-                    ReaderView(book: book).id(book.id)
+                    ReaderView(book: book, audio: audio, alignment: alignment)
+                        .environment(audio)
+                        .environment(\.modelContext, modelContext)
+                        .id(book.id)
                 }
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(action: presentBookImporter) {
-                            if importing {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                #if targetEnvironment(macCatalyst)
-                                Label("Import Book…", systemImage: "plus")
-                                #else
-                                Image(systemName: "plus")
-                                    .font(.system(size: 16, weight: .semibold))
-                                #endif
-                            }
-                        }
-                        .disabled(importing)
-                        .tint(theme.accent)
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            Picker("Sort by", selection: librarySort) {
-                                ForEach(LibrarySort.allCases) { sort in
-                                    Text(sort.label).tag(sort)
-                                }
-                            }
-                        } label: {
-                            #if targetEnvironment(macCatalyst)
-                            Label("Sort Library", systemImage: "arrow.up.arrow.down")
-                            #else
-                            Image(systemName: "arrow.up.arrow.down")
-                                .font(.system(size: 14, weight: .medium))
-                            #endif
-                        }
-                        .tint(theme.inkSoft)
-                    }
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button(action: presentSettings) {
-                            #if targetEnvironment(macCatalyst)
-                            Label("Settings", systemImage: "gearshape")
-                            #else
-                            Image(systemName: "gearshape")
-                                .font(.system(size: 16))
-                            #endif
-                        }
-                        .tint(theme.inkSoft)
-                        .accessibilityLabel("Settings")
-                        .accessibilityIdentifier("library.settings")
-                    }
+                    libraryToolbar
                 }
         }
         .tint(theme.accent)
+        .environment(audio)
         .environment(\.libraryPresentationActive, !canUseLibraryCommands)
+    }
+
+    @ViewBuilder
+    private var alignmentBanner: some View {
+        if selectedBook == nil, !alignment.showsProgress, scenePhase == .active,
+           let notice = alignment.backupNotice ?? alignment.notice {
+            AlignmentResultBanner(notice: notice, palette: alignmentPalette, isBackup: alignment.backupNotice?.id == notice.id) {
+                alignment.dismissNotice(notice.id)
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity)
+            .padding(alignmentBannerInsets)
+            .onAppear {
+                guard announcedAlignmentNotice != notice.id else { return }
+                announcedAlignmentNotice = notice.id
+                AccessibilityNotification.Announcement(
+                    "\(notice.bookTitle). \(notice.message)"
+                ).post()
+            }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var libraryToolbar: some ToolbarContent {
+        #if targetEnvironment(macCatalyst)
+        importToolbarItem
+        sortToolbarItem
+        settingsToolbarItem
+        #else
+        if #available(iOS 27.1, *) {
+            importToolbarItem.visibilityPriority(.high)
+            sortToolbarItem.visibilityPriority(.high)
+            settingsToolbarItem.visibilityPriority(.high)
+        } else {
+            importToolbarItem
+            sortToolbarItem
+            settingsToolbarItem
+        }
+        #endif
+    }
+
+    private var importToolbarItem: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(action: presentBookImporter) {
+                if importing {
+                    #if targetEnvironment(macCatalyst)
+                    ProgressView().controlSize(.small)
+                    #else
+                    if #available(iOS 27.1, *) {
+                        Label("Importing Book…", systemImage: "hourglass")
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                    #endif
+                } else {
+                    toolbarLabel("Import Book…", symbol: "plus", font: .system(size: 16, weight: .semibold))
+                }
+            }
+            .disabled(importing)
+            .tint(theme.accent)
+        }
+    }
+
+    private var sortToolbarItem: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Picker("Sort by", selection: librarySort) {
+                    ForEach(LibrarySort.allCases) { sort in
+                        Text(sort.label).tag(sort)
+                    }
+                }
+            } label: {
+                toolbarLabel("Sort Library", symbol: "arrow.up.arrow.down", font: .system(size: 14, weight: .medium))
+            }
+            .tint(theme.inkSoft)
+        }
+    }
+
+    private var settingsToolbarItem: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button(action: presentSettings) {
+                toolbarLabel("Settings", symbol: "gearshape", font: .system(size: 16))
+            }
+            .tint(theme.inkSoft)
+            .accessibilityLabel("Settings")
+            .accessibilityIdentifier("library.settings")
+        }
+    }
+
+    @ViewBuilder
+    private func toolbarLabel(_ title: LocalizedStringKey, symbol: String, font: Font) -> some View {
+        #if targetEnvironment(macCatalyst)
+        Label(title, systemImage: symbol)
+        #else
+        if #available(iOS 27.1, *) {
+            Label(title, systemImage: symbol)
+        } else {
+            Image(systemName: symbol).font(font)
+        }
+        #endif
     }
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -335,26 +409,69 @@ struct LibraryView: View {
         #endif
     }
 
+    @ViewBuilder
     private var libraryGrid: some View {
-        grid
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            // Now-playing bar: the shared engine keeps playing in the library;
-            // this is the way back to the playing book. Hidden when nothing
-            // is loaded. A pushed reader covers it (inset is on the root).
-            if audio.hasAudio {
-                LibraryMiniPlayer(
-                    title: audio.loadedTitle,
-                    author: audio.loadedAuthor,
-                    coverData: audio.loadedCoverData,
-                    engine: audio.engine,
-                    onOpen: {
-                        if let id = audio.loadedBookID {
-                            selectedBook = books.first(where: { $0.id == id })
-                        }
-                    }
-                )
-            }
+        #if targetEnvironment(macCatalyst)
+        libraryShelf(isDivided: false)
+        #else
+        if #available(iOS 27.1, *) {
+            adaptiveLibraryGrid
+        } else {
+            libraryShelf(isDivided: false)
         }
+        #endif
+    }
+
+    private var adaptiveLibraryGrid: some View {
+        GeometryReader { geometry in
+            let division = SurfaceDivisionLayout(geometry: geometry)
+            let layout = division.map { AnyLayout($0) } ?? AnyLayout(VStackLayout(spacing: 0))
+            layout {
+                libraryShelf(isDivided: division != nil)
+                if division != nil {
+                    ScrollView {
+                        VStack(spacing: 24) {
+                            if let hero = continueBook { continueCard(for: hero) }
+                            if audio.hasAudio { libraryMiniPlayer }
+                            if continueBook == nil {
+                                LibraryImportButton(onImport: presentBookImporter)
+                            }
+                        }
+                        .padding(24)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .defaultScrollAnchor(.center)
+                    .scrollContentBackground(.hidden)
+                    .background(theme.canvas)
+                }
+            }
+            .background(theme.canvas.ignoresSafeArea())
+        }
+    }
+
+    private func libraryShelf(isDivided: Bool) -> some View {
+        grid(showsContinue: !isDivided)
+            .background(theme.canvas)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // A pushed reader covers the library's now-playing bar.
+                if !isDivided, audio.hasAudio { libraryMiniPlayer }
+            }
+    }
+
+    private var libraryMiniPlayer: some View {
+        LibraryMiniPlayer(
+            title: audio.loadedTitle,
+            author: audio.loadedAuthor,
+            coverData: audio.loadedCoverData,
+            engine: audio.engine,
+            onOpen: {
+                if let id = audio.loadedBookID {
+                    selectedBook = books.first(where: { $0.id == id })
+                }
+            }
+        )
+        .frame(maxWidth: libraryActionWidth)
+        .frame(maxWidth: .infinity)
     }
 
     private var librarySort: Binding<LibrarySort> {
@@ -387,54 +504,53 @@ struct LibraryView: View {
             .max(by: { $0.1 < $1.1 })?.0
     }
 
-    private var grid: some View {
-        Group {
-            if books.isEmpty {
-                LibraryEmptyState(onImport: presentBookImporter)
-            } else {
-                ScrollView {
-                    VStack(spacing: 24) {
-                        if let hero = continueBook {
-                            ContinueCard(book: hero) {
-                                selectedBook = hero
-                            }
-                            #if targetEnvironment(macCatalyst)
-                            .modifier(MacLibraryHover(cornerRadius: 10))
-                            .contextMenu { bookActions(for: hero) }
-                            #endif
-                        }
-                        LazyVGrid(columns: gridColumns, spacing: 28) {
-                            ForEach(sortedBooks) { book in
-                                Button {
-                                    selectedBook = book
-                                } label: {
-                                    BookCard(book: book)
-                                }
-                                .buttonStyle(.plain)
-                                #if targetEnvironment(macCatalyst)
-                                .modifier(MacLibraryHover(cornerRadius: 6))
-                                #endif
-                                .contextMenu {
-                                    bookActions(for: book)
-                                }
-                                .overlay(alignment: .topLeading) {
-                                    if alignment.isRunning(for: book.id) {
-                                        alignmentBadge(for: book.id).padding(6)
-                                    }
-                                }
-                            }
-                        }
+    private func continueCard(for book: Book) -> some View {
+        ContinueCard(book: book) {
+            selectedBook = book
+        }
+        #if targetEnvironment(macCatalyst)
+        .modifier(MacLibraryHover(cornerRadius: 10))
+        .contextMenu { bookActions(for: book) }
+        #endif
+        .frame(maxWidth: libraryActionWidth)
+    }
+
+    @ViewBuilder
+    private func grid(showsContinue: Bool) -> some View {
+        if books.isEmpty {
+            LibraryEmptyState(showsImport: showsContinue, onImport: presentBookImporter)
+        } else {
+            ScrollView {
+                VStack(spacing: 24) {
+                    if showsContinue, let hero = continueBook { continueCard(for: hero) }
+                    LazyVGrid(columns: gridColumns, spacing: 28) {
+                        ForEach(sortedBooks) { book in libraryTile(for: book) }
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 24)
-                    #if targetEnvironment(macCatalyst)
-                    .frame(maxWidth: 1040)
-                    .frame(maxWidth: .infinity)
-                    #endif
                 }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 24)
+                .frame(maxWidth: libraryContentWidth)
+                .frame(maxWidth: .infinity)
             }
         }
-        .background(theme.canvas)
+    }
+
+    private func libraryTile(for book: Book) -> some View {
+        Button {
+            selectedBook = book
+        } label: {
+            BookCard(book: book)
+        }
+        .buttonStyle(.plain)
+        #if targetEnvironment(macCatalyst)
+        .modifier(MacLibraryHover(cornerRadius: 6))
+        #endif
+        .contextMenu { bookActions(for: book) }
+        .overlay(alignment: .topLeading) {
+            if alignment.isRunning(for: book.id) {
+                alignmentBadge(for: book.id).padding(6)
+            }
+        }
     }
 
     private func alignmentBadge(for bookID: UUID) -> some View {
@@ -476,12 +592,29 @@ struct LibraryView: View {
     }
 
     private var gridColumns: [GridItem] {
+        let adaptive = [GridItem(.adaptive(minimum: 132, maximum: 176), spacing: 24, alignment: .top)]
         #if targetEnvironment(macCatalyst)
-        [GridItem(.adaptive(minimum: 132, maximum: 176), spacing: 24, alignment: .top)]
+        return adaptive
         #else
+        if #available(iOS 27.1, *) { return adaptive }
         let count = horizontalSizeClass == .regular ? 4 : 2
         return Array(repeating: GridItem(.flexible(), spacing: 24, alignment: .top), count: count)
         #endif
+    }
+
+    private var libraryContentWidth: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        1040
+        #else
+        if #available(iOS 27.1, *) { 1040 } else { .infinity }
+        #endif
+    }
+
+    private var libraryActionWidth: CGFloat {
+        #if !targetEnvironment(macCatalyst)
+        if #available(iOS 27.1, *) { return 560 }
+        #endif
+        return .infinity
     }
 
     @ViewBuilder
@@ -702,17 +835,46 @@ struct LibraryView: View {
         }
     }
 
-    private func restoreLastBookIfNeeded() {
+    private enum BookRestoreTrigger {
+        case inactive, activation, shortcut
+    }
+
+    private var bookRestoreTrigger: BookRestoreTrigger {
+        guard scenePhase == .active else { return .inactive }
+        return resumeBookRouter.isPending ? .shortcut : .activation
+    }
+
+    private func restoreBookForActiveScene() {
+        guard scenePhase == .active else { return }
+        if resumeLastBookIfRequested() { return }
         #if os(iOS) && !targetEnvironment(macCatalyst)
+        if !didRestoreInitialBook || didEnterBackground {
+            didEnterBackground = false
+            if restoreCarPlayBookIfNeeded() {
+                didRestoreInitialBook = true
+                return
+            }
+        }
+        #endif
         guard !didRestoreInitialBook else { return }
         didRestoreInitialBook = true
-        if restoreCarPlayBookIfNeeded() { return }
+        if selectedBook == nil { selectedBook = lastOpenedBook }
+    }
+
+    private var lastOpenedBook: Book? {
+        guard let id = UUID(uuidString: lastOpenedBookID) else { return nil }
+        return modelContext.book(withID: id)
+    }
+
+    private func resumeLastBookIfRequested() -> Bool {
+        guard resumeBookRouter.handleActiveScene(audio: audio, lastBook: { lastOpenedBook }, open: { book in
+            if selectedBook?.id != book.id { selectedBook = book }
+        }) else { return false }
+        didRestoreInitialBook = true
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        didEnterBackground = false
         #endif
-        guard selectedBook == nil,
-              !lastOpenedBookID.isEmpty,
-              let uuid = UUID(uuidString: lastOpenedBookID),
-              let match = books.first(where: { $0.id == uuid }) else { return }
-        selectedBook = match
+        return true
     }
 
     #if os(iOS) && !targetEnvironment(macCatalyst)
@@ -786,6 +948,8 @@ private struct LibraryMiniPlayer: View {
                     .frame(width: 38, height: 38)
                     .background(theme.accent)
                     .clipShape(Circle())
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
@@ -1049,6 +1213,7 @@ private struct BookCard: View {
 /// "Import a book" CTA.
 private struct LibraryEmptyState: View {
     @Environment(\.appTheme) private var theme
+    let showsImport: Bool
     let onImport: () -> Void
 
     var body: some View {
@@ -1065,16 +1230,7 @@ private struct LibraryEmptyState: View {
                     .foregroundStyle(theme.inkSoft)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
-                Button(action: onImport) {
-                    Text("Import a book")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(theme.onAccent)
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 12)
-                        .background(theme.accent)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
+                if showsImport { LibraryImportButton(onImport: onImport) }
                 Text(".epub + .m4b")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(theme.inkMuted)
@@ -1090,8 +1246,16 @@ private struct LibraryEmptyState: View {
     }
 
     private var ghostShelf: some View {
+        ViewThatFits(in: .horizontal) {
+            ghostCovers(count: 4)
+            ghostCovers(count: 3)
+            ghostCovers(count: 2)
+        }
+    }
+
+    private func ghostCovers(count: Int) -> some View {
         HStack(spacing: 14) {
-            ForEach(0..<4, id: \.self) { i in
+            ForEach(0..<count, id: \.self) { i in
                 RoundedRectangle(cornerRadius: 3)
                     .stroke(theme.hairlineStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
                     .background(
@@ -1102,5 +1266,25 @@ private struct LibraryEmptyState: View {
                     .opacity(0.45 + Double(i) * 0.05)
             }
         }
+    }
+}
+
+private struct LibraryImportButton: View {
+    @Environment(\.appTheme) private var theme
+    let onImport: () -> Void
+
+    var body: some View {
+        Button(action: onImport) {
+            Text("Import a book")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(theme.onAccent)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 12)
+                .background(theme.accent)
+                .clipShape(Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
