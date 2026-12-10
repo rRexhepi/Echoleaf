@@ -202,7 +202,8 @@ extension ReaderView {
             audioClearance: layout.seated ? 0 : attachedAudioClearance,
             display: layout.display,
             duoPreferences: Self.slotCarriesDuoPreferences(
-                adaptiveSelected: readerUsesAdaptivePager, display: layout.display
+                adaptiveSelected: readerUsesAdaptivePager, display: layout.display,
+                candidateContinuity: Self.duoCandidateContinuityEnabled
             ) ? duoLayoutPreferences : nil,
             sidebarExpanded: layout.sidebarExpanded
         )
@@ -365,8 +366,26 @@ extension ReaderView {
     /// never lost behind the adaptive flag. An ordinary display never does,
     /// and a confirmed adaptive reader keeps feeding preferences through
     /// later outer and transient measurements.
-    static func slotCarriesDuoPreferences(adaptiveSelected: Bool, display: ReaderDisplayArea) -> Bool {
-        adaptiveSelected || display != .ordinary
+    static func slotCarriesDuoPreferences(
+        adaptiveSelected: Bool, display: ReaderDisplayArea, candidateContinuity: Bool
+    ) -> Bool {
+        adaptiveSelected || (candidateContinuity && display != .ordinary)
+    }
+
+    /// Whether the compact possibleOuter candidate feeds continuity before
+    /// a genuine inner division is seen. Only iOS 27.1+ and the DEBUG Duo
+    /// pose enable it; older iOS and Catalyst keep the task-based
+    /// pagination path with no early candidate preferences.
+    static var duoCandidateContinuityEnabled: Bool {
+        #if targetEnvironment(macCatalyst)
+        false
+        #else
+        #if DEBUG
+        if ReaderDebugDuoPose.current != nil { return true }
+        #endif
+        if #available(iOS 27.1, *) { return true }
+        return false
+        #endif
     }
 
     /// The effective animation policy for the native curl route. Ordinary

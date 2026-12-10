@@ -120,7 +120,9 @@ struct ReaderDuoContinuity {
             lastDisplay = display
         }
         if display == .inner && slot.sidebarExpanded { unfold?.allowsRightPage = false }
-        lastPreferences = preferences
+        // A transient ordinary frame carries no preferences but must not
+        // clear the candidate's, so the first inner still matches them.
+        if let preferences { lastPreferences = preferences }
         return Reflow(
             measurement: measurement, spread: spread,
             isUnfolding: display == .inner && unfold != nil
