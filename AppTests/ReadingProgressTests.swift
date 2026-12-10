@@ -49,33 +49,73 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertFalse(continuity.usesAdaptivePager)
 
         // Ordinary iPad Auto keeps the legacy native curl: a large window
-        // without a division is ordinary, and a possibleOuter candidate
-        // alone is not enough either.
-        let ipad = duoSlot(window: CGSize(width: 1024, height: 1366))
+        // without a division is ordinary, carries no continuity preferences,
+        // and a possibleOuter candidate alone is not enough either.
+        let ipad = duoSlot(window: CGSize(width: 1024, height: 1366),
+                           adaptiveSelected: continuity.usesAdaptivePager)
         XCTAssertEqual(ipad.display, .ordinary)
+        XCTAssertNil(ipad.duoPreferences)
         XCTAssertNotNil(continuity.observe(ipad, spread: false, didRestoreProgress: true))
         XCTAssertFalse(continuity.usesAdaptivePager)
-        let outer = duoSlot(window: CGSize(width: 466, height: 678))
+        let outer = duoSlot(window: CGSize(width: 466, height: 678),
+                            adaptiveSelected: continuity.usesAdaptivePager)
         XCTAssertEqual(outer.display, .possibleOuter)
+        XCTAssertNotNil(outer.duoPreferences)
         XCTAssertNotNil(continuity.observe(outer, spread: false, didRestoreProgress: true))
         XCTAssertFalse(continuity.usesAdaptivePager)
 
-        // A genuine Duo inner division selects the adaptive pager.
-        let inner = duoSlot(window: CGSize(width: 669, height: 951), division: portraitDivision, spread: true)
+        // A genuine Duo inner division — the first inner measurement,
+        // delivered with its continuity preferences by the same production
+        // decision — selects the adaptive pager, and the candidate-to-inner
+        // unfold keeps the narrated right-page placement.
+        let inner = duoSlot(window: CGSize(width: 669, height: 951), division: portraitDivision,
+                            spread: true, adaptiveSelected: continuity.usesAdaptivePager)
         XCTAssertEqual(inner.display, .inner)
-        XCTAssertNotNil(continuity.observe(inner, spread: true, didRestoreProgress: true))
+        XCTAssertNotNil(inner.duoPreferences)
+        let unfold = try XCTUnwrap(continuity.observe(inner, spread: true, didRestoreProgress: true))
         XCTAssertTrue(continuity.usesAdaptivePager)
+        let unfolded = continuity.resolvePosition(
+            for: unfold, didRestoreProgress: true, reading: manual,
+            narration: { narrated }, pageIndex: { _ in 2 }
+        )
+        XCTAssertEqual(unfolded?.anchor, narrated)
+        XCTAssertEqual(unfolded?.placesPageOnRight, true)
 
-        // It stays selected through outer and transient ordinary measurements.
-        XCTAssertNotNil(continuity.observe(outer, spread: false, didRestoreProgress: true))
+        // It stays selected through later outer and transient ordinary
+        // measurements; once adaptive is confirmed those slots carry
+        // preferences too.
+        let outerAfter = duoSlot(window: CGSize(width: 466, height: 678),
+                                 adaptiveSelected: continuity.usesAdaptivePager)
+        XCTAssertNotNil(outerAfter.duoPreferences)
+        XCTAssertNotNil(continuity.observe(outerAfter, spread: false, didRestoreProgress: true))
         XCTAssertTrue(continuity.usesAdaptivePager)
-        XCTAssertNotNil(continuity.observe(ipad, spread: false, didRestoreProgress: true))
+        let ipadAfter = duoSlot(window: CGSize(width: 1024, height: 1366),
+                                adaptiveSelected: continuity.usesAdaptivePager)
+        XCTAssertNotNil(ipadAfter.duoPreferences)
+        XCTAssertNotNil(continuity.observe(ipadAfter, spread: false, didRestoreProgress: true))
         XCTAssertTrue(continuity.usesAdaptivePager)
 
         // A collapsed transient slot leaves the selection untouched.
         let collapsed = duoSlot(window: CGSize(width: 90, height: 120), size: CGSize(width: 0, height: 1))
         XCTAssertNil(continuity.observe(collapsed, spread: false, didRestoreProgress: true))
         XCTAssertTrue(continuity.usesAdaptivePager)
+    }
+
+    func testNativeCurlAnimationPolicyFoldsReduceMotionOnlyOniOS271() {
+        // Ordinary iOS 27.1+ folds the system Reduce Motion into the setting.
+        XCTAssertTrue(ReaderView.nativeCurlAnimations(
+            userAnimations: true, reduceMotion: false, foldsReduceMotion: true))
+        XCTAssertFalse(ReaderView.nativeCurlAnimations(
+            userAnimations: true, reduceMotion: true, foldsReduceMotion: true))
+        XCTAssertFalse(ReaderView.nativeCurlAnimations(
+            userAnimations: false, reduceMotion: false, foldsReduceMotion: true))
+        // The older iOS and Catalyst routes keep the plain user setting.
+        XCTAssertTrue(ReaderView.nativeCurlAnimations(
+            userAnimations: true, reduceMotion: true, foldsReduceMotion: false))
+        XCTAssertTrue(ReaderView.nativeCurlAnimations(
+            userAnimations: true, reduceMotion: false, foldsReduceMotion: false))
+        XCTAssertFalse(ReaderView.nativeCurlAnimations(
+            userAnimations: false, reduceMotion: true, foldsReduceMotion: false))
     }
 
     func testDuoSidebarRequestBlocksRightPageOnlyWhenTheRailExpands() throws {
@@ -121,22 +161,32 @@ final class ReadingProgressTests: XCTestCase {
         ReaderDivision(frame: CGRect(x: 0, y: 475, width: 669, height: 0), isActive: false)
     }
 
+    /// The continuity preferences the production slot carries for a
+    /// candidate or inner display when no explicit preferences are injected.
+    private static let duoPreferences = ReaderDuoContinuity.Preferences(
+        configuration: "body", twoPages: .always, paginated: true, sidebarRequested: false
+    )
+
+    /// Builds a slot the way the reader delivers it: preferences ride only
+    /// when the production decision says so, derived from the live pager
+    /// selection instead of injected unconditionally.
     private func duoSlot(
         window: CGSize, size: CGSize? = nil, division: ReaderDivision? = nil,
         spread: Bool = false, audioClearance: CGFloat? = 80,
-        preferences: ReaderDuoContinuity.Preferences = .init(
-            configuration: "body", twoPages: .always, paginated: true, sidebarRequested: false
-        )
+        preferences: ReaderDuoContinuity.Preferences? = nil,
+        adaptiveSelected: Bool = false
     ) -> ReaderSlot {
         let hasSpine = division?.axis == .vertical
         let seated = division?.axis == .horizontal && division?.isActive == true
+        let pageSize = size ?? CGSize(width: window.width, height: window.height - 44)
+        let display = ReaderDisplayArea(division: division, window: window, pageSize: pageSize)
+        let resolved = preferences ?? (ReaderView.slotCarriesDuoPreferences(
+            adaptiveSelected: adaptiveSelected, display: display) ? Self.duoPreferences : nil)
         let rail = ReaderRailLayout(width: window.width, seated: seated, prefersRail: true,
-                                   hasSpine: hasSpine, sidebarRequested: preferences.sidebarRequested)
-        let size = size ?? CGSize(width: window.width, height: window.height - 44)
+                                   hasSpine: hasSpine, sidebarRequested: resolved?.sidebarRequested ?? false)
         return ReaderSlot(
-            size: size, leafWidth: spread ? 320 : nil, audioClearance: audioClearance,
-            display: ReaderDisplayArea(division: division, window: window, pageSize: size),
-            duoPreferences: preferences, sidebarExpanded: rail.expanded
+            size: pageSize, leafWidth: spread ? 320 : nil, audioClearance: audioClearance,
+            display: display, duoPreferences: resolved, sidebarExpanded: rail.expanded
         )
     }
 

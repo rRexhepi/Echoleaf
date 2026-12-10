@@ -201,15 +201,19 @@ extension ReaderView {
             leafWidth: layout.leaves?.narrowestWidth.rounded(.down),
             audioClearance: layout.seated ? 0 : attachedAudioClearance,
             display: layout.display,
-            duoPreferences: readerUsesAdaptivePager ? duoLayoutPreferences : nil,
+            duoPreferences: Self.slotCarriesDuoPreferences(
+                adaptiveSelected: readerUsesAdaptivePager, display: layout.display
+            ) ? duoLayoutPreferences : nil,
             sidebarExpanded: layout.sidebarExpanded
         )
         return pageSlot(layout)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
             .onChange(of: slot, initial: true) { _, observed in
-                // Record each delivered adaptive slot before a new slot can
-                // supersede it. Only the pagination work is asynchronous.
+                // Record each continuity slot synchronously, before a new
+                // slot can supersede it or the cancellable task below can
+                // discard the first inner measurement. Only the pagination
+                // work is asynchronous.
                 if observed.duoPreferences != nil { updateReaderGeometry(observed) }
             }
             .task(id: slot) {
@@ -307,6 +311,17 @@ extension ReaderView {
 
     private var legacyCurlSurface: some View {
         let identity = curlIdentity
+        #if targetEnvironment(macCatalyst)
+        let animate = animationsEnabled
+        #else
+        let animate: Bool
+        if #available(iOS 27.1, *) {
+            animate = Self.nativeCurlAnimations(
+                userAnimations: animationsEnabled, reduceMotion: readerReduceMotion, foldsReduceMotion: true)
+        } else {
+            animate = animationsEnabled
+        }
+        #endif
         return PageCurlReaderContainer(
             totalPages: flatTotalPages,
             currentIndex: iosCurlBinding(identity: identity),
@@ -315,7 +330,7 @@ extension ReaderView {
             pageBuilder: { iosBuildPage(at: $0, identity: identity) },
             fillerBuilder: { AnyView(readerPaper(at: $0, useSpread: identity.useSpread)) },
             flipController: $iosFlipController,
-            animationsEnabled: animationsEnabled
+            animationsEnabled: animate
         )
         .id(identity)
         #if targetEnvironment(macCatalyst)
@@ -342,6 +357,24 @@ extension ReaderView {
         if #available(iOS 27.1, *) { return duoAdaptivePagerSelected }
         return false
         #endif
+    }
+
+    /// Whether a delivered slot carries Duo continuity preferences. The
+    /// compact candidate and the genuine inner division feed continuity
+    /// independently of pager selection, so the first inner measurement is
+    /// never lost behind the adaptive flag. An ordinary display never does,
+    /// and a confirmed adaptive reader keeps feeding preferences through
+    /// later outer and transient measurements.
+    static func slotCarriesDuoPreferences(adaptiveSelected: Bool, display: ReaderDisplayArea) -> Bool {
+        adaptiveSelected || display != .ordinary
+    }
+
+    /// The effective animation policy for the native curl route. Ordinary
+    /// iOS 27.1+ folds the system Reduce Motion preference into the user
+    /// setting, matching the adaptive pager; the older iOS and Catalyst
+    /// routes keep the plain user setting.
+    static func nativeCurlAnimations(userAnimations: Bool, reduceMotion: Bool, foldsReduceMotion: Bool) -> Bool {
+        userAnimations && (!foldsReduceMotion || !reduceMotion)
     }
 
     /// Retain both native controllers across posture changes. The spread
