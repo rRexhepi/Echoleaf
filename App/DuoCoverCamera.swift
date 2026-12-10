@@ -12,25 +12,49 @@ protocol DuoCoverCapturing: Sendable {
     func stop(_ id: UUID)
 }
 
+protocol DuoCoverCaptureSession: AnyObject {
+    var isRunning: Bool { get }
+    var isInterrupted: Bool { get }
+    func startRunning()
+    func stopRunning()
+}
+
+extension AVCaptureSession: DuoCoverCaptureSession {}
+
 /// All AVFoundation objects are confined to `queue`. The locked request lets
 /// the scene invalidate work immediately, even during a blocking startRunning.
 @available(iOS 27.1, *)
 final class DuoCoverCamera: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.rexhep.InkAndEcho.duo-cover-camera", qos: .userInitiated)
+    private let queue: DispatchQueue
+    private let makeSession: @Sendable () throws -> (any DuoCoverCaptureSession)?
+    private let cameraIsAllowed: @Sendable () -> Bool
     private let request = OSAllocatedUnfairLock<UUID?>(initialState: nil)
     private var activeCapture: ActiveCapture?
+
+    init(
+        queue: DispatchQueue = DispatchQueue(label: "com.rexhep.InkAndEcho.duo-cover-camera", qos: .userInitiated),
+        makeSession: @escaping @Sendable () throws -> (any DuoCoverCaptureSession)? = { try DuoCoverCamera.makeSession() },
+        cameraIsAllowed: @escaping @Sendable () -> Bool = {
+            AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+                && DuoCoverPolicy.PowerRestriction.current() == nil
+        }
+    ) {
+        self.queue = queue
+        self.makeSession = makeSession
+        self.cameraIsAllowed = cameraIsAllowed
+    }
 
     func start(_ id: UUID, report: @escaping @Sendable (DuoCoverCaptureEvent) -> Void) {
         request.withLock { $0 = id }
         queue.async { [self] in
             guard isRequested(id) else { return }
             stopOnQueue()
-            guard cameraIsAllowed else {
+            guard cameraIsAllowed() else {
                 finish(id, event: .interrupted, report: report)
                 return
             }
 
-            let session: AVCaptureSession
+            let session: any DuoCoverCaptureSession
             do {
                 guard let configured = try makeSession() else {
                     finish(id, event: .failed, report: report)
@@ -54,19 +78,20 @@ final class DuoCoverCamera: @unchecked Sendable {
                 })
             }
 
-            guard cameraIsAllowed else {
+            guard cameraIsAllowed() else {
                 finish(id, event: .interrupted, report: report)
                 return
             }
             guard isRequested(id) else { return }
             session.startRunning()
-            if session.isInterrupted || !cameraIsAllowed {
+            if session.isInterrupted || !cameraIsAllowed() {
                 finish(id, event: .interrupted, report: report)
-            } else if session.isRunning && isRequested(id) {
+            } else if !session.isRunning {
+                // A runtime notification may already have settled the attempt.
+                finish(id, event: .failed, report: report)
+            } else if isRequested(id) {
                 report(.started)
             }
-            // startRunning reports errors via runtimeErrorNotification, which
-            // carries the distinction between interruption and failure.
         }
     }
 
@@ -79,11 +104,6 @@ final class DuoCoverCamera: @unchecked Sendable {
 
     private func isRequested(_ id: UUID) -> Bool {
         request.withLock { $0 == id }
-    }
-
-    private var cameraIsAllowed: Bool {
-        AVCaptureDevice.authorizationStatus(for: .video) == .authorized
-            && DuoCoverPolicy.PowerRestriction.current() == nil
     }
 
     private func invalidate(_ id: UUID) -> Bool {
@@ -102,7 +122,7 @@ final class DuoCoverCamera: @unchecked Sendable {
         }
     }
 
-    private static func event(for error: Error?) -> DuoCoverCaptureEvent {
+    static func event(for error: Error?) -> DuoCoverCaptureEvent {
         switch (error as? AVError)?.code {
         case .deviceInUseByAnotherApplication, .sessionWasInterrupted, .mediaServicesWereReset:
             return .interrupted
@@ -111,7 +131,7 @@ final class DuoCoverCamera: @unchecked Sendable {
         }
     }
 
-    private func makeSession() throws -> AVCaptureSession? {
+    private static func makeSession() throws -> AVCaptureSession? {
         guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
             return nil
         }
@@ -163,10 +183,10 @@ final class DuoCoverCamera: @unchecked Sendable {
     // Owned by the camera queue, including cleanup after the controller dies.
     private final class ActiveCapture: @unchecked Sendable {
         let id: UUID
-        let session: AVCaptureSession
+        let session: any DuoCoverCaptureSession
         var observations: [NSObjectProtocol] = []
 
-        init(id: UUID, session: AVCaptureSession) {
+        init(id: UUID, session: any DuoCoverCaptureSession) {
             self.id = id
             self.session = session
         }

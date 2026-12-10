@@ -4,6 +4,8 @@ import XCTest
 @testable import InkAndEcho
 
 #if os(iOS) && !targetEnvironment(macCatalyst)
+import AVFoundation
+import os
 import UIKit
 #endif
 
@@ -89,6 +91,127 @@ final class DuoCoverPolicyTests: XCTestCase {
 }
 
 #if os(iOS) && !targetEnvironment(macCatalyst)
+final class DuoCoverCameraTests: XCTestCase {
+    override func setUpWithError() throws {
+        guard #available(iOS 27.1, *) else { throw XCTSkip("The outside cover requires iOS 27.1") }
+    }
+
+    @available(iOS 27.1, *)
+    func testAVFoundationErrorsDistinguishInterruptionsFromFailures() {
+        let interruptions: [AVError.Code] = [
+            .deviceInUseByAnotherApplication, .sessionWasInterrupted, .mediaServicesWereReset
+        ]
+        for code in interruptions {
+            let error = NSError(domain: AVFoundationErrorDomain, code: code.rawValue)
+            XCTAssertEqual(DuoCoverCamera.event(for: error), .interrupted)
+        }
+
+        let failure = NSError(domain: AVFoundationErrorDomain, code: AVError.Code.unknown.rawValue)
+        let unrelated = NSError(domain: NSCocoaErrorDomain, code: AVError.Code.sessionWasInterrupted.rawValue)
+        XCTAssertEqual(DuoCoverCamera.event(for: failure), .failed)
+        XCTAssertEqual(DuoCoverCamera.event(for: unrelated), .failed)
+        XCTAssertEqual(DuoCoverCamera.event(for: nil), .failed)
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testUnsuccessfulStartupReportsExactlyOneTerminalEvent() async {
+        let cases: [(AVError.Code?, DuoCoverCaptureEvent)] = [
+            (nil, .failed), (.mediaServicesWereReset, .interrupted)
+        ]
+        for (startupError, expectedEvent) in cases {
+            let queue = DispatchQueue(label: "DuoCoverCameraTests.startup")
+            let session = CameraSessionStub(startsRunning: false, startupError: startupError)
+            let camera = DuoCoverCamera(queue: queue, makeSession: { session }, cameraIsAllowed: { true })
+            let events = OSAllocatedUnfairLock(initialState: [DuoCoverCaptureEvent]())
+
+            camera.start(UUID()) { event in events.withLock { $0.append(event) } }
+
+            // Startup can enqueue its terminal report behind the first barrier.
+            queue.sync {}
+            queue.sync {
+                XCTAssertEqual(events.withLock { $0 }, [expectedEvent])
+                XCTAssertEqual(session.stopCount, 1)
+            }
+        }
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testStaleFinishAndStopLeaveTheNewAttemptRunning() async {
+        let queue = DispatchQueue(label: "DuoCoverCameraTests.attempts")
+        let oldSession = CameraSessionStub()
+        let newSession = CameraSessionStub()
+        let sessions = OSAllocatedUnfairLock(initialState: [oldSession, newSession])
+        let camera = DuoCoverCamera(queue: queue, makeSession: {
+            let session: CameraSessionStub? = sessions.withLock { $0.isEmpty ? nil : $0.removeFirst() }
+            return session
+        }, cameraIsAllowed: { true })
+        let oldAttempt = UUID()
+        let newAttempt = UUID()
+        let oldEvents = OSAllocatedUnfairLock(initialState: [DuoCoverCaptureEvent]())
+        let newEvents = OSAllocatedUnfairLock(initialState: [DuoCoverCaptureEvent]())
+
+        camera.start(oldAttempt) { event in oldEvents.withLock { $0.append(event) } }
+        queue.sync {}
+
+        // Deliver the old session's interruption after requesting the new ID
+        // while the old session still has its notification observer installed.
+        queue.suspend()
+        camera.start(newAttempt) { event in newEvents.withLock { $0.append(event) } }
+        NotificationCenter.default.post(name: AVCaptureSession.wasInterruptedNotification, object: oldSession)
+        queue.resume()
+        queue.sync {}
+
+        camera.stop(oldAttempt)
+        queue.sync {
+            XCTAssertEqual(oldEvents.withLock { $0 }, [.started])
+            XCTAssertEqual(newEvents.withLock { $0 }, [.started])
+            XCTAssertEqual(oldSession.stopCount, 1)
+            XCTAssertTrue(newSession.isRunning)
+            XCTAssertEqual(newSession.stopCount, 0)
+        }
+
+        NotificationCenter.default.post(name: AVCaptureSession.wasInterruptedNotification, object: newSession)
+        queue.sync {
+            XCTAssertEqual(newEvents.withLock { $0 }, [.started, .interrupted])
+            XCTAssertFalse(newSession.isRunning)
+            XCTAssertEqual(newSession.stopCount, 1)
+        }
+    }
+}
+
+// Session state is accessed only on the injected camera queue.
+private final class CameraSessionStub: NSObject, DuoCoverCaptureSession, @unchecked Sendable {
+    private let startsRunning: Bool
+    private let startupError: AVError.Code?
+    private(set) var isRunning = false
+    private(set) var stopCount = 0
+    var isInterrupted: Bool { false }
+
+    init(startsRunning: Bool = true, startupError: AVError.Code? = nil) {
+        self.startsRunning = startsRunning
+        self.startupError = startupError
+    }
+
+    func startRunning() {
+        isRunning = startsRunning
+        if let startupError {
+            let error = NSError(domain: AVFoundationErrorDomain, code: startupError.rawValue)
+            NotificationCenter.default.post(
+                name: AVCaptureSession.runtimeErrorNotification,
+                object: self,
+                userInfo: [AVCaptureSessionErrorKey: error]
+            )
+        }
+    }
+
+    func stopRunning() {
+        stopCount += 1
+        isRunning = false
+    }
+}
+
 final class DuoCoverLifecycleTests: XCTestCase {
     override func setUpWithError() throws {
         guard #available(iOS 27.1, *) else { throw XCTSkip("The outside cover requires iOS 27.1") }
