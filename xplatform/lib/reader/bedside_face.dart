@@ -1088,22 +1088,11 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
               height: bottomH,
               child: Padding(
                 padding: EdgeInsets.all(pad),
-                child: LayoutBuilder(
-                  builder: (_, bc) => SingleChildScrollView(
-                    physics: const ClampingScrollPhysics(),
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(minHeight: bc.maxHeight),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _topBar(palette, progress.label, isOwner: isOwner, compact: bottomCompact),
-                          const SizedBox(height: 8),
-                          _bottomDeck(palette, progress, isOwner: isOwner, compact: bottomCompact),
-                        ],
-                      ),
-                    ),
-                  ),
+                child: _scrollingControls(
+                  palette,
+                  progress,
+                  isOwner: isOwner,
+                  compact: bottomCompact,
                 ),
               ),
             ),
@@ -1126,9 +1115,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
     FoldFreeSpan? singleSafeVerticalSlot;
 
     if (localVerticalFolds.isNotEmpty) {
-      // Compute SafeArea-local fold-free slots with half-creasePad clearance on
-      // every fold-adjacent edge, then pick usable outer slots (>= minPane) so
-      // a narrow outer pane never falls back to a flat layout across hinges.
+      // Leave half the crease padding along each fold-adjacent edge.
       final rawPanes = computeFoldFreeSpans(size.width, localVerticalFolds);
       final safeSlots = <FoldFreeSpan>[];
       for (final pane in rawPanes) {
@@ -1146,6 +1133,52 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
         for (final slot in safeSlots)
           if (slot.length >= minPane) slot,
       ];
+      if (usableSlots case [final coverSlot, final sentenceSlot, final controlsSlot]) {
+        Widget pane(FoldFreeSpan slot, double padding, Widget child) => Positioned(
+          left: slot.start,
+          width: slot.length,
+          top: 0,
+          bottom: 0,
+          child: Padding(padding: EdgeInsets.all(padding), child: child),
+        );
+
+        final sentenceCompact = compact || sentenceSlot.length < 260;
+        final controlsCompact = compact || controlsSlot.length < 260;
+        return Stack(
+          key: const ValueKey<String>('bedside_vertical_fold_layout'),
+          children: [
+            pane(
+              coverSlot,
+              coverSlot.length < 220 ? 12.0 : pad,
+              _coverBox(palette, compact: false),
+            ),
+            pane(
+              sentenceSlot,
+              sentenceCompact ? 12.0 : pad,
+              _sentenceStage(
+                context,
+                palette,
+                font,
+                sentence,
+                isOwner: isOwner,
+                compact: sentenceCompact,
+                centered: true,
+              ),
+            ),
+            pane(
+              controlsSlot,
+              controlsCompact ? 12.0 : pad,
+              _scrollingControls(
+                palette,
+                progress,
+                isOwner: isOwner,
+                compact: controlsCompact,
+                wrap: true,
+              ),
+            ),
+          ],
+        );
+      }
       if (usableSlots.length >= 2) {
         final leftSlot = usableSlots.first;
         final rightSlot = usableSlots.last;
@@ -1157,8 +1190,27 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
       } else if (usableSlots.length == 1) {
         singleSafeVerticalSlot = usableSlots.single;
       } else if (safeSlots.isNotEmpty) {
-        singleSafeVerticalSlot = safeSlots.reduce(
+        final widestSlot = safeSlots.reduce(
           (a, b) => a.length >= b.length ? a : b,
+        );
+        return _inSingleFoldPane(
+          widestSlot,
+          size.width,
+          _narrowFoldContent(
+            palette,
+            progress,
+            isOwner: isOwner,
+            size: Size(widestSlot.length, size.height),
+            sentenceStage: _sentenceStage(
+              context,
+              palette,
+              font,
+              sentence,
+              isOwner: isOwner,
+              compact: true,
+              centered: true,
+            ),
+          ),
         );
       }
     }
@@ -1279,18 +1331,47 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
         ],
       ),
     );
-    if (singleSafeVerticalSlot != null) {
-      return Padding(
-        key: const ValueKey<String>('bedside_single_fold_pane_layout'),
-        padding: EdgeInsets.only(
-          left: singleSafeVerticalSlot.start,
-          right: math.max(0.0, size.width - singleSafeVerticalSlot.end),
-        ),
-        child: stacked,
-      );
-    }
-    return stacked;
+    return singleSafeVerticalSlot == null
+        ? stacked
+        : _inSingleFoldPane(singleSafeVerticalSlot, size.width, stacked);
   }
+
+  Widget _inSingleFoldPane(FoldFreeSpan slot, double width, Widget child) => Padding(
+    key: const ValueKey<String>('bedside_single_fold_pane_layout'),
+    padding: EdgeInsets.only(left: slot.start, right: width - slot.end),
+    child: child,
+  );
+
+  Widget _narrowFoldContent(
+    BedsidePalette palette,
+    BedsideChapterProgress progress, {
+    required bool isOwner,
+    required Size size,
+    required Widget sentenceStage,
+  }) => SingleChildScrollView(
+    primary: false,
+    physics: const ClampingScrollPhysics(),
+    padding: EdgeInsets.symmetric(
+      // Keep a 48dp target within the pane whenever its width allows one.
+      horizontal: ((size.width - 48) / 2).clamp(0.0, 12.0),
+      vertical: 12,
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _topBar(palette, progress.label, isOwner: isOwner, compact: true, wrap: true),
+        const SizedBox(height: 8),
+        if (size.width >= 34) ...[
+          SizedBox(height: 50, child: _coverBox(palette, compact: true)),
+          const SizedBox(height: 8),
+        ],
+        // The live sentence keeps its own bounded viewport for word following.
+        SizedBox(height: (size.height * 0.32).clamp(90.0, 200.0), child: sentenceStage),
+        const SizedBox(height: 8),
+        _bottomDeck(palette, progress, isOwner: isOwner, compact: true, wrap: true),
+      ],
+    ),
+  );
 
   Widget _coverBox(BedsidePalette palette, {required bool compact}) => Center(
     child: AspectRatio(
@@ -1310,32 +1391,45 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
     required bool isOwner,
     required bool compact,
     Widget? leading,
-  }) => Row(
-    children: [
-      if (leading != null) ...[leading, const SizedBox(width: 10)],
-      Expanded(
-        child: Text(
-          chapterLabel,
-          key: const ValueKey<String>('bedside_chapter_label'),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: palette.secondaryInk,
-            fontSize: compact ? 12 : 13,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
+    bool wrap = false,
+  }) {
+    final label = Text(
+      chapterLabel,
+      key: const ValueKey<String>('bedside_chapter_label'),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: palette.secondaryInk,
+        fontSize: compact ? 12 : 13,
+        fontWeight: FontWeight.w500,
       ),
-      if (isOwner &&
-          widget.player.hasSleepTimer &&
-          widget.player.sleepRemaining != null) ...[
-        const SizedBox(width: 8),
-        _sleepCountdown(palette, compact: compact),
+    );
+    final hasCountdown = isOwner &&
+        widget.player.hasSleepTimer &&
+        widget.player.sleepRemaining != null;
+    final countdown = hasCountdown
+        ? _sleepCountdown(palette, compact: compact)
+        : null;
+    final close = _closeButton(palette, compact: compact);
+    if (wrap) {
+      return Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 4,
+        children: [label, ?countdown, close],
+      );
+    }
+    return Row(
+      children: [
+        if (leading != null) ...[leading, const SizedBox(width: 10)],
+        Expanded(child: label),
+        if (countdown != null) ...[const SizedBox(width: 8), countdown],
+        const SizedBox(width: 4),
+        close,
       ],
-      const SizedBox(width: 4),
-      _closeButton(palette, compact: compact),
-    ],
-  );
+    );
+  }
 
   Widget _sleepCountdown(BedsidePalette palette, {required bool compact}) {
     final remaining = widget.player.sleepRemaining;
@@ -1357,11 +1451,11 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
           borderRadius: BorderRadius.circular(999),
           border: Border.all(color: palette.accent.withValues(alpha: 0.6)),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
+        child: Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 5,
           children: [
             Icon(Icons.bedtime_outlined, size: compact ? 13 : 14, color: palette.accent),
-            const SizedBox(width: 5),
             Text(
               label,
               key: const ValueKey<String>('bedside_sleep_countdown'),
@@ -1595,11 +1689,43 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
     );
   }
 
+  Widget _scrollingControls(
+    BedsidePalette palette,
+    BedsideChapterProgress progress, {
+    required bool isOwner,
+    required bool compact,
+    bool wrap = false,
+  }) => LayoutBuilder(
+    builder: (_, constraints) => SingleChildScrollView(
+      primary: wrap ? false : null,
+      physics: const ClampingScrollPhysics(),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: constraints.maxHeight),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _topBar(
+              palette,
+              progress.label,
+              isOwner: isOwner,
+              compact: compact,
+              wrap: wrap,
+            ),
+            const SizedBox(height: 8),
+            _bottomDeck(palette, progress, isOwner: isOwner, compact: compact, wrap: wrap),
+          ],
+        ),
+      ),
+    ),
+  );
+
   Widget _bottomDeck(
     BedsidePalette palette,
     BedsideChapterProgress progress, {
     required bool isOwner,
     required bool compact,
+    bool wrap = false,
   }) {
     final canControl = isOwner && widget.player.isReady;
     final playing = isOwner && widget.player.isPlaying;
@@ -1609,33 +1735,34 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
         : formatDuration(progress.elapsed);
     final playSize = compact ? 48.0 : 58.0;
     final onPlayTap = canControl ? () => unawaited(widget.player.togglePlay()) : null;
+    final progressLabel = Text(
+      progress.isChapterScoped ? 'Chapter progress' : 'Progress',
+      maxLines: wrap ? 2 : 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(color: palette.secondaryInk, fontSize: compact ? 11 : 12),
+    );
+    final progressTime = Text(
+      pct != null ? '$pct · $timeText' : timeText,
+      key: const ValueKey<String>('bedside_chapter_progress_text'),
+      style: TextStyle(
+        color: palette.secondaryInk,
+        fontSize: compact ? 11 : 12,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
+    );
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                progress.isChapterScoped ? 'Chapter progress' : 'Progress',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: palette.secondaryInk, fontSize: compact ? 11 : 12),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              pct != null ? '$pct · $timeText' : timeText,
-              key: const ValueKey<String>('bedside_chapter_progress_text'),
-              style: TextStyle(
-                color: palette.secondaryInk,
-                fontSize: compact ? 11 : 12,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ],
-        ),
+        if (wrap)
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: 8,
+            children: [progressLabel, progressTime],
+          )
+        else
+          Row(children: [Expanded(child: progressLabel), const SizedBox(width: 8), progressTime]),
         SizedBox(height: compact ? 4 : 6),
         Semantics(
           label: pct != null ? 'Chapter progress $pct' : 'Playback progress',

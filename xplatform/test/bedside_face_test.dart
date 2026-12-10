@@ -1664,6 +1664,7 @@ void main() {
         position: const Duration(seconds: 4),
         duration: const Duration(seconds: 60),
       );
+      player.setSleepRemaining(const Duration(minutes: 15));
       addTearDown(player.dispose);
 
       // 1. Trifold (1020x840) with uneven 48dp left SafeArea inset and hinges
@@ -1723,11 +1724,25 @@ void main() {
       expect(coverRect.left, greaterThanOrEqualTo(48));
       expect(coverRect.right, lessThanOrEqualTo(hinge1.left - 8));
       expect(coverRect.overlaps(hinge1), isFalse);
+      final sentenceRect = tester.getRect(
+        find.byKey(const ValueKey<String>('bedside_active_sentence')),
+      );
+      expect(sentenceRect.left, greaterThanOrEqualTo(hinge1.right + 8));
+      expect(sentenceRect.right, lessThanOrEqualTo(hinge2.left - 8));
       // Controls clear hinge2 by >= 8dp half-creasePad and stay inside right edge.
       expect(playRect.left, greaterThanOrEqualTo(hinge2.right + 8));
       expect(playRect.right, lessThanOrEqualTo(trifoldSize.width));
       expect(closeRect.left, greaterThanOrEqualTo(hinge2.right + 8));
       expect(closeRect.right, lessThanOrEqualTo(trifoldSize.width));
+      for (final key in const [
+        'bedside_chapter_label',
+        'bedside_chapter_progress_bar',
+        'bedside_sleep_countdown_badge',
+      ]) {
+        final rect = tester.getRect(find.byKey(ValueKey<String>(key)));
+        expect(rect.left, greaterThanOrEqualTo(hinge2.right + 8));
+        expect(rect.right, lessThanOrEqualTo(trifoldSize.width));
+      }
 
       // 2. Two-leaf vertical fold with uneven 48dp left inset preserves crease padding.
       const foldSize = Size(840, 900);
@@ -2014,6 +2029,91 @@ void main() {
         expect(rect.left, greaterThanOrEqualTo(edgeHinge.right + 8));
         expect(rect.overlaps(edgeHinge), isFalse);
       }
+    },
+  );
+
+  testWidgets(
+    'Bedside keeps Play and Exit tappable in a narrow trifold with a sleep timer',
+    (tester) async {
+      const hinge1 = Rect.fromLTWH(115, 0, 10, 500);
+      const hinge2 = Rect.fromLTWH(235, 0, 10, 500);
+      final player = _FakePlayer(position: const Duration(seconds: 4));
+      player.setSleepRemaining(const Duration(minutes: 15));
+      addTearDown(player.dispose);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      var closed = false;
+      final book = _sampleBook();
+      final alignment = _sampleAlignment();
+      Future<void> pumpTrifold(Size size) async {
+        await tester.binding.setSurfaceSize(size);
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(
+              size: size,
+              displayFeatures: const [
+                DisplayFeature(
+                  bounds: hinge1,
+                  type: DisplayFeatureType.hinge,
+                  state: DisplayFeatureState.postureFlat,
+                ),
+                DisplayFeature(
+                  bounds: hinge2,
+                  type: DisplayFeatureType.hinge,
+                  state: DisplayFeatureState.postureFlat,
+                ),
+              ],
+            ),
+            child: MaterialApp(
+              home: BedsideListeningFace(
+                book: book,
+                player: player,
+                alignment: alignment,
+                onClose: () => closed = true,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      }
+
+      await pumpTrifold(const Size(360, 500));
+      expect(find.text('15:00'), findsOneWidget);
+
+      // The widest fold-free slot is the first, at 107dp with crease clearance.
+      for (final key in const [
+        'bedside_cover_art',
+        'bedside_active_sentence',
+        'bedside_play_pause_button',
+        'bedside_close_button',
+        'bedside_sleep_countdown_badge',
+      ]) {
+        final rect = tester.getRect(find.byKey(ValueKey<String>(key)));
+        expect(rect.left, greaterThanOrEqualTo(0));
+        expect(rect.right, lessThanOrEqualTo(hinge1.left - 8));
+      }
+
+      final play = find.byTooltip('Play');
+      final exit = find.byTooltip('Exit bedside');
+      expect(play.hitTestable(), findsOneWidget);
+      expect(exit.hitTestable(), findsOneWidget);
+      await tester.tap(play.hitTestable());
+      await tester.pump();
+      expect(player.isPlaying, isTrue);
+
+      await pumpTrifold(const Size(360, 220));
+      final pause = find.byTooltip('Pause');
+      expect(pause.hitTestable(), findsNothing);
+      await tester.ensureVisible(pause);
+      await tester.pump();
+      await tester.tap(pause.hitTestable());
+      await tester.pump();
+      expect(player.isPlaying, isFalse);
+      await tester.ensureVisible(exit);
+      await tester.pump();
+      await tester.tap(exit.hitTestable());
+      expect(closed, isTrue);
     },
   );
 
