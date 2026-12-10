@@ -4,6 +4,7 @@ import 'dart:ui' show SemanticsAction;
 
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show SemanticsNode;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart' as ja;
@@ -23,6 +24,21 @@ import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
 import 'package:ink_and_echo/widgets/app_header.dart';
 import 'package:ink_and_echo/widgets/app_scaffold.dart';
+
+/// The node's rect in logical window coordinates.
+Rect _logicalRect(SemanticsNode node, double devicePixelRatio) {
+  var rect = node.rect;
+  for (SemanticsNode? n = node; n != null; n = n.parent) {
+    final transform = n.transform;
+    if (transform != null) rect = MatrixUtils.transformRect(transform, rect);
+  }
+  return Rect.fromLTRB(
+    rect.left / devicePixelRatio,
+    rect.top / devicePixelRatio,
+    rect.right / devicePixelRatio,
+    rect.bottom / devicePixelRatio,
+  );
+}
 
 class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   bool _ready = true;
@@ -353,6 +369,27 @@ void main() {
           expect(
             progress.single.rect.width,
             lessThan(tester.getSize(pill).width),
+          );
+
+          final pillRect = tester.getRect(pill).inflate(1);
+          bool insidePill(SemanticsNode node) {
+            final rect = _logicalRect(node, tester.view.devicePixelRatio);
+            return pillRect.contains(rect.topLeft) &&
+                pillRect.contains(rect.bottomRight);
+          }
+
+          final unlabelledTaps = find.semantics
+              .byPredicate(
+                (node) =>
+                    node.getSemanticsData().hasAction(SemanticsAction.tap) &&
+                    node.label.isEmpty &&
+                    insidePill(node),
+              )
+              .evaluate();
+          expect(
+            unlabelledTaps,
+            isEmpty,
+            reason: 'No node in the floating pill offers an unlabelled tap.',
           );
         }
       }
