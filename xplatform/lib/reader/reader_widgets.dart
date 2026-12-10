@@ -4689,6 +4689,7 @@ class _NotePromptDialogState extends State<_NotePromptDialog> {
     final inkSoft = readerInkSoft(palette);
     return AlertDialog(
       key: const ValueKey<String>('reader_note_dialog'),
+      scrollable: true,
       backgroundColor: palette.background,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(

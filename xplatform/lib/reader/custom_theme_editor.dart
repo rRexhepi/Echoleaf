@@ -217,6 +217,7 @@ class _MaterialRgbColorDialogState extends State<_MaterialRgbColorDialog> {
 
     return AlertDialog(
       key: const ValueKey<String>('custom_color_picker_dialog'),
+      scrollable: true,
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       backgroundColor: palette.background,
       surfaceTintColor: Colors.transparent,
@@ -234,10 +235,9 @@ class _MaterialRgbColorDialogState extends State<_MaterialRgbColorDialog> {
       ),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 340),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Container(
                 key: const ValueKey<String>('custom_color_dialog_sample'),
@@ -366,11 +366,10 @@ class _MaterialRgbColorDialogState extends State<_MaterialRgbColorDialog> {
                         );
                       },
                     ),
-                ],
-              ),
-            ],
-          ),
-        ),
+                  ],
+                ),
+              ],
+            ),
       ),
       actions: [
         TextButton(

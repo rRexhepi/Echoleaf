@@ -491,13 +491,15 @@ class _FoldSafeRawDialogRoute<T> extends RawDialogRoute<T> {
   }
 }
 
-/// Constrains a modal page to a single pane when a flat zero-width fold is
-/// present (which Flutter's [DisplayFeatureSubScreen] does not split
-/// automatically).
+/// Constrains a modal page to a single fold-safe pane when:
+/// - a flat zero-width fold is present (which Flutter's
+///   [DisplayFeatureSubScreen] does not split automatically), or
+/// - a half-opened fold / physical hinge creates a preferred sub-screen that is
+///   too cramped (e.g. an off-center tabletop hinge leaving only 110 dp above)
+///   while a viable fold-safe alternate pane exists.
 ///
-/// When no flat fold is present, or when [DisplayFeatureSubScreen] already
-/// splits the screen (tabletop, book posture, physical hinge), this widget is a
-/// pass-through.
+/// Always keeps the same wrapper shape so stateful modal descendants (typed
+/// text, selection, focus, scroll) never remount across posture or IME changes.
 class _AppModalSubScreenScope extends InheritedWidget {
   final Rect? subScreen;
 
@@ -536,24 +538,26 @@ class _FlatFoldModalSubScreen extends StatelessWidget {
                 context,
                 preferBottomOnHorizontalFold: true,
               ));
-    final flatPane = (media == null || media.displayFeatures.isEmpty)
+    final overridePane = (media == null || media.displayFeatures.isEmpty)
         ? null
-        : _resolveFlatFoldModalSubScreen(media, resolvedAnchor!);
+        : _resolveOverrideModalSubScreen(media, resolvedAnchor!);
     final effectiveSubScreen = media == null
         ? null
-        : (flatPane ??
+        : (overridePane ??
               _resolveEffectiveModalSubScreen(media, resolvedAnchor!));
-    final padding = (flatPane == null || media == null)
+    final padding = (overridePane == null || media == null)
         ? EdgeInsets.zero
         : EdgeInsets.only(
-            left: math.max(0.0, flatPane.left),
-            top: math.max(0.0, flatPane.top),
-            right: math.max(0.0, media.size.width - flatPane.right),
-            bottom: math.max(0.0, media.size.height - flatPane.bottom),
+            left: math.max(0.0, overridePane.left),
+            top: math.max(0.0, overridePane.top),
+            right: math.max(0.0, media.size.width - overridePane.right),
+            bottom: math.max(0.0, media.size.height - overridePane.bottom),
           );
     final mediaData = media == null
         ? null
-        : (flatPane == null ? media : media.removeDisplayFeatures(flatPane));
+        : (overridePane == null
+              ? media
+              : media.removeDisplayFeatures(overridePane));
 
     // Always return the same wrapper shape so Flutter does not remount
     // stateful descendants (preserving typed text, focus, and scroll) when
@@ -570,20 +574,144 @@ class _FlatFoldModalSubScreen extends StatelessWidget {
   }
 }
 
-Rect? _resolveFlatFoldModalSubScreen(
+const double _kMinModalPaneWidth = 300.0;
+const double _kMinModalPaneHeight = 320.0;
+
+double _usableSubScreenHeight(MediaQueryData media, Rect pane) {
+  final bottomInset = math.max(
+    0.0,
+    media.viewInsets.bottom - (media.size.height - pane.bottom),
+  );
+  return math.max(0.0, pane.height - bottomInset);
+}
+
+double _usableSubScreenWidth(MediaQueryData media, Rect pane) {
+  final leftInset = math.max(0.0, media.viewInsets.left - pane.left);
+  final rightInset = math.max(
+    0.0,
+    media.viewInsets.right - (media.size.width - pane.right),
+  );
+  return math.max(0.0, pane.width - leftInset - rightInset);
+}
+
+bool _isViableModalPane(
+  MediaQueryData media,
+  Rect pane, {
+  double minWidth = _kMinModalPaneWidth,
+  double minHeight = _kMinModalPaneHeight,
+}) {
+  return _usableSubScreenWidth(media, pane) >= minWidth &&
+      _usableSubScreenHeight(media, pane) >= minHeight;
+}
+
+/// Picks a viable fold-safe sub-screen from [panes] for [anchorPoint].
+///
+/// Keeps the closest pane to [anchorPoint] whenever it has enough usable width
+/// and height after accounting for [MediaQueryData.viewInsets] (such as the
+/// soft keyboard). Otherwise falls back to the closest viable alternate pane,
+/// or the pane with the largest usable space if none meets both minimums.
+Rect _selectModalSubScreen(
+  MediaQueryData media,
+  List<Rect> panes,
+  Offset anchorPoint, {
+  double minWidth = _kMinModalPaneWidth,
+  double minHeight = _kMinModalPaneHeight,
+}) {
+  final preferred = _closestRectToPoint(panes, anchorPoint);
+  if (_isViableModalPane(
+    media,
+    preferred,
+    minWidth: minWidth,
+    minHeight: minHeight,
+  )) {
+    return preferred;
+  }
+
+  final eligible = [
+    for (final pane in panes)
+      if (_isViableModalPane(
+        media,
+        pane,
+        minWidth: minWidth,
+        minHeight: minHeight,
+      ))
+        pane,
+  ];
+  if (eligible.isNotEmpty) {
+    return _closestRectToPoint(eligible, anchorPoint);
+  }
+
+  var best = preferred;
+  var bestMinDim = math.min(
+    _usableSubScreenWidth(media, best),
+    _usableSubScreenHeight(media, best),
+  );
+  var bestArea =
+      _usableSubScreenWidth(media, best) * _usableSubScreenHeight(media, best);
+  var bestDist = _distanceToRect(anchorPoint, best);
+
+  for (final pane in panes) {
+    final w = _usableSubScreenWidth(media, pane);
+    final h = _usableSubScreenHeight(media, pane);
+    final minDim = math.min(w, h);
+    final area = w * h;
+    final dist = _distanceToRect(anchorPoint, pane);
+    final isBetter =
+        minDim > bestMinDim + 0.5 ||
+        ((minDim - bestMinDim).abs() <= 0.5 && area > bestArea + 0.5) ||
+        ((minDim - bestMinDim).abs() <= 0.5 &&
+            (area - bestArea).abs() <= 0.5 &&
+            dist < bestDist);
+    if (isBetter) {
+      best = pane;
+      bestMinDim = minDim;
+      bestArea = area;
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
+Rect? _resolveOverrideModalSubScreen(
   MediaQueryData media,
   Offset anchorPoint, {
-  double minVerticalPaneWidth = 300.0,
-  double minHorizontalPaneHeight = 360.0,
+  double minVerticalPaneWidth = _kMinModalPaneWidth,
+  double minHorizontalPaneHeight = _kMinModalPaneHeight,
 }) {
   final full = Offset.zero & media.size;
+  final capped = _capPointToSize(anchorPoint, media.size);
   final frameworkScreens = DisplayFeatureSubScreen.subScreensInBounds(
     full,
     DisplayFeatureSubScreen.avoidBounds(media),
   ).toList();
-  // Let DisplayFeatureSubScreen handle half-opened folds and physical hinges.
-  if (frameworkScreens.length > 1) return null;
+  if (frameworkScreens.length > 1) {
+    final frameworkDefault = _closestRectToPoint(frameworkScreens, capped);
+    final selected = _selectModalSubScreen(
+      media,
+      frameworkScreens,
+      capped,
+      minWidth: minVerticalPaneWidth,
+      minHeight: minHorizontalPaneHeight,
+    );
+    // Let DisplayFeatureSubScreen handle it directly when the preferred pane
+    // already fits; otherwise override with the viable fold-safe alternate.
+    return selected == frameworkDefault ? null : selected;
+  }
 
+  return _resolveFlatFoldModalSubScreen(
+    media,
+    capped,
+    minVerticalPaneWidth: minVerticalPaneWidth,
+    minHorizontalPaneHeight: minHorizontalPaneHeight,
+  );
+}
+
+Rect? _resolveFlatFoldModalSubScreen(
+  MediaQueryData media,
+  Offset anchorPoint, {
+  double minVerticalPaneWidth = _kMinModalPaneWidth,
+  double minHorizontalPaneHeight = _kMinModalPaneHeight,
+}) {
   final metrics = WindowMetrics.resolve(
     size: media.size,
     displayFeatures: media.displayFeatures,
@@ -599,7 +727,7 @@ Rect? _resolveFlatFoldModalSubScreen(
     if (panes.length > 1) {
       final eligible = [
         for (final pane in panes)
-          if (pane.width >= minVerticalPaneWidth) pane,
+          if (_usableSubScreenWidth(media, pane) >= minVerticalPaneWidth) pane,
       ];
       if (eligible.isNotEmpty) {
         return _closestRectToPoint(eligible, capped);
@@ -614,12 +742,7 @@ Rect? _resolveFlatFoldModalSubScreen(
     if (panes.length > 1) {
       final eligible = [
         for (final pane in panes)
-          if (pane.height -
-                  math.max(
-                    0.0,
-                    media.viewInsets.bottom - (media.size.height - pane.bottom),
-                  ) >=
-              minHorizontalPaneHeight)
+          if (_usableSubScreenHeight(media, pane) >= minHorizontalPaneHeight)
             pane,
       ];
       if (eligible.isNotEmpty) {
@@ -638,7 +761,7 @@ Rect _resolveEffectiveModalSubScreen(MediaQueryData media, Offset anchorPoint) {
     DisplayFeatureSubScreen.avoidBounds(media),
   ).toList();
   if (frameworkScreens.length > 1) {
-    return _closestRectToPoint(frameworkScreens, capped);
+    return _selectModalSubScreen(media, frameworkScreens, capped);
   }
   return _resolveFlatFoldModalSubScreen(media, capped) ?? full;
 }

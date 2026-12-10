@@ -2458,5 +2458,336 @@ void main() {
         expect(restoredDetailOffset, greaterThan(40.0));
       },
     );
+
+    testWidgets(
+      'off-center tabletop hinge at y=110 with 300dp IME falls back Note and Hex dialogs to viable lower pane while keeping draft, focus, and transport/Aa below hinge',
+      (tester) async {
+        const size = Size(900, 840);
+        const keyboard = EdgeInsets.only(bottom: 300);
+        final offCenterHinge = ui.DisplayFeature(
+          bounds: const Rect.fromLTRB(0, 110, 900, 110),
+          type: ui.DisplayFeatureType.fold,
+          state: ui.DisplayFeatureState.postureHalfOpened,
+        );
+        final centeredHinge = _horizontalTabletopFold(size);
+        final prefs = await SharedPreferences.getInstance();
+        final book = _sampleBook('off_tt', 'Off-Center Tabletop', opened: true);
+        final store = LibraryStore(storage: _EmptyLibraryStorage());
+        addTearDown(store.dispose);
+        final player = _FakeAudioPlayer();
+        addTearDown(player.dispose);
+
+        final media = ValueNotifier<MediaQueryData>(
+          MediaQueryData(size: size, displayFeatures: [offCenterHinge]),
+        );
+        addTearDown(media.dispose);
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        // 1. ReaderScreen Note dialog on off-center tabletop (y=110): upper
+        //    pane is only 110 dp, so Note falls back to the viable lower pane
+        //    and retains its draft, selection, and focus as IME opens/closes.
+        await tester.pumpWidget(
+          ValueListenableBuilder<MediaQueryData>(
+            valueListenable: media,
+            builder: (_, data, _) => _foldTestApp(
+              size: data.size,
+              displayFeatures: data.displayFeatures,
+              viewInsets: data.viewInsets,
+              home: ReaderScreen(
+                store: store,
+                book: book,
+                player: player,
+                pageTurnMode: PageTurnMode.none,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        final firstParagraph = find.byType(SelectableText).first;
+        final mouse = await tester.createGesture(
+          kind: ui.PointerDeviceKind.mouse,
+        );
+        await mouse.addPointer();
+        addTearDown(mouse.removePointer);
+        await mouse.moveTo(tester.getCenter(firstParagraph));
+        await tester.pump();
+
+        await tester.tap(find.byTooltip('Paragraph actions'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Add note'));
+        await tester.pumpAndSettle();
+
+        final noteDialogFinder = find.byKey(
+          const ValueKey<String>('reader_note_dialog'),
+        );
+        final noteFieldFinder = find.descendant(
+          of: noteDialogFinder,
+          matching: find.byType(TextField),
+        );
+        final initialNoteRect = tester.getRect(noteDialogFinder);
+        expect(initialNoteRect.top, greaterThanOrEqualTo(110.0));
+        expect(initialNoteRect.bottom, lessThanOrEqualTo(size.height + 0.5));
+        expect(tester.takeException(), isNull);
+
+        const draft = 'Off-center tabletop note draft';
+        const selection = TextSelection(baseOffset: 4, extentOffset: 10);
+        await tester.enterText(noteFieldFinder, draft);
+        final initialNoteField = tester.widget<TextField>(noteFieldFinder);
+        initialNoteField.controller!.selection = selection;
+        await tester.pump();
+        final initialEditable = tester.state<EditableTextState>(
+          find.descendant(
+            of: noteFieldFinder,
+            matching: find.byType(EditableText),
+          ),
+        );
+        expect(initialEditable.widget.focusNode.hasFocus, isTrue);
+
+        // Open 300 dp IME -> stays in lower pane (110..540), zero overflow,
+        // same controller/focus/draft/selection.
+        media.value = MediaQueryData(
+          size: size,
+          displayFeatures: [offCenterHinge],
+          viewInsets: keyboard,
+        );
+        await tester.pumpAndSettle();
+        final imeNoteSurface = tester.getRect(
+          find
+              .descendant(
+                of: noteDialogFinder,
+                matching: find.byType(Material),
+              )
+              .first,
+        );
+        expect(imeNoteSurface.top, greaterThanOrEqualTo(110.0));
+        expect(
+          imeNoteSurface.bottom,
+          lessThanOrEqualTo(size.height - 300.0 + 0.5),
+        );
+        expect(imeNoteSurface.height, greaterThanOrEqualTo(180.0));
+        expect(
+          tester.getRect(find.text('Save')).bottom,
+          lessThanOrEqualTo(size.height - 300.0 + 0.5),
+        );
+        expect(tester.takeException(), isNull);
+        final imeNoteField = tester.widget<TextField>(noteFieldFinder);
+        final imeEditable = tester.state<EditableTextState>(
+          find.descendant(
+            of: noteFieldFinder,
+            matching: find.byType(EditableText),
+          ),
+        );
+        expect(imeNoteField.controller, same(initialNoteField.controller));
+        expect(imeEditable.widget.focusNode, same(initialEditable.widget.focusNode));
+        expect(imeNoteField.controller!.text, draft);
+        expect(imeNoteField.controller!.selection, selection);
+        expect(imeEditable.widget.focusNode.hasFocus, isTrue);
+
+        // Close IME -> still mounted in lower pane, draft & focus intact.
+        media.value = MediaQueryData(
+          size: size,
+          displayFeatures: [offCenterHinge],
+        );
+        await tester.pumpAndSettle();
+        expect(tester.getRect(noteDialogFinder).top, greaterThanOrEqualTo(110.0));
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.widget<TextField>(noteFieldFinder).controller,
+          same(initialNoteField.controller),
+        );
+        expect(tester.widget<TextField>(noteFieldFinder).controller!.text, draft);
+        expect(initialEditable.widget.focusNode.hasFocus, isTrue);
+
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        // 2. Material RGB Hex dialog on off-center tabletop (y=110) + 300 dp
+        //    IME: fits in 430 dp lower pane above keyboard, survives IME toggle,
+        //    and shifts back to upper pane when hinge is centered (y=420).
+        media.value = MediaQueryData(
+          size: size,
+          displayFeatures: [offCenterHinge],
+          viewInsets: keyboard,
+        );
+        late BuildContext hostContext;
+        await tester.pumpWidget(
+          ValueListenableBuilder<MediaQueryData>(
+            valueListenable: media,
+            builder: (_, data, _) => _foldTestApp(
+              size: data.size,
+              displayFeatures: data.displayFeatures,
+              viewInsets: data.viewInsets,
+              home: Scaffold(
+                body: Builder(
+                  builder: (ctx) {
+                    hostContext = ctx;
+                    return const SizedBox.expand();
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        unawaited(
+          showMaterialRgbColorDialog(
+            hostContext,
+            title: 'Page colour',
+            initialColor: const Color(0xFFF6F1E6),
+            sheetPalette: const ReaderSettings().resolvePalette(Brightness.light),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final hexDialogFinder = find.byKey(
+          const ValueKey<String>('custom_color_picker_dialog'),
+        );
+        final hexFieldFinder = find.byKey(
+          const ValueKey<String>('custom_color_hex_input'),
+        );
+        final hexImeSurface = tester.getRect(
+          find
+              .descendant(
+                of: hexDialogFinder,
+                matching: find.byType(Material),
+              )
+              .first,
+        );
+        expect(hexImeSurface.top, greaterThanOrEqualTo(110.0));
+        expect(
+          hexImeSurface.bottom,
+          lessThanOrEqualTo(size.height - 300.0 + 0.5),
+        );
+        expect(hexImeSurface.height, greaterThanOrEqualTo(240.0));
+        expect(
+          tester.getRect(find.text('Select')).bottom,
+          lessThanOrEqualTo(size.height - 300.0 + 0.5),
+        );
+        expect(tester.takeException(), isNull);
+
+        await tester.enterText(hexFieldFinder, '112233');
+        await tester.pump();
+        final initialHexField = tester.widget<TextField>(hexFieldFinder);
+        final initialHexEditable = tester.state<EditableTextState>(
+          find.descendant(
+            of: hexFieldFinder,
+            matching: find.byType(EditableText),
+          ),
+        );
+        expect(initialHexEditable.widget.focusNode.hasFocus, isTrue);
+
+        // Close IME, then re-open IME -> remains in lower pane with text/focus.
+        for (final insets in [EdgeInsets.zero, keyboard]) {
+          media.value = MediaQueryData(
+            size: size,
+            displayFeatures: [offCenterHinge],
+            viewInsets: insets,
+          );
+          await tester.pumpAndSettle();
+          final rect = tester.getRect(
+            find
+                .descendant(
+                  of: hexDialogFinder,
+                  matching: find.byType(Material),
+                )
+                .first,
+          );
+          expect(rect.top, greaterThanOrEqualTo(110.0));
+          expect(
+            rect.bottom,
+            lessThanOrEqualTo(size.height - insets.bottom + 0.5),
+          );
+          expect(tester.takeException(), isNull);
+          expect(
+            tester.widget<TextField>(hexFieldFinder).controller,
+            same(initialHexField.controller),
+          );
+          expect(
+            tester.widget<TextField>(hexFieldFinder).controller!.text,
+            '112233',
+          );
+          expect(initialHexEditable.widget.focusNode.hasFocus, isTrue);
+        }
+
+        // Move hinge to centered y=420 while IME is open -> upper pane (420 dp)
+        // fits above keyboard, so Hex dialog moves to upper pane without
+        // remounting or losing text/focus.
+        media.value = MediaQueryData(
+          size: size,
+          displayFeatures: [centeredHinge],
+          viewInsets: keyboard,
+        );
+        await tester.pumpAndSettle();
+        final centeredHexRect = tester.getRect(hexDialogFinder);
+        expect(centeredHexRect.bottom, lessThanOrEqualTo(420.5));
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.widget<TextField>(hexFieldFinder).controller,
+          same(initialHexField.controller),
+        );
+        expect(
+          tester.widget<TextField>(hexFieldFinder).controller!.text,
+          '112233',
+        );
+        expect(initialHexEditable.widget.focusNode.hasFocus, isTrue);
+
+        Navigator.of(hostContext).pop();
+        await tester.pumpAndSettle();
+
+        // 3. Transport (AudioSheet) and Aa popover remain below hinge on y=110.
+        media.value = MediaQueryData(
+          size: size,
+          displayFeatures: [offCenterHinge],
+        );
+        await tester.pumpAndSettle();
+
+        unawaited(
+          showAppModalBottomSheet<void>(
+            context: hostContext,
+            backgroundColor: Colors.transparent,
+            isScrollControlled: true,
+            useSafeArea: true,
+            builder: (_) => AudioSheet(
+              player: player,
+              book: book,
+              hasAlignment: true,
+              isAligning: false,
+              onAlign: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .getRect(
+                find.byKey(const ValueKey<String>('reader_audio_sheet_surface')),
+              )
+              .top,
+          greaterThanOrEqualTo(110.0),
+        );
+        Navigator.of(hostContext).pop();
+        await tester.pumpAndSettle();
+
+        unawaited(showReaderSettingsSheet(hostContext, prefs: prefs));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .getRect(
+                find.byKey(
+                  const ValueKey<String>('reader_settings_popover_container'),
+                ),
+              )
+              .top,
+          closeTo(122.0, 1.5),
+        );
+        Navigator.of(hostContext).pop();
+        await tester.pumpAndSettle();
+      },
+    );
   });
 }
