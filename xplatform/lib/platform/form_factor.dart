@@ -361,11 +361,11 @@ class WindowMetrics {
 }
 
 /// A [LayoutBuilder] that also supplies its measured global origin in logical
-/// viewport coordinates (`RenderBox.localToGlobal(Offset.zero)`).
+/// viewport coordinates with the route at rest.
 ///
 /// On the first layout pass before a render box has been positioned, it uses
-/// [fallbackOrigin] (defaulting to [Offset.zero]), then measures the exact
-/// global origin post-frame and rebuilds once only if the origin changed.
+/// [fallbackOrigin] (defaulting to [Offset.zero]). It measures the origin
+/// post-frame and keeps that geometry through route transitions.
 class ViewportOriginLayoutBuilder extends StatefulWidget {
   final Offset Function(BuildContext context, BoxConstraints constraints)?
   fallbackOrigin;
@@ -389,24 +389,75 @@ class ViewportOriginLayoutBuilder extends StatefulWidget {
 
 class _ViewportOriginLayoutBuilderState
     extends State<ViewportOriginLayoutBuilder> {
+  ModalRoute<Object?>? _route;
+  ValueNotifier<bool>? _userGestureInProgress;
   Offset? _measuredOrigin;
   bool _measureScheduled = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route == _route) return;
+
+    _removeRouteListeners();
+    _route = route;
+    _measuredOrigin = null;
+    _route?.animation?.addStatusListener(_onRouteAnimationStatusChanged);
+    _route?.secondaryAnimation?.addStatusListener(
+      _onRouteAnimationStatusChanged,
+    );
+    _userGestureInProgress = route?.navigator?.userGestureInProgressNotifier;
+    _userGestureInProgress?.addListener(_onUserGestureChanged);
+  }
+
+  void _removeRouteListeners() {
+    _route?.animation?.removeStatusListener(_onRouteAnimationStatusChanged);
+    _route?.secondaryAnimation?.removeStatusListener(
+      _onRouteAnimationStatusChanged,
+    );
+    _userGestureInProgress?.removeListener(_onUserGestureChanged);
+  }
+
+  @override
+  void dispose() {
+    _removeRouteListeners();
+    super.dispose();
+  }
+
+  void _onRouteAnimationStatusChanged(AnimationStatus status) {
+    if (!status.isAnimating) _scheduleMeasure();
+  }
+
+  void _onUserGestureChanged() {
+    if (_userGestureInProgress?.value == false) _scheduleMeasure();
+  }
 
   void _scheduleMeasure() {
     if (_measureScheduled) return;
     _measureScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
       _measureScheduled = false;
-      if (!mounted) return;
+      // localToGlobal includes route paint transforms while a page enters,
+      // sits behind a covering page, or follows a back gesture.
+      if (!mounted ||
+          _route?.animation?.isCompleted == false ||
+          _route?.secondaryAnimation?.isDismissed == false ||
+          _userGestureInProgress?.value == true) {
+        return;
+      }
       final ro = context.findRenderObject();
       if (ro is! RenderBox || !ro.hasSize || !ro.attached) return;
       final origin = ro.localToGlobal(Offset.zero);
+      if (!origin.isFinite) return;
       if (_measuredOrigin == null ||
           (origin.dx - _measuredOrigin!.dx).abs() > 0.5 ||
           (origin.dy - _measuredOrigin!.dy).abs() > 0.5) {
         setState(() => _measuredOrigin = origin);
       }
     });
+    binding.ensureVisualUpdate();
   }
 
   @override

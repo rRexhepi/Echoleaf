@@ -735,6 +735,24 @@ void main() {
   });
 
   group('Settings state retention and fold-safe panes', () {
+    Widget settingsScreen({bool mobileFormFactor = true}) {
+      return SettingsScreen(
+        currentTheme: AppThemeChoice.reading,
+        onThemeChanged: (_) {},
+        pageTurnMode: PageTurnMode.slide,
+        onPageTurnModeChanged: (_) {},
+        defaultHighlightColor: HighlightColor.amber,
+        onDefaultHighlightColorChanged: (_) {},
+        swipeToFlipEnabled: false,
+        onSwipeToFlipChanged: (_) {},
+        readAlongMode: ReadAlongMode.sentence,
+        onReadAlongModeChanged: (_) {},
+        appVersion: '0.2.4',
+        modelDownloadedChecker: (_) async => false,
+        mobileFormFactorOverride: mobileFormFactor,
+      );
+    }
+
     Widget buildFoldableSettings({
       required Size size,
       List<ui.DisplayFeature> displayFeatures = const [],
@@ -743,23 +761,86 @@ void main() {
       return _foldTestApp(
         size: size,
         displayFeatures: displayFeatures,
-        home: SettingsScreen(
-          currentTheme: AppThemeChoice.reading,
-          onThemeChanged: (_) {},
-          pageTurnMode: PageTurnMode.slide,
-          onPageTurnModeChanged: (_) {},
-          defaultHighlightColor: HighlightColor.amber,
-          onDefaultHighlightColorChanged: (_) {},
-          swipeToFlipEnabled: false,
-          onSwipeToFlipChanged: (_) {},
-          readAlongMode: ReadAlongMode.sentence,
-          onReadAlongModeChanged: (_) {},
-          appVersion: '0.2.4',
-          modelDownloadedChecker: (_) async => false,
-          mobileFormFactorOverride: mobileFormFactor,
-        ),
+        home: settingsScreen(mobileFormFactor: mobileFormFactor),
       );
     }
+
+    testWidgets(
+      'Settings panes align with the fold after an Android route push and cancelled back gesture',
+      (tester) async {
+        const size = Size(840, 900);
+        final fold = _verticalFold(size);
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final leftInset = ValueNotifier<double>(0.0);
+        addTearDown(leftInset.dispose);
+        final route = MaterialPageRoute<void>(
+          builder: (_) => ValueListenableBuilder<double>(
+            valueListenable: leftInset,
+            child: settingsScreen(),
+            builder: (_, inset, child) => Padding(
+              padding: EdgeInsets.only(left: inset),
+              child: child,
+            ),
+          ),
+        );
+        await tester.pumpWidget(
+          _foldTestApp(
+            size: size,
+            displayFeatures: [fold],
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => Navigator.of(context).push(route),
+                  child: const Text('Open settings'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open settings'));
+        await tester.pump();
+
+        // The FadeForwards slide moves by less than 0.5 dp on the first tick.
+        const frame = Duration(milliseconds: 8);
+        for (
+          var elapsed = Duration.zero;
+          elapsed < route.transitionDuration;
+          elapsed += frame
+        ) {
+          await tester.pump(frame);
+        }
+        await tester.pump();
+        expect(route.animation!.status, AnimationStatus.completed);
+
+        void expectPanesClear() {
+          final divider = tester.getRect(find.byType(VerticalDivider));
+          final sidebar = tester.getRect(find.byType(AppFolderTile).first);
+          final detail = tester.getRect(
+            find.byType(AppChoicePicker<AppThemeChoice>),
+          );
+          expect(divider.center.dx, closeTo(fold.bounds.left, 1.0));
+          expect(sidebar.right, lessThanOrEqualTo(fold.bounds.left));
+          expect(detail.left, greaterThanOrEqualTo(fold.bounds.right));
+        }
+
+        expectPanesClear();
+
+        route.handleStartBackGesture(progress: 0.4);
+        leftInset.value = 24.0;
+        await tester.pump();
+        // The gesture can reach its resting animation value before it ends.
+        route.handleUpdateBackGestureProgress(progress: 1.0);
+        await tester.pump();
+        route.handleCancelBackGesture();
+        await tester.pumpAndSettle(frame);
+        expect(route.isCurrent, isTrue);
+        expectPanesClear();
+      },
+      variant: const TargetPlatformVariant({TargetPlatform.android}),
+    );
 
     testWidgets(
       'pins Settings divider to vertical fold on 840x900 and retains open folder when folding to 360x380 cover',
