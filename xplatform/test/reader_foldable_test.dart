@@ -1130,6 +1130,11 @@ void main() {
       final deckRect = tester.getRect(deckFinder);
       expect(pagerRect.bottom, lessThanOrEqualTo(410.0));
       expect(deckRect.top, greaterThanOrEqualTo(430.0));
+      final scrubber = find.descendant(
+        of: deckFinder,
+        matching: find.byType(Slider),
+      );
+      expect(tester.getSize(scrubber).width, greaterThan(400.0));
 
       // Start playback & remember visible anchor phrase.
       player.emitNarration(playing: true, seconds: 1.0);
@@ -1319,7 +1324,7 @@ void main() {
       },
     );
 
-    testWidgets('cover transition (360x380) -> unfold (840x900): right-hand anchor, read-along auto-turn, audio & Navigator history retained', (tester) async {
+    testWidgets('staged cover unfold: playing narration lands on the right, auto-turns, and keeps Navigator history', (tester) async {
       final storage = _MemStorage();
       final store = LibraryStore(storage: storage);
       final player = _FakePlayer();
@@ -1386,23 +1391,26 @@ void main() {
 
       final pagerStateCover = tester.state(find.byType(CurlPageView));
 
-      // Advance audio narration to a deep mid-chapter word (around paragraph 14,
+      // Advance audio narration to a deep mid-chapter word (around paragraph 12,
       // well past page 2 even on the larger unfolded leaf).
       final seg1Words = tokenizeWords(book.segments.first.text);
-      final targetWordIdx = seg1Words.indexWhere((w) => w.startsWith('ALPHA14'));
+      final targetWordIdx = seg1Words.indexOf('ALPHA12');
       expect(targetWordIdx, greaterThan(200));
       final targetSeconds = targetWordIdx * 0.5 + 0.1;
 
       player.emitNarration(playing: true, seconds: targetSeconds);
       await tester.pumpAndSettle();
       expect(
-        _visibleParagraphs(tester).any((p) => p.text.contains('ALPHA14')),
+        _visibleParagraphs(tester).any((p) => p.text.contains('ALPHA12')),
         isTrue,
-        reason: 'Cover screen must follow narration to ALPHA14',
+        reason: 'Cover screen must follow narration to ALPHA12',
       );
 
-      // Unfold to 840x900 with vertical fold at x=420!
+      // The new window size arrives a frame before the hinge metadata.
       await tester.binding.setSurfaceSize(const Size(840, 900));
+      media.value = const MediaQueryData(size: Size(840, 900));
+      await tester.pump();
+      expect(tester.widget<CurlPageView>(find.byType(CurlPageView)).spread, isFalse);
       media.value = const MediaQueryData(
         size: Size(840, 900),
         displayFeatures: [
@@ -1421,19 +1429,19 @@ void main() {
       expect(identical(pagerStateCover, tester.state(find.byType(CurlPageView))), isTrue);
       expect(tester.widget<CurlPageView>(find.byType(CurlPageView)).spread, isTrue);
 
-      // Part D: the page read on the cover screen (ALPHA14) MUST be on the
+      // Part D: the page read on the cover screen (ALPHA12) MUST be on the
       // RIGHT-hand leaf, with the previous page on the LEFT-hand leaf!
       final unfoldedParas = _visibleParagraphs(tester);
       final rightParas = unfoldedParas.where((p) => p.side == LeafSide.right).toList();
       final leftParas = unfoldedParas.where((p) => p.side == LeafSide.left).toList();
       expect(leftParas, isNotEmpty, reason: 'Previous page must appear on left leaf');
       expect(
-        rightParas.any((p) => p.text.contains('ALPHA14')),
+        rightParas.any((p) => p.text.contains('ALPHA12')),
         isTrue,
-        reason: 'Cover-screen passage ALPHA14 must land on the RIGHT-hand page on unfold',
+        reason: 'Cover-screen passage ALPHA12 must land on the RIGHT-hand page on unfold',
       );
       expect(
-        leftParas.any((p) => p.text.contains('ALPHA14')),
+        leftParas.any((p) => p.text.contains('ALPHA12')),
         isFalse,
       );
 
@@ -1473,6 +1481,142 @@ void main() {
         bookId: book.id,
       );
     });
+
+    for (final (measured, delivery) in [
+      (true, 'direct'),
+      (true, 'staged'),
+      (true, 'zoomed before hinge'),
+      (true, 'hinge after timeout'),
+      (false, 'direct'),
+      (false, 'staged'),
+      (false, 'turned before hinge'),
+    ]) {
+      final pagination = measured ? 'measured' : 'fallback';
+      testWidgets('$pagination cover anchoring ($delivery)', (
+        tester,
+      ) async {
+        final storage = _MemStorage();
+        final store = LibraryStore(storage: storage);
+        final player = _FakePlayer();
+        addTearDown(player.dispose);
+        final (:book, :alignment) = _makeTestBook();
+        _registerReaderFixtureTearDown(
+          tester,
+          storage: storage,
+          store: store,
+          bookId: book.id,
+        );
+
+        if (!measured) {
+          // Exercise an intermediate wide layout that already has two pages.
+          activeReaderSettings.value = const ReaderSettings(
+            twoPages: ReaderTwoPagesMode.always,
+          );
+        }
+        const cover = MediaQueryData(size: Size(360, 380));
+        const wide = MediaQueryData(size: Size(840, 900));
+        final folded = wide.copyWith(
+          displayFeatures: [
+            ui.DisplayFeature(
+              bounds: Rect.fromLTWH(wide.size.width / 2 - 10, 0, 20, 900),
+              type: ui.DisplayFeatureType.hinge,
+              state: ui.DisplayFeatureState.postureFlat,
+            ),
+          ],
+        );
+        final media = ValueNotifier(cover);
+        addTearDown(media.dispose);
+        await tester.binding.setSurfaceSize(cover.size);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final words = tokenizeWords(book.segments.first.text);
+        final anchorWord = words.indexOf('ALPHA12');
+        await tester.pumpWidget(
+          _FoldableTestHost(
+            mediaNotifier: media,
+            child: ReaderScreen(
+              store: store,
+              book: book.copyWith(
+                currentPageInChapter: 2,
+                currentWordIndex: anchorWord,
+              ),
+              player: player,
+              initialAlignment: alignment,
+              readAlongMode: ReadAlongMode.off,
+              pageTurnMode: PageTurnMode.none,
+              wordsPerPageOverride: measured ? null : 60,
+              clock: tester.binding.clock.now,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final pager = find.byType(CurlPageView);
+        CurlPageView curl() => tester.widget<CurlPageView>(pager);
+        final pagerState = tester.state(pager);
+        expect(curl().spread, isFalse);
+
+        String firstPassage() => _visibleParagraphs(tester).first.text
+            .trimLeft()
+            .substring(0, 20);
+        var passage = measured ? 'ALPHA12' : firstPassage();
+        bool visibleOn(LeafSide side) => _visibleParagraphs(tester).any(
+          (p) => p.side == side && p.text.contains(passage),
+        );
+        expect(visibleOn(LeafSide.single), isTrue);
+        // Read Along Off keeps the saved/manual location even while audio is
+        // playing a different part of the book.
+        player.emitNarration(playing: true, seconds: words.indexOf('ALPHA30') / 2);
+        await tester.pump();
+
+        await tester.binding.setSurfaceSize(wide.size);
+        CurlPageController? wideSpreadController;
+        if (delivery != 'direct') {
+          media.value = wide;
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(curl().spread, !measured);
+          expect(curl().spreadParity, 0);
+          expect(visibleOn(measured ? LeafSide.single : LeafSide.left), isTrue);
+          if (curl().spread) wideSpreadController = curl().controller;
+        }
+        if (delivery == 'zoomed before hinge') {
+          media.value = wide.copyWith(textScaler: const TextScaler.linear(1.2));
+          await tester.pump();
+          media.value = wide;
+          await tester.pump();
+        } else if (delivery == 'turned before hinge') {
+          await tester.tapAt(Offset(wide.size.width - 20, 450));
+          await tester.pump();
+          expect(curl().controller.page, 4);
+          passage = firstPassage();
+        } else if (delivery == 'hinge after timeout') {
+          await tester.pump(const Duration(seconds: 1));
+        }
+
+        media.value = folded;
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(tester.state(pager), same(pagerState));
+        if (wideSpreadController != null) {
+          expect(curl().controller, same(wideSpreadController));
+        }
+        expect(curl().spread, isTrue);
+        final fromCover = delivery == 'direct' || delivery == 'staged';
+        expect(curl().spreadParity, fromCover ? 1 : 0);
+        expect(visibleOn(fromCover ? LeafSide.right : LeafSide.left), isTrue);
+        expect(visibleOn(fromCover ? LeafSide.left : LeafSide.right), isFalse);
+        expect(player.isPlaying, isTrue);
+        _expectNoTextCrossesVerticalGap(
+          tester,
+          gapStart: wide.size.width / 2 - 10,
+          gapEnd: wide.size.width / 2 + 10,
+        );
+        await _unmountAndCleanUpReader(
+          tester,
+          storage: storage,
+          store: store,
+          bookId: book.id,
+        );
+      });
+    }
 
     void testPausedFold(
       String description, {

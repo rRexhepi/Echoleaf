@@ -292,6 +292,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   bool _spreadMode = false;
   int _spreadParity = 0;
   bool _wasCompactNonFoldCover = false;
+  DateTime? _pendingCoverUnfoldUntil;
 
   // Lightweight cached average glyph advance width used by `build` when
   // resolving fold-shell layout synchronously before `LayoutBuilder` runs.
@@ -1387,6 +1388,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _suspendFollow() {
+    _pendingCoverUnfoldUntil = null;
     _followSuspendedUntil = _now().add(_kManualFollowSuspend);
   }
 
@@ -1742,6 +1744,48 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _anchorWordIndex = hl.wordIndex;
   }
 
+  bool _updateCoverUnfold(
+    _ReaderLayoutInputs inputs, {
+    required _ReaderLayoutInputs? previousInputs,
+    required bool hasWindowFolds,
+    required bool wantsSpread,
+    required bool scroll,
+  }) {
+    final wasOnCover = _wasCompactNonFoldCover;
+    final isOnCover =
+        !scroll &&
+        inputs.compact &&
+        windowWidthClassFor(inputs.screenWidth.toDouble()) ==
+            WindowWidthClass.compact &&
+        !hasWindowFolds &&
+        !wantsSpread;
+    _wasCompactNonFoldCover = isOnCover;
+    final pendingUntil = _pendingCoverUnfoldUntil;
+    if (previousInputs == null ||
+        !inputs.isMobilePlatform ||
+        scroll ||
+        isOnCover ||
+        previousInputs.textScaler != inputs.textScaler ||
+        previousInputs.boldText != inputs.boldText) {
+      _pendingCoverUnfoldUntil = null;
+      return false;
+    }
+    if (hasWindowFolds) {
+      _pendingCoverUnfoldUntil = null;
+      final pendingUnfold =
+          pendingUntil != null && _now().isBefore(pendingUntil);
+      return wantsSpread &&
+          inputs.verticalFolds.isNotEmpty &&
+          (wasOnCover || pendingUnfold);
+    }
+    if (wasOnCover && inputs.screenWidth > previousInputs.screenWidth) {
+      // Android can widen the window before reporting the hinge. The normal
+      // reflow keeps the word anchor; hold only the right-leaf placement.
+      _pendingCoverUnfoldUntil = _now().add(const Duration(milliseconds: 250));
+    }
+    return false;
+  }
+
   void _syncLayoutMetrics(
     BuildContext pageCtx,
     BoxConstraints constraints, {
@@ -1771,25 +1815,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
       verticalFolds: verticalFolds,
     );
     final annotationsRev = _annotations.revision;
-    final inputsChanged = _lastLayoutInputs != inputs;
+    final previousInputs = _lastLayoutInputs;
+    final inputsChanged = previousInputs != inputs;
     final annotationsChanged = _lastAnnotationsRevision != annotationsRev;
-
-    if (!inputsChanged &&
-        !annotationsChanged &&
-        !resyncFromScroll &&
-        _activeMetrics != null) {
-      _wasCompactNonFoldCover =
-          compact && !hasWindowFolds && verticalFolds.isEmpty && !_spreadMode;
-      return;
-    }
-
-    _lastLayoutInputs = inputs;
-    _lastAnnotationsRevision = annotationsRev;
-
     final prevMetrics = _activeMetrics;
     final wasUninitialized = prevMetrics == null;
     final wasSpread = _spreadMode;
-    final wasCompactNonFoldCover = _wasCompactNonFoldCover;
     final _ReaderPageMetrics metrics;
     final bool metricsChanged;
     if (inputsChanged || prevMetrics == null) {
@@ -1801,26 +1832,31 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
 
     final wantsSpread = metrics.spread;
+    final unfoldFromCompactCover = _updateCoverUnfold(
+      inputs,
+      previousInputs: previousInputs,
+      hasWindowFolds: hasWindowFolds,
+      wantsSpread: wantsSpread,
+      scroll: settings.scroll,
+    );
+    if (!inputsChanged && !annotationsChanged && !resyncFromScroll) return;
+
+    _lastLayoutInputs = inputs;
+    _lastAnnotationsRevision = annotationsRev;
+
     final spreadChanged = wantsSpread != wasSpread;
     final collapsingSpread = wasSpread && !wantsSpread && !settings.scroll;
     final foldChanged =
         prevMetrics != null &&
         !listEquals(prevMetrics.verticalFolds, verticalFolds);
-    final unfoldFromCompactCover =
-        !wasUninitialized &&
-        !wasSpread &&
-        wantsSpread &&
-        verticalFolds.isNotEmpty &&
-        wasCompactNonFoldCover;
-    final isCompactNonFoldCover =
-        compact && !hasWindowFolds && verticalFolds.isEmpty && !wantsSpread;
 
     if (!_useMeasuredPagination) {
-      if (!settings.scroll && !wasUninitialized && (spreadChanged || foldChanged)) {
+      if (!settings.scroll &&
+          !wasUninitialized &&
+          (spreadChanged || foldChanged)) {
         _syncAnchorToSpokenWord(collapsingSpread: collapsingSpread);
       }
       _activeMetrics = metrics;
-      _wasCompactNonFoldCover = isCompactNonFoldCover;
       if (settings.scroll) {
         _needsPageSyncFromScroll = true;
         return;
@@ -1832,22 +1868,27 @@ class _ReaderScreenState extends State<ReaderScreen> {
             .clamp(0, segPages.length - 1);
         _flushSegmentOffsets();
       }
-      if (spreadChanged) {
+      if (spreadChanged ||
+          unfoldFromCompactCover ||
+          (resyncFromScroll && _totalPages > 0)) {
         _spreadMode = wantsSpread;
         final globalIdx = _totalPages == 0
             ? 0
             : _globalIndex(_segmentIndex, _pageInChapter);
-        if (unfoldFromCompactCover && globalIdx > 0) {
-          _spreadParity = globalIdx.isEven ? 1 : 0;
-        } else {
-          _spreadParity = 0;
+        if (spreadChanged || unfoldFromCompactCover) {
+          _spreadParity =
+              unfoldFromCompactCover && globalIdx > 0 && globalIdx.isEven
+              ? 1
+              : 0;
         }
-        _swapControllerToPage(_alignSpreadPage(globalIdx));
-      } else if (resyncFromScroll && _totalPages > 0) {
-        final globalIdx = _globalIndex(_segmentIndex, _pageInChapter);
-        _followTurnGen++;
-        _pendingFollowTurn = null;
-        _pageController.resetToPageSilently(_alignSpreadPage(globalIdx));
+        final targetAnchor = _alignSpreadPage(globalIdx);
+        if (spreadChanged) {
+          _swapControllerToPage(targetAnchor);
+        } else {
+          _followTurnGen++;
+          _pendingFollowTurn = null;
+          _pageController.resetToPageSilently(targetAnchor);
+        }
       }
       return;
     }
@@ -1869,7 +1910,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
         !metricsChanged &&
         !notesChanged &&
         !resyncFromScroll) {
-      _wasCompactNonFoldCover = isCompactNonFoldCover;
       return;
     }
 
@@ -1879,7 +1919,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
     _spreadMode = wantsSpread;
     _activeMetrics = metrics;
-    _wasCompactNonFoldCover = isCompactNonFoldCover;
 
     if (metricsChanged) {
       _resetSegmentState();

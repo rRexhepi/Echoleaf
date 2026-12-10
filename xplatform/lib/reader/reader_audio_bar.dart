@@ -1063,37 +1063,35 @@ class _FullAudioPanel extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            children: [
-              Flexible(
+          LayoutBuilder(
+            builder: (context, constraints) {
+              // Leave room for the scrubber at large text scales, and let
+              // shorter timestamps use only the width they need.
+              final gap = math.min(8.0, constraints.maxWidth / 4);
+              final timestampWidth = (constraints.maxWidth - 2 * gap) / 4;
+              Widget timestamp(Duration time) => ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: timestampWidth),
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
                   child: Text(
-                    formatDuration(pos),
+                    formatDuration(time),
                     maxLines: 1,
                     style: _timeStyle(palette.muted),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                flex: 2,
-                child: _buildScrubber(context, maxMs: maxMs, valMs: valMs),
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerRight,
-                  child: Text(
-                    formatDuration(dur),
-                    maxLines: 1,
-                    style: _timeStyle(palette.muted),
+              );
+              return Row(
+                children: [
+                  timestamp(pos),
+                  SizedBox(width: gap),
+                  Expanded(
+                    child: _buildScrubber(context, maxMs: maxMs, valMs: valMs),
                   ),
-                ),
-              ),
-            ],
+                  SizedBox(width: gap),
+                  timestamp(dur),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 6),
           Row(

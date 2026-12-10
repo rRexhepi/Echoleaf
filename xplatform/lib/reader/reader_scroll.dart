@@ -484,6 +484,7 @@ class _ScrollParagraphSlotState extends State<_ScrollParagraphSlot> {
 extension _ReaderScreenScroll on _ReaderScreenState {
   void _onReaderSettingsChanged() {
     if (!mounted) return;
+    _pendingCoverUnfoldUntil = null;
     final nextScroll = activeReaderSettings.value.scroll;
     if (nextScroll == _scrollMode) return;
     _scrollMode = nextScroll;
