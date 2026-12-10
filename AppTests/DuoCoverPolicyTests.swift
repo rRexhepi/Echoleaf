@@ -1,6 +1,11 @@
 import Foundation
+import InkAndEchoCore
 import XCTest
 @testable import InkAndEcho
+
+#if os(iOS) && !targetEnvironment(macCatalyst)
+import UIKit
+#endif
 
 final class DuoCoverPolicyTests: XCTestCase {
     func testOnlyOffersSettingInAnEligibleWindow() {
@@ -82,3 +87,375 @@ final class DuoCoverPolicyTests: XCTestCase {
         DuoCoverPolicy(isFullScreenOnOpenDuo: true, isSceneActive: true, hasBook: true)
     }
 }
+
+#if os(iOS) && !targetEnvironment(macCatalyst)
+final class DuoCoverLifecycleTests: XCTestCase {
+    override func setUpWithError() throws {
+        guard #available(iOS 27.1, *) else { throw XCTSkip("The outside cover requires iOS 27.1") }
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testPermissionGrantBeforeActivationWaitsForCurrentScene() async {
+        let fixture = Fixture()
+        fixture.cover.setEnabled(true)
+        fixture.activation = .foregroundInactive
+
+        fixture.grant()
+        XCTAssertTrue(fixture.cover.isRequestingPermission)
+        XCTAssertFalse(fixture.cover.isEnabled)
+        XCTAssertTrue(fixture.camera.starts.isEmpty)
+
+        fixture.activation = .foregroundActive
+        fixture.refresh()
+        XCTAssertFalse(fixture.cover.isRequestingPermission)
+        XCTAssertTrue(fixture.cover.isEnabled)
+        XCTAssertEqual(fixture.camera.starts.count, 1)
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testPermissionGrantAfterActivationCommitsOnlyAfterTheCallback() async {
+        let fixture = Fixture()
+        fixture.cover.setEnabled(true)
+        fixture.activation = .foregroundInactive
+        fixture.refresh()
+        fixture.activation = .foregroundActive
+        fixture.refresh()
+        XCTAssertTrue(fixture.cover.isRequestingPermission)
+        XCTAssertFalse(fixture.cover.isEnabled)
+
+        fixture.grant()
+        XCTAssertTrue(fixture.cover.isEnabled)
+        XCTAssertEqual(fixture.camera.starts.count, 1)
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testLossCancelsPendingAndDeferredGrants() async {
+        for loseWindow in [
+            { (fixture: Fixture) in fixture.attachment = nil },
+            { (fixture: Fixture) in fixture.attachment = UUID() },
+            { (fixture: Fixture) in fixture.activation = .background },
+            { (fixture: Fixture) in fixture.fullScreen = false }
+        ] {
+            for grantBeforeLoss in [false, true] {
+                let fixture = Fixture()
+                fixture.cover.setEnabled(true)
+                fixture.activation = .foregroundInactive
+                fixture.refresh()
+                if grantBeforeLoss { fixture.grant() }
+                loseWindow(fixture)
+                // A grant must sample current conditions even if the geometry
+                // or attachment event has not reached the controller yet.
+                if grantBeforeLoss { fixture.refresh() } else { fixture.grant() }
+                XCTAssertFalse(fixture.cover.isRequestingPermission)
+                XCTAssertFalse(fixture.cover.isEnabled)
+
+                if fixture.attachment == nil { fixture.attachment = UUID() }
+                fixture.activation = .foregroundActive
+                fixture.fullScreen = true
+                fixture.refresh()
+                XCTAssertFalse(fixture.cover.isRequestingPermission)
+                XCTAssertFalse(fixture.cover.isEnabled)
+                XCTAssertTrue(fixture.camera.starts.isEmpty)
+            }
+        }
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testInterruptionDuringStartSettlesOnceAndPreservesConsent() async throws {
+        let fixture = Fixture(authorized: true, savedConsent: true)
+        let first = try XCTUnwrap(fixture.camera.starts.first)
+        fixture.cover.captureEvent(.interrupted, run: first)
+        fixture.cover.captureEvent(.started, run: first)
+        fixture.cover.captureEvent(.failed, run: first)
+        for fullScreen in [false, true] {
+            fixture.fullScreen = fullScreen
+            fixture.refresh()
+        }
+        XCTAssertEqual(fixture.camera.stops, [first])
+        XCTAssertEqual(fixture.camera.starts, [first])
+        XCTAssertTrue(fixture.cover.isEnabled)
+        XCTAssertFalse(fixture.cover.cameraFailed)
+
+        fixture.activation = .foregroundInactive
+        fixture.refresh()
+        fixture.activation = .foregroundActive
+        fixture.refresh()
+        let second = try XCTUnwrap(fixture.camera.starts.last)
+        XCTAssertNotEqual(first, second)
+        fixture.cover.captureEvent(.started, run: second)
+        fixture.cover.captureEvent(.failed, run: first)
+        XCTAssertEqual(fixture.cover.accessoryRegistrations, [second])
+        fixture.cover.captureEvent(.failed, run: second)
+        XCTAssertTrue(fixture.cover.cameraFailed)
+        XCTAssertTrue(fixture.cover.isEnabled)
+        XCTAssertEqual(fixture.camera.stops, [first, second])
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testStaleAvailabilityCannotConfirmOrRetryCapture() async throws {
+        let fixture = Fixture(authorized: true, savedConsent: true)
+        let first = try XCTUnwrap(fixture.camera.starts.first)
+        fixture.activation = .background
+        fixture.refresh()
+        fixture.activation = .foregroundActive
+        fixture.refresh()
+        let second = try XCTUnwrap(fixture.camera.starts.last)
+        XCTAssertNotEqual(first, second)
+        XCTAssertTrue(fixture.cover.accessoryRegistrations.isEmpty)
+        fixture.cover.accessoryAvailabilityChanged(true, registration: second)
+        fixture.cover.captureEvent(.started, run: second)
+        fixture.cover.accessoryAvailabilityChanged(true, registration: first)
+        fixture.cover.confirmationTimedOut(second)
+        XCTAssertTrue(fixture.cover.policy.systemRejectedAccessory)
+        XCTAssertTrue(fixture.cover.isEnabled)
+        XCTAssertEqual(fixture.camera.stops, [first, second])
+
+        for fullScreen in [false, true] {
+            fixture.fullScreen = fullScreen
+            fixture.refresh()
+            fixture.cover.accessoryAvailabilityChanged(true, registration: second)
+        }
+        XCTAssertTrue(fixture.cover.policy.systemRejectedAccessory)
+        XCTAssertEqual(fixture.camera.starts, [first, second])
+        XCTAssertTrue(fixture.cover.accessoryRegistrations.isEmpty)
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testLiveAvailabilityConfirmsAndThenStopsOnLossWithoutClearingConsent() async throws {
+        let fixture = Fixture(authorized: true, savedConsent: true)
+        let run = try XCTUnwrap(fixture.camera.starts.first)
+        fixture.cover.captureEvent(.started, run: run)
+        fixture.cover.accessoryAvailabilityChanged(true, registration: run)
+        fixture.cover.accessoryAvailabilityChanged(false, registration: UUID())
+        fixture.cover.confirmationTimedOut(run)
+        XCTAssertEqual(fixture.cover.accessoryRegistrations, [run])
+        fixture.cover.accessoryAvailabilityChanged(false, registration: run)
+        XCTAssertEqual(fixture.camera.stops, [run])
+        XCTAssertTrue(fixture.cover.isEnabled)
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testLiveAccessoryDisableStopsCaptureAndSuppressesIncidentalRetries() async throws {
+        for confirmed in [false, true] {
+            let fixture = Fixture(authorized: true, savedConsent: true)
+            let run = try XCTUnwrap(fixture.camera.starts.first)
+            fixture.cover.captureEvent(.started, run: run)
+            if confirmed { fixture.cover.accessoryAvailabilityChanged(true, registration: run) }
+
+            fixture.cover.accessoryEnabledChanged(false, registration: run)
+            XCTAssertEqual(fixture.camera.stops, [run])
+            XCTAssertTrue(fixture.cover.accessoryRegistrations.isEmpty)
+            XCTAssertTrue(fixture.cover.policy.systemRejectedAccessory)
+            XCTAssertTrue(fixture.cover.isEnabled)
+            XCTAssertTrue(fixture.savedConsent)
+
+            fixture.cover.accessoryEnabledChanged(false, registration: run)
+            fixture.cover.accessoryAvailabilityChanged(true, registration: run)
+            fixture.fullScreen = false
+            fixture.refresh()
+            fixture.fullScreen = true
+            fixture.refresh()
+            XCTAssertEqual(fixture.camera.starts, [run])
+            XCTAssertEqual(fixture.camera.stops, [run])
+
+            fixture.activation = .foregroundInactive
+            fixture.refresh()
+            fixture.activation = .foregroundActive
+            fixture.refresh()
+            XCTAssertEqual(fixture.camera.starts.count, 2)
+        }
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testAccessoryDisableBeforeGeometryUpdateStopsCaptureAndAllowsResume() async throws {
+        let fixture = Fixture(authorized: true, savedConsent: true)
+        let run = try XCTUnwrap(fixture.camera.starts.first)
+        fixture.cover.captureEvent(.started, run: run)
+
+        fixture.fullScreen = false
+        fixture.cover.accessoryEnabledChanged(false, registration: run)
+
+        XCTAssertFalse(fixture.cover.policy.isFullScreenOnOpenDuo)
+        XCTAssertFalse(fixture.cover.policy.systemRejectedAccessory)
+        XCTAssertEqual(fixture.camera.stops, [run])
+        XCTAssertTrue(fixture.cover.accessoryRegistrations.isEmpty)
+        XCTAssertTrue(fixture.cover.isEnabled)
+        XCTAssertTrue(fixture.savedConsent)
+
+        fixture.fullScreen = true
+        fixture.refresh()
+        XCTAssertEqual(fixture.camera.starts.count, 2)
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testStaleAccessoryDisableLeavesNewRegistrationRunning() async throws {
+        let fixture = Fixture(authorized: true, savedConsent: true)
+        let first = try XCTUnwrap(fixture.camera.starts.first)
+        fixture.cover.captureEvent(.started, run: first)
+        fixture.activation = .foregroundInactive
+        fixture.refresh()
+        fixture.activation = .foregroundActive
+        fixture.refresh()
+        let second = try XCTUnwrap(fixture.camera.starts.last)
+        XCTAssertNotEqual(first, second)
+        fixture.cover.captureEvent(.started, run: second)
+
+        fixture.cover.accessoryEnabledChanged(false, registration: first)
+
+        XCTAssertEqual(fixture.camera.stops, [first])
+        XCTAssertEqual(fixture.cover.accessoryRegistrations, [second])
+        XCTAssertFalse(fixture.cover.policy.systemRejectedAccessory)
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testAccessoryEnableCannotSetConsentConfirmAvailabilityOrUnlockRetry() async throws {
+        let disabled = Fixture()
+        disabled.cover.accessoryEnabledChanged(true, registration: UUID())
+        XCTAssertTrue(disabled.permissionCompletions.isEmpty)
+        XCTAssertFalse(disabled.savedConsent)
+        XCTAssertFalse(disabled.cover.isEnabled)
+        XCTAssertTrue(disabled.camera.starts.isEmpty)
+
+        let fixture = Fixture(authorized: true, savedConsent: true)
+        let run = try XCTUnwrap(fixture.camera.starts.first)
+        fixture.cover.captureEvent(.started, run: run)
+        fixture.cover.accessoryEnabledChanged(true, registration: run)
+        fixture.cover.confirmationTimedOut(run)
+        XCTAssertEqual(fixture.camera.stops, [run])
+
+        fixture.cover.accessoryEnabledChanged(true, registration: run)
+        fixture.refresh()
+        XCTAssertTrue(fixture.cover.policy.systemRejectedAccessory)
+        XCTAssertEqual(fixture.camera.starts, [run])
+        XCTAssertTrue(fixture.cover.accessoryRegistrations.isEmpty)
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testTurningOffInvalidatesTheAttemptBeforeTheNextStart() async throws {
+        for registered in [false, true] {
+            let fixture = Fixture(authorized: true, savedConsent: true)
+            let first = try XCTUnwrap(fixture.camera.starts.first)
+            if registered { fixture.cover.captureEvent(.started, run: first) }
+
+            fixture.cover.setEnabled(false)
+            fixture.cover.captureEvent(.started, run: first)
+            fixture.cover.accessoryAvailabilityChanged(true, registration: first)
+            fixture.cover.accessoryEnabledChanged(false, registration: first)
+            XCTAssertEqual(fixture.camera.stops, [first])
+            XCTAssertTrue(fixture.cover.accessoryRegistrations.isEmpty)
+            XCTAssertFalse(fixture.savedConsent)
+
+            fixture.cover.setEnabled(true)
+            let second = try XCTUnwrap(fixture.camera.starts.last)
+            XCTAssertNotEqual(first, second)
+            fixture.cover.captureEvent(.interrupted, run: first)
+            fixture.cover.captureEvent(.started, run: second)
+            XCTAssertEqual(fixture.cover.accessoryRegistrations, [second])
+            XCTAssertEqual(fixture.camera.stops, [first])
+        }
+    }
+
+    @available(iOS 27.1, *)
+    @MainActor
+    func testGeometryAndDetachmentStopStartingCaptureButPowerAndRevocationClearConsent() async throws {
+        let fixture = Fixture(authorized: true, savedConsent: true)
+        let first = try XCTUnwrap(fixture.camera.starts.last)
+        fixture.fullScreen = false
+        fixture.cover.captureEvent(.failed, run: first)
+        XCTAssertEqual(fixture.camera.stops, [first])
+        XCTAssertTrue(fixture.cover.isEnabled)
+        XCTAssertFalse(fixture.cover.cameraFailed)
+
+        fixture.fullScreen = true
+        fixture.refresh()
+        let second = try XCTUnwrap(fixture.camera.starts.last)
+        XCTAssertNotEqual(first, second)
+        fixture.attachment = nil
+        fixture.refresh()
+        XCTAssertEqual(fixture.camera.stops, [first, second])
+        XCTAssertTrue(fixture.cover.isEnabled)
+
+        for restriction in [DuoCoverPolicy.PowerRestriction.lowPower, .thermal] {
+            let restricted = Fixture(authorized: true, savedConsent: true)
+            restricted.powerRestriction = restriction
+            restricted.refresh()
+            XCTAssertFalse(restricted.cover.isEnabled)
+            XCTAssertEqual(restricted.camera.stops, restricted.camera.starts)
+        }
+        let revoked = Fixture(authorized: true, savedConsent: true)
+        revoked.authorization = .denied
+        revoked.refresh()
+        XCTAssertFalse(revoked.cover.isEnabled)
+        XCTAssertEqual(revoked.camera.stops, revoked.camera.starts)
+    }
+}
+
+@available(iOS 27.1, *)
+@MainActor
+private final class Fixture: DuoCoverWindowProbe {
+    private static let preferenceKey = "inkandecho.showDuoCover"
+    private let suite = "DuoCoverLifecycleTests.\(UUID())"
+    let camera = RecordingCamera()
+    var attachment: UUID? = UUID()
+    var activation = UIScene.ActivationState.foregroundActive
+    var fullScreen = true
+    var windowScene: UIWindowScene? { nil }
+    var activationState: UIScene.ActivationState? { attachment == nil ? nil : activation }
+    var attachmentID: UUID? { attachment }
+    var fillsInnerDisplay: Bool { attachment != nil && fullScreen }
+    var authorization: DuoCoverPolicy.Authorization
+    var powerRestriction: DuoCoverPolicy.PowerRestriction?
+    private(set) var permissionCompletions: [@MainActor @Sendable (Bool) -> Void] = []
+    private(set) lazy var cover = DuoCoverController(
+        defaults: UserDefaults(suiteName: suite)!,
+        camera: camera,
+        probe: self,
+        authorization: { [unowned self] in self.authorization },
+        powerRestriction: { [unowned self] in self.powerRestriction },
+        requestAccess: { [unowned self] in self.permissionCompletions.append($0) }
+    )
+
+    init(authorized: Bool = false, savedConsent: Bool = false) {
+        authorization = authorized ? .authorized : .undetermined
+        UserDefaults(suiteName: suite)?.set(savedConsent, forKey: Self.preferenceKey)
+        cover.setBook(Book(title: "Test Book", author: "Test Author"))
+        cover.hingeChanged(DuoHingeSnapshot(isAvailable: true, isFullyOpen: true, suggestsTent: false, angle: 180))
+        cover.scenePhaseChanged(.active)
+    }
+
+    func refresh() { cover.refresh() }
+
+    var savedConsent: Bool { UserDefaults(suiteName: suite)?.bool(forKey: Self.preferenceKey) == true }
+
+    func grant() {
+        guard !permissionCompletions.isEmpty else {
+            XCTFail("Expected a camera permission request")
+            return
+        }
+        authorization = .authorized
+        permissionCompletions.removeFirst()(true)
+    }
+
+    deinit { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+}
+
+@MainActor
+private final class RecordingCamera: DuoCoverCapturing {
+    private(set) var starts: [UUID] = []
+    private(set) var stops: [UUID] = []
+
+    func start(_ id: UUID, report: @escaping @Sendable (DuoCoverCaptureEvent) -> Void) { starts.append(id) }
+    func stop(_ id: UUID) { stops.append(id) }
+}
+#endif
