@@ -44,6 +44,8 @@ final class ReaderLayoutTests: XCTestCase {
     func testDuoExpandedPlayerClearsTheSpreadWithoutRepaginating() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Uses an iPad to inject a wide Duo spine")
         XCUIDevice.shared.orientation = .landscapeLeft
+        // Close the simulated Duo reader before the next test resets orientation.
+        defer { app.terminate() }
         launchReader(theme: "paper", size: 19, duoPose: "book", openChapter: false)
 
         let readingPage = app.otherElements["Reading page"]
