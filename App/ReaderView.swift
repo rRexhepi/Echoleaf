@@ -16,6 +16,7 @@ struct ReaderView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.libraryPresentationActive) private var libraryPresentationActive
+    @Environment(\.hasDuoHinge) var hasDuoHinge
     #if os(iOS) && !targetEnvironment(macCatalyst)
     @Environment(PhoneWatchTransfers.self) private var watchTransfers: PhoneWatchTransfers?
     #endif
@@ -376,7 +377,7 @@ struct ReaderView: View {
                 return
             }
             if readingAnchor?.segmentID != selectedSegmentID {
-                cancelDuoUnfold()
+                if !after.restoring { cancelDuoUnfold() }
                 readingAnchor = nil
             }
             if scrollPosition.segmentID != selectedSegmentID { scrollPosition.reset() }
@@ -414,7 +415,6 @@ struct ReaderView: View {
                 saveReadingPosition()
                 return
             }
-            cancelDuoUnfold()
             readingAnchor = nil
             if newValue == followState.drivenPage {
                 // Our own narration-follow turn arriving. Consume the token so
@@ -422,6 +422,7 @@ struct ReaderView: View {
                 // follow and left unsuspended.
                 followState.drivenPage = nil
             } else {
+                cancelDuoUnfold()
                 // A turn we didn't drive — the user flipped the page. Back off
                 // narration-follow briefly so we don't yank them back.
                 followState.suspendedUntil = Date().addingTimeInterval(4)

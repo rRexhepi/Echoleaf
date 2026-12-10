@@ -196,7 +196,7 @@ extension ReaderView {
     }
 
     private func reservesExpandedDeck(in layout: ReaderViewport) -> Bool {
-        layout.spine != nil && !iosChromeHidden && book.audiobookFileURL != nil
+        layout.spine != nil && book.audiobookFileURL != nil
     }
 
     /// The root viewport measures the slot independently of UIKit curl children.
@@ -211,7 +211,7 @@ extension ReaderView {
             display: layout.display,
             duoPreferences: Self.slotCarriesDuoPreferences(
                 adaptiveSelected: readerUsesAdaptivePager, display: layout.display,
-                candidateContinuity: Self.duoCandidateContinuityEnabled
+                candidateContinuity: duoContinuityEnabled
             ) ? duoLayoutPreferences : nil,
             sidebarExpanded: layout.sidebarExpanded
         )
@@ -227,7 +227,7 @@ extension ReaderView {
             }
             .task(id: slot) {
                 guard slot.duoPreferences == nil else { return }
-                if paginationRevision != 0 {
+                if paginationRevision != 0 && Self.debouncesOrdinaryResize {
                     // Ordinary windows use live UIKit sizing while the page
                     // sequence waits for the resize to settle.
                     do { try await Task.sleep(for: .milliseconds(150)) }
@@ -359,38 +359,43 @@ extension ReaderView {
         #if DEBUG
         if ReaderDebugDuoPose.current != nil { return true }
         #endif
-        // Ordinary windows, iPad Auto included, keep the legacy native
-        // curl. Only a genuine Duo inner division selects the adaptive
-        // pager, and it stays selected through later outer or transient
-        // ordinary measurements for this reader.
-        if #available(iOS 27.1, *) { return duoAdaptivePagerSelected }
+        // A hardware signal prepares both pagers on the outer screen.
+        // A division also confirms the device if geometry arrives first.
+        if #available(iOS 27.1, *) {
+            return Self.adaptivePagerSelected(hasHinge: hasDuoHinge, hasSeenDivision: duoAdaptivePagerSelected)
+        }
         return false
         #endif
     }
 
-    /// Whether a delivered slot carries Duo continuity preferences. The
-    /// compact candidate and the genuine inner division feed continuity
-    /// independently of pager selection, so the first inner measurement is
-    /// never lost behind the adaptive flag. An ordinary display never does,
-    /// and a confirmed adaptive reader keeps feeding preferences through
-    /// later outer and transient measurements.
+    static func adaptivePagerSelected(hasHinge: Bool, hasSeenDivision: Bool) -> Bool {
+        hasHinge || hasSeenDivision
+    }
+
+    /// A genuine division can arrive before hinge discovery. Compact sizing
+    /// alone cannot put a regular iPhone or a Stage Manager window on this path.
     static func slotCarriesDuoPreferences(
         adaptiveSelected: Bool, display: ReaderDisplayArea, candidateContinuity: Bool
     ) -> Bool {
-        adaptiveSelected || (candidateContinuity && display != .ordinary)
+        adaptiveSelected || (candidateContinuity && display == .inner)
     }
 
-    /// Whether the compact possibleOuter candidate feeds continuity before
-    /// a genuine inner division is seen. Only iOS 27.1+ and the DEBUG Duo
-    /// pose enable it; older iOS and Catalyst keep the task-based
-    /// pagination path with no early candidate preferences.
-    static var duoCandidateContinuityEnabled: Bool {
+    private var duoContinuityEnabled: Bool {
         #if targetEnvironment(macCatalyst)
         false
         #else
         #if DEBUG
         if ReaderDebugDuoPose.current != nil { return true }
         #endif
+        if #available(iOS 27.1, *) { return true }
+        return false
+        #endif
+    }
+
+    private static var debouncesOrdinaryResize: Bool {
+        #if targetEnvironment(macCatalyst)
+        true
+        #else
         if #available(iOS 27.1, *) { return true }
         return false
         #endif
@@ -802,6 +807,8 @@ extension ReaderView {
         let committedClearance = committedAudioClearance
         let deckIsReady = !reservesExpandedDeck
             || (readerExpandedDeckHeight > 0 && readerExpandedDeckHeight <= committedClearance)
+        let hideReservedDeck = reservesExpandedDeck && iosChromeHidden
+            && attachProgress == nil && audioLoadErrorMessage == nil
         return ReaderBottomOverlay(
             bookID: book.id, palette: readerPalette, hasAttachedAudio: book.audiobookFileURL != nil,
             canShowFloating: !seated && iosChromeHidden && attachProgress == nil && audioIsThisBook,
@@ -820,8 +827,14 @@ extension ReaderView {
             } else {
                 VStack(spacing: 0) {
                     readerNotices
-                    if !showSwitch {
-                        readerAudioFooter(canExpandRail: canExpandRail, compactPanel: compactPanel)
+                    if !showSwitch || reservesExpandedDeck {
+                        // Measure the same deck under both chrome states so
+                        // showing the controls cannot change the pagination.
+                        readerAudioFooter(canExpandRail: canExpandRail, compactPanel: compactPanel,
+                                          alwaysVisible: reservesExpandedDeck)
+                            .opacity(hideReservedDeck ? 0 : 1)
+                            .allowsHitTesting(!hideReservedDeck)
+                            .accessibilityHidden(hideReservedDeck)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: reservesExpandedDeck)

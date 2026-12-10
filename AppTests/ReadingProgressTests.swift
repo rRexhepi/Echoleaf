@@ -36,7 +36,7 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(position?.anchor, manual)
         XCTAssertEqual(position?.placesPageOnRight, false)
 
-        let outer = duoSlot(window: CGSize(width: 466, height: 678), audioClearance: nil)
+        let outer = duoSlot(window: CGSize(width: 466, height: 678), audioClearance: nil, adaptiveSelected: true)
         XCTAssertEqual(outer.display, .possibleOuter)
         // A real outer observation counts before the clearance is ready to paginate.
         XCTAssertNotNil(continuity.observe(outer, spread: false, didRestoreProgress: true))
@@ -46,7 +46,7 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(unfoldedPosition?.placesPageOnRight, true)
     }
 
-    func testAdaptivePagerFollowsDuoInnerDivisionAndStaysSelected() throws {
+    func testAdaptivePagerUsesHingeBeforeFirstUnfoldAndExcludesOrdinaryCompactWindows() throws {
         var continuity = ReaderDuoContinuity()
         XCTAssertFalse(continuity.usesAdaptivePager)
 
@@ -59,35 +59,39 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertNil(ipad.duoPreferences)
         XCTAssertNotNil(continuity.observe(ipad, spread: false, didRestoreProgress: true))
         XCTAssertFalse(continuity.usesAdaptivePager)
-        let outer = duoSlot(window: CGSize(width: 466, height: 678),
-                            adaptiveSelected: continuity.usesAdaptivePager)
+        let compactWindow = CGSize(width: 466, height: 678)
+        let ordinaryCompact = duoSlot(window: compactWindow, adaptiveSelected: continuity.usesAdaptivePager)
+        XCTAssertEqual(ordinaryCompact.display, .possibleOuter)
+        XCTAssertNil(ordinaryCompact.duoPreferences)
+        XCTAssertFalse(ReaderView.adaptivePagerSelected(hasHinge: false, hasSeenDivision: false))
+
+        let confirmedDuo = ReaderView.adaptivePagerSelected(hasHinge: true, hasSeenDivision: false)
+        XCTAssertTrue(confirmedDuo)
+        let outer = duoSlot(window: compactWindow, adaptiveSelected: confirmedDuo)
         XCTAssertEqual(outer.display, .possibleOuter)
         XCTAssertNotNil(outer.duoPreferences)
         XCTAssertNotNil(continuity.observe(outer, spread: false, didRestoreProgress: true))
         XCTAssertFalse(continuity.usesAdaptivePager)
 
-        // A usable divisionless ordinary frame between the cold outer
-        // candidate and the first inner observation carries no continuity
-        // preferences, but must preserve the candidate's so the first
-        // inner still keeps the narrated right-page landing.
+        // The confirmed outer reader keeps the same route through an
+        // intermediate frame where neither display can be identified.
         let transient = duoSlot(window: CGSize(width: 700, height: 900),
-                                adaptiveSelected: continuity.usesAdaptivePager)
+                                adaptiveSelected: confirmedDuo)
         XCTAssertEqual(transient.display, .ordinary)
-        XCTAssertNil(transient.duoPreferences)
+        XCTAssertNotNil(transient.duoPreferences)
         XCTAssertNotNil(continuity.observe(transient, spread: false, didRestoreProgress: true))
         XCTAssertFalse(continuity.usesAdaptivePager)
 
-        // A genuine Duo inner division — the first inner measurement,
-        // delivered with its continuity preferences by the same production
-        // decision — selects the adaptive pager, and the candidate-to-inner
-        // unfold, preserved through the transient ordinary frame above,
-        // keeps the narrated right-page placement.
+        // The division is also sufficient evidence if its measurement
+        // arrives before the hardware signal. Neither route loses the
+        // narrated right-page placement.
         let inner = duoSlot(window: CGSize(width: 669, height: 951), division: portraitDivision,
                             spread: true, adaptiveSelected: continuity.usesAdaptivePager)
         XCTAssertEqual(inner.display, .inner)
         XCTAssertNotNil(inner.duoPreferences)
         let unfold = try XCTUnwrap(continuity.observe(inner, spread: true, didRestoreProgress: true))
         XCTAssertTrue(continuity.usesAdaptivePager)
+        XCTAssertTrue(ReaderView.adaptivePagerSelected(hasHinge: false, hasSeenDivision: continuity.usesAdaptivePager))
         let unfolded = continuity.resolvePosition(
             for: unfold, didRestoreProgress: true, reading: manual,
             narration: { narrated }, pageIndex: { _ in 2 }

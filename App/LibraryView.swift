@@ -90,17 +90,27 @@ struct LibraryView: View {
     }
 
     private var libraryPresentations: some View {
-        libraryContent
+        let restoreTrigger = bookRestoreTrigger
+        return libraryContent
             .background(theme.canvas.ignoresSafeArea())
             .focusedSceneValue(\.libraryCommands, libraryCommands)
-            .task(id: bookRestoreTrigger) {
-                guard bookRestoreTrigger != .inactive else { return }
+            .task(id: restoreTrigger) {
+                guard restoreTrigger != .inactive else { return }
                 // UIKit can ask for navigation and status-bar preferences
                 // while attaching or rotating the foreground scene.
                 await withCheckedContinuation { continuation in
                     DispatchQueue.main.async { continuation.resume() }
                 }
+                // Leave time for App Intents to deliver a cold request before
+                // the initial book opens. A request restarts this task and
+                // skips the delay. A live scene never gets this grace period.
+                if restoreTrigger == .activation, !didRestoreInitialBook, selectedBook == nil,
+                   audio.hasLaunchPlaybackCandidate {
+                    do { try await Task.sleep(for: .milliseconds(500)) }
+                    catch { return }
+                }
                 guard !Task.isCancelled else { return }
+                if !didRestoreInitialBook && selectedBook != nil { audio.discardLaunchPlayback() }
                 restoreBookForActiveScene()
             }
             .onChange(of: scenePhase, initial: true) { _, phase in

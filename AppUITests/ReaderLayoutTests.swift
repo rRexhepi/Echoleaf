@@ -41,7 +41,7 @@ final class ReaderLayoutTests: XCTestCase {
         }
     }
 
-    func testDuoExpandedPlayerReflowsAboveTheDeckAndRestoresTheSpread() throws {
+    func testDuoExpandedPlayerClearsTheSpreadWithoutRepaginating() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Uses an iPad to inject a wide Duo spine")
         XCUIDevice.shared.orientation = .landscapeLeft
         launchReader(theme: "paper", size: 19, duoPose: "book", openChapter: false)
@@ -64,16 +64,14 @@ final class ReaderLayoutTests: XCTestCase {
         let compactBottom = try XCTUnwrap(rightLeafBottom())
         let readingPosition = progress.label
         let compactControl = app.buttons["Show audio controls"]
-        let compactControlFrame = compactControl.frame
         compactControl.tap()
         XCTAssertTrue(sleep.waitForExistence(timeout: 5))
         XCTAssertTrue(scrubber.exists)
         let deckTop = scrubber.frame.minY - 8 // The stacked panel's top padding.
         let expandedBottom = try XCTUnwrap(rightLeafBottom())
-        print("Duo clearance: compact control \(compactControlFrame), compact text bottom \(compactBottom), deck top \(deckTop), expanded text bottom \(expandedBottom)")
         capture("duo-expanded-clearance")
-        XCTAssertGreaterThan(compactBottom, deckTop, "The fixture must fill the rows the deck would cover")
         XCTAssertLessThanOrEqual(expandedBottom, deckTop, "Right-leaf text must clear the expanded deck")
+        XCTAssertEqual(expandedBottom, compactBottom, accuracy: 1, "Chrome must preserve the visible text")
         XCTAssertEqual(progress.label, readingPosition)
         bodyTap.tap()
         XCTAssertTrue(sleep.waitForNonExistence(timeout: 5))

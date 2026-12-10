@@ -61,8 +61,8 @@ struct DuoCoverPolicy: Equatable {
         if authorization == .restricted { return "Camera access is restricted on this iPhone." }
         if !isFullScreenOnOpenDuo { return "Open Echoleaf full screen on the inner display to show the cover." }
         if !hasBook { return "Open a book to show its cover." }
-        if systemRejectedAccessory { return "The outside screen is temporarily unavailable." }
-        if cameraFailed { return "The camera is temporarily unavailable. Echoleaf will try again." }
+        if systemRejectedAccessory { return "Reopen iPhone Duo to retry the outside cover." }
+        if cameraFailed { return "The camera is temporarily unavailable." }
         return nil
     }
 }

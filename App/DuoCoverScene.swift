@@ -33,9 +33,9 @@ private struct DuoCoverSceneContent<Content: View>: View {
     var body: some View {
         content
             .environment(cover)
+            .environment(\.hasDuoHinge, cover.hasObservedHinge)
             .background { WindowProbe(cover: cover).allowsHitTesting(false) }
             .onChange(of: books.first, initial: true) { _, book in cover.setBook(book) }
-            .onDuoHingeChange { cover.hingeChanged($0) }
             .onChange(of: scenePhase, initial: true) { _, phase in cover.scenePhaseChanged(phase) }
             .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)
                 .receive(on: DispatchQueue.main)) { notification in
@@ -159,8 +159,12 @@ final class DuoCoverController {
         @unknown default: nextPolicy.authorization = .restricted
         }
 
-        if !nextPolicy.isSceneActive || !nextPolicy.isFullScreenOnOpenDuo {
+        if !nextPolicy.isFullScreenOnOpenDuo {
+            // An unconfirmed accessory stays suspended through transient
+            // deactivation. Leaving the eligible posture starts a new attempt.
             nextPolicy.systemRejectedAccessory = false
+        }
+        if !nextPolicy.isSceneActive || !nextPolicy.isFullScreenOnOpenDuo {
             resetCameraRecovery()
         }
         if policy != nextPolicy { policy = nextPolicy }
@@ -323,6 +327,21 @@ private struct WindowProbe: UIViewRepresentable {
             self.cover = cover
             super.init(frame: .zero)
             isUserInteractionEnabled = false
+            // UIKit delivers the initial state on attachment, even when the
+            // hinge has not moved since the app opened on the outer display.
+            addInteraction(UIHingeInteraction { [weak self] _, update in
+                let hinge = update.hinge
+                let angle = hinge.map { Double($0.angle) * 180 / .pi }
+                DuoHingeSnapshot(
+                    isAvailable: hinge != nil,
+                    isFullyOpen: hinge?.status == .fullyOpen,
+                    suggestsTent: hinge?.status == .closed && (angle ?? 0) > 0,
+                    angle: angle ?? 180
+                ).deliver { [weak self] snapshot in
+                    guard let self, self.window != nil else { return }
+                    self.cover?.hingeChanged(snapshot)
+                }
+            })
         }
 
         required init?(coder: NSCoder) { nil }

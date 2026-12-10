@@ -2,6 +2,10 @@
 import SwiftUI
 import InkAndEchoCore
 
+extension EnvironmentValues {
+    @Entry var hasDuoHinge = false
+}
+
 extension GeometryProxy {
     /// Geometry for layout, independent of the hinge angle or device idiom.
     func duoDivision(includeInactive: Bool = false) -> ReaderDivision? {
@@ -38,6 +42,10 @@ struct DuoHingeSnapshot: Sendable {
     let isFullyOpen: Bool
     let suggestsTent: Bool
     let angle: Double
+
+    func deliver(_ action: @escaping @MainActor @Sendable (DuoHingeSnapshot) -> Void) {
+        DispatchQueue.main.async { action(self) }
+    }
 }
 
 @available(iOS 27.1, *)
@@ -51,7 +59,7 @@ extension View {
                 suggestsTent: hinge?.status == .closed && (hinge?.angle.degrees ?? 0) > 0,
                 angle: hinge?.angle.degrees ?? 180
             )
-            DispatchQueue.main.async { action(snapshot) }
+            snapshot.deliver(action)
         }
     }
 }

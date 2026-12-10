@@ -245,6 +245,8 @@ final class AudioCoordinator {
     /// gate for read-along, audio-position saving, and live transport UI.
     func isLoaded(_ book: Book) -> Bool { loadedBookID == book.id }
 
+    var hasLaunchPlaybackCandidate: Bool { launchPlayingBookID != nil }
+
     func resumePlaybackForShortcut(for book: Book) {
         guard launchPlayingBookID == book.id else { return }
         discardLaunchPlayback()
