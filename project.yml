@@ -195,6 +195,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]: App/InkAndEchoCarPlay.entitlements
+        CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]: App/InkAndEchoCarPlay.entitlements
         DEVELOPMENT_TEAM: HA8444ZZH2
         ENABLE_PREVIEWS: YES
         GENERATE_INFOPLIST_FILE: NO
