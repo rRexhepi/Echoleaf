@@ -95,7 +95,7 @@ final class ReadingProgressUITests: XCTestCase {
         app.buttons["Play"].tap()
         XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 5), "Play should switch to Pause")
         waitForAudio(atLeast: 3, "A's audio position should advance")
-        let leftA = try XCTUnwrap(audioSeconds())
+        let leftA = try XCTUnwrap(settledAudio(), "A's position should be readable")
         closeBook()
 
         open(b)
@@ -103,17 +103,22 @@ final class ReadingProgressUITests: XCTestCase {
         _ = turnPage() // Off the cover, which takes the tap that hides the chrome.
         showControls()
         assertOneSwitchBar(playing: a)
+        let enteredB = Date()
         hideControls()
         assertOneSwitchBar(playing: a)
+        // Stay a known time in B, longer than the tolerance below.
+        Thread.sleep(forTimeInterval: max(0, 6 - Date().timeIntervalSince(enteredB)))
         closeBook()
 
-        // Both books share one audio file, so A's playhead going on proves
-        // A kept playing while B was open, not only that A stayed loaded.
+        // A's playhead must cover all the time since it was read, so a pause
+        // while B was open would leave it short by at least the time in B.
         open(a)
         showControls()
         XCTAssertTrue(app.buttons["Pause"].exists, "A should still be playing")
-        let playheadA = try XCTUnwrap(audioSeconds())
-        XCTAssertGreaterThanOrEqual(playheadA, leftA + 4, "A's audio should keep playing while B is open")
+        let playheadA = try XCTUnwrap(settledAudio(), "A's position should be readable")
+        let elapsed = playheadA.at.timeIntervalSince(leftA.at)
+        XCTAssertGreaterThanOrEqual(Double(playheadA.seconds - leftA.seconds), elapsed - 2,
+                                    "A's audio should keep playing while B is open")
         closeBook()
 
         open(b)
@@ -124,8 +129,9 @@ final class ReadingProgressUITests: XCTestCase {
         XCTAssertTrue(switchBar.waitForNonExistence(timeout: 5), "The switch bar should give way to B's player")
         XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 5), "B's audio should be playing")
         // B starts from its own place, well before where A's playhead was.
-        let startB = try XCTUnwrap(audioSeconds())
-        XCTAssertLessThan(startB, playheadA, "B should play from its own position, not A's")
+        // A UI test cannot tell the two books' audio apart: both use demo-book.m4b.
+        let startB = try XCTUnwrap(settledAudio(), "B's position should be readable").seconds
+        XCTAssertLessThan(startB, playheadA.seconds, "B should play from its own position, not A's")
         waitForAudio(atLeast: startB + 2, "B's audio position should advance")
         closeBook()
 
@@ -139,6 +145,21 @@ final class ReadingProgressUITests: XCTestCase {
         let reached = NSPredicate { _, _ in (self.audioSeconds() ?? -1) >= seconds }
         XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: reached, object: nil)], timeout: 10),
                        .completed, message, line: line)
+    }
+
+    /// Polls the audiobook position until the player has settled: two
+    /// readable values a beat apart that differ by at most a second.
+    private func settledAudio() -> (seconds: Int, at: Date)? {
+        var previous: Int?
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            let readAt = Date()
+            let seconds = audioSeconds()
+            if let seconds, let previous, (0...1).contains(seconds - previous) { return (seconds, readAt) }
+            previous = seconds
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        return nil
     }
 
     private func hideControls() {
