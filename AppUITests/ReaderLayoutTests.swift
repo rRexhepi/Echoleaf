@@ -49,6 +49,48 @@ final class ReaderLayoutTests: XCTestCase {
         try assertTitleBarHidesScrolledText(theme: "midnight")
     }
 
+    func testParchmentCollapsedRailHidesPageText() throws {
+        try assertCollapsedRailHidesPageText(theme: "paper")
+    }
+
+    func testMidnightCollapsedRailHidesPageText() throws {
+        try assertCollapsedRailHidesPageText(theme: "midnight")
+    }
+
+    private func assertCollapsedRailHidesPageText(theme: String) throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        // A spread with narrow margins places the left leaf under the rail.
+        launchReader(theme: theme, size: 24, narrowMargins: true)
+        let notes = app.buttons.matching(NSPredicate(format: "label == 'Notes'")).firstMatch
+        XCTAssertTrue(notes.isHittable)
+        let icon = notes.frame
+        // The rail ends four points past its 44 pt buttons. Stay clear of its
+        // divider and the icons, which can add contrast independently of text.
+        let strip = CGRect(x: icon.maxX - 12, y: icon.maxY + 8, width: 14, height: 240)
+        func paragraphUnderRail() -> XCUIElement? {
+            app.textViews.allElementsBoundByIndex.first { $0.isHittable && $0.frame.intersects(strip) }
+        }
+        if paragraphUnderRail() == nil {
+            // The first spread has the cover on the left.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.985, dy: 0.46)).tap()
+        }
+        let paragraph = try XCTUnwrap(paragraphUnderRail(), "A page paragraph must extend under the collapsed rail")
+        let paragraphFrame = paragraph.frame
+        let covered = XCUIScreen.main.screenshot()
+        capture("rail-\(theme)", screenshot: covered)
+
+        paragraph.tap()
+        XCTAssertTrue(notes.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(paragraph.frame, paragraphFrame, "Hiding the rail should keep the text in place")
+        let exposed = XCUIScreen.main.screenshot()
+        capture("rail-\(theme)-uncovered", screenshot: exposed)
+        XCTAssertGreaterThan(try colorVariation(in: strip, image: exposed.image), 100,
+                             "The uncovered reference must show text beneath the sampled strip")
+        XCTAssertLessThanOrEqual(try colorVariation(in: strip, image: covered.image), 3,
+                                 "Page text shows through the collapsed rail")
+    }
+
     private func assertTitleBarHidesScrolledText(theme: String) throws {
         if UIDevice.current.userInterfaceIdiom == .pad {
             // Open a chapter in paginated mode so a clean iPad resumes on text.
@@ -142,13 +184,14 @@ final class ReaderLayoutTests: XCTestCase {
         }
     }
 
-    private func launchReader(theme: String, size: Int? = nil, paginated: Bool = true) {
+    private func launchReader(theme: String, size: Int? = nil, paginated: Bool = true, narrowMargins: Bool = false) {
         app.launchArguments = [
             "-inkandecho.reader.theme", theme,
             "-inkandecho.theme", "readingTheme",
             "-inkandecho.paginated", paginated ? "YES" : "NO"
         ]
         if let size { app.launchArguments += ["-inkandecho.reader.size", String(size)] }
+        if narrowMargins { app.launchArguments += ["-inkandecho.reader.margins", "narrow"] }
         app.launch()
 
         let next = app.buttons["Continue"]
@@ -256,7 +299,18 @@ final class ReaderLayoutTests: XCTestCase {
 
     private func colorVariation(in area: CGRect, image: UIImage) throws -> Int {
         let scale = image.scale
-        let crop = try XCTUnwrap(image.cgImage?.cropping(to: area.applying(.init(scaleX: scale, y: scale))))
+        let raster: UIImage
+        if image.imageOrientation == .up {
+            raster = image
+        } else {
+            // Landscape screenshots can store portrait pixels with an orientation tag.
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = scale
+            raster = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+                image.draw(at: .zero)
+            }
+        }
+        let crop = try XCTUnwrap(raster.cgImage?.cropping(to: area.applying(.init(scaleX: scale, y: scale))))
         var pixels = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
         try pixels.withUnsafeMutableBytes { bytes in
             let context = try XCTUnwrap(CGContext(

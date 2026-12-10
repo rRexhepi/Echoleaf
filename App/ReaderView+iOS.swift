@@ -423,7 +423,8 @@ extension ReaderView {
                     .frame(width: readerSidebarWidth)
             }
         }
-        .background(expanded ? readerPalette.paper : readerPalette.chrome)
+        .background(expanded ? Color.clear : readerPalette.chrome)
+        .background(readerPalette.paper)
         .overlay(alignment: .trailing) { readerChromeRule.frame(width: 1) }
     }
 
