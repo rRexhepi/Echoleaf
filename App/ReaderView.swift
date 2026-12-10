@@ -16,6 +16,7 @@ struct ReaderView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.libraryPresentationActive) private var libraryPresentationActive
+    @Environment(\.hasDuoHinge) var hasDuoHinge
     #if os(iOS) && !targetEnvironment(macCatalyst)
     @Environment(PhoneWatchTransfers.self) private var watchTransfers: PhoneWatchTransfers?
     #endif
@@ -34,7 +35,7 @@ struct ReaderView: View {
     /// computed `engine` below keeps every existing `engine.foo` call working
     /// while the instance now outlives this view — audio keeps playing when
     /// the reader is popped.
-    @Environment(AudioCoordinator.self) var audio
+    let audio: AudioCoordinator
     var engine: AudioEngine { audio.engine }
     /// True when the engine is loaded with THIS book's audiobook. Gates
     /// read-along, audio-position saving, and live transport UI — in
@@ -69,7 +70,7 @@ struct ReaderView: View {
     /// Alignment progress + completion banner are sourced from the
     /// app-level `AlignmentCoordinator`. Going `back` while alignment is
     /// running pops this view but the coordinator keeps the job alive.
-    @Environment(AlignmentCoordinator.self) var alignment
+    let alignment: AlignmentCoordinator
 
     var alignmentRunning: Bool { alignment.isRunning(for: book.id) }
     var alignmentStage: AlignmentStage { alignment.stage ?? .aligning }
@@ -139,15 +140,17 @@ struct ReaderView: View {
     @State var iosShowChapterSheet: Bool = false
     @State var iosShowAudioSheet: Bool = false
     @State var iosShowSettings: Bool = false
+    @State var bedsidePresentation: ReaderBedsidePresentation?
+    @State var duoTentCandidate = false
+    @State private var dismissedBedsideInTent = false
     /// iPhone ambient mode: when true, the header + audio bar slide off so
     /// the page is the only thing on screen. Tap the page to toggle.
     @State var iosChromeHidden = true
-    /// Filled by `PageCurlReaderContainer.makeUIViewController` so the
-    /// SwiftUI tap zones can request an animated page flip (left half →
-    /// back, right half → forward). The container clears `nil` checks
-    /// before invoking, so transient nil during reconfigure is safe.
+    /// Keyboard and desktop controls use the active pager's own flip action.
     @State var iosFlipController: ((Bool) -> Bool)?
+    @State var iosSpreadFlipController: ((Bool) -> Bool)?
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) var readerReduceMotion
     @Environment(\.dismiss) var iosDismiss
     #endif
 
@@ -200,15 +203,29 @@ struct ReaderView: View {
     /// `selectedSegmentID → currentPageIndex = 0` reset so the restored
     /// page index survives the chapter assignment.
     @State var isRestoringProgress: Bool = false
+    private struct ChapterSelection: Equatable {
+        let segmentID: String?
+        let restoring: Bool
+    }
 
     /// Chapter page counts under the committed geometry and typography.
     @State var flatPageBoundaries: [(segmentID: String, count: Int)] = []
     @State var flatBoundariesUseSpread: Bool = false
+    @State var readerPagePairing = ReaderPagePairing()
     @State private var readerGeometry: ReaderGeometry?
     @State var readerAudioClearance: CGFloat?
-    var attachedAudioClearance: CGFloat? { book.audiobookFileURL == nil ? 0 : readerAudioClearance }
-    @State private var readerSlot: CGSize = .zero
-    @State private var readerSlotAllowsSpread = false
+    @State var readerExpandedDeckHeight: CGFloat = 0
+    var committedAudioClearance: CGFloat { readerGeometry?.audioClearance ?? 0 }
+
+    func attachedAudioClearance(reservingExpandedDeck: Bool) -> CGFloat? {
+        guard book.audiobookFileURL != nil else { return 0 }
+        return readerAudioClearance.map { compactHeight in
+            reservingExpandedDeck ? max(compactHeight, readerExpandedDeckHeight) : compactHeight
+        }
+    }
+    @State private var readerSlot: ReaderSlot?
+    @State private var committedDisplayArea: ReaderDisplayArea?
+    @State private var duoContinuity = ReaderDuoContinuity()
     @State var paginationRevision = 0
     @State private var paginationTask: Task<Void, Never>?
     @State private var readerPages: [String: [PageContent]] = [:]
@@ -222,8 +239,11 @@ struct ReaderView: View {
     var body: some View {
         let dialog = readerDialog
         let reader = presentPhoneTypography(on: applySyncBackupPanels(to: applySheets(to: readerEventLayer)))
-            .allowsHitTesting(dialog == nil)
-            .accessibilityHidden(dialog != nil)
+            .allowsHitTesting(dialog == nil && bedsidePresentation == nil)
+            .accessibilityHidden(dialog != nil || bedsidePresentation != nil)
+            .overlay {
+                if bedsidePresentation != nil { bedsideOverlay }
+            }
             .overlay { if let dialog { dialog } }
             .focusedSceneValue(\.readerModalActive, readerHasModal)
             .readerAppearance(readerPalette)
@@ -245,7 +265,9 @@ struct ReaderView: View {
         libraryPresentationActive || readerHasModal
     }
 
-    private var readerHasModal: Bool {
+    private var readerHasModal: Bool { bedsidePresentation != nil || readerHasOtherModal }
+
+    private var readerHasOtherModal: Bool {
         if showAudioImporter || pendingAudioParts != nil || attachError != nil
             || alignPromptMessage != nil || realignmentChoice != nil || alignment.showsProgress
             || persistError != nil || noteAnchor != nil || noteEditingExisting != nil
@@ -267,6 +289,61 @@ struct ReaderView: View {
         case .ready, .playing, .paused: return true
         case .idle, .loading, .error: return false
         }
+    }
+
+    private var shouldOpenBedsideInTent: Bool {
+        duoTentCandidate && !dismissedBedsideInTent && bedsidePresentation == nil
+            && scenePhase == .active && !readerHasOtherModal && !libraryPresentationActive
+            && canToggleReaderPlayback && engine.state == .playing
+    }
+
+    private var bedsideOverlay: some View {
+        ReaderBedsideOverlay(
+            book: book,
+            palette: readerPalette,
+            tracker: activeWordTracker,
+            alignedPassage: bedsidePassage,
+            alignedChapter: bedsideChapter,
+            close: {
+                if duoTentCandidate { dismissedBedsideInTent = true }
+                bedsidePresentation = nil
+            }
+        )
+    }
+
+    private func bedsidePassage(_ active: WordAnchor) -> Text? {
+        guard let segment = readerDisplaySegment(for: active.segmentId),
+              let chapter = readerChapters[segment.id],
+              let paragraph = chapter.paragraphIndex(for: active.wordIndex),
+              let bounds = sentenceBounds(containing: active.wordIndex, in: segment) else { return nil }
+        let start = chapter.paragraphStarts[paragraph]
+        let words = tokenizeWords(chapter.paragraphs[paragraph])
+        let first = bounds.start - start
+        let activeIndex = active.wordIndex - start
+        let end = bounds.end - start
+        guard first >= 0, first <= activeIndex, activeIndex < end, end <= words.count else { return nil }
+        let sentence = words[first..<end].joined(separator: " ")
+        let prefix = words[first..<activeIndex].joined(separator: " ")
+        let wordOffset = prefix.isEmpty ? 0 : prefix.count + 1
+        var passage = AttributedString(sentence)
+        let highlightStart = passage.characters.index(passage.startIndex, offsetBy: wordOffset)
+        let highlightEnd = passage.characters.index(highlightStart, offsetBy: words[activeIndex].count)
+        passage[highlightStart..<highlightEnd].backgroundColor = Color(uiColor: readerPalette.wordTint)
+        if let ink = readerPalette.wordInk {
+            passage[highlightStart..<highlightEnd].foregroundColor = Color(uiColor: ink)
+        }
+        return Text(passage)
+    }
+
+    private func bedsideChapter(_ word: WordAnchor?) -> (title: String?, progress: Double?) {
+        guard let id = word?.segmentId ?? currentSegment?.id,
+              let segment = readerDisplaySegment(for: id) else { return (nil, nil) }
+        let progress = word.flatMap { active in
+            readerChapters[id].flatMap { chapter in
+                chapter.wordCount > 0 ? Double(active.wordIndex + 1) / Double(chapter.wordCount) : nil
+            }
+        }
+        return (displayChapterLabel(for: segment), progress)
     }
 
     /// Layout plus the event/watcher half of the reader's modifier chain.
@@ -292,8 +369,15 @@ struct ReaderView: View {
         .onChange(of: persistedTextPosition) { _, _ in
             restoreChangedTextPosition()
         }
-        .onChange(of: selectedSegmentID) { _, _ in
+        .onChange(of: ChapterSelection(segmentID: selectedSegmentID, restoring: isRestoringProgress)) { before, after in
+            guard before.segmentID != after.segmentID else {
+                // Two reflows can return to the original chapter before
+                // SwiftUI observes either selection. Still consume the token.
+                if after.restoring { isRestoringProgress = false }
+                return
+            }
             if readingAnchor?.segmentID != selectedSegmentID {
+                if !after.restoring { cancelDuoUnfold() }
                 readingAnchor = nil
             }
             if scrollPosition.segmentID != selectedSegmentID { scrollPosition.reset() }
@@ -302,7 +386,7 @@ struct ReaderView: View {
             // forever (permanently disabling narration-follow) and chapter
             // picks kept the previous chapter's page index, landing the
             // reader mid-chapter and persisting that corrupted position.
-            if isRestoringProgress {
+            if after.restoring {
                 // Restore / narration-follow / cross-chapter curl set the
                 // index deliberately; consume the token and keep it.
                 isRestoringProgress = false
@@ -338,6 +422,7 @@ struct ReaderView: View {
                 // follow and left unsuspended.
                 followState.drivenPage = nil
             } else {
+                cancelDuoUnfold()
                 // A turn we didn't drive — the user flipped the page. Back off
                 // narration-follow briefly so we don't yank them back.
                 followState.suspendedUntil = Date().addingTimeInterval(4)
@@ -348,7 +433,20 @@ struct ReaderView: View {
             Task { await loadAlignmentIfPresent() }
         }
         .onChange(of: readerConfigurationKey) { _, _ in
-            updateReaderGeometry(slot: readerSlot, allowSpread: readerSlotAllowsSpread)
+            // The adaptive viewport delivers its configuration and measured slot together.
+            if let readerSlot, readerSlot.duoPreferences == nil { updateReaderGeometry(readerSlot) }
+        }
+        .onChange(of: duoTentCandidate) { _, isTent in
+            if !isTent {
+                dismissedBedsideInTent = false
+                if bedsidePresentation == .tent { bedsidePresentation = nil }
+            }
+        }
+        .onChange(of: shouldOpenBedsideInTent, initial: true) { _, shouldOpen in
+            if shouldOpen { bedsidePresentation = .tent }
+        }
+        .onChange(of: audioIsThisBook) { _, loaded in
+            if !loaded { bedsidePresentation = nil }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { saveReadingPosition() }
@@ -371,6 +469,7 @@ struct ReaderView: View {
         }
         .onDisappear {
             paginationTask?.cancel()
+            cancelDuoUnfold()
             scrollSaveTask?.cancel()
             saveReadingPosition()
             readerIsVisible = false
@@ -500,19 +599,23 @@ struct ReaderView: View {
         }
     }
 
-    @ViewBuilder
     private func presentPhoneTypography(on content: some View) -> some View {
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            content.sheet(isPresented: $showTypographyPopover, onDismiss: returnTypographyFocus) {
-                let compactDetent = ReaderTypographySheet.compactDetent
-                ReaderTypographySheet(preferences: readerPreferences, showCustomTheme: $showCustomTypographyEditor)
-                    .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [compactDetent, .large])
-                    .presentationBackgroundInteraction(.enabled(upThrough: compactDetent))
-                    .presentationDragIndicator(.visible)
-            }
-        } else {
-            content
+        content.sheet(isPresented: typographyBinding(forPopover: false), onDismiss: returnTypographyFocus) {
+            let compactDetent = ReaderTypographySheet.compactDetent
+            ReaderTypographySheet(preferences: readerPreferences, showCustomTheme: $showCustomTypographyEditor)
+                .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [compactDetent, .large])
+                .presentationBackgroundInteraction(.enabled(upThrough: compactDetent))
+                .presentationDragIndicator(.visible)
         }
+    }
+
+    private func typographyBinding(forPopover: Bool) -> Binding<Bool> {
+        Binding(
+            get: { showTypographyPopover && readerUsesRail == forPopover },
+            set: { showing in
+                if readerUsesRail == forPopover { showTypographyPopover = showing }
+            }
+        )
     }
 
     var typographyButton: some View {
@@ -525,14 +628,16 @@ struct ReaderView: View {
         .help("Reading settings")
     }
 
-    var typographyPopoverAnchor: some View {
+    func typographyPopoverAnchor(maxHeight: CGFloat? = nil, maxWidth: CGFloat? = nil) -> some View {
         Color.clear
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .popover(isPresented: $showTypographyPopover, arrowEdge: .top) {
-                let height: CGFloat = dynamicTypeSize.isAccessibilitySize ? 580 : 374
+            .popover(isPresented: typographyBinding(forPopover: true), arrowEdge: .top) {
+                let preferredHeight: CGFloat = dynamicTypeSize.isAccessibilitySize ? 580 : 374
+                let height = min(preferredHeight, maxHeight ?? preferredHeight)
+                let width = min(392, maxWidth ?? 392)
                 ReaderTypographySheet(preferences: readerPreferences, showCustomTheme: $showCustomTypographyEditor)
-                    .frame(idealWidth: 392, maxWidth: 392, idealHeight: height, maxHeight: height)
+                    .frame(idealWidth: width, maxWidth: width, idealHeight: height, maxHeight: height)
                     #if targetEnvironment(macCatalyst)
                     .overlay {
                         // Follows the popover's own corners, which clip a tighter radius.
@@ -695,6 +800,7 @@ struct ReaderView: View {
     func jump(to annotation: Annotation) {
         guard let loc = annotation.paragraphLocation,
               let segment = segments.first(where: { $0.id == loc.segmentID }) else { return }
+        cancelDuoUnfold()
         let layout = wordLayout(for: segment)
         if loc.segmentID != selectedSegmentID {
             // Suppress the chapter-change page reset for the same reason
@@ -992,10 +1098,13 @@ struct ReaderView: View {
                     Text(tab.rawValue.uppercased())
                         .font(.system(size: 11, weight: .semibold))
                         .tracking(0.6)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .foregroundStyle(sidebarTab == tab ? readerPalette.ink : readerPalette.muted)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 8)
                         .padding(.bottom, 10)
+                        .frame(minHeight: 44)
                         .overlay(alignment: .bottom) {
                             Rectangle()
                                 .fill(sidebarTab == tab ? readerPalette.accent : Color.clear)
@@ -1021,18 +1130,25 @@ struct ReaderView: View {
         switch sidebarTab {
         case .chapters: chaptersTab(onNavigate: onNavigate)
         case .bookmarks: bookmarksTab(onNavigate: onNavigate)
+        case .highlights:
+            annotationListTab(kind: .highlight, emptyIcon: "highlighter", emptyText: "No highlights yet", onNavigate: onNavigate)
         case .notes: notesTab(onNavigate: onNavigate)
         }
     }
 
     func chaptersTab(onNavigate: (() -> Void)?) -> some View {
-        ScrollView {
+        ReaderFollowingSidebar(
+            bookID: book.id, tracker: activeWordTracker, selection: selectedSegmentID,
+            narratedTarget: { $0.segmentId }
+        ) { narrated in
             LazyVStack(alignment: .leading, spacing: 2) {
                 if let cover = leadingCoverSegment {
                     chapterRow(segment: cover, index: -1, onNavigate: onNavigate)
+                        .id(cover.id)
                 }
                 ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
-                    chapterRow(segment: segment, index: index, onNavigate: onNavigate)
+                    chapterRow(segment: segment, index: index, isNarrating: narrated == segment.id, onNavigate: onNavigate)
+                        .id(segment.id)
                 }
             }
             .padding(.horizontal, 8)
@@ -1040,9 +1156,13 @@ struct ReaderView: View {
         }
     }
 
-    func chapterRow(segment: TextSegment, index: Int, onNavigate: (() -> Void)? = nil) -> some View {
+    func chapterRow(
+        segment: TextSegment, index: Int, isNarrating: Bool = false, onNavigate: (() -> Void)? = nil
+    ) -> some View {
         let isSelected = selectedSegmentID == segment.id
+        let emphasized = isSelected || isNarrating
         return Button {
+            if !isSelected { cancelDuoUnfold() }
             selectedSegmentID = segment.id
             onNavigate?()
         } label: {
@@ -1053,7 +1173,7 @@ struct ReaderView: View {
                     .frame(width: 24, alignment: .trailing)
                 Text(chapterTitle(segment, index: index))
                     .font(.system(size: 13))
-                    .fontWeight(isSelected ? .semibold : .regular)
+                    .fontWeight(emphasized ? .semibold : .regular)
                     .foregroundStyle(readerPalette.ink)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1067,13 +1187,13 @@ struct ReaderView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 9)
             .background {
-                if isSelected {
+                if emphasized {
                     RoundedRectangle(cornerRadius: 5)
                         .fill(readerPalette.accent.opacity(0.10))
                 }
             }
             .overlay(alignment: .leading) {
-                if isSelected {
+                if emphasized {
                     RoundedRectangle(cornerRadius: 1.5)
                         .fill(readerPalette.accent)
                         .frame(width: 2.5, height: 16)
@@ -1083,6 +1203,8 @@ struct ReaderView: View {
             .contentShape(Rectangle())
         }
         .readerButtonStyle(ink: readerPalette.ink)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityValue(isNarrating ? "Narrating" : "")
         .accessibilityIdentifier("reader.chapter.\(index)")
     }
 
@@ -1105,15 +1227,36 @@ struct ReaderView: View {
     }
 
     func annotationListTab(kind: AnnotationKind, emptyIcon: String, emptyText: String, onNavigate: (() -> Void)? = nil) -> some View {
+        _ = annotationRevision
         let items = sortedAnnotationsForSidebar(kind: kind)
+        let byChapter = Dictionary(grouping: items) { $0.paragraphLocation?.segmentID }
+            .mapValues { chapter in
+                chapter.sorted {
+                    ($0.paragraphLocation?.paragraphIndex ?? 0, $0.wordLocation?.wordIndex ?? 0)
+                        < ($1.paragraphLocation?.paragraphIndex ?? 0, $1.wordLocation?.wordIndex ?? 0)
+                }
+            }
         return Group {
             if items.isEmpty {
                 emptySidebarState(icon: emptyIcon, text: emptyText)
             } else {
-                ScrollView {
+                ReaderFollowingSidebar(
+                    bookID: book.id, tracker: activeWordTracker, selection: nil as UUID?,
+                    narratedTarget: { word -> UUID? in
+                        guard let chapter = readerChapters[word.segmentId],
+                              let paragraph = chapter.paragraphIndex(for: word.wordIndex) else { return nil }
+                        guard let matches = byChapter[word.segmentId] else { return nil }
+                        let wordInParagraph = word.wordIndex - chapter.paragraphStarts[paragraph]
+                        return matches.last {
+                            ($0.paragraphLocation?.paragraphIndex ?? 0, $0.wordLocation?.wordIndex ?? 0)
+                                <= (paragraph, wordInParagraph)
+                        }?.id
+                    }
+                ) { narrated in
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(items) { annotation in
-                            sidebarAnnotationRow(annotation, onNavigate: onNavigate)
+                            sidebarAnnotationRow(annotation, isNarrated: narrated == annotation.id, onNavigate: onNavigate)
+                                .id(annotation.id)
                         }
                     }
                     .padding(.horizontal, 8)
@@ -1136,7 +1279,9 @@ struct ReaderView: View {
         .padding(.vertical, 60)
     }
 
-    func sidebarAnnotationRow(_ annotation: Annotation, onNavigate: (() -> Void)? = nil) -> some View {
+    func sidebarAnnotationRow(
+        _ annotation: Annotation, isNarrated: Bool = false, onNavigate: (() -> Void)? = nil
+    ) -> some View {
         Button {
             // Route through `jump(to:)` so the tap lands on the annotation's
             // paragraph, not page 0 of its chapter (the same fix the
@@ -1158,6 +1303,7 @@ struct ReaderView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
+            .background(isNarrated ? readerPalette.accent.opacity(0.10) : .clear, in: .rect(cornerRadius: 5))
             .contentShape(Rectangle())
         }
         .readerButtonStyle(ink: readerPalette.ink)
@@ -1380,6 +1526,7 @@ struct ReaderView: View {
     }
 
     func markReaderScrollInteraction() {
+        cancelDuoUnfold()
         followState.suspendedUntil = Date().addingTimeInterval(4)
         if scrollTargetWord != nil { scrollTargetWord = nil }
         if scrollFollowTarget != nil { scrollFollowTarget = nil }
@@ -1517,6 +1664,21 @@ struct ReaderView: View {
         }
     }
 
+    var readerSidebarRequested: Bool { iosSidebarVisible && !iosChromeHidden }
+
+    var duoLayoutPreferences: ReaderDuoContinuity.Preferences {
+        ReaderDuoContinuity.Preferences(
+            configuration: readerConfigurationKey, twoPages: readerPreferences.twoPages,
+            paginated: !readerPreferences.scroll, sidebarRequested: readerSidebarRequested
+        )
+    }
+
+    /// The pager-routing decision shared by the reader slot, the curl
+    /// surface and the keyboard shortcuts: only a genuine Duo inner
+    /// division selects the adaptive pager, and it stays selected through
+    /// later outer or transient ordinary measurements for this reader.
+    var duoAdaptivePagerSelected: Bool { duoContinuity.usesAdaptivePager }
+
     private var readerConfigurationKey: String {
         [
             readerPreferences.font.rawValue, String(readerPreferences.size),
@@ -1533,29 +1695,40 @@ struct ReaderView: View {
         )
     }
 
-    func canUseReaderSpread(in size: CGSize) -> Bool {
-        let leafWidth = size.width / 2
+    func readerWantsSpread(automatic: Bool, leafWidth: CGFloat, hasSpine: Bool = false) -> Bool {
+        guard !readerPreferences.scroll else { return false }
+        switch readerPreferences.twoPages {
+        case .auto:
+            return automatic && canUseReaderSpread(leafWidth: leafWidth, minimumCharacters: hasSpine ? 32 : 45)
+        case .always:
+            return canUseReaderSpread(leafWidth: leafWidth, minimumCharacters: 32)
+        case .never: return false
+        }
+    }
+
+    private func canUseReaderSpread(leafWidth: CGFloat, minimumCharacters: CGFloat) -> Bool {
         let margin = ReaderGeometry.horizontalMargin(in: leafWidth, fraction: readerPreferences.margins.fraction)
         let columnWidth = leafWidth - 2 * margin
-        return columnWidth >= ReaderGeometry.averageCharacterWidth(in: readerTypography.font) * 45
+        return columnWidth >= ReaderGeometry.averageCharacterWidth(in: readerTypography.font) * minimumCharacters
     }
 
     /// Keep the old pages interactive while the replacement is measured.
     /// Layout and the flat page sequence commit together with the latest word.
-    func updateReaderGeometry(slot: CGSize, allowSpread: Bool, force: Bool = false) {
-        let slot = CGSize(width: slot.width.rounded(.down), height: slot.height.rounded(.down))
-        guard slot.width > 1, slot.height > 1 else { return }
-        readerSlot = slot
-        readerSlotAllowsSpread = allowSpread
-        guard let audioClearance = attachedAudioClearance else { return }
-        paginationTask?.cancel()
+    func updateReaderGeometry(_ slot: ReaderSlot, force: Bool = false) {
         let scroll = readerPreferences.scroll
-        let spread = !scroll && allowSpread && canUseReaderSpread(in: slot)
-        let area = CGSize(width: slot.width / (spread ? 2 : 1), height: slot.height)
+        let spread = !scroll && slot.leafWidth != nil
+        guard let reflow = duoContinuity.observe(slot, spread: spread, didRestoreProgress: didRestoreProgress)
+        else { return }
+        readerSlot = slot
+        paginationTask?.cancel()
+        guard let audioClearance = slot.audioClearance else { return }
+        let area = CGSize(width: spread ? (slot.leafWidth ?? slot.size.width) : slot.size.width, height: slot.size.height)
         let configuration = readerConfigurationKey
-        guard force || readerPages.isEmpty || readerGeometry?.area != area || flatBoundariesUseSpread != spread
+        guard force || readerPages.isEmpty || committedDisplayArea != slot.display
+                || readerGeometry?.area != area || flatBoundariesUseSpread != spread
                 || readerGeometry?.audioClearance != audioClearance
-                || readerGeometry?.configuration != configuration else { return }
+                || readerGeometry?.configuration != configuration
+                || reflow.isUnfolding else { return }
         let geometry = ReaderGeometry(
             area: area, audioClearance: audioClearance, marginFraction: readerPreferences.margins.fraction,
             typography: readerTypography, scroll: scroll, configuration: configuration
@@ -1588,9 +1761,15 @@ struct ReaderView: View {
             } onCancel: {
                 pagination.cancel()
             }
-            guard !Task.isCancelled, let result else { return }
-            commitReaderPages(result, orderedIDs: orderedIDs, geometry: geometry, spread: spread)
+            guard !Task.isCancelled, duoContinuity.isCurrent(reflow), let result else { return }
+            commitReaderPages(
+                result, orderedIDs: orderedIDs, geometry: geometry, spread: spread, display: slot.display, reflow: reflow
+            )
         }
+    }
+
+    func cancelDuoUnfold() {
+        duoContinuity.cancelUnfold()
     }
 
     func paginatedPages(for segment: TextSegment) -> [PageContent] {
@@ -1922,7 +2101,7 @@ struct ReaderView: View {
         // about this book's pages.
         guard audioIsThisBook else { return }
         guard readAlongMode != .off, engine.state == .playing else { return }
-        guard !isRestoringProgress else { return }
+        guard !isRestoringProgress, !followState.isTurningLeaf else { return }
         if let until = followState.suspendedUntil, Date() < until { return }
         guard let aw = activeWordTracker.current,
               let segment = currentSegment else { return }
@@ -1957,7 +2136,7 @@ struct ReaderView: View {
             // not a stale layout-path flag.
             let currentGlobal = flatGlobalIndex(segmentID: segment.id, pageIdx: currentPageIndex)
             let targetGlobal = flatGlobalIndex(segmentID: segment.id, pageIdx: targetPage)
-            let left = (currentGlobal / 2) * 2
+            let left = readerPagePairing.firstPage(in: readerPagePairing.spread(containing: currentGlobal))
             let visible: Set<Int> = flatBoundariesUseSpread ? [left, left + 1] : [currentGlobal]
             guard !visible.contains(targetGlobal) else { return }
             followState.drivenPage = targetPage
@@ -2268,7 +2447,7 @@ struct ReaderView: View {
         #endif
         await loadSegments()
         guard !Task.isCancelled else { return }
-        updateReaderGeometry(slot: readerSlot, allowSpread: readerSlotAllowsSpread, force: true)
+        if let readerSlot { updateReaderGeometry(readerSlot, force: true) }
         audio.present(book: book, backgroundMode: backgroundAudioEnabled)
         if alignment.isRunning(for: book.id), let partial = alignment.partialMap {
             await applyAlignmentMap(partial, fileRevision: alignment.fileChangeRevision(for: book.id))
@@ -2298,26 +2477,49 @@ struct ReaderView: View {
     }
 
     private func commitReaderPages(
-        _ pages: [String: [PageContent]], orderedIDs: [String], geometry: ReaderGeometry, spread: Bool
+        _ pages: [String: [PageContent]], orderedIDs: [String], geometry: ReaderGeometry, spread: Bool,
+        display: ReaderDisplayArea, reflow: ReaderDuoContinuity.Reflow
     ) {
         let wasScroll = readerGeometry?.scroll == true
-        let anchor = wasScroll ? currentScrollWord() : (stableReadingWord ?? currentPageFirstWord())
+        let readingWord = wasScroll ? currentScrollWord() : (stableReadingWord ?? currentPageFirstWord())
+        let reading = currentSegment.flatMap { segment in
+            readingWord.map { ReaderDuoContinuity.Anchor(segmentID: segment.id, word: $0) }
+        }
         if !wasScroll && geometry.scroll { scrollPosition.reset() }
         readerGeometry = geometry
         readerPages = pages
         flatBoundariesUseSpread = spread
+        if !spread { readerPagePairing = ReaderPagePairing() }
         flatPageBoundaries = orderedIDs.map { ($0, pages[$0]?.count ?? 0) }
+        committedDisplayArea = display
         paginationRevision &+= 1
-        if didRestoreProgress, let anchor, let segment = currentSegment,
-           let page = pageIndex(forWordIndex: anchor, in: segment) {
-            readingAnchor = (segment.id, page, anchor)
+        if let position = duoContinuity.resolvePosition(
+            for: reflow, didRestoreProgress: didRestoreProgress, reading: reading,
+            narration: {
+                guard audioIsThisBook, engine.state == .playing, let word = activeDenseWord() else { return nil }
+                return ReaderDuoContinuity.Anchor(segmentID: word.segmentId, word: word.wordIndex)
+            },
+            pageIndex: { anchor in
+                guard let segment = readerDisplaySegment(for: anchor.segmentID) else { return nil }
+                return pageIndex(forWordIndex: anchor.word, in: segment)
+            }
+        ) {
+            let (segmentID, page, word) = (position.anchor.segmentID, position.page, position.anchor.word)
+            if selectedSegmentID != segmentID {
+                isRestoringProgress = true
+                selectedSegmentID = segmentID
+            }
+            readingAnchor = (segmentID, page, word)
             currentPageIndex = page
+            if position.placesPageOnRight {
+                readerPagePairing = ReaderPagePairing(rightPage: flatGlobalIndex(segmentID: segmentID, pageIdx: page))
+            }
             if geometry.scroll {
                 scrollFollowTarget = nil
-                scrollTargetWord = anchor
+                scrollTargetWord = word
                 followState.suspendedUntil = Date().addingTimeInterval(4)
             }
-            saveReadingPosition(wordOverride: anchor)
+            saveReadingPosition(wordOverride: word)
         }
         restoreProgressIfReady()
     }
@@ -2429,6 +2631,7 @@ struct ReaderView: View {
     private func restoreChangedTextPosition() {
         guard readerIsVisible, didRestoreProgress, let persistedTextPosition,
               persistedTextPosition != savedTextPosition else { return }
+        cancelDuoUnfold()
         scrollSaveTask?.cancel()
         scrollPosition.reset()
         scrollTargetWord = nil
@@ -2984,15 +3187,45 @@ private struct SyncBackupDocument: FileDocument {
 enum SidebarTab: String, CaseIterable {
     case chapters
     case bookmarks
+    case highlights
     case notes
 }
 
-private struct AudioTimeWatcher: View {
+enum ReaderBedsidePresentation {
+    case manual
+    case tent
+}
+
+struct AudioTimeWatcher: View {
     let engine: AudioEngine
+    var samplesAudibleSeconds = false
     let onTick: () -> Void
 
     var body: some View {
-        Color.clear.onChange(of: engine.currentTime) { _, _ in onTick() }
+        let time = samplesAudibleSeconds ? engine.audibleTime.rounded(.down) : engine.currentTime
+        Color.clear.onChange(of: time, initial: samplesAudibleSeconds) { _, _ in onTick() }
+    }
+}
+
+private struct ReaderFollowingSidebar<Target: Hashable, Rows: View>: View {
+    let bookID: UUID
+    let tracker: ActiveWordTracker
+    let selection: Target?
+    let narratedTarget: (WordAnchor) -> Target?
+    @ViewBuilder let rows: (Target?) -> Rows
+    @Environment(AudioCoordinator.self) private var audio
+
+    var body: some View {
+        let narrated = audio.loadedBookID == bookID && audio.engine.state == .playing
+            ? tracker.current.flatMap(narratedTarget) : nil
+        ScrollViewReader { proxy in
+            ScrollView {
+                rows(narrated)
+            }
+            .onChange(of: narrated ?? selection, initial: true) { _, target in
+                if let target { proxy.scrollTo(target, anchor: .center) }
+            }
+        }
     }
 }
 
@@ -3049,6 +3282,7 @@ final class FollowState {
     /// The page the last follow-driven turn targeted; consumed by the
     /// `currentPageIndex` onChange so manual turns stay distinguishable.
     var drivenPage: Int?
+    var isTurningLeaf = false
     var scrollLines: ReaderScrollLines?
 }
 

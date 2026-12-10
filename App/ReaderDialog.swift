@@ -18,34 +18,45 @@ struct ReaderDialog: View {
         ZStack {
             Color.black.opacity(0.35).ignoresSafeArea()
                 .accessibilityHidden(true)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text(title)
-                        .font(.system(.title3, design: .serif).weight(.semibold))
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityFocused($titleFocused)
-                    Text(message)
-                        .foregroundStyle(palette.muted)
-                    palette.line.frame(height: 1).accessibilityHidden(true)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 12) { buttons }
-                        VStack(alignment: .trailing, spacing: 12) { buttons }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                }
-                .padding(24)
-                .frame(maxWidth: 420)
-                .background(palette.paper, in: RoundedRectangle(cornerRadius: 14))
-                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(palette.line) }
-                .padding(20)
-                .frame(maxWidth: .infinity)
+            GeometryReader { geometry in
+                let bounds = CGRect(origin: .zero, size: geometry.size)
+                let safe = geometry.duoDivision()?.presentationRegion(in: bounds) ?? bounds
+                dialogCard
+                    .frame(width: safe.width, height: safe.height)
+                    .clipped()
+                    .position(x: safe.midX, y: safe.midY)
             }
-            .defaultScrollAnchor(.center)
-            .scrollBounceBehavior(.basedOnSize)
         }
         .readerAppearance(palette)
         .accessibilityAddTraits(.isModal)
         .onAppear { titleFocused = true }
+    }
+
+    private var dialogCard: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(title)
+                    .font(.system(.title3, design: .serif).weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityFocused($titleFocused)
+                Text(message)
+                    .foregroundStyle(palette.muted)
+                palette.line.frame(height: 1).accessibilityHidden(true)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { buttons }
+                    VStack(alignment: .trailing, spacing: 12) { buttons }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .padding(24)
+            .frame(maxWidth: 420)
+            .background(palette.paper, in: RoundedRectangle(cornerRadius: 14))
+            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(palette.line) }
+            .padding(20)
+            .frame(maxWidth: .infinity)
+        }
+        .defaultScrollAnchor(.center)
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     @ViewBuilder

@@ -1,0 +1,113 @@
+import Foundation
+
+/// A window-local reserved band. Its frame already includes system margins.
+public struct ReaderDivision: Equatable, Sendable {
+    public enum Axis: Equatable, Sendable {
+        case horizontal
+        case vertical
+    }
+
+    public let frame: CGRect
+    public let isActive: Bool
+
+    public init(frame: CGRect, isActive: Bool = true) {
+        self.frame = frame
+        self.isActive = isActive
+    }
+
+    public var axis: Axis { frame.width > frame.height ? .horizontal : .vertical }
+
+    /// The usable sides of the band. Inactive divisions can still define a
+    /// spine with a minimum gutter. The input and results use the same space.
+    public func split(_ bounds: CGRect, minimumGutter: CGFloat = 0) -> (first: CGRect, second: CGRect)? {
+        let horizontal = axis == .horizontal
+        let lower = horizontal ? bounds.minY : bounds.minX
+        let upper = horizontal ? bounds.maxY : bounds.maxX
+        let center = horizontal ? frame.midY : frame.midX
+        let thickness = max(minimumGutter, horizontal ? frame.height : frame.width)
+        let before = center - thickness / 2
+        let after = center + thickness / 2
+        guard before > lower, after < upper else { return nil }
+
+        if horizontal {
+            return (
+                CGRect(x: bounds.minX, y: lower, width: bounds.width, height: before - lower),
+                CGRect(x: bounds.minX, y: after, width: bounds.width, height: upper - after)
+            )
+        }
+        return (
+            CGRect(x: lower, y: bounds.minY, width: before - lower, height: bounds.height),
+            CGRect(x: after, y: bounds.minY, width: upper - after, height: bounds.height)
+        )
+    }
+
+    public func presentationRegion(in bounds: CGRect) -> CGRect {
+        guard isActive, let sides = split(bounds) else { return bounds }
+        switch axis {
+        case .horizontal: return sides.first.height >= sides.second.height ? sides.first : sides.second
+        case .vertical: return sides.first.width >= sides.second.width ? sides.first : sides.second
+        }
+    }
+}
+
+/// Converts physical text-page indices into visible spreads. A shifted
+/// sequence starts with a blank left leaf and preserves reading order.
+public struct ReaderPagePairing: Equatable, Sendable {
+    private let shift: Int
+
+    public init(rightPage: Int? = nil) {
+        shift = rightPage?.isMultiple(of: 2) == true ? 1 : 0
+    }
+
+    public func spread(containing page: Int) -> Int { (page + shift) / 2 }
+
+    public func firstPage(in spread: Int) -> Int { spread * 2 - shift }
+
+    public func spreadCount(pageCount: Int) -> Int {
+        guard pageCount > 0 else { return 0 }
+        return spread(containing: pageCount - 1) + 1
+    }
+
+    /// The native mid-spine pager uses even/odd slot indices, including the
+    /// leading blank slot when the outer page lands on the right on unfold.
+    public func curlSlot(forPage page: Int) -> Int { page + shift }
+
+    public func page(atCurlSlot slot: Int) -> Int { slot - shift }
+}
+
+/// Places a centered native curl over an asymmetric reading viewport without
+/// changing the measured paper sizes. The overflow is clipped by the viewport.
+public struct ReaderCurlCanvas: Equatable, Sendable {
+    /// In viewport coordinates, before clipping.
+    public let frame: CGRect
+    /// The unclipped part of the canvas, in the native pager's coordinates.
+    public let visibleBounds: CGRect
+    /// The paper frames relative to their individual native half-controllers.
+    public let leftPage: CGRect
+    public let rightPage: CGRect
+    /// The physical crease, in viewport coordinates.
+    public let gutter: CGRect
+
+    public init(viewport: CGRect, leftPaper: CGRect, rightPaper: CGRect) {
+        let spine = (leftPaper.maxX + rightPaper.minX) / 2
+        let half = max(spine - viewport.minX, viewport.maxX - spine)
+        frame = CGRect(x: spine - half, y: viewport.minY, width: half * 2, height: viewport.height)
+        visibleBounds = viewport.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        leftPage = leftPaper.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        rightPage = rightPaper.offsetBy(dx: -spine, dy: -frame.minY)
+        gutter = CGRect(x: leftPaper.maxX, y: viewport.minY,
+                        width: rightPaper.minX - leftPaper.maxX, height: viewport.height)
+    }
+
+    public func acceptsTouch(at point: CGPoint) -> Bool {
+        let viewportX = point.x + frame.minX
+        return visibleBounds.contains(point) && !(gutter.minX...gutter.maxX).contains(viewportX)
+    }
+
+    public func edgeTurnsForward(at point: CGPoint, width: CGFloat) -> Bool? {
+        guard acceptsTouch(at: point) else { return nil }
+        if point.x < visibleBounds.minX + width { return false }
+        if point.x > visibleBounds.maxX - width { return true }
+        return nil
+    }
+}

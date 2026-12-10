@@ -104,6 +104,12 @@ enum ReaderMargins: String, CaseIterable, Identifiable {
     }
 }
 
+enum ReaderTwoPages: String, CaseIterable {
+    case auto = "Auto"
+    case always = "Always"
+    case never = "Never"
+}
+
 @MainActor
 struct ReaderPreferences: DynamicProperty {
     static let sizeRange = ReaderSettingsMigration.sizeRange
@@ -117,6 +123,7 @@ struct ReaderPreferences: DynamicProperty {
     @AppStorage("inkandecho.reader.justify") var justify = false
     @AppStorage("inkandecho.reader.indent") var indent = true
     @AppStorage("inkandecho.reader.dropCap") var dropCap = false
+    @AppStorage("inkandecho.reader.twoPages") var twoPages: ReaderTwoPages = .auto
     @AppStorage("inkandecho.reader.lineSpacing") private var storedLineSpacing = 1.5
     @AppStorage(ReaderSettingsMigration.paginatedKey) private var paginated = true
     @AppStorage private var storedSize: Double

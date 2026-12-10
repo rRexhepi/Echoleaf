@@ -365,6 +365,11 @@ struct ReaderTypographySheet: View {
             layoutToggle("Drop caps at chapter openings", value: binding(\.dropCap), id: "dropCap")
             rule
             layoutToggle("Scroll instead of pages", value: binding(\.scroll), id: "scroll")
+            rule
+            segmentedSetting(
+                "Two pages", id: "twoPages",
+                values: ReaderTwoPages.allCases, selection: binding(\.twoPages), label: \.rawValue
+            )
         }
     }
 
