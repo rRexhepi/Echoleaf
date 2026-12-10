@@ -1139,4 +1139,760 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'Bedside avoids per-word hidden ReaderScreen rebuilds/pagination while persisting on pause, sleep, background hide, and close',
+    (tester) async {
+      // 6 multi-paragraph chapters so ch5..ch6 sit outside the initial lazy
+      // measured-pagination window (>= 3 pages ahead from ch1).
+      final bodyBlock = List.generate(
+        60,
+        (w) => 'paragraphword$w',
+      ).join(' ');
+      final segments = [
+        for (var i = 0; i < 6; i++)
+          TextSegment(
+            id: 'ch${i + 1}',
+            title: 'Chapter ${i + 1}',
+            text:
+                'MarkerChapter${i + 1} opening line here. '
+                '$bodyBlock. $bodyBlock. $bodyBlock.',
+          ),
+      ];
+      final words = <WordAnchor>[];
+      final sentences = <SentenceAnchor>[];
+      for (var i = 0; i < 6; i++) {
+        final base = (i + 1) * 20.0;
+        for (var w = 0; w < 5; w++) {
+          words.add(
+            WordAnchor(
+              segmentId: 'ch${i + 1}',
+              wordIndex: w,
+              startSeconds: base + w * 2.0,
+              endSeconds: base + (w + 1) * 2.0,
+              confidence: 0.95,
+            ),
+          );
+        }
+        sentences.add(
+          SentenceAnchor(
+            segmentId: 'ch${i + 1}',
+            sentenceIndex: 0,
+            startSeconds: base,
+            endSeconds: base + 10.0,
+          ),
+        );
+      }
+      final align = AlignmentMap(
+        createdAt: DateTime.utc(2026, 12, 7),
+        modelIdentifier: 'base.en',
+        words: words,
+        sentences: sentences,
+      );
+
+      final storage = _InMemoryStorage();
+      addTearDown(storage.cleanUp);
+      final store = LibraryStore(storage: storage);
+      final book = _sampleBook(id: 'long-bedside', segments: segments);
+      await storage.save(book);
+      await store.load();
+      final player = _FakePlayer(
+        position: const Duration(seconds: 21),
+        duration: const Duration(seconds: 200),
+      );
+      final coordinator = AudioCoordinator(
+        store: store,
+        player: player,
+        fileExists: (_) => true,
+      );
+      await coordinator.switchToBook(book, autoPlay: false);
+
+      final paginatedSegments = <String>[];
+      await tester.binding.setSurfaceSize(const Size(412, 915));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(() {
+        if (tester.binding.lifecycleState == AppLifecycleState.hidden) {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+        }
+        if (tester.binding.lifecycleState != AppLifecycleState.resumed) {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+        }
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store,
+            book: book,
+            audioCoordinator: coordinator,
+            initialAlignment: align,
+            pageTurnMode: PageTurnMode.none,
+            onSegmentPaginated: paginatedSegments.add,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open Bedside via chrome bar chip.
+      await _tapPageSurface(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('reader-bedside-chip')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('bedside_listening_face')),
+        findsOneWidget,
+      );
+
+      final shellBefore = tester.widget(
+        find.byType(ReaderShell, skipOffstage: false),
+      );
+      paginatedSegments.clear();
+
+      // Start playback and emit spoken word ticks across chapters 1..5.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('bedside_play_pause_button')),
+      );
+      await tester.pump();
+      for (final sec in [21, 23, 25, 41, 43, 61, 63, 81, 83, 101, 103]) {
+        player.setPosition(Duration(seconds: sec), emitStream: true);
+        await tester.pump();
+      }
+
+      // Zero hidden ReaderScreen rebuilds and zero hidden segment paginations.
+      expect(paginatedSegments, isEmpty);
+      expect(
+        tester.widget(find.byType(ReaderShell, skipOffstage: false)),
+        same(shellBefore),
+      );
+
+      // Pause persists the spoken word immediately without rebuilding or paginating ReaderScreen.
+      await player.pause();
+      await tester.pump();
+      expect(store.bookById(book.id)?.currentSegmentIndex, 4);
+      expect(store.bookById(book.id)?.currentWordIndex, 1);
+      expect(paginatedSegments, isEmpty);
+      expect(
+        tester.widget(find.byType(ReaderShell, skipOffstage: false)),
+        same(shellBefore),
+      );
+
+      // Resume, advance to ch5 word 3 (107s), then expire sleep timer -> persists immediately.
+      await player.play();
+      await tester.pump();
+      player.setSleepRemaining(const Duration(seconds: 2));
+      player.setPosition(const Duration(seconds: 107), emitStream: true);
+      await tester.pump();
+      player.expireSleepTimer();
+      await tester.pump();
+      expect(store.bookById(book.id)?.currentSegmentIndex, 4);
+      expect(store.bookById(book.id)?.currentWordIndex, 3);
+      expect(paginatedSegments, isEmpty);
+      expect(
+        tester.widget(find.byType(ReaderShell, skipOffstage: false)),
+        same(shellBefore),
+      );
+
+      // Resume, advance to ch6 word 3 (127s), and background-hide app -> persists immediately.
+      await player.play();
+      await tester.pump();
+      player.setPosition(const Duration(seconds: 127), emitStream: true);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      expect(store.bookById(book.id)?.currentSegmentIndex, 5);
+      expect(store.bookById(book.id)?.currentWordIndex, 3);
+      expect(paginatedSegments, isEmpty);
+      expect(
+        tester.widget(find.byType(ReaderShell, skipOffstage: false)),
+        same(shellBefore),
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+
+      // Pause and close Bedside -> ReaderScreen lands on Chapter 6 without
+      // having paginated intermediate skipped Chapter 3.
+      await player.pause();
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('bedside_close_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('bedside_listening_face')),
+        findsNothing,
+      );
+      expect(find.textContaining('MarkerChapter6'), findsOneWidget);
+      expect(store.bookById(book.id)?.currentSegmentIndex, 5);
+      expect(store.bookById(book.id)?.currentWordIndex, 3);
+      expect(paginatedSegments, contains('ch6'));
+      expect(paginatedSegments, isNot(contains('ch3')));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      coordinator.dispose();
+    },
+  );
+
+  testWidgets(
+    'Bedside returns to spoken word in scroll and two-page spread modes without hidden per-word rebuilds',
+    (tester) async {
+      // 1. Scroll mode.
+      activeReaderSettings.value = const ReaderSettings(scroll: true);
+      final storage1 = _InMemoryStorage();
+      addTearDown(storage1.cleanUp);
+      final store1 = LibraryStore(storage: storage1);
+      final book1 = _sampleBook(id: 'scroll-bedside');
+      await storage1.save(book1);
+      await store1.load();
+      final player1 = _FakePlayer(
+        position: const Duration(seconds: 2),
+        duration: const Duration(seconds: 60),
+      );
+      final coordinator1 = AudioCoordinator(
+        store: store1,
+        player: player1,
+        fileExists: (_) => true,
+      );
+      await coordinator1.switchToBook(book1, autoPlay: false);
+
+      await tester.binding.setSurfaceSize(const Size(412, 915));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store1,
+            book: book1,
+            audioCoordinator: coordinator1,
+            initialAlignment: _sampleAlignment(),
+            pageTurnMode: PageTurnMode.none,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tapAt(const Offset(206, 200));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('reader-bedside-chip')));
+      await tester.pumpAndSettle();
+
+      final scrollShellBefore = tester.widget(
+        find.byType(ReaderShell, skipOffstage: false),
+      );
+      await player1.play();
+      await tester.pump();
+      for (final sec in [3, 5, 8, 21, 23]) {
+        player1.setPosition(Duration(seconds: sec), emitStream: true);
+        await tester.pump();
+      }
+      expect(
+        tester.widget(find.byType(ReaderShell, skipOffstage: false)),
+        same(scrollShellBefore),
+      );
+      await player1.pause();
+      await tester.pump();
+      expect(store1.bookById(book1.id)?.currentSegmentIndex, 1);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('bedside_close_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('One day the Giant came back.'), findsOneWidget);
+      expect(store1.bookById(book1.id)?.currentSegmentIndex, 1);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      coordinator1.dispose();
+
+      // 2. Two-page spread mode on unfolded Fold (840x900 with vertical fold).
+      activeReaderSettings.value = const ReaderSettings(
+        scroll: false,
+        twoPages: ReaderTwoPagesMode.always,
+      );
+      final storage2 = _InMemoryStorage();
+      addTearDown(storage2.cleanUp);
+      final store2 = LibraryStore(storage: storage2);
+      final book2 = _sampleBook(id: 'spread-bedside');
+      await storage2.save(book2);
+      await store2.load();
+      final player2 = _FakePlayer(
+        position: const Duration(seconds: 2),
+        duration: const Duration(seconds: 60),
+      );
+      final coordinator2 = AudioCoordinator(
+        store: store2,
+        player: player2,
+        fileExists: (_) => true,
+      );
+      await coordinator2.switchToBook(book2, autoPlay: false);
+
+      const foldSize = Size(840, 900);
+      await tester.binding.setSurfaceSize(foldSize);
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: foldSize,
+            displayFeatures: [
+              DisplayFeature(
+                bounds: Rect.fromLTWH(420, 0, 0, 900),
+                type: DisplayFeatureType.fold,
+                state: DisplayFeatureState.postureFlat,
+              ),
+            ],
+          ),
+          child: MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: ReaderScreen(
+              store: store2,
+              book: book2,
+              audioCoordinator: coordinator2,
+              initialAlignment: _sampleAlignment(),
+              pageTurnMode: PageTurnMode.none,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await _tapPageSurface(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('reader-bedside-chip')));
+      await tester.pumpAndSettle();
+
+      final spreadShellBefore = tester.widget(
+        find.byType(ReaderShell, skipOffstage: false),
+      );
+      await player2.play();
+      await tester.pump();
+      for (final sec in [3, 5, 8, 21, 25]) {
+        player2.setPosition(Duration(seconds: sec), emitStream: true);
+        await tester.pump();
+      }
+      expect(
+        tester.widget(find.byType(ReaderShell, skipOffstage: false)),
+        same(spreadShellBefore),
+      );
+      await player2.pause();
+      await tester.pump();
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('bedside_close_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('One day the Giant came back.'), findsOneWidget);
+      expect(store2.bookById(book2.id)?.currentSegmentIndex, 1);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      coordinator2.dispose();
+    },
+  );
+
+  testWidgets(
+    'Bedside keeps reader text place when Read Along is Off across pause, hide, and close',
+    (tester) async {
+      final storage = _InMemoryStorage();
+      addTearDown(storage.cleanUp);
+      final store = LibraryStore(storage: storage);
+      final book = _sampleBook(id: 'read-along-off-bedside');
+      await storage.save(book);
+      await store.load();
+      final player = _FakePlayer(
+        position: const Duration(seconds: 2),
+        duration: const Duration(seconds: 60),
+      );
+      final coordinator = AudioCoordinator(
+        store: store,
+        player: player,
+        fileExists: (_) => true,
+      );
+      await coordinator.switchToBook(book, autoPlay: false);
+
+      await tester.binding.setSurfaceSize(const Size(412, 915));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(() {
+        if (tester.binding.lifecycleState == AppLifecycleState.hidden) {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+        }
+        if (tester.binding.lifecycleState != AppLifecycleState.resumed) {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+        }
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ReaderScreen(
+            store: store,
+            book: book,
+            audioCoordinator: coordinator,
+            initialAlignment: _sampleAlignment(),
+            readAlongMode: ReadAlongMode.off,
+            pageTurnMode: PageTurnMode.none,
+            wordsPerPageOverride: 100,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await _tapPageSurface(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('reader-bedside-chip')));
+      await tester.pumpAndSettle();
+
+      await player.play();
+      await tester.pump();
+      player.setPosition(const Duration(seconds: 22), emitStream: true);
+      await tester.pump();
+      await player.pause();
+      await tester.pump();
+
+      // Pause persists audio time but preserves reader's Chapter 1 place.
+      expect(store.bookById(book.id)?.currentSegmentIndex, 0);
+      expect(store.bookById(book.id)?.currentWordIndex, 0);
+      expect(store.bookById(book.id)?.currentAudioSeconds, closeTo(22.0, 0.5));
+
+      // Background hide also keeps reader's Chapter 1 place.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      expect(store.bookById(book.id)?.currentSegmentIndex, 0);
+      expect(store.bookById(book.id)?.currentWordIndex, 0);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+
+      // Closing Bedside keeps ReaderScreen on Chapter 1.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('bedside_close_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Every afternoon'), findsOneWidget);
+      expect(store.bookById(book.id)?.currentSegmentIndex, 0);
+      expect(store.bookById(book.id)?.currentWordIndex, 0);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      coordinator.dispose();
+    },
+  );
+
+  testWidgets(
+    'Disposing ReaderScreen via popUntil while Bedside is open does not double-dispose _bedsideState and persists spoken place',
+    (tester) async {
+      final storage = _InMemoryStorage();
+      addTearDown(storage.cleanUp);
+      final store = LibraryStore(storage: storage);
+      final book = _sampleBook(id: 'pop-until-bedside');
+      await storage.save(book);
+      await store.load();
+      final player = _FakePlayer(
+        position: const Duration(seconds: 2),
+        duration: const Duration(seconds: 60),
+      );
+      final coordinator = AudioCoordinator(
+        store: store,
+        player: player,
+        fileExists: (_) => true,
+      );
+      await coordinator.switchToBook(book, autoPlay: false);
+
+      await tester.binding.setSurfaceSize(const Size(412, 915));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final navKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navKey,
+          theme: buildTheme(Brightness.light),
+          home: const Scaffold(body: Text('LibraryRoot')),
+        ),
+      );
+      navKey.currentState!.push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => ReaderScreen(
+            store: store,
+            book: book,
+            audioCoordinator: coordinator,
+            initialAlignment: _sampleAlignment(),
+            pageTurnMode: PageTurnMode.none,
+            wordsPerPageOverride: 100,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await _tapPageSurface(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('reader-bedside-chip')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('bedside_listening_face')),
+        findsOneWidget,
+      );
+
+      await player.play();
+      await tester.pump();
+      player.setPosition(const Duration(seconds: 22), emitStream: true);
+      await tester.pump();
+
+      // Pop both Bedside and ReaderScreen in one popUntil.
+      navKey.currentState!.popUntil((route) => route.isFirst);
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('LibraryRoot'), findsOneWidget);
+      expect(store.bookById(book.id)?.currentSegmentIndex, 1);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      coordinator.dispose();
+    },
+  );
+
+  testWidgets(
+    'Bedside projects trifold hinges to SafeArea-local coords with crease padding under uneven 48dp left inset and preserves two-leaf and tabletop layouts',
+    (tester) async {
+      final player = _FakePlayer(
+        position: const Duration(seconds: 4),
+        duration: const Duration(seconds: 60),
+      );
+      addTearDown(player.dispose);
+
+      // 1. Trifold (1020x840) with uneven 48dp left SafeArea inset and hinges
+      // at window 330..342 and 678..690.
+      const trifoldSize = Size(1020, 840);
+      const unevenLeftInset = EdgeInsets.only(left: 48);
+      const hinge1 = Rect.fromLTWH(330, 0, 12, 840);
+      const hinge2 = Rect.fromLTWH(678, 0, 12, 840);
+      await tester.binding.setSurfaceSize(trifoldSize);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: trifoldSize,
+            padding: unevenLeftInset,
+            viewPadding: unevenLeftInset,
+            displayFeatures: [
+              DisplayFeature(
+                bounds: hinge1,
+                type: DisplayFeatureType.hinge,
+                state: DisplayFeatureState.postureFlat,
+              ),
+              DisplayFeature(
+                bounds: hinge2,
+                type: DisplayFeatureType.hinge,
+                state: DisplayFeatureState.postureFlat,
+              ),
+            ],
+          ),
+          child: MaterialApp(
+            home: BedsideListeningFace(
+              book: _sampleBook(),
+              player: player,
+              alignment: _sampleAlignment(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const ValueKey<String>('bedside_vertical_fold_layout')),
+        findsOneWidget,
+      );
+
+      final coverRect = tester.getRect(
+        find.byKey(const ValueKey<String>('bedside_cover_art')),
+      );
+      final playRect = tester.getRect(
+        find.byKey(const ValueKey<String>('bedside_play_pause_button')),
+      );
+      final closeRect = tester.getRect(
+        find.byKey(const ValueKey<String>('bedside_close_button')),
+      );
+      // Cover stays inside SafeArea left inset and clears hinge1 by >= 8dp half-creasePad.
+      expect(coverRect.left, greaterThanOrEqualTo(48));
+      expect(coverRect.right, lessThanOrEqualTo(hinge1.left - 8));
+      expect(coverRect.overlaps(hinge1), isFalse);
+      // Controls clear hinge2 by >= 8dp half-creasePad and stay inside right edge.
+      expect(playRect.left, greaterThanOrEqualTo(hinge2.right + 8));
+      expect(playRect.right, lessThanOrEqualTo(trifoldSize.width));
+      expect(closeRect.left, greaterThanOrEqualTo(hinge2.right + 8));
+      expect(closeRect.right, lessThanOrEqualTo(trifoldSize.width));
+
+      // 2. Two-leaf vertical fold with uneven 48dp left inset preserves crease padding.
+      const foldSize = Size(840, 900);
+      const singleFold = Rect.fromLTWH(420, 0, 0, 900);
+      await tester.binding.setSurfaceSize(foldSize);
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: foldSize,
+            padding: unevenLeftInset,
+            viewPadding: unevenLeftInset,
+            displayFeatures: [
+              DisplayFeature(
+                bounds: singleFold,
+                type: DisplayFeatureType.fold,
+                state: DisplayFeatureState.postureFlat,
+              ),
+            ],
+          ),
+          child: MaterialApp(
+            home: BedsideListeningFace(
+              book: _sampleBook(),
+              player: player,
+              alignment: _sampleAlignment(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const ValueKey<String>('bedside_vertical_fold_layout')),
+        findsOneWidget,
+      );
+      final twoLeafCover = tester.getRect(
+        find.byKey(const ValueKey<String>('bedside_cover_art')),
+      );
+      final twoLeafPlay = tester.getRect(
+        find.byKey(const ValueKey<String>('bedside_play_pause_button')),
+      );
+      expect(twoLeafCover.left, greaterThanOrEqualTo(48));
+      expect(twoLeafCover.right, lessThanOrEqualTo(singleFold.left - 8));
+      expect(twoLeafPlay.left, greaterThanOrEqualTo(singleFold.right + 8));
+
+      // 3. Horizontal tabletop with uneven top/left insets stays split cleanly.
+      const tabletopHinge = Rect.fromLTWH(0, 440, 840, 20);
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: foldSize,
+            padding: EdgeInsets.fromLTRB(48, 24, 0, 0),
+            viewPadding: EdgeInsets.fromLTRB(48, 24, 0, 0),
+            displayFeatures: [
+              DisplayFeature(
+                bounds: tabletopHinge,
+                type: DisplayFeatureType.hinge,
+                state: DisplayFeatureState.postureHalfOpened,
+              ),
+            ],
+          ),
+          child: MaterialApp(
+            home: BedsideListeningFace(
+              book: _sampleBook(),
+              player: player,
+              alignment: _sampleAlignment(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const ValueKey<String>('bedside_tabletop_layout')),
+        findsOneWidget,
+      );
+      expect(
+        tester.getRect(find.byKey(const ValueKey<String>('bedside_cover_art'))).bottom,
+        lessThanOrEqualTo(tabletopHinge.top - 8),
+      );
+      expect(
+        tester.getRect(find.byKey(const ValueKey<String>('bedside_play_pause_button'))).top,
+        greaterThanOrEqualTo(tabletopHinge.bottom + 8),
+      );
+    },
+  );
+
+  testWidgets(
+    'Bedside sentence scroll measurement inherits ambient DefaultTextStyle',
+    (tester) async {
+      final sentenceText = '${List.generate(26, (i) => 'wide$i').join(' ')}.';
+      final book = _sampleBook(
+        segments: [
+          TextSegment(id: 'ch1', title: 'Chapter 1', text: sentenceText),
+        ],
+      );
+      final align = AlignmentMap(
+        createdAt: DateTime.utc(2026, 12, 7),
+        modelIdentifier: 'base.en',
+        words: [
+          for (var i = 0; i < 26; i++)
+            WordAnchor(
+              segmentId: 'ch1',
+              wordIndex: i,
+              startSeconds: i.toDouble(),
+              endSeconds: (i + 1).toDouble(),
+              confidence: 0.95,
+            ),
+        ],
+        sentences: const [
+          SentenceAnchor(
+            segmentId: 'ch1',
+            sentenceIndex: 0,
+            startSeconds: 0.0,
+            endSeconds: 26.0,
+          ),
+        ],
+      );
+      final player = _FakePlayer(
+        position: const Duration(milliseconds: 500),
+        duration: const Duration(seconds: 30),
+        playing: true,
+      );
+      addTearDown(player.dispose);
+
+      const coverSize = Size(360, 380);
+      await tester.binding.setSurfaceSize(coverSize);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(size: coverSize),
+          child: MaterialApp(
+            theme: ThemeData(
+              textTheme: const TextTheme(
+                bodyMedium: TextStyle(letterSpacing: 6.0),
+              ),
+            ),
+            home: BedsideListeningFace(
+              book: book,
+              player: player,
+              alignment: align,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      ScrollableState scrollState() => tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('bedside_sentence_scroll')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(scrollState().position.maxScrollExtent, greaterThan(0));
+
+      // Advance to the final word: with letterSpacing merged from DefaultTextStyle,
+      // the computed word box sits near the bottom and scrolls all the way down.
+      player.setPosition(const Duration(seconds: 25, milliseconds: 200), emitStream: true);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(
+        scrollState().position.pixels,
+        closeTo(scrollState().position.maxScrollExtent, 1.0),
+      );
+    },
+  );
 }

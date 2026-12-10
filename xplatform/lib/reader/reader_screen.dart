@@ -227,6 +227,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   bool _paragraphMenuOpen = false;
   bool _bedsideOpen = false;
   ValueNotifier<BedsideBookState>? _bedsideState;
+  ({int segmentIndex, int wordIndex})? _pendingBedsideAnchor;
 
   bool get _isFollowHeldByUi =>
       _activeSelectionTokens.isNotEmpty || _paragraphMenuOpen || _bedsideOpen;
@@ -599,13 +600,44 @@ class _ReaderScreenState extends State<ReaderScreen> {
         audioSeconds = posSeconds;
       }
     }
+    final pendingBedside = _effectiveReadAlongMode != ReadAlongMode.off
+        ? _pendingBedsideAnchor
+        : null;
+    final int saveSegmentIndex;
+    final int savePageInChapter;
+    final int saveWordIndex;
+    final int saveGlobalWordIndex;
+    if (pendingBedside != null &&
+        pendingBedside.segmentIndex >= 0 &&
+        pendingBedside.segmentIndex < _book.segments.length) {
+      saveSegmentIndex = pendingBedside.segmentIndex;
+      saveWordIndex = pendingBedside.wordIndex;
+      final cachedPages = saveSegmentIndex < _activeSegmentPages.length
+          ? _activeSegmentPages[saveSegmentIndex]
+          : null;
+      savePageInChapter = (cachedPages != null && cachedPages.isNotEmpty)
+          ? pageIndexForWord(cachedPages, saveWordIndex)
+              .clamp(0, cachedPages.length - 1)
+          : 0;
+      saveGlobalWordIndex = globalWordIndexFor(
+        _book.segments,
+        segmentIndex: saveSegmentIndex,
+        wordIndex: saveWordIndex,
+        wordOffsets: _wordOffsets,
+      );
+    } else {
+      saveSegmentIndex = _segmentIndex;
+      savePageInChapter = _pageInChapter;
+      saveWordIndex = _anchorWordIndex;
+      saveGlobalWordIndex = _visibleFirstGlobalWordIndex();
+    }
     try {
       await widget.store.updateProgress(
         _book,
-        segmentIndex: _segmentIndex,
-        pageInChapter: _pageInChapter,
-        wordIndex: _anchorWordIndex,
-        globalWordIndex: _visibleFirstGlobalWordIndex(),
+        segmentIndex: saveSegmentIndex,
+        pageInChapter: savePageInChapter,
+        wordIndex: saveWordIndex,
+        globalWordIndex: saveGlobalWordIndex,
         totalWordCount: _totalWordCount,
         audioSeconds: audioSeconds,
         lastOpenedAt: _openedAt,
@@ -629,6 +661,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _applyRestoredProgress(StoredBook restored) {
+    _pendingBedsideAnchor = null;
     _book = restored;
     _progressEpoch = widget.store.progressEpochFor(restored.id);
     _audioProgressEpoch = widget.store.audioProgressEpochFor(restored.id);
@@ -1255,7 +1288,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _isActiveAudioBook &&
       _player.isPlaying &&
       _tracker != null &&
-      _effectiveReadAlongMode != ReadAlongMode.off;
+      _effectiveReadAlongMode != ReadAlongMode.off &&
+      !_bedsideOpen;
 
   void _syncReadAlongStream() {
     if (_shouldStreamReadAlong) {
@@ -1273,6 +1307,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   void _onPlayerChanged() {
     if (!mounted) return;
+    if (_bedsideOpen) {
+      _syncReadAlongStream();
+      return;
+    }
     final wasStreaming = _readAlongPosSub != null;
     _syncReadAlongStream();
     final isStreaming = _readAlongPosSub != null;
@@ -3699,13 +3737,24 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
   }
 
-  void _syncReaderAnchorFromBedside(ReadAlongHighlight highlight) {
+  void _recordBedsideHighlight(ReadAlongHighlight highlight) {
     if (!mounted || !_bedsideOpen || _book.segments.isEmpty) return;
+    if (_effectiveReadAlongMode == ReadAlongMode.off) return;
     final targetSeg = _segmentIndexById[highlight.segmentId];
     if (targetSeg == null || targetSeg < 0 || targetSeg >= _book.segments.length) {
       return;
     }
-    final targetWord = highlight.wordIndex;
+    _pendingBedsideAnchor = (
+      segmentIndex: targetSeg,
+      wordIndex: highlight.wordIndex,
+    );
+  }
+
+  void _applyBedsideAnchor(({int segmentIndex, int wordIndex}) anchor) {
+    if (!mounted || _book.segments.isEmpty) return;
+    final targetSeg = anchor.segmentIndex;
+    if (targetSeg < 0 || targetSeg >= _book.segments.length) return;
+    final targetWord = anchor.wordIndex;
     if (targetSeg == _segmentIndex && targetWord == _anchorWordIndex) return;
     _followTurnGen++;
     _pendingFollowTurn = null;
@@ -3758,7 +3807,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (_bedsideOpen || _book.audioPath == null || !mounted) return;
     final navigatorCtx = navCtx.mounted ? navCtx : context;
     _bedsideOpen = true;
-    var anchorAdvanced = false;
+    _pendingBedsideAnchor = null;
+    _syncReadAlongStream();
+    var audioAdvanced = false;
     final stateNotifier = ValueNotifier<BedsideBookState>(
       BedsideBookState(
         book: widget.store.latestBook(_book),
@@ -3783,22 +3834,30 @@ class _ReaderScreenState extends State<ReaderScreen> {
                     ? AudiobookChapterLoader(storage: widget.store.storage)
                     : null,
             onSpokenHighlightChanged: (highlight) {
-              anchorAdvanced = true;
-              _syncReaderAnchorFromBedside(highlight);
+              audioAdvanced = true;
+              _recordBedsideHighlight(highlight);
             },
+            onPlaybackPaused: () => unawaited(_persistProgress()),
           ),
         ),
       );
     } finally {
       _bedsideOpen = false;
+      final pendingAnchor = _pendingBedsideAnchor;
+      _pendingBedsideAnchor = null;
       if (identical(_bedsideState, stateNotifier)) {
         _bedsideState = null;
         stateNotifier.dispose();
       }
       if (mounted) {
-        if (anchorAdvanced) {
+        if (pendingAnchor != null &&
+            _effectiveReadAlongMode != ReadAlongMode.off) {
+          _applyBedsideAnchor(pendingAnchor);
+          unawaited(_persistProgress());
+        } else if (audioAdvanced) {
           unawaited(_persistProgress());
         }
+        _syncReadAlongStream();
         if (_isActiveAudioBook &&
             _effectiveReadAlongMode != ReadAlongMode.off) {
           WidgetsBinding.instance.addPostFrameCallback((_) {

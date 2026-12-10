@@ -477,6 +477,7 @@ class BedsideListeningFace extends StatefulWidget {
   final List<AudiobookChapter> audioChapters;
   final AudiobookChapterLoader? chapterLoader;
   final ValueChanged<ReadAlongHighlight>? onSpokenHighlightChanged;
+  final VoidCallback? onPlaybackPaused;
   final VoidCallback? onClose;
 
   const BedsideListeningFace({
@@ -490,6 +491,7 @@ class BedsideListeningFace extends StatefulWidget {
     this.audioChapters = const [],
     this.chapterLoader,
     this.onSpokenHighlightChanged,
+    this.onPlaybackPaused,
     this.onClose,
   });
 
@@ -522,6 +524,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
   StreamSubscription<Duration>? _posSub;
   Duration _initialPosition = Duration.zero;
   Duration _position = Duration.zero;
+  bool _wasPlaying = false;
   bool _playbackMoved = false;
   ReadAlongHighlight? _sentenceHighlight;
   int? _activeWordIndex;
@@ -550,7 +553,8 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
     _syncFromSources();
     _initialPosition = widget.player.position;
     _position = _initialPosition;
-    _playbackMoved = widget.player.isPlaying;
+    _wasPlaying = widget.player.isPlaying;
+    _playbackMoved = _wasPlaying;
     _recomputeHighlight(_position, notifyReader: false);
     widget.player.addListener(_onAudioChanged);
     widget.coordinator?.addListener(_onAudioChanged);
@@ -566,6 +570,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
       oldWidget.player.removeListener(_onAudioChanged);
       _posSub?.cancel();
       _posSub = null;
+      _wasPlaying = widget.player.isPlaying;
       widget.player.addListener(_onAudioChanged);
     }
     if (oldWidget.coordinator != widget.coordinator) {
@@ -712,13 +717,19 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
 
   void _onAudioChanged() {
     if (!mounted) return;
+    final wasPlaying = _wasPlaying;
+    final isPlaying = widget.player.isPlaying;
+    _wasPlaying = isPlaying;
     final pos = widget.player.position;
-    if (widget.player.isPlaying ||
+    if (isPlaying ||
         (pos - _initialPosition).abs() >= const Duration(milliseconds: 250)) {
       _playbackMoved = true;
     }
     _position = pos;
     _recomputeHighlight(_position, notifyReader: _playbackMoved);
+    if (wasPlaying && !isPlaying && _playbackMoved && _isOwner) {
+      widget.onPlaybackPaused?.call();
+    }
     _syncStream();
     setState(() {});
   }
@@ -1088,14 +1099,16 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
     }
 
     // 2. Side-by-side (vertical fold or wide landscape).
-    final localVertical = metrics.primaryVerticalFold?.toLocal(
+    final localVerticalFolds = projectFoldsToLocal(
+      metrics.verticalFolds,
       localOrigin: safeOrigin,
       localSize: size,
     );
     double? foldLeftW;
     double? foldGap;
     double? foldRightW;
-    if (metrics.verticalFolds.length == 1 && localVertical != null) {
+    if (localVerticalFolds.length == 1) {
+      final localVertical = localVerticalFolds.single;
       final leftW = math.max(0.0, localVertical.bounds.left - creasePad / 2);
       final rightStart = math.min(
         size.width,
@@ -1107,21 +1120,24 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
         foldGap = rightStart - leftW;
         foldRightW = rightW;
       }
-    }
-
-    // When there are multiple vertical folds (trifold+), use fold-free panes
-    // so that both the cover and the Play/Pause button stay clear of every hinge.
-    if (foldLeftW == null && metrics.verticalFolds.length >= 2) {
-      final panes = computeFoldFreeSpans(size.width, metrics.verticalFolds);
+    } else if (localVerticalFolds.length >= 2) {
+      // Multiple vertical folds (trifold+): use SafeArea-local fold-free outer
+      // panes with the same crease padding so both cover and controls stay
+      // clear of every hinge, even under uneven SafeArea insets.
+      final panes = computeFoldFreeSpans(size.width, localVerticalFolds);
       if (panes.length >= 2) {
         final leftSpan = panes.first;
         final rightSpan = panes.last;
-        final leftWidth = leftSpan.length;
-        final rightWidth = rightSpan.length;
-        if (leftWidth >= minPane && rightWidth >= minPane) {
-          foldLeftW = leftWidth;
-          foldGap = rightSpan.start - leftSpan.end;
-          foldRightW = rightWidth;
+        final leftW = math.max(0.0, leftSpan.end - creasePad / 2);
+        final rightStart = math.min(
+          size.width,
+          rightSpan.start + creasePad / 2,
+        );
+        final rightW = size.width - rightStart;
+        if (leftW >= minPane && rightW >= minPane) {
+          foldLeftW = leftW;
+          foldGap = rightStart - leftW;
+          foldRightW = rightW;
         }
       }
     }
@@ -1493,12 +1509,19 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
 
     return LayoutBuilder(
       builder: (stageCtx, stageConstraints) {
+        var effectiveBaseStyle = DefaultTextStyle.of(stageCtx).style.merge(baseStyle);
+        if (MediaQuery.boldTextOf(stageCtx)) {
+          effectiveBaseStyle = effectiveBaseStyle.merge(
+            const TextStyle(fontWeight: FontWeight.bold),
+          );
+        }
+        final effectiveLitStyle = effectiveBaseStyle.merge(litStyle);
         if (highlight != null) {
           _scheduleScrollActiveWord(
             highlight: highlight,
             slice: sentence,
-            baseStyle: baseStyle,
-            litStyle: litStyle,
+            baseStyle: effectiveBaseStyle,
+            litStyle: effectiveLitStyle,
             textAlign: textAlign,
             textDirection: Directionality.of(stageCtx),
             textScaler: MediaQuery.textScalerOf(stageCtx),
