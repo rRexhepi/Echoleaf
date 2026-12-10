@@ -44,6 +44,40 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(unfoldedPosition?.placesPageOnRight, true)
     }
 
+    func testAdaptivePagerFollowsDuoInnerDivisionAndStaysSelected() throws {
+        var continuity = ReaderDuoContinuity()
+        XCTAssertFalse(continuity.usesAdaptivePager)
+
+        // Ordinary iPad Auto keeps the legacy native curl: a large window
+        // without a division is ordinary, and a possibleOuter candidate
+        // alone is not enough either.
+        let ipad = duoSlot(window: CGSize(width: 1024, height: 1366))
+        XCTAssertEqual(ipad.display, .ordinary)
+        XCTAssertNotNil(continuity.observe(ipad, spread: false, didRestoreProgress: true))
+        XCTAssertFalse(continuity.usesAdaptivePager)
+        let outer = duoSlot(window: CGSize(width: 466, height: 678))
+        XCTAssertEqual(outer.display, .possibleOuter)
+        XCTAssertNotNil(continuity.observe(outer, spread: false, didRestoreProgress: true))
+        XCTAssertFalse(continuity.usesAdaptivePager)
+
+        // A genuine Duo inner division selects the adaptive pager.
+        let inner = duoSlot(window: CGSize(width: 669, height: 951), division: portraitDivision, spread: true)
+        XCTAssertEqual(inner.display, .inner)
+        XCTAssertNotNil(continuity.observe(inner, spread: true, didRestoreProgress: true))
+        XCTAssertTrue(continuity.usesAdaptivePager)
+
+        // It stays selected through outer and transient ordinary measurements.
+        XCTAssertNotNil(continuity.observe(outer, spread: false, didRestoreProgress: true))
+        XCTAssertTrue(continuity.usesAdaptivePager)
+        XCTAssertNotNil(continuity.observe(ipad, spread: false, didRestoreProgress: true))
+        XCTAssertTrue(continuity.usesAdaptivePager)
+
+        // A collapsed transient slot leaves the selection untouched.
+        let collapsed = duoSlot(window: CGSize(width: 90, height: 120), size: CGSize(width: 0, height: 1))
+        XCTAssertNil(continuity.observe(collapsed, spread: false, didRestoreProgress: true))
+        XCTAssertTrue(continuity.usesAdaptivePager)
+    }
+
     func testDuoSidebarRequestBlocksRightPageOnlyWhenTheRailExpands() throws {
         let options = ReaderDuoContinuity.Preferences(
             configuration: "body", twoPages: .always, paginated: true, sidebarRequested: true

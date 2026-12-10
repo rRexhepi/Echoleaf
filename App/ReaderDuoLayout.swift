@@ -85,6 +85,13 @@ struct ReaderDuoContinuity {
     private var lastPreferences: Preferences?
     private var measurement = 0
     private var unfold: Unfold?
+    // A genuine inner division is sticky for the life of the reader.
+    private var duoInnerSeen = false
+
+    /// The adaptive pager is selected only by a genuine Duo inner division
+    /// and stays selected through later outer or transient ordinary
+    /// measurements. A compact window or possibleOuter alone never selects it.
+    var usesAdaptivePager: Bool { duoInnerSeen }
 
     mutating func observe(
         _ slot: ReaderSlot, spread: Bool, didRestoreProgress: Bool, now: ContinuousClock.Instant = .now
@@ -93,6 +100,7 @@ struct ReaderDuoContinuity {
         guard ReaderSlot.isUsable(slot.size) else { return nil }
         measurement &+= 1
         let display = slot.display
+        if display == .inner { duoInnerSeen = true }
         let preferences = slot.duoPreferences
         if preferences != lastPreferences || unfold.map({ now > $0.deadline }) == true {
             cancelUnfold()

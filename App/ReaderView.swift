@@ -1644,6 +1644,12 @@ struct ReaderView: View {
         )
     }
 
+    /// The pager-routing decision shared by the reader slot, the curl
+    /// surface and the keyboard shortcuts: only a genuine Duo inner
+    /// division selects the adaptive pager, and it stays selected through
+    /// later outer or transient ordinary measurements for this reader.
+    var duoAdaptivePagerSelected: Bool { duoContinuity.usesAdaptivePager }
+
     private var readerConfigurationKey: String {
         [
             readerPreferences.font.rawValue, String(readerPreferences.size),

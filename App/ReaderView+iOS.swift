@@ -335,7 +335,11 @@ extension ReaderView {
         #if DEBUG
         if ReaderDebugDuoPose.current != nil { return true }
         #endif
-        if #available(iOS 27.1, *) { return true }
+        // Ordinary windows, iPad Auto included, keep the legacy native
+        // curl. Only a genuine Duo inner division selects the adaptive
+        // pager, and it stays selected through later outer or transient
+        // ordinary measurements for this reader.
+        if #available(iOS 27.1, *) { return duoAdaptivePagerSelected }
         return false
         #endif
     }
