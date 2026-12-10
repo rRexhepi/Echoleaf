@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show SemanticsAction;
 
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show SemanticsNode;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart' as ja;
@@ -22,6 +24,21 @@ import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
 import 'package:ink_and_echo/widgets/app_header.dart';
 import 'package:ink_and_echo/widgets/app_scaffold.dart';
+
+/// The node's rect in logical window coordinates.
+Rect _logicalRect(SemanticsNode node, double devicePixelRatio) {
+  var rect = node.rect;
+  for (SemanticsNode? n = node; n != null; n = n.parent) {
+    final transform = n.transform;
+    if (transform != null) rect = MatrixUtils.transformRect(transform, rect);
+  }
+  return Rect.fromLTRB(
+    rect.left / devicePixelRatio,
+    rect.top / devicePixelRatio,
+    rect.right / devicePixelRatio,
+    rect.bottom / devicePixelRatio,
+  );
+}
 
 class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   bool _ready = true;
@@ -322,6 +339,61 @@ void main() {
   testWidgets(
     'floating audio control appears only while playing with bars hidden, stays out of ReaderShell rebuilds, and expands to full bars',
     (tester) async {
+      void expectAudioSemantics({String? playback, bool floating = false}) {
+        final expectedControls = {
+          'Play': playback == 'Play' ? 1 : 0,
+          'Pause': playback == 'Pause' ? 1 : 0,
+          'Back 15 seconds': playback == null ? 0 : 1,
+          'Forward 15 seconds': playback == null ? 0 : 1,
+          'Show audio controls': floating ? 1 : 0,
+        };
+        for (final entry in expectedControls.entries) {
+          expect(
+            find.semantics.byLabel(entry.key).evaluate(),
+            hasLength(entry.value),
+            reason: entry.key,
+          );
+        }
+
+        final progress = find.semantics.byLabel('Audio progress').evaluate();
+        expect(progress, hasLength(floating ? 1 : 0));
+        expect(
+          progress.where(
+            (node) => node.getSemanticsData().hasAction(SemanticsAction.tap),
+          ),
+          isEmpty,
+          reason: 'The progress indicator has no tap action.',
+        );
+        if (floating) {
+          final pill = find.byKey(const ValueKey('reader-floating-audio-pill'));
+          expect(
+            progress.single.rect.width,
+            lessThan(tester.getSize(pill).width),
+          );
+
+          final pillRect = tester.getRect(pill).inflate(1);
+          bool insidePill(SemanticsNode node) {
+            final rect = _logicalRect(node, tester.view.devicePixelRatio);
+            return pillRect.contains(rect.topLeft) &&
+                pillRect.contains(rect.bottomRight);
+          }
+
+          final unlabelledTaps = find.semantics
+              .byPredicate(
+                (node) =>
+                    node.getSemanticsData().hasAction(SemanticsAction.tap) &&
+                    node.label.isEmpty &&
+                    insidePill(node),
+              )
+              .evaluate();
+          expect(
+            unlabelledTaps,
+            isEmpty,
+            reason: 'No node in the floating pill offers an unlabelled tap.',
+          );
+        }
+      }
+
       await tester.binding.setSurfaceSize(const Size(412, 915));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -355,6 +427,7 @@ void main() {
       // Paused + bars hidden -> no floating controls rendered.
       expect(find.byTooltip('Show audio controls'), findsNothing);
       expect(find.byIcon(CupertinoIcons.gobackward_15), findsNothing);
+      expectAudioSemantics();
 
       final shellBefore = tester.widget<ReaderShell>(find.byType(ReaderShell));
 
@@ -370,6 +443,7 @@ void main() {
       expect(find.byIcon(CupertinoIcons.gobackward_15), findsOneWidget);
       expect(find.byIcon(CupertinoIcons.goforward_15), findsOneWidget);
       expect(find.byIcon(Icons.pause), findsOneWidget);
+      expectAudioSemantics(playback: 'Pause', floating: true);
 
       // Forward 15s works directly from the floating pill.
       await tester.tap(find.byIcon(CupertinoIcons.goforward_15));
@@ -396,6 +470,7 @@ void main() {
       expect(find.byTooltip('Show audio controls'), findsOneWidget);
       expect(find.bySemanticsLabel('Play'), findsOneWidget);
       expect(find.byIcon(Icons.play_arrow), findsOneWidget);
+      expectAudioSemantics(playback: 'Play', floating: true);
 
       // Tapping Play on the preserved pill resumes playback cleanly.
       await tester.tap(find.bySemanticsLabel('Play'));
@@ -423,6 +498,13 @@ void main() {
       expect(find.byType(ReaderHeader), findsOneWidget);
       expect(find.byType(ReaderAudioBar), findsOneWidget);
       expect(find.byTooltip('Show audio controls'), findsNothing);
+      expectAudioSemantics(playback: 'Play');
+
+      player.setPlaying(true);
+      await tester.pump();
+      expectAudioSemantics(playback: 'Pause');
+      player.setPlaying(false);
+      await tester.pump();
 
       await _tapPageSurface(tester);
       expect(find.byType(ReaderHeader), findsNothing);
