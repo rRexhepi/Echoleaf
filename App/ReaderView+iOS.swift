@@ -834,24 +834,22 @@ extension ReaderView {
                         // showing the controls cannot change the pagination.
                         readerAudioFooter(canExpandRail: canExpandRail, compactPanel: compactPanel,
                                           alwaysVisible: reservesExpandedDeck)
-                            .opacity(hideReservedDeck ? 0 : 1)
-                            .allowsHitTesting(!hideReservedDeck)
-                            .accessibilityHidden(hideReservedDeck)
+                            .readerAudioControlsHidden(hideReservedDeck)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: reservesExpandedDeck)
-                .onGeometryChange(for: CGFloat.self) { geometry in
-                    reservesExpandedDeck ? geometry.size.height.rounded(.up) : 0
-                } action: { height in
-                    readerExpandedDeckHeight = height
-                }
                 // Measure at the deck's full width before the asynchronous page reflow.
                 // Use the live height so a growing deck also waits for enough room.
                 .visualEffect { content, geometry in
                     content.opacity(!reservesExpandedDeck || geometry.size.height <= committedClearance ? 1 : 0)
                 }
-                .allowsHitTesting(deckIsReady)
-                .accessibilityHidden(!deckIsReady)
+                .readerAudioControlsHidden(!deckIsReady)
+                // Observe the size even while the deck is hidden for measurement.
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    reservesExpandedDeck ? geometry.size.height.rounded(.up) : 0
+                } action: { height in
+                    readerExpandedDeckHeight = height
+                }
             }
         }
     }
@@ -932,9 +930,7 @@ private struct ReaderBottomOverlay<Chrome: View>: View {
                     ReaderSwitchToAudiobookBar(
                         palette: palette, loadedTitle: audio.loadedTitle, immersive: true, onSwitch: onSwitch
                     )
-                    .opacity(showSwitch ? 1 : 0)
-                    .allowsHitTesting(showSwitch)
-                    .accessibilityHidden(!showSwitch)
+                    .readerAudioControlsHidden(!showSwitch)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { geometry in

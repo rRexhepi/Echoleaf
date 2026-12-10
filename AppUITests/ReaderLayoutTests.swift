@@ -118,18 +118,22 @@ final class ReaderLayoutTests: XCTestCase {
         }
 
         let compactRows = settledSpread(expanded: false)
+        for label in ["Play", "Pause", "Back 15 seconds", "Forward 15 seconds", "Show audio controls"] {
+            XCTAssertFalse(app.buttons[label].exists, "Collapsed measurement exposed \(label)")
+        }
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
         let readingPosition = progress.label
         let columnRight = try XCTUnwrap(compactRows.map(\.frame.maxX).max())
         let turnZoneStart = viewport.maxX - turnZoneWidth
         XCTAssertLessThan(columnRight, turnZoneStart, "The demo should leave paper beside the right column")
-        // Tap the paper margin. XCTest exposes the floating chevron even
-        // when the loaded audiobook has yet to play and the chevron is hidden.
+        // Tap the paper margin before playback, when there is no floating player.
         let paperTap = app.coordinate(withNormalizedOffset: CGVector(
             dx: ((columnRight + turnZoneStart) / 2 - viewport.minX) / viewport.width, dy: 0.38
         ))
         paperTap.tap()
         let expandedRows = settledSpread(expanded: true)
+        XCTAssertEqual(app.buttons.matching(identifier: "Play").count, 1)
+        XCTAssertFalse(app.buttons["Show audio controls"].exists)
         let scrubber = try XCTUnwrap(scrubbers.allElementsBoundByIndex.first(where: \.isHittable))
         let deckTop = scrubber.frame.minY - 8 // The stacked panel's top padding.
         let expandedBottom = try XCTUnwrap(expandedRows.map(\.frame)
@@ -368,10 +372,8 @@ final class ReaderLayoutTests: XCTestCase {
             _ = options.waitForExistence(timeout: 2)
         }
         XCTAssertTrue(options.isHittable)
-        // The measured, hidden switch bar can appear in XCTest alongside the player.
-        if !app.buttons["Sleep timer"].exists,
-           let switchAudio = app.buttons.matching(identifier: "Play this audiobook")
-            .allElementsBoundByIndex.first(where: \.isHittable) {
+        let switchAudio = app.buttons["Play this audiobook"]
+        if switchAudio.exists && switchAudio.isHittable {
             switchAudio.tap()
         }
     }
@@ -422,9 +424,8 @@ final class ReaderLayoutTests: XCTestCase {
     /// The strip left of the transport buttons holds no controls, so page text
     /// showing through the player is the only thing that could vary there.
     private func assertBlankBesideTransport() throws {
-        // The floating capsule has a hidden twin of this button.
-        let buttons = app.buttons.matching(identifier: "Back 15 seconds").allElementsBoundByIndex
-        let back = try XCTUnwrap(buttons.first(where: \.isHittable))
+        let back = app.buttons["Back 15 seconds"]
+        XCTAssertTrue(back.isHittable)
         let area = CGRect(x: 4, y: back.frame.minY, width: back.frame.minX - 12, height: back.frame.height)
         XCTAssertLessThanOrEqual(try colorVariation(in: area, image: XCUIScreen.main.screenshot().image), 3,
                                  "Page text shows through the player")

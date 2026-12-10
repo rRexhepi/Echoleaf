@@ -37,9 +37,21 @@ struct ReaderFloatingAudioControls: View {
         .overlay { Capsule().strokeBorder(palette.line, lineWidth: 1).allowsHitTesting(false) }
         .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
         .padding(.vertical, 6)
-        .opacity(isVisible ? 1 : 0)
-        .allowsHitTesting(isVisible)
-        .accessibilityHidden(!isVisible)
+        .readerAudioControlsHidden(!isVisible)
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func readerAudioControlsHidden(_ hidden: Bool) -> some View {
+        if hidden {
+            // Keep the measured size, with no interactive or accessibility content.
+            self.hidden()
+                .allowsHitTesting(false)
+                .accessibilityRepresentation { EmptyView() }
+        } else {
+            self
+        }
     }
 }
 

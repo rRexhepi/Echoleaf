@@ -22,6 +22,7 @@ final class ReadingProgressUITests: XCTestCase {
     }
 
     func testContinuousReaderKeepsScrolledPlaceOnImmediateCloseAndRelaunch() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         try launchLibrary(theme: "paper", paginated: false)
         open(a)
         openLaterChapter()
@@ -51,8 +52,46 @@ final class ReadingProgressUITests: XCTestCase {
         XCTAssertEqual(showPageNumber(), scrolled)
     }
 
+    func testOnlyVisiblePlayerExposesTransportControls() throws {
+        try launchLibrary(theme: "midnight", paginated: true)
+        open(a)
+        openLaterChapter()
+        showControls()
+
+        let play = app.buttons["Play"]
+        let pause = app.buttons["Pause"]
+        let chevron = app.buttons["Show audio controls"]
+        assertTransport(playing: false, floating: false)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        XCTAssertTrue(app.buttons["Reader options"].waitForNonExistence(timeout: 5))
+        assertTransport(playing: false, floating: false, visible: false)
+        showControls()
+        XCTAssertTrue(play.isHittable)
+        play.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 5))
+        assertTransport(playing: true, floating: false)
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        XCTAssertTrue(chevron.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Reader options"].exists)
+        assertTransport(playing: true, floating: true)
+        pause.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        assertTransport(playing: false, floating: true)
+        chevron.tap()
+        XCTAssertTrue(app.buttons["Reader options"].waitForExistence(timeout: 5))
+        assertTransport(playing: false, floating: false)
+    }
+
+    private func assertTransport(playing: Bool, floating: Bool, visible: Bool = true, line: UInt = #line) {
+        for (label, count) in [("Play", visible && !playing ? 1 : 0), ("Pause", visible && playing ? 1 : 0),
+                               ("Back 15 seconds", visible ? 1 : 0), ("Forward 15 seconds", visible ? 1 : 0),
+                               ("Show audio controls", floating ? 1 : 0)] {
+            XCTAssertEqual(app.buttons.matching(identifier: label).count, count, label, line: line)
+        }
+    }
+
     private func launchLibrary(theme: String, paginated: Bool) throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         XCUIDevice.shared.orientation = .portrait
         let epub = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "front_matter_sample", withExtension: "epub"))
         app.launchEnvironment["ECHOLEAF_TEST_PROGRESS_LIBRARY"] = UUID().uuidString
@@ -72,6 +111,7 @@ final class ReadingProgressUITests: XCTestCase {
     }
 
     private func checkSwitchAndRelaunch(playing: Bool, theme: String) throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         try launchLibrary(theme: theme, paginated: true)
         XCTAssertFalse(book(named: a).label.contains("percent read"))
         XCTAssertFalse(book(named: b).label.contains("percent read"))
@@ -83,15 +123,8 @@ final class ReadingProgressUITests: XCTestCase {
         var secondsA = 0
         if playing {
             showControls()
-            // The hidden floating player also exposes a Play button to XCTest.
-            let play = try XCTUnwrap(app.buttons.matching(identifier: "Play")
-                .allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled })
-            play.tap()
-            let pause = NSPredicate { _, _ in
-                self.app.buttons.matching(identifier: "Pause").allElementsBoundByIndex.contains(where: \.isHittable)
-            }
-            XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: pause, object: nil)], timeout: 5),
-                           .completed, "Play should switch to Pause")
+            app.buttons["Play"].tap()
+            XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 5), "Play should switch to Pause")
             let playingPosition = NSPredicate { _, _ in (self.audioSeconds() ?? 0) >= 2 }
             let moved = XCTNSPredicateExpectation(predicate: playingPosition, object: nil)
             XCTAssertEqual(XCTWaiter().wait(for: [moved], timeout: 8), .completed)
@@ -137,6 +170,9 @@ final class ReadingProgressUITests: XCTestCase {
         XCTAssertTrue(laterChapter.waitForExistence(timeout: 8))
         if !laterChapter.isHittable { app.swipeUp() }
         laterChapter.tap()
+        if UIDevice.current.userInterfaceIdiom == .pad, laterChapter.exists {
+            app.buttons["Contents"].tap()
+        }
     }
 
     private func book(named title: String) -> XCUIElement {
@@ -156,10 +192,11 @@ final class ReadingProgressUITests: XCTestCase {
             CGVector(dx: 0.5, dy: 0.79), CGVector(dx: 0.13, dy: 0.15),
         ]
         for offset in tapLocations {
-            if options.isHittable { break }
+            if options.exists { break }
             app.coordinate(withNormalizedOffset: offset).tap()
+            if options.waitForExistence(timeout: 2) { break }
         }
-        XCTAssertTrue(options.isHittable)
+        XCTAssertTrue(options.exists)
     }
 
     private func closeBook() {
