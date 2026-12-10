@@ -373,10 +373,8 @@ final class ReaderLayoutTests: XCTestCase {
                 audioControls.tap()
             } else if let paragraph = app.textViews.allElementsBoundByIndex.first(where: \.isHittable) {
                 paragraph.tap()
-            } else {
-                // Below the cover, which takes taps itself and is taller on iPad.
-                let belowCover = UIDevice.current.userInterfaceIdiom == .pad ? 0.89 : 0.78
-                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: belowCover)).tap()
+            } else if let belowCover = clearTapBelowCover(options: options, expandedPlayer: expandedPlayer) {
+                belowCover.tap()
             }
             let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: options)
             _ = XCTWaiter.wait(for: [hittable], timeout: 2)
@@ -386,6 +384,23 @@ final class ReaderLayoutTests: XCTestCase {
         if !expandedPlayer.exists && switchAudio.exists && switchAudio.isHittable {
             switchAudio.tap()
         }
+    }
+
+    /// The point below the cover, which takes taps itself and is taller on iPad,
+    /// or nil unless the snapshot shows that no player control is there. The
+    /// player expands only with the controls, or stays up while seated.
+    private func clearTapBelowCover(options: XCUIElement, expandedPlayer: XCUIElement) -> XCUICoordinate? {
+        let readingPage = app.otherElements["Reading page"]
+        // An incomplete snapshot can drop the controls too, so require the page's content.
+        guard readingPage.exists, readingPage.images.count + readingPage.textViews.count > 0,
+              !options.exists, !expandedPlayer.exists else { return nil }
+        let below = UIDevice.current.userInterfaceIdiom == .pad ? 0.89 : 0.78
+        let frame = app.frame
+        let point = CGPoint(x: frame.minX + frame.width * 0.5, y: frame.minY + frame.height * below)
+        let scrubbers = app.descendants(matching: .any).matching(identifier: "Audiobook position")
+        let controls = app.buttons.allElementsBoundByIndex + scrubbers.allElementsBoundByIndex
+        guard !controls.contains(where: { $0.frame.contains(point) }) else { return nil }
+        return app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: below))
     }
 
     /// Returns every button labelled with the note, adding the note on first use.
