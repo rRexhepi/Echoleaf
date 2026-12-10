@@ -357,10 +357,19 @@ final class ReaderLayoutTests: XCTestCase {
     private func showControls() {
         let options = app.buttons["Reader options"]
         let audioControls = app.buttons["Show audio controls"]
+        // Only the expanded player has a Sleep timer. On iPad its Play button
+        // sits where the below-cover tap lands.
+        let expandedPlayer = app.buttons["Sleep timer"]
         _ = options.waitForExistence(timeout: 3)
         for _ in 0..<4 {
             if options.isHittable { break }
-            if audioControls.isHittable {
+            if expandedPlayer.exists {
+                // The player expands with the controls, so another tap would
+                // only hide them again. A seated player stays up without them.
+                if !options.exists, let paragraph = app.textViews.allElementsBoundByIndex.first(where: \.isHittable) {
+                    paragraph.tap()
+                }
+            } else if audioControls.isHittable {
                 audioControls.tap()
             } else if let paragraph = app.textViews.allElementsBoundByIndex.first(where: \.isHittable) {
                 paragraph.tap()
@@ -369,11 +378,12 @@ final class ReaderLayoutTests: XCTestCase {
                 let belowCover = UIDevice.current.userInterfaceIdiom == .pad ? 0.89 : 0.78
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: belowCover)).tap()
             }
-            _ = options.waitForExistence(timeout: 2)
+            let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: options)
+            _ = XCTWaiter.wait(for: [hittable], timeout: 2)
         }
         XCTAssertTrue(options.isHittable)
         let switchAudio = app.buttons["Play this audiobook"]
-        if switchAudio.exists && switchAudio.isHittable {
+        if !expandedPlayer.exists && switchAudio.exists && switchAudio.isHittable {
             switchAudio.tap()
         }
     }
