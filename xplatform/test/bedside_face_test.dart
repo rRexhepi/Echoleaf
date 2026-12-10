@@ -2117,6 +2117,83 @@ void main() {
     },
   );
 
+  for (final twoPanes in [false, true]) {
+    testWidgets(
+      'Bedside fits large text and an active sleep timer in a 140dp '
+      '${twoPanes ? 'controls pane' : 'single pane'}',
+      (tester) async {
+        const size = Size(393, 360);
+        final firstHinge = Rect.fromLTWH(twoPanes ? 148 : 115, 0, 10, 360);
+        const lastHinge = Rect.fromLTWH(235, 0, 10, 360);
+        // The second hinge leaves a 140dp pane after the 8dp crease clearance.
+        const controlsPane = Rect.fromLTRB(253, 0, 393, 360);
+        final coverPane = twoPanes
+            ? const Rect.fromLTRB(0, 0, 140, 360)
+            : controlsPane;
+        final player = _FakePlayer(position: const Duration(seconds: 4));
+        player.setSleepRemaining(const Duration(minutes: 15));
+        addTearDown(player.dispose);
+        await tester.binding.setSurfaceSize(size);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        var closed = false;
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(
+              size: size,
+              textScaler: TextScaler.linear(2),
+              displayFeatures: [
+                for (final hinge in [firstHinge, lastHinge])
+                  DisplayFeature(
+                    bounds: hinge,
+                    type: DisplayFeatureType.hinge,
+                    state: DisplayFeatureState.postureFlat,
+                  ),
+              ],
+            ),
+            child: MaterialApp(
+              home: BedsideListeningFace(
+                book: _sampleBook(),
+                player: player,
+                alignment: _sampleAlignment(),
+                onClose: () => closed = true,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        void expectInside(Finder element, Rect pane) {
+          final rect = tester.getRect(element);
+          expect(rect.isEmpty, isFalse);
+          expect(pane.intersect(rect), rect);
+        }
+
+        expectInside(
+          find.byKey(const ValueKey<String>('bedside_cover_art')),
+          coverPane,
+        );
+        expectInside(find.text('15:00'), controlsPane);
+
+        final play = find.byTooltip('Play');
+        await tester.ensureVisible(play);
+        await tester.pump();
+        expectInside(play, controlsPane);
+        await tester.tap(play.hitTestable());
+        await tester.pump();
+        expect(player.isPlaying, isTrue);
+
+        final exit = find.byTooltip('Exit bedside');
+        await tester.ensureVisible(exit);
+        await tester.pump();
+        expectInside(exit, controlsPane);
+        await tester.tap(exit.hitTestable());
+        expect(closed, isTrue);
+      },
+    );
+  }
+
   testWidgets(
     'Bedside scroll dedupe re-reveals paused lit word when ambient DefaultTextStyle or boldText changes',
     (tester) async {

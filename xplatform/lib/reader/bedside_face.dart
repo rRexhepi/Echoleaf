@@ -1022,6 +1022,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
     required WindowMetrics metrics,
   }) {
     const minPane = 140.0;
+    const compactPaneWidth = 260.0;
     const creasePad = 16.0;
     final compact = metrics.isCompactHeight || size.width < 340;
     final pad = compact ? 12.0 : 22.0;
@@ -1142,8 +1143,8 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
           child: Padding(padding: EdgeInsets.all(padding), child: child),
         );
 
-        final sentenceCompact = compact || sentenceSlot.length < 260;
-        final controlsCompact = compact || controlsSlot.length < 260;
+        final sentenceCompact = compact || sentenceSlot.length < compactPaneWidth;
+        final controlsCompact = compact || controlsSlot.length < compactPaneWidth;
         return Stack(
           key: const ValueKey<String>('bedside_vertical_fold_layout'),
           children: [
@@ -1187,7 +1188,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
         foldGap = rightSlot.start - leftSlot.end;
         foldRightW = rightSlot.length;
         foldTrailPad = math.max(0.0, size.width - rightSlot.end);
-      } else if (usableSlots.length == 1) {
+      } else if (usableSlots.length == 1 && usableSlots.single.length >= compactPaneWidth) {
         singleSafeVerticalSlot = usableSlots.single;
       } else if (safeSlots.isNotEmpty) {
         final widestSlot = safeSlots.reduce(
@@ -1220,28 +1221,50 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
         ((metrics.widthClass.isAtLeastMedium && size.width > size.height) ||
             (size.width >= 520 && size.width > size.height));
     if (foldLeftW != null || isLandscape) {
-      final rightCompact = compact || (foldRightW != null && foldRightW < 260);
+      final wrapControls = foldRightW != null;
+      final narrowControls = foldRightW != null && foldRightW < compactPaneWidth;
+      final rightCompact = compact || narrowControls;
       final rightPad = rightCompact ? 12.0 : pad;
-      final rightContent = Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _topBar(palette, progress.label, isOwner: isOwner, compact: rightCompact),
-          SizedBox(height: rightCompact ? 8 : 14),
-          Expanded(
-            child: _sentenceStage(
-              context,
-              palette,
-              font,
-              sentence,
-              isOwner: isOwner,
-              compact: rightCompact,
-              centered: false,
-            ),
-          ),
-          SizedBox(height: rightCompact ? 8 : 14),
-          _bottomDeck(palette, progress, isOwner: isOwner, compact: rightCompact),
-        ],
+      final rightStage = _sentenceStage(
+        context,
+        palette,
+        font,
+        sentence,
+        isOwner: isOwner,
+        compact: rightCompact,
+        centered: false,
       );
+      final rightContent = narrowControls
+          ? _narrowFoldContent(
+              palette,
+              progress,
+              isOwner: isOwner,
+              size: Size(foldRightW, size.height),
+              sentenceStage: rightStage,
+              showCover: false,
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _topBar(
+                  palette,
+                  progress.label,
+                  isOwner: isOwner,
+                  compact: rightCompact,
+                  wrap: wrapControls,
+                ),
+                SizedBox(height: rightCompact ? 8 : 14),
+                Expanded(child: rightStage),
+                SizedBox(height: rightCompact ? 8 : 14),
+                _bottomDeck(
+                  palette,
+                  progress,
+                  isOwner: isOwner,
+                  compact: rightCompact,
+                  wrap: wrapControls,
+                ),
+              ],
+            );
       final leftPane = SizedBox(
         width: foldLeftW ?? (size.width * 0.28).clamp(112.0, 240.0),
         child: Padding(
@@ -1254,7 +1277,9 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
       final rightPane = foldRightW != null
           ? SizedBox(
               width: foldRightW,
-              child: Padding(padding: EdgeInsets.all(rightPad), child: rightContent),
+              child: narrowControls
+                  ? rightContent
+                  : Padding(padding: EdgeInsets.all(rightPad), child: rightContent),
             )
           : Expanded(child: rightContent);
       final row = Row(
@@ -1277,6 +1302,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
 
     // 3. Stacked (portrait phone, compact/Flip cover screen, or single usable fold-free slot).
     final paneWidth = singleSafeVerticalSlot?.length ?? size.width;
+    final wrapControls = singleSafeVerticalSlot != null;
     final stackedPad = (compact || paneWidth < 340) ? 12.0 : pad;
     final isCoverSize =
         metrics.isCoverOrSmallScreen || size.height < 460 || paneWidth < 340;
@@ -1291,7 +1317,8 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
               progress.label,
               isOwner: isOwner,
               compact: true,
-              leading: paneWidth >= 260
+              wrap: wrapControls,
+              leading: paneWidth >= compactPaneWidth
                   ? SizedBox(
                       width: 34,
                       height: 50,
@@ -1305,7 +1332,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
                   : null,
             )
           else ...[
-            _topBar(palette, progress.label, isOwner: isOwner, compact: false),
+            _topBar(palette, progress.label, isOwner: isOwner, compact: false, wrap: wrapControls),
             const SizedBox(height: 16),
             Center(
               child: SizedBox(
@@ -1327,7 +1354,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
             ),
           ),
           SizedBox(height: isCoverSize ? 8 : 16),
-          _bottomDeck(palette, progress, isOwner: isOwner, compact: isCoverSize),
+          _bottomDeck(palette, progress, isOwner: isOwner, compact: isCoverSize, wrap: wrapControls),
         ],
       ),
     );
@@ -1338,7 +1365,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
 
   Widget _inSingleFoldPane(FoldFreeSpan slot, double width, Widget child) => Padding(
     key: const ValueKey<String>('bedside_single_fold_pane_layout'),
-    padding: EdgeInsets.only(left: slot.start, right: width - slot.end),
+    padding: EdgeInsets.only(left: slot.start, right: math.max(0.0, width - slot.end)),
     child: child,
   );
 
@@ -1348,6 +1375,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
     required bool isOwner,
     required Size size,
     required Widget sentenceStage,
+    bool showCover = true,
   }) => SingleChildScrollView(
     primary: false,
     physics: const ClampingScrollPhysics(),
@@ -1361,7 +1389,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
       children: [
         _topBar(palette, progress.label, isOwner: isOwner, compact: true, wrap: true),
         const SizedBox(height: 8),
-        if (size.width >= 34) ...[
+        if (showCover && size.width >= 34) ...[
           SizedBox(height: 50, child: _coverBox(palette, compact: true)),
           const SizedBox(height: 8),
         ],
@@ -1417,7 +1445,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
         crossAxisAlignment: WrapCrossAlignment.center,
         spacing: 8,
         runSpacing: 4,
-        children: [label, ?countdown, close],
+        children: [?leading, label, ?countdown, close],
       );
     }
     return Row(
