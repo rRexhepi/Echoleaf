@@ -532,7 +532,17 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
 
   // Scroll-to-word tracking.
   ({String segId, int start, int end})? _lastScrolledSentence;
-  ({String segId, int word, double width, double height, double scale})?
+  ({
+    String segId,
+    int word,
+    double width,
+    double height,
+    TextScaler scaler,
+    TextStyle baseStyle,
+    TextStyle litStyle,
+    TextAlign align,
+    TextDirection dir,
+  })?
   _lastScrolledWordLayout;
   bool _scrollScheduled = false;
   VoidCallback? _pendingScrollAction;
@@ -833,7 +843,11 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
       word: _activeWordIndex ?? -1,
       width: maxWidth.roundToDouble(),
       height: viewportHeight.roundToDouble(),
-      scale: textScaler.scale(16.0),
+      scaler: textScaler,
+      baseStyle: baseStyle,
+      litStyle: litStyle,
+      align: textAlign,
+      dir: textDirection,
     );
     final sentenceChanged = _lastScrolledSentence != sentenceKey;
     if (!sentenceChanged && _lastScrolledWordLayout == wordKey) return;
@@ -1104,53 +1118,63 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
       localOrigin: safeOrigin,
       localSize: size,
     );
+    double foldLeadPad = 0.0;
     double? foldLeftW;
     double? foldGap;
     double? foldRightW;
-    if (localVerticalFolds.length == 1) {
-      final localVertical = localVerticalFolds.single;
-      final leftW = math.max(0.0, localVertical.bounds.left - creasePad / 2);
-      final rightStart = math.min(
-        size.width,
-        localVertical.bounds.right + creasePad / 2,
-      );
-      final rightW = size.width - rightStart;
-      if (leftW >= minPane && rightW >= minPane) {
-        foldLeftW = leftW;
-        foldGap = rightStart - leftW;
-        foldRightW = rightW;
-      }
-    } else if (localVerticalFolds.length >= 2) {
-      // Multiple vertical folds (trifold+): use SafeArea-local fold-free outer
-      // panes with the same crease padding so both cover and controls stay
-      // clear of every hinge, even under uneven SafeArea insets.
-      final panes = computeFoldFreeSpans(size.width, localVerticalFolds);
-      if (panes.length >= 2) {
-        final leftSpan = panes.first;
-        final rightSpan = panes.last;
-        final leftW = math.max(0.0, leftSpan.end - creasePad / 2);
-        final rightStart = math.min(
-          size.width,
-          rightSpan.start + creasePad / 2,
-        );
-        final rightW = size.width - rightStart;
-        if (leftW >= minPane && rightW >= minPane) {
-          foldLeftW = leftW;
-          foldGap = rightStart - leftW;
-          foldRightW = rightW;
+    double foldTrailPad = 0.0;
+    FoldFreeSpan? singleSafeVerticalSlot;
+
+    if (localVerticalFolds.isNotEmpty) {
+      // Compute SafeArea-local fold-free slots with half-creasePad clearance on
+      // every fold-adjacent edge, then pick usable outer slots (>= minPane) so
+      // a narrow outer pane never falls back to a flat layout across hinges.
+      final rawPanes = computeFoldFreeSpans(size.width, localVerticalFolds);
+      final safeSlots = <FoldFreeSpan>[];
+      for (final pane in rawPanes) {
+        final safeStart = pane.start > 0
+            ? math.min(pane.end, pane.start + creasePad / 2)
+            : pane.start;
+        final safeEnd = pane.end < size.width
+            ? math.max(safeStart, pane.end - creasePad / 2)
+            : pane.end;
+        if (safeEnd > safeStart) {
+          safeSlots.add(FoldFreeSpan(start: safeStart, end: safeEnd));
         }
+      }
+      final usableSlots = [
+        for (final slot in safeSlots)
+          if (slot.length >= minPane) slot,
+      ];
+      if (usableSlots.length >= 2) {
+        final leftSlot = usableSlots.first;
+        final rightSlot = usableSlots.last;
+        foldLeadPad = leftSlot.start;
+        foldLeftW = leftSlot.length;
+        foldGap = rightSlot.start - leftSlot.end;
+        foldRightW = rightSlot.length;
+        foldTrailPad = math.max(0.0, size.width - rightSlot.end);
+      } else if (usableSlots.length == 1) {
+        singleSafeVerticalSlot = usableSlots.single;
+      } else if (safeSlots.isNotEmpty) {
+        singleSafeVerticalSlot = safeSlots.reduce(
+          (a, b) => a.length >= b.length ? a : b,
+        );
       }
     }
 
     final isLandscape =
-        (metrics.widthClass.isAtLeastMedium && size.width > size.height) ||
-        (size.width >= 520 && size.width > size.height);
+        localVerticalFolds.isEmpty &&
+        ((metrics.widthClass.isAtLeastMedium && size.width > size.height) ||
+            (size.width >= 520 && size.width > size.height));
     if (foldLeftW != null || isLandscape) {
+      final rightCompact = compact || (foldRightW != null && foldRightW < 260);
+      final rightPad = rightCompact ? 12.0 : pad;
       final rightContent = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _topBar(palette, progress.label, isOwner: isOwner, compact: compact),
-          SizedBox(height: compact ? 8 : 14),
+          _topBar(palette, progress.label, isOwner: isOwner, compact: rightCompact),
+          SizedBox(height: rightCompact ? 8 : 14),
           Expanded(
             child: _sentenceStage(
               context,
@@ -1158,25 +1182,27 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
               font,
               sentence,
               isOwner: isOwner,
-              compact: compact,
+              compact: rightCompact,
               centered: false,
             ),
           ),
-          SizedBox(height: compact ? 8 : 14),
-          _bottomDeck(palette, progress, isOwner: isOwner, compact: compact),
+          SizedBox(height: rightCompact ? 8 : 14),
+          _bottomDeck(palette, progress, isOwner: isOwner, compact: rightCompact),
         ],
       );
       final leftPane = SizedBox(
         width: foldLeftW ?? (size.width * 0.28).clamp(112.0, 240.0),
         child: Padding(
-          padding: EdgeInsets.all(foldLeftW != null ? pad : 0),
+          padding: EdgeInsets.all(
+            foldLeftW != null ? (foldLeftW < 220 ? 12.0 : pad) : 0,
+          ),
           child: _coverBox(palette, compact: false),
         ),
       );
       final rightPane = foldRightW != null
           ? SizedBox(
               width: foldRightW,
-              child: Padding(padding: EdgeInsets.all(pad), child: rightContent),
+              child: Padding(padding: EdgeInsets.all(rightPad), child: rightContent),
             )
           : Expanded(child: rightContent);
       final row = Row(
@@ -1185,21 +1211,25 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
             : null,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (foldLeadPad > 0) SizedBox(width: foldLeadPad),
           leftPane,
           SizedBox(
             width: foldGap ?? (metrics.widthClass.isAtLeastExpanded ? 28.0 : 18.0),
           ),
           rightPane,
+          if (foldTrailPad > 0) SizedBox(width: foldTrailPad),
         ],
       );
       return foldLeftW != null ? row : Padding(padding: EdgeInsets.all(pad), child: row);
     }
 
-    // 3. Stacked (portrait phone or compact/Flip cover screen).
+    // 3. Stacked (portrait phone, compact/Flip cover screen, or single usable fold-free slot).
+    final paneWidth = singleSafeVerticalSlot?.length ?? size.width;
+    final stackedPad = (compact || paneWidth < 340) ? 12.0 : pad;
     final isCoverSize =
-        metrics.isCoverOrSmallScreen || size.height < 460 || size.width < 340;
-    return Padding(
-      padding: EdgeInsets.all(pad),
+        metrics.isCoverOrSmallScreen || size.height < 460 || paneWidth < 340;
+    final stacked = Padding(
+      padding: EdgeInsets.all(stackedPad),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1209,7 +1239,7 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
               progress.label,
               isOwner: isOwner,
               compact: true,
-              leading: size.width >= 260
+              leading: paneWidth >= 260
                   ? SizedBox(
                       width: 34,
                       height: 50,
@@ -1249,6 +1279,17 @@ class _BedsideListeningFaceState extends State<BedsideListeningFace> {
         ],
       ),
     );
+    if (singleSafeVerticalSlot != null) {
+      return Padding(
+        key: const ValueKey<String>('bedside_single_fold_pane_layout'),
+        padding: EdgeInsets.only(
+          left: singleSafeVerticalSlot.start,
+          right: math.max(0.0, size.width - singleSafeVerticalSlot.end),
+        ),
+        child: stacked,
+      );
+    }
+    return stacked;
   }
 
   Widget _coverBox(BedsidePalette palette, {required bool compact}) => Center(

@@ -1895,4 +1895,213 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'Bedside keeps fold-free safe slots on 900x550 trifold with narrow first pane and single-usable-slot fold',
+    (tester) async {
+      final player = _FakePlayer(
+        position: const Duration(seconds: 4),
+        duration: const Duration(seconds: 60),
+      );
+      addTearDown(player.dispose);
+
+      // 1. Codex repro: 900x550 trifold with hinges x=144..155 and x=575..585.
+      // First pane is 144 - 8 = 136dp (< 140dp minPane), so Bedside must use
+      // the two usable fold-free slots [163..567] and [593..900] instead of
+      // falling back to a flat landscape Row across both hinges.
+      const trifoldSize = Size(900, 550);
+      const hinge1 = Rect.fromLTWH(144, 0, 11, 550);
+      const hinge2 = Rect.fromLTWH(575, 0, 10, 550);
+      await tester.binding.setSurfaceSize(trifoldSize);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: trifoldSize,
+            displayFeatures: [
+              DisplayFeature(
+                bounds: hinge1,
+                type: DisplayFeatureType.hinge,
+                state: DisplayFeatureState.postureFlat,
+              ),
+              DisplayFeature(
+                bounds: hinge2,
+                type: DisplayFeatureType.hinge,
+                state: DisplayFeatureState.postureFlat,
+              ),
+            ],
+          ),
+          child: MaterialApp(
+            home: BedsideListeningFace(
+              book: _sampleBook(),
+              player: player,
+              alignment: _sampleAlignment(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const ValueKey<String>('bedside_vertical_fold_layout')),
+        findsOneWidget,
+      );
+
+      final coverRect = tester.getRect(
+        find.byKey(const ValueKey<String>('bedside_cover_art')),
+      );
+      final sentenceRect = tester.getRect(
+        find.byKey(const ValueKey<String>('bedside_active_sentence')),
+      );
+      final playRect = tester.getRect(
+        find.byKey(const ValueKey<String>('bedside_play_pause_button')),
+      );
+      final closeRect = tester.getRect(
+        find.byKey(const ValueKey<String>('bedside_close_button')),
+      );
+      expect(coverRect.left, greaterThanOrEqualTo(hinge1.right + 8));
+      expect(coverRect.right, lessThanOrEqualTo(hinge2.left - 8));
+      expect(sentenceRect.left, greaterThanOrEqualTo(hinge2.right + 8));
+      expect(sentenceRect.right, lessThanOrEqualTo(trifoldSize.width));
+      expect(playRect.left, greaterThanOrEqualTo(hinge2.right + 8));
+      expect(closeRect.left, greaterThanOrEqualTo(hinge2.right + 8));
+      for (final rect in [coverRect, sentenceRect, playRect, closeRect]) {
+        expect(rect.overlaps(hinge1), isFalse);
+        expect(rect.overlaps(hinge2), isFalse);
+      }
+
+      // 2. Single usable fold-free slot (600x500 with hinge at 100..112):
+      // left slot is 92dp (< 140dp), right slot is 120..600 (480dp). Confines
+      // content to the safe right slot instead of drawing across the hinge.
+      const singleSlotSize = Size(600, 500);
+      const edgeHinge = Rect.fromLTWH(100, 0, 12, 500);
+      await tester.binding.setSurfaceSize(singleSlotSize);
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: singleSlotSize,
+            displayFeatures: [
+              DisplayFeature(
+                bounds: edgeHinge,
+                type: DisplayFeatureType.hinge,
+                state: DisplayFeatureState.postureFlat,
+              ),
+            ],
+          ),
+          child: MaterialApp(
+            home: BedsideListeningFace(
+              book: _sampleBook(),
+              player: player,
+              alignment: _sampleAlignment(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const ValueKey<String>('bedside_single_fold_pane_layout')),
+        findsOneWidget,
+      );
+      for (final key in const [
+        'bedside_cover_art',
+        'bedside_active_sentence',
+        'bedside_play_pause_button',
+        'bedside_close_button',
+      ]) {
+        final rect = tester.getRect(find.byKey(ValueKey<String>(key)));
+        expect(rect.left, greaterThanOrEqualTo(edgeHinge.right + 8));
+        expect(rect.overlaps(edgeHinge), isFalse);
+      }
+    },
+  );
+
+  testWidgets(
+    'Bedside scroll dedupe re-reveals paused lit word when ambient DefaultTextStyle or boldText changes',
+    (tester) async {
+      final sentenceText = '${List.generate(22, (i) => 'echo$i').join(' ')}.';
+      final book = _sampleBook(
+        segments: [
+          TextSegment(id: 'ch1', title: 'Chapter 1', text: sentenceText),
+        ],
+      );
+      final align = AlignmentMap(
+        createdAt: DateTime.utc(2026, 12, 7),
+        modelIdentifier: 'base.en',
+        words: [
+          for (var i = 0; i < 22; i++)
+            WordAnchor(
+              segmentId: 'ch1',
+              wordIndex: i,
+              startSeconds: i.toDouble(),
+              endSeconds: (i + 1).toDouble(),
+              confidence: 0.95,
+            ),
+        ],
+        sentences: const [
+          SentenceAnchor(
+            segmentId: 'ch1',
+            sentenceIndex: 0,
+            startSeconds: 0.0,
+            endSeconds: 22.0,
+          ),
+        ],
+      );
+      // Paused directly on the final word (21.2s); word index will not change.
+      final player = _FakePlayer(
+        position: const Duration(seconds: 21, milliseconds: 200),
+        duration: const Duration(seconds: 30),
+        playing: false,
+      );
+      addTearDown(player.dispose);
+
+      const coverSize = Size(360, 380);
+      await tester.binding.setSurfaceSize(coverSize);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      Widget buildApp({required double letterSpacing, required bool boldText}) =>
+          MediaQuery(
+            data: MediaQueryData(size: coverSize, boldText: boldText),
+            child: MaterialApp(
+              theme: ThemeData(
+                textTheme: TextTheme(
+                  bodyMedium: TextStyle(letterSpacing: letterSpacing),
+                ),
+              ),
+              home: BedsideListeningFace(
+                book: book,
+                player: player,
+                alignment: align,
+              ),
+            ),
+          );
+
+      // Initially normal typography: sentence fits cleanly or needs little scroll.
+      await tester.pumpWidget(buildApp(letterSpacing: 0.0, boldText: false));
+      await tester.pumpAndSettle();
+
+      ScrollableState scrollState() => tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('bedside_sentence_scroll')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      final initialPixels = scrollState().position.pixels;
+      final initialMax = scrollState().position.maxScrollExtent;
+
+      // Toggle boldText + wider ambient letterSpacing while still paused on the
+      // same word and same viewport size/textScaler -> sentence rewraps taller
+      // and scroll dedupe must invalidate to reveal the paused lit word.
+      await tester.pumpWidget(buildApp(letterSpacing: 6.0, boldText: true));
+      await tester.pumpAndSettle();
+
+      expect(scrollState().position.maxScrollExtent, greaterThan(initialMax));
+      expect(scrollState().position.pixels, greaterThan(initialPixels));
+      expect(
+        scrollState().position.pixels,
+        closeTo(scrollState().position.maxScrollExtent, 1.0),
+      );
+    },
+  );
 }
