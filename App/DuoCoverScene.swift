@@ -201,14 +201,14 @@ final class DuoCoverController {
             stopCapture()
             resetCameraRecovery()
         } else if nextPolicy.isSceneActive && !policy.isSceneActive {
-            // Only activation of the attached scene automatically retries an interruption.
+            // Activation of the attached scene retries an interruption or a rejection.
             cameraInterrupted = false
             nextPolicy.systemRejectedAccessory = false
         }
         lastAttachmentID = attachmentID
         if !nextPolicy.isFullScreenOnOpenDuo {
-            // An unconfirmed accessory stays suspended through transient
-            // deactivation. Leaving the eligible posture starts a new attempt.
+            // Leaving the eligible posture clears only the rejection, so
+            // refolding and reopening retries a rejected accessory.
             nextPolicy.systemRejectedAccessory = false
         }
         if !nextPolicy.isSceneActive || !nextPolicy.isFullScreenOnOpenDuo {
