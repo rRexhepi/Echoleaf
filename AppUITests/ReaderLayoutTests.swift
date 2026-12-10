@@ -119,6 +119,20 @@ final class ReaderLayoutTests: XCTestCase {
             // The first spread has the cover on the left.
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.985, dy: 0.46)).tap()
         }
+        // UIKit can expose the incoming leaf before the curl finishes drawing.
+        var previousParagraph: (String, CGRect)?
+        let settled = NSPredicate { _, _ in
+            guard let paragraph = paragraphUnderRail() else {
+                previousParagraph = nil
+                return false
+            }
+            let current = (paragraph.label, paragraph.frame)
+            defer { previousParagraph = current }
+            return previousParagraph.map { $0 == current } ?? false
+        }
+        let settledExpectation = XCTNSPredicateExpectation(predicate: settled, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [settledExpectation], timeout: 5), .completed,
+                       "The page under the collapsed rail should finish turning")
         let paragraph = try XCTUnwrap(paragraphUnderRail(), "A page paragraph must extend under the collapsed rail")
         let paragraphFrame = paragraph.frame
         let covered = XCUIScreen.main.screenshot()
