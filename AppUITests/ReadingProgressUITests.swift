@@ -83,34 +83,69 @@ final class ReadingProgressUITests: XCTestCase {
         assertTransport(playing: false, floating: false)
     }
 
-    /// With another book's audio loaded, the reader offers one switch bar in
+    /// With another book's audio playing, the reader offers one switch bar in
     /// place of the transport, chrome shown or hidden, and it plays this book.
     func testAnotherBooksAudioOffersOneSwitchBar() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         try launchLibrary(theme: "paper", paginated: true, backgroundAudio: true)
         open(a)
+        _ = showPageNumber()
+        _ = turnPage()
         showControls()
         app.buttons["Play"].tap()
         XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 5), "Play should switch to Pause")
+        waitForAudio(atLeast: 3, "A's audio position should advance")
+        let leftA = try XCTUnwrap(audioSeconds())
         closeBook()
 
         open(b)
         _ = showPageNumber()
         _ = turnPage() // Off the cover, which takes the tap that hides the chrome.
         showControls()
-        let switchBar = app.buttons["Play this audiobook"]
         assertOneSwitchBar(playing: a)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
-        XCTAssertTrue(app.buttons["Reader options"].waitForNonExistence(timeout: 5))
+        hideControls()
         assertOneSwitchBar(playing: a)
+        closeBook()
 
+        // Both books share one audio file, so A's playhead going on proves
+        // A kept playing while B was open, not only that A stayed loaded.
+        open(a)
+        showControls()
+        XCTAssertTrue(app.buttons["Pause"].exists, "A should still be playing")
+        let playheadA = try XCTUnwrap(audioSeconds())
+        XCTAssertGreaterThanOrEqual(playheadA, leftA + 4, "A's audio should keep playing while B is open")
+        closeBook()
+
+        open(b)
+        hideControls()
+        assertOneSwitchBar(playing: a)
+        let switchBar = app.buttons["Play this audiobook"]
         switchBar.tap()
         XCTAssertTrue(switchBar.waitForNonExistence(timeout: 5), "The switch bar should give way to B's player")
         XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 5), "B's audio should be playing")
-        showControls()
-        let playing = NSPredicate { _, _ in (self.audioSeconds() ?? 0) >= 1 }
-        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: playing, object: nil)], timeout: 8),
-                       .completed, "B's audio position should advance")
+        // B starts from its own place, well before where A's playhead was.
+        let startB = try XCTUnwrap(audioSeconds())
+        XCTAssertLessThan(startB, playheadA, "B should play from its own position, not A's")
+        waitForAudio(atLeast: startB + 2, "B's audio position should advance")
+        closeBook()
+
+        // A now offers the switch bar in turn, naming B as the playing book.
+        open(a)
+        hideControls()
+        assertOneSwitchBar(playing: b)
+    }
+
+    private func waitForAudio(atLeast seconds: Int, _ message: String, line: UInt = #line) {
+        let reached = NSPredicate { _, _ in (self.audioSeconds() ?? -1) >= seconds }
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: reached, object: nil)], timeout: 10),
+                       .completed, message, line: line)
+    }
+
+    private func hideControls() {
+        let options = app.buttons["Reader options"]
+        guard options.waitForExistence(timeout: 2) else { return }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        XCTAssertTrue(options.waitForNonExistence(timeout: 5), "The tap should hide the chrome")
     }
 
     private func assertOneSwitchBar(playing title: String, line: UInt = #line) {
