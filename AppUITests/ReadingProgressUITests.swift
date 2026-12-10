@@ -114,8 +114,8 @@ final class ReadingProgressUITests: XCTestCase {
         // while B was open would leave it short by at least the time in B.
         open(a)
         showControls()
-        XCTAssertTrue(app.buttons["Pause"].exists, "A should still be playing")
         let playheadA = try XCTUnwrap(settledAudio(), "A's position should be readable")
+        XCTAssertTrue(app.buttons["Pause"].exists, "A should still be playing")
         let elapsed = playheadA.at.timeIntervalSince(leftA.at)
         XCTAssertGreaterThanOrEqual(Double(playheadA.seconds - leftA.seconds), elapsed - 2,
                                     "A's audio should keep playing while B is open")
@@ -148,15 +148,19 @@ final class ReadingProgressUITests: XCTestCase {
     }
 
     /// Polls the audiobook position until the player has settled: two
-    /// readable values a beat apart that differ by at most a second.
+    /// readable values that moved no more than 1x playback allows between
+    /// the reads, plus a second for the whole-second readout.
     private func settledAudio() -> (seconds: Int, at: Date)? {
-        var previous: Int?
+        var previous: (seconds: Int, at: Date)?
         let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             let readAt = Date()
             let seconds = audioSeconds()
-            if let seconds, let previous, (0...1).contains(seconds - previous) { return (seconds, readAt) }
-            previous = seconds
+            if let seconds, let previous {
+                let delta = Double(seconds - previous.seconds)
+                if delta >= 0, delta <= readAt.timeIntervalSince(previous.at) + 1 { return (seconds, readAt) }
+            }
+            previous = seconds.map { ($0, readAt) }
             Thread.sleep(forTimeInterval: 0.4)
         }
         return nil
@@ -200,6 +204,8 @@ final class ReadingProgressUITests: XCTestCase {
             "-inkandecho.theme", "readingTheme",
             "-inkandecho.paginated", paginated ? "YES" : "NO",
             "-inkandecho.readAlongMode", "off",
+            // Timing checks assume 1x, whatever rate an earlier run saved.
+            "-inkandecho.playbackRate", "1",
             "-inkandecho.backgroundAudio", backgroundAudio ? "YES" : "NO",
         ]
         app.launch()
