@@ -811,6 +811,7 @@ extension ReaderView {
             && attachProgress == nil && audioLoadErrorMessage == nil
         return ReaderBottomOverlay(
             bookID: book.id, palette: readerPalette, hasAttachedAudio: book.audiobookFileURL != nil,
+            reservesExpandedDeck: reservesExpandedDeck,
             canShowFloating: !seated && iosChromeHidden && attachProgress == nil && audioIsThisBook,
             showSwitch: showSwitch, audioClearance: $readerAudioClearance,
             onExpand: toggleReaderChrome, onSwitch: activateThisBookAudio
@@ -909,6 +910,7 @@ private struct ReaderBottomOverlay<Chrome: View>: View {
     let bookID: UUID
     let palette: ReaderPalette
     let hasAttachedAudio: Bool
+    let reservesExpandedDeck: Bool
     let canShowFloating: Bool
     let showSwitch: Bool
     @Binding var audioClearance: CGFloat?
@@ -940,8 +942,10 @@ private struct ReaderBottomOverlay<Chrome: View>: View {
                     audioClearance = height
                 }
             }
+            // A reserved deck already separates its notices from the
+            // floating strip, including while the deck itself is hidden.
             chrome()
-                .padding(.bottom, showSwitch || showFloating ? (audioClearance ?? 0) : 0)
+                .padding(.bottom, !reservesExpandedDeck && (showSwitch || showFloating) ? (audioClearance ?? 0) : 0)
         }
     }
 }
