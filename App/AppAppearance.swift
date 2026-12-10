@@ -162,12 +162,12 @@ extension View {
             .listSectionSeparatorTint(theme.readerPalette?.line)
     }
 
-    func appNavigationBar(_ theme: AppTheme) -> some View {
+    func appNavigationBar(_ theme: AppTheme, backgroundVisibility: Visibility = .visible) -> some View {
         background {
             if let palette = theme.readerPalette {
                 Color.clear
                     .toolbarBackground(palette.paper, for: .navigationBar)
-                    .toolbarBackground(.visible, for: .navigationBar)
+                    .toolbarBackground(backgroundVisibility, for: .navigationBar)
                     .toolbarColorScheme(palette.colorScheme, for: .navigationBar)
             }
         }

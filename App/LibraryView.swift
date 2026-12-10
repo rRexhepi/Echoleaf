@@ -282,7 +282,7 @@ struct LibraryView: View {
             libraryGrid
                 .safeAreaInset(edge: .top, spacing: 0) { alignmentBanner }
                 .navigationTitle("Library")
-                .appNavigationBar(theme)
+                .appNavigationBar(theme, backgroundVisibility: libraryNavigationBarBackgroundVisibility)
                 .navigationBarTitleDisplayMode(libraryTitleDisplayMode)
                 .navigationDestination(item: $selectedBook) { book in
                     ReaderView(book: book, audio: audio, alignment: alignment)
@@ -400,6 +400,15 @@ struct LibraryView: View {
     }
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var libraryNavigationBarBackgroundVisibility: Visibility {
+        #if !targetEnvironment(macCatalyst)
+        // A forced opaque background covers the large title on a cold launch.
+        // The Library canvas supplies the edge color when the bar is transparent.
+        if #available(iOS 26, *) { return .automatic }
+        #endif
+        return .visible
+    }
 
     private var libraryTitleDisplayMode: NavigationBarItem.TitleDisplayMode {
         #if targetEnvironment(macCatalyst)

@@ -10,6 +10,27 @@ final class ReaderLayoutTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
+    func testLargeLibraryTitleIsDrawnOnColdLaunch() throws {
+        for (appearance, theme) in [("readingTheme", "paper"), ("readingTheme", "midnight"),
+                                    ("light", "paper"), ("dark", "paper"), ("matchDevice", "paper")] {
+            app.launchArguments = [
+                "-inkandecho.hasCompletedOnboarding", "YES",
+                "-inkandecho.didMigratePalimpsest", "YES",
+                "-inkandecho.lastOpenedBookID", "library",
+                "-inkandecho.theme", appearance,
+                "-inkandecho.reader.theme", theme,
+            ]
+            app.launch()
+            let title = app.navigationBars.staticTexts["Library"]
+            XCTAssertTrue(title.waitForExistence(timeout: 8))
+            XCTAssertGreaterThan(title.frame.height, 30, "The Library should open with a large title")
+            let screenshot = XCUIScreen.main.screenshot()
+            let titleInk = try colorVariation(in: title.frame.insetBy(dx: 2, dy: 4), image: screenshot.image)
+            XCTAssertGreaterThan(titleInk, 60, "Library title must be drawn for \(appearance)/\(theme)")
+            app.terminate()
+        }
+    }
+
     func testPlayerMenusOpenWithoutAKeyboard() throws {
         launchReader(theme: "paper")
         try requireSoftwareKeyboard()
