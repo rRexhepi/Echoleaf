@@ -834,7 +834,9 @@ extension ReaderView {
                         // showing the controls cannot change the pagination.
                         readerAudioFooter(canExpandRail: canExpandRail, compactPanel: compactPanel,
                                           alwaysVisible: reservesExpandedDeck)
-                            .readerAudioControlsHidden(hideReservedDeck)
+                            .opacity(hideReservedDeck ? 0 : 1)
+                            .readerAudioAccessibilityHidden(hideReservedDeck)
+                            .allowsHitTesting(!hideReservedDeck)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: reservesExpandedDeck)
@@ -843,7 +845,8 @@ extension ReaderView {
                 .visualEffect { content, geometry in
                     content.opacity(!reservesExpandedDeck || geometry.size.height <= committedClearance ? 1 : 0)
                 }
-                .readerAudioControlsHidden(!deckIsReady)
+                .readerAudioAccessibilityHidden(!deckIsReady)
+                .allowsHitTesting(deckIsReady)
                 // Observe the size even while the deck is hidden for measurement.
                 .onGeometryChange(for: CGFloat.self) { geometry in
                     reservesExpandedDeck ? geometry.size.height.rounded(.up) : 0
@@ -930,7 +933,9 @@ private struct ReaderBottomOverlay<Chrome: View>: View {
                     ReaderSwitchToAudiobookBar(
                         palette: palette, loadedTitle: audio.loadedTitle, immersive: true, onSwitch: onSwitch
                     )
-                    .readerAudioControlsHidden(!showSwitch)
+                    .opacity(showSwitch ? 1 : 0)
+                    .readerAudioAccessibilityHidden(!showSwitch)
+                    .allowsHitTesting(showSwitch)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { geometry in
