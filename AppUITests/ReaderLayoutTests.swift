@@ -46,43 +46,85 @@ final class ReaderLayoutTests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         launchReader(theme: "paper", size: 19, duoPose: "book", openChapter: false)
 
-        let bodyTap = app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.37))
+        let readingPage = app.otherElements["Reading page"]
         let sleep = app.buttons["Sleep timer"]
-        let scrubber = app.descendants(matching: .any)["Audiobook position"].firstMatch
+        let scrubbers = app.descendants(matching: .any).matching(identifier: "Audiobook position")
         let progress = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "min left in chapter")).firstMatch
-        XCTAssertTrue(app.buttons["Show audio controls"].waitForExistence(timeout: 10))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.38)).tap()
+        let options = app.buttons["Reader options"]
+        XCTAssertTrue(readingPage.textViews.firstMatch.waitForExistence(timeout: 10))
 
-        func rightLeafBottom() -> CGFloat? {
-            let viewport = app.frame
-            return app.textViews.allElementsBoundByIndex.map(\.frame)
-                .filter { !$0.isEmpty && $0.minX > viewport.midX && $0.maxX <= viewport.maxX }
-                .map(\.maxY).max()
+        let viewport = app.frame
+        let turnZoneWidth: CGFloat = 24
+
+        func paragraphs() -> [ParagraphFrame] {
+            readingPage.textViews.allElementsBoundByIndex.compactMap { textView in
+                guard let value = textView.value as? String, !value.isEmpty else { return nil }
+                let frame = textView.frame
+                guard !frame.isEmpty, frame.minX >= viewport.minX, frame.maxX <= viewport.maxX,
+                      frame.maxX < viewport.midX || frame.minX > viewport.midX else { return nil }
+                return ParagraphFrame(text: value, frame: frame)
+            }
         }
 
+        // A cover or end filler can leave one leaf without text.
+        let initial = paragraphs()
+        let hasLeft = initial.contains { $0.frame.midX < viewport.midX }
+        let hasRight = initial.contains { $0.frame.midX > viewport.midX }
+        if !hasLeft || !hasRight {
+            let edge = app.coordinate(withNormalizedOffset: CGVector(dx: hasLeft ? 0 : 1, dy: 0.38))
+            edge.withOffset(CGVector(dx: (hasLeft ? 1 : -1) * turnZoneWidth / 2, dy: 0)).tap()
+        }
+
+        func settledSpread(expanded: Bool) -> [ParagraphFrame] {
+            // UIKit can expose the incoming text before the page turn finishes.
+            var previous: [ParagraphFrame] = []
+            let settled = NSPredicate { _, _ in
+                guard options.exists == expanded, !expanded || sleep.isHittable else {
+                    previous = []
+                    return false
+                }
+                let current = paragraphs()
+                defer { previous = current }
+                return current == previous
+                    && current.contains { $0.frame.midX < viewport.midX }
+                    && current.contains { $0.frame.midX > viewport.midX }
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], timeout: 8),
+                           .completed, "Both leaves should settle with the \(expanded ? "expanded" : "compact") player")
+            return previous
+        }
+
+        let compactRows = settledSpread(expanded: false)
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
-        let compactBottom = try XCTUnwrap(rightLeafBottom())
         let readingPosition = progress.label
-        let compactControl = app.buttons["Show audio controls"]
-        compactControl.tap()
-        XCTAssertTrue(sleep.waitForExistence(timeout: 5))
-        XCTAssertTrue(scrubber.exists)
+        let columnRight = try XCTUnwrap(compactRows.map(\.frame.maxX).max())
+        let turnZoneStart = viewport.maxX - turnZoneWidth
+        XCTAssertLessThan(columnRight, turnZoneStart, "The demo should leave paper beside the right column")
+        // Tap the paper margin. XCTest exposes the floating chevron even
+        // when the loaded audiobook has yet to play and the chevron is hidden.
+        let paperTap = app.coordinate(withNormalizedOffset: CGVector(
+            dx: ((columnRight + turnZoneStart) / 2 - viewport.minX) / viewport.width, dy: 0.38
+        ))
+        paperTap.tap()
+        let expandedRows = settledSpread(expanded: true)
+        let scrubber = try XCTUnwrap(scrubbers.allElementsBoundByIndex.first(where: \.isHittable))
         let deckTop = scrubber.frame.minY - 8 // The stacked panel's top padding.
-        let expandedBottom = try XCTUnwrap(rightLeafBottom())
+        let expandedBottom = try XCTUnwrap(expandedRows.map(\.frame)
+            .filter { $0.minX > viewport.midX }.map(\.maxY).max())
         capture("duo-expanded-clearance")
         XCTAssertLessThanOrEqual(expandedBottom, deckTop, "Right-leaf text must clear the expanded deck")
-        XCTAssertEqual(expandedBottom, compactBottom, accuracy: 1, "Chrome must preserve the visible text")
+        XCTAssertEqual(expandedRows, compactRows, "Chrome must preserve both leaves' text and frames")
         XCTAssertEqual(progress.label, readingPosition)
-        bodyTap.tap()
-        XCTAssertTrue(sleep.waitForNonExistence(timeout: 5))
-        let restored = NSPredicate { _, _ in
-            guard let bottom = rightLeafBottom() else { return false }
-            return abs(bottom - compactBottom) <= 1
-        }
-        expectation(for: restored, evaluatedWith: app)
-        waitForExpectations(timeout: 5)
+        paperTap.tap()
+        let restoredRows = settledSpread(expanded: false)
+        XCTAssertEqual(restoredRows, compactRows, "Closing the player must preserve both leaves' text and frames")
         XCTAssertEqual(progress.label, readingPosition)
         capture("duo-collapsed-clearance")
+    }
+
+    private struct ParagraphFrame: Equatable {
+        let text: String
+        let frame: CGRect
     }
 
     func testParchmentTitleBarHidesScrolledText() throws {
