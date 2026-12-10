@@ -322,6 +322,7 @@ private struct WindowProbe: UIViewRepresentable {
         private weak var cover: DuoCoverController?
         private weak var observedScene: UIWindowScene?
         private var geometryObservation: NSKeyValueObservation?
+        private var hingeInteraction: UIHingeInteraction?
 
         init(cover: DuoCoverController) {
             self.cover = cover
@@ -329,7 +330,7 @@ private struct WindowProbe: UIViewRepresentable {
             isUserInteractionEnabled = false
             // UIKit delivers the initial state on attachment, even when the
             // hinge has not moved since the app opened on the outer display.
-            addInteraction(UIHingeInteraction { [weak self] _, update in
+            let interaction = UIHingeInteraction { [weak self] _, update in
                 let hinge = update.hinge
                 let angle = hinge.map { Double($0.angle) * 180 / .pi }
                 DuoHingeSnapshot(
@@ -341,7 +342,10 @@ private struct WindowProbe: UIViewRepresentable {
                     guard let self, self.window != nil else { return }
                     self.cover?.hingeChanged(snapshot)
                 }
-            })
+            }
+            interaction.isEnabled = false
+            hingeInteraction = interaction
+            addInteraction(interaction)
         }
 
         required init?(coder: NSCoder) { nil }
@@ -374,6 +378,8 @@ private struct WindowProbe: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            // Re-enabling requests the current state after attachment.
+            hingeInteraction?.isEnabled = window != nil
             observeGeometry()
             publish()
         }
