@@ -90,14 +90,32 @@ class HomeWidgetContinueListeningStore implements ContinueListeningWidgetStore {
 
   @override
   Future<void> saveData<T>(String key, T? value) async {
-    await HomeWidget.saveWidgetData<T>(key, value, deleteFile: false);
+    final saved = await HomeWidget.saveWidgetData<T>(
+      key,
+      value,
+      deleteFile: false,
+    );
+    if (saved != true) {
+      throw PlatformException(
+        code: 'save_failed',
+        message: 'HomeWidget.saveWidgetData returned $saved for key "$key".',
+      );
+    }
   }
 
   @override
   Future<void> updateWidget() async {
-    await HomeWidget.updateWidget(
+    final updated = await HomeWidget.updateWidget(
       androidName: ContinueListeningWidgetKeys.androidProviderName,
     );
+    if (updated != true) {
+      throw PlatformException(
+        code: 'update_failed',
+        message:
+            'HomeWidget.updateWidget returned $updated for '
+            '"${ContinueListeningWidgetKeys.androidProviderName}".',
+      );
+    }
   }
 }
 

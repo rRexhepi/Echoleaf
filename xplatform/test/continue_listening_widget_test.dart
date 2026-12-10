@@ -948,6 +948,123 @@ void main() {
     );
 
     test(
+      'production HomeWidgetContinueListeningStore treats false/null native results as failure and retries the same snapshot',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        const channel = MethodChannel('home_widget');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+        final calls = <MethodCall>[];
+        Object? Function(MethodCall call) responder = (_) => true;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          return responder(call);
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+        final sync = ContinueListeningWidgetSync(
+          isAndroid: true,
+          store: const HomeWidgetContinueListeningStore(),
+        );
+        const snapshot = ContinueListeningWidgetSnapshot(
+          bookId: 'b_native',
+          title: 'Native Commit Book',
+          subtitle: 'Chapter 1',
+          coverPath: null,
+          isPlaying: true,
+        );
+
+        // 1. Native prefs.commit() returns false on a key write: must fail
+        // before updateWidget and NOT record snapshot as synced.
+        responder = (call) {
+          if (call.method == 'saveWidgetData') {
+            final args = Map<String, Object?>.from(call.arguments as Map);
+            if (args['id'] == ContinueListeningWidgetKeys.title) return false;
+            return true;
+          }
+          return true;
+        };
+        await sync.sync(snapshot);
+        expect(
+          calls.where((c) => c.method == 'updateWidget'),
+          isEmpty,
+        );
+
+        // 2. Null return from saveWidgetData also fails safely without updateWidget.
+        calls.clear();
+        responder = (call) => call.method == 'saveWidgetData' ? null : true;
+        await sync.sync(snapshot);
+        expect(
+          calls.where((c) => c.method == 'updateWidget'),
+          isEmpty,
+        );
+
+        // 3. Same snapshot retries cleanly once native returns true (including
+        // nullable cover_path=null without calling getWidgetData).
+        calls.clear();
+        responder = (_) => true;
+        await sync.sync(snapshot);
+        expect(calls.where((c) => c.method == 'getWidgetData'), isEmpty);
+        final savedIds = calls
+            .where((c) => c.method == 'saveWidgetData')
+            .map((c) => Map<String, Object?>.from(c.arguments as Map)['id'])
+            .toList();
+        expect(savedIds, [
+          ContinueListeningWidgetKeys.snapshot,
+          ContinueListeningWidgetKeys.hasBook,
+          ContinueListeningWidgetKeys.bookId,
+          ContinueListeningWidgetKeys.title,
+          ContinueListeningWidgetKeys.subtitle,
+          ContinueListeningWidgetKeys.coverPath,
+          ContinueListeningWidgetKeys.isPlaying,
+        ]);
+        final coverSaveArgs = Map<String, Object?>.from(
+          calls
+                  .where((c) => c.method == 'saveWidgetData')
+                  .firstWhere(
+                    (c) =>
+                        Map<String, Object?>.from(c.arguments as Map)['id'] ==
+                        ContinueListeningWidgetKeys.coverPath,
+                  )
+                  .arguments
+              as Map,
+        );
+        expect(coverSaveArgs.containsKey('data'), isTrue);
+        expect(coverSaveArgs['data'], isNull);
+        final updates = calls.where((c) => c.method == 'updateWidget').toList();
+        expect(updates, hasLength(1));
+        expect(
+          Map<String, Object?>.from(updates.single.arguments as Map)['android'],
+          ContinueListeningWidgetKeys.androidProviderName,
+        );
+
+        // 4. Once truly synced, the same snapshot is deduped.
+        calls.clear();
+        await sync.sync(snapshot);
+        expect(calls, isEmpty);
+
+        // 5. Native updateWidget returning false clears _lastSynced so retrying
+        // the same snapshot publishes and updates once native returns true.
+        const pausedSnapshot = ContinueListeningWidgetSnapshot(
+          bookId: 'b_native',
+          title: 'Native Commit Book',
+          subtitle: 'Chapter 1',
+          coverPath: null,
+          isPlaying: false,
+        );
+        responder = (call) => call.method == 'updateWidget' ? false : true;
+        await sync.sync(pausedSnapshot);
+        expect(calls.where((c) => c.method == 'updateWidget'), hasLength(1));
+
+        calls.clear();
+        responder = (_) => true;
+        await sync.sync(pausedSnapshot);
+        expect(calls.where((c) => c.method == 'updateWidget'), hasLength(1));
+      },
+    );
+
+    test(
       'serializes rapid parallel widget toggle commands so pause and play settle in order',
       () async {
         await _seedBook(
