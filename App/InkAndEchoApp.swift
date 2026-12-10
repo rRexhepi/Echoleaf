@@ -92,6 +92,8 @@ struct InkAndEchoApp: App {
     private var migratedLibrary: some View {
         MigrationGate {
             LibraryView(alignment: alignment, audio: Self.audio)
+                .environment(alignment as AlignmentCoordinator?)
+                .environment(Self.audio)
                 .environment(tipJar)
         }
     }

@@ -227,12 +227,12 @@ extension ReaderView {
             }
             .task(id: slot) {
                 guard slot.duoPreferences == nil else { return }
-                #if targetEnvironment(macCatalyst)
                 if paginationRevision != 0 {
+                    // Ordinary windows use live UIKit sizing while the page
+                    // sequence waits for the resize to settle.
                     do { try await Task.sleep(for: .milliseconds(150)) }
                     catch { return }
                 }
-                #endif
                 guard !Task.isCancelled else { return }
                 updateReaderGeometry(slot)
             }

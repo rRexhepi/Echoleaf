@@ -31,6 +31,32 @@ extension GeometryProxy {
     }
 }
 
+#if !targetEnvironment(macCatalyst)
+@available(iOS 27.1, *)
+struct DuoHingeSnapshot: Sendable {
+    let isAvailable: Bool
+    let isFullyOpen: Bool
+    let suggestsTent: Bool
+    let angle: Double
+}
+
+@available(iOS 27.1, *)
+extension View {
+    func onDuoHingeChange(_ action: @escaping @MainActor @Sendable (DuoHingeSnapshot) -> Void) -> some View {
+        onHingeChange { @Sendable _, context in
+            let hinge = context.hinge
+            let snapshot = DuoHingeSnapshot(
+                isAvailable: hinge != nil,
+                isFullyOpen: hinge?.status == .fullyOpen,
+                suggestsTent: hinge?.status == .closed && (hinge?.angle.degrees ?? 0) > 0,
+                angle: hinge?.angle.degrees ?? 180
+            )
+            DispatchQueue.main.async { action(snapshot) }
+        }
+    }
+}
+#endif
+
 enum ReaderDisplayArea: Equatable {
     case ordinary, inner, possibleOuter
 
@@ -209,6 +235,7 @@ struct ReaderBedsideOverlay: View {
     @Environment(AudioCoordinator.self) private var audio
     #if !targetEnvironment(macCatalyst)
     @State private var chapters: [AudiobookChapters.Chapter] = []
+    @State private var audioSecond: TimeInterval = 0
     #endif
 
     var body: some View {
@@ -234,6 +261,11 @@ struct ReaderBedsideOverlay: View {
         .background(palette.paper.ignoresSafeArea())
         .accessibilityAddTraits(.isModal)
         #if !targetEnvironment(macCatalyst)
+        .background {
+            AudioTimeWatcher(engine: audio.engine, samplesAudibleSeconds: true) {
+                audioSecond = audio.engine.audibleTime.rounded(.down)
+            }
+        }
         .task(id: chapterSource) {
             chapters = []
             guard let source = chapterSource else { return }
@@ -246,7 +278,7 @@ struct ReaderBedsideOverlay: View {
 
     private func currentChapter(_ word: WordAnchor?) -> (title: String?, progress: Double?) {
         #if !targetEnvironment(macCatalyst)
-        let time = audio.engine.audibleTime
+        let time = audioSecond
         if let index = chapters.lastIndex(where: { $0.startSeconds <= time }) {
             let start = chapters[index].startSeconds
             let end = chapters.indices.contains(index + 1) ? chapters[index + 1].startSeconds : audio.engine.duration
@@ -335,12 +367,8 @@ struct ReaderTentObserver: View {
     @ViewBuilder
     private var realHingeObservation: some View {
         if #available(iOS 27.1, *) {
-            Color.clear.onHingeChange { _, context in
-                guard let hinge = context.hinge else {
-                    hingeSuggestsTent = false
-                    return
-                }
-                hingeSuggestsTent = hinge.status == .closed && hinge.angle.degrees > 0
+            Color.clear.onDuoHingeChange { hinge in
+                hingeSuggestsTent = hinge.suggestsTent
             }
         }
     }
@@ -421,8 +449,8 @@ struct ReaderHingeRibbon: View {
     @ViewBuilder
     private var realHingeObservation: some View {
         if #available(iOS 27.1, *) {
-            Color.clear.onHingeChange { _, context in
-                updateAngle(context.hinge?.angle.degrees ?? 180)
+            Color.clear.onDuoHingeChange { hinge in
+                updateAngle(hinge.angle)
             }
         }
     }

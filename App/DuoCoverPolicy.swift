@@ -53,4 +53,16 @@ struct DuoCoverPolicy: Equatable {
     }
 
     var mustTurnOff: Bool { powerRestriction != nil || authorization != .authorized }
+
+    func unavailableReason(cameraFailed: Bool) -> String? {
+        if powerRestriction == .lowPower { return "Unavailable in Low Power Mode." }
+        if powerRestriction == .thermal { return "Unavailable until the phone cools down." }
+        if authorization == .denied { return "Allow camera access in iOS Settings to show the cover." }
+        if authorization == .restricted { return "Camera access is restricted on this iPhone." }
+        if !isFullScreenOnOpenDuo { return "Open Echoleaf full screen on the inner display to show the cover." }
+        if !hasBook { return "Open a book to show its cover." }
+        if systemRejectedAccessory { return "The outside screen is temporarily unavailable." }
+        if cameraFailed { return "The camera is temporarily unavailable. Echoleaf will try again." }
+        return nil
+    }
 }

@@ -1,5 +1,7 @@
 import Foundation
 import SwiftData
+import SwiftUI
+import UIKit
 import XCTest
 import InkAndEchoCore
 @testable import InkAndEcho
@@ -296,6 +298,20 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(resolve(later, in: &continuity)?.placesPageOnRight, false)
     }
 
+    func testFoldingKeepsTheDisplayedManualAnchorWithoutSamplingNarration() throws {
+        var continuity = ReaderDuoContinuity()
+        _ = try observe(.inner, in: &continuity, spread: true)
+        let outer = try observe(.possibleOuter, in: &continuity)
+        let position = continuity.resolvePosition(
+            for: outer, didRestoreProgress: true, reading: manual,
+            narration: { XCTFail("Folding must preserve the displayed word"); return self.narrated },
+            pageIndex: { $0 == self.manual ? 3 : nil }
+        )
+        XCTAssertEqual(position?.anchor, manual)
+        XCTAssertEqual(position?.page, 3)
+        XCTAssertEqual(position?.placesPageOnRight, false)
+    }
+
     func testDuoNavigationWhileSinglePageCancelsDeferredRightPagePlacement() throws {
         var continuity = ReaderDuoContinuity()
         _ = try observe(.possibleOuter, in: &continuity)
@@ -529,13 +545,19 @@ final class ReadingProgressTests: XCTestCase {
                     XCTAssertEqual(current.engine.state, .ready)
                     XCTAssertEqual(current.engine.currentTime, 25 - AudioEngine.smartRewindSeconds)
                 }
-                current.resumePlaybackForShortcut(for: book)
+                let router = ResumeCurrentBookRouter()
+                router.request()
+                var opened: Book?
+                XCTAssertTrue(router.handleActiveScene(audio: current, lastBook: { book }, open: { opened = $0 }))
+                XCTAssertEqual(opened?.id, book.id)
+                XCTAssertFalse(router.isPending)
                 XCTAssertTrue(current.isLoaded(book))
                 XCTAssertEqual(current.engine.state, .playing)
                 XCTAssertEqual(current.engine.currentTime, 25)
 
                 current.engine.seek(to: 31)
-                current.resumePlaybackForShortcut(for: book)
+                router.request()
+                XCTAssertTrue(router.handleActiveScene(audio: current, lastBook: { book }, open: { opened = $0 }))
                 XCTAssertEqual(current.engine.state, .playing)
                 XCTAssertEqual(current.engine.currentTime, 31)
             }
@@ -560,6 +582,108 @@ final class ReadingProgressTests: XCTestCase {
             current.resumePlaybackForShortcut(for: book)
             XCTAssertEqual(current.engine.state, .ready)
             XCTAssertEqual(current.engine.currentTime, book.progress?.savedAudioSeconds)
+        }
+    }
+
+    func testOrdinaryLaunchDiscardsPlaybackBeforeALaterShortcutOpensTheBook() throws {
+        try withShortcutAudioFixture { book, defaults in
+            do {
+                let previous = AudioCoordinator(playbackDefaults: defaults)
+                XCTAssertTrue(previous.switchTo(book: book))
+                previous.engine.seek(to: 25)
+                try previous.engine.play()
+            }
+            let current = AudioCoordinator(playbackDefaults: defaults)
+            defer { current.unload() }
+            let router = ResumeCurrentBookRouter()
+            XCTAssertFalse(router.handleActiveScene(audio: current, lastBook: { book }) { _ in
+                XCTFail("No shortcut pending")
+            })
+            XCTAssertTrue(current.present(book: book, backgroundMode: false))
+            XCTAssertEqual(current.engine.state, .ready)
+
+            router.request()
+            var opened: Book?
+            XCTAssertTrue(router.handleActiveScene(audio: current, lastBook: { book }, open: { opened = $0 }))
+            XCTAssertEqual(opened?.id, book.id)
+            XCTAssertEqual(current.engine.state, .ready)
+        }
+    }
+
+    func testResumeIntentLeavesItsRequestForTheActiveScene() async throws {
+        let router = ResumeCurrentBookRouter.shared
+        let audio = AudioCoordinator(playbackDefaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
+        defer { _ = router.handleActiveScene(audio: audio, lastBook: { nil }, open: { _ in }) }
+        _ = try await ResumeCurrentBookIntent().perform()
+        XCTAssertTrue(router.isPending)
+        XCTAssertTrue(router.handleActiveScene(audio: audio, lastBook: { nil }) { _ in XCTFail("No saved book") })
+        XCTAssertFalse(router.isPending)
+    }
+
+    func testLegacyPagerReplaysTheLatestJumpAfterCompletedAndCancelledGestures() async {
+        for completed in [true, false] {
+            var index = 0
+            let pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))
+            let coordinator = pager.makeCoordinator()
+            let controller = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal)
+            let firstPage = testPage(0)
+            controller.setViewControllers([firstPage], direction: .forward, animated: false)
+            let nextPage = testPage(1)
+            coordinator.pageViewController(controller, willTransitionTo: [nextPage])
+            index = 2
+            coordinator.deferUpdate(pager)
+            index = 4
+            coordinator.deferUpdate(pager)
+            if completed { controller.setViewControllers([nextPage], direction: .forward, animated: false) }
+            coordinator.pageViewController(
+                controller, didFinishAnimating: true, previousViewControllers: [firstPage],
+                transitionCompleted: completed
+            )
+            await nextMainQueueTurn()
+            XCTAssertEqual(index, 4)
+            XCTAssertEqual((controller.viewControllers?.first as? IndexedHostingController)?.pageIndex, 4)
+            XCTAssertNil(coordinator.pendingParent)
+            XCTAssertFalse(coordinator.isUserTransitioning)
+        }
+    }
+
+    func testProgrammaticPagerCompletionReleasesTurnAndReconcilesTheLatestJump() async {
+        for finished in [true, false] {
+            var index = 1
+            var turnActivity: [Bool] = []
+            var pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))
+            pager.turnActivityChanged = { turnActivity.append($0) }
+            let coordinator = pager.makeCoordinator()
+            let controller = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal)
+            controller.setViewControllers([testPage(1)], direction: .forward, animated: false)
+            let completion = coordinator.beginProgrammaticTurn(on: controller)
+            index = 3
+            coordinator.deferUpdate(pager)
+            XCTAssertTrue(coordinator.isProgrammaticTurnInFlight)
+            completion(finished)
+            await nextMainQueueTurn()
+            XCTAssertEqual((controller.viewControllers?.first as? IndexedHostingController)?.pageIndex, 3)
+            XCTAssertFalse(coordinator.isProgrammaticTurnInFlight)
+            XCTAssertNil(coordinator.pendingParent)
+            XCTAssertEqual(turnActivity, [true, false])
+        }
+    }
+
+    private func makeTestPager(index: Binding<Int>) -> PageCurlReaderContainer {
+        PageCurlReaderContainer(
+            totalPages: 5, currentIndex: index, useSpread: false, paperColor: .white,
+            pageBuilder: { _ in AnyView(Color.white) }, fillerBuilder: { _ in AnyView(Color.white) },
+            flipController: .constant(nil)
+        )
+    }
+
+    private func testPage(_ index: Int) -> IndexedHostingController {
+        IndexedHostingController(pageIndex: index, rootView: AnyView(Color.white), paperColor: .white)
+    }
+
+    private func nextMainQueueTurn() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
         }
     }
 

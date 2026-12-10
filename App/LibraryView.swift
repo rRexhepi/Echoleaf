@@ -83,23 +83,6 @@ struct LibraryView: View {
                     AlignmentProgressView(alignment: alignment, palette: alignmentPalette)
                 }
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if !alignment.showsProgress, scenePhase == .active, let notice = alignment.backupNotice ?? alignment.notice {
-                    AlignmentResultBanner(notice: notice, palette: alignmentPalette, isBackup: alignment.backupNotice?.id == notice.id) {
-                        alignment.dismissNotice(notice.id)
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity)
-                    .padding(alignmentBannerInsets)
-                    .onAppear {
-                        guard announcedAlignmentNotice != notice.id else { return }
-                        announcedAlignmentNotice = notice.id
-                        AccessibilityNotification.Announcement(
-                            "\(notice.bookTitle). \(notice.message)"
-                        ).post()
-                    }
-                }
-            }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 if phase != .active { audio.checkpointPlayingProgress() }
                 alignment.setSceneActive(phase == .active, modelContext: modelContext)
@@ -124,6 +107,8 @@ struct LibraryView: View {
                 if phase == .active {
                     hasBeenActive = true
                 } else if phase == .background, hasBeenActive {
+                    // The initial restore task can be cancelled by a fast
+                    // departure before it gets its turn on the main queue.
                     audio.discardLaunchPlayback()
                     #if os(iOS) && !targetEnvironment(macCatalyst)
                     didEnterBackground = true
@@ -285,6 +270,7 @@ struct LibraryView: View {
     private var rootLayout: some View {
         NavigationStack {
             libraryGrid
+                .safeAreaInset(edge: .top, spacing: 0) { alignmentBanner }
                 .navigationTitle("Library")
                 .appNavigationBar(theme)
                 .navigationBarTitleDisplayMode(libraryTitleDisplayMode)
@@ -301,6 +287,26 @@ struct LibraryView: View {
         .tint(theme.accent)
         .environment(audio)
         .environment(\.libraryPresentationActive, !canUseLibraryCommands)
+    }
+
+    @ViewBuilder
+    private var alignmentBanner: some View {
+        if selectedBook == nil, !alignment.showsProgress, scenePhase == .active,
+           let notice = alignment.backupNotice ?? alignment.notice {
+            AlignmentResultBanner(notice: notice, palette: alignmentPalette, isBackup: alignment.backupNotice?.id == notice.id) {
+                alignment.dismissNotice(notice.id)
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity)
+            .padding(alignmentBannerInsets)
+            .onAppear {
+                guard announcedAlignmentNotice != notice.id else { return }
+                announcedAlignmentNotice = notice.id
+                AccessibilityNotification.Announcement(
+                    "\(notice.bookTitle). \(notice.message)"
+                ).post()
+            }
+        }
     }
 
     @ToolbarContentBuilder
@@ -851,15 +857,13 @@ struct LibraryView: View {
     }
 
     private func resumeLastBookIfRequested() -> Bool {
-        guard resumeBookRouter.consume() else { return false }
+        guard resumeBookRouter.handleActiveScene(audio: audio, lastBook: { lastOpenedBook }, open: { book in
+            if selectedBook?.id != book.id { selectedBook = book }
+        }) else { return false }
         didRestoreInitialBook = true
         #if os(iOS) && !targetEnvironment(macCatalyst)
         didEnterBackground = false
         #endif
-        if let book = lastOpenedBook {
-            audio.resumePlaybackForShortcut(for: book)
-            if selectedBook?.id != book.id { selectedBook = book }
-        }
         return true
     }
 

@@ -32,6 +32,24 @@ final class DuoCoverPolicyTests: XCTestCase {
         }
     }
 
+    func testTemporaryUnavailabilityExplainsSuspensionWithoutRevokingOptIn() {
+        var policy = eligiblePolicy
+        policy.authorization = .authorized
+        XCTAssertNotNil(policy.unavailableReason(cameraFailed: true))
+        policy.systemRejectedAccessory = true
+        XCTAssertNotNil(policy.unavailableReason(cameraFailed: false))
+        XCTAssertFalse(policy.shouldCapture(isEnabled: true))
+        XCTAssertFalse(policy.mustTurnOff)
+
+        policy.systemRejectedAccessory = false
+        policy.isFullScreenOnOpenDuo = false
+        XCTAssertNotNil(policy.unavailableReason(cameraFailed: false))
+        XCTAssertFalse(policy.shouldCapture(isEnabled: true))
+        policy.isFullScreenOnOpenDuo = true
+        XCTAssertTrue(policy.shouldCapture(isEnabled: true))
+        XCTAssertNil(policy.unavailableReason(cameraFailed: false))
+    }
+
     func testBackgroundFoldingAndBookDeletionSuspendCaptureAndBlockPermission() {
         let unavailableWindows = [
             DuoCoverPolicy(isFullScreenOnOpenDuo: true, isSceneActive: false, hasBook: true),

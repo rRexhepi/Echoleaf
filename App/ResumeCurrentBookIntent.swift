@@ -1,4 +1,5 @@
 import AppIntents
+import InkAndEchoCore
 import Observation
 
 struct ResumeCurrentBookIntent: AppIntent {
@@ -40,13 +41,18 @@ final class ResumeCurrentBookRouter {
     static let shared = ResumeCurrentBookRouter()
     private(set) var isPending = false
 
-    private init() {}
-
     func request() { isPending = true }
 
-    func consume() -> Bool {
+    /// The first active-scene restore owns the saved launch playback state.
+    /// Warm shortcuts still navigate and leave the live transport alone.
+    func handleActiveScene(audio: AudioCoordinator, lastBook: () -> Book?, open: (Book) -> Void) -> Bool {
+        defer { audio.discardLaunchPlayback() }
         guard isPending else { return false }
         isPending = false
+        if let book = lastBook() {
+            audio.resumePlaybackForShortcut(for: book)
+            open(book)
+        }
         return true
     }
 }

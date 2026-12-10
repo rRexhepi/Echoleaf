@@ -267,8 +267,8 @@ final class AudioCoordinator {
         try? engine.play()
     }
 
-    /// After the app has been backgrounded, its live transport is the source
-    /// of truth even if the only action since launch was to load a book.
+    /// Once the first active-scene restore has run, the live transport owns
+    /// playback even if the only action since launch was to load a book.
     func discardLaunchPlayback() { launchPlayingBookID = nil }
 
     /// Drop the current audio (e.g. the playing book was deleted, or its

@@ -202,6 +202,10 @@ struct ReaderView: View {
     /// `selectedSegmentID → currentPageIndex = 0` reset so the restored
     /// page index survives the chapter assignment.
     @State var isRestoringProgress: Bool = false
+    private struct ChapterSelection: Equatable {
+        let segmentID: String?
+        let restoring: Bool
+    }
 
     /// Chapter page counts under the committed geometry and typography.
     @State var flatPageBoundaries: [(segmentID: String, count: Int)] = []
@@ -364,7 +368,13 @@ struct ReaderView: View {
         .onChange(of: persistedTextPosition) { _, _ in
             restoreChangedTextPosition()
         }
-        .onChange(of: selectedSegmentID) { _, _ in
+        .onChange(of: ChapterSelection(segmentID: selectedSegmentID, restoring: isRestoringProgress)) { before, after in
+            guard before.segmentID != after.segmentID else {
+                // Two reflows can return to the original chapter before
+                // SwiftUI observes either selection. Still consume the token.
+                if after.restoring { isRestoringProgress = false }
+                return
+            }
             if readingAnchor?.segmentID != selectedSegmentID {
                 cancelDuoUnfold()
                 readingAnchor = nil
@@ -375,7 +385,7 @@ struct ReaderView: View {
             // forever (permanently disabling narration-follow) and chapter
             // picks kept the previous chapter's page index, landing the
             // reader mid-chapter and persisting that corrupted position.
-            if isRestoringProgress {
+            if after.restoring {
                 // Restore / narration-follow / cross-chapter curl set the
                 // index deliberately; consume the token and keep it.
                 isRestoringProgress = false
@@ -1219,6 +1229,12 @@ struct ReaderView: View {
         _ = annotationRevision
         let items = sortedAnnotationsForSidebar(kind: kind)
         let byChapter = Dictionary(grouping: items) { $0.paragraphLocation?.segmentID }
+            .mapValues { chapter in
+                chapter.sorted {
+                    ($0.paragraphLocation?.paragraphIndex ?? 0, $0.wordLocation?.wordIndex ?? 0)
+                        < ($1.paragraphLocation?.paragraphIndex ?? 0, $1.wordLocation?.wordIndex ?? 0)
+                }
+            }
         return Group {
             if items.isEmpty {
                 emptySidebarState(icon: emptyIcon, text: emptyText)
@@ -1226,10 +1242,14 @@ struct ReaderView: View {
                 ReaderFollowingSidebar(
                     bookID: book.id, tracker: activeWordTracker, selection: nil as UUID?,
                     narratedTarget: { word -> UUID? in
-                        guard let paragraph = readerChapters[word.segmentId]?.paragraphIndex(for: word.wordIndex) else { return nil }
+                        guard let chapter = readerChapters[word.segmentId],
+                              let paragraph = chapter.paragraphIndex(for: word.wordIndex) else { return nil }
                         guard let matches = byChapter[word.segmentId] else { return nil }
-                        return (matches.last { ($0.paragraphLocation?.paragraphIndex ?? 0) <= paragraph }
-                            ?? matches.first)?.id
+                        let wordInParagraph = word.wordIndex - chapter.paragraphStarts[paragraph]
+                        return matches.last {
+                            ($0.paragraphLocation?.paragraphIndex ?? 0, $0.wordLocation?.wordIndex ?? 0)
+                                <= (paragraph, wordInParagraph)
+                        }?.id
                     }
                 ) { narrated in
                     LazyVStack(alignment: .leading, spacing: 2) {
@@ -3175,12 +3195,14 @@ enum ReaderBedsidePresentation {
     case tent
 }
 
-private struct AudioTimeWatcher: View {
+struct AudioTimeWatcher: View {
     let engine: AudioEngine
+    var samplesAudibleSeconds = false
     let onTick: () -> Void
 
     var body: some View {
-        Color.clear.onChange(of: engine.currentTime) { _, _ in onTick() }
+        let time = samplesAudibleSeconds ? engine.audibleTime.rounded(.down) : engine.currentTime
+        Color.clear.onChange(of: time, initial: samplesAudibleSeconds) { _, _ in onTick() }
     }
 }
 

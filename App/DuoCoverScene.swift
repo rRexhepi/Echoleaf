@@ -35,18 +35,19 @@ private struct DuoCoverSceneContent<Content: View>: View {
             .environment(cover)
             .background { WindowProbe(cover: cover).allowsHitTesting(false) }
             .onChange(of: books.first, initial: true) { _, book in cover.setBook(book) }
-            .onHingeChange { @Sendable _, context in
-                let fullyOpen = context.hinge?.status == .fullyOpen
-                Task { @MainActor in cover.hingeChanged(fullyOpen: fullyOpen) }
-            }
+            .onDuoHingeChange { cover.hingeChanged($0) }
             .onChange(of: scenePhase, initial: true) { _, phase in cover.scenePhaseChanged(phase) }
+            .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)
+                .receive(on: DispatchQueue.main)) { notification in
+                    cover.sceneActivationChanged(notification, phase: .active)
+                }
             .onReceive(NotificationCenter.default.publisher(for: UIScene.willDeactivateNotification)
                 .receive(on: DispatchQueue.main)) { notification in
-                    cover.sceneLostFocus(notification, phase: .inactive)
+                    cover.sceneActivationChanged(notification, phase: .inactive)
                 }
             .onReceive(NotificationCenter.default.publisher(for: UIScene.didEnterBackgroundNotification)
                 .receive(on: DispatchQueue.main)) { notification in
-                    cover.sceneLostFocus(notification, phase: .background)
+                    cover.sceneActivationChanged(notification, phase: .background)
                 }
             .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
                 .receive(on: DispatchQueue.main)) { _ in cover.refresh() }
@@ -54,16 +55,20 @@ private struct DuoCoverSceneContent<Content: View>: View {
                 .receive(on: DispatchQueue.main)) { _ in cover.refresh() }
             .onDisappear { cover.detach() }
             .sceneAccessory {
-                CameraCaptureAccessory(isEnabled: Binding(
-                    get: { cover.presentsAccessory },
-                    set: { if !$0 { cover.setEnabled(false) } }
-                )) {
-                    if let book = cover.book {
-                        DuoBookCover(book: book)
+                ForEach(cover.accessoryRegistrations, id: \.self) { registration in
+                    CameraCaptureAccessory(isEnabled: Binding(
+                        get: { cover.accessoryRegistrations.contains(registration) },
+                        set: { @Sendable enabled in
+                            Task { @MainActor in cover.accessoryEnabledChanged(enabled, registration: registration) }
+                        }
+                    )) {
+                        if let book = cover.book {
+                            DuoBookCover(book: book)
+                        }
                     }
-                }
-                .onAvailabilityChange { @Sendable available in
-                    Task { @MainActor in cover.accessoryAvailabilityChanged(available) }
+                    .onAvailabilityChange { @Sendable available in
+                        Task { @MainActor in cover.accessoryAvailabilityChanged(available, registration: registration) }
+                    }
                 }
             }
     }
@@ -77,18 +82,23 @@ final class DuoCoverController {
     private(set) var isEnabled = UserDefaults.standard.bool(forKey: preferenceKey)
     private(set) var book: Book?
     private(set) var cameraFailed = false
+    private(set) var hasObservedHinge = false
+    private var accessoryRegistration: UUID?
 
     @ObservationIgnored private let camera = DuoCoverCamera()
     @ObservationIgnored private weak var probe: WindowProbe.ProbeView?
     @ObservationIgnored private var currentRun: UUID?
     @ObservationIgnored private var confirmedAvailability = false
     @ObservationIgnored private var confirmationTask: Task<Void, Never>?
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private var didRetryCamera = false
     @ObservationIgnored private var scenePhase = ScenePhase.inactive
     @ObservationIgnored private var fullyOpen = false
     private var permissionRequest: UUID?
     private var enableAfterAuthorization = false
 
-    var presentsAccessory: Bool { policy.shouldCapture(isEnabled: isEnabled) }
+    var accessoryRegistrations: [UUID] { accessoryRegistration.map { [$0] } ?? [] }
+    var showsSettingsSection: Bool { hasObservedHinge && WindowProbe.ProbeView.hasCameraHardware }
     var isRequestingPermission: Bool { permissionRequest != nil || enableAfterAuthorization }
 
     func setBook(_ book: Book?) {
@@ -97,8 +107,18 @@ final class DuoCoverController {
     }
 
     fileprivate func setProbe(_ probe: WindowProbe.ProbeView) {
-        self.probe = probe
+        if probe.window != nil {
+            self.probe = probe
+        } else if self.probe === probe {
+            self.probe = nil
+        } else {
+            return
+        }
         refresh()
+    }
+
+    fileprivate func geometryChanged(_ probe: WindowProbe.ProbeView) {
+        if self.probe === probe { refresh() }
     }
 
     func detach() {
@@ -108,9 +128,10 @@ final class DuoCoverController {
         refresh()
     }
 
-    func hingeChanged(fullyOpen: Bool) {
-        guard self.fullyOpen != fullyOpen else { return }
-        self.fullyOpen = fullyOpen
+    func hingeChanged(_ hinge: DuoHingeSnapshot) {
+        if hinge.isAvailable && !hasObservedHinge { hasObservedHinge = true }
+        guard fullyOpen != hinge.isFullyOpen else { return }
+        fullyOpen = hinge.isFullyOpen
         refresh()
     }
 
@@ -119,7 +140,7 @@ final class DuoCoverController {
         refresh()
     }
 
-    func sceneLostFocus(_ notification: Notification, phase: ScenePhase) {
+    func sceneActivationChanged(_ notification: Notification, phase: ScenePhase) {
         guard let scene = notification.object as? UIWindowScene, scene === probe?.window?.windowScene else { return }
         scenePhaseChanged(phase)
     }
@@ -140,15 +161,20 @@ final class DuoCoverController {
 
         if !nextPolicy.isSceneActive || !nextPolicy.isFullScreenOnOpenDuo {
             nextPolicy.systemRejectedAccessory = false
+            resetCameraRecovery()
         }
         if policy != nextPolicy { policy = nextPolicy }
         // The permission alert may briefly deactivate the scene. It can finish
         // there, but an enable request never survives leaving the eligible window.
-        if !policy.showsSetting || !policy.hasBook || policy.powerRestriction != nil || scenePhase == .background {
+        if !policy.showsSetting || !policy.hasBook || policy.powerRestriction != nil || scenePhase == .background
+            || policy.authorization == .denied || policy.authorization == .restricted {
             permissionRequest = nil
             enableAfterAuthorization = false
         }
-        if isEnabled && policy.mustTurnOff { storeEnabled(false) }
+        if isEnabled && policy.mustTurnOff {
+            storeEnabled(false)
+            resetCameraRecovery()
+        }
         if enableAfterAuthorization && policy.isSceneActive {
             enableAfterAuthorization = false
             if policy.enableAction == .enable { storeEnabled(true) }
@@ -160,6 +186,8 @@ final class DuoCoverController {
         if !enabled {
             permissionRequest = nil
             enableAfterAuthorization = false
+            policy.systemRejectedAccessory = false
+            resetCameraRecovery()
             storeEnabled(false)
             updateCapture()
             return
@@ -170,7 +198,7 @@ final class DuoCoverController {
         switch policy.enableAction {
         case .ignore: break
         case .enable:
-            cameraFailed = false
+            resetCameraRecovery()
             storeEnabled(true)
             updateCapture()
         case .requestPermission:
@@ -187,16 +215,21 @@ final class DuoCoverController {
         }
     }
 
-    func accessoryAvailabilityChanged(_ available: Bool) {
-        guard currentRun != nil else { return }
+    func accessoryAvailabilityChanged(_ available: Bool, registration: UUID) {
+        guard accessoryRegistration == registration else { return }
+        refresh()
+        guard accessoryRegistration == registration else { return }
         if available {
             confirmedAvailability = true
             confirmationTask?.cancel()
             confirmationTask = nil
-        } else if confirmedAvailability {
-            refresh()
-            if currentRun != nil { rejectAccessory() }
-        }
+        } else if confirmedAvailability { rejectAccessory() }
+    }
+
+    func accessoryEnabledChanged(_ enabled: Bool, registration: UUID) {
+        guard !enabled, accessoryRegistration == registration else { return }
+        refresh()
+        if accessoryRegistration == registration { rejectAccessory() }
     }
 
     private func storeEnabled(_ enabled: Bool) {
@@ -206,14 +239,8 @@ final class DuoCoverController {
     }
 
     private func updateCapture() {
-        guard presentsAccessory else {
-            if currentRun != nil {
-                currentRun = nil
-                confirmedAvailability = false
-                confirmationTask?.cancel()
-                confirmationTask = nil
-                camera.stop()
-            }
+        guard !cameraFailed, policy.shouldCapture(isEnabled: isEnabled) else {
+            stopCapture()
             return
         }
         guard currentRun == nil else { return }
@@ -228,26 +255,55 @@ final class DuoCoverController {
 
     private func captureStarted(_ started: Bool, run: UUID) {
         guard currentRun == run else { return }
+        refresh()
+        guard currentRun == run else { return }
         guard started else { captureFailed(run); return }
-        guard !confirmedAvailability else { return }
+        accessoryRegistration = run
         confirmationTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled, let self, self.currentRun == run else { return }
-            self.rejectAccessory()
+            self.refresh()
+            if self.currentRun == run && !self.confirmedAvailability { self.rejectAccessory() }
         }
     }
 
     private func captureFailed(_ run: UUID) {
         guard currentRun == run else { return }
-        cameraFailed = true
-        storeEnabled(false)
         refresh()
+        guard currentRun == run else { return }
+        cameraFailed = true
+        stopCapture()
+        guard !didRetryCamera else { return }
+        didRetryCamera = true
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, let self else { return }
+            self.retryTask = nil
+            self.cameraFailed = false
+            self.refresh()
+        }
     }
 
     private func rejectAccessory() {
         policy.systemRejectedAccessory = true
-        storeEnabled(false)
-        updateCapture()
+        stopCapture()
+    }
+
+    private func resetCameraRecovery() {
+        retryTask?.cancel()
+        retryTask = nil
+        didRetryCamera = false
+        if cameraFailed { cameraFailed = false }
+    }
+
+    private func stopCapture() {
+        guard currentRun != nil else { return }
+        currentRun = nil
+        accessoryRegistration = nil
+        confirmedAvailability = false
+        confirmationTask?.cancel()
+        confirmationTask = nil
+        camera.stop()
     }
 }
 
@@ -260,6 +316,8 @@ private struct WindowProbe: UIViewRepresentable {
 
     final class ProbeView: UIView {
         private weak var cover: DuoCoverController?
+        private weak var observedScene: UIWindowScene?
+        private var geometryObservation: NSKeyValueObservation?
 
         init(cover: DuoCoverController) {
             self.cover = cover
@@ -269,7 +327,7 @@ private struct WindowProbe: UIViewRepresentable {
 
         required init?(coder: NSCoder) { nil }
 
-        private static var hasCameraHardware: Bool {
+        static var hasCameraHardware: Bool {
             #if targetEnvironment(simulator)
             return false
             #else
@@ -285,17 +343,39 @@ private struct WindowProbe: UIViewRepresentable {
             let windowFrame = window.convert(window.bounds, to: screenSpace)
             // One screen pixel tolerates rounding during coordinate conversion.
             let bounds = screenSpace.bounds.insetBy(dx: 1 / scene.screen.scale, dy: 1 / scene.screen.scale)
-            return windowFrame.contains(bounds)
+            guard windowFrame.contains(bounds) else { return false }
+            // Also reject a compatibility resize whose logical screen now
+            // matches the window but retains the physical panel's extent.
+            let nativeBounds = scene.screen.nativeBounds
+            let nativeFrame = window.convert(window.bounds, to: scene.screen.fixedCoordinateSpace)
+            let scale = scene.screen.nativeScale
+            return nativeFrame.width * scale >= nativeBounds.width - 1
+                && nativeFrame.height * scale >= nativeBounds.height - 1
         }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            observeGeometry()
             publish()
         }
 
         override func layoutSubviews() {
             super.layoutSubviews()
+            observeGeometry()
             publish()
+        }
+
+        private func observeGeometry() {
+            let scene = window?.windowScene
+            guard observedScene !== scene else { return }
+            observedScene = scene
+            geometryObservation?.invalidate()
+            geometryObservation = scene?.observe(\.effectiveGeometry) { @Sendable [weak self] _, _ in
+                DispatchQueue.main.async {
+                    guard let self, self.window?.windowScene === self.observedScene else { return }
+                    self.cover?.geometryChanged(self)
+                }
+            }
         }
 
         private func publish() {
