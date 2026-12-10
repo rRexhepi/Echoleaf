@@ -157,6 +157,8 @@ Future<T?> showAppModalBottomSheet<T>({
 /// Anchors below a horizontal half-opened fold (tabletop), avoids straddling a
 /// flat vertical fold on unfolded foldables, and caps wide dialog width while
 /// preserving standard desktop/phone sizing and Back/pop behavior.
+/// Set [allowKeyboardPaneFallback] for text-entry dialogs that may need a
+/// larger pane to fit the editor and keyboard.
 Future<T?> showAppDialog<T>({
   required BuildContext context,
   required WidgetBuilder builder,
@@ -168,6 +170,7 @@ Future<T?> showAppDialog<T>({
   RouteSettings? routeSettings,
   Offset? anchorPoint,
   bool preferBottomOnHorizontalFold = true,
+  bool allowKeyboardPaneFallback = false,
   double? maxWidth = kAppModalDialogMaxWidth,
   TraversalEdgeBehavior? traversalEdgeBehavior,
   bool fullscreenDialog = false,
@@ -211,6 +214,7 @@ Future<T?> showAppDialog<T>({
       settings: routeSettings,
       themes: themes,
       anchorPoint: resolvedAnchor,
+      allowKeyboardPaneFallback: allowKeyboardPaneFallback,
       traversalEdgeBehavior:
           traversalEdgeBehavior ?? TraversalEdgeBehavior.closedLoop,
       requestFocus: requestFocus,
@@ -434,9 +438,12 @@ class _FoldSafeModalBottomSheetRoute<T> extends ModalBottomSheetRoute<T> {
 }
 
 class _FoldSafeDialogRoute<T> extends DialogRoute<T> {
+  final bool allowKeyboardPaneFallback;
+
   _FoldSafeDialogRoute({
     required super.context,
     required super.builder,
+    required this.allowKeyboardPaneFallback,
     super.themes,
     super.barrierColor = Colors.black54,
     super.barrierDismissible = true,
@@ -458,6 +465,7 @@ class _FoldSafeDialogRoute<T> extends DialogRoute<T> {
   ) {
     return _FlatFoldModalSubScreen(
       anchorPoint: anchorPoint,
+      allowKeyboardPaneFallback: allowKeyboardPaneFallback,
       child: super.buildPage(context, animation, secondaryAnimation),
     );
   }
@@ -491,15 +499,6 @@ class _FoldSafeRawDialogRoute<T> extends RawDialogRoute<T> {
   }
 }
 
-/// Constrains a modal page to a single fold-safe pane when:
-/// - a flat zero-width fold is present (which Flutter's
-///   [DisplayFeatureSubScreen] does not split automatically), or
-/// - a half-opened fold / physical hinge creates a preferred sub-screen that is
-///   too cramped (e.g. an off-center tabletop hinge leaving only 110 dp above)
-///   while a viable fold-safe alternate pane exists.
-///
-/// Always keeps the same wrapper shape so stateful modal descendants (typed
-/// text, selection, focus, scroll) never remount across posture or IME changes.
 class _AppModalSubScreenScope extends InheritedWidget {
   final Rect? subScreen;
 
@@ -519,12 +518,16 @@ class _AppModalSubScreenScope extends InheritedWidget {
       subScreen != oldWidget.subScreen;
 }
 
+/// Handles flat zero-width folds and allows opted-in text-entry dialogs to
+/// choose a viable alternate pane on half-opened folds or physical hinges.
 class _FlatFoldModalSubScreen extends StatelessWidget {
   final Offset? anchorPoint;
+  final bool allowKeyboardPaneFallback;
   final Widget child;
 
   const _FlatFoldModalSubScreen({
     required this.anchorPoint,
+    this.allowKeyboardPaneFallback = false,
     required this.child,
   });
 
@@ -540,7 +543,11 @@ class _FlatFoldModalSubScreen extends StatelessWidget {
               ));
     final overridePane = (media == null || media.displayFeatures.isEmpty)
         ? null
-        : _resolveOverrideModalSubScreen(media, resolvedAnchor!);
+        : _resolveOverrideModalSubScreen(
+            media,
+            resolvedAnchor!,
+            allowKeyboardPaneFallback: allowKeyboardPaneFallback,
+          );
     final effectiveSubScreen = media == null
         ? null
         : (overridePane ??
@@ -675,6 +682,7 @@ Rect _selectModalSubScreen(
 Rect? _resolveOverrideModalSubScreen(
   MediaQueryData media,
   Offset anchorPoint, {
+  required bool allowKeyboardPaneFallback,
   double minVerticalPaneWidth = _kMinModalPaneWidth,
   double minHorizontalPaneHeight = _kMinModalPaneHeight,
 }) {
@@ -685,6 +693,7 @@ Rect? _resolveOverrideModalSubScreen(
     DisplayFeatureSubScreen.avoidBounds(media),
   ).toList();
   if (frameworkScreens.length > 1) {
+    if (!allowKeyboardPaneFallback) return null;
     final frameworkDefault = _closestRectToPoint(frameworkScreens, capped);
     final selected = _selectModalSubScreen(
       media,
@@ -761,7 +770,7 @@ Rect _resolveEffectiveModalSubScreen(MediaQueryData media, Offset anchorPoint) {
     DisplayFeatureSubScreen.avoidBounds(media),
   ).toList();
   if (frameworkScreens.length > 1) {
-    return _selectModalSubScreen(media, frameworkScreens, capped);
+    return _closestRectToPoint(frameworkScreens, capped);
   }
   return _resolveFlatFoldModalSubScreen(media, capped) ?? full;
 }

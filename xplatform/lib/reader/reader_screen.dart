@@ -2910,6 +2910,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       context: context,
       maxWidth: kAppModalDialogMaxWidth,
       preferBottomOnHorizontalFold: false,
+      allowKeyboardPaneFallback: true,
       builder: (_) => Theme(
         data: readerTheme,
         child: _NotePromptDialog(initial: initial, palette: palette),

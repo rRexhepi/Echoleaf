@@ -122,6 +122,7 @@ Future<Color?> showMaterialRgbColorDialog(
     context: context,
     maxWidth: 420.0,
     preferBottomOnHorizontalFold: false,
+    allowKeyboardPaneFallback: true,
     builder: (dialogContext) => Theme(
       data: scopedTheme,
       child: _MaterialRgbColorDialog(

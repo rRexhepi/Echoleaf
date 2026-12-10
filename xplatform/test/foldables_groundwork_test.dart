@@ -442,6 +442,79 @@ void main() {
         expect(find.text('Remove from library'), findsNothing);
       },
     );
+
+    testWidgets(
+      'AudioSheet and Aa stay below an off-center tabletop hinge at y=530 without a keyboard',
+      (tester) async {
+        const lowerPane = Rect.fromLTRB(0, 530, 900, 840);
+        const hinge = ui.DisplayFeature(
+          bounds: Rect.fromLTRB(0, 530, 900, 530),
+          type: ui.DisplayFeatureType.fold,
+          state: ui.DisplayFeatureState.postureHalfOpened,
+        );
+        tester.view.physicalSize = tabletopSize;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final player = _FakeAudioPlayer();
+        addTearDown(player.dispose);
+        final book = _sampleBook('off_center', 'Tabletop Book', opened: true);
+        final prefs = await SharedPreferences.getInstance();
+        late BuildContext hostContext;
+        await tester.pumpWidget(
+          _foldTestApp(
+            size: tabletopSize,
+            displayFeatures: [hinge],
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  hostContext = context;
+                  return const SizedBox.expand();
+                },
+              ),
+            ),
+          ),
+        );
+
+        unawaited(
+          showAppModalBottomSheet<void>(
+            context: hostContext,
+            backgroundColor: Colors.transparent,
+            isScrollControlled: true,
+            useSafeArea: true,
+            builder: (_) => AudioSheet(
+              player: player,
+              book: book,
+              hasAlignment: true,
+              isAligning: false,
+              onAlign: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final audioSurface = find.byKey(
+          const ValueKey<String>('reader_audio_sheet_surface'),
+        );
+        final audioTop = tester.getTopLeft(audioSurface).dy;
+        final audioPane = appModalSubScreenOf(tester.element(audioSurface));
+        Navigator.of(hostContext).pop();
+        await tester.pumpAndSettle();
+
+        unawaited(showReaderSettingsSheet(hostContext, prefs: prefs));
+        await tester.pumpAndSettle();
+        final aaPopover = find.byKey(
+          const ValueKey<String>('reader_settings_popover_container'),
+        );
+        expect(
+          [audioTop, tester.getTopLeft(aaPopover).dy],
+          everyElement(greaterThanOrEqualTo(lowerPane.top)),
+          reason: 'AudioSheet and Aa must both open below the hinge',
+        );
+        expect(audioPane, lowerPane);
+        expect(appModalSubScreenOf(tester.element(aaPopover)), lowerPane);
+        expect(resolveAppModalSubScreen(hostContext), lowerPane);
+      },
+    );
   });
 
   group('Centralized modal routes across vertical folds (840x900)', () {
