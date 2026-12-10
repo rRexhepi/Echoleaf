@@ -13,6 +13,7 @@ import '../state/library_store.dart';
 import 'audio_coordinator.dart';
 import 'audio_player.dart';
 import 'audiobook_chapters.dart';
+import 'continue_listening_widget_sync.dart';
 
 /// Stable browse folder IDs exposed to Android Auto and media browsers.
 const kBrowseContinueListeningId = 'continue_listening';
@@ -22,6 +23,14 @@ const kBrowseChaptersId = 'chapters';
 /// Custom MediaSession action names for Android Auto one-tap controls.
 const kActionCycleSpeed = 'com.rexhep.inkandecho.action.CYCLE_SPEED';
 const kActionCycleSleep = 'com.rexhep.inkandecho.action.CYCLE_SLEEP';
+
+/// Internal MediaSession custom action used by the Android Continue Listening
+/// widget so the receiver awaits play/pause/skip + persistence completion
+/// before unbinding. Never exposed in `PlaybackState.controls`.
+const kActionWidgetCommand = 'com.rexhep.inkandecho.action.WIDGET_COMMAND';
+const kWidgetCommandToggle = 'toggle';
+const kWidgetCommandRewind = 'rewind';
+const kWidgetCommandForward = 'forward';
 
 /// Native Android drawable resource references owned by `xplatform/android`.
 const kCarIconRewind = 'drawable/ic_car_rewind';
@@ -183,6 +192,7 @@ class EcholeafAudioHandler extends BaseAudioHandler {
   final Duration _browseRefreshThrottle;
   final DateTime Function() _clock;
   final NotifyPlatformChildrenChanged _notifyPlatformChildrenChanged;
+  final ContinueListeningWidgetSync _widgetSync;
 
   final Map<String, BehaviorSubject<Map<String, dynamic>>> _childrenSubjects =
       {};
@@ -200,6 +210,10 @@ class EcholeafAudioHandler extends BaseAudioHandler {
   DateTime? _lastStoreBrowseRefreshAt;
   Timer? _storeBrowseRefreshTimer;
   bool _storeBrowseRefreshPending = false;
+  Future<bool>? _inFlightColdRecovery;
+  Future<void> _widgetCommandQueue = Future<void>.value();
+  StoredBook? _cachedWidgetFallbackBook;
+  bool _widgetFallbackComputed = false;
   bool _disposed = false;
 
   EcholeafAudioHandler({
@@ -209,19 +223,29 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     Duration browseRefreshThrottle = const Duration(milliseconds: 250),
     DateTime Function()? clock,
     NotifyPlatformChildrenChanged? onNotifyChildrenChanged,
+    ContinueListeningWidgetSync? widgetSync,
   }) : _isAndroid = isAndroid ?? Platform.isAndroid,
        _browseRefreshThrottle = browseRefreshThrottle,
        _clock = clock ?? DateTime.now,
        _notifyPlatformChildrenChanged =
-           onNotifyChildrenChanged ?? _defaultNotifyPlatformChildrenChanged {
+           onNotifyChildrenChanged ?? _defaultNotifyPlatformChildrenChanged,
+       _widgetSync =
+           widgetSync ??
+           ContinueListeningWidgetSync(
+             isAndroid: isAndroid ?? Platform.isAndroid,
+           ) {
     coordinator.addListener(_onCoordinatorChanged);
     coordinator.store.addListener(_onStoreChanged);
     _lastObservedOwnershipRevision = coordinator.ownershipRevision;
     _lastObservedCatalogRevision = coordinator.store.catalogRevision;
     _syncMetadata();
     _syncPlaybackState(force: true);
+    _syncWidget(refreshSelection: true);
     _captureBrowseSignatures();
   }
+
+  /// Waits for any queued Android Continue Listening widget updates to finish.
+  Future<void> flushWidgetSync() => _widgetSync.flush();
 
   static Future<void> _defaultNotifyPlatformChildrenChanged(
     String parentId,
@@ -244,6 +268,7 @@ class EcholeafAudioHandler extends BaseAudioHandler {
   Future<void> notifyStartupReady() async {
     if (_disposed) return;
     _captureBrowseSignatures();
+    _syncWidget(refreshSelection: true, refreshCoverStat: true);
     await _notifyParents(const [
       AudioService.browsableRootId,
       AudioService.recentRootId,
@@ -516,32 +541,114 @@ class EcholeafAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> play() async {
+    if (_inFlightColdRecovery != null) {
+      final ok = await _inFlightColdRecovery!;
+      if (ok && coordinator.hasAudio && !coordinator.player.isPlaying) {
+        coordinator.markMediaSessionActive();
+        await coordinator.play();
+        _syncPlaybackState(force: true);
+        _syncWidget();
+      }
+      return;
+    }
+    if (coordinator.isSwitching) return;
     if (coordinator.hasAudio) {
       coordinator.markMediaSessionActive();
       await coordinator.play();
       _syncPlaybackState(force: true);
+      _syncWidget();
       return;
     }
-    await coordinator.store.ensureLoaded();
-    final recent = coordinator.continueListeningBooks();
-    if (recent.isEmpty) return;
-    final ok = await coordinator.switchToBook(
-      recent.first,
-      autoPlay: true,
-      fromMediaSession: true,
-    );
-    if (!ok) {
-      _emitPlaybackError('Audiobook file missing');
-    } else {
+    await _recoverLastBookCold(autoPlay: true);
+  }
+
+  Future<bool> _recoverLastBookCold({required bool autoPlay}) async {
+    if (_inFlightColdRecovery != null) {
+      final ok = await _inFlightColdRecovery!;
+      if (ok &&
+          autoPlay &&
+          coordinator.hasAudio &&
+          !coordinator.player.isPlaying) {
+        coordinator.markMediaSessionActive();
+        await coordinator.play();
+        _syncPlaybackState(force: true);
+        _syncWidget();
+      }
+      return ok && coordinator.hasAudio;
+    }
+    if (coordinator.isSwitching) return false;
+
+    final task = () async {
+      await coordinator.store.ensureLoaded();
+      if (_disposed) return false;
+      if (coordinator.hasAudio) {
+        coordinator.markMediaSessionActive();
+        if (autoPlay && !coordinator.player.isPlaying) {
+          await coordinator.play();
+        }
+        _syncMetadata();
+        _syncPlaybackState(force: true);
+        _syncWidget(refreshSelection: true, refreshCoverStat: true);
+        return true;
+      }
+      if (coordinator.isSwitching) return false;
+      final recent = coordinator.continueListeningBooks();
+      if (recent.isEmpty) {
+        _syncWidget(refreshSelection: true);
+        return false;
+      }
+      final ok = await coordinator.switchToBook(
+        recent.first,
+        autoPlay: autoPlay,
+        fromMediaSession: true,
+      );
+      if (_disposed) return false;
+      if (!ok) {
+        if (!coordinator.isSwitching && !coordinator.hasAudio) {
+          _emitPlaybackError('Audiobook file missing');
+        }
+        _syncWidget(refreshSelection: true, refreshCoverStat: true);
+        return false;
+      }
       _syncMetadata();
       _syncPlaybackState(force: true);
+      _syncWidget(refreshSelection: true, refreshCoverStat: true);
+      return true;
+    }();
+    _inFlightColdRecovery = task;
+    try {
+      return await task;
+    } finally {
+      if (identical(_inFlightColdRecovery, task)) {
+        _inFlightColdRecovery = null;
+      }
     }
+  }
+
+  Future<void> _skipWithColdRecovery(Duration delta) async {
+    if (_inFlightColdRecovery != null) {
+      final ok = await _inFlightColdRecovery!;
+      if (!ok || !coordinator.hasAudio) return;
+    } else if (coordinator.isSwitching) {
+      return;
+    } else if (!coordinator.hasAudio) {
+      final ok = await _recoverLastBookCold(autoPlay: false);
+      if (!ok || !coordinator.hasAudio) return;
+    } else {
+      coordinator.markMediaSessionActive();
+    }
+    await coordinator.skip(delta);
+    await coordinator.flushPendingPersistence();
+    _syncMetadata();
+    _syncPlaybackState(force: true);
+    _syncWidget();
   }
 
   @override
   Future<void> pause() async {
     await coordinator.pause();
     _syncPlaybackState(force: true);
+    _syncWidget();
   }
 
   @override
@@ -555,6 +662,7 @@ class EcholeafAudioHandler extends BaseAudioHandler {
         playing: false,
       ),
     );
+    _syncWidget(refreshSelection: true, refreshCoverStat: true);
   }
 
   @override
@@ -562,21 +670,14 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     await coordinator.seekSeconds(position.inMilliseconds / 1000.0);
     _syncMetadata();
     _syncPlaybackState(force: true);
+    _syncWidget();
   }
 
   @override
-  Future<void> fastForward() async {
-    await coordinator.skip(skipInterval);
-    _syncMetadata();
-    _syncPlaybackState(force: true);
-  }
+  Future<void> fastForward() => _skipWithColdRecovery(skipInterval);
 
   @override
-  Future<void> rewind() async {
-    await coordinator.skip(-skipInterval);
-    _syncMetadata();
-    _syncPlaybackState(force: true);
-  }
+  Future<void> rewind() => _skipWithColdRecovery(-skipInterval);
 
   @override
   Future<void> skipToNext() async {
@@ -614,8 +715,116 @@ class EcholeafAudioHandler extends BaseAudioHandler {
         final next = coordinator.cycleSleepTimer();
         _syncPlaybackState(force: true);
         return next?.inSeconds;
+      case kActionWidgetCommand:
+        final command = extras?['command'] as String?;
+        final token = extras?['token'] as String?;
+        final rawBookId = extras?['bookId'];
+        final bookId = rawBookId is String && rawBookId.trim().isNotEmpty
+            ? rawBookId
+            : null;
+        await _handleWidgetCommand(command, token: token, bookId: bookId);
+        return true;
       default:
         return null;
+    }
+  }
+
+  Future<bool> _prepareWidgetBook(String bookId) async {
+    if (_disposed || coordinator.isSwitching || _inFlightColdRecovery != null) {
+      return false;
+    }
+    if (coordinator.hasAudio) return coordinator.isLoaded(bookId);
+
+    await coordinator.store.ensureLoaded();
+    if (_disposed || coordinator.isSwitching || _inFlightColdRecovery != null) {
+      return false;
+    }
+    if (coordinator.hasAudio) return coordinator.isLoaded(bookId);
+
+    final target = coordinator.store.bookById(bookId);
+    if (target == null) return false;
+    return coordinator.switchToBook(target, fromMediaSession: true);
+  }
+
+  Future<void> _applyWidgetCommand(String? command, String? bookId) async {
+    if (bookId == null ||
+        (command != kWidgetCommandToggle &&
+            command != kWidgetCommandRewind &&
+            command != kWidgetCommandForward)) {
+      return;
+    }
+    if (!await _prepareWidgetBook(bookId) ||
+        _disposed ||
+        coordinator.isSwitching ||
+        !coordinator.isLoaded(bookId)) {
+      return;
+    }
+
+    coordinator.markMediaSessionActive();
+    switch (command) {
+      case kWidgetCommandToggle:
+        if (coordinator.player.isPlaying) {
+          await coordinator.pause(expectedBookId: bookId);
+        } else {
+          await coordinator.play(expectedBookId: bookId);
+          await _waitForPlayingState(bookId);
+        }
+      case kWidgetCommandRewind:
+        await coordinator.skip(-skipInterval, expectedBookId: bookId);
+      case kWidgetCommandForward:
+        await coordinator.skip(skipInterval, expectedBookId: bookId);
+    }
+    _syncMetadata();
+    _syncPlaybackState(force: true);
+  }
+
+  Future<void> _handleWidgetCommand(
+    String? command, {
+    String? token,
+    String? bookId,
+  }) {
+    final run = _widgetCommandQueue.then((_) async {
+      try {
+        if (_disposed) return;
+        await _applyWidgetCommand(command, bookId);
+        if (_disposed) return;
+        await coordinator.flushPendingPersistence();
+        await coordinator.store.flushPendingWrites();
+        _syncWidget(refreshSelection: true, force: true);
+        await flushWidgetSync();
+      } finally {
+        if (token != null && token.isNotEmpty) {
+          await _widgetSync.acknowledgeCommand(token);
+        }
+      }
+    });
+    _widgetCommandQueue = run.catchError((Object _, StackTrace _) {});
+    return run;
+  }
+
+  Future<void> _waitForPlayingState(
+    String bookId, {
+    Duration timeout = const Duration(seconds: 2),
+  }) async {
+    bool reachedEnd() =>
+        _disposed ||
+        coordinator.isSwitching ||
+        !coordinator.isLoaded(bookId) ||
+        coordinator.player.isPlaying;
+    if (reachedEnd()) return;
+
+    final completer = Completer<void>();
+    void listener() {
+      if (reachedEnd() && !completer.isCompleted) completer.complete();
+    }
+
+    coordinator.addListener(listener);
+    coordinator.player.addListener(listener);
+    try {
+      await completer.future.timeout(timeout, onTimeout: () {});
+    } finally {
+      coordinator.removeListener(listener);
+      coordinator.player.removeListener(listener);
     }
   }
 
@@ -642,6 +851,10 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     }
     _syncMetadata(refreshCoverStat: ownershipChanged);
     _syncPlaybackState(force: false);
+    _syncWidget(
+      refreshSelection: ownershipChanged,
+      refreshCoverStat: ownershipChanged,
+    );
     if (ownershipChanged) {
       _notifyChangedBrowseParents(includeLibrary: false);
     }
@@ -682,8 +895,50 @@ class EcholeafAudioHandler extends BaseAudioHandler {
   void _runStoreBrowseRefresh() {
     _lastStoreBrowseRefreshAt = _clock();
     _invalidateCoverCache();
+    _widgetSync.invalidateCoverCache();
     _syncMetadata(refreshCoverStat: true);
+    _syncWidget(refreshSelection: true, refreshCoverStat: true);
     _notifyChangedBrowseParents(includeLibrary: true);
+  }
+
+  StoredBook? _bookForWidget({required bool refreshSelection}) {
+    final loaded = coordinator.loadedBook;
+    if (loaded != null) {
+      if (!refreshSelection) return loaded;
+      if (coordinator.hasExistingAudioFile(loaded)) {
+        return loaded;
+      }
+    }
+    if (refreshSelection || !_widgetFallbackComputed) {
+      final recent = coordinator.continueListeningBooks();
+      _cachedWidgetFallbackBook = recent.isNotEmpty ? recent.first : null;
+      _widgetFallbackComputed = true;
+    }
+    final cached = _cachedWidgetFallbackBook;
+    if (cached == null) return null;
+    return coordinator.store.bookById(cached.id) ?? cached;
+  }
+
+  void _syncWidget({
+    bool refreshSelection = false,
+    bool refreshCoverStat = false,
+    bool force = false,
+  }) {
+    if (_disposed || !_isAndroid) return;
+    if (!coordinator.hasAudio && !coordinator.store.isLoaded) return;
+    final book = _bookForWidget(refreshSelection: refreshSelection);
+    final isLoadedBook = book != null && coordinator.loadedBookId == book.id;
+    final chapterTitle = isLoadedBook
+        ? coordinator.currentChapter()?.title
+        : null;
+    final isPlaying = isLoadedBook && coordinator.player.isPlaying;
+    final snapshot = _widgetSync.buildSnapshot(
+      book: book,
+      chapterTitle: chapterTitle,
+      isPlaying: isPlaying,
+      refreshCoverStat: refreshCoverStat,
+    );
+    unawaited(_widgetSync.sync(snapshot, force: force));
   }
 
   void _invalidateCoverCache() {
@@ -931,6 +1186,7 @@ class EcholeafAudioHandler extends BaseAudioHandler {
     _disposed = true;
     _storeBrowseRefreshTimer?.cancel();
     _storeBrowseRefreshTimer = null;
+    _widgetSync.dispose();
     coordinator.removeListener(_onCoordinatorChanged);
     coordinator.store.removeListener(_onStoreChanged);
     for (final subject in _childrenSubjects.values) {

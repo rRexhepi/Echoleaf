@@ -6,7 +6,8 @@ import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
-import 'package:flutter/foundation.dart' show ValueListenable, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, listEquals, visibleForTesting;
 import 'package:flutter/gestures.dart'
     show PointerScrollEvent, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
@@ -24,6 +25,7 @@ import '../annotations/annotation_store.dart';
 import '../annotations/annotation_types.dart';
 import '../audio/audio_coordinator.dart';
 import '../audio/audio_player.dart';
+import '../audio/audiobook_chapters.dart';
 import '../formats/supported_formats.dart';
 import '../import/epub_reader_presentation.dart';
 import '../main.dart' show activeReadAlongMode, saveReadAlongMode;
@@ -40,6 +42,7 @@ import '../widgets/app_file_io.dart';
 import 'alignment_notice_host.dart';
 import 'alignment_progress_screen.dart';
 import 'audio_sheet.dart';
+import 'bedside_face.dart';
 import 'curl_page_view.dart';
 import 'page_turn_mode.dart';
 import 'paginator.dart';
@@ -211,6 +214,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
   AlignmentMap? _alignment;
   ReadAlongTracker? _tracker;
   final _readAlongController = _ReadAlongHighlightController();
+  final ValueNotifier<({String segmentId, int wordIndex})?>
+      _activeAudioLocation = ValueNotifier(null);
   StreamSubscription<Duration>? _readAlongPosSub;
   DateTime? _followSuspendedUntil;
   ({int page, int gen})? _pendingFollowTurn;
@@ -220,9 +225,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
   DateTime? _pendingSeekDeadline;
   final Set<Object> _activeSelectionTokens = {};
   bool _paragraphMenuOpen = false;
+  bool _bedsideOpen = false;
+  ValueNotifier<BedsideBookState>? _bedsideState;
+  ({int segmentIndex, int wordIndex})? _pendingBedsideAnchor;
 
   bool get _isFollowHeldByUi =>
-      _activeSelectionTokens.isNotEmpty || _paragraphMenuOpen;
+      _activeSelectionTokens.isNotEmpty || _paragraphMenuOpen || _bedsideOpen;
   bool _aligning = false;
   bool _audioOperationInProgress = false;
   AlignStage? _alignStage;
@@ -278,9 +286,21 @@ class _ReaderScreenState extends State<ReaderScreen> {
       });
 
   // Two-page spread (iPad-landscape parity, `.mid` spineLocation on iOS).
-  // The PageView's controller swaps semantics between modes — single-page
-  // granular vs spread-pair granular — so we recreate it on toggle.
+  // `_spreadParity` is `0` for standard `(0,1),(2,3)...` spreads and `1` when
+  // unfolding from a compact non-fold cover onto a vertically folding spread
+  // places an even cover-screen page on the right leaf `(p-1, p)`.
   bool _spreadMode = false;
+  int _spreadParity = 0;
+  bool _wasCompactNonFoldCover = false;
+  DateTime? _pendingCoverUnfoldUntil;
+
+  // Lightweight cached average glyph advance width used by `build` when
+  // resolving fold-shell layout synchronously before `LayoutBuilder` runs.
+  Object? _cachedAvgCharWidthKey;
+  double _cachedAvgCharWidth = 8.93;
+
+  int _alignSpreadPage(int globalPage) =>
+      _spreadMode ? alignSpreadAnchor(globalPage, _spreadParity) : globalPage;
 
   // Scroll reading mode (`activeReaderSettings.value.scroll`). All scroll
   // bookkeeping lives in `_ReaderScrollState` inside `reader_scroll.dart`.
@@ -476,7 +496,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           }
           if (_totalPages > 0) {
             final page = _globalIndex(_segmentIndex, _pageInChapter);
-            _pageController.resetToPageSilently(_spreadMode ? page & ~1 : page);
+            _pageController.resetToPageSilently(_alignSpreadPage(page));
           }
         }
       });
@@ -583,13 +603,44 @@ class _ReaderScreenState extends State<ReaderScreen> {
         audioSeconds = posSeconds;
       }
     }
+    final pendingBedside = _effectiveReadAlongMode != ReadAlongMode.off
+        ? _pendingBedsideAnchor
+        : null;
+    final int saveSegmentIndex;
+    final int savePageInChapter;
+    final int saveWordIndex;
+    final int saveGlobalWordIndex;
+    if (pendingBedside != null &&
+        pendingBedside.segmentIndex >= 0 &&
+        pendingBedside.segmentIndex < _book.segments.length) {
+      saveSegmentIndex = pendingBedside.segmentIndex;
+      saveWordIndex = pendingBedside.wordIndex;
+      final cachedPages = saveSegmentIndex < _activeSegmentPages.length
+          ? _activeSegmentPages[saveSegmentIndex]
+          : null;
+      savePageInChapter = (cachedPages != null && cachedPages.isNotEmpty)
+          ? pageIndexForWord(cachedPages, saveWordIndex)
+              .clamp(0, cachedPages.length - 1)
+          : 0;
+      saveGlobalWordIndex = globalWordIndexFor(
+        _book.segments,
+        segmentIndex: saveSegmentIndex,
+        wordIndex: saveWordIndex,
+        wordOffsets: _wordOffsets,
+      );
+    } else {
+      saveSegmentIndex = _segmentIndex;
+      savePageInChapter = _pageInChapter;
+      saveWordIndex = _anchorWordIndex;
+      saveGlobalWordIndex = _visibleFirstGlobalWordIndex();
+    }
     try {
       await widget.store.updateProgress(
         _book,
-        segmentIndex: _segmentIndex,
-        pageInChapter: _pageInChapter,
-        wordIndex: _anchorWordIndex,
-        globalWordIndex: _visibleFirstGlobalWordIndex(),
+        segmentIndex: saveSegmentIndex,
+        pageInChapter: savePageInChapter,
+        wordIndex: saveWordIndex,
+        globalWordIndex: saveGlobalWordIndex,
         totalWordCount: _totalWordCount,
         audioSeconds: audioSeconds,
         lastOpenedAt: _openedAt,
@@ -613,6 +664,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _applyRestoredProgress(StoredBook restored) {
+    _pendingBedsideAnchor = null;
     _book = restored;
     _progressEpoch = widget.store.progressEpochFor(restored.id);
     _audioProgressEpoch = widget.store.audioProgressEpochFor(restored.id);
@@ -657,7 +709,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
     _ensureWindowAround(targetSeg, targetPage, preserveSpreadParity: false);
     final globalIdx = _globalIndex(targetSeg, targetPage);
-    final targetAnchor = _spreadMode ? (globalIdx & ~1) : globalIdx;
+    final targetAnchor = _alignSpreadPage(globalIdx);
     setState(() {
       _segmentIndex = targetSeg;
       _pageInChapter = targetPage;
@@ -706,7 +758,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
-  Widget _buildReaderProgress() {
+  Widget _buildReaderProgress({List<FoldFeature> verticalFolds = const []}) {
     if (_book.segments.isEmpty) return const SizedBox.shrink();
     final settings = activeReaderSettings.value;
     final palette = settings.resolvePalette(
@@ -727,6 +779,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         palette: palette,
         margin: settings.margins.fraction,
         player: _isActiveAudioBook ? _player : null,
+        verticalFolds: verticalFolds,
       ),
     );
   }
@@ -775,6 +828,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _coordinator?.removeListener(_onCoordinatorChanged);
     _player.removeListener(_onPlayerChanged);
     _readAlongController.markDisposed();
+    _bedsideState?.dispose();
+    _bedsideState = null;
+    _activeAudioLocation.dispose();
     _progressTimer?.cancel();
     _lifecycleListener.dispose();
     unawaited(_persistProgress());
@@ -862,7 +918,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           );
           if (_totalPages > 0) {
             final page = _globalIndex(_segmentIndex, _pageInChapter);
-            _pageController.resetToPageSilently(_spreadMode ? page & ~1 : page);
+            _pageController.resetToPageSilently(_alignSpreadPage(page));
           }
         } else {
           _flushSegmentOffsets();
@@ -1228,13 +1284,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
         map == null ? null : ReadAlongTracker(map, segments: _book.segments);
     _syncReadAlongStream();
     _syncReadAlong(allowFollow: allowFollow);
+    _syncBedsideState();
   }
 
   bool get _shouldStreamReadAlong =>
       _isActiveAudioBook &&
       _player.isPlaying &&
       _tracker != null &&
-      _effectiveReadAlongMode != ReadAlongMode.off;
+      _effectiveReadAlongMode != ReadAlongMode.off &&
+      !_bedsideOpen;
 
   void _syncReadAlongStream() {
     if (_shouldStreamReadAlong) {
@@ -1252,6 +1310,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   void _onPlayerChanged() {
     if (!mounted) return;
+    if (_bedsideOpen) {
+      _syncReadAlongStream();
+      return;
+    }
     final wasStreaming = _readAlongPosSub != null;
     _syncReadAlongStream();
     final isStreaming = _readAlongPosSub != null;
@@ -1273,6 +1335,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final mode = _effectiveReadAlongMode;
     if (!_isActiveAudioBook || tracker == null || mode == ReadAlongMode.off) {
       _readAlongController.update(null, ReadAlongMode.off);
+      if (_activeAudioLocation.value != null) {
+        _activeAudioLocation.value = null;
+      }
       return;
     }
     final pos = position ?? _player.position;
@@ -1311,12 +1376,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
       outputLatencySeconds: 0,
     );
     _readAlongController.update(highlight, mode);
+    final nextAudioLoc = highlight == null
+        ? null
+        : (segmentId: highlight.segmentId, wordIndex: highlight.wordIndex);
+    if (_activeAudioLocation.value != nextAudioLoc) {
+      _activeAudioLocation.value = nextAudioLoc;
+    }
     if (allowFollow && highlight != null) {
       _maybeFollowHighlight(highlight);
     }
   }
 
   void _suspendFollow() {
+    _pendingCoverUnfoldUntil = null;
     _followSuspendedUntil = _now().add(_kManualFollowSuspend);
   }
 
@@ -1342,7 +1414,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         ? _pageController.effectivePage
         : (_totalPages == 0 ? 0 : _globalIndex(_segmentIndex, _pageInChapter));
     final clamped = _totalPages == 0 ? 0 : raw.clamp(0, _totalPages - 1);
-    return _spreadMode ? (clamped & ~1) : clamped;
+    return _alignSpreadPage(clamped);
   }
 
   bool _isGlobalPageVisible(int globalPage, {required int anchor}) =>
@@ -1388,7 +1460,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
 
     final currentGlobal = _globalIndex(oldLoc.seg, oldLoc.page);
-    final currentAnchor = _spreadMode ? (currentGlobal & ~1) : currentGlobal;
+    final currentAnchor = _alignSpreadPage(currentGlobal);
     final targetGlobal = _globalIndex(targetSegIdx, targetPageInSeg);
 
     if (offsetsChanged) {
@@ -1412,7 +1484,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _followSuspendedUntil = null;
     }
 
-    final targetAnchor = _spreadMode ? (targetGlobal & ~1) : targetGlobal;
+    final targetAnchor = _alignSpreadPage(targetGlobal);
     if (targetAnchor == currentAnchor) return;
     if (_pendingFollowTurn?.page == targetAnchor) return;
 
@@ -1463,8 +1535,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final pageInSeg = m.page.clamp(0, pages.length - 1);
     _ensureWindowAround(m.seg, pageInSeg, preserveSpreadParity: false);
     final resolvedGlobal = _globalIndex(m.seg, pageInSeg);
-    final resolvedAnchor =
-        _spreadMode ? (resolvedGlobal & ~1) : resolvedGlobal;
+    final resolvedAnchor = _alignSpreadPage(resolvedGlobal);
     _followTurnGen++;
     _pendingFollowTurn = null;
     if (!fromFollow) {
@@ -1503,7 +1574,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final targetPage = toLastPage ? pages.length - 1 : 0;
     _ensureWindowAround(i, targetPage, preserveSpreadParity: false);
     final globalIdx = _globalIndex(i, targetPage);
-    final targetAnchor = _spreadMode ? (globalIdx & ~1) : globalIdx;
+    final targetAnchor = _alignSpreadPage(globalIdx);
     setState(() {
       _segmentIndex = i;
       _pageInChapter = targetPage;
@@ -1511,6 +1582,74 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _pageController.resetToPageSilently(targetAnchor);
     });
     unawaited(_persistProgress());
+  }
+
+  void _goToSegmentWord(int segIdx, int wordIndex) {
+    if (segIdx < 0 || segIdx >= _book.segments.length) return;
+    final clampedWord = math.max(0, wordIndex);
+    _onUserTurnInteraction();
+    if (_scrollMode) {
+      _scrollState.prepareForAnchor(
+        segmentIndex: segIdx,
+        wordIndex: clampedWord,
+        alignFraction: 0.15,
+      );
+      setState(() {
+        _segmentIndex = segIdx;
+        _pageInChapter = 0;
+        _anchorWordIndex = clampedWord;
+      });
+      _scrollState.notifyProgressChanged(
+        segmentIndex: _segmentIndex,
+        wordIndex: _anchorWordIndex,
+      );
+      unawaited(_persistProgress());
+      return;
+    }
+    if (_useMeasuredPagination && _activeMetrics == null) {
+      setState(() {
+        _segmentIndex = segIdx;
+        _pageInChapter = 0;
+        _anchorWordIndex = clampedWord;
+      });
+      unawaited(_persistProgress());
+      return;
+    }
+    final pages = _ensureSegmentMeasured(segIdx);
+    final targetPage = pageIndexForWord(pages, clampedWord)
+        .clamp(0, pages.length - 1);
+    _ensureWindowAround(segIdx, targetPage, preserveSpreadParity: false);
+    final globalIdx = _globalIndex(segIdx, targetPage);
+    final targetAnchor = _alignSpreadPage(globalIdx);
+    setState(() {
+      _segmentIndex = segIdx;
+      _pageInChapter = targetPage;
+      _anchorWordIndex = clampedWord;
+      _pageController.resetToPageSilently(targetAnchor);
+    });
+    _scrollState.notifyProgressChanged(
+      segmentIndex: _segmentIndex,
+      wordIndex: _anchorWordIndex,
+    );
+    unawaited(_persistProgress());
+  }
+
+  void _jumpToAnnotation(Annotation a) {
+    final segIdx = _book.segments.indexWhere((s) => s.id == a.segmentId);
+    if (segIdx < 0) return;
+    final paragraphs = _paragraphsForSegment(_book.segments[segIdx]);
+    var targetWord = 0;
+    if (a.paragraphIndex >= 0 && a.paragraphIndex < paragraphs.length) {
+      targetWord = paragraphs[a.paragraphIndex].startWordIndex;
+      if (a.quoteStart != null && a.quoteStart! > 0) {
+        final pText = paragraphs[a.paragraphIndex].text;
+        targetWord += _scrollWordIndexAtCharOffset(
+          pText,
+          a.quoteStart!.clamp(0, pText.length),
+        );
+      }
+    }
+    _goToSegmentWord(segIdx, targetWord);
   }
 
   void _onPageChanged(int idx) {
@@ -1534,7 +1673,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       preserveSpreadParity: true,
     );
     final newGlobal = _globalIndex(m.seg, pageInSeg);
-    final newAnchor = _spreadMode ? (newGlobal & ~1) : newGlobal;
+    if (_spreadMode && idx == 0 && _spreadParity != 0) {
+      _spreadParity = 0;
+    }
+    final newAnchor = _alignSpreadPage(newGlobal);
     setState(() {
       if (m.seg != _segmentIndex) _segmentIndex = m.seg;
       _pageInChapter = pageInSeg;
@@ -1564,6 +1706,86 @@ class _ReaderScreenState extends State<ReaderScreen> {
     });
   }
 
+  void _syncAnchorToSpokenWord({required bool collapsingSpread}) {
+    final tracker = _tracker;
+    if (!_isActiveAudioBook ||
+        tracker == null ||
+        _effectiveReadAlongMode == ReadAlongMode.off) {
+      return;
+    }
+    final isPlaying = _player.isPlaying;
+    if (!isPlaying && (!collapsingSpread || !_pageController.hasClients)) return;
+    if (_pageController.isUserInteracting || _isFollowHeldByUi) return;
+    final suspendedUntil = _followSuspendedUntil;
+    if (suspendedUntil != null && _now().isBefore(suspendedUntil)) return;
+    final posSeconds =
+        _player.position.inMicroseconds / Duration.microsecondsPerSecond;
+    final hl = tracker.highlightAt(
+      positionSeconds: posSeconds,
+      playbackRate: _player.rate,
+      mode: ReadAlongMode.word,
+      outputLatencySeconds: 0,
+    );
+    if (hl == null) return;
+    _flushSegmentOffsets();
+    final segIdx = _segmentIndexById[hl.segmentId];
+    if (segIdx == null) return;
+    if (!isPlaying) {
+      // Resolve against the outgoing spread before layout replaces its pages.
+      final oldPages = _activeSegmentPages[segIdx];
+      if (oldPages == null) return;
+      final page = pageIndexForWordOrNull(oldPages, hl.wordIndex);
+      if (page == null ||
+          _globalIndex(segIdx, page) != _displayedPageAnchor() + 1) {
+        return;
+      }
+    }
+    _segmentIndex = segIdx;
+    _anchorWordIndex = hl.wordIndex;
+  }
+
+  bool _updateCoverUnfold(
+    _ReaderLayoutInputs inputs, {
+    required _ReaderLayoutInputs? previousInputs,
+    required bool hasWindowFolds,
+    required bool wantsSpread,
+    required bool scroll,
+  }) {
+    final wasOnCover = _wasCompactNonFoldCover;
+    final isOnCover =
+        !scroll &&
+        inputs.compact &&
+        windowWidthClassFor(inputs.screenWidth.toDouble()) ==
+            WindowWidthClass.compact &&
+        !hasWindowFolds &&
+        !wantsSpread;
+    _wasCompactNonFoldCover = isOnCover;
+    final pendingUntil = _pendingCoverUnfoldUntil;
+    if (previousInputs == null ||
+        !inputs.isMobilePlatform ||
+        scroll ||
+        isOnCover ||
+        previousInputs.textScaler != inputs.textScaler ||
+        previousInputs.boldText != inputs.boldText) {
+      _pendingCoverUnfoldUntil = null;
+      return false;
+    }
+    if (hasWindowFolds) {
+      _pendingCoverUnfoldUntil = null;
+      final pendingUnfold =
+          pendingUntil != null && _now().isBefore(pendingUntil);
+      return wantsSpread &&
+          inputs.verticalFolds.isNotEmpty &&
+          (wasOnCover || pendingUnfold);
+    }
+    if (wasOnCover && inputs.screenWidth > previousInputs.screenWidth) {
+      // Android can widen the window before reporting the hinge. The normal
+      // reflow keeps the word anchor; hold only the right-leaf placement.
+      _pendingCoverUnfoldUntil = _now().add(const Duration(milliseconds: 250));
+    }
+    return false;
+  }
+
   void _syncLayoutMetrics(
     BuildContext pageCtx,
     BoxConstraints constraints, {
@@ -1572,6 +1794,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     required bool isMobilePlatform,
     required bool compact,
     required ReaderSettings settings,
+    bool isTabletop = false,
+    List<FoldFeature> verticalFolds = const [],
+    bool hasWindowFolds = false,
   }) {
     final resyncFromScroll = !settings.scroll && _needsPageSyncFromScroll;
     if (resyncFromScroll) {
@@ -1586,59 +1811,84 @@ class _ReaderScreenState extends State<ReaderScreen> {
       isMobilePlatform: isMobilePlatform,
       compact: compact,
       settings: settings,
+      isTabletop: isTabletop,
+      verticalFolds: verticalFolds,
     );
     final annotationsRev = _annotations.revision;
-    final inputsChanged = _lastLayoutInputs != inputs;
+    final previousInputs = _lastLayoutInputs;
+    final inputsChanged = previousInputs != inputs;
     final annotationsChanged = _lastAnnotationsRevision != annotationsRev;
-
-    if (!inputsChanged &&
-        !annotationsChanged &&
-        !resyncFromScroll &&
-        _activeMetrics != null) {
-      return;
-    }
-
-    _lastLayoutInputs = inputs;
-    _lastAnnotationsRevision = annotationsRev;
-
+    final prevMetrics = _activeMetrics;
+    final wasUninitialized = prevMetrics == null;
+    final wasSpread = _spreadMode;
     final _ReaderPageMetrics metrics;
     final bool metricsChanged;
-    if (inputsChanged || _activeMetrics == null) {
+    if (inputsChanged || prevMetrics == null) {
       metrics = _ReaderPageMetrics.fromInputs(context: pageCtx, inputs: inputs);
-      metricsChanged = _activeMetrics != metrics;
+      metricsChanged = prevMetrics != metrics;
     } else {
-      metrics = _activeMetrics!;
+      metrics = prevMetrics;
       metricsChanged = false;
     }
 
     final wantsSpread = metrics.spread;
-    final spreadChanged = wantsSpread != _spreadMode;
+    final unfoldFromCompactCover = _updateCoverUnfold(
+      inputs,
+      previousInputs: previousInputs,
+      hasWindowFolds: hasWindowFolds,
+      wantsSpread: wantsSpread,
+      scroll: settings.scroll,
+    );
+    if (!inputsChanged && !annotationsChanged && !resyncFromScroll) return;
+
+    _lastLayoutInputs = inputs;
+    _lastAnnotationsRevision = annotationsRev;
+
+    final spreadChanged = wantsSpread != wasSpread;
+    final collapsingSpread = wasSpread && !wantsSpread && !settings.scroll;
+    final foldChanged =
+        prevMetrics != null &&
+        !listEquals(prevMetrics.verticalFolds, verticalFolds);
 
     if (!_useMeasuredPagination) {
+      if (!settings.scroll &&
+          !wasUninitialized &&
+          (spreadChanged || foldChanged)) {
+        _syncAnchorToSpokenWord(collapsingSpread: collapsingSpread);
+      }
       _activeMetrics = metrics;
       if (settings.scroll) {
         _needsPageSyncFromScroll = true;
         return;
       }
-      if (resyncFromScroll && _book.segments.isNotEmpty) {
+      if ((resyncFromScroll || spreadChanged || foldChanged) &&
+          _book.segments.isNotEmpty) {
         final segPages = _pagesForSegmentAt(_segmentIndex);
         _pageInChapter = pageIndexForWord(segPages, _anchorWordIndex)
             .clamp(0, segPages.length - 1);
         _flushSegmentOffsets();
       }
-      if (spreadChanged) {
+      if (spreadChanged ||
+          unfoldFromCompactCover ||
+          (resyncFromScroll && _totalPages > 0)) {
         _spreadMode = wantsSpread;
         final globalIdx = _totalPages == 0
             ? 0
             : _globalIndex(_segmentIndex, _pageInChapter);
-        _swapControllerToPage(wantsSpread ? (globalIdx & ~1) : globalIdx);
-      } else if (resyncFromScroll && _totalPages > 0) {
-        final globalIdx = _globalIndex(_segmentIndex, _pageInChapter);
-        _followTurnGen++;
-        _pendingFollowTurn = null;
-        _pageController.resetToPageSilently(
-          _spreadMode ? (globalIdx & ~1) : globalIdx,
-        );
+        if (spreadChanged || unfoldFromCompactCover) {
+          _spreadParity =
+              unfoldFromCompactCover && globalIdx > 0 && globalIdx.isEven
+              ? 1
+              : 0;
+        }
+        final targetAnchor = _alignSpreadPage(globalIdx);
+        if (spreadChanged) {
+          _swapControllerToPage(targetAnchor);
+        } else {
+          _followTurnGen++;
+          _pendingFollowTurn = null;
+          _pageController.resetToPageSilently(targetAnchor);
+        }
       }
       return;
     }
@@ -1663,7 +1913,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       return;
     }
 
-    final wasUninitialized = _activeMetrics == null;
+    if (!wasUninitialized && (spreadChanged || foldChanged)) {
+      _syncAnchorToSpokenWord(collapsingSpread: collapsingSpread);
+    }
+
     _spreadMode = wantsSpread;
     _activeMetrics = metrics;
 
@@ -1716,7 +1969,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
 
     final targetGlobal = _globalIndex(_segmentIndex, _pageInChapter);
-    final targetAnchor = wantsSpread ? (targetGlobal & ~1) : targetGlobal;
+    if (unfoldFromCompactCover && targetGlobal > 0) {
+      // Part D: unfolding from a compact non-fold cover onto a vertically
+      // folding spread places the cover page on the RIGHT leaf with the
+      // previous page on the LEFT.
+      _spreadParity = targetGlobal.isEven ? 1 : 0;
+    } else if (!wantsSpread ||
+        wasUninitialized ||
+        spreadChanged ||
+        targetGlobal == 0) {
+      _spreadParity = 0;
+    }
+    final targetAnchor = _alignSpreadPage(targetGlobal);
 
     if (spreadChanged) {
       _swapControllerToPage(targetAnchor);
@@ -1854,6 +2118,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _lastObservedAlignmentRevision = rev;
       unawaited(_reloadAlignmentAfterStoreChange());
     }
+    _syncBedsideState();
   }
 
   Future<void> _reloadAlignmentAfterStoreChange() async {
@@ -2304,9 +2569,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
         palette: palette ?? resolveCurrentReaderPalette(context),
       );
 
+  bool _usesSideRail(BuildContext ctx, WindowMetrics metrics) {
+    final hasHalfOpenHorizontal =
+        metrics.horizontalFolds.any((f) => f.isHalfOpened);
+    if (hasHalfOpenHorizontal) return false;
+    if (!isMobile && !metrics.hasVerticalFold) {
+      return metrics.size.width >= 520.0;
+    }
+    return metrics.supportsSideBySide;
+  }
+
   void _openContents(BuildContext themedCtx, [ReaderPalette? palette]) {
-    final width = MediaQuery.sizeOf(themedCtx).width;
-    if (!isMobile && width >= 520) {
+    final metrics = WindowMetrics.of(themedCtx);
+    if (_usesSideRail(themedCtx, metrics)) {
       if (_railExpanded && _railTab == ReaderSidebarTab.chapters) {
         _setRailExpanded(false);
       } else {
@@ -2324,9 +2599,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       activePalette,
       platform: Theme.of(context).platform,
     );
-    showModalBottomSheet<void>(
+    showAppModalBottomSheet<void>(
       context: modalCtx,
       backgroundColor: activePalette.background,
+      maxWidth: kAppActionSheetMaxWidth,
       shape: RoundedRectangleBorder(
         borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
         side: BorderSide(color: activePalette.line),
@@ -2434,11 +2710,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _showAudioSheet([BuildContext? ctx, ReaderPalette? palette]) {
     final modalCtx = ctx ?? context;
     final activePalette = palette ?? resolveCurrentReaderPalette(context);
-    showModalBottomSheet<void>(
+    showAppModalBottomSheet<void>(
       context: modalCtx,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       useSafeArea: true,
+      maxWidth: kAppModalSheetMaxWidth,
       builder: (sheet) => AudioSheet(
         player: _player,
         book: _book,
@@ -2449,6 +2726,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
           Navigator.of(sheet).pop();
           _runAlign();
         },
+        onBedside:
+            _book.audioPath == null
+                ? null
+                : () {
+                  Navigator.of(sheet).pop();
+                  unawaited(_openBedsideFace(modalCtx));
+                },
       ),
     );
   }
@@ -2460,10 +2744,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
       activePalette,
       platform: Theme.of(context).platform,
     );
-    showModalBottomSheet<void>(
+    showAppModalBottomSheet<void>(
       context: modalCtx,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
+      maxWidth: 600.0,
       builder: (sheet) => Theme(
         data: readerTheme,
         child: _AnnotationsSheet(
@@ -2472,8 +2757,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           palette: activePalette,
           onJumpTo: (a) {
             Navigator.of(sheet).pop();
-            final i = _book.segments.indexWhere((s) => s.id == a.segmentId);
-            if (i >= 0) _goToSegment(i);
+            _jumpToAnnotation(a);
           },
           onExport: _exportAnnotations,
           onImport: _importAnnotations,
@@ -2682,8 +2966,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
       palette,
       platform: Theme.of(context).platform,
     );
-    return showDialog<String>(
+    return showAppDialog<String>(
       context: context,
+      maxWidth: kAppModalDialogMaxWidth,
+      preferBottomOnHorizontalFold: false,
+      allowKeyboardPaneFallback: true,
       builder: (_) => Theme(
         data: readerTheme,
         child: _NotePromptDialog(initial: initial, palette: palette),
@@ -2697,9 +2984,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
       return;
     }
     if (!_pageController.hasClients || _totalPages == 0) return;
+    final base = _pageController.effectivePage;
     final step = (_spreadMode ? 2 : 1) * direction;
-    final target = _pageController.effectivePage + step;
-    if (target < 0 || target >= _totalPages) return;
+    var target = base + step;
+    if (_spreadMode && direction < 0 && base > 0 && target < 0) {
+      target = 0;
+    }
+    if (target < 0 || target >= _totalPages || target == base) return;
     unawaited(_pageController.animateToPage(target, fromUser: true));
   }
 
@@ -2726,6 +3017,335 @@ class _ReaderScreenState extends State<ReaderScreen> {
     platform: Theme.of(context).platform,
   );
 
+  double _estimateAvgCharWidth(
+    BuildContext ctx, {
+    required ReaderSettings settings,
+    required bool compact,
+  }) {
+    final fontSize = settings.fontSize(compact: compact);
+    final textDirection = Directionality.of(ctx);
+    final textScaler = MediaQuery.textScalerOf(ctx);
+    final locale = Localizations.maybeLocaleOf(ctx);
+    final textHeightBehavior = DefaultTextHeightBehavior.maybeOf(ctx);
+    final boldText = MediaQuery.boldTextOf(ctx);
+    final defaultStyle = DefaultTextStyle.of(ctx).style;
+    final key = (
+      settings.font,
+      fontSize,
+      settings.lineSpacing,
+      textDirection,
+      textScaler,
+      locale,
+      textHeightBehavior,
+      boldText,
+      defaultStyle,
+    );
+    if (_cachedAvgCharWidthKey == key) return _cachedAvgCharWidth;
+    final bodyStyle = readerBodyTextStyle(
+      fontFamily: settings.font.family,
+      fontSize: fontSize,
+      lineSpacing: settings.lineSpacing,
+    );
+    final effectiveStyle = _resolveEffectiveTextStyle(
+      ctx,
+      bodyStyle,
+      stripColor: true,
+    );
+    final measured = measureAverageCharWidth(
+      style: effectiveStyle,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      locale: locale,
+      textHeightBehavior: textHeightBehavior,
+    );
+    _cachedAvgCharWidthKey = key;
+    _cachedAvgCharWidth = measured;
+    return measured;
+  }
+
+  Widget _buildTabletopBottomPane(
+    BuildContext themedCtx,
+    ReaderPalette palette,
+  ) {
+    final audioPanel = _buildAudioBar(themedCtx, palette);
+    if (_book.audioPath != null) {
+      return Container(
+        key: const ValueKey<String>('reader-tabletop-audio-deck'),
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: readerSurfaceChrome(palette),
+          border: Border(top: BorderSide(color: palette.line, width: 0.5)),
+        ),
+        child: Center(
+          child: SingleChildScrollView(
+            physics: const ClampingScrollPhysics(),
+            child: audioPanel,
+          ),
+        ),
+      );
+    }
+    return Container(
+      key: const ValueKey<String>('reader-tabletop-audio-deck'),
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: readerSurfaceChrome(palette),
+        border: Border(top: BorderSide(color: palette.line, width: 0.5)),
+      ),
+      child: Center(
+        child: SingleChildScrollView(
+          physics: const ClampingScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                audioPanel,
+                const SizedBox(height: 12),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () => _flipBy(-1),
+                      icon: Icon(
+                        Icons.chevron_left,
+                        size: 18,
+                        color: palette.ink,
+                      ),
+                      label: Text(
+                        'Previous',
+                        style: TextStyle(color: palette.ink),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(color: palette.line),
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => unawaited(showReaderSettingsSheet(context)),
+                      icon: Icon(
+                        Icons.text_fields,
+                        size: 18,
+                        color: palette.accent,
+                      ),
+                      label: Text(
+                        'Reading settings',
+                        style: TextStyle(color: palette.ink),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(color: palette.line),
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => _showChapters(themedCtx, palette),
+                      icon: Icon(Icons.menu, size: 18, color: palette.accent),
+                      label: Text(
+                        'Chapters',
+                        style: TextStyle(color: palette.ink),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(color: palette.line),
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => _flipBy(1),
+                      icon: Icon(
+                        Icons.chevron_right,
+                        size: 18,
+                        color: palette.ink,
+                      ),
+                      label: Text(
+                        'Next',
+                        style: TextStyle(color: palette.ink),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(color: palette.line),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFoldCompanionAudioPane(
+    BuildContext themedCtx,
+    ReaderPalette palette, {
+    required double paneWidth,
+  }) {
+    final chapterLabel = _book.segments.isEmpty
+        ? ''
+        : _displayChapterLabel(_segmentIndex);
+    return Container(
+      key: const ValueKey<String>('reader-fold-companion-player'),
+      width: paneWidth,
+      color: readerSurfaceChrome(palette),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 16, 12, 12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _book.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: palette.ink,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (chapterLabel.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          chapterLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: palette.muted, fontSize: 12),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                TextButton.icon(
+                  key: const ValueKey<String>('reader-companion-open-notes'),
+                  onPressed: () => _setRailTabAndExpand(ReaderSidebarTab.chapters),
+                  icon: Icon(Icons.menu_book_outlined, size: 16, color: palette.accent),
+                  label: Text(
+                    'Contents',
+                    style: TextStyle(color: palette.accent, fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: palette.line),
+          Expanded(
+            child: Center(
+              child: SingleChildScrollView(
+                physics: const ClampingScrollPhysics(),
+                child: _buildAudioBar(themedCtx, palette),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFoldBottomLeftCompanion(
+    BuildContext themedCtx,
+    ReaderPalette palette,
+  ) {
+    final chapterLabel = _book.segments.isEmpty
+        ? ''
+        : _displayChapterLabel(_segmentIndex);
+    return Container(
+      decoration: BoxDecoration(
+        color: readerSurfaceChrome(palette),
+        border: Border(top: BorderSide(color: palette.line, width: 0.5)),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _book.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: palette.ink,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (chapterLabel.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    chapterLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: palette.muted, fontSize: 12),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          OutlinedButton.icon(
+            onPressed: () => _setRailTabAndExpand(ReaderSidebarTab.notes),
+            icon: Icon(
+              Icons.text_snippet_outlined,
+              size: 15,
+              color: palette.accent,
+            ),
+            label: Text(
+              'Notes',
+              style: TextStyle(color: palette.accent, fontSize: 12),
+            ),
+            style: OutlinedButton.styleFrom(
+              side: BorderSide(color: palette.line),
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFoldCompanionPane(
+    BuildContext themedCtx,
+    ReaderPalette palette, {
+    required double paneWidth,
+    required bool allowCollapseToAlternate,
+    required bool forceAudioWhenAvailable,
+  }) {
+    if (paneWidth < 180.0) {
+      return _buildRail(
+        themedCtx,
+        palette,
+        expandedOverride: false,
+      );
+    }
+    if (!forceAudioWhenAvailable && _railExpanded) {
+      return _buildRail(
+        themedCtx,
+        palette,
+        expandedOverride: true,
+        expandedWidth: paneWidth,
+        showCollapseButton: allowCollapseToAlternate,
+      );
+    }
+    if (_book.audioPath != null && (!_railExpanded || forceAudioWhenAvailable)) {
+      return _buildFoldCompanionAudioPane(
+        themedCtx,
+        palette,
+        paneWidth: paneWidth,
+      );
+    }
+    return _buildRail(
+      themedCtx,
+      palette,
+      expandedOverride: true,
+      expandedWidth: paneWidth,
+      showCollapseButton: allowCollapseToAlternate,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final platformBrightness = MediaQuery.platformBrightnessOf(context);
@@ -2745,14 +3365,292 @@ class _ReaderScreenState extends State<ReaderScreen> {
               data: readerTheme,
               child: Builder(
                 builder: (themedCtx) {
-                  final size = MediaQuery.sizeOf(themedCtx);
-                  // Immersive by default on both mobile and desktop: page tap
-                  // toggles the bars and desktop rail together.
+                  final windowMetrics = WindowMetrics.of(themedCtx);
+                  final safePadding = MediaQuery.paddingOf(themedCtx);
+                  final shellOrigin = Offset(safePadding.left, safePadding.top);
+                  final shellSize = Size(
+                    math.max(
+                      0.0,
+                      windowMetrics.size.width - safePadding.horizontal,
+                    ),
+                    math.max(
+                      0.0,
+                      windowMetrics.size.height - safePadding.vertical,
+                    ),
+                  );
+                  final shellFolds = projectFoldsToLocal(
+                    windowMetrics.folds,
+                    localOrigin: shellOrigin,
+                    localSize: shellSize,
+                  );
+                  final shellVerticalFolds = [
+                    for (final f in shellFolds)
+                      if (f.isVertical) f,
+                  ];
+                  final shellHorizontalFolds = [
+                    for (final f in shellFolds)
+                      if (f.isHorizontal) f,
+                  ];
+
+                  // Dedicated tabletop activates ONLY on half-opened horizontal
+                  // posture; pinch-shrunk viewports fall back to normal reader
+                  // chrome. Mirrors ReaderShell `_tabletopFits` guard.
+                  FoldFeature? activeTabletopFold;
+                  for (final f in shellHorizontalFolds) {
+                    if (f.isHalfOpened && _tabletopFits(f, shellSize.height)) {
+                      activeTabletopFold = f;
+                      break;
+                    }
+                  }
+                  FoldFeature? occludingHorizontalHinge;
+                  if (activeTabletopFold == null) {
+                    for (final f in shellHorizontalFolds) {
+                      if (f.isHinge && f.thickness > 0) {
+                        occludingHorizontalHinge = f;
+                        break;
+                      }
+                    }
+                  }
+
+                  final isMobilePlatform = isMobileTargetPlatform(
+                    Theme.of(themedCtx).platform,
+                  );
+                  final compact = isCompactReaderContext(themedCtx);
                   final showChrome = _chromeShown;
-                  final showDesktopRail =
-                      !isMobile && showChrome && size.width >= 520;
+
+                  Widget? railSlot;
+                  Widget? trailingSlot;
+                  double? leadingPaneWidth;
+                  var leadingFoldGapWidth = 0.0;
+                  double? trailingPaneWidth;
+                  var trailingFoldGapWidth = 0.0;
+                  var bodyVerticalFolds = const <FoldFeature>[];
+                  var companionHostsAudio = false;
+
+                  if (activeTabletopFold != null) {
+                    // Part C: tabletop — page above the horizontal fold, full
+                    // audio deck below it.
+                    bodyVerticalFolds = projectFoldsToLocal(
+                      shellVerticalFolds,
+                      localOrigin: Offset.zero,
+                      localSize: Size(
+                        shellSize.width,
+                        activeTabletopFold.bounds.top,
+                      ),
+                    );
+                  } else if (shellVerticalFolds.isNotEmpty) {
+                    final avgCharW = _estimateAvgCharWidth(
+                      themedCtx,
+                      settings: readerSettings,
+                      compact: compact,
+                    );
+                    final estPageH = math.max(
+                      0.0,
+                      shellSize.height - _kReaderProgressHeight,
+                    );
+
+                    if (shellVerticalFolds.length >= 2) {
+                      // Multi-fold (e.g. trifold): Pane 0 holds companion/rail;
+                      // remaining panes spread if allowed, else Pane 1 holds
+                      // the page and the last pane holds a trailing companion.
+                      final firstFold = shellVerticalFolds.first;
+                      final p0W = firstFold.bounds.left;
+                      final gap0 = firstFold.thickness;
+                      final remStart = firstFold.bounds.right;
+                      final remW = math.max(0.0, shellSize.width - remStart);
+                      final remFolds = projectFoldsToLocal(
+                        shellVerticalFolds.sublist(1),
+                        localOrigin: Offset(remStart, 0),
+                        localSize: Size(remW, shellSize.height),
+                      );
+                      final remCanSpread =
+                          !readerSettings.scroll &&
+                          shouldUseSpread(
+                            viewportWidth: remW,
+                            viewportHeight: estPageH,
+                            screenSize: windowMetrics.size,
+                            isMobilePlatform: isMobilePlatform,
+                            marginFraction: readerSettings.margins.fraction,
+                            avgCharWidth: avgCharW,
+                            twoPagesMode: readerSettings.twoPages,
+                            verticalFolds: remFolds,
+                          );
+                      if (p0W >= 64.0) {
+                        leadingPaneWidth = p0W;
+                        leadingFoldGapWidth = gap0;
+                        if (remCanSpread) {
+                          railSlot = _buildFoldCompanionPane(
+                            themedCtx,
+                            palette,
+                            paneWidth: p0W,
+                            allowCollapseToAlternate: false,
+                            forceAudioWhenAvailable: false,
+                          );
+                          if (p0W >= 180.0 &&
+                              !_railExpanded &&
+                              _book.audioPath != null) {
+                            companionHostsAudio = true;
+                          }
+                        } else {
+                          // When the remaining panes won't spread, Pane 0 owns
+                          // the Chapters/Bookmarks/Notes rail so Pane 2 can
+                          // host the audio player without duplicating panes.
+                          railSlot = _buildRail(
+                            themedCtx,
+                            palette,
+                            expandedOverride: p0W >= 180.0,
+                            expandedWidth: p0W >= 180.0 ? p0W : null,
+                            showCollapseButton: false,
+                          );
+                        }
+                      } else {
+                        leadingFoldGapWidth = firstFold.bounds.right;
+                      }
+                      if (remCanSpread) {
+                        bodyVerticalFolds = remFolds;
+                      } else {
+                        final lastFold = shellVerticalFolds.last;
+                        final lastW = math.max(
+                          0.0,
+                          shellSize.width - lastFold.bounds.right,
+                        );
+                        final lastGap = lastFold.thickness;
+                        if (lastW >= 64.0) {
+                          trailingPaneWidth = lastW;
+                          trailingFoldGapWidth = lastGap;
+                          trailingSlot = _buildFoldCompanionPane(
+                            themedCtx,
+                            palette,
+                            paneWidth: lastW,
+                            allowCollapseToAlternate: false,
+                            forceAudioWhenAvailable: true,
+                          );
+                          if (lastW >= 180.0 && _book.audioPath != null) {
+                            companionHostsAudio = true;
+                          }
+                        } else {
+                          trailingFoldGapWidth =
+                              shellSize.width - lastFold.bounds.left;
+                        }
+                        final midWidth = math.max(
+                          0.0,
+                          lastFold.bounds.left - firstFold.bounds.right,
+                        );
+                        bodyVerticalFolds = projectFoldsToLocal(
+                          shellVerticalFolds.sublist(
+                            1,
+                            shellVerticalFolds.length - 1,
+                          ),
+                          localOrigin: Offset(firstFold.bounds.right, 0),
+                          localSize: Size(midWidth, shellSize.height),
+                        );
+                      }
+                    } else {
+                      // Single vertical fold (e.g. Fold unfolded / book posture).
+                      final fold = shellVerticalFolds.single;
+                      final leftW = fold.bounds.left;
+                      final rightW = math.max(
+                        0.0,
+                        shellSize.width - fold.bounds.right,
+                      );
+                      final gap = fold.thickness;
+                      final spreadAllowed =
+                          !readerSettings.scroll &&
+                          shouldUseSpread(
+                            viewportWidth: shellSize.width,
+                            viewportHeight: estPageH,
+                            screenSize: windowMetrics.size,
+                            isMobilePlatform: isMobilePlatform,
+                            marginFraction: readerSettings.margins.fraction,
+                            avgCharWidth: avgCharW,
+                            twoPagesMode: readerSettings.twoPages,
+                            verticalFolds: shellVerticalFolds,
+                          );
+                      final wantsFullSpread = !_railExpanded && spreadAllowed;
+                      if (wantsFullSpread) {
+                        bodyVerticalFolds = shellVerticalFolds;
+                      } else {
+                        final canCollapseToAlternate =
+                            spreadAllowed || _book.audioPath != null;
+                        final putCompanionOnRight =
+                            rightW < leftW && rightW >= 180.0 && leftW >= 220.0;
+                        if (!putCompanionOnRight &&
+                            leftW >= 180.0 &&
+                            rightW >= 220.0) {
+                          leadingPaneWidth = leftW;
+                          leadingFoldGapWidth = gap;
+                          railSlot = _buildFoldCompanionPane(
+                            themedCtx,
+                            palette,
+                            paneWidth: leftW,
+                            allowCollapseToAlternate: canCollapseToAlternate,
+                            forceAudioWhenAvailable: false,
+                          );
+                          if (!_railExpanded && _book.audioPath != null) {
+                            companionHostsAudio = true;
+                          }
+                        } else if (rightW >= 180.0 && leftW >= 220.0) {
+                          trailingPaneWidth = rightW;
+                          trailingFoldGapWidth = gap;
+                          trailingSlot = _buildFoldCompanionPane(
+                            themedCtx,
+                            palette,
+                            paneWidth: rightW,
+                            allowCollapseToAlternate: canCollapseToAlternate,
+                            forceAudioWhenAvailable: false,
+                          );
+                          if (!_railExpanded && _book.audioPath != null) {
+                            companionHostsAudio = true;
+                          }
+                        } else if (leftW <= rightW && leftW >= 64.0) {
+                          leadingPaneWidth = leftW;
+                          leadingFoldGapWidth = gap;
+                          railSlot = _buildRail(
+                            themedCtx,
+                            palette,
+                            expandedOverride: false,
+                          );
+                        } else if (rightW < leftW && rightW >= 64.0) {
+                          trailingPaneWidth = rightW;
+                          trailingFoldGapWidth = gap;
+                          trailingSlot = _buildRail(
+                            themedCtx,
+                            palette,
+                            expandedOverride: false,
+                          );
+                        } else if (leftW <= rightW) {
+                          leadingFoldGapWidth = fold.bounds.right;
+                        } else {
+                          trailingFoldGapWidth =
+                              shellSize.width - fold.bounds.left;
+                        }
+                      }
+                    }
+                  } else {
+                    // No vertical fold: preserve desktop rail and add medium/
+                    // expanded mobile side rail (Part E).
+                    if (!isMobile &&
+                        showChrome &&
+                        windowMetrics.size.width >= 520) {
+                      railSlot = _buildRail(themedCtx, palette);
+                    } else if (isMobile &&
+                        windowMetrics.supportsSideBySide &&
+                        _railExpanded) {
+                      railSlot = _buildRail(
+                        themedCtx,
+                        palette,
+                        expandedOverride: true,
+                        expandedWidth: 280.0,
+                      );
+                    }
+                  }
+
+                  final isActiveTabletop = activeTabletopFold != null;
                   final hasFloatingAudioSlot =
-                      !showChrome && _book.audioPath != null;
+                      !isActiveTabletop &&
+                      !companionHostsAudio &&
+                      !showChrome &&
+                      _book.audioPath != null;
 
                   return Focus(
                     autofocus: true,
@@ -2765,11 +3663,33 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         builder: (_, _) => SafeArea(
                           child: ReaderShell(
                             dividerColor: palette.line,
-                            rail: showDesktopRail
-                                ? _buildRail(themedCtx, palette)
+                            rail: railSlot,
+                            trailingPane: trailingSlot,
+                            leadingPaneWidth: leadingPaneWidth,
+                            leadingFoldGapWidth: leadingFoldGapWidth,
+                            trailingPaneWidth: trailingPaneWidth,
+                            trailingFoldGapWidth: trailingFoldGapWidth,
+                            bodyVerticalFolds: bodyVerticalFolds,
+                            tabletopFold: activeTabletopFold,
+                            tabletopBottomPane: isActiveTabletop
+                                ? _buildTabletopBottomPane(themedCtx, palette)
                                 : null,
+                            occludingHorizontalHinge: occludingHorizontalHinge,
+                            bottomBarLeftCompanion:
+                                (!isActiveTabletop &&
+                                        showChrome &&
+                                        bodyVerticalFolds.isNotEmpty)
+                                    ? _buildFoldBottomLeftCompanion(
+                                        themedCtx,
+                                        palette,
+                                      )
+                                    : null,
                             header: showChrome
-                                ? _buildHeader(themedCtx, palette)
+                                ? _buildHeader(
+                                    themedCtx,
+                                    palette,
+                                    verticalFolds: bodyVerticalFolds,
+                                  )
                                 : null,
                             alignBanner: _aligning && _alignStage != null
                                 ? _AlignBanner(
@@ -2781,8 +3701,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                     onCancel: _cancelAlignment,
                                   )
                                 : null,
-                            pageView: _readerPageView(),
-                            progressFooter: _buildReaderProgress(),
+                            pageView: _readerPageView(
+                              isTabletop: isActiveTabletop,
+                              verticalFolds: bodyVerticalFolds,
+                              hasWindowFolds: windowMetrics.hasFolds,
+                            ),
+                            progressFooter: _buildReaderProgress(
+                              verticalFolds: bodyVerticalFolds,
+                            ),
                             floatingAudio: hasFloatingAudioSlot
                                 ? (_showSwitchToAudioBar
                                       ? _buildFloatingSwitchAudio(palette)
@@ -2793,9 +3719,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                     includeSwitchBar: _coordinator != null,
                                   )
                                 : null,
-                            audioBar: showChrome
-                                ? _buildAudioBar(themedCtx, palette)
-                                : null,
+                            audioBar:
+                                (!isActiveTabletop &&
+                                        !companionHostsAudio &&
+                                        showChrome)
+                                    ? _buildAudioBar(themedCtx, palette)
+                                    : null,
                           ),
                         ),
                       ),
@@ -2810,13 +3739,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
-  Widget _buildHeader(BuildContext themedCtx, ReaderPalette palette) {
+  Widget _buildHeader(
+    BuildContext themedCtx,
+    ReaderPalette palette, {
+    List<FoldFeature> verticalFolds = const [],
+  }) {
     final title = _book.title.trim().isNotEmpty
         ? _book.title.trim()
         : _displayChapterLabel(_segmentIndex);
     return ReaderHeader(
       title: title,
       palette: palette,
+      verticalFolds: verticalFolds,
       onBack: () => Navigator.of(themedCtx).pop(),
       // Pass outer `context` so ReaderTheme.system inside the Aa sheet
       // resolves against the true app/platform brightness rather than our
@@ -2853,7 +3787,154 @@ class _ReaderScreenState extends State<ReaderScreen> {
         onAttach: _attachAudio,
         onAlign: _runAlign,
         onChapters: () => _openContents(themedCtx, palette),
+        onBedside: () => unawaited(_openBedsideFace(themedCtx)),
       );
+
+  void _syncBedsideState() {
+    final notifier = _bedsideState;
+    if (notifier == null) return;
+    final latestBook = widget.store.latestBook(_book);
+    if (!identical(notifier.value.book, latestBook) ||
+        !identical(notifier.value.alignment, _alignment) ||
+        !identical(notifier.value.tracker, _tracker)) {
+      notifier.value = BedsideBookState(
+        book: latestBook,
+        alignment: _alignment,
+        tracker: _tracker,
+      );
+    }
+  }
+
+  void _recordBedsideHighlight(ReadAlongHighlight highlight) {
+    if (!mounted || !_bedsideOpen || _book.segments.isEmpty) return;
+    if (_effectiveReadAlongMode == ReadAlongMode.off) return;
+    final targetSeg = _segmentIndexById[highlight.segmentId];
+    if (targetSeg == null || targetSeg < 0 || targetSeg >= _book.segments.length) {
+      return;
+    }
+    _pendingBedsideAnchor = (
+      segmentIndex: targetSeg,
+      wordIndex: highlight.wordIndex,
+    );
+  }
+
+  void _applyBedsideAnchor(({int segmentIndex, int wordIndex}) anchor) {
+    if (!mounted || _book.segments.isEmpty) return;
+    final targetSeg = anchor.segmentIndex;
+    if (targetSeg < 0 || targetSeg >= _book.segments.length) return;
+    final targetWord = anchor.wordIndex;
+    if (targetSeg == _segmentIndex && targetWord == _anchorWordIndex) return;
+    _followTurnGen++;
+    _pendingFollowTurn = null;
+    if (_scrollMode) {
+      _scrollState.prepareForAnchor(
+        segmentIndex: targetSeg,
+        wordIndex: targetWord,
+        alignFraction: 0.0,
+      );
+      setState(() {
+        _segmentIndex = targetSeg;
+        _pageInChapter = 0;
+        _anchorWordIndex = targetWord;
+      });
+      _scrollState.notifyProgressChanged(
+        segmentIndex: _segmentIndex,
+        wordIndex: _anchorWordIndex,
+      );
+      return;
+    }
+    if (_useMeasuredPagination && _activeMetrics == null) {
+      setState(() {
+        _segmentIndex = targetSeg;
+        _pageInChapter = 0;
+        _anchorWordIndex = targetWord;
+      });
+      return;
+    }
+    final pages = _ensureSegmentMeasured(targetSeg);
+    final targetPage = pageIndexForWord(pages, targetWord).clamp(
+      0,
+      pages.length - 1,
+    );
+    _ensureWindowAround(targetSeg, targetPage, preserveSpreadParity: false);
+    final globalIdx = _globalIndex(targetSeg, targetPage);
+    final targetAnchor = _alignSpreadPage(globalIdx);
+    setState(() {
+      _segmentIndex = targetSeg;
+      _pageInChapter = targetPage;
+      _anchorWordIndex = targetWord;
+      _pageController.resetToPageSilently(targetAnchor);
+    });
+    _scrollState.notifyProgressChanged(
+      segmentIndex: _segmentIndex,
+      wordIndex: _anchorWordIndex,
+    );
+  }
+
+  Future<void> _openBedsideFace(BuildContext navCtx) async {
+    if (_bedsideOpen || _book.audioPath == null || !mounted) return;
+    final navigatorCtx = navCtx.mounted ? navCtx : context;
+    _bedsideOpen = true;
+    _pendingBedsideAnchor = null;
+    _syncReadAlongStream();
+    var audioAdvanced = false;
+    final stateNotifier = ValueNotifier<BedsideBookState>(
+      BedsideBookState(
+        book: widget.store.latestBook(_book),
+        alignment: _alignment,
+        tracker: _tracker,
+      ),
+    );
+    _bedsideState = stateNotifier;
+    try {
+      await Navigator.of(navigatorCtx).push<void>(
+        MaterialPageRoute<void>(
+          settings: const RouteSettings(name: '/reader/bedside'),
+          builder: (_) => BedsideListeningFace(
+            book: _book,
+            player: _player,
+            coordinator: _coordinator,
+            alignment: _alignment,
+            tracker: _tracker,
+            bookStateListenable: stateNotifier,
+            chapterLoader:
+                _coordinator == null
+                    ? AudiobookChapterLoader(storage: widget.store.storage)
+                    : null,
+            onSpokenHighlightChanged: (highlight) {
+              audioAdvanced = true;
+              _recordBedsideHighlight(highlight);
+            },
+            onPlaybackPaused: () => unawaited(_persistProgress()),
+          ),
+        ),
+      );
+    } finally {
+      _bedsideOpen = false;
+      final pendingAnchor = _pendingBedsideAnchor;
+      _pendingBedsideAnchor = null;
+      if (identical(_bedsideState, stateNotifier)) {
+        _bedsideState = null;
+        stateNotifier.dispose();
+      }
+      if (mounted) {
+        if (pendingAnchor != null &&
+            _effectiveReadAlongMode != ReadAlongMode.off) {
+          _applyBedsideAnchor(pendingAnchor);
+          unawaited(_persistProgress());
+        } else if (audioAdvanced) {
+          unawaited(_persistProgress());
+        }
+        _syncReadAlongStream();
+        if (_isActiveAudioBook &&
+            _effectiveReadAlongMode != ReadAlongMode.off) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _syncReadAlong(allowFollow: _player.isPlaying);
+          });
+        }
+      }
+    }
+  }
 
   Widget _buildFloatingAudio(ReaderPalette palette) =>
       ReaderFloatingAudioControl(
@@ -2873,23 +3954,30 @@ class _ReaderScreenState extends State<ReaderScreen> {
         palette: palette,
       );
 
-  Widget _buildRail(BuildContext themedCtx, ReaderPalette palette) =>
+  Widget _buildRail(
+    BuildContext themedCtx,
+    ReaderPalette palette, {
+    bool? expandedOverride,
+    double? expandedWidth,
+    bool showCollapseButton = true,
+  }) =>
       ReaderChapterRail(
         book: _book,
         annotations: _annotations,
         currentSegmentIndex: _segmentIndex,
         tab: _railTab,
-        expanded: _railExpanded,
+        expanded: expandedOverride ?? _railExpanded,
+        expandedWidth: expandedWidth,
+        showCollapseButton: showCollapseButton,
+        activeAudioLocation: _activeAudioLocation,
+        paragraphsForSegment: _paragraphsForSegment,
         palette: palette,
         onTabChange: _setRailTab,
         onTabAndExpand: _setRailTabAndExpand,
         onCollapse: () => _setRailExpanded(false),
         onExpand: () => _setRailExpanded(true),
         onPickChapter: _goToSegment,
-        onJumpToAnnotation: (a) {
-          final i = _book.segments.indexWhere((s) => s.id == a.segmentId);
-          if (i >= 0) _goToSegment(i);
-        },
+        onJumpToAnnotation: _jumpToAnnotation,
         onSettings: () => _openSettingsSheet(themedCtx, palette),
         onExportAnnotations: _exportAnnotations,
         onImportAnnotations: _importAnnotations,
@@ -2902,9 +3990,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       activePalette,
       platform: Theme.of(context).platform,
     );
-    showModalBottomSheet<void>(
+    showAppModalBottomSheet<void>(
       context: modalCtx,
       backgroundColor: activePalette.background,
+      maxWidth: kAppActionSheetMaxWidth,
       shape: RoundedRectangleBorder(
         borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
         side: BorderSide(color: activePalette.line),
@@ -2978,7 +4067,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
   /// BEFORE constructing `CurlPageView`, so Curl, snapshots, scroll mode, and
   /// the bottom progress footer always share one consistent geometry and word
   /// anchor.
-  Widget _readerPageView() {
+  Widget _readerPageView({
+    bool isTabletop = false,
+    List<FoldFeature> verticalFolds = const [],
+    bool hasWindowFolds = false,
+  }) {
     final settings = activeReaderSettings.value;
     final palette = settings.resolvePalette(
       MediaQuery.platformBrightnessOf(context),
@@ -3007,6 +4100,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
           isMobilePlatform: isMobilePlatform,
           compact: compact,
           settings: settings,
+          isTabletop: isTabletop,
+          verticalFolds: verticalFolds,
+          hasWindowFolds: hasWindowFolds,
         );
         final activeSpread = _spreadMode;
         final Widget readingBody = settings.scroll && _activeMetrics != null
@@ -3016,12 +4112,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 behavior: HitTestBehavior.translucent,
                 onPointerDown: (e) => _lastBodyPointerDown = e.position,
                 child: CurlPageView(
-                  key: ValueKey(
-                    activeSpread ? 'reader-spread' : 'reader-single',
-                  ),
+                  key: const ValueKey<String>('reader-pager'),
                   controller: _pageController,
                   pageCount: _totalPages,
                   spread: activeSpread,
+                  spreadGeometry: _activeMetrics?.curlSpreadGeometry,
+                  spreadParity: _spreadParity,
                   pageTurnMode: widget.pageTurnMode,
                   swipeEnabled: widget.swipeToFlipEnabled,
                   pageInsets: EdgeInsets.zero,

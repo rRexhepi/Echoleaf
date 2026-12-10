@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_continue_listening_label">Continue listening</string>
+    <string name="widget_continue_listening_description">Resume your current audiobook with play/pause and 15-second skips.</string>
+    <string name="widget_status_continue_listening">Continue listening</string>
+    <string name="widget_status_now_playing">Now playing</string>
+    <string name="widget_empty_title">No audiobook yet</string>
+    <string name="widget_empty_subtitle">Open Echoleaf to start listening</string>
+    <string name="widget_action_play">Play audiobook</string>
+    <string name="widget_action_pause">Pause audiobook</string>
+    <string name="widget_action_rewind_15">Back 15 seconds</string>
+    <string name="widget_action_forward_15">Forward 15 seconds</string>
+    <string name="widget_cover_content_description">Audiobook cover</string>
+</resources>

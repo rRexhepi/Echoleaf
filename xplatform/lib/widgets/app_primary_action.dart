@@ -63,20 +63,31 @@ class _MobileFab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final compactHeight = WindowMetrics.of(context).isCompactHeight;
+    final iconWidget = busy
+        ? SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              valueColor: AlwaysStoppedAnimation(colors.onAccent),
+            ),
+          )
+        : Icon(icon);
+    if (compactHeight) {
+      return FloatingActionButton(
+        onPressed: busy ? null : onPressed,
+        backgroundColor: colors.accent,
+        foregroundColor: colors.onAccent,
+        tooltip: label,
+        child: iconWidget,
+      );
+    }
     return FloatingActionButton.extended(
       onPressed: busy ? null : onPressed,
       backgroundColor: colors.accent,
       foregroundColor: colors.onAccent,
-      icon: busy
-          ? SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                valueColor: AlwaysStoppedAnimation(colors.onAccent),
-              ),
-            )
-          : Icon(icon),
+      icon: iconWidget,
       label: Text(label),
     );
   }

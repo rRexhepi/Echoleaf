@@ -85,6 +85,9 @@ dependencies:
   # Pure-Dart TeX-pattern hyphenation engine for offline English soft-hyphen
   # insertion in justified paragraphs.
   hyphenation: ^1.0.2
+  # Android home screen and Galaxy Flip Flex Window "Continue listening" widget.
+  # No-op / guarded on Windows and Linux.
+  home_widget: ^0.10.0
 
 dev_dependencies:
   flutter_test:

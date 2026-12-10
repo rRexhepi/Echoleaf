@@ -68,3 +68,9 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // Matches audio_service's MediaBrowserCompat / MediaControllerCompat dependency
+    // for ContinueListeningWidgetActionReceiver.
+    implementation("androidx.media:media:1.7.0")
+}

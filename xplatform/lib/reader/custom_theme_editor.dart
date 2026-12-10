@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../widgets/app_dialog.dart';
 import 'reader_settings.dart';
 import 'reader_theme.dart';
 
@@ -117,8 +118,11 @@ Future<Color?> showMaterialRgbColorDialog(
     sheetPalette,
     platform: Theme.of(context).platform,
   );
-  return showDialog<Color>(
+  return showAppDialog<Color>(
     context: context,
+    maxWidth: 420.0,
+    preferBottomOnHorizontalFold: false,
+    allowKeyboardPaneFallback: true,
     builder: (dialogContext) => Theme(
       data: scopedTheme,
       child: _MaterialRgbColorDialog(
@@ -214,6 +218,7 @@ class _MaterialRgbColorDialogState extends State<_MaterialRgbColorDialog> {
 
     return AlertDialog(
       key: const ValueKey<String>('custom_color_picker_dialog'),
+      scrollable: true,
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       backgroundColor: palette.background,
       surfaceTintColor: Colors.transparent,
@@ -231,10 +236,9 @@ class _MaterialRgbColorDialogState extends State<_MaterialRgbColorDialog> {
       ),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 340),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Container(
                 key: const ValueKey<String>('custom_color_dialog_sample'),
@@ -363,11 +367,10 @@ class _MaterialRgbColorDialogState extends State<_MaterialRgbColorDialog> {
                         );
                       },
                     ),
-                ],
-              ),
-            ],
-          ),
-        ),
+                  ],
+                ),
+              ],
+            ),
       ),
       actions: [
         TextButton(
@@ -474,10 +477,11 @@ Future<CustomReaderThemeColors?> showCustomThemeEditor(
   required double fontSize,
   ReaderColorPickerCallback? colorPicker,
 }) {
-  return showModalBottomSheet<CustomReaderThemeColors>(
+  return showAppModalBottomSheet<CustomReaderThemeColors>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
+    maxWidth: 480.0,
     backgroundColor: Colors.transparent,
     barrierColor: const Color.fromRGBO(0, 0, 0, 0.28),
     builder: (sheetContext) => CustomThemeEditorSheet(

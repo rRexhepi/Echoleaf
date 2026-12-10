@@ -536,6 +536,7 @@ void main() {
             kReaderSizePref,
             kReaderLineSpacingPref,
             kReaderMarginsPref,
+            kReaderTwoPagesPref,
             kReaderJustifyPref,
             kReaderIndentPref,
             kReaderScrollPref,

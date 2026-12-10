@@ -419,8 +419,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
       return;
     }
+    _openFolderRoute(folder);
+  }
+
+  void _pushSelectedFolderForNarrow() {
+    if (!mounted || _detailRouteOpen) return;
+    if (_selectedFolder == SettingsFolder.readAlongAndAudio) {
+      unawaited(_refreshModelCacheStatus());
+    }
+    _openFolderRoute(_selectedFolder);
+  }
+
+  void _openFolderRoute(SettingsFolder folder) {
     if (_detailRouteOpen) return;
-    setState(() => _selectedFolder = folder);
+    if (_selectedFolder != folder) {
+      setState(() => _selectedFolder = folder);
+    }
     _detailRouteOpen = true;
     Navigator.of(context)
         .push<void>(
@@ -465,6 +479,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       rootTitle: 'Settings',
       detailTitle: _selectedFolder.title,
       onExitSettings: () => Navigator.of(context).pop(),
+      onCollapseToNarrow: _pushSelectedFolderForNarrow,
       folderListBuilder: _buildFolderList,
       detailBuilder: (context, isWide) => _buildFolderDetail(context, isWide),
       mobileFormFactorOverride: widget.mobileFormFactorOverride,
@@ -474,6 +489,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _buildFolderList(BuildContext context, bool isWide) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     return ListView.separated(
+      key: const PageStorageKey<String>('settings_folder_list'),
       padding: EdgeInsets.fromLTRB(0, 8, 0, 16 + bottomInset),
       itemCount: SettingsFolder.values.length,
       separatorBuilder: (context, _) => Divider(
@@ -511,7 +527,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       SettingsFolder.about => _buildAboutFolder(context),
     };
     return ListView(
-      key: ValueKey<SettingsFolder>(activeFolder),
+      key: PageStorageKey<SettingsFolder>(activeFolder),
       padding: EdgeInsets.fromLTRB(0, 8, 0, 16 + bottomInset),
       children: children,
     );

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../platform/form_factor.dart';
 import '../theme.dart';
+import 'app_dialog.dart';
 
 /// One menu entry shown by [AppContextMenu].
 class AppContextMenuItem<T> {
@@ -61,9 +62,16 @@ class AppContextMenu<T> extends StatelessWidget {
 
   Future<void> _openMobileSheet(BuildContext context) async {
     final colors = context.colors;
-    final picked = await showModalBottomSheet<T>(
+    Offset? anchorPoint;
+    final box = context.findRenderObject() as RenderBox?;
+    if (box != null && box.hasSize) {
+      anchorPoint = box.localToGlobal(box.size.center(Offset.zero));
+    }
+    final picked = await showAppModalBottomSheet<T>(
       context: context,
       backgroundColor: colors.canvas,
+      maxWidth: kAppActionSheetMaxWidth,
+      anchorPoint: anchorPoint,
       shape: RoundedRectangleBorder(
         borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
         side: BorderSide(color: colors.hairline),
