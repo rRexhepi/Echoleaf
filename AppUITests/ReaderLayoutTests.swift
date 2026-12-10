@@ -78,7 +78,8 @@ final class ReaderLayoutTests: XCTestCase {
         XCTAssertEqual(paragraph.frame, paragraphFrame, "Hiding the controls should keep the text in place")
         let exposed = XCUIScreen.main.screenshot()
         capture("titlebar-\(theme)-uncovered", screenshot: exposed)
-        let stripsWithText = try strips.filter { try colorVariation(in: $0, image: exposed.image) > 20 }
+        // At 5% bleed-through, this contrast exceeds the 3-point tolerance.
+        let stripsWithText = try strips.filter { try colorVariation(in: $0, image: exposed.image) > 100 }
         XCTAssertFalse(stripsWithText.isEmpty, "The uncovered reference must show text beneath a sampled strip")
         for strip in stripsWithText {
             XCTAssertLessThanOrEqual(try colorVariation(in: strip, image: covered.image), 3,
