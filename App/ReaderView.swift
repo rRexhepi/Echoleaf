@@ -1662,7 +1662,10 @@ struct ReaderView: View {
                 }
                 .onPreferenceChange(ReaderScrollRowsKey.self) { rows in
                     guard !paginated, currentSegment?.id == segment.id else { return }
-                    if didRestoreProgress && scrollFollowTarget == nil && scrollTargetWord == nil {
+                    // Restore, follow and a Contents jump scroll by themselves:
+                    // only the reader's own scrolling counts toward the quarter.
+                    if didRestoreProgress && scrollFollowTarget == nil && scrollTargetWord == nil
+                        && (scrollSeek == nil || completedScrollSeek == scrollSeek) {
                         if scrollPosition.movedQuarterScreen(to: rows, segmentID: segment.id) {
                             readerDidTurnPage()
                         }
@@ -1704,7 +1707,10 @@ struct ReaderView: View {
                         proxy.scrollTo("word-anchor", anchor: .top)
                     }
                     await Task.yield()
-                    if !Task.isCancelled { completedScrollSeek = seek }
+                    if !Task.isCancelled {
+                        completedScrollSeek = seek
+                        scrollPosition.chromeTravel = 0
+                    }
                 }
             }
             .id(segment.id)
