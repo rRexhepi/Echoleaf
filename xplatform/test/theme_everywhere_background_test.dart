@@ -453,6 +453,9 @@ AlignmentMap _sampleAlignment({String segId = 'seg-1', String modelId = ''}) =>
     );
 
 void main() {
+  // Written for the reader's immersive start before brief 40 C1.
+  setUp(() => ReaderScreen.debugOpenImmersive = true);
+  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   final customColors = const CustomReaderThemeColors(
     page: Color(0xFF1A2B24),
     text: Color(0xFFEAF4EC),

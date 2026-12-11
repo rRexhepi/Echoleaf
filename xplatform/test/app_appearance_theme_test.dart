@@ -70,6 +70,9 @@ Map<String, dynamic> _loadFixturePalette(String key) {
 }
 
 void main() {
+  // Written for the reader's immersive start before brief 40 C1.
+  setUp(() => ReaderScreen.debugOpenImmersive = true);
+  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   late ReaderSettings savedReaderSettings;
   late AppThemeChoice savedAppThemeChoice;
 

@@ -1,0 +1,380 @@
+// Brief 40 C1: the reader opens with its controls showing, hides them once by
+// itself on the first page turn or a quarter screen of scrolling, teaches the
+// middle tap once, and never moves the text when the controls show or hide.
+import 'dart:ui' as ui;
+
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ink_and_echo/alignment/alignment_types.dart';
+import 'package:ink_and_echo/reader/curl_page_view.dart';
+import 'package:ink_and_echo/reader/reader_screen.dart';
+import 'package:ink_and_echo/reader/reader_settings.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'reader_test_support.dart';
+import 'support/fake_reader_player.dart';
+import 'support/reader_host.dart';
+
+const _hint = 'Click the middle of the page to show or hide the controls.';
+
+List<TextSegment> _book({int paragraphs = 24}) => [
+  TextSegment(
+    id: 'one',
+    title: 'Chapter 1',
+    text: [
+      for (var i = 0; i < paragraphs; i++)
+        'Paragraph $i holds a few plain words that wrap across the page '
+            'so the reader has text to lay out.',
+    ].join('\n\n'),
+  ),
+];
+
+bool _controlsShow() => find.byType(ReaderHeader).evaluate().isNotEmpty;
+
+/// The rect of every paragraph on screen, by its text.
+Map<String, Rect> _paragraphRects(WidgetTester tester) => {
+  for (final element in find.byType(SelectableText).evaluate())
+    ((element.widget as SelectableText).textSpan?.toPlainText() ?? ''):
+        tester.getRect(find.byWidget(element.widget)),
+};
+
+/// A middle tap below the header, spaced from the last tap.
+Future<void> _tapMiddle(WidgetTester tester) async {
+  final pager = find.byType(CurlPageView);
+  final rect = tester.getRect(
+    pager.evaluate().isNotEmpty ? pager : find.byType(CustomScrollView),
+  );
+  await tester.pump(kDoubleTapTimeout);
+  await tester.tapAt(Offset(rect.center.dx, rect.top + rect.height * 0.45));
+  await tester.pumpAndSettle();
+}
+
+Future<FakeReaderPlayer> _audioPlayer(WidgetTester tester) async {
+  final player = FakeReaderPlayer();
+  addTearDown(player.dispose);
+  return player;
+}
+
+void main() {
+  setUpAll(loadReaderTestFonts);
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  group('the controls do not move the text', () {
+    Future<void> expectStillText(WidgetTester tester) async {
+      expect(_controlsShow(), isTrue);
+      final shown = _paragraphRects(tester);
+      final page = tester.widget<CurlPageView>(find.byType(CurlPageView));
+      final pageShown = page.controller.page;
+      await _tapMiddle(tester);
+      expect(_controlsShow(), isFalse);
+      expect(_paragraphRects(tester), shown);
+      expect(page.controller.page, pageShown);
+      await _tapMiddle(tester);
+      expect(_controlsShow(), isTrue);
+      expect(_paragraphRects(tester), shown);
+    }
+
+    testWidgets('on a phone with an audiobook', (tester) async {
+      await openHostedReader(
+        tester,
+        segments: _book(),
+        player: await _audioPlayer(tester),
+        audioPath: '/books/host/audiobook.m4a',
+      );
+      // Header and audio controls are drawn over the page, as on Apple.
+      final page = tester.getRect(find.byType(CurlPageView));
+      final header = tester.getRect(find.byType(ReaderHeader));
+      final controls = tester.getRect(find.byType(ReaderAudioBar));
+      expect(header.top, page.top);
+      expect(controls.top, greaterThan(page.top));
+      expect(controls.bottom, lessThanOrEqualTo(page.bottom));
+      await expectStillText(tester);
+    });
+
+    testWidgets('on a phone without an audiobook', (tester) async {
+      await openHostedReader(tester, segments: _book());
+      await expectStillText(tester);
+    });
+
+    testWidgets('in scroll mode', (tester) async {
+      await openHostedReader(
+        tester,
+        segments: _book(),
+        player: await _audioPlayer(tester),
+        audioPath: '/books/host/audiobook.m4a',
+        settings: const ReaderSettings(
+          twoPages: ReaderTwoPagesMode.never,
+          scroll: true,
+        ),
+      );
+      expect(_controlsShow(), isTrue);
+      final shown = _paragraphRects(tester);
+      final scroll = find.byType(CustomScrollView);
+      final rect = tester.getRect(scroll);
+      await tester.pump(kDoubleTapTimeout);
+      await tester.tapAt(Offset(rect.center.dx, rect.top + rect.height * 0.45));
+      await tester.pumpAndSettle();
+      expect(_controlsShow(), isFalse);
+      expect(_paragraphRects(tester), shown);
+    });
+
+    testWidgets('on an open Fold spread', (tester) async {
+      await openHostedReader(
+        tester,
+        segments: _book(paragraphs: 40),
+        size: const Size(840, 900),
+        settings: const ReaderSettings(),
+        player: await _audioPlayer(tester),
+        audioPath: '/books/host/audiobook.m4a',
+        wrap: (reader) => Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              displayFeatures: const [
+                ui.DisplayFeature(
+                  bounds: Rect.fromLTWH(420, 0, 0, 900),
+                  type: ui.DisplayFeatureType.fold,
+                  state: ui.DisplayFeatureState.postureFlat,
+                ),
+              ],
+            ),
+            child: reader,
+          ),
+        ),
+      );
+      expect(
+        tester.widget<CurlPageView>(find.byType(CurlPageView)).spread,
+        isTrue,
+      );
+      final rect = tester.getRect(find.byType(CurlPageView));
+      expect(_controlsShow(), isTrue);
+      final shown = _paragraphRects(tester);
+      // The gutter between the leaves is open page, never text.
+      await tester.pump(kDoubleTapTimeout);
+      await tester.tapAt(Offset(rect.center.dx, rect.top + rect.height * 0.45));
+      await tester.pumpAndSettle();
+      expect(_controlsShow(), isFalse);
+      expect(_paragraphRects(tester), shown);
+    });
+  });
+
+  testWidgets('in tabletop the page above the fold stays put', (tester) async {
+    await openHostedReader(
+      tester,
+      segments: _book(paragraphs: 40),
+      size: const Size(900, 840),
+      settings: const ReaderSettings(),
+      player: await _audioPlayer(tester),
+      audioPath: '/books/host/audiobook.m4a',
+      wrap: (reader) => Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            displayFeatures: const [
+              ui.DisplayFeature(
+                bounds: Rect.fromLTWH(0, 420, 900, 0),
+                type: ui.DisplayFeatureType.fold,
+                state: ui.DisplayFeatureState.postureHalfOpened,
+              ),
+            ],
+          ),
+          child: reader,
+        ),
+      ),
+    );
+    final page = tester.getRect(find.byType(CurlPageView));
+    expect(page.bottom, lessThanOrEqualTo(420));
+    expect(_controlsShow(), isTrue);
+    final shown = _paragraphRects(tester);
+    await tester.pump(kDoubleTapTimeout);
+    await tester.tapAt(Offset(page.center.dx, page.top + page.height * 0.6));
+    await tester.pumpAndSettle();
+    expect(_controlsShow(), isFalse);
+    expect(_paragraphRects(tester), shown);
+  });
+
+  testWidgets('in scroll mode, text under the header is not on the page', (
+    tester,
+  ) async {
+    final hosted = await openHostedReader(
+      tester,
+      segments: _book(paragraphs: 60),
+      settings: const ReaderSettings(
+        twoPages: ReaderTwoPagesMode.never,
+        scroll: true,
+      ),
+    );
+    final scroll = find.byType(CustomScrollView);
+    final controller = tester.widget<CustomScrollView>(scroll).controller!;
+    final viewportTop = tester.getRect(scroll).top;
+    final header = tester.getRect(find.byType(ReaderHeader));
+    // Put paragraph 5's top under the header, 20 px into the viewport.
+    final target = find.textContaining('Paragraph 5 holds');
+    controller.jumpTo(
+      controller.offset + tester.getRect(target).top - viewportTop - 20,
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getRect(target).top, lessThan(header.bottom));
+    if (!_controlsShow()) await _tapMiddle(tester);
+    await tester.tap(find.byTooltip('Bookmark this page'));
+    await tester.pumpAndSettle();
+    expect(hosted.annotations.items.single.paragraphIndex, 6);
+  });
+
+  group('the one automatic hide', () {
+    testWidgets('a key turn hides the controls, a later turn leaves them', (
+      tester,
+    ) async {
+      await openHostedReader(
+        tester,
+        segments: _book(),
+        platform: TargetPlatform.linux,
+        wordsPerPage: 30,
+      );
+      expect(_controlsShow(), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(_controlsShow(), isFalse);
+
+      await _tapMiddle(tester);
+      expect(_controlsShow(), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(_controlsShow(), isTrue, reason: 'only the first turn hides');
+    });
+
+    testWidgets('an edge tap turns the page and hides the controls', (
+      tester,
+    ) async {
+      await openHostedReader(tester, segments: _book(), wordsPerPage: 30);
+      final rect = tester.getRect(find.byType(CurlPageView));
+      await tester.tapAt(Offset(rect.right - 12, rect.center.dy));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<CurlPageView>(find.byType(CurlPageView)).controller.page,
+        1,
+      );
+      expect(_controlsShow(), isFalse);
+    });
+
+    testWidgets('a turn the reader makes, as read-along does, hides them too', (
+      tester,
+    ) async {
+      await openHostedReader(tester, segments: _book(), wordsPerPage: 30);
+      final controller = tester
+          .widget<CurlPageView>(find.byType(CurlPageView))
+          .controller;
+      await controller.animateToPage(1);
+      await tester.pumpAndSettle();
+      expect(_controlsShow(), isFalse);
+    });
+
+    testWidgets('opening on a saved page is not a turn', (tester) async {
+      await openHostedReader(tester, segments: _book(), wordsPerPage: 30);
+      await tester.pumpAndSettle();
+      expect(_controlsShow(), isTrue);
+    });
+
+    testWidgets('TalkBack keeps them showing', (tester) async {
+      await openHostedReader(
+        tester,
+        segments: _book(),
+        wordsPerPage: 30,
+        wrap: (reader) => Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(accessibleNavigation: true),
+            child: reader,
+          ),
+        ),
+      );
+      await tester
+          .widget<CurlPageView>(find.byType(CurlPageView))
+          .controller
+          .animateToPage(1, fromUser: true);
+      await tester.pumpAndSettle();
+      expect(_controlsShow(), isTrue);
+    });
+
+    testWidgets('scroll mode hides them after a quarter screen of the '
+        "reader's own scrolling", (tester) async {
+      await openHostedReader(
+        tester,
+        segments: _book(paragraphs: 60),
+        settings: const ReaderSettings(
+          twoPages: ReaderTwoPagesMode.never,
+          scroll: true,
+        ),
+      );
+      final scroll = find.byType(CustomScrollView);
+      final height = tester.getSize(scroll).height;
+      final start = tester.getCenter(scroll);
+      final controller = tester.widget<CustomScrollView>(scroll).controller!;
+      final gesture = await tester.startGesture(start);
+      final from = controller.offset;
+      // Past the touch slop, then up to a fifth of the screen.
+      await gesture.moveBy(const Offset(0, -24));
+      await tester.pump();
+      while (controller.offset - from < height * 0.2) {
+        await gesture.moveBy(const Offset(0, -10));
+        await tester.pump();
+      }
+      expect(_controlsShow(), isTrue, reason: 'less than a quarter');
+      while (controller.offset - from < height * 0.3) {
+        await gesture.moveBy(const Offset(0, -10));
+        await tester.pump();
+      }
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(_controlsShow(), isFalse);
+    });
+
+    testWidgets('a scroll the reader makes itself does not hide them', (
+      tester,
+    ) async {
+      await openHostedReader(
+        tester,
+        segments: _book(paragraphs: 60),
+        settings: const ReaderSettings(
+          twoPages: ReaderTwoPagesMode.never,
+          scroll: true,
+        ),
+      );
+      final pick = tester.widget<ReaderHeader>(find.byType(ReaderHeader));
+      expect(pick, isNotNull);
+      // Jumping to the chapter again re-anchors the scroll programmatically.
+      await pickReaderChapter(tester, 0);
+      expect(_controlsShow(), isTrue);
+    });
+  });
+
+  group('the one-time hint', () {
+    testWidgets('shows on the first open, as text a screen reader reads, and '
+        'goes on the middle tap, never to return', (tester) async {
+      final handle = tester.ensureSemantics();
+      await openHostedReader(tester, segments: _book(), wordsPerPage: 30);
+      expect(find.text(_hint), findsOneWidget);
+      expect(find.bySemanticsLabel(_hint), findsOneWidget);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool(kReaderControlsHintShownPref), isTrue);
+
+      await _tapMiddle(tester);
+      expect(find.text(_hint), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await openHostedReader(tester, segments: _book(), wordsPerPage: 30);
+      expect(find.text(_hint), findsNothing);
+      handle.dispose();
+    });
+
+    testWidgets('goes on a page turn', (tester) async {
+      await openHostedReader(tester, segments: _book(), wordsPerPage: 30);
+      expect(find.text(_hint), findsOneWidget);
+      await tester
+          .widget<CurlPageView>(find.byType(CurlPageView))
+          .controller
+          .animateToPage(1, fromUser: true);
+      await tester.pumpAndSettle();
+      expect(find.text(_hint), findsNothing);
+    });
+  });
+}

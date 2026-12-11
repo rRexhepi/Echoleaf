@@ -9,6 +9,7 @@ import 'dart:ui'
         Tristate;
 
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show SemanticsNode;
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
@@ -259,10 +260,20 @@ AlignmentMap _makeAlignment() => AlignmentMap(
 
 Future<void> _tapPageSurface(WidgetTester tester) async {
   final pageRect = tester.getRect(find.byType(CurlPageView));
-  // Tap the open top page margin inside CurlPageView's middle horizontal band
-  // (avoids the 25% left/right edge turn zones, paragraph SelectableText,
-  // floating audio pill at bottom, and bottom progress footer).
-  await tester.tapAt(Offset(pageRect.center.dx, pageRect.top + 8));
+  // Tap the middle of the page (avoids the 25% left/right edge turn zones,
+  // the header drawn over the page top, the controls and floating audio pill
+  // at the bottom, and the progress footer).
+  // With the controls hidden the top margin is open page; once they show,
+  // the header covers it, so tap lower (brief 40 C1). Space taps apart so the
+  // page text never reads two as a double tap.
+  final controlsShow = find.byType(ReaderHeader).evaluate().isNotEmpty;
+  await tester.pump(kDoubleTapTimeout);
+  await tester.tapAt(
+    Offset(
+      pageRect.center.dx,
+      controlsShow ? pageRect.top + pageRect.height * 0.4 : pageRect.top + 8,
+    ),
+  );
   await tester.pump();
 }
 
@@ -370,6 +381,9 @@ void _expectTransportTraversal(
 }
 
 void main() {
+  // Written for the reader's immersive start before brief 40 C1.
+  setUp(() => ReaderScreen.debugOpenImmersive = true);
+  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   tearDown(() {
     activeReaderSettings.value = const ReaderSettings();
     activeReadAlongMode.value = ReadAlongMode.sentence;
@@ -951,9 +965,10 @@ void main() {
       await _tapPageSurface(tester);
 
       final more = find.byTooltip('More options');
+      // The header is drawn over the top of the page (brief 40 C1).
       expect(
-        tester.getBottomLeft(more).dy,
-        lessThan(tester.getTopLeft(find.byType(CurlPageView)).dy),
+        tester.getTopLeft(more).dy,
+        lessThan(tester.getTopLeft(find.textContaining('Every afternoon')).dy),
       );
       final pageText = find.semantics
           .byLabel(RegExp('^Every afternoon'))

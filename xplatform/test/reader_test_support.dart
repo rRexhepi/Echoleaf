@@ -52,8 +52,11 @@ Future<void> pickReaderChapter(WidgetTester tester, int index) async {
   }
   await tester.pumpAndSettle();
   if (startedImmersive) {
+    // The header covers the page top while it shows (brief 40 C1), so hide
+    // the controls from lower on the page, a double-tap interval later.
     final rect = tester.getRect(page);
-    await tester.tapAt(Offset(rect.center.dx, rect.top + 2));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tapAt(Offset(rect.center.dx, rect.top + rect.height * 0.4));
     await tester.pumpAndSettle();
   }
 }

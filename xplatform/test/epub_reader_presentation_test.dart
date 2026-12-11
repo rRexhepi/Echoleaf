@@ -188,6 +188,9 @@ $spineBuf  </spine>
 }
 
 void main() {
+  // Written for the reader's immersive start before brief 40 C1.
+  setUp(() => ReaderScreen.debugOpenImmersive = true);
+  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   group('EPUB reader presentation extraction', () {
     test('extracts front-matter heading, italic, centered, and <br> offsets without altering segments', () async {
       final epubBytes = _buildTestEpub(

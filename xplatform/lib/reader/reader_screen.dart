@@ -68,6 +68,10 @@ part 'reader_shell.dart';
 part 'reader_progress.dart';
 
 const _kHeaderHeight = 44.0;
+
+/// Set once the reader has shown "Tap the middle of the page to show or hide
+/// the controls." on this device (brief 40 C1). Apple's key.
+const kReaderControlsHintShownPref = 'inkandecho.readerControlsHintShown';
 const _kBodyFontSize = 17.0;
 const _kBodyLineHeight = 25.0 / 17.0;
 // Legacy fixed word-budget constants kept for migrating old `book.json`
@@ -159,6 +163,11 @@ class ReaderScreen extends StatefulWidget {
     this.pickFileOverride,
     this.appVersionOverride,
   });
+
+  /// Opens readers the way they opened before brief 40 C1: controls hidden,
+  /// no automatic hide and no hint. Only for tests written for that start.
+  @visibleForTesting
+  static bool debugOpenImmersive = false;
 
   @override
   State<ReaderScreen> createState() => _ReaderScreenState();
@@ -260,7 +269,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
   int _lastObservedAlignmentRevision = -1;
   Timer? _progressTimer;
   late final AppLifecycleListener _lifecycleListener;
-  bool _chromeShown = false;
+  // The controls show when a book opens and hide by themselves once: on the
+  // first page turn of any kind, or after a quarter screen of scrolling
+  // (brief 40 C1, Apple's `ReaderChromeAutoHide`).
+  bool _chromeShown = !ReaderScreen.debugOpenImmersive;
+  bool _chromeAutoHidden = ReaderScreen.debugOpenImmersive;
+  bool _controlsHintShowing = false;
   String get _chromeTapHint => _chromeShown ? 'hide controls' : 'show controls';
   ReadAlongMode? _readAlongModeOverride;
 
@@ -268,7 +282,35 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _readAlongModeOverride ?? widget.readAlongMode;
 
   void _toggleReaderChrome() {
-    setState(() => _chromeShown = !_chromeShown);
+    setState(() {
+      _chromeShown = !_chromeShown;
+      _controlsHintShowing = false;
+    });
+  }
+
+  /// The device's first book open shows the middle-tap hint, once.
+  Future<void> _maybeShowControlsHint() async {
+    if (ReaderScreen.debugOpenImmersive) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(kReaderControlsHintShownPref) == true) return;
+      await prefs.setBool(kReaderControlsHintShownPref, true);
+    } catch (_) {
+      return;
+    }
+    if (mounted) setState(() => _controlsHintShowing = true);
+  }
+
+  /// A page turn of any kind, or a quarter screen of scrolling. The first
+  /// one hides the controls, unless TalkBack keeps them showing.
+  void _readerDidMove() {
+    if (!mounted) return;
+    if (_controlsHintShowing) setState(() => _controlsHintShowing = false);
+    if (_chromeAutoHidden || MediaQuery.accessibleNavigationOf(context)) {
+      return;
+    }
+    _chromeAutoHidden = true;
+    if (_chromeShown) setState(() => _chromeShown = false);
   }
 
   void _setReadAlongMode(ReadAlongMode mode) {
@@ -421,6 +463,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     _progressTimer =
         Timer.periodic(const Duration(seconds: 2), (_) => _persistProgress());
+    unawaited(_maybeShowControlsHint());
     if (widget.openAudioPickerOnStart && _book.audioPath == null) {
       // The library card's Add Audiobook… (brief 40 C7).
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1673,6 +1716,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   void _onPageChanged(int idx) {
     if (idx < 0 || idx >= _totalPages) return;
+    _readerDidMove();
     final wasSupersededFollow = _supersededFollowCommitPage == idx;
     final wasPendingFollow = _pendingFollowTurn?.page == idx;
     final wasFollowDriven = wasSupersededFollow || wasPendingFollow;
@@ -3852,11 +3896,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   }
 
                   final isActiveTabletop = activeTabletopFold != null;
-                  final hasFloatingAudioSlot =
+                  // The floating control's strip stays reserved whether or
+                  // not the controls show, so toggling them never
+                  // re-paginates (C1).
+                  final reservesFloatingAudio =
                       !isActiveTabletop &&
                       !companionHostsAudio &&
-                      !showChrome &&
                       _book.audioPath != null;
+                  final hasFloatingAudioSlot =
+                      reservesFloatingAudio && !showChrome;
 
                   return Focus(
                     autofocus: true,
@@ -3925,7 +3973,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                       ? _buildFloatingSwitchAudio(palette)
                                       : _buildFloatingAudio(palette))
                                 : null,
-                            floatingAudioReservation: hasFloatingAudioSlot
+                            controlsHint: _controlsHintShowing
+                                ? _ReaderControlsHint(palette: palette)
+                                : null,
+                            floatingAudioReservation: reservesFloatingAudio
                                 ? _ReaderFloatingAudioReservation(
                                     includeSwitchBar: _coordinator != null,
                                   )

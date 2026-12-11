@@ -353,6 +353,9 @@ class _ReaderScrollState {
   ({String segmentId, int paragraphIndex, int lineIndex})? followTargetLine;
   bool isUserDragging = false;
   bool userScrollPendingPersist = false;
+
+  /// The reader's own scrolling since the book opened (C1).
+  double userScrolledDistance = 0.0;
   bool postFrameAnchorScheduled = false;
   int? pendingManualFlipGen;
 
@@ -1231,6 +1234,10 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     }
 
     if (notification is ScrollUpdateNotification) {
+      if (notification.dragDetails != null ||
+          !_scrollState.isProgrammaticScroll) {
+        _noteUserScrollDistance(notification.scrollDelta ?? 0.0);
+      }
       if (notification.dragDetails != null) {
         _scrollState.isUserDragging = true;
         _scrollState.userScrollPendingPersist = true;
@@ -1257,6 +1264,19 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     }
 
     return false;
+  }
+
+  /// A quarter screen of the reader's own scrolling counts as a page turn
+  /// for the controls (C1). Follow and restore scrolls do not.
+  void _noteUserScrollDistance(double delta) {
+    if (_chromeAutoHidden && !_controlsHintShowing) return;
+    _scrollState.userScrolledDistance += delta.abs();
+    final height = _scrollState.usableViewportHeight > 0
+        ? _scrollState.usableViewportHeight
+        : _scrollState.viewportHeight;
+    if (height > 0 && _scrollState.userScrolledDistance >= height / 4) {
+      _readerDidMove();
+    }
   }
 
   RenderBox? _scrollViewportBox() {
@@ -1369,6 +1389,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
   void _flipByInScroll(int direction) {
     if (_book.segments.isEmpty || direction == 0) return;
     _onUserTurnInteraction();
+    _readerDidMove();
     final controller = _scrollState.controller;
     if (!controller.hasClients) {
       if (direction > 0 && _segmentIndex + 1 < _book.segments.length) {

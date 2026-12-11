@@ -170,6 +170,9 @@ const _chapters = [
 ];
 
 void main() {
+  // Written for the reader's immersive start before brief 40 C1.
+  setUp(() => ReaderScreen.debugOpenImmersive = true);
+  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadReaderTestFonts);
 
@@ -321,8 +324,9 @@ void main() {
       final pager = find.byType(CurlPageView);
       await _showChrome(tester, pager);
       final rect = tester.getRect(pager);
+      // Below the header, which is drawn over the page top (brief 40 C1).
       final drag = await tester.startGesture(
-        rect.topRight + const Offset(-20, 8),
+        Offset(rect.right - 20, rect.top + rect.height * 0.4),
       );
       await drag.moveBy(Offset(-rect.width * .75, 0));
       await tester.pump();
@@ -405,7 +409,8 @@ void main() {
       await _showChrome(tester, pager);
       expect(find.byTooltip('Bookmark this page'), findsOneWidget);
       final rect = tester.getRect(pager);
-      await tester.tapAt(Offset(rect.center.dx, rect.top + 2));
+      // The header covers the page top while it shows (brief 40 C1).
+      await tester.tapAt(Offset(rect.center.dx, rect.top + rect.height * 0.4));
       await tester.pumpAndSettle();
       expect(find.byType(ReaderHeader), findsNothing);
 

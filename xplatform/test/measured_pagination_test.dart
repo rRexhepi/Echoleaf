@@ -199,6 +199,9 @@ double _singlePageMaxScrollExtent(WidgetTester tester) {
 }
 
 void main() {
+  // Written for the reader's immersive start before brief 40 C1.
+  setUp(() => ReaderScreen.debugOpenImmersive = true);
+  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadReaderTestFonts);
   late Directory tempDir;

@@ -288,6 +288,9 @@ String _allVisibleText(WidgetTester tester) => tester
     .join('\n');
 
 void main() {
+  // Written for the reader's immersive start before brief 40 C1.
+  setUp(() => ReaderScreen.debugOpenImmersive = true);
+  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUpAll(loadReaderTestFonts);
@@ -843,8 +846,14 @@ void main() {
       expect(_allVisibleText(tester), contains('anchorMarker$savedWord'));
 
       final curlRectShown = tester.getRect(find.byType(CurlPageView));
+      // The controls do not move the page (brief 40 C1), and the header
+      // covers its top, so hide them from lower on the page.
+      expect(curlRectShown, curlRectHidden);
       await tester.tapAt(
-        Offset(curlRectShown.center.dx, curlRectShown.top + 8),
+        Offset(
+          curlRectShown.center.dx,
+          curlRectShown.top + curlRectShown.height * 0.4,
+        ),
       );
       await tester.pumpAndSettle();
       expect(find.byType(ReaderHeader), findsNothing);
@@ -1486,7 +1495,12 @@ void main() {
       expect(_allVisibleText(tester), contains('anchorMarker$savedWord'));
 
       final curlRectShown = tester.getRect(curlFinder);
-      await tester.tapAt(Offset(curlRectShown.center.dx, curlRectShown.top + 8));
+      await tester.tapAt(
+        Offset(
+          curlRectShown.center.dx,
+          curlRectShown.top + curlRectShown.height * 0.4,
+        ),
+      );
       await tester.pumpAndSettle();
       expect(find.byType(ReaderHeader), findsNothing);
       expect(_allVisibleText(tester), contains('anchorMarker$savedWord'));

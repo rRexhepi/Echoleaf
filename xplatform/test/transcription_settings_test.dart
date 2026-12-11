@@ -355,6 +355,9 @@ class _RecordingAlignmentService extends AlignmentService {
 }
 
 void main() {
+  // Written for the reader's immersive start before brief 40 C1.
+  setUp(() => ReaderScreen.debugOpenImmersive = true);
+  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   group('AlignmentChoice definitions and WhisperConfig host budgets', () {
     test('exposes exact shared titles, notes, stored names, models, and loads', () {
       expect(AlignmentChoice.values, [

@@ -478,6 +478,9 @@ StoredBook _makeBook(
 );
 
 void main() {
+  // Written for the reader's immersive start before brief 40 C1.
+  setUp(() => ReaderScreen.debugOpenImmersive = true);
+  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   group('Bug 4 alignment progress text audit', () {
     late _MemStorage storage;
     late Directory tempDir;

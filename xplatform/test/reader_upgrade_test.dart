@@ -18,6 +18,9 @@ import 'package:ink_and_echo/theme.dart';
 import 'reader_test_support.dart';
 
 void main() {
+  // Written for the reader's immersive start before brief 40 C1.
+  setUp(() => ReaderScreen.debugOpenImmersive = true);
+  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory directory;
   late LibraryStore store;

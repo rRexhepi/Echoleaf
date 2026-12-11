@@ -21,10 +21,20 @@ extension _ReaderPageBookmarks on _ReaderScreenState {
       if (viewport == null) return const [];
       final data = _scrollDataForSegment(_segmentIndex);
       if (data.isCover) return const [];
+      // The header is drawn over the top of the text (brief 40 C1); what it
+      // covers is not on the page.
+      final covered = _chromeShown ? _headerOverlayHeight() : 0.0;
       return scrollBookmarkLocators(
         segmentId: data.segmentId,
-        paragraphs: _scrollBookmarkBounds(viewport, data),
-        viewportHeight: _scrollState.usableViewportHeight,
+        paragraphs: [
+          for (final row in _scrollBookmarkBounds(viewport, data))
+            (
+              paragraphIndex: row.paragraphIndex,
+              top: row.top - covered,
+              bottom: row.bottom - covered,
+            ),
+        ],
+        viewportHeight: _scrollState.usableViewportHeight - covered,
       );
     }
 
@@ -49,6 +59,15 @@ extension _ReaderPageBookmarks on _ReaderScreenState {
       ));
     }
     return pageBookmarkLocators(leaves);
+  }
+
+  /// The header's height over the scroll text, as [ReaderShell] sizes it.
+  double _headerOverlayHeight() {
+    final viewportContext = _scrollState.viewportKey.currentContext;
+    final height = viewportContext == null
+        ? null
+        : _ReaderShellMetrics.heightOf(viewportContext);
+    return height == null ? 0.0 : _readerHeaderHeight(height);
   }
 
   Iterable<({int paragraphIndex, double top, double bottom})>

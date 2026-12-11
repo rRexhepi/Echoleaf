@@ -282,6 +282,9 @@ Future<void> _tapPageSurface(WidgetTester tester) async {
 }
 
 void main() {
+  // Written for the reader's immersive start before brief 40 C1.
+  setUp(() => ReaderScreen.debugOpenImmersive = true);
+  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   tearDown(() {
     activeReaderSettings.value = const ReaderSettings();
     activeReadAlongMode.value = ReadAlongMode.sentence;
