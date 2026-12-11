@@ -920,7 +920,7 @@ void main() {
         Icons.list: 'Chapters',
         Icons.bookmark_outline: 'Bookmarks',
         Icons.text_snippet_outlined: 'Notes',
-        Icons.settings_outlined: 'Settings',
+        Icons.more_horiz: 'Reader options',
       };
       final nodes = [
         for (final icon in controls.keys)
@@ -1114,7 +1114,7 @@ void main() {
   );
 
   testWidgets(
-    'Enter activates floating audio and Space and arrows turn reader pages',
+    'Enter activates floating audio, Space plays and arrows turn reader pages',
     (tester) async {
       final player = _FakePlayer();
       addTearDown(player.dispose);
@@ -1139,15 +1139,21 @@ void main() {
           .widget<CurlPageView>(find.byType(CurlPageView))
           .controller;
       final page = controller.effectivePage;
+      // A book with an audiobook: Space plays and pauses on Windows and
+      // Linux (brief 40 C5) and leaves the page alone.
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(player.isPlaying, isTrue);
+      expect(controller.effectivePage, page);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(player.isPlaying, isFalse);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pumpAndSettle();
       expect(controller.effectivePage, page + 1);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
       await tester.pumpAndSettle();
       expect(controller.effectivePage, page);
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-      await tester.pumpAndSettle();
-      expect(controller.effectivePage, page + 1);
       expect(player.isPlaying, isFalse);
 
       await tester.pumpWidget(const SizedBox.shrink());
@@ -1601,7 +1607,7 @@ void main() {
           expect(
             find.descendant(
               of: find.byType(ReaderChapterRail),
-              matching: find.byIcon(Icons.settings_outlined),
+              matching: find.byIcon(Icons.more_horiz),
             ),
             findsOneWidget,
           );

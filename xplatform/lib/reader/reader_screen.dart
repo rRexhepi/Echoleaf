@@ -3080,6 +3080,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
+    final desktopShortcut = _handleDesktopShortcut(event);
+    if (desktopShortcut != null) return desktopShortcut;
     if (event.logicalKey == LogicalKeyboardKey.arrowRight ||
         event.logicalKey == LogicalKeyboardKey.pageDown ||
         event.logicalKey == LogicalKeyboardKey.space) {
@@ -3092,6 +3094,76 @@ class _ReaderScreenState extends State<ReaderScreen> {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  /// Windows and Linux reader shortcuts (C5): Ctrl+B bookmarks the page as
+  /// the top-bar button does, Ctrl+Shift+B shows bookmarks and notes, Space
+  /// plays or pauses a book with an audiobook, Ctrl+= and Ctrl+− change the
+  /// text size. Null leaves the key to the page-turn keys.
+  KeyEventResult? _handleDesktopShortcut(KeyEvent event) {
+    if (!isDesktop) return null;
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isAltPressed || keyboard.isMetaPressed) return null;
+    final key = event.logicalKey;
+    final repeat = event is KeyRepeatEvent;
+    if (keyboard.isControlPressed) {
+      if (key == LogicalKeyboardKey.keyB) {
+        if (!repeat) {
+          if (keyboard.isShiftPressed) {
+            _showBookmarksAndNotes();
+          } else {
+            unawaited(_togglePageBookmark());
+          }
+        }
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.equal ||
+          key == LogicalKeyboardKey.add ||
+          key == LogicalKeyboardKey.numpadAdd) {
+        _stepTextSize(1);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.minus ||
+          key == LogicalKeyboardKey.numpadSubtract) {
+        _stepTextSize(-1);
+        return KeyEventResult.handled;
+      }
+      return null;
+    }
+    if (key == LogicalKeyboardKey.space &&
+        !keyboard.isShiftPressed &&
+        _book.audioPath != null) {
+      if (!repeat && _isActiveAudioBook && _player.isReady) {
+        unawaited(_player.togglePlay());
+      }
+      return KeyEventResult.handled;
+    }
+    return null;
+  }
+
+  /// Opens the side rail on Bookmarks, or the annotations sheet where the
+  /// reader has no rail.
+  void _showBookmarksAndNotes() {
+    if (_usesSideRail(context, WindowMetrics.of(context))) {
+      setState(() {
+        _chromeShown = true;
+        _railTab = ReaderSidebarTab.bookmarks;
+        _railExpanded = true;
+      });
+      return;
+    }
+    _showAnnotations();
+  }
+
+  /// One point larger or smaller, as the Aa stepper does.
+  void _stepTextSize(int direction) {
+    final settings = activeReaderSettings.value;
+    final current = settings.fontSize(compact: isCompactReaderContext(context));
+    final next = (current + direction)
+        .clamp(ReaderSettings.minFontSize, ReaderSettings.maxFontSize)
+        .toDouble();
+    if (next == current) return;
+    unawaited(updateReaderSettings(settings.copyWith(size: next)));
   }
 
   ThemeData _buildReaderTheme(ReaderPalette palette) => buildReaderThemeData(
