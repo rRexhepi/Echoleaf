@@ -87,11 +87,13 @@ final class ReaderRotationTests: XCTestCase {
             XCTAssertEqual(readingPercent(), place, accuracy: 3, "The reading place moved after rotating to \(orientation.rawValue)")
         }
         // A page turn by a drag right after rotating away and back, read in
-        // the same orientation as before. The last spread only turns back.
+        // the same orientation as before. Toward the middle of the book: the
+        // opening only turns forward, and the last spread, which can read
+        // anywhere from 78% to 90%, only back.
         // Not by an arrow key: XCUITest's keys do not reach the app on the
         // simulator (neither arrows nor Escape; see ReaderThemePickerTests).
         let before = readingPercent()
-        let forward = before < 90
+        let forward = before < 50
         XCUIDevice.shared.orientation = other
         XCUIDevice.shared.orientation = launch
         let start = readingPage.coordinate(withNormalizedOffset: CGVector(dx: forward ? 0.9 : 0.1, dy: 0.5))
