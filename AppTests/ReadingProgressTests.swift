@@ -746,30 +746,36 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertFalse(coordinator.isProgrammaticTurnInFlight)
     }
 
-    func testACurlPastTheLastSpreadLandsOnItsLeftPage() async {
-        var index = 4
-        let pager = PageCurlReaderContainer(
-            totalPages: 6, currentIndex: Binding(get: { index }, set: { index = $0 }), useSpread: true,
-            paperColor: .white, pageBuilder: { _ in AnyView(Color.white) }, fillerBuilder: { _ in AnyView(Color.white) },
-            flipController: .constant(nil)
-        )
-        let coordinator = pager.makeCoordinator()
-        let controller = UIPageViewController(
-            transitionStyle: .pageCurl, navigationOrientation: .horizontal,
-            options: [.spineLocation: NSNumber(value: UIPageViewController.SpineLocation.mid.rawValue)]
-        )
-        controller.isDoubleSided = true
-        let last = [testPage(4), testPage(5)]
-        controller.setViewControllers(last, direction: .forward, animated: false)
-        // A forward curl from the last spread lands on the fillers past the end.
-        coordinator.pageViewController(controller, willTransitionTo: [testPage(6), testPage(7)])
-        controller.setViewControllers([testPage(6), testPage(7)], direction: .forward, animated: false)
-        coordinator.pageViewController(
-            controller, didFinishAnimating: true, previousViewControllers: last, transitionCompleted: true
-        )
-        await nextMainQueueTurn()
-        XCTAssertEqual(index, 4, "The place stays on the last spread's left page")
-        XCTAssertEqual((controller.viewControllers?.first as? IndexedHostingController)?.pageIndex, 4)
+    /// A curl past either end bounces off the fillers and leaves the place
+    /// on whichever page of the spread it was: the left page, the right page
+    /// (an unfold or a restore can put it there), or the first spread's.
+    func testACurlPastAnEndKeepsThePlace() async {
+        for (start, curl) in [(4, [6, 7]), (5, [6, 7]), (1, [-2, -1]), (0, [-2, -1])] {
+            var index = start
+            let pager = PageCurlReaderContainer(
+                totalPages: 6, currentIndex: Binding(get: { index }, set: { index = $0 }), useSpread: true,
+                paperColor: .white, pageBuilder: { _ in AnyView(Color.white) },
+                fillerBuilder: { _ in AnyView(Color.white) }, flipController: .constant(nil)
+            )
+            let coordinator = pager.makeCoordinator()
+            let controller = UIPageViewController(
+                transitionStyle: .pageCurl, navigationOrientation: .horizontal,
+                options: [.spineLocation: NSNumber(value: UIPageViewController.SpineLocation.mid.rawValue)]
+            )
+            controller.isDoubleSided = true
+            let left = (start / 2) * 2
+            let shown = [testPage(left), testPage(left + 1)]
+            controller.setViewControllers(shown, direction: .forward, animated: false)
+            let fillers = curl.map(testPage)
+            coordinator.pageViewController(controller, willTransitionTo: fillers)
+            controller.setViewControllers(fillers, direction: .forward, animated: false)
+            coordinator.pageViewController(
+                controller, didFinishAnimating: true, previousViewControllers: shown, transitionCompleted: true
+            )
+            await nextMainQueueTurn()
+            XCTAssertEqual(index, start, "place on page \(start), curl onto \(curl)")
+            XCTAssertEqual((controller.viewControllers?.first as? IndexedHostingController)?.pageIndex, left)
+        }
     }
 
     func testSizeTransitionReleasesADroppedTurnWithNoUpdateWaiting() {

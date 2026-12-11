@@ -410,11 +410,13 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
                 // index during a drag.
                 if self.hasPendingJump { return }
                 if let start = self.userTurnStartIndex, self.parent.currentIndex != start { return }
-                // A spread lands on its left page: clamping a curl past the
-                // end onto the last right page moved the reading place (and
-                // the footer's percent) without turning anything.
+                // A curl past either end bounces off the fillers and turns
+                // nothing, so the place stays where it was: clamping to an
+                // end page moved it (and the footer's percent) within the
+                // spread, onto its other page.
                 let last = self.parent.totalPages - 1
-                let landed = max(0, min(page, self.parent.useSpread ? last - last % 2 : last))
+                let landed = (0..<self.parent.totalPages).contains(page)
+                    ? page : max(0, min(self.parent.currentIndex, last))
                 if page != landed {
                     // Curled onto a boundary filler past an end. Snap straight
                     // back to the real page — the binding may already equal
