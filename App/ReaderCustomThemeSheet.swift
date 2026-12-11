@@ -205,7 +205,11 @@ struct ReaderCustomThemeSheet: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 36), spacing: 10)], alignment: .leading, spacing: 10) {
                     colorOption(nil, fill: previewPalette.accent, name: "Match accent")
                     ForEach(ReaderBookmarkStyle.swatches) { swatch in
-                        colorOption(swatch.rgb, fill: ReaderCustomTheme.color(swatch.rgb), name: swatch.name)
+                        // Shown as it draws on this page, after the 3:1 adjustment.
+                        let drawn = ReaderBookmarkStyle(
+                            tip: style.tip, color: swatch.rgb, colorName: swatch.name, finish: style.finish, paper: draft.page
+                        ).color
+                        colorOption(swatch.rgb, fill: ReaderCustomTheme.color(drawn), name: swatch.name)
                     }
                 }
             }
@@ -232,17 +236,36 @@ struct ReaderCustomThemeSheet: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 Text("Finish")
-                    .accessibilityHidden(true)
-                Picker("Finish", selection: $draft.bookmarkFinish) {
+                // Buttons rather than a segmented Picker, whose segments
+                // read only their titles to VoiceOver.
+                HStack(spacing: 2) {
                     ForEach(ReaderBookmarkStyle.Finish.allCases) { finish in
-                        Text(finish.title).tag(finish)
-                            .accessibilityLabel("\(finish.title) finish")
+                        finishOption(finish)
                     }
                 }
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("reader.custom.bookmark.finish")
+                .padding(2)
+                .background(palette.line, in: .rect(cornerRadius: 9))
             }
+            .accessibilityElement(children: .contain)
         }
+    }
+
+    private func finishOption(_ finish: ReaderBookmarkStyle.Finish) -> some View {
+        let selected = draft.bookmarkFinish == finish
+        return Button {
+            draft.bookmarkFinish = finish
+        } label: {
+            Text(finish.title)
+                .font(.subheadline.weight(selected ? .semibold : .regular))
+                .foregroundStyle(selected ? palette.ink : palette.muted)
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .background(selected ? palette.paper : .clear, in: .rect(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(finish.title) finish")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("reader.custom.bookmark.finish.\(finish.rawValue)")
     }
 
     private var isCustomBookmarkColor: Bool {
