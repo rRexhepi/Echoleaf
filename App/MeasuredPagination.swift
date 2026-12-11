@@ -178,6 +178,13 @@ struct ReaderScrollRowsKey: PreferenceKey {
     }
 }
 
+struct ReaderScrollTopKey: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        if let top = nextValue() { value = top }
+    }
+}
+
 extension View {
     @ViewBuilder
     func readerScrollInteraction(_ action: @escaping () -> Void) -> some View {

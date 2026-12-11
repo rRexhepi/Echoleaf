@@ -184,6 +184,8 @@ final class ReaderScrollPosition {
     @ObservationIgnored private var rowSegmentID: String?
     @ObservationIgnored private var rowFrames: [Int: CGRect] = [:]
     @ObservationIgnored var viewportHeight: CGFloat = 0
+    @ObservationIgnored private var topSegmentID: String?
+    @ObservationIgnored private var top: CGFloat?
     @ObservationIgnored var chromeTravel: CGFloat = 0
     var progressWord = 0
     private var bookmarkPage: ReaderBookmarkPage?
@@ -219,6 +221,24 @@ final class ReaderScrollPosition {
         return rowFrames[paragraph]
     }
 
+    func updateSegmentTop(_ top: CGFloat?, segmentID: String) {
+        topSegmentID = segmentID
+        self.top = top
+    }
+
+    func segmentTop(for segmentID: String) -> CGFloat? {
+        topSegmentID == segmentID ? top : nil
+    }
+
+    func hasGeometry(for segmentID: String) -> Bool {
+        viewportHeight > 0 && (segmentTop(for: segmentID) != nil || rowSegmentID == segmentID)
+    }
+
+    func visibleRows(for segmentID: String) -> [(Int, CGRect)] {
+        guard rowSegmentID == segmentID else { return [] }
+        return rowFrames.filter { $0.value.maxY > 0 && $0.value.minY < viewportHeight }.sorted { $0.key < $1.key }
+    }
+
     func updateBookmarkPage(segmentID: String, insets: EdgeInsets) {
         guard rowSegmentID == segmentID else { return }
         let bottom = max(insets.top, viewportHeight - insets.bottom)
@@ -238,6 +258,8 @@ final class ReaderScrollPosition {
         offset = 0
         rowSegmentID = nil
         rowFrames = [:]
+        topSegmentID = nil
+        top = nil
         chromeTravel = 0
         progressWord = 0
         if bookmarkPage != nil { bookmarkPage = nil }

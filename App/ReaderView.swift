@@ -174,6 +174,8 @@ struct ReaderView: View {
     @State private var scrollFollowTarget: ReaderScrollFollowTarget?
     @State private var scrollPosition = ReaderScrollPosition()
     @State private var scrollTargetWord: Int?
+    @State private var scrollRestoreGeneration = 0
+    @State private var completedScrollSeek: ReaderScrollSeek?
     @State private var scrollSaveTask: Task<Void, Never>?
     @State private var didRestoreProgress = false
     @State private var readerDataLoaded = false
@@ -232,10 +234,12 @@ struct ReaderView: View {
     @State private var duoContinuity = ReaderDuoContinuity()
     @State var paginationRevision = 0
     @State private var paginationTask: Task<Void, Never>?
+    @State private var paginationRequestID = 0
     @State private var readerPages: [String: [PageContent]] = [:]
     @State private var readingAnchor: (segmentID: String, pageIndex: Int, word: Int)?
     @State private var readerIsVisible = false
     @State private var savedTextPosition: SavedTextPosition?
+    @State private var pendingBackupPlace: BackupPlaceQuestion?
     #if targetEnvironment(macCatalyst)
     @State private var showChapterPicker = false
     @State private var showSleepTimer = false
@@ -276,7 +280,7 @@ struct ReaderView: View {
             || alignmentPrompt != nil || alignment.showsProgress
             || persistError != nil || noteAnchor != nil || noteEditingExisting != nil
             || viewingNote != nil || showAnnotationsSheet || showTypographyPopover
-            || showSyncBackupImporter || syncBackupError != nil || iosShowSettings
+            || showSyncBackupImporter || syncBackupError != nil || pendingBackupPlace != nil || iosShowSettings
             || iosShowChapterSheet || iosShowAudioSheet || showReaderOptions {
             return true
         }
@@ -443,8 +447,8 @@ struct ReaderView: View {
             }
             saveReadingPosition()
         }
-        .onChange(of: alignment.fileChangeRevision(for: book.id)) { _, _ in
-            Task { await loadAlignmentIfPresent() }
+        .onChange(of: alignment.fileChangeRevision(for: book.id)) { _, revision in
+            backupFileRevisionChanged(revision)
         }
         .onChange(of: readerConfigurationKey) { _, _ in
             // The adaptive viewport delivers its configuration and measured slot together.
@@ -487,6 +491,7 @@ struct ReaderView: View {
             scrollSaveTask?.cancel()
             saveReadingPosition()
             readerIsVisible = false
+            if pendingBackupPlace != nil { dismissBackupQuestion() }
             syncBackupWorkingMessage = nil
             if audioIsThisBook { audio.checkpointPlayingProgress() }
             #if targetEnvironment(macCatalyst)
@@ -598,6 +603,14 @@ struct ReaderView: View {
             return ReaderDialog(title: "Sync backup failed", message: syncBackupError, palette: readerPalette) {
                 self.syncBackupError = nil
             }
+        }
+        if let question = pendingBackupPlace {
+            return ReaderDialog(
+                title: question.title, message: "", palette: readerPalette,
+                confirmTitle: "Go There", cancelTitle: "Stay Here",
+                onConfirm: { goToBackupPlace(question) },
+                onCancel: dismissBackupQuestion
+            )
         }
         return nil
     }
@@ -1559,8 +1572,11 @@ struct ReaderView: View {
                             .frame(maxWidth: geometry.columnWidth, maxHeight: geometry.area.height)
                             .frame(maxWidth: .infinity)
                             .onTapGesture(perform: tapReaderPage)
+                            .background { readerScrollTopMarker() }
                     } else {
                         LazyVStack(alignment: .leading, spacing: 0) {
+                            Color.clear.frame(height: 0)
+                                .background { readerScrollTopMarker(padding: geometry.verticalPadding) }
                             chapterOpening(chapter, geometry: geometry)
                                 .id("chapter-opening")
                             LazyVStack(alignment: .leading, spacing: geometry.typography.paragraphSpacing) {
@@ -1585,7 +1601,7 @@ struct ReaderView: View {
                                                     .task(id: target) {
                                                         // The marker now exists even when the row was originally lazy.
                                                         await Task.yield()
-                                                        guard !Task.isCancelled, scrollFollowTarget == target,
+                                                        guard !Task.isCancelled, !followState.isRestoringBackup, scrollFollowTarget == target,
                                                               scrollTargetWord == nil else { return }
                                                         let height = scrollPosition.viewportHeight
                                                         let center = max(0, (height - geometry.audioClearance) / 2)
@@ -1628,6 +1644,10 @@ struct ReaderView: View {
                 .onChange(of: bookmarkInsets) { _, insets in
                     scrollPosition.updateBookmarkPage(segmentID: segment.id, insets: insets)
                 }
+                .onPreferenceChange(ReaderScrollTopKey.self) { top in
+                    guard !paginated, currentSegment?.id == segment.id else { return }
+                    scrollPosition.updateSegmentTop(top, segmentID: segment.id)
+                }
                 .onPreferenceChange(ReaderScrollRowsKey.self) { rows in
                     guard !paginated, currentSegment?.id == segment.id else { return }
                     if didRestoreProgress && scrollFollowTarget == nil && scrollTargetWord == nil {
@@ -1654,14 +1674,15 @@ struct ReaderView: View {
                     }
                 }
                 .task(id: scrollFollowTarget) {
-                    guard let target = scrollFollowTarget, target.segmentID == segment.id,
+                    guard !followState.isRestoringBackup, let target = scrollFollowTarget, target.segmentID == segment.id,
                           scrollTargetWord == nil,
                           scrollPosition.rowFrame(paragraph: target.paragraph, segmentID: segment.id) == nil else { return }
                     // Materialize the lazy row. The marker handles positioning once mounted.
                     proxy.scrollTo(target.paragraph, anchor: .top)
                 }
-                .task(id: "\(paginationRevision)-\(scrollTargetWord ?? -1)") {
-                    guard !Task.isCancelled, let target = scrollTargetWord else { return }
+                .task(id: scrollSeek) { [seek = scrollSeek] in
+                    guard !Task.isCancelled, let seek, seek.segmentID == segment.id else { return }
+                    let target = seek.word
                     if target == 0 {
                         proxy.scrollTo("chapter-opening", anchor: .top)
                     } else if let paragraph = chapter.paragraphIndex(for: target) {
@@ -1670,10 +1691,26 @@ struct ReaderView: View {
                         guard !Task.isCancelled else { return }
                         proxy.scrollTo("word-anchor", anchor: .top)
                     }
+                    await Task.yield()
+                    if !Task.isCancelled { completedScrollSeek = seek }
                 }
             }
             .id(segment.id)
             .readerScrollInteraction(markReaderScrollInteraction)
+        }
+    }
+
+    private var scrollSeek: ReaderScrollSeek? {
+        guard let scrollTargetWord, let segmentID = currentSegment?.id else { return nil }
+        return ReaderScrollSeek(
+            segmentID: segmentID, word: scrollTargetWord, paginationRevision: paginationRevision,
+            restoreGeneration: scrollRestoreGeneration
+        )
+    }
+
+    private func readerScrollTopMarker(padding: CGFloat = 0) -> some View {
+        GeometryReader { geometry in
+            Color.clear.preference(key: ReaderScrollTopKey.self, value: geometry.frame(in: .named("reader-scroll")).minY - padding)
         }
     }
 
@@ -1872,6 +1909,7 @@ struct ReaderView: View {
         else { return }
         readerSlot = slot
         paginationTask?.cancel()
+        paginationTask = nil
         guard let audioClearance = slot.audioClearance else { return }
         let area = CGSize(width: spread ? (slot.leafWidth ?? slot.size.width) : slot.size.width, height: slot.size.height)
         let configuration = readerConfigurationKey
@@ -1894,7 +1932,12 @@ struct ReaderView: View {
         let chapters = readerChapters
         let prioritize = chapterID.map { selected in [selected] + orderedIDs.filter { $0 != selected } } ?? orderedIDs
         let debounce = readerGeometry.map { $0.configuration != configuration } ?? false
+        paginationRequestID &+= 1
+        let requestID = paginationRequestID
         paginationTask = Task {
+            defer {
+                if requestID == paginationRequestID { paginationTask = nil }
+            }
             if debounce {
                 do { try await Task.sleep(for: .milliseconds(120)) }
                 catch { return }
@@ -2251,10 +2294,9 @@ struct ReaderView: View {
         // Only follow when the engine is narrating THIS book — in background
         // mode it may be playing a different one, whose timeline says nothing
         // about this book's pages.
-        guard audioIsThisBook else { return }
+        guard followState.canFollowNarration(), audioIsThisBook else { return }
         guard readAlongMode != .off, engine.state == .playing else { return }
         guard !isRestoringProgress, !followState.isTurningLeaf else { return }
-        if let until = followState.suspendedUntil, Date() < until { return }
         guard let aw = activeWordTracker.current,
               let segment = currentSegment else { return }
 
@@ -2289,8 +2331,10 @@ struct ReaderView: View {
             // not a stale layout-path flag.
             let currentGlobal = flatGlobalIndex(segmentID: segment.id, pageIdx: currentPageIndex)
             let targetGlobal = flatGlobalIndex(segmentID: segment.id, pageIdx: targetPage)
-            let left = readerPagePairing.firstPage(in: readerPagePairing.spread(containing: currentGlobal))
-            let visible: Set<Int> = flatBoundariesUseSpread ? [left, left + 1] : [currentGlobal]
+            let visible = SyncBackupGeometry.visiblePages(
+                current: currentGlobal, count: flatTotalPages,
+                pairing: flatBoundariesUseSpread ? readerPagePairing : nil
+            )
             guard !visible.contains(targetGlobal) else { return }
             followState.drivenPage = targetPage
             currentPageIndex = targetPage
@@ -2651,7 +2695,8 @@ struct ReaderView: View {
         if let position = duoContinuity.resolvePosition(
             for: reflow, didRestoreProgress: didRestoreProgress, reading: reading,
             narration: {
-                guard audioIsThisBook, engine.state == .playing, let word = activeDenseWord() else { return nil }
+                guard !followState.isRestoringBackup, audioIsThisBook, engine.state == .playing,
+                      let word = activeDenseWord() else { return nil }
                 return ReaderDuoContinuity.Anchor(segmentID: word.segmentId, word: word.wordIndex)
             },
             pageIndex: { anchor in
@@ -2783,12 +2828,13 @@ struct ReaderView: View {
         }
     }
 
-    private func restoreChangedTextPosition() {
+    private func restoreChangedTextPosition(force: Bool = false) {
         guard readerIsVisible, didRestoreProgress, let persistedTextPosition,
-              persistedTextPosition != savedTextPosition else { return }
+              force || persistedTextPosition != savedTextPosition else { return }
         cancelDuoUnfold()
         scrollSaveTask?.cancel()
-        scrollPosition.reset()
+        if !force { scrollPosition.reset() }
+        scrollRestoreGeneration &+= 1
         scrollTargetWord = nil
         scrollFollowTarget = nil
         followState.suspendedUntil = Date().addingTimeInterval(4)
@@ -2837,7 +2883,7 @@ struct ReaderView: View {
     }
 
     private func saveReadingPosition(wordOverride: Int? = nil, opening: Bool = false) {
-        guard readerIsVisible, didRestoreProgress, let segmentID = selectedSegmentID,
+        guard readerIsVisible, didRestoreProgress, !followState.isNavigatingBackup, let segmentID = selectedSegmentID,
               let chapter = readerChapters[segmentID], !book.isDeleted,
               persistedTextPosition == savedTextPosition else { return }
 
@@ -3265,47 +3311,214 @@ extension ReaderView {
             return
         }
         let bookID = book.id
-        guard alignment.beginBookFileOperation(for: bookID) else {
+        guard !followState.isRestoringBackup, alignment.beginBookFileOperation(for: bookID) else {
             syncBackupError = "Wait for this book’s current audio or sync operation to finish."
             return
         }
-        saveReadingPosition()
-        if audioIsThisBook { audio.checkpointPlayingProgress() }
-        let input = AlignmentInput(segments: segments)
+        followState.beginBackupRestore()
+        scrollFollowTarget = nil
+        let title = book.title
         syncBackupWorkingMessage = "Restoring sync backup…"
         Task { @MainActor in
             defer {
-                alignment.endBookFileOperation(for: bookID)
-                if readerIsVisible { syncBackupWorkingMessage = nil }
+                if pendingBackupPlace == nil { followState.finishBackupRestore() }
+                syncBackupWorkingMessage = nil
             }
             do {
-                let service = AlignmentService(modelContext: modelContext)
-                let restored = try await service.importSyncBackup(from: source, for: book, input: input) { seconds in
-                    audio.applyBackupPlayhead(seconds, for: book)
-                }
-                if restored.syncError == nil { alignment.alignmentFileChanged(for: bookID) }
+                let (restored, question) = try await restoreSyncBackup(from: source, bookID: bookID)
                 guard readerIsVisible else {
                     if restored.hasDetails {
-                        alignment.showBackupNotice(bookTitle: book.title, message: restored.notice, failed: restored.failed)
+                        alignment.showBackupNotice(bookTitle: title, message: restored.notice, failed: restored.failed)
                     }
                     return
                 }
                 if restored.annotations != nil { annotationRevision &+= 1 }
-                if restored.failed {
+                if restored.failed && question == nil {
                     syncBackupError = restored.notice
-                    if !restored.progress.failed { restoreChangedTextPosition() }
-                    return
+                } else {
+                    showSeekNotice(restored.notice)
+                    pendingBackupPlace = question
                 }
-                restoreChangedTextPosition()
-                showSeekNotice(restored.notice)
             } catch {
                 if readerIsVisible {
                     syncBackupError = error.localizedDescription
                 } else {
-                    alignment.showBackupNotice(bookTitle: book.title, message: error.localizedDescription, failed: true)
+                    alignment.showBackupNotice(bookTitle: title, message: error.localizedDescription, failed: true)
                 }
             }
         }
+    }
+
+    /// The imported sync and an immediate TAKE share the same file operation.
+    /// A question is returned to the caller only after that operation ends.
+    private func restoreSyncBackup(
+        from source: URL, bookID: UUID
+    ) async throws -> (AlignmentService.BackupRestoreResult, BackupPlaceQuestion?) {
+        defer { alignment.endBookFileOperation(for: bookID) }
+        let service = AlignmentService(modelContext: modelContext)
+        try await waitForBackupGeometry()
+        saveReadingPosition()
+        if audioIsThisBook { audio.checkpointPlayingProgress() }
+        let snapshot = try? service.backupStartSnapshot(
+            for: book, textIsAtStart: readerIsVisible && backupRestoreGeometry()?.isAtStart == true,
+            playerTime: audioIsThisBook ? engine.currentTime : nil
+        )
+        var restored = try await service.importSyncBackup(
+            from: source, for: book, input: AlignmentInput(segments: segments), alignment: alignment
+        )
+        guard let sync = restored.publishedSync else { return (restored, nil) }
+        if readerIsVisible {
+            await applyAlignmentMap(sync.map, fileRevision: sync.revision)
+            try await waitForBackupGeometry()
+        }
+        guard let place = sync.place else { return (restored, nil) }
+        if readerIsVisible, let geometry = backupRestoreGeometry(for: place) {
+            let decision = SyncBackupPlace.decide(
+                place, geometry: geometry, localWord: backupRestoreAnchor,
+                savedAudio: book.progress?.savedAudioSeconds, playerTime: audioIsThisBook ? engine.currentTime : nil
+            )
+            switch decision {
+            case .take:
+                restored.progress = service.commitBackupPlace(place, to: book)
+            case .ask(let title):
+                return (restored, BackupPlaceQuestion(bookID: bookID, revision: sync.revision, place: place, title: title))
+            case .keep, .none:
+                break
+            }
+        } else if !readerIsVisible, let snapshot, let liveBook = modelContext.book(withID: bookID) {
+            restored.progress = service.commitBackupPlace(place, to: liveBook, snapshot: snapshot)
+        }
+        await navigateToCommittedBackupPlace(restored.progress)
+        return (restored, nil)
+    }
+
+    private func waitForBackupGeometry() async throws {
+        // Let the view deliver any geometry change already queued before
+        // reading the flat sequence or the continuous viewport.
+        await Task.yield()
+        while readerIsVisible && loadError == nil {
+            try Task.checkCancellation()
+            if let paginationTask {
+                await paginationTask.value
+                continue
+            }
+            if didRestoreProgress, !followState.isTurningLeaf, let segmentID = currentSegment?.id,
+               paginated || (scrollPosition.hasGeometry(for: segmentID)
+                   && (scrollSeek == nil || completedScrollSeek == scrollSeek)) { return }
+            try await Task.sleep(for: .milliseconds(16))
+        }
+    }
+
+    private var backupRestoreAnchor: Int {
+        guard let segmentID = currentSegment?.id, let chapter = readerChapters[segmentID], !chapter.isCover else {
+            return 0
+        }
+        let word = paginated ? (stableReadingWord ?? currentPageFirstWord()) : currentScrollWord()
+        return chapter.bookStartWord + (word ?? 0)
+    }
+
+    private func backupRestoreGeometry(for place: SyncBackupPlace? = nil) -> SyncBackupGeometry? {
+        guard let segmentID = currentSegment?.id else { return nil }
+        if paginated {
+            let target = place.flatMap { place in
+                readerDisplaySegment(for: place.segmentID).flatMap { segment in
+                    pageIndex(forWordIndex: place.segmentWord, in: segment).map {
+                        flatGlobalIndex(segmentID: place.segmentID, pageIdx: $0)
+                    }
+                }
+            }
+            return .pages(
+                current: flatGlobalIndex(segmentID: segmentID, pageIdx: currentPageIndex), count: flatTotalPages,
+                pairing: flatBoundariesUseSpread ? readerPagePairing : nil, target: target
+            )
+        }
+        return .scroll(
+            segmentID: segmentID, isFirstSegment: segmentID == (leadingCoverSegment?.id ?? segments.first?.id),
+            segmentTop: scrollPosition.segmentTop(for: segmentID).map(Double.init),
+            height: Double(scrollPosition.viewportHeight),
+            words: place?.segmentID == segmentID ? visibleScrollWords(segmentID: segmentID) : nil
+        )
+    }
+
+    private func visibleScrollWords(segmentID: String) -> ClosedRange<Int>? {
+        guard let chapter = readerChapters[segmentID], let geometry = readerGeometry else { return nil }
+        let height = scrollPosition.viewportHeight
+        var first: Int?
+        var last: Int?
+        for (index, frame) in scrollPosition.visibleRows(for: segmentID) where chapter.paragraphs.indices.contains(index) {
+            let style = chapter.style(for: index, using: geometry.typography)
+            let lines = style.wordLineRects(
+                in: chapter.paragraphs[index], width: geometry.columnWidth, isChapterFirst: index == chapter.firstBodyParagraph
+            )
+            for (word, line) in lines.enumerated() where frame.minY + line.maxY > 0 && frame.minY + line.minY < height {
+                let offset = chapter.paragraphStarts[index] + word
+                if first == nil { first = offset }
+                last = offset
+            }
+        }
+        guard let first, let last else { return nil }
+        return first...last
+    }
+
+    private func goToBackupPlace(_ question: BackupPlaceQuestion) {
+        let service = AlignmentService(modelContext: modelContext)
+        let result = service.goToBackupPlace(question, alignment: alignment) {
+            readerIsVisible && pendingBackupPlace == question && book.id == question.bookID
+        }
+        guard pendingBackupPlace == question else { return }
+        pendingBackupPlace = nil
+        let navigated = beginNavigationToCommittedBackupPlace(result)
+        Task { @MainActor in
+            if navigated { await settleBackupNavigation() }
+            if result.failed || result == .busy, let notice = result.notice { showSeekNotice(notice) }
+            await finishBackupRestoreAfterReload()
+        }
+    }
+
+    private func navigateToCommittedBackupPlace(_ result: AlignmentService.ProgressRestoreResult) async {
+        if beginNavigationToCommittedBackupPlace(result) { await settleBackupNavigation() }
+    }
+
+    private func beginNavigationToCommittedBackupPlace(_ result: AlignmentService.ProgressRestoreResult) -> Bool {
+        guard case .applied = result else { return false }
+        audio.applyCommittedBackupAudio(result, for: book)
+        guard readerIsVisible else { return false }
+        followState.isNavigatingBackup = true
+        restoreChangedTextPosition(force: true)
+        return true
+    }
+
+    private func settleBackupNavigation() async {
+        try? await waitForBackupGeometry()
+        followState.isNavigatingBackup = false
+    }
+
+    private func dismissBackupQuestion() {
+        pendingBackupPlace = nil
+        followState.finishBackupRestore()
+    }
+
+    private func backupFileRevisionChanged(_ revision: Int) {
+        if let question = pendingBackupPlace, question.revision != revision {
+            pendingBackupPlace = nil
+            Task { @MainActor in
+                await finishBackupRestoreAfterReload()
+            }
+        } else if !followState.isRestoringBackup, revision != displayedAlignmentFileRevision {
+            Task { await loadAlignmentIfPresent() }
+        }
+    }
+
+    private func finishBackupRestoreAfterReload() async {
+        // A different file operation can finish while the question is open
+        // or after Go There releases its guard.
+        while readerIsVisible && book.modelContext != nil && !book.isDeleted {
+            let revision = alignment.fileChangeRevision(for: book.id)
+            if revision == displayedAlignmentFileRevision { break }
+            await loadAlignmentIfPresent()
+            if revision == alignment.fileChangeRevision(for: book.id) { break }
+        }
+        followState.finishBackupRestore()
     }
 }
 
@@ -3460,6 +3673,21 @@ final class FollowState {
     private var activeCurls: Set<CurlSurface> = []
     var isTurningLeaf: Bool { !activeCurls.isEmpty }
     var scrollLines: ReaderScrollLines?
+    private(set) var isRestoringBackup = false
+    var isNavigatingBackup = false
+
+    func canFollowNarration(at date: Date = .now) -> Bool {
+        !isRestoringBackup && (suspendedUntil.map { date >= $0 } ?? true)
+    }
+
+    func beginBackupRestore() {
+        isRestoringBackup = true
+    }
+
+    func finishBackupRestore(at date: Date = .now) {
+        suspendedUntil = date.addingTimeInterval(4)
+        isRestoringBackup = false
+    }
 
     func setCurl(_ surface: CurlSurface, turning: Bool) {
         if turning { activeCurls.insert(surface) }
@@ -3471,6 +3699,13 @@ struct ReaderScrollFollowTarget: Hashable {
     let segmentID: String
     let paragraph: Int
     let lineOffset: CGFloat
+}
+
+private struct ReaderScrollSeek: Hashable {
+    let segmentID: String
+    let word: Int
+    let paginationRevision: Int
+    let restoreGeneration: Int
 }
 
 struct ReaderScrollLineKey: Equatable {

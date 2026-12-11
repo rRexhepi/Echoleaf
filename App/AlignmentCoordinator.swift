@@ -81,9 +81,11 @@ final class AlignmentCoordinator {
 
     func fileChangeRevision(for bookID: UUID) -> Int { fileChangeRevisions[bookID, default: 0] }
 
-    func alignmentFileChanged(for bookID: UUID) {
+    @discardableResult
+    func alignmentFileChanged(for bookID: UUID) -> Int {
         fileChangeRevisions[bookID, default: 0] += 1
         store?.discardFailedCheckpoints(for: bookID)
+        return fileChangeRevision(for: bookID)
     }
 
     // Each attempt fences its progress callbacks and map publication.

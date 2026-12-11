@@ -439,39 +439,46 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(placeholder.readingPercent, 0)
         try context.save()
 
-        let appleExpected = try XCTUnwrap(SyncBackup.decode(Data(contentsOf: apple)).progress)
-        let first = try await service.importSyncBackup(from: apple, for: book, input: input)
-        XCTAssertEqual(first.progress, .applied(audioSeconds: nil, movedBackward: false))
+        let alignment = AlignmentCoordinator(store: nil)
+        let first = try await service.importSyncBackup(from: apple, for: book, input: input, alignment: alignment)
+        let applePlace = try XCTUnwrap(first.publishedSync?.place)
+        XCTAssertEqual(first.progress, .unchanged)
+        XCTAssertEqual(placeholder.firstWordIndex, 0)
+        let firstCommit = Date(timeIntervalSince1970: 1_900_000_001.125)
+        XCTAssertEqual(
+            service.commitBackupPlace(applePlace, to: book, now: firstCommit), .applied(applePlace, audioSeconds: nil)
+        )
         XCTAssertNil(book.progress?.savedAudioSeconds)
         XCTAssertEqual(book.progress?.currentCFI, "chapter-1")
         XCTAssertEqual(book.progress?.firstWordIndex, 2)
         XCTAssertEqual(book.progress?.readingPercent, 33)
         let firstExport = try await service.exportSyncBackup(for: book, input: input)
-        XCTAssertEqual(try SyncBackup.decode(firstExport).progress, appleExpected)
+        XCTAssertEqual(try SyncBackup.decode(firstExport).progress, SyncBackup.Progress(
+            wordIndex: 2, audioSeconds: nil, percent: 33, updatedAt: firstCommit
+        ))
 
-        let androidExpected = try XCTUnwrap(SyncBackup.decode(Data(contentsOf: android)).progress)
-        let second = try await service.importSyncBackup(from: android, for: book, input: input)
-        XCTAssertEqual(second.progress, .applied(audioSeconds: 2.25, movedBackward: false))
+        let second = try await service.importSyncBackup(from: android, for: book, input: input, alignment: alignment)
+        let androidPlace = try XCTUnwrap(second.publishedSync?.place)
+        XCTAssertNotEqual(first.publishedSync?.revision, second.publishedSync?.revision)
+        XCTAssertEqual(second.publishedSync?.revision, alignment.fileChangeRevision(for: book.id))
+        XCTAssertEqual(placeholder.firstWordIndex, 2)
+        let secondCommit = Date(timeIntervalSince1970: 1_900_000_002.250)
+        XCTAssertEqual(
+            service.commitBackupPlace(androidPlace, to: book, now: secondCommit), .applied(androidPlace, audioSeconds: 2.25)
+        )
         XCTAssertEqual(book.progress?.savedAudioSeconds, 2.25)
         XCTAssertEqual(book.progress?.currentCFI, "appendix-🌿")
         XCTAssertEqual(book.progress?.firstWordIndex, 1)
         XCTAssertEqual(book.progress?.bookWordIndex, 4)
         XCTAssertEqual(book.progress?.readingPercent, 66)
-        XCTAssertEqual(book.progress?.positionUpdatedAt, androidExpected.updatedAt)
+        XCTAssertEqual(book.progress?.positionUpdatedAt, secondCommit)
 
-        let duplicate = try await service.importSyncBackup(from: android, for: book, input: input)
-        XCTAssertEqual(duplicate.progress, .unchanged)
-        XCTAssertNil(duplicate.progress.notice)
-        let older = try await service.importSyncBackup(from: apple, for: book, input: input)
-        XCTAssertEqual(older.progress, .keptLocal)
-        XCTAssertEqual(older.progress.notice, "Kept your place on this device, it was newer")
-        let withoutProgress = try await service.importSyncBackup(from: old, for: book, input: input)
-        XCTAssertEqual(withoutProgress.progress, .unchanged)
+        let withoutProgress = try await service.importSyncBackup(from: old, for: book, input: input, alignment: alignment)
+        XCTAssertNil(withoutProgress.publishedSync?.place)
         let remapped = AlignmentInput(segments: [TextSegment(id: "different", text: "Call me Ishmael."), input.segments[1]])
-        let mismatched = try await service.importSyncBackup(from: android, for: book, input: remapped)
-        XCTAssertEqual(mismatched.progress, .unchanged)
-        let secondExport = try await service.exportSyncBackup(for: book, input: input)
-        XCTAssertEqual(try SyncBackup.decode(secondExport).progress, androidExpected)
+        let mismatched = try await service.importSyncBackup(from: android, for: book, input: remapped, alignment: alignment)
+        XCTAssertNotNil(mismatched.publishedSync)
+        XCTAssertNil(mismatched.publishedSync?.place)
 
         // A reflow puts the same local word on a page starting one word earlier.
         placeholder.recordReadingPosition(
@@ -482,20 +489,9 @@ final class ReadingProgressTests: XCTestCase {
         let reflowedPlace = try XCTUnwrap(SyncBackup.decode(reflowed).progress)
         XCTAssertEqual(reflowedPlace.wordIndex, 3)
         XCTAssertEqual(reflowedPlace.percent, 50)
-        XCTAssertEqual(reflowedPlace.updatedAt, androidExpected.updatedAt)
+        XCTAssertEqual(reflowedPlace.updatedAt, secondCommit)
         XCTAssertEqual(placeholder.firstWordIndex, 1)
 
-        placeholder.recordReadingPosition(
-            segmentID: "appendix-🌿", page: 1, word: 2, visibleBookWord: 5, wordCount: 6,
-            opening: false, at: androidExpected.updatedAt.addingTimeInterval(-0.5)
-        )
-        placeholder.currentAudioSeconds = 3
-        try context.save()
-        let backward = try await service.importSyncBackup(from: android, for: book, input: input)
-        XCTAssertEqual(backward.progress, .applied(audioSeconds: 2.25, movedBackward: true))
-        XCTAssertEqual(backward.progress.notice, "A newer backup restored an earlier place")
-        XCTAssertEqual(placeholder.firstWordIndex, 1)
-        XCTAssertEqual(placeholder.currentAudioSeconds, 2.25)
         XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<ReadingProgress>()).count, 1)
     }
 

@@ -6,6 +6,7 @@ import InkAndEchoCore
 
 @MainActor
 final class AnnotationTransferTests: XCTestCase {
+    private let alignment = AlignmentCoordinator(store: nil)
     private let input = AlignmentInput(segments: [
         TextSegment(id: "chapter-1", text: "Call me Ishmael."),
         TextSegment(id: "appendix-🌿", text: "Café\u{2009}déjà\u{00A0}vu."),
@@ -83,7 +84,7 @@ final class AnnotationTransferTests: XCTestCase {
         try document.data.write(to: exportURL)
 
         let service = AlignmentService(modelContext: context)
-        let result = try await service.importSyncBackup(from: exportURL, for: restored, input: AlignmentInput(segments: segments))
+        let result = try await service.importSyncBackup(from: exportURL, for: restored, input: AlignmentInput(segments: segments), alignment: alignment)
         XCTAssertFalse(result.failed)
         XCTAssertEqual(restored.progress?.bookWordIndex, bookWord)
         XCTAssertEqual(restored.progress?.savedAudioSeconds, 2.25)
@@ -158,9 +159,12 @@ final class AnnotationTransferTests: XCTestCase {
         let file = try fixtureURL("sync-backup-annotations.inkecho-sync")
         let book = try makeBook("a")
 
-        let first = try await service.importSyncBackup(from: file, for: book, input: input)
-        XCTAssertEqual(first.progress, .applied(audioSeconds: nil, movedBackward: false))
-        XCTAssertEqual(first.notice, "Sync backup restored.\nAdded 4 highlights and notes")
+        var first = try await service.importSyncBackup(from: file, for: book, input: input, alignment: alignment)
+        let place = try XCTUnwrap(first.publishedSync?.place)
+        XCTAssertNil(book.progress)
+        first.progress = service.commitBackupPlace(place, to: book)
+        XCTAssertEqual(first.progress, .applied(place, audioSeconds: nil))
+        XCTAssertEqual(first.notice, "Sync backup restored.\n\(place.restoredNotice)\nAdded 4 highlights and notes")
         XCTAssertEqual(try stored(for: book).count, 4)
         let exported = try await service.exportSyncBackup(for: book, input: input)
         XCTAssertEqual(try items(exported), try items(Data(contentsOf: file)))
@@ -170,17 +174,16 @@ final class AnnotationTransferTests: XCTestCase {
         progress.positionUpdatedAt = Date(timeIntervalSince1970: 1_900_000_000)
         context.delete(try XCTUnwrap(book.annotations.first { $0.kind == .bookmark }))
         try context.save()
-        let kept = try await service.importSyncBackup(from: file, for: book, input: input)
-        XCTAssertEqual(kept.progress, .keptLocal)
+        let kept = try await service.importSyncBackup(from: file, for: book, input: input, alignment: alignment)
+        XCTAssertEqual(kept.progress, .unchanged)
         XCTAssertEqual(kept.notice, """
         Sync backup restored.
-        Kept your place on this device, it was newer
         Added 1 highlight or note, 3 were already here
         """)
 
         // An old file imports as before and says nothing about annotations.
         let old = try await service.importSyncBackup(
-            from: fixtureURL("sync-backup.inkecho-sync"), for: book, input: input
+            from: fixtureURL("sync-backup.inkecho-sync"), for: book, input: input, alignment: alignment
         )
         XCTAssertNil(old.annotations)
         XCTAssertEqual(old.notice, "Sync backup restored.")
@@ -191,7 +194,7 @@ final class AnnotationTransferTests: XCTestCase {
             TextSegment(id: "chapter-1", text: "Do call me Ishmael."), input.segments[1],
         ])
         let other = try makeBook("b")
-        let remapped = try await service.importSyncBackup(from: file, for: other, input: changed)
+        let remapped = try await service.importSyncBackup(from: file, for: other, input: changed, alignment: alignment)
         XCTAssertEqual(remapped.progress, .unchanged)
         XCTAssertEqual(
             remapped.annotations,
@@ -203,7 +206,7 @@ final class AnnotationTransferTests: XCTestCase {
         )
 
         let plain = try makeBook("c")
-        _ = try await service.importSyncBackup(from: fixtureURL("sync-backup.inkecho-sync"), for: plain, input: input)
+        _ = try await service.importSyncBackup(from: fixtureURL("sync-backup.inkecho-sync"), for: plain, input: input, alignment: alignment)
         let without = try await service.exportSyncBackup(for: plain, input: input)
         XCTAssertNil(try object(without)["annotations"])
     }
@@ -220,7 +223,7 @@ final class AnnotationTransferTests: XCTestCase {
         for (name, transcript, error) in cases {
             let file = try backup(name) { $0["transcript"] = transcript }
             let book = try makeBook(name)
-            let result = try await service.importSyncBackup(from: file, for: book, input: changed)
+            let result = try await service.importSyncBackup(from: file, for: book, input: changed, alignment: alignment)
             XCTAssertEqual(result.notice, """
             \(try XCTUnwrap(error.errorDescription))
             Added 3 highlights and notes, 1 could not be placed
@@ -236,7 +239,7 @@ final class AnnotationTransferTests: XCTestCase {
         try Data("another recording".utf8).write(to: try XCTUnwrap(other.audiobookFileURL))
         let mismatch = try backup("mismatch") { $0["transcript"] = nil }
         await assertThrows(.audioMismatch) {
-            _ = try await service.importSyncBackup(from: mismatch, for: other, input: changed)
+            _ = try await service.importSyncBackup(from: mismatch, for: other, input: changed, alignment: alignment)
         }
         XCTAssertEqual(try stored(for: other).count, 0)
 
@@ -244,7 +247,7 @@ final class AnnotationTransferTests: XCTestCase {
         let bare = try backup("bare") { $0["transcript"] = nil; $0["annotations"] = nil }
         let plain = try makeBook("bare")
         await assertThrows(.bookMismatchWithoutTranscript) {
-            _ = try await service.importSyncBackup(from: bare, for: plain, input: changed)
+            _ = try await service.importSyncBackup(from: bare, for: plain, input: changed, alignment: alignment)
         }
     }
 
@@ -287,7 +290,7 @@ final class AnnotationTransferTests: XCTestCase {
         let book = try makeBook("a")
         let empty = AnnotationExporter.contents(of: book.annotations)
         _ = try await AlignmentService(modelContext: context).importSyncBackup(
-            from: fixtureURL("sync-backup-annotations.inkecho-sync"), for: book, input: input
+            from: fixtureURL("sync-backup-annotations.inkecho-sync"), for: book, input: input, alignment: alignment
         )
         let restored = AnnotationExporter.contents(of: book.annotations)
         XCTAssertNotEqual(restored, empty)

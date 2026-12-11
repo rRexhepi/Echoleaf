@@ -392,7 +392,7 @@ final class AudioCoordinator {
 
     /// Move the loaded engine with the database, without treating the restore
     /// as a new transport action (or publishing it to Watch as local playback).
-    func applyBackupPlayhead(_ seconds: TimeInterval?, for book: Book) {
+    func applyBackupPlayhead(_ seconds: TimeInterval, for book: Book) {
         guard isLoaded(book) else { return }
         recordPlayingBook(nil)
         let context = progressContext
@@ -401,7 +401,7 @@ final class AudioCoordinator {
         cancelSleepTimer()
         disarmShadowing()
         if engine.state == .playing { engine.pause() }
-        if let seconds { engine.seek(to: seconds) }
+        engine.seek(to: seconds)
     }
 
     #if os(iOS) && !targetEnvironment(macCatalyst)
