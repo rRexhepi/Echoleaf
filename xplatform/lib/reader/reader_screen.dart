@@ -11,7 +11,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/gestures.dart'
     show PointerScrollEvent, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
-import 'package:flutter/semantics.dart' show CustomSemanticsAction;
+import 'package:flutter/semantics.dart' show CustomSemanticsAction, OrdinalSortKey;
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -241,6 +241,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Timer? _progressTimer;
   late final AppLifecycleListener _lifecycleListener;
   bool _chromeShown = false;
+  String get _chromeTapHint => _chromeShown ? 'hide controls' : 'show controls';
   ReadAlongMode? _readAlongModeOverride;
 
   ReadAlongMode get _effectiveReadAlongMode =>
@@ -3654,6 +3655,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
                   return Focus(
                     autofocus: true,
+                    includeSemantics: false,
                     onKeyEvent: _handleReaderKey,
                     child: Scaffold(
                       backgroundColor: palette.background,
@@ -4132,9 +4134,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   },
                 ),
               );
-        return ColoredBox(
-          color: palette.background,
-          child: readingBody,
+        return Semantics(
+          label: 'Reading area',
+          onTapHint: _chromeTapHint,
+          child: ColoredBox(
+            color: palette.background,
+            child: readingBody,
+          ),
         );
       },
     );
@@ -4188,6 +4194,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
             onParagraphAction: (item, action) =>
                 _applyParagraphAction(m.seg, item, action),
             onBodyTap: _handleBodyTap,
+            onBodyTapHint: _chromeTapHint,
             onSelectionAction: (item, start, end, type, color) =>
                 _onSelectionAction(m.seg, item, start, end, type, color: color),
           ),

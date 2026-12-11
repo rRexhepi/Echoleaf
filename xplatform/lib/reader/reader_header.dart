@@ -35,7 +35,7 @@ class ReaderHeader extends StatelessWidget {
         MediaQuery.sizeOf(context).height;
     final compactHeight = shellHeight < 460;
     final height = compactHeight ? _kHeaderHeight : 50.0;
-    return Container(
+    final header = Container(
       height: height,
       decoration: BoxDecoration(
         color: readerSurfaceChrome(palette),
@@ -230,6 +230,8 @@ class ReaderHeader extends StatelessWidget {
         },
       ),
     );
+    // Keep the header controls together so the page cannot interrupt them.
+    return Semantics(container: true, explicitChildNodes: true, child: header);
   }
 }
 

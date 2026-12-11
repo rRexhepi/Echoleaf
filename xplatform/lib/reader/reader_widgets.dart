@@ -1303,6 +1303,7 @@ Widget _buildReaderParagraphRow({
   required FutureOr<void> Function(Offset globalPos) onMenu,
   ValueChanged<_ParaAction>? onDirectAction,
   VoidCallback? onTap,
+  String? onTapHint,
   required void Function(
     _ParaActionType type,
     int start,
@@ -1376,6 +1377,7 @@ Widget _buildReaderParagraphRow({
     onMenu: onMenu,
     onDirectAction: onDirectAction,
     onTap: onTap,
+    onTapHint: onTapHint,
     onSelectionAction: onSelectionAction,
   );
 }
@@ -1399,6 +1401,7 @@ class _PageView extends StatelessWidget {
   final void Function(PagedParagraph item, _ParaAction action)?
       onParagraphAction;
   final VoidCallback? onBodyTap;
+  final String? onBodyTapHint;
   final void Function(
     PagedParagraph item,
     int start,
@@ -1424,6 +1427,7 @@ class _PageView extends StatelessWidget {
     required this.onParagraphLongPress,
     this.onParagraphAction,
     this.onBodyTap,
+    this.onBodyTapHint,
     this.onSelectionAction,
   });
 
@@ -1504,6 +1508,7 @@ class _PageView extends StatelessWidget {
                   onDirectAction: (action) =>
                       onParagraphAction?.call(page.items[i], action),
                   onTap: onBodyTap,
+                  onTapHint: onBodyTapHint,
                   onSelectionAction: (type, start, end, quote, color) =>
                       onSelectionAction?.call(
                         page.items[i],
@@ -1554,6 +1559,7 @@ class _ParagraphRow extends StatefulWidget {
   final FutureOr<void> Function(Offset globalPos) onMenu;
   final ValueChanged<_ParaAction>? onDirectAction;
   final VoidCallback? onTap;
+  final String? onTapHint;
   final void Function(
     _ParaActionType type,
     int start,
@@ -1592,6 +1598,7 @@ class _ParagraphRow extends StatefulWidget {
     required this.onMenu,
     this.onDirectAction,
     this.onTap,
+    this.onTapHint,
     this.onSelectionAction,
   });
 
@@ -1601,6 +1608,7 @@ class _ParagraphRow extends StatefulWidget {
 
 class _ParagraphRowState extends State<_ParagraphRow> {
   final GlobalKey _rowKey = GlobalKey();
+  final FocusNode _textFocusNode = FocusNode();
   final Object _menuOverlayToken = Object();
   bool _hovered = false;
   bool _hasFocus = false;
@@ -1648,6 +1656,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
     FocusManager.instance.removeHighlightModeListener(
       _handleHighlightModeChanged,
     );
+    _textFocusNode.dispose();
     _hoverTriggerVisible.dispose();
     if (_hasMountedSelectionMenu) {
       _selectionMenuOverlayMountCount = 0;
@@ -1795,6 +1804,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
 
     Widget paragraphText = _ReadAlongParagraphText(
       text: widget.text,
+      focusNode: _textFocusNode,
       segmentId: widget.segmentId,
       startWordIndex: widget.startWordIndex,
       wordCount: widget.wordCount,
@@ -1861,6 +1871,51 @@ class _ParagraphRowState extends State<_ParagraphRow> {
       );
     }
 
+    void openParagraphMenu() =>
+        unawaited(_openWholeParagraphMenu(_rowCenterGlobalPosition()));
+
+    paragraphText = ListenableBuilder(
+      listenable: _textFocusNode,
+      builder: (_, child) {
+        // Let SelectableText supply its native range actions while selecting.
+        if (_textFocusNode.hasFocus || _hasActiveSelection) {
+          return Semantics(child: child);
+        }
+        return Semantics(
+          container: true,
+          label: widget.text,
+          excludeSemantics: true,
+          onTap: widget.onTap == null ? null : _handleParagraphTap,
+          onTapHint: widget.onTapHint,
+          onLongPress: openParagraphMenu,
+          customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
+            const CustomSemanticsAction(label: 'Play from here'): () =>
+                _triggerDirectAction(
+                  widget.hasAlignment
+                      ? const _ParaAction.play()
+                      : const _ParaAction.playNeedsAlign(),
+                ),
+            const CustomSemanticsAction(label: 'Highlight'): () =>
+                _triggerDirectAction(
+                  _ParaAction.highlight(widget.defaultHighlightColor),
+                ),
+            const CustomSemanticsAction(label: 'Add note'): () =>
+                _triggerDirectAction(const _ParaAction.note()),
+            const CustomSemanticsAction(label: 'Copy'): () =>
+                _triggerDirectAction(const _ParaAction.copy()),
+            const CustomSemanticsAction(label: 'Bookmark'): () =>
+                _triggerDirectAction(const _ParaAction.bookmark()),
+            const CustomSemanticsAction(label: 'Paragraph actions'):
+                openParagraphMenu,
+            const CustomSemanticsAction(label: 'Select text'):
+                _textFocusNode.requestFocus,
+          },
+          child: child,
+        );
+      },
+      child: paragraphText,
+    );
+
     // Full-width content column — zero reserved width for a paragraph action
     // button. On desktop (Windows/Linux/macOS), a subtle floating `⋯` button
     // sits in the trailing margin outside the text measure (gutter side on the
@@ -1902,6 +1957,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
       onPointerDown: _handlePointerDown,
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
+        excludeFromSemantics: true,
         onLongPressStart: (d) =>
             unawaited(_openWholeParagraphMenu(d.globalPosition)),
         onSecondaryTapUp: isDesktop ? _handleSecondaryTapUp : null,
@@ -1992,7 +2048,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
         actions: <Type, Action<Intent>>{
           _OpenParagraphMenuIntent: CallbackAction<_OpenParagraphMenuIntent>(
             onInvoke: (_) {
-              unawaited(_openWholeParagraphMenu(_rowCenterGlobalPosition()));
+              openParagraphMenu();
               return null;
             },
           ),
@@ -2001,29 +2057,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
             onDismiss: () => _activeOverlayDismiss?.call(),
           ),
         },
-        child: Semantics(
-          customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
-            const CustomSemanticsAction(label: 'Play from here'): () =>
-                _triggerDirectAction(
-                  widget.hasAlignment
-                      ? const _ParaAction.play()
-                      : const _ParaAction.playNeedsAlign(),
-                ),
-            const CustomSemanticsAction(label: 'Highlight'): () =>
-                _triggerDirectAction(
-                  _ParaAction.highlight(widget.defaultHighlightColor),
-                ),
-            const CustomSemanticsAction(label: 'Add note'): () =>
-                _triggerDirectAction(const _ParaAction.note()),
-            const CustomSemanticsAction(label: 'Copy'): () =>
-                _triggerDirectAction(const _ParaAction.copy()),
-            const CustomSemanticsAction(label: 'Bookmark'): () =>
-                _triggerDirectAction(const _ParaAction.bookmark()),
-            const CustomSemanticsAction(label: 'Paragraph actions'): () =>
-                unawaited(_openWholeParagraphMenu(_rowCenterGlobalPosition())),
-          },
-          child: rowContent,
-        ),
+        child: rowContent,
       ),
     );
 
@@ -3192,6 +3226,7 @@ class ReadAlongLayerPainter extends CustomPainter {
 
 class _ReadAlongParagraphText extends StatefulWidget {
   final String text;
+  final FocusNode focusNode;
   final String segmentId;
   final int startWordIndex;
   final int wordCount;
@@ -3215,6 +3250,7 @@ class _ReadAlongParagraphText extends StatefulWidget {
 
   const _ReadAlongParagraphText({
     required this.text,
+    required this.focusNode,
     required this.segmentId,
     required this.startWordIndex,
     required this.wordCount,
@@ -3241,7 +3277,6 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
   _ReadAlongRowKey? _subscribedKey;
   ValueListenable<_RowReadAlongState?>? _notifier;
   final _layoutCache = _CachedParagraphLayout();
-  late final FocusNode _focusNode;
   final _selectionToken = Object();
   bool _hasActiveSelection = false;
 
@@ -3257,13 +3292,17 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
   @override
   void initState() {
     super.initState();
-    _focusNode = FocusNode()..addListener(_handleFocusChanged);
+    widget.focusNode.addListener(_handleFocusChanged);
     _syncSubscription(null);
   }
 
   @override
   void didUpdateWidget(covariant _ReadAlongParagraphText oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.focusNode != oldWidget.focusNode) {
+      oldWidget.focusNode.removeListener(_handleFocusChanged);
+      widget.focusNode.addListener(_handleFocusChanged);
+    }
     final rowIdentityChanged = oldWidget.text != widget.text ||
         oldWidget.segmentId != widget.segmentId ||
         oldWidget.startWordIndex != widget.startWordIndex ||
@@ -3308,7 +3347,7 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
   }
 
   void _handleFocusChanged() {
-    if (!_focusNode.hasFocus) {
+    if (!widget.focusNode.hasFocus) {
       _setSelectionActive(false);
     }
   }
@@ -3323,14 +3362,13 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
 
   void _handleToolbarSelectionDismissed() {
     _setSelectionActive(false);
-    _focusNode.unfocus();
+    widget.focusNode.unfocus();
   }
 
   @override
   void dispose() {
     _setSelectionActive(false);
-    _focusNode.removeListener(_handleFocusChanged);
-    _focusNode.dispose();
+    widget.focusNode.removeListener(_handleFocusChanged);
     _layoutCache.dispose();
     final key = _subscribedKey;
     if (key != null && widget.readAlongController != null) {
@@ -3365,7 +3403,7 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
         style: typography.style,
         children: typography.composeSpans(mappedHighlights),
       ),
-      focusNode: _focusNode,
+      focusNode: widget.focusNode,
       style: typography.style,
       textAlign: typography.textAlign,
       onTap: widget.onTap,

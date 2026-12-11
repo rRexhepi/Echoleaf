@@ -146,6 +146,7 @@ class AudioSheet extends StatelessWidget {
                     children: [
                       _CircleControl(
                         icon: CupertinoIcons.gobackward_15,
+                        label: 'Back 15 seconds',
                         size: 26,
                         onTap: player.isReady
                             ? () => player.skip(-kAudiobookSkipInterval)
@@ -159,6 +160,7 @@ class AudioSheet extends StatelessWidget {
                       ),
                       _CircleControl(
                         icon: CupertinoIcons.goforward_15,
+                        label: 'Forward 15 seconds',
                         size: 26,
                         onTap: player.isReady
                             ? () => player.skip(kAudiobookSkipInterval)
@@ -230,11 +232,13 @@ class AudioSheet extends StatelessWidget {
 
 class _CircleControl extends StatelessWidget {
   final IconData icon;
+  final String label;
   final double size;
   final VoidCallback? onTap;
   final Color iconColor;
   const _CircleControl({
     required this.icon,
+    required this.label,
     required this.size,
     required this.onTap,
     required this.iconColor,
@@ -242,17 +246,24 @@ class _CircleControl extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onTap,
-        child: Container(
-          width: 52,
-          height: 52,
-          alignment: Alignment.center,
-          child: Icon(icon, size: size, color: iconColor),
+    return Semantics(
+      button: true,
+      enabled: onTap != null,
+      label: label,
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Material(
+        color: Colors.transparent,
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: Container(
+            width: 52,
+            height: 52,
+            alignment: Alignment.center,
+            child: Icon(icon, size: size, color: iconColor),
+          ),
         ),
       ),
     );
@@ -271,19 +282,27 @@ class _BigPlayBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: accent,
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: player.isReady ? player.togglePlay : null,
-        child: SizedBox(
-          width: 60,
-          height: 60,
-          child: Icon(
-            player.isPlaying ? Icons.pause : Icons.play_arrow,
-            color: onAccent,
-            size: 30,
+    final onTap = player.isReady ? player.togglePlay : null;
+    return Semantics(
+      button: true,
+      enabled: onTap != null,
+      label: player.isPlaying ? 'Pause' : 'Play',
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Material(
+        color: accent,
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 60,
+            height: 60,
+            child: Icon(
+              player.isPlaying ? Icons.pause : Icons.play_arrow,
+              color: onAccent,
+              size: 30,
+            ),
           ),
         ),
       ),
