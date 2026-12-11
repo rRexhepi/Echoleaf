@@ -2342,7 +2342,7 @@ void main() {
                 onPressed: () async {
                   picked = await pickReaderColor(
                     context,
-                    title: 'Choose Page colour',
+                    title: 'Choose Page color',
                     initialColor: const Color(0xFFF4EFE6),
                     sheetPalette: ReaderPalette.paper,
                   );
@@ -2510,7 +2510,7 @@ void main() {
         expect(tester.getSize(pageRow).height, greaterThanOrEqualTo(48.0));
         final pageSem = tester
             .getSemantics(
-              find.bySemanticsLabel('Choose Page colour, #F4EFE6'),
+              find.bySemanticsLabel('Choose Page color, #F4EFE6'),
             )
             .getSemanticsData();
         expect(pageSem.flagsCollection.isButton, isTrue);

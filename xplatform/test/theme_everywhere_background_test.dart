@@ -837,7 +837,7 @@ void main() {
         unawaited(
           showMaterialRgbColorDialog(
             rootCtx,
-            title: 'Choose Page colour',
+            title: 'Choose Page color',
             initialColor: customColors.page,
             sheetPalette: customPalette,
           ),

@@ -268,7 +268,7 @@ class _MaterialRgbColorDialogState extends State<_MaterialRgbColorDialog> {
                 maxLength: 7,
                 style: TextStyle(color: palette.ink),
                 decoration: InputDecoration(
-                  labelText: 'Hex colour',
+                  labelText: 'Hex color',
                   labelStyle: TextStyle(color: palette.muted),
                   prefixText: '#',
                   prefixStyle: TextStyle(color: palette.muted),
@@ -697,7 +697,7 @@ class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
                           }),
                   ),
                   const SizedBox(height: 14),
-                  _EditorSectionLabel('Colours', palette: previewPalette),
+                  _EditorSectionLabel('Colors', palette: previewPalette),
                   const SizedBox(height: 6),
                   Container(
                     decoration: BoxDecoration(
@@ -717,7 +717,7 @@ class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
                           palette: previewPalette,
                           showDivider: true,
                           onTap: () => _pickColor(
-                            title: 'Choose Page colour',
+                            title: 'Choose Page color',
                             initial: _draft.page,
                             sheetPalette: previewPalette,
                             onPicked: (c) => _draft = _draft.copyWith(page: c),
@@ -732,7 +732,7 @@ class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
                           palette: previewPalette,
                           showDivider: true,
                           onTap: () => _pickColor(
-                            title: 'Choose Text colour',
+                            title: 'Choose Text color',
                             initial: _draft.text,
                             sheetPalette: previewPalette,
                             onPicked: (c) => _draft = _draft.copyWith(text: c),
@@ -766,7 +766,7 @@ class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
                                 )
                               : null,
                           onTap: () => _pickColor(
-                            title: 'Choose Accent colour',
+                            title: 'Choose Accent color',
                             initial: _draft.accent ?? previewPalette.accent,
                             sheetPalette: previewPalette,
                             onPicked: (c) =>
@@ -1090,7 +1090,7 @@ class _ContrastGuardCard extends StatelessWidget {
             'Below 4.5:1 contrast. You can still apply it, or tap Fix contrast for easier reading.';
       case CustomThemeContrastStatus.hardToRead:
         warningText =
-            'Below 3:1 contrast and cannot be applied. Preview shows repaired text; pick clearer colours or tap Fix contrast.';
+            'Below 3:1 contrast and cannot be applied. Preview shows repaired text; pick clearer colors or tap Fix contrast.';
     }
 
     return Container(
@@ -1201,7 +1201,7 @@ class _ColorPickerRow extends StatelessWidget {
               child: Semantics(
                 button: true,
                 excludeSemantics: true,
-                label: 'Choose $label colour, $subtitle',
+                label: 'Choose $label color, $subtitle',
                 onTap: onTap,
                 child: InkWell(
                   onTap: onTap,
