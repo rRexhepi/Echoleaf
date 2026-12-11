@@ -3316,7 +3316,6 @@ extension ReaderView {
             return
         }
         followState.beginBackupRestore()
-        scrollFollowTarget = nil
         let title = book.title
         syncBackupWorkingMessage = "Restoring sync backup…"
         Task { @MainActor in
