@@ -367,6 +367,32 @@ void main() {
     });
   }
 
+  testWidgets('bar ignores taps while a programmatic turn is in flight', (
+    tester,
+  ) async {
+    final annotations = await _openReader(
+      tester,
+      segments: _chapters,
+      turnMode: PageTurnMode.curl,
+      initialAnnotations: [_annotation('original', 'first')],
+    );
+    final pager = find.byType(CurlPageView);
+    await _showChrome(tester, pager);
+    final controller = tester.widget<CurlPageView>(pager).controller;
+    final turn = controller.animateToPage(1);
+    await tester.pump();
+    expect(controller.page, 0);
+    expect(controller.effectivePage, 1);
+    expect(controller.isUserInteracting, isFalse);
+    await tester.tap(find.byTooltip('Remove bookmark'));
+    expect(annotations.items.single.id, 'original');
+    await tester.pumpAndSettle();
+    await turn;
+    expect(controller.page, 1);
+    expect(find.byTooltip('Bookmark this page'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'reopening the bar shows the new page bookmark on the first frame',
     (tester) async {
@@ -463,6 +489,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(annotations.items.single.paragraphIndex, 0);
     expect(find.byTooltip('Remove bookmark'), findsOneWidget);
+
+    final aa = find.byTooltip('Reading settings');
+    final settingsControl = tester.widget(aa);
+    position.jumpTo(260);
+    await tester.pump();
+    expect(find.byTooltip('Remove bookmark'), findsOneWidget);
+    expect(tester.widget(aa), same(settingsControl));
 
     final second = find.byKey(const ValueKey(('first', 'slot', 1)));
     await tester.scrollUntilVisible(second, 180, scrollable: scrollable);

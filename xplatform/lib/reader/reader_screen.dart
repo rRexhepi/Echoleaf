@@ -3754,10 +3754,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final title = _book.title.trim().isNotEmpty
         ? _book.title.trim()
         : _displayChapterLabel(_segmentIndex);
+    // Scroll layout can run between reader builds without changing the button.
+    ReaderHeader? previousHeader;
     return LayoutBuilder(
       builder: (_, _) {
         final bookmarkState = _bookmarkHeaderState();
-        return ReaderHeader(
+        final header = previousHeader;
+        if (header != null &&
+            header.pageBookmarked == bookmarkState.filled &&
+            (header.onPageBookmark != null) == bookmarkState.enabled) {
+          return header;
+        }
+        return previousHeader = ReaderHeader(
           title: title,
           palette: palette,
           verticalFolds: verticalFolds,
