@@ -136,8 +136,9 @@ void main() {
     expect(_onFirstPage(), isTrue);
   });
 
-  // Space does what the reader's play control does in that state, and turns
-  // the page where that control is unavailable.
+  // As Apple's canToggleReaderPlayback: Space plays and pauses only this
+  // book's loaded, ready audiobook, never switches books, and otherwise
+  // turns the page.
   testWidgets('Space turns the page while the audiobook is not ready', (
     tester,
   ) async {
@@ -158,7 +159,7 @@ void main() {
     expect(player.toggles, 0);
   });
 
-  testWidgets("Space plays this book's audiobook in place of another book's", (
+  testWidgets("Space turns the page while another book's audiobook is loaded", (
     tester,
   ) async {
     // The coordinator disposes the player.
@@ -197,17 +198,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(coordinator.isLoaded('other-book'), isTrue);
 
+    expect(_onFirstPage(), isTrue);
     await tester.sendKeyEvent(LogicalKeyboardKey.space);
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pumpAndSettle();
-    expect(coordinator.isLoaded(hosted.book.id), isTrue);
-    expect(player.currentPath, '/books/host/audiobook.m4a');
-    expect(player.isPlaying, isTrue);
-    expect(_onFirstPage(), isTrue);
-    // Stop the coordinator's timers before the test ends.
-    await tester.sendKeyEvent(LogicalKeyboardKey.space);
-    await tester.pumpAndSettle();
-    expect(player.isPlaying, isFalse);
+    expect(_onFirstPage(), isFalse);
+    expect(coordinator.isLoaded('other-book'), isTrue);
+    expect(player.currentPath, '/books/other/audiobook.m4a');
+    expect(player.toggles, 0);
   });
 
   testWidgets('Space turns the page in a book without an audiobook', (
