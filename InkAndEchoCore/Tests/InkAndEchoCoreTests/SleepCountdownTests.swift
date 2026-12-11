@@ -25,6 +25,29 @@ struct SleepCountdownTests {
         #expect(countdown.remainingSeconds == 1799.25)
     }
 
+    /// The watch's offline player reports a buffering stall as not playing
+    /// (`wantsPlayback && timeControlStatus == .playing`) and ticks every
+    /// second through it, so a stall freezes the budget and opens the
+    /// 30-minute paused window like a pause does.
+    @Test func bufferingStallCountsAsPausedForTheWatch() {
+        let countdown = SleepCountdown()
+        let start = ContinuousClock.now
+        countdown.arm(seconds: 15 * 60, isPlaying: true, now: start)
+
+        countdown.playbackChanged(isPlaying: false, now: start + .seconds(10))
+        #expect(!countdown.tick(position: 10, rate: 1, now: start + .seconds(40)))
+        #expect(countdown.remainingSeconds == 890)
+        countdown.playbackChanged(isPlaying: true, now: start + .seconds(40))
+        countdown.playbackChanged(isPlaying: false, now: start + .seconds(50))
+        #expect(countdown.remainingSeconds == 880)
+
+        #expect(!countdown.tick(position: 20, rate: 1, now: start + .seconds(50 + 1799)))
+        #expect(countdown.remainingSeconds == 880)
+        #expect(!countdown.tick(position: 20, rate: 1, now: start + .seconds(50 + 1800)))
+        #expect(countdown.target == nil)
+        #expect(countdown.remainingSeconds == nil)
+    }
+
     @Test func presetArmedWhilePausedWaitsForPlayAndResumesWithItsRemainingBudget() {
         let countdown = SleepCountdown()
         let start = ContinuousClock.now

@@ -1,6 +1,9 @@
 import AVFoundation
 import InkAndEchoCore
 import MediaPlayer
+import SwiftData
+import SwiftUI
+import UIKit
 import XCTest
 @testable import InkAndEcho
 
@@ -113,17 +116,20 @@ final class CatalystNowPlayingTests: XCTestCase {
 
 @MainActor
 final class AudioCoordinatorSleepTimerTests: XCTestCase {
-    func testTimedSleepFollowsPlaybackWhenArmedPlayingOrPaused() throws {
-        var now = ContinuousClock.now
+    private var clock = ContinuousClock.now
+    private var audio: AudioCoordinator!
+    private var cleanUp: (() -> Void)?
+
+    override func setUp() async throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
-        let audio = AudioCoordinator(playbackDefaults: defaults, sleepNow: { now })
+        let audio = AudioCoordinator(playbackDefaults: defaults, sleepNow: { [unowned self] in clock })
         let url = try makeAudioFile()
         let center = MPNowPlayingInfoCenter.default()
         let previousInfo = center.nowPlayingInfo
         #if targetEnvironment(macCatalyst)
         let previousState = center.playbackState
         #endif
-        defer {
+        cleanUp = {
             audio.unload()
             center.nowPlayingInfo = previousInfo
             #if targetEnvironment(macCatalyst)
@@ -131,27 +137,125 @@ final class AudioCoordinatorSleepTimerTests: XCTestCase {
             #endif
             try? FileManager.default.removeItem(at: url)
         }
-
         try audio.engine.load(url: url)
+        self.audio = audio
+    }
+
+    override func tearDown() async throws {
+        cleanUp?()
+        cleanUp = nil
+        audio = nil
+    }
+
+    func testTimedSleepFollowsPlaybackWhenArmedPlayingOrPaused() throws {
         try audio.engine.play()
         audio.setSleepTimer(minutes: 15)
-        now += .seconds(5)
+        clock += .seconds(5)
         audio.engine.pause()
 
         XCTAssertEqual(audio.sleepRemainingSeconds, 895)
-        now += .seconds(10)
+        clock += .seconds(10)
         audio.tickSleep()
         XCTAssertEqual(audio.sleepRemainingSeconds, 895)
 
         audio.setSleepTimer(minutes: 15)
-        now += .seconds(10)
+        clock += .seconds(10)
         audio.tickSleep()
         XCTAssertEqual(audio.sleepRemainingSeconds, 900)
 
         try audio.engine.play()
-        now += .seconds(5)
+        clock += .seconds(5)
         audio.tickSleep()
         XCTAssertEqual(audio.sleepRemainingSeconds, 895)
+    }
+
+    func testThirtyMinutesPausedTurnsTheTimerOffAtTheNextTick() throws {
+        let ticks = try armAndPauseAfterFiveSeconds()
+
+        clock += .seconds(30 * 60)
+        audio.tickSleep()
+
+        assertSleepIsOff(ticks)
+    }
+
+    func testThirtyMinutesPausedTurnsTheTimerOffWhenTheLibraryBecomesActive() throws {
+        let ticks = try armAndPauseAfterFiveSeconds()
+        clock += .seconds(30 * 60)
+
+        // No tick runs while the app is suspended. The library's scene-phase
+        // hook must reconcile the paused preset as soon as the scene is active,
+        // so keep the real 1 Hz tick from firing while the run loop spins.
+        ticks.fireDate = .distantFuture
+        let container = try ModelContainer(
+            for: Schema(versionedSchema: InkAndEchoSchemaV3.self),
+            configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]
+        )
+        let alignment = AlignmentCoordinator(store: nil)
+        let library = LibraryView(alignment: alignment, audio: audio)
+            .environment(alignment as AlignmentCoordinator?)
+            .environment(audio)
+            .environment(TipJar())
+            .environment(\.scenePhase, .active)
+            .modelContainer(container)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: library)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        for _ in 0..<50 where audio.sleepTarget != nil {
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: .now + 0.02)
+        }
+
+        assertSleepIsOff(ticks)
+    }
+
+    func testResumingAtTwentyNineMinutesFiftyNineKeepsTheTimeLeft() throws {
+        let ticks = try armAndPauseAfterFiveSeconds()
+
+        clock += .seconds(30 * 60 - 1)
+        audio.expirePausedSleepTimer()
+        audio.tickSleep()
+        XCTAssertNotNil(audio.sleepTarget)
+        XCTAssertEqual(audio.sleepRemainingSeconds, 895)
+
+        try audio.engine.play()
+        clock += .seconds(5)
+        audio.tickSleep()
+        XCTAssertEqual(audio.sleepTarget, .playbackTime)
+        XCTAssertEqual(audio.sleepRemainingSeconds, 890)
+        XCTAssertTrue(ticks.isValid)
+        XCTAssertIdentical(sleepTicks, ticks)
+    }
+
+    /// Arms 15 minutes while playing, plays 5 s, pauses, and returns the
+    /// coordinator's 1 Hz tick timer.
+    private func armAndPauseAfterFiveSeconds() throws -> Timer {
+        try audio.engine.play()
+        audio.setSleepTimer(minutes: 15)
+        clock += .seconds(5)
+        audio.engine.pause()
+        XCTAssertEqual(audio.sleepRemainingSeconds, 895)
+        let ticks = try XCTUnwrap(sleepTicks)
+        XCTAssertTrue(ticks.isValid)
+        return ticks
+    }
+
+    /// Off means no target and no time left (the audio bar's "Sleep · off"),
+    /// and the 1 Hz tick timer is stopped rather than left running.
+    private func assertSleepIsOff(_ ticks: Timer, line: UInt = #line) {
+        XCTAssertNil(audio.sleepTarget, line: line)
+        XCTAssertNil(audio.sleepRemainingSeconds, line: line)
+        XCTAssertFalse(ticks.isValid, "the sleep tick timer kept running", line: line)
+        XCTAssertNil(sleepTicks, line: line)
+    }
+
+    /// The coordinator's private tick timer, read by reflection so the test
+    /// needs no app-code seam. `@Observable` stores it as `_sleepTimer`.
+    private var sleepTicks: Timer? {
+        let child = Mirror(reflecting: audio!).children.first { $0.label == "_sleepTimer" }
+        XCTAssertNotNil(child, "AudioCoordinator no longer stores _sleepTimer")
+        return child?.value as? Timer
     }
 }
 
