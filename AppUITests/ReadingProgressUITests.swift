@@ -16,19 +16,64 @@ final class ReadingProgressUITests: XCTestCase {
         try checkDemoPageBookmark(paginated: false)
     }
 
-    private func checkDemoPageBookmark(paginated: Bool) throws {
-        try launchLibrary(theme: "paper", paginated: paginated)
+    func testDemoScrollBookmarkMenuRefreshesToolbar() throws {
+        let readingPage = try openDemoText(paginated: false, preserveOrientation: true)
+        let bookmark = app.buttons["reader.bookmark.page"]
+        XCTAssertTrue(bookmark.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertEqual(bookmark.label, "Bookmark this page")
+
+        let paragraph = readingPage.textViews
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Every afternoon")).firstMatch
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 5))
+        let add = paragraphMenuAction("Add Bookmark", in: paragraph, x: 0.25)
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Remove bookmark", timeout: 5))
+
+        let remove = paragraphMenuAction("Remove Bookmark", in: paragraph, x: 0.45)
+        if remove.exists {
+            remove.tap()
+        } else {
+            bookmark.tap()
+            if !bookmark.wait(for: \.label, toEqual: "Bookmark this page", timeout: 2) {
+                bookmark.tap()
+            }
+        }
+        XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Bookmark this page", timeout: 5))
+    }
+
+    private func openDemoText(paginated: Bool, preserveOrientation: Bool = false) throws -> XCUIElement {
+        try launchLibrary(theme: "paper", paginated: paginated, preserveOrientation: preserveOrientation)
         open(b)
+        let readingPage = app.otherElements["Reading page"]
+        if preserveOrientation, !app.buttons["Reader options"].exists {
+            // On an open Duo the center of the app can fall on the spine.
+            _ = readingPage.textViews.firstMatch.waitForExistence(timeout: 3)
+            let text = readingPage.textViews.allElementsBoundByIndex.first { paragraph in
+                let frame = paragraph.frame
+                return !frame.isEmpty && app.frame.contains(frame)
+            }
+            let cover = readingPage.images["Cover of \(b)"]
+            if let text {
+                text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            } else if !paginated, cover.exists {
+                cover.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+        }
         showControls(requireHittable: false)
         app.buttons["Contents"].tap()
         let chapter = app.buttons["reader.chapter.0"]
         XCTAssertTrue(chapter.waitForExistence(timeout: 5))
         chapter.tap()
-        if UIDevice.current.userInterfaceIdiom == .pad, chapter.exists {
+        if chapter.isHittable {
             app.buttons["Contents"].tap()
         }
-        XCTAssertTrue(app.otherElements["Reading page"].textViews.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(readingPage.textViews.firstMatch.waitForExistence(timeout: 5))
+        return readingPage
+    }
 
+    private func checkDemoPageBookmark(paginated: Bool) throws {
+        let readingPage = try openDemoText(paginated: paginated)
         let bookmark = app.buttons["reader.bookmark.page"]
         XCTAssertTrue(bookmark.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         XCTAssertEqual(bookmark.label, "Bookmark this page")
@@ -48,7 +93,7 @@ final class ReadingProgressUITests: XCTestCase {
         if !paginated {
             // The bookmark marker sits at the paragraph start. XCTest can
             // report a zero-size TextView for the same paragraph offscreen.
-            let marker = app.otherElements["Reading page"].images["Bookmarked"]
+            let marker = readingPage.images["Bookmarked"]
             XCTAssertTrue(marker.waitForExistence(timeout: 5))
             let barBottom = bookmark.frame.maxY + 3
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.57))
@@ -78,6 +123,18 @@ final class ReadingProgressUITests: XCTestCase {
         XCTAssertTrue(annotations.waitForExistence(timeout: 5))
         annotations.tap()
         XCTAssertTrue(app.staticTexts["Nothing marked yet."].waitForExistence(timeout: 5))
+    }
+
+    private func paragraphMenuAction(_ label: String, in paragraph: XCUIElement, x: CGFloat) -> XCUIElement {
+        paragraph.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.2)).press(forDuration: 0.9)
+        let action = app.descendants(matching: .any)[label].firstMatch
+        let forward = app.buttons["Forward"]
+        for _ in 0..<3 {
+            if action.waitForExistence(timeout: 2) { break }
+            guard forward.exists else { break }
+            forward.tap()
+        }
+        return action
     }
 
     func testSwitchAndRelaunchKeepBothPlacesWithoutPlayingAudio() throws {
@@ -260,8 +317,10 @@ final class ReadingProgressUITests: XCTestCase {
         }
     }
 
-    private func launchLibrary(theme: String, paginated: Bool, backgroundAudio: Bool = false) throws {
-        XCUIDevice.shared.orientation = .portrait
+    private func launchLibrary(
+        theme: String, paginated: Bool, backgroundAudio: Bool = false, preserveOrientation: Bool = false
+    ) throws {
+        if !preserveOrientation { XCUIDevice.shared.orientation = .portrait }
         let epub = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "front_matter_sample", withExtension: "epub"))
         app.launchEnvironment["ECHOLEAF_TEST_PROGRESS_LIBRARY"] = UUID().uuidString
         app.launchEnvironment["ECHOLEAF_TEST_PROGRESS_EPUB"] = try Data(contentsOf: epub).base64EncodedString()
