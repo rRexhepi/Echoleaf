@@ -70,6 +70,10 @@ final class ReadingProgressUITests: XCTestCase {
         XCTAssertFalse(controlsHint.exists)
     }
 
+    // A user-visible smoke test: a paragraph-menu add and remove in scroll
+    // mode flips the toolbar's bookmark label. It does not by itself guard
+    // the explicit annotationRevision of bbd0a3e: dropping that revision
+    // still passes on the iPhone.
     func testDemoScrollBookmarkMenuRefreshesToolbar() throws {
         let readingPage = try openDemoText(paginated: false, preserveOrientation: true)
         let bookmark = app.buttons["reader.bookmark.page"]
@@ -80,7 +84,7 @@ final class ReadingProgressUITests: XCTestCase {
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Every afternoon")).firstMatch
         XCTAssertTrue(paragraph.waitForExistence(timeout: 5))
         let frame = paragraph.frame
-        XCTAssertTrue(app.frame.contains(frame) && frame.minY >= bookmark.frame.maxY,
+        XCTAssertTrue(app.frame.contains(frame) && frame.minY >= bookmark.frame.maxY + 3,
                       "The paragraph should be on screen below the title bar, at \(frame)")
         let add = paragraphMenuAction("Bookmark", in: paragraph, x: 0.25)
         XCTAssertTrue(add.waitForExistence(timeout: 5))
