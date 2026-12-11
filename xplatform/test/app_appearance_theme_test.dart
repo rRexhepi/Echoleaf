@@ -70,9 +70,6 @@ Map<String, dynamic> _loadFixturePalette(String key) {
 }
 
 void main() {
-  // Written for the reader's immersive start before brief 40 C1.
-  setUp(() => ReaderScreen.debugOpenImmersive = true);
-  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   late ReaderSettings savedReaderSettings;
   late AppThemeChoice savedAppThemeChoice;
 
@@ -411,10 +408,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
-        final readerSize = tester.getSize(find.byType(ReaderScreen));
-        await tester.tapAt(
-          Offset(readerSize.width / 2, readerSize.height / 2),
-        );
+        // The header shows on open (brief 40 C1).
         await tester.pumpAndSettle();
 
         await tester.tap(find.byTooltip('Reading settings'));

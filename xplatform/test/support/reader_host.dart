@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/annotations/annotation_store.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
+import 'package:ink_and_echo/audio/audio_coordinator.dart';
 import 'package:ink_and_echo/audio/audio_player.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/page_turn_mode.dart';
@@ -18,12 +19,17 @@ import 'temp_dir.dart';
 
 /// Keeps a test book's files in one temp folder and never writes `book.json`.
 class HostStorage extends LibraryStorage {
-  HostStorage(this.directory, {this.books = const []});
+  HostStorage(this.directory, {List<StoredBook> books = const []})
+    : books = [...books];
 
   final Directory directory;
 
-  /// What [loadAll] finds, so a store can hold the reader's book.
+  /// What [loadAll] finds, so a store can hold the reader's book. Saves
+  /// update it.
   final List<StoredBook> books;
+
+  /// Runs before each save, so a test can hold one open.
+  Future<void> Function(StoredBook book)? beforeSave;
 
   /// Makes every later save throw it, when set.
   Object? failSaves;
@@ -45,7 +51,10 @@ class HostStorage extends LibraryStorage {
   Future<void> save(StoredBook book) async {
     final failure = failSaves;
     if (failure != null) throw failure;
+    await beforeSave?.call(book);
     if (failSaveOf?.call(book) ?? false) throw const FileSystemException('Disk full');
+    final index = books.indexWhere((entry) => entry.id == book.id);
+    if (index >= 0) books[index] = book;
   }
 }
 
@@ -105,6 +114,11 @@ Future<HostedReader> openHostedReader(
   })?
   pickFile,
   Widget Function(Widget reader)? wrap,
+  AudioCoordinator Function(
+    LibraryStore store,
+    InkAndEchoAudioPlayer player,
+  )?
+  makeCoordinator,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -135,6 +149,8 @@ Future<HostedReader> openHostedReader(
     await deleteTempDirBestEffort(directory);
   });
   if (storeHoldsBook) await tester.runAsync(store.load);
+  final coordinator = makeCoordinator?.call(store, effectivePlayer);
+  if (coordinator != null) addTearDown(coordinator.dispose);
   final book = storeHoldsBook ? store.bookById(seeded.id)! : seeded;
   final annotations = AnnotationStore(
     storage: storage,
@@ -160,6 +176,7 @@ Future<HostedReader> openHostedReader(
     pickFileOverride: pickFile,
     wordsPerPageOverride: wordsPerPage,
     pageTurnMode: turnMode,
+    audioCoordinator: coordinator,
   );
   await tester.pumpWidget(
     MaterialApp(

@@ -125,6 +125,58 @@ class _RenderReaderPageLayout extends RenderProxyBox
   }
 }
 
+/// How much of the page the overlaid header and audio controls cover, as
+/// the last layout measured them (brief 40 C1). The scroll page rule leaves
+/// covered text out, and scroll content keeps room at its end so nothing
+/// stays under the controls.
+class ReaderOverlayInsets {
+  /// The header over the page top.
+  double top = 0.0;
+
+  /// The audio controls over the page bottom, 0.0 while they hide.
+  double bottom = 0.0;
+
+  /// The room a scroll page keeps at its end for the audio controls: the
+  /// tallest they have been at this page width, published after the frame
+  /// that measured it. It never shrinks as they hide, so hiding them leaves
+  /// the scroll extent, and the text, where they were (as Apple's fixed
+  /// audio clearance).
+  final ValueNotifier<double> endRoom = ValueNotifier<double>(0.0);
+  double _endRoom = 0.0;
+  double? _endRoomWidth;
+  Object? _endRoomBarKind;
+
+  /// [barKind] says what audio controls the page offers, null for none: a
+  /// change of width or kind (an audiobook attached or gone, another book's
+  /// switch bar) measures the room anew, a kind changed while they hide at
+  /// their next show; their hiding does not.
+  void report({
+    required double top,
+    required double bottom,
+    required double width,
+    required Object? barKind,
+  }) {
+    this.top = top;
+    this.bottom = bottom;
+    // While the controls hide (a bar is offered but not shown), a new kind
+    // keeps the room, so the text stays put, and is measured at the next
+    // show, where the room may shrink to the changed bar.
+    final hidden = bottom == 0.0 && barKind != null;
+    final sameKind = barKind == _endRoomBarKind;
+    final same = width == _endRoomWidth && (sameKind || hidden);
+    final room = same ? math.max(_endRoom, bottom) : bottom;
+    _endRoomWidth = width;
+    if (!hidden) _endRoomBarKind = barKind;
+    if (room == _endRoom) return;
+    _endRoom = room;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      endRoom.value = _endRoom;
+    });
+  }
+
+  void dispose() => endRoom.dispose();
+}
+
 enum _ReaderPageSlotId {
   header,
   alignBanner,
@@ -168,12 +220,24 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
   /// The tallest the overlaid audio controls may be.
   final double maxAudioBarHeight;
 
+  /// Receives what the header and audio controls cover.
+  final ReaderOverlayInsets? overlayInsets;
+
+  /// What audio controls the page offers, as [ReaderShell.audioBarKind].
+  final Object? audioBarKind;
+
+  /// The left leaf of a spread, where the hint goes.
+  final Rect? controlsHintLeaf;
+
   _ReaderPageSlotDelegate({
     required this.verticalFolds,
     required this.headerHeight,
     required this.header,
     required this.headerScrollRevision,
     required this.maxAudioBarHeight,
+    this.overlayInsets,
+    this.audioBarKind,
+    this.controlsHintLeaf,
   }) : super(relayout: headerScrollRevision);
 
   FoldFreeSpan? _preferredFloatingPane(double maxWidth) {
@@ -305,6 +369,34 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
       positionChild(_ReaderPageSlotId.pageView, Offset(0, pageTop));
     }
 
+    var overlayBottom = 0.0;
+    if (hasChild(_ReaderPageSlotId.audioBar)) {
+      // Over the bottom of the page, just above the progress footer, as the
+      // Apple reader's controls deck. Laid out before the header, whose
+      // bookmark state reads its height.
+      final barSize = layoutChild(
+        _ReaderPageSlotId.audioBar,
+        BoxConstraints(
+          minWidth: maxWidth,
+          maxWidth: maxWidth,
+          maxHeight: math.max(0.0, math.min(maxAudioBarHeight, pageAreaHeight)),
+        ),
+      );
+      positionChild(
+        _ReaderPageSlotId.audioBar,
+        Offset(0.0, pageTop + pageAreaHeight - barSize.height),
+      );
+      overlayBottom = barSize.height;
+    }
+    overlayInsets?.report(
+      top: hasChild(_ReaderPageSlotId.header)
+          ? math.max(0.0, headerHeight - pageTop)
+          : 0.0,
+      bottom: overlayBottom,
+      width: maxWidth,
+      barKind: audioBarKind,
+    );
+
     if (hasChild(_ReaderPageSlotId.header)) {
       // The header has a fixed height, so the page can lay out first and
       // supply the bookmark state for the same frame as the page text.
@@ -325,8 +417,10 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
       final spans = verticalFolds.isEmpty
           ? const <FoldFreeSpan>[]
           : computeFoldFreeSpans(maxWidth, verticalFolds);
-      final spanStart = spans.isEmpty ? 0.0 : spans.first.start;
-      final spanWidth = spans.isEmpty ? maxWidth : spans.first.length;
+      final leaf = controlsHintLeaf;
+      final spanStart = leaf?.left ?? (spans.isEmpty ? 0.0 : spans.first.start);
+      final spanWidth =
+          leaf?.width ?? (spans.isEmpty ? maxWidth : spans.first.length);
       final hintSize = layoutChild(
         _ReaderPageSlotId.controlsHint,
         BoxConstraints(maxWidth: math.max(0.0, spanWidth - 32.0)),
@@ -341,28 +435,14 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
       );
     }
 
-    if (hasChild(_ReaderPageSlotId.audioBar)) {
-      // Over the bottom of the page, just above the progress footer, as the
-      // Apple reader's controls deck.
-      final barSize = layoutChild(
-        _ReaderPageSlotId.audioBar,
-        BoxConstraints(
-          minWidth: maxWidth,
-          maxWidth: maxWidth,
-          maxHeight: math.max(0.0, math.min(maxAudioBarHeight, pageAreaHeight)),
-        ),
-      );
-      positionChild(
-        _ReaderPageSlotId.audioBar,
-        Offset(0.0, pageTop + pageAreaHeight - barSize.height),
-      );
-    }
   }
 
   @override
   bool shouldRelayout(covariant _ReaderPageSlotDelegate oldDelegate) =>
       oldDelegate.headerHeight != headerHeight ||
       oldDelegate.maxAudioBarHeight != maxAudioBarHeight ||
+      oldDelegate.controlsHintLeaf != controlsHintLeaf ||
+      oldDelegate.audioBarKind != audioBarKind ||
       oldDelegate.header != header ||
       oldDelegate.headerScrollRevision != headerScrollRevision ||
       !listEquals(oldDelegate.verticalFolds, verticalFolds);
@@ -423,6 +503,18 @@ class ReaderShell extends StatelessWidget {
 
   /// The one-time "Tap the middle of the page…" hint (C1).
   final Widget? controlsHint;
+
+  /// The left leaf of a spread, in page coordinates: the hint sits on it,
+  /// as Apple's does.
+  final Rect? controlsHintLeaf;
+
+  /// Receives what the overlaid header and audio controls cover.
+  final ReaderOverlayInsets? overlayInsets;
+
+  /// What [audioBar] is when it shows, equal across its showing and hiding
+  /// and null where the page offers none, so the scroll end room is measured
+  /// anew only when it changes.
+  final Object? audioBarKind;
   final Color? dividerColor;
 
   const ReaderShell({
@@ -447,6 +539,9 @@ class ReaderShell extends StatelessWidget {
     this.floatingAudio,
     this.floatingAudioReservation,
     this.controlsHint,
+    this.controlsHintLeaf,
+    this.overlayInsets,
+    this.audioBarKind,
     this.dividerColor,
   });
 
@@ -630,6 +725,9 @@ class ReaderShell extends StatelessWidget {
                           header: header,
                           headerScrollRevision: headerScrollRevision,
                           maxAudioBarHeight: maxAudioHeight,
+                          overlayInsets: overlayInsets,
+                          audioBarKind: audioBarKind,
+                          controlsHintLeaf: controlsHintLeaf,
                         ),
                         // Paint order: the page first, the controls over it.
                         children: [
@@ -759,7 +857,9 @@ class _ReaderControlsHint extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final verb = isDesktop ? 'Click' : 'Tap';
+    final verb = isMobileTargetPlatform(Theme.of(context).platform)
+        ? 'Tap'
+        : 'Click';
     return Container(
       key: const ValueKey<String>('reader-controls-hint'),
       padding: const EdgeInsets.all(10),

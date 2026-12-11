@@ -508,6 +508,8 @@ PageColumnGeometry computePageColumnGeometry({
   List<FoldFeature> verticalFolds = const [],
   bool equalSpreadInsets = false,
   double capsuleTopGap = 0.0,
+  double bodyLineHeight = 0.0,
+  double layoutRoundingGuard = 0.0,
 }) {
   final vw = math.max(0.0, viewportWidth.floorToDouble());
   final vh = math.max(0.0, viewportHeight.floorToDouble());
@@ -517,18 +519,30 @@ PageColumnGeometry computePageColumnGeometry({
   final reserved = bottomReservedInset.isFinite && bottomReservedInset > 0
       ? bottomReservedInset
       : 0.0;
+  final evenInsets = spread && equalSpreadInsets;
   // [equalSpreadInsets]: on an Android spread the gap from the text box to
   // the top of the floating player capsule, which sits [capsuleTopGap] below
   // its reserved strip's top, or to the progress footer without a capsule,
-  // equals the top inset (brief 40 C17, the owner's Duo request). A leftover
-  // of less than one line stays at the bottom.
-  final bottomPadding = spread && equalSpreadInsets
+  // equals the top inset (brief 40 C17, the owner's Duo request).
+  final bottomPadding = evenInsets
       ? math.max(0.0, topPadding - (reserved > 0 ? capsuleTopGap : 0.0))
       : (vh >= 650.0 ? 12.0 : 8.0);
-  final contentHeight = math.max(
+  final boxHeight = math.max(
     0.0,
     leafHeight - topPadding - bottomPadding - reserved,
   );
+  // The box's room past its whole lines of body text is split evenly above
+  // and below, so the first line sits that much lower on every page and leaf
+  // and a page of plain text has equal gaps; only a page's own shortfall
+  // (paragraph spacing, a heading or picture that did not fit) stays below.
+  var lineRemainderAbove = 0.0;
+  if (evenInsets && bodyLineHeight > 0) {
+    final room = math.max(0.0, boxHeight - layoutRoundingGuard);
+    final remainder = room - (room / bodyLineHeight).floor() * bodyLineHeight;
+    lineRemainderAbove = (remainder / 2.0).floorToDouble();
+  }
+  final shiftedTopPadding = topPadding + lineRemainderAbove;
+  final contentHeight = boxHeight - lineRemainderAbove;
 
   ({double padding, double contentWidth}) computeColumnForWidth(double width) {
     final minSideMargin = math.max(
@@ -579,7 +593,7 @@ PageColumnGeometry computePageColumnGeometry({
       horizontalPadding: col.padding,
       leftPadding: col.padding,
       rightPadding: col.padding,
-      topPadding: topPadding,
+      topPadding: shiftedTopPadding,
       bottomPadding: bottomPadding,
       contentWidth: col.contentWidth,
       contentHeight: contentHeight,
@@ -626,7 +640,7 @@ PageColumnGeometry computePageColumnGeometry({
         horizontalPadding: col.padding,
         leftPadding: leftPad,
         rightPadding: rightPad,
-        topPadding: topPadding,
+        topPadding: shiftedTopPadding,
         bottomPadding: bottomPadding,
         contentWidth: col.contentWidth,
         contentHeight: contentHeight,
@@ -648,7 +662,7 @@ PageColumnGeometry computePageColumnGeometry({
     horizontalPadding: col.padding,
     leftPadding: col.padding,
     rightPadding: col.padding,
-    topPadding: topPadding,
+    topPadding: shiftedTopPadding,
     bottomPadding: bottomPadding,
     contentWidth: col.contentWidth,
     contentHeight: contentHeight,

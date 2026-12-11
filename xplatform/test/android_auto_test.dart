@@ -321,9 +321,6 @@ Future<StoredBook> _seedBook(
 }
 
 void main() {
-  // Written for the reader's immersive start before brief 40 C1.
-  setUp(() => ReaderScreen.debugOpenImmersive = true);
-  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   group('Android Auto browse tree', () {
     late Directory tempDir;
     late LibraryStorage storage;
@@ -1586,6 +1583,8 @@ void main() {
           MaterialApp(
             theme: buildTheme(Brightness.light),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: bookB,
               audioCoordinator: coordinator,

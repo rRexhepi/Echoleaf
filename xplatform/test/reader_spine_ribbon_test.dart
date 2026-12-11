@@ -8,6 +8,8 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
+import 'package:ink_and_echo/reader/curl_page_view.dart';
+import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart';
 
 import 'reader_test_support.dart';
@@ -86,6 +88,7 @@ Future<HostedReader> _open(
 
 void main() {
   setUpAll(loadReaderTestFonts);
+  group('follow-ups', ribbonFollowUps);
 
   testWidgets('no ribbon without a bookmark on the spread', (tester) async {
     await _open(tester, marks: [_bookmark(59)]);
@@ -355,5 +358,85 @@ void main() {
       initialAnnotations: [_bookmark(0)],
     );
     expect(_ribbon, findsNothing);
+  });
+}
+
+void ribbonFollowUps() {
+  testWidgets('an Android spread without a fold has no ribbon', (tester) async {
+    await openHostedReader(
+      tester,
+      segments: _segments,
+      size: const Size(1600, 1000),
+      settings: const ReaderSettings(twoPages: ReaderTwoPagesMode.always),
+      initialAnnotations: [_bookmark(1)],
+    );
+    expect(
+      tester.widget<CurlPageView>(find.byType(CurlPageView)).spread,
+      isTrue,
+    );
+    expect(_ribbon, findsNothing);
+  });
+
+  testWidgets('a spread over a horizontal fold has no ribbon', (tester) async {
+    await openHostedReader(
+      tester,
+      segments: _segments,
+      size: const Size(1600, 1000),
+      settings: const ReaderSettings(twoPages: ReaderTwoPagesMode.always),
+      initialAnnotations: [_bookmark(1)],
+      wrap: (reader) => Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            displayFeatures: const [
+              ui.DisplayFeature(
+                bounds: Rect.fromLTWH(0, 500, 1600, 0),
+                type: ui.DisplayFeatureType.fold,
+                state: ui.DisplayFeatureState.postureFlat,
+              ),
+            ],
+          ),
+          child: reader,
+        ),
+      ),
+    );
+    expect(
+      tester.widget<CurlPageView>(find.byType(CurlPageView)).spread,
+      isTrue,
+    );
+    expect(_ribbon, findsNothing);
+  });
+
+  testWidgets('turning onto a bookmarked spread shows the ribbon without '
+      'dropping it in', (tester) async {
+    await _open(tester);
+    final right = _leaves(tester).right;
+    await tester.pumpWidget(const SizedBox.shrink());
+    // A bookmark on the second spread only.
+    await _open(tester, marks: [_bookmark(right.last + 6)]);
+    expect(_ribbon, findsNothing);
+    final controller = tester
+        .widget<CurlPageView>(find.byType(CurlPageView))
+        .controller;
+    await controller.animateToPage(2, fromUser: true);
+    await tester.pump();
+    await tester.pump();
+    expect(_leaves(tester).left.contains(right.last + 6) ||
+        _leaves(tester).right.contains(right.last + 6), isTrue);
+    final first = tester.getRect(_ribbon).top;
+    await tester.pumpAndSettle();
+    expect(tester.getRect(_ribbon).top, first, reason: 'no drop on a turn');
+  });
+
+  testWidgets('the ribbon hangs below the title bar while the controls show', (
+    tester,
+  ) async {
+    await _open(tester, marks: [_bookmark(1)]);
+    final header = tester.getRect(find.byType(ReaderHeader));
+    expect(tester.getRect(_ribbon).top, header.bottom);
+    final page = tester.getRect(find.byType(CurlPageView));
+    await tester.tapAt(Offset(page.center.dx, page.top + page.height * 0.45));
+    await tester.pumpAndSettle();
+    expect(find.byType(ReaderHeader), findsNothing);
+    expect(tester.getRect(_ribbon).top, page.top);
   });
 }

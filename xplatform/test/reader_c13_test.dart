@@ -182,6 +182,31 @@ void main() {
     ]);
   });
 
+  testWidgets('export and import count their failures apart', (tester) async {
+    final player = FakeReaderPlayer(durationKnown: false);
+    addTearDown(player.dispose);
+    await openHostedReader(
+      tester,
+      segments: _segments,
+      player: player,
+      audioPath: '/books/host/audiobook.m4a',
+      alignment: _alignment,
+      makeStore: (storage) => _NoDurationStore(storage: storage),
+      pickFile: ({required dialogTitle, required allowedExtensions}) async =>
+          File('/backups/a.inkecho-sync.json'),
+    );
+    await _chooseFromOverflow(tester, 'Export sync backup');
+    await _chooseFromOverflow(tester, 'Import sync backup');
+    // The import's first failure, not a second one of the export's.
+    expect(
+      find.text(
+        'Audiobook duration is not available yet. Try again in a moment.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(_stillMissing), findsNothing);
+  });
+
   test('the store export guard throws the type the reader offers Retry '
       'for', () async {
     final dir = Directory.systemTemp.createTempSync('echoleaf-c13-');

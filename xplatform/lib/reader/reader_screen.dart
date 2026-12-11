@@ -140,6 +140,12 @@ class ReaderScreen extends StatefulWidget {
   @visibleForTesting
   final String? appVersionOverride;
 
+  /// Opens the reader the way it opened before brief 40 C1: controls
+  /// hidden, no automatic hide and no hint. Only for tests written for
+  /// that start.
+  @visibleForTesting
+  final bool openImmersive;
+
   const ReaderScreen({
     super.key,
     required this.store,
@@ -162,12 +168,8 @@ class ReaderScreen extends StatefulWidget {
     this.exportFileOverride,
     this.pickFileOverride,
     this.appVersionOverride,
+    this.openImmersive = false,
   });
-
-  /// Opens readers the way they opened before brief 40 C1: controls hidden,
-  /// no automatic hide and no hint. Only for tests written for that start.
-  @visibleForTesting
-  static bool debugOpenImmersive = false;
 
   @override
   State<ReaderScreen> createState() => _ReaderScreenState();
@@ -262,6 +264,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _activeSelectionTokens.isNotEmpty || _paragraphMenuOpen || _bedsideOpen;
   bool _aligning = false;
   bool _audioOperationInProgress = false;
+  bool _askingModelDownload = false;
   AlignStage? _alignStage;
   AlignmentJob? _alignJob;
   // LibraryStore owns the job; we hold the local subscription + store listener.
@@ -272,12 +275,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // The controls show when a book opens and hide by themselves once: on the
   // first page turn of any kind, or after a quarter screen of scrolling
   // (brief 40 C1, Apple's `ReaderChromeAutoHide`).
-  bool _chromeShown = !ReaderScreen.debugOpenImmersive;
-  bool _chromeAutoHidden = ReaderScreen.debugOpenImmersive;
+  late bool _chromeShown = !widget.openImmersive;
+  late bool _chromeAutoHidden = widget.openImmersive;
 
   // Brief 40 C9: while a sync restore decides the place, nothing turns the
   // page to the narrated word (`restore-place.md` 4.4).
   bool _restoreFollowHold = false;
+
+  final _overlayInsets = ReaderOverlayInsets();
   bool _controlsHintShowing = false;
   String get _chromeTapHint => _chromeShown ? 'hide controls' : 'show controls';
   ReadAlongMode? _readAlongModeOverride;
@@ -294,7 +299,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   /// The device's first book open shows the middle-tap hint, once.
   Future<void> _maybeShowControlsHint() async {
-    if (ReaderScreen.debugOpenImmersive) return;
+    if (widget.openImmersive) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.getBool(kReaderControlsHintShownPref) == true) return;
@@ -905,6 +910,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _pageController.dispose();
     _scrollState.dispose();
     _aaButtonFocusNode.dispose();
+    _overlayInsets.dispose();
     if (_ownsPlayer) _player.dispose();
     _annotations.dispose();
     super.dispose();
@@ -2084,6 +2090,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   bool get _audioActionsBusy =>
       _audioOperationInProgress ||
+      _askingModelDownload ||
       _aligning ||
       widget.store.isAudioBusy(_book.id);
 
@@ -2236,8 +2243,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       );
   }
 
-  /// Duration failures in a row for the sync backup actions (C13).
-  int _durationFailures = 0;
+  /// Duration failures in a row, per sync backup action (C13).
+  final Map<String, int> _durationFailures = {};
 
   Future<void> _performAudioAction(
     String failure,
@@ -2251,12 +2258,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
     setState(() => _audioOperationInProgress = true);
     try {
       await action();
-      if (retry != null) _durationFailures = 0;
+      if (retry != null) _durationFailures.remove(failure);
     } on AudioDurationUnavailableException catch (error) {
       // The first failure says to try again; a second says where to look.
-      _durationFailures++;
+      final failures = _durationFailures.update(
+        failure,
+        (count) => count + 1,
+        ifAbsent: () => 1,
+      );
       _showAudioMessage(
-        _durationFailures < 2
+        failures < 2
             ? error.message
             : 'Audiobook duration is still not available. Check the audio '
                   'file and the audio output.',
@@ -2772,14 +2783,22 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _showAudioMessage('An audio sync operation is already in progress.');
       return;
     }
-    // Say the speech model's size before its first download (C8).
-    final proceed = await confirmSpeechModelDownload(
-      context: context,
-      store: widget.store,
-      book: _book,
-      choice: choice,
-      model: model,
-    );
+    // Say the speech model's size before its first download (C8). The Align
+    // entries stay disabled while the check and its question run, so there
+    // is one question at a time.
+    setState(() => _askingModelDownload = true);
+    final bool proceed;
+    try {
+      proceed = await confirmSpeechModelDownload(
+        context: context,
+        store: widget.store,
+        book: _book,
+        choice: choice,
+        model: model,
+      );
+    } finally {
+      if (mounted) setState(() => _askingModelDownload = false);
+    }
     if (!proceed || !mounted) return;
     if (_audioActionsBusy) {
       _showAudioMessage('An audio sync operation is already in progress.');
@@ -3246,14 +3265,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
       case _ParaActionType.play:
         await _seekToParagraph(segment, item.startWordIndex);
         return;
-      case _ParaActionType.playNeedsAlign:
-        if (!mounted) return;
-        _showAudioMessage(
-          'Run audio alignment first to play from a specific paragraph.',
-          actionLabel: _book.audioPath == null ? null : 'Align now',
-          onAction: _book.audioPath == null ? null : _runAlign,
-        );
-        return;
       case _ParaActionType.remove:
         if (action.annotationId != null) {
           await _annotations.remove(action.annotationId!);
@@ -3354,7 +3365,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
         return;
       case _ParaActionType.bookmark:
       case _ParaActionType.play:
-      case _ParaActionType.playNeedsAlign:
       case _ParaActionType.remove:
       case _ParaActionType.removeBookmarks:
       case _ParaActionType.viewNote:
@@ -3455,10 +3465,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (key == LogicalKeyboardKey.space &&
         !keyboard.isShiftPressed &&
         _book.audioPath != null) {
-      if (!repeat && _isActiveAudioBook && _player.isReady) {
-        unawaited(_player.togglePlay());
+      // As Apple's canToggleReaderPlayback: Space plays and pauses only this
+      // book's loaded, ready audiobook, and never switches books. Otherwise
+      // it turns the page.
+      if (_isActiveAudioBook && _player.isReady) {
+        if (!repeat) unawaited(_player.togglePlay());
+        return KeyEventResult.handled;
       }
-      return KeyEventResult.handled;
     }
     return null;
   }
@@ -4200,8 +4213,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                       ? _buildFloatingSwitchAudio(palette)
                                       : _buildFloatingAudio(palette))
                                 : null,
+                            overlayInsets: _overlayInsets,
                             controlsHint: _controlsHintShowing
                                 ? _ReaderControlsHint(palette: palette)
+                                : null,
+                            controlsHintLeaf: _spreadMode
+                                ? _activeMetrics?.curlSpreadGeometry
+                                      ?.rectForSide(LeafSide.left, 0)
                                 : null,
                             floatingAudioReservation: reservesFloatingAudio
                                 ? _ReaderFloatingAudioReservation(
@@ -4214,6 +4232,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                         showChrome)
                                     ? _buildAudioBar(themedCtx, palette)
                                     : null,
+                            audioBarKind:
+                                (!isActiveTabletop && !companionHostsAudio)
+                                ? _audioBarKind
+                                : null,
                           ),
                         ),
                       ),
@@ -4273,6 +4295,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
       },
     );
   }
+
+  /// What the audio bar shows, whether the controls show or not.
+  ({bool audio, bool switchBar, bool aligned}) get _audioBarKind => (
+    audio: _book.audioPath != null,
+    switchBar: _showSwitchToAudioBar,
+    aligned: _alignment != null,
+  );
 
   Widget _buildAudioBar(BuildContext themedCtx, ReaderPalette palette) =>
       ReaderAudioBar(
@@ -4643,9 +4672,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
               );
         final ribbonMetrics = _activeMetrics;
         final ribbonGeometry = ribbonMetrics?.curlSpreadGeometry;
+        // Only a spread with a gutter, an open Fold's vertical fold or hinge,
+        // as the C17 insets test (C15): a horizontal fold has no spine.
         final showsRibbon =
             activeSpread &&
             !settings.scroll &&
+            verticalFolds.isNotEmpty &&
             ribbonGeometry != null &&
             Theme.of(pageCtx).platform == TargetPlatform.android;
         Widget body = ColoredBox(color: palette.background, child: readingBody);

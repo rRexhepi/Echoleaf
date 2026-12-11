@@ -1,8 +1,11 @@
-// Brief 40 C17 on Flutter: on an Android two-page spread the space from the
-// text box to the floating player capsule equals the space above the text.
+// Brief 40 C17 on Flutter: on an Android two-page spread with a hinge or fold
+// the space from the text box to the floating player capsule equals the
+// space above the text, and the box's room past its whole lines is split
+// evenly above and below the text.
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/reader/curl_page_view.dart';
@@ -20,6 +23,7 @@ PageColumnGeometry _spread({
   double reserved = 0,
   bool android = true,
   double height = 820,
+  double lineHeight = 0,
 }) => computePageColumnGeometry(
   viewportWidth: 840,
   viewportHeight: height,
@@ -29,9 +33,13 @@ PageColumnGeometry _spread({
   bottomReservedInset: reserved,
   equalSpreadInsets: android,
   capsuleTopGap: _capsuleTopGap,
+  bodyLineHeight: lineHeight,
+  layoutRoundingGuard: 0.5,
 );
 
 void main() {
+  setUpAll(loadReaderTestFonts);
+
   group('the text box on an Android spread', () {
     test('with the capsule: the gap above it equals the top inset', () {
       for (final height in [820.0, 600.0]) {
@@ -68,75 +76,234 @@ void main() {
       );
       expect(single.bottomPadding, 12);
     });
+
+    test('the room past whole lines is split above and below', () {
+      final plain = _spread(reserved: 70);
+      final split = _spread(reserved: 70, lineHeight: 30);
+      // 820 - 24 - 16 - 70 = 710 px of box, 709.5 past the guard: 23 lines
+      // of 30 px and 19.5 px over, 9 px of it above the first line.
+      expect(split.topPadding, plain.topPadding + 9);
+      expect(split.contentHeight, plain.contentHeight - 9);
+      expect(split.bottomPadding, plain.bottomPadding);
+      expect(((split.contentHeight - 0.5) / 30).floor(), 23);
+      expect(
+        _spread(reserved: 70, android: false, lineHeight: 30).topPadding,
+        24,
+      );
+    });
   });
 
-  testWidgets('on an open Fold spread both leaves start level and end at '
-      'least the top inset above the capsule', (tester) async {
-    await loadReaderTestFonts();
-    final player = FakeReaderPlayer();
-    addTearDown(player.dispose);
-    await openHostedReader(
+  // One reader per test: the host keeps the first one it opened.
+  group('on an open Fold spread', () {
+    for (final audio in [true, false]) {
+      testWidgets('a plain page has equal gaps above and below the text '
+          '${audio ? 'with' : 'without'} the capsule', (tester) async {
+        await _openSpread(tester, audio: audio);
+        for (final page in [2, 4]) {
+          await _turnTo(tester, page);
+          final spread = _measure(tester);
+          expect(spread.capsule, audio);
+          for (final leaf in spread.leaves) {
+            expect(
+              (leaf.top - spread.top) - (spread.bottom - leaf.bottom),
+              inInclusiveRange(-3, 3),
+              reason: 'page $page, $spread',
+            );
+          }
+        }
+      });
+    }
+
+    testWidgets('the first line stays put across pages and leaves', (
       tester,
-      segments: [
-        TextSegment(
-          id: 'one',
-          title: 'Chapter 1',
-          // One long paragraph, so the leftover below the last line is less
-          // than one line.
-          text: [for (var i = 0; i < 900; i++) 'word$i'].join(' '),
+    ) async {
+      await _openSpread(tester);
+      final tops = <double>{};
+      for (final page in [2, 4, 6]) {
+        await _turnTo(tester, page);
+        tops.addAll([for (final leaf in _measure(tester).leaves) leaf.top]);
+      }
+      expect(tops, hasLength(1));
+    });
+
+    testWidgets('a page short of whole lines keeps its shortfall below the '
+        'text', (tester) async {
+      // Paragraph spacing leaves a page short by anything under a line: the
+      // first line starts where it does on every page and the room lost
+      // stays at the bottom.
+      await _openSpread(
+        tester,
+        indent: false,
+        text: [
+          for (var p = 0; p < 40; p++)
+            [for (var i = 0; i < 25 + 11 * (p % 4); i++) 'p${p}w$i'].join(' '),
+        ].join('\n\n'),
+      );
+      final tops = <double>{};
+      var shortLeaves = 0;
+      for (final page in [2, 4, 6, 8]) {
+        await _turnTo(tester, page);
+        final spread = _measure(tester);
+        for (final leaf in spread.leaves) {
+          final above = leaf.top - spread.top;
+          final below = spread.bottom - leaf.bottom;
+          tops.add(leaf.top);
+          expect(below, greaterThanOrEqualTo(above - 3), reason: 'page $page');
+          if (below > above + 3) shortLeaves++;
+        }
+      }
+      expect(tops, hasLength(1));
+      expect(shortLeaves, greaterThan(0));
+
+      // The chapter's opening page: the heading starts at that same line,
+      // not lowered to share what its page is short.
+      await _turnTo(tester, 0);
+      final heading = tester.getRect(
+        find.byWidgetPredicate(
+          (widget) => widget.runtimeType.toString() == '_ChapterOpeningHeader',
         ),
-      ],
-      // At this height the leftover is within 4 px of a line, so the old
-      // 12 px bottom inset would fit one more line and end it 21 px above
-      // the capsule, under the 24 px top inset.
-      size: const Size(840, 872),
-      settings: const ReaderSettings(),
-      player: player,
-      audioPath: '/books/host/audiobook.m4a',
-      wrap: (reader) => Builder(
-        builder: (context) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(
-            displayFeatures: const [
-              ui.DisplayFeature(
-                bounds: Rect.fromLTWH(420, 0, 0, 872),
+      );
+      expect(heading.top, closeTo(tops.single, 1));
+    });
+  });
+
+  // Only the Android spread with a hinge or fold, as the Duo's, evens the
+  // insets: an Android spread without one and a desktop spread with or
+  // without one keep the 12 px bottom inset, so at this height the last line
+  // ends 21 px above the capsule, under the 24 px top inset.
+  for (final (platform, fold) in [
+    (TargetPlatform.android, false),
+    (TargetPlatform.linux, true),
+    (TargetPlatform.linux, false),
+  ]) {
+    testWidgets('a ${platform.name} spread ${fold ? 'with' : 'without'} a '
+        'fold keeps its insets', (tester) async {
+      await _openSpread(tester, platform: platform, fold: fold);
+      await _turnTo(tester, 2);
+      final spread = _measure(tester);
+      // The right leaf: without a fold the left one can open lower, under
+      // the chapter title.
+      final leaf = spread.leaves.last;
+      expect(leaf.top - spread.pageTop, closeTo(24, 1));
+      expect(spread.bottom - leaf.bottom, lessThan(24));
+    });
+  }
+}
+
+typedef _Leaf = ({double top, double bottom});
+
+/// The text of each leaf on the shown spread, the page's top, and the edge
+/// the text box ends against: the capsule's top while it floats, else the
+/// page's bottom (the progress footer's top).
+typedef _Spread = ({
+  List<_Leaf> leaves,
+  bool capsule,
+  double pageTop,
+  double top,
+  double bottom,
+});
+
+const _foldX = 420.0;
+
+/// Opens one chapter on an 840x872 two-page spread. With [audio] it plays,
+/// so the controls hide by themselves and the capsule floats.
+Future<void> _openSpread(
+  WidgetTester tester, {
+  TargetPlatform platform = TargetPlatform.android,
+  bool fold = true,
+  bool audio = true,
+  bool indent = true,
+  // One long paragraph: no page is short of whole lines.
+  String? text,
+}) async {
+  final player = FakeReaderPlayer();
+  addTearDown(player.dispose);
+  await openHostedReader(
+    tester,
+    segments: [
+      TextSegment(
+        id: 'one',
+        title: 'Chapter 1',
+        text: text ?? [for (var i = 0; i < 2400; i++) 'word$i'].join(' '),
+      ),
+    ],
+    // At this height the box's room past its whole lines is within 4 px of
+    // a line.
+    size: const Size(840, 872),
+    settings: ReaderSettings(
+      twoPages: ReaderTwoPagesMode.always,
+      indent: indent,
+    ),
+    platform: platform,
+    player: audio ? player : null,
+    audioPath: audio ? '/books/host/audiobook.m4a' : null,
+    wrap: (reader) => Builder(
+      builder: (context) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          displayFeatures: [
+            if (fold)
+              const ui.DisplayFeature(
+                bounds: Rect.fromLTWH(_foldX, 0, 0, 872),
                 type: ui.DisplayFeatureType.fold,
                 state: ui.DisplayFeatureState.postureFlat,
               ),
-            ],
-          ),
-          child: reader,
+          ],
         ),
+        child: reader,
       ),
-    );
-    final pager = find.byType(CurlPageView);
-    // Past the chapter opening, then the controls hide by themselves.
-    await tester.widget<CurlPageView>(pager).controller.animateToPage(
-      2,
-      fromUser: true,
-    );
-    await tester.pumpAndSettle();
+    ),
+  );
+  if (audio) {
     player.setPosition(const Duration(seconds: 1));
     await player.play();
-    await tester.pumpAndSettle();
-    final capsule = find.byKey(const ValueKey('reader-floating-audio-pill'));
-    expect(capsule, findsOneWidget);
+  }
+  await tester.pumpAndSettle();
+}
 
-    final page = tester.getRect(pager);
-    final left = <Rect>[];
-    final right = <Rect>[];
-    for (final element in find.byType(SelectableText).evaluate()) {
-      final rect = tester.getRect(find.byWidget(element.widget));
-      (rect.left < 420 ? left : right).add(rect);
-    }
-    double top(List<Rect> rects) =>
-        rects.map((r) => r.top).reduce((a, b) => a < b ? a : b);
-    double bottom(List<Rect> rects) =>
-        rects.map((r) => r.bottom).reduce((a, b) => a > b ? a : b);
-    expect(top(left), top(right));
-    final topInset = top(left) - page.top;
-    final capsuleTop = tester.getRect(capsule).top;
-    for (final leaf in [left, right]) {
-      expect(capsuleTop - bottom(leaf), greaterThanOrEqualTo(topInset - 0.5));
-    }
-  });
+Future<void> _turnTo(WidgetTester tester, int page) async {
+  await tester
+      .widget<CurlPageView>(find.byType(CurlPageView))
+      .controller
+      .animateToPage(page, fromUser: true);
+  await tester.pumpAndSettle();
+}
+
+_Spread _measure(WidgetTester tester) {
+  final page = tester.getRect(find.byType(CurlPageView));
+  final left = <Rect>[];
+  final right = <Rect>[];
+  // The laid-out lines of each leaf's text, not its box, which fills the
+  // leaf whatever the text.
+  for (final editable in tester.renderObjectList<RenderEditable>(
+    find.descendant(
+      of: find.byType(CurlPageView),
+      matching: find.byWidgetPredicate(
+        (widget) => widget.runtimeType.toString() == '_Editable',
+      ),
+    ),
+  )) {
+    final boxes = editable.getBoxesForSelection(
+      TextSelection(baseOffset: 0, extentOffset: editable.plainText.length),
+    );
+    if (boxes.isEmpty) continue;
+    final rect = MatrixUtils.transformRect(
+      editable.getTransformTo(null),
+      boxes.map((box) => box.toRect()).reduce((a, b) => a.expandToInclude(b)),
+    );
+    (rect.left < _foldX ? left : right).add(rect);
+  }
+  _Leaf leaf(List<Rect> rects) => (
+    top: rects.map((r) => r.top).reduce((a, b) => a < b ? a : b),
+    bottom: rects.map((r) => r.bottom).reduce((a, b) => a > b ? a : b),
+  );
+  final capsule = find.byKey(const ValueKey('reader-floating-audio-pill'));
+  return (
+    leaves: [leaf(left), leaf(right)],
+    capsule: capsule.evaluate().isNotEmpty,
+    pageTop: page.top,
+    top: page.top,
+    bottom: capsule.evaluate().isEmpty
+        ? page.bottom
+        : tester.getRect(capsule).top,
+  );
 }

@@ -149,7 +149,10 @@ Future<AnnotationStore> _openReader(
   return annotations;
 }
 
+/// Shows the controls unless they show. They show on open and hide once by
+/// themselves on the first page turn (brief 40 C1).
 Future<void> _showChrome(WidgetTester tester, Finder body) async {
+  if (find.byType(ReaderHeader).evaluate().isNotEmpty) return;
   final rect = tester.getRect(body);
   await tester.tapAt(Offset(rect.center.dx, rect.top + 2));
   await tester.pumpAndSettle();
@@ -170,9 +173,6 @@ const _chapters = [
 ];
 
 void main() {
-  // Written for the reader's immersive start before brief 40 C1.
-  setUp(() => ReaderScreen.debugOpenImmersive = true);
-  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadReaderTestFonts);
 
@@ -266,7 +266,7 @@ void main() {
     final add = find.bySemanticsLabel('Bookmark this page');
     final remove = find.bySemanticsLabel('Remove bookmark');
     final pager = find.byType(CurlPageView);
-    expect(add, findsNothing);
+    // The controls show on open (brief 40 C1).
     await _showChrome(tester, pager);
     expect(
       tester
@@ -297,6 +297,8 @@ void main() {
     final controller = tester.widget<CurlPageView>(pager).controller;
     await controller.animateToPage(1, fromUser: true);
     await tester.pump();
+    // The first turn hid the controls (brief 40 C1).
+    await _showChrome(tester, pager);
     expect(add, findsOneWidget);
     await pickReaderChapter(tester, 0);
     expect(remove, findsOneWidget);
@@ -338,6 +340,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.page, 1);
       expect(controller.isTurning, isFalse);
+      // The first turn hid the controls (brief 40 C1).
+      await _showChrome(tester, pager);
 
       await tester.tap(find.byTooltip('Bookmark this page'));
       expect(annotations.items.single.segmentId, 'second');
@@ -366,6 +370,7 @@ void main() {
       expect(annotations.items.single.id, 'original');
       await tester.pumpAndSettle();
       expect(controller.page, 1);
+      await _showChrome(tester, pager);
       expect(find.byTooltip('Bookmark this page'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     });
@@ -393,6 +398,7 @@ void main() {
     await tester.pumpAndSettle();
     await turn;
     expect(controller.page, 1);
+    await _showChrome(tester, pager);
     expect(find.byTooltip('Bookmark this page'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -486,9 +492,13 @@ void main() {
     final scrollable = find
         .descendant(of: scrollView, matching: find.byType(Scrollable))
         .first;
-    final position = tester.state<ScrollableState>(scrollable).position;
-    position.jumpTo(200);
+    // Showing the controls can rebuild the scroll view: read it fresh.
+    ScrollPosition position() =>
+        tester.state<ScrollableState>(scrollable).position;
+    position().jumpTo(200);
     await tester.pumpAndSettle();
+    // Scrolling a quarter screen hid the controls (brief 40 C1).
+    await _showChrome(tester, scrollView);
 
     await tester.tap(find.byTooltip('Bookmark this page'));
     await tester.pumpAndSettle();
@@ -497,7 +507,7 @@ void main() {
 
     final aa = find.byTooltip('Reading settings');
     final settingsControl = tester.widget(aa);
-    position.jumpTo(260);
+    position().jumpTo(260);
     await tester.pump();
     expect(find.byTooltip('Remove bookmark'), findsOneWidget);
     expect(tester.widget(aa), same(settingsControl));
@@ -507,11 +517,11 @@ void main() {
     await tester.pumpAndSettle();
     final viewportTop = tester.getTopLeft(scrollView).dy;
     final secondOffset =
-        position.pixels + tester.getTopLeft(second).dy - viewportTop - 80;
-    position.jumpTo(200);
+        position().pixels + tester.getTopLeft(second).dy - viewportTop - 80;
+    position().jumpTo(200);
     await tester.pumpAndSettle();
     expect(find.byTooltip('Remove bookmark'), findsOneWidget);
-    position.jumpTo(secondOffset);
+    position().jumpTo(secondOffset);
     await tester.pump();
     expect(tester.getTopLeft(second).dy, closeTo(viewportTop + 80, 1));
     expect(find.byTooltip('Bookmark this page'), findsOneWidget);
@@ -559,6 +569,7 @@ void main() {
         position.pixels + tester.getTopLeft(noteText).dy - viewportTop + 40,
       );
       await tester.pumpAndSettle();
+      await _showChrome(tester, viewport);
 
       final paragraph = find.descendant(
         of: viewport,

@@ -8,9 +8,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
+import 'package:ink_and_echo/annotations/annotation_types.dart';
+import 'package:ink_and_echo/audio/audio_coordinator.dart';
+import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/curl_page_view.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart';
+import 'package:ink_and_echo/state/library_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'reader_test_support.dart';
@@ -221,6 +225,328 @@ void main() {
     expect(hosted.annotations.items.single.paragraphIndex, 6);
   });
 
+  for (final withAudio in [false, true]) {
+    testWidgets('in scroll mode, text under the audio controls is not on the '
+        'page (${withAudio ? 'with' : 'without'} an audiobook)', (
+      tester,
+    ) async {
+      final long = List.filled(40, 'word').join(' ');
+      final hosted = await openHostedReader(
+        tester,
+        segments: [
+          TextSegment(
+            id: 'one',
+            title: 'Chapter 1',
+            text: [
+              for (var i = 0; i < 30; i++) i == 12 ? 'Short marked line.' : long,
+            ].join('\n\n'),
+          ),
+        ],
+        settings: const ReaderSettings(
+          twoPages: ReaderTwoPagesMode.never,
+          scroll: true,
+        ),
+        player: withAudio ? await _audioPlayer(tester) : null,
+        audioPath: withAudio ? '/books/host/audiobook.m4a' : null,
+        initialAnnotations: [
+          Annotation(
+            id: 'marked',
+            segmentId: 'one',
+            paragraphIndex: 12,
+            kind: AnnotationKind.bookmark,
+            quote: 'Short marked line.',
+            createdAt: DateTime.utc(2026),
+          ),
+        ],
+      );
+      final controller = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!;
+      final marked = find.byWidgetPredicate(
+        (widget) =>
+            widget is SelectableText &&
+            (widget.textSpan?.toPlainText() ?? '').contains('Short marked'),
+      );
+      for (var step = 0; step < 40 && marked.evaluate().isEmpty; step++) {
+        controller.jumpTo(controller.offset + 300);
+        await tester.pumpAndSettle();
+      }
+      if (!_controlsShow()) await _tapMiddle(tester);
+      final bar = tester.getRect(find.byType(ReaderAudioBar));
+      // Put the short paragraph fully under the audio controls.
+      controller.jumpTo(
+        controller.offset + tester.getRect(marked).top - bar.top - 4,
+      );
+      await tester.pumpAndSettle();
+      if (!_controlsShow()) await _tapMiddle(tester);
+      expect(tester.getRect(marked).top, greaterThan(bar.top));
+      expect(tester.getRect(marked).bottom, lessThan(bar.bottom));
+      expect(find.byTooltip('Bookmark this page'), findsOneWidget);
+      expect(find.byTooltip('Remove bookmark'), findsNothing);
+      expect(hosted.annotations.items, hasLength(1));
+    });
+  }
+
+  testWidgets('in scroll mode the end of a chapter scrolls out from under '
+      'the audio controls', (tester) async {
+    await openHostedReader(
+      tester,
+      segments: [
+        ..._book(paragraphs: 30),
+        const TextSegment(id: 'two', title: 'Chapter 2', text: 'Next words.'),
+      ],
+      size: const Size(412, 560),
+      settings: const ReaderSettings(
+        twoPages: ReaderTwoPagesMode.never,
+        scroll: true,
+      ),
+      player: await _audioPlayer(tester),
+      audioPath: '/books/host/audiobook.m4a',
+    );
+    final controller = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    final next = find.byKey(const ValueKey('scroll-next-chapter'));
+    for (var step = 0; step < 60; step++) {
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      if (next.evaluate().isNotEmpty &&
+          controller.offset >= controller.position.maxScrollExtent) {
+        break;
+      }
+    }
+    if (!_controlsShow()) await _tapMiddle(tester);
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    if (!_controlsShow()) await _tapMiddle(tester);
+    expect(
+      tester.getRect(next).bottom,
+      lessThanOrEqualTo(tester.getRect(find.byType(ReaderAudioBar)).top),
+    );
+  });
+
+  testWidgets('in scroll mode at the end of a chapter, hiding and showing '
+      'the controls moves nothing', (tester) async {
+    await openHostedReader(
+      tester,
+      segments: [
+        ..._book(paragraphs: 30),
+        const TextSegment(id: 'two', title: 'Chapter 2', text: 'Next words.'),
+      ],
+      size: const Size(412, 560),
+      settings: const ReaderSettings(
+        twoPages: ReaderTwoPagesMode.never,
+        scroll: true,
+      ),
+      player: await _audioPlayer(tester),
+      audioPath: '/books/host/audiobook.m4a',
+    );
+    final controller = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    final next = find.byKey(const ValueKey('scroll-next-chapter'));
+    for (var step = 0; step < 60; step++) {
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      if (next.evaluate().isNotEmpty &&
+          controller.offset >= controller.position.maxScrollExtent) {
+        break;
+      }
+    }
+    if (!_controlsShow()) await _tapMiddle(tester);
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(_controlsShow(), isTrue);
+    final shown = tester.getRect(next).top;
+
+    await _tapMiddle(tester);
+    expect(_controlsShow(), isFalse);
+    expect(tester.getRect(next).top, shown);
+
+    await _tapMiddle(tester);
+    expect(_controlsShow(), isTrue);
+    expect(tester.getRect(next).top, shown);
+  });
+
+  // While the controls hide, the room is measured anew at their next show.
+  // (The text may move as the audiobook goes: its floating capsule goes too.)
+  for (final hidden in [false, true]) {
+  testWidgets('in scroll mode the end room follows the audio bar when the '
+      'audiobook goes while the controls ${hidden ? 'hide' : 'show'}', (
+    tester,
+  ) async {
+    late HostStorage storage;
+    final hosted = await openHostedReader(
+      tester,
+      segments: [
+        ..._book(paragraphs: 30),
+        const TextSegment(id: 'two', title: 'Chapter 2', text: 'Next words.'),
+      ],
+      size: const Size(412, 560),
+      settings: const ReaderSettings(
+        twoPages: ReaderTwoPagesMode.never,
+        scroll: true,
+      ),
+      player: await _audioPlayer(tester),
+      audioPath: '/books/host/audiobook.m4a',
+      storeHoldsBook: true,
+      makeStore: (host) {
+        storage = host as HostStorage;
+        return LibraryStore(storage: host);
+      },
+    );
+    // Read fresh: the scroll view is rebuilt as the chrome and book change.
+    ScrollController controller() => tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    final next = find.byKey(const ValueKey('scroll-next-chapter'));
+    final bar = find.byType(ReaderAudioBar);
+    /// The room under the chapter's end footer, with the controls showing.
+    Future<double> endRoom() async {
+      for (var step = 0; step < 60; step++) {
+        controller().jumpTo(controller().position.maxScrollExtent);
+        await tester.pumpAndSettle();
+        if (next.evaluate().isNotEmpty &&
+            controller().offset >= controller().position.maxScrollExtent) {
+          break;
+        }
+      }
+      if (!_controlsShow()) await _tapMiddle(tester);
+      expect(_controlsShow(), isTrue);
+      final footer = tester
+          .widgetList<Column>(
+            find.ancestor(of: next, matching: find.byType(Column)),
+          )
+          .firstWhere(
+            (column) =>
+                column.children.length == 2 &&
+                column.children.last is ValueListenableBuilder<double>,
+          );
+      return tester.getSize(find.byWidget(footer.children.last)).height;
+    }
+
+    expect(await endRoom(), tester.getRect(bar).height);
+    final audioBarHeight = tester.getRect(bar).height;
+
+    if (hidden) {
+      await _tapMiddle(tester);
+      expect(_controlsShow(), isFalse);
+    }
+
+    // The audiobook goes (a reload finds the book without it): the bar
+    // turns into the shorter attach bar and the end room with it.
+    final index = storage.books.indexWhere((b) => b.id == hosted.book.id);
+    final book = storage.books[index];
+    storage.books[index] = StoredBook(
+      id: book.id,
+      title: book.title,
+      author: book.author,
+      segments: book.segments,
+      addedAt: book.addedAt,
+    );
+    await tester.runAsync(hosted.store.load);
+    await tester.pumpAndSettle();
+    final room = await endRoom();
+    expect(tester.getRect(bar).height, lessThan(audioBarHeight));
+    expect(room, tester.getRect(bar).height);
+  });
+  }
+
+  testWidgets('in scroll mode a change of audio bar while the controls hide '
+      'moves nothing, and the next show measures the new bar', (tester) async {
+    // The coordinator disposes the player.
+    final player = FakeReaderPlayer();
+    late AudioCoordinator coordinator;
+    final hosted = await openHostedReader(
+      tester,
+      segments: [
+        ..._book(paragraphs: 30),
+        const TextSegment(id: 'two', title: 'Chapter 2', text: 'Next words.'),
+      ],
+      size: const Size(412, 560),
+      settings: const ReaderSettings(
+        twoPages: ReaderTwoPagesMode.never,
+        scroll: true,
+      ),
+      player: player,
+      audioPath: '/books/host/audiobook.m4a',
+      storeHoldsBook: true,
+      makeStore: (storage) {
+        (storage as HostStorage).books.add(
+          StoredBook(
+            id: 'other-book',
+            title: 'Another Book',
+            author: 'Test Author',
+            segments: _book(paragraphs: 2),
+            audioPath: '/books/other/audiobook.m4a',
+            addedAt: DateTime.utc(2026),
+          ),
+        );
+        return LibraryStore(storage: storage);
+      },
+      makeCoordinator: (store, player) => coordinator = AudioCoordinator(
+        store: store,
+        player: player,
+        fileExists: (_) => true,
+      ),
+    );
+    await tester.runAsync(
+      () => coordinator.switchToBook(hosted.store.bookById('other-book')!),
+    );
+    await tester.pumpAndSettle();
+    // Read fresh: the scroll view is rebuilt as the chrome changes.
+    ScrollController controller() => tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    final next = find.byKey(const ValueKey('scroll-next-chapter'));
+    final bar = find.byType(ReaderAudioBar);
+    for (var step = 0; step < 60; step++) {
+      controller().jumpTo(controller().position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      if (next.evaluate().isNotEmpty &&
+          controller().offset >= controller().position.maxScrollExtent) {
+        break;
+      }
+    }
+    if (!_controlsShow()) await _tapMiddle(tester);
+    controller().jumpTo(controller().position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    final switchBarHeight = tester.getRect(bar).height;
+    await _tapMiddle(tester);
+    expect(_controlsShow(), isFalse);
+    final hiddenTop = tester.getRect(next).top;
+
+    // This book's audio takes over, as from the floating capsule: the bar
+    // loses its switch row while hidden.
+    await tester.runAsync(
+      () => coordinator.switchToBook(hosted.store.bookById(hosted.book.id)!),
+    );
+    await tester.pumpAndSettle();
+    expect(coordinator.isLoaded(hosted.book.id), isTrue);
+    expect(_controlsShow(), isFalse);
+    expect(tester.getRect(next).top, hiddenTop);
+
+    // The next show measures the changed bar.
+    await _tapMiddle(tester);
+    expect(_controlsShow(), isTrue);
+    expect(tester.getRect(bar).height, isNot(switchBarHeight));
+    final footer = tester
+        .widgetList<Column>(
+          find.ancestor(of: next, matching: find.byType(Column)),
+        )
+        .firstWhere(
+          (column) =>
+              column.children.length == 2 &&
+              column.children.last is ValueListenableBuilder<double>,
+        );
+    expect(
+      tester.getSize(find.byWidget(footer.children.last)).height,
+      tester.getRect(bar).height,
+    );
+    await player.pause();
+    await tester.pumpAndSettle();
+  });
+
   group('the one automatic hide', () {
     testWidgets('a key turn hides the controls, a later turn leaves them', (
       tester,
@@ -270,8 +596,78 @@ void main() {
     });
 
     testWidgets('opening on a saved page is not a turn', (tester) async {
-      await openHostedReader(tester, segments: _book(), wordsPerPage: 30);
+      await openHostedReader(
+        tester,
+        segments: _book(),
+        wordsPerPage: 30,
+        editBook: (book) => book.copyWith(
+          currentPageInChapter: 3,
+          currentWordIndex: 95,
+        ),
+      );
       await tester.pumpAndSettle();
+      expect(
+        tester.widget<CurlPageView>(find.byType(CurlPageView)).controller.page,
+        3,
+      );
+      expect(_controlsShow(), isTrue);
+    });
+
+    testWidgets('a follow scroll the reader makes does not count toward the '
+        'quarter screen', (tester) async {
+      final player = await _audioPlayer(tester);
+      final segments = _book(paragraphs: 80);
+      await openHostedReader(
+        tester,
+        segments: segments,
+        settings: const ReaderSettings(
+          twoPages: ReaderTwoPagesMode.never,
+          scroll: true,
+        ),
+        player: player,
+        audioPath: '/books/host/audiobook.m4a',
+        alignment: AlignmentMap(
+          createdAt: DateTime.utc(2026),
+          modelIdentifier: 'base.en',
+          words: const [
+            WordAnchor(
+              segmentId: 'one',
+              wordIndex: 200,
+              startSeconds: 100,
+              endSeconds: 102,
+              confidence: 1,
+            ),
+          ],
+          sentences: const [
+            SentenceAnchor(
+              segmentId: 'one',
+              sentenceIndex: 0,
+              startSeconds: 100,
+              endSeconds: 102,
+            ),
+          ],
+        ),
+      );
+      final target = find.byWidgetPredicate(
+        (widget) =>
+            widget is SelectableText &&
+            RegExp(r'Paragraph 10 holds').hasMatch(
+              widget.textSpan?.toPlainText() ?? '',
+            ),
+      );
+      final viewport = tester.getRect(find.byType(CustomScrollView));
+      expect(
+        target.evaluate().isEmpty ||
+            tester.getRect(target).top > viewport.bottom,
+        isTrue,
+        reason: 'the narrated paragraph starts below the screen',
+      );
+      await player.play();
+      player.tick(const Duration(milliseconds: 100500));
+      await tester.pumpAndSettle();
+      // Read-along scrolled the narrated paragraph into view: more than a
+      // quarter screen of the reader's own scrolling.
+      expect(tester.getRect(target).top, lessThan(viewport.bottom));
       expect(_controlsShow(), isTrue);
     });
 
@@ -348,10 +744,42 @@ void main() {
   });
 
   group('the one-time hint', () {
+    testWidgets('says Tap on a touch platform', (tester) async {
+      await openHostedReader(
+        tester,
+        segments: _book(),
+        wordsPerPage: 30,
+        platform: TargetPlatform.android,
+      );
+      expect(
+        find.text('Tap the middle of the page to show or hide the controls.'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('sits on the left leaf of a desktop spread', (tester) async {
+      await openHostedReader(
+        tester,
+        segments: _book(paragraphs: 40),
+        size: const Size(1400, 900),
+        settings: const ReaderSettings(twoPages: ReaderTwoPagesMode.always),
+        platform: TargetPlatform.linux,
+      );
+      final pager = find.byType(CurlPageView);
+      expect(tester.widget<CurlPageView>(pager).spread, isTrue);
+      final hint = tester.getRect(find.text(_hint));
+      expect(hint.right, lessThanOrEqualTo(tester.getRect(pager).center.dx));
+    });
+
     testWidgets('shows on the first open, as text a screen reader reads, and '
         'goes on the middle tap, never to return', (tester) async {
       final handle = tester.ensureSemantics();
-      await openHostedReader(tester, segments: _book(), wordsPerPage: 30);
+      await openHostedReader(
+        tester,
+        segments: _book(),
+        wordsPerPage: 30,
+        platform: TargetPlatform.linux,
+      );
       expect(find.text(_hint), findsOneWidget);
       expect(find.bySemanticsLabel(_hint), findsOneWidget);
       final prefs = await SharedPreferences.getInstance();
@@ -367,7 +795,12 @@ void main() {
     });
 
     testWidgets('goes on a page turn', (tester) async {
-      await openHostedReader(tester, segments: _book(), wordsPerPage: 30);
+      await openHostedReader(
+        tester,
+        segments: _book(),
+        wordsPerPage: 30,
+        platform: TargetPlatform.linux,
+      );
       expect(find.text(_hint), findsOneWidget);
       await tester
           .widget<CurlPageView>(find.byType(CurlPageView))

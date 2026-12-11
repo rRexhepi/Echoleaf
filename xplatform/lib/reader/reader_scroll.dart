@@ -921,7 +921,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         key: ValueKey(('reader-scroll-cover', _book.segments[segIdx].id)),
         controller: _scrollState.controller,
         physics: const ClampingScrollPhysics(),
-        child: ConstrainedBox(
+        child: _withRoomForOverlaidControls(ConstrainedBox(
           constraints: BoxConstraints(minHeight: viewportHeight),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -948,10 +948,25 @@ extension _ReaderScreenScroll on _ReaderScreenState {
               ),
             ],
           ),
-        ),
+        )),
       ),
     );
   }
+
+  /// [child], then the room the audio controls drawn over the page bottom
+  /// take when they show, so the reader can scroll the end of the text out
+  /// from under them. The room stays while they hide, so showing or hiding
+  /// them moves nothing (brief 40 C1).
+  Widget _withRoomForOverlaidControls(Widget child) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      child,
+      ValueListenableBuilder<double>(
+        valueListenable: _overlayInsets.endRoom,
+        builder: (_, height, _) => SizedBox(height: height),
+      ),
+    ],
+  );
 
   Widget _buildContinuousChapterScrollView(
     BuildContext context, {
@@ -1000,14 +1015,16 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         );
       }
       if (linearIdx == segData.footerItemIndex) {
-        return _buildScrollChapterNavFooter(
-          ctx,
-          segIdx: segIdx,
-          palette: palette,
-          leftPadding: leftPadding,
-          rightPadding: rightPadding,
-          viewportHeight: viewportHeight,
-          bottomReservedInset: metrics.bottomReservedInset,
+        return _withRoomForOverlaidControls(
+          _buildScrollChapterNavFooter(
+            ctx,
+            segIdx: segIdx,
+            palette: palette,
+            leftPadding: leftPadding,
+            rightPadding: rightPadding,
+            viewportHeight: viewportHeight,
+            bottomReservedInset: metrics.bottomReservedInset,
+          ),
         );
       }
       final bodyIdx = linearIdx - segData.bodyBaseIndex;

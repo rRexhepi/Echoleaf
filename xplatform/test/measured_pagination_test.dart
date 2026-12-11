@@ -199,9 +199,6 @@ double _singlePageMaxScrollExtent(WidgetTester tester) {
 }
 
 void main() {
-  // Written for the reader's immersive start before brief 40 C1.
-  setUp(() => ReaderScreen.debugOpenImmersive = true);
-  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadReaderTestFonts);
   late Directory tempDir;
@@ -323,6 +320,8 @@ void main() {
           MaterialApp(
             theme: buildTheme(Brightness.light),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -414,6 +413,8 @@ void main() {
                 boldText: true,
               ),
               child: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 store: store,
                 book: book,
                 player: player,
@@ -528,6 +529,8 @@ void main() {
           MaterialApp(
             theme: buildTheme(Brightness.light),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -617,6 +620,8 @@ void main() {
             home: MediaQuery(
               data: const MediaQueryData(size: spreadSize),
               child: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 store: store,
                 book: book,
                 player: player,
@@ -716,6 +721,8 @@ void main() {
           MaterialApp(
             theme: buildTheme(Brightness.light),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: store.books.single,
               player: player,
@@ -786,6 +793,8 @@ void main() {
                     textScaler: TextScaler.linear(currentScale),
                   ),
                   child: ReaderScreen(
+                    // Written for the immersive start before brief 40 C1.
+                    openImmersive: true,
                     store: store,
                     book: book,
                     player: player,
@@ -936,6 +945,8 @@ void main() {
             home: MediaQuery(
               data: const MediaQueryData(size: size),
               child: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 store: store,
                 book: book,
                 player: player,
@@ -1061,6 +1072,8 @@ void main() {
             home: MediaQuery(
               data: const MediaQueryData(size: size),
               child: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 store: store,
                 book: book,
                 player: player,
@@ -1097,6 +1110,8 @@ void main() {
                 home: MediaQuery(
                   data: MediaQueryData(size: surface),
                   child: ReaderScreen(
+                    // Written for the immersive start before brief 40 C1.
+                    openImmersive: true,
                     store: store,
                     book: book,
                     player: player,
@@ -1158,6 +1173,8 @@ void main() {
             home: MediaQuery(
               data: const MediaQueryData(size: size),
               child: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 store: store,
                 book: book,
                 player: player,
@@ -1292,6 +1309,8 @@ void main() {
                     textScaler: TextScaler.linear(currentScale),
                   ),
                   child: ReaderScreen(
+                    // Written for the immersive start before brief 40 C1.
+                    openImmersive: true,
                     store: store,
                     book: book,
                     player: player,
@@ -1424,6 +1443,8 @@ void main() {
             home: MediaQuery(
               data: const MediaQueryData(size: spreadSize),
               child: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 store: store,
                 book: book,
                 player: player,
@@ -1542,6 +1563,8 @@ void main() {
             home: MediaQuery(
               data: const MediaQueryData(size: spreadSize),
               child: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 key: const ValueKey('m1-even'),
                 store: store,
                 book: evenBook,
@@ -1627,6 +1650,8 @@ void main() {
                     width: currentSize.width,
                     height: currentSize.height,
                     child: ReaderScreen(
+                      // Written for the immersive start before brief 40 C1.
+                      openImmersive: true,
                       store: store,
                       book: book,
                       player: player,
