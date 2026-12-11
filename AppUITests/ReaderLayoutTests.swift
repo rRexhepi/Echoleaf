@@ -188,8 +188,9 @@ final class ReaderLayoutTests: XCTestCase {
         // neither the line rotor nor Read All reaches its covered lines; a
         // plain element reads the lines above the player.
         let plainTexts = readingPage.staticTexts.allElementsBoundByIndex.map(\.label)
+        // (XCUITest still lists the text view as a container; the hosted
+        // ReaderCoveredTextTests check what VoiceOver gets.)
         for row in crossing {
-            XCTAssertFalse(expandedRows.contains { $0.frame == row.frame }, "A covered row is no text element")
             XCTAssertTrue(plainTexts.contains { $0.count < row.text.count && !$0.isEmpty && row.text.hasPrefix($0) },
                           "A row running under the player is read only down to it")
         }
