@@ -20,10 +20,7 @@ Future<void> writeJsonFileAtomically(File file, Object value) async {
     } finally {
       await output.close();
     }
-    await renameJsonFileWithRetry(
-      () => temporary.rename(file.path),
-      isWindows: Platform.isWindows,
-    );
+    await renameJsonFileWithRetry(() => temporary.rename(file.path));
   } finally {
     try {
       await staging.delete(recursive: true);
@@ -34,8 +31,9 @@ Future<void> writeJsonFileAtomically(File file, Object value) async {
 // Exposed for tests to inject rename failures and select the platform.
 Future<void> renameJsonFileWithRetry(
   Future<void> Function() rename, {
-  required bool isWindows,
+  bool? isWindows,
 }) async {
+  final retryWindowsErrors = isWindows ?? Platform.isWindows;
   const maxRetries = 10;
   const retryDelay = Duration(milliseconds: 100);
 
@@ -46,7 +44,9 @@ Future<void> renameJsonFileWithRetry(
     } on FileSystemException catch (error) {
       // Windows can deny replacement until another process closes its handle.
       final code = error.osError?.errorCode;
-      if (!isWindows || (code != 5 && code != 32) || retries == maxRetries) {
+      if (!retryWindowsErrors ||
+          (code != 5 && code != 32) ||
+          retries == maxRetries) {
         rethrow;
       }
       await Future<void>.delayed(retryDelay);

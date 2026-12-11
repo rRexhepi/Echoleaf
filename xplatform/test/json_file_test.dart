@@ -84,4 +84,26 @@ void main() {
 
     expect(attempts, 1);
   });
+
+  testWidgets('uses the host platform and waits before retrying', (
+    tester,
+  ) async {
+    var attempts = 0;
+    final rename = renameJsonFileWithRetry(() async {
+      attempts++;
+      if (attempts == 1) throw accessDenied;
+    });
+    final result = expectLater(
+      rename,
+      Platform.isWindows ? completes : throwsA(same(accessDenied)),
+    );
+
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 99));
+    expect(attempts, 1);
+
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(attempts, Platform.isWindows ? 2 : 1);
+    await result;
+  });
 }
