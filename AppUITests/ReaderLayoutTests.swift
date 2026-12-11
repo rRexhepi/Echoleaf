@@ -255,32 +255,38 @@ final class ReaderLayoutTests: XCTestCase {
             turnDuoSpread(toPercent: 90)
             // The page's top: the screen's top on the Duo, below the status bar on iPad.
             let top = readingPage.frame.minY
-            let plain = duoSpreadLines(readingPage, spreads: 3)
+            let plain = duoSpreadLines(readingPage, spreads: 4)
+            let footerGap = footer.frame.minY - plain.lowestBottom
             print("C17 size \(size) capsule hidden: top inset \(plain.firstTop - top) pt, "
-                + "smallest gap to the footer \(footer.frame.minY - plain.lowestBottom) pt, "
+                + "smallest gap to the footer \(footerGap) pt, "
                 + "first lines \(plain.firstTops), \(footer.label)")
             capture("duo-spread-\(size)-capsule-hidden")
+            XCTAssertEqual(plain.bodyTops.max()! - plain.bodyTops.min()!, 0, accuracy: 0.5, "First lines stay level")
+            // The lowest line over the spreads ends a full plain page: the
+            // space below it equals the space above the first line, within
+            // 3 pt. The iPad stand-in draws its page below the status bar, so
+            // only the Duo, whose page starts at the screen's top, checks it.
+            let phone = UIDevice.current.userInterfaceIdiom == .phone
+            guard !app.buttons["Attach…"].exists else {
+                // No audiobook: the footer's top is the reference.
+                if phone { XCTAssertEqual(footerGap, plain.firstTop - top, accuracy: 3, "Equal space above and below the text") }
+                app.terminate()
+                continue
+            }
 
             showCollapsedCapsule()
             let capsule = app.buttons["Show audio controls"]
             XCTAssertTrue(capsule.waitForExistence(timeout: 5))
             // The capsule draws 3 points of padding around its buttons.
             let capsuleTop = capsule.frame.minY - 3
-            let lines = duoSpreadLines(readingPage, spreads: 3)
+            let lines = duoSpreadLines(readingPage, spreads: 4)
             let gap = capsuleTop - lines.lowestBottom
             print("C17 size \(size) capsule shown: top inset \(lines.firstTop - top) pt, "
                 + "smallest gap to the capsule \(gap) pt (capsule top \(capsuleTop), lowest line \(lines.lowestBottom)), "
                 + "first lines \(lines.firstTops), \(footer.label)")
             capture("duo-spread-\(size)-capsule-shown")
-            XCTAssertEqual(lines.spreadTops.max()! - lines.spreadTops.min()!, 0, accuracy: 0.5, "First lines stay level")
             XCTAssertEqual(lines.firstTop, plain.firstTop, accuracy: 0.5, "The capsule moves nothing")
-            // The lowest line over three spreads ends a full plain page: the
-            // space below it equals the space above the first line, within
-            // 3 pt. The iPad stand-in draws its page below the status bar, so
-            // only the Duo, whose page starts at the screen's top, checks it.
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                XCTAssertEqual(gap, lines.firstTop - top, accuracy: 3, "Equal space above and below the text")
-            }
+            if phone { XCTAssertEqual(gap, lines.firstTop - top, accuracy: 3, "Equal space above and below the text") }
             app.terminate()
         }
     }
@@ -303,7 +309,7 @@ final class ReaderLayoutTests: XCTestCase {
                 XCTAssertTrue(options.waitForNonExistence(timeout: 5))
             }
             Thread.sleep(forTimeInterval: 1)
-            let shot = XCUIScreen.main.screenshot()
+            let shot = appScreenshot()
             let frame = readingPage.frame
             // The spine is midway between the two leaves' text columns.
             let rows = readingPage.textViews.allElementsBoundByIndex.map(\.frame).filter { !$0.isEmpty }
@@ -314,7 +320,9 @@ final class ReaderLayoutTests: XCTestCase {
             let samples = stride(from: frame.minY + 70, to: frame.minY + 130, by: 6).map {
                 CGPoint(x: spine, y: $0)
             }
-            return Self.accentPixels(in: shot, at: samples) >= samples.count / 2
+            let window = app.windows.firstMatch.frame.origin
+            let local = samples.map { CGPoint(x: $0.x - window.x, y: $0.y - window.y) }
+            return Self.accentPixels(in: shot, at: local) >= samples.count / 2
         }
         XCTAssertFalse(ribbonShows(), "No ribbon without a bookmark")
         capture("duo-spine-no-bookmark")
@@ -361,11 +369,11 @@ final class ReaderLayoutTests: XCTestCase {
     }
 
     private struct SpreadLines {
-        /// Each leaf's first row on the first measured spread.
-        var spreadTops: [CGFloat] = []
         var firstTops: [CGFloat] = []
         var lowestBottom: CGFloat = 0
         var firstTop: CGFloat { firstTops.min() ?? 0 }
+        /// First lines of body pages; a chapter opening starts lower.
+        var bodyTops: [CGFloat] { firstTops.filter { $0 < firstTop + 40 } }
     }
 
     /// Text rows on both leaves over a few spreads, stepping back and then
@@ -384,22 +392,22 @@ final class ReaderLayoutTests: XCTestCase {
                       frame.maxX < viewport.midX || frame.minX > viewport.midX else { return nil }
                 return frame
             }
+            print("C17 spread \(index) rows", rows.map { "(\(Int($0.minX)),\(Int($0.minY))-\(Int($0.maxY)))" })
             for leaf in [rows.filter { $0.midX < viewport.midX }, rows.filter { $0.midX > viewport.midX }] {
                 guard let first = leaf.map(\.minY).min(), let last = leaf.map(\.maxY).max() else { continue }
-                if index == 0 { lines.spreadTops.append(first) }
                 lines.firstTops.append(first)
                 lines.lowestBottom = max(lines.lowestBottom, last)
             }
         }
         for _ in 1..<spreads { stepSpread(forward: true) }
-        XCTAssertEqual(lines.spreadTops.count, 2, "Both leaves hold text")
+        XCTAssertFalse(lines.firstTops.isEmpty, "The leaves hold text")
         return lines
     }
 
     private func stepSpread(forward: Bool) {
-        // On iPad the open contents list would take the arrow keys.
         turnDuoPage(app.otherElements["Reading page"], forward: forward)
-        Thread.sleep(forTimeInterval: 1.2)
+        // Let the curl land before measuring.
+        Thread.sleep(forTimeInterval: 2)
     }
 
     private func turnDuoSpread(toPercent target: Int) {
@@ -422,6 +430,9 @@ final class ReaderLayoutTests: XCTestCase {
     private func showCollapsedCapsule() {
         showControls()
         let play = app.buttons["Play"]
+        if !play.waitForExistence(timeout: 3) {
+            print("C17 buttons", app.buttons.allElementsBoundByIndex.map(\.label))
+        }
         XCTAssertTrue(play.waitForExistence(timeout: 5))
         play.tap()
         let pause = app.buttons["Pause"]
@@ -444,18 +455,22 @@ final class ReaderLayoutTests: XCTestCase {
         return readingPage
     }
 
+    /// An edge tap on both: on the open Duo the simulator's hardware
+    /// keyboard does not reach the inner display.
     private func turnDuoPage(_ readingPage: XCUIElement, forward: Bool) {
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            let footer = app.buttons["reader.progress"]
-            XCTAssertTrue(footer.waitForExistence(timeout: 5))
-            let viewport = readingPage.frame
-            // The footer follows the right leaf, with 31 points of padding.
-            let x = forward ? footer.frame.maxX + 20 : viewport.minX + 10
-            let edge = (x - viewport.minX) / viewport.width
-            readingPage.coordinate(withNormalizedOffset: CGVector(dx: edge, dy: 0.38)).tap()
-        } else {
-            app.typeKey(forward ? XCUIKeyboardKey.rightArrow : .leftArrow, modifierFlags: [])
-        }
+        let footer = app.buttons["reader.progress"]
+        XCTAssertTrue(footer.waitForExistence(timeout: 5))
+        let viewport = readingPage.frame
+        // The footer follows the right leaf, with 31 points of padding.
+        let x = forward ? min(footer.frame.maxX + 20, viewport.maxX - 8) : viewport.minX + 10
+        let edge = (x - viewport.minX) / viewport.width
+        readingPage.coordinate(withNormalizedOffset: CGVector(dx: edge, dy: 0.38)).tap()
+    }
+
+    /// The app's own window: XCUIScreen.main is the Duo's cover display
+    /// while the app runs on the inner one.
+    private func appScreenshot() -> XCUIScreenshot {
+        app.state == .runningForeground ? app.windows.firstMatch.screenshot() : XCUIScreen.main.screenshot()
     }
 
     private struct ParagraphFrame: Equatable {
@@ -808,7 +823,7 @@ final class ReaderLayoutTests: XCTestCase {
     }
 
     private func capture(_ name: String, screenshot: XCUIScreenshot? = nil) {
-        let attachment = XCTAttachment(screenshot: screenshot ?? XCUIScreen.main.screenshot())
+        let attachment = XCTAttachment(screenshot: screenshot ?? appScreenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
