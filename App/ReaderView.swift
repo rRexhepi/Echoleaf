@@ -1945,6 +1945,7 @@ struct ReaderView: View {
             paragraphIndex: paragraphIndex,
             wordOffset: wordOffset,
             chunkWordOffset: chunkWordOffset,
+            hasAudio: book.audiobookFileURL != nil,
             seekEnabled: alignmentMap != nil,
             segmentID: segmentID,
             activeWordTracker: activeWordTracker,
