@@ -19,6 +19,7 @@ enum HighlightMode {
 /// One selectable paragraph. Annotations and pointer controls use the page
 /// margins, so the text always wraps at the width used for pagination.
 struct ParagraphRow: View {
+    @Environment(\.readerAccessibleHeight) private var accessibleHeight
     let text: String
     let paragraphIndex: Int
     let wordOffset: Int
@@ -85,7 +86,8 @@ struct ParagraphRow: View {
             onPaintWord: onPaintWord,
             onPaintEnded: onPaintEnded,
             onToggleChrome: onToggleChrome,
-            onOpenParagraphMenu: openParagraphMenu
+            onOpenParagraphMenu: openParagraphMenu,
+            accessibleHeight: accessibleHeight
         )
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {

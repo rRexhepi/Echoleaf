@@ -254,11 +254,17 @@ extension ReaderView {
         )
         // Brief 40 C17: only the Duo spread balances the text box.
         let balancesText = layout.spine != nil && layout.leaves != nil && paginated
+        // Where the expanded player begins on the right leaf, when it shows there.
+        let coveredFrom = balancesText && !iosChromeHidden && readerExpandedDeckHeight > 0
+            ? layout.page.height - readerExpandedDeckHeight : nil
         return pageSlot(layout)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
             .onChange(of: balancesText, initial: true) { _, balances in
                 if balancesDuoSpreadText != balances { balancesDuoSpreadText = balances }
+            }
+            .onChange(of: coveredFrom, initial: true) { _, top in
+                if playerCover.coveredFrom != top { playerCover.coveredFrom = top }
             }
             .onChange(of: slot, initial: true) { _, observed in
                 // Record each continuity slot synchronously, before a new
@@ -524,11 +530,11 @@ extension ReaderView {
             let left = slot.isMultiple(of: 2)
             let inset = left && leaves.leftRailMargin > 0 ? leaves.leftContent : nil
             // The expanded player overlays the lower right leaf without
-            // repaginating: rows it covers leave the VoiceOver order.
-            let coveredFrom = !left && layout.spine != nil && !iosChromeHidden && readerExpandedDeckHeight > 0
-                ? canvas.rightPage.height - readerExpandedDeckHeight : nil
+            // repaginating: what it covers leaves the VoiceOver order. Built
+            // pages are kept, so their rows read the cover as it changes.
             let page = iosBuildPage(
-                at: index, identity: version.identity, paperSide: slot, contentFrame: inset, coveredFrom: coveredFrom
+                at: index, identity: version.identity, paperSide: slot, contentFrame: inset,
+                playerCover: left || layout.spine == nil ? nil : playerCover
             )
             return AnyView(GeometryReader { _ in
                 page.clippedReaderFrame(in: left ? canvas.leftPage : canvas.rightPage)
@@ -627,7 +633,7 @@ extension ReaderView {
 
     private func iosBuildPage(
         at globalIndex: Int, identity: ReaderCurlIdentity, paperSide: Int? = nil, contentFrame: CGRect? = nil,
-        coveredFrom: CGFloat? = nil
+        playerCover: ReaderPlayerCover? = nil
     ) -> AnyView {
         let paper = readerPaper(at: paperSide ?? globalIndex, useSpread: paperSide != nil || identity.useSpread)
         guard identity == curlIdentity,
@@ -639,7 +645,7 @@ extension ReaderView {
         guard pages.indices.contains(mapping.pageIdx) else { return AnyView(paper) }
 
         let content = pageSurface(
-            segment: segment, page: pages[mapping.pageIdx], pageIndex: mapping.pageIdx, coveredFrom: coveredFrom
+            segment: segment, page: pages[mapping.pageIdx], pageIndex: mapping.pageIdx, playerCover: playerCover
         )
         return AnyView(
             Group {

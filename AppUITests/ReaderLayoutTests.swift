@@ -64,7 +64,9 @@ final class ReaderLayoutTests: XCTestCase {
 
     func testDuoExpandedPlayerOverlaysTheSpreadWithoutRepaginating() throws {
         defer { app.terminate() }
-        let readingPage = try launchDuoSpread()
+        // Start from the chapter's opening so full pages follow, whatever
+        // place an earlier run left the demo at.
+        let readingPage = try launchDuoSpread(openLastChapter: true)
         let sleep = app.buttons["Sleep timer"]
         let scrubbers = app.descendants(matching: .any).matching(identifier: "Audiobook position")
         let progress = app.buttons["reader.progress"]
@@ -107,38 +109,77 @@ final class ReaderLayoutTests: XCTestCase {
             return previous
         }
 
-        let compactRows = settledSpread(expanded: false)
-        for label in ["Play", "Pause", "Back 15 seconds", "Forward 15 seconds", "Show audio controls"] {
-            XCTAssertFalse(app.buttons[label].exists, "Collapsed measurement exposed \(label)")
+        // The controls show when a book opens; the compact player needs
+        // them hidden.
+        if app.buttons["Reader options"].exists {
+            readingPage.textViews.allElementsBoundByIndex.first(where: \.isHittable)?.tap()
+            XCTAssertTrue(app.buttons["Reader options"].waitForNonExistence(timeout: 5))
         }
-        XCTAssertTrue(progress.waitForExistence(timeout: 5))
-        let readingPosition = progress.label
-        let leftRows = compactRows.filter { $0.frame.midX < viewport.midX }
-        let leftBottom = try XCTUnwrap(leftRows.map(\.frame.maxY).max())
-        let rightBottom = try XCTUnwrap(compactRows.filter { $0.frame.midX > viewport.midX }.map(\.frame.maxY).max())
-        // The left leaf stays interactive when the player opens over the right.
-        let paragraph = try XCTUnwrap(leftRows.last?.frame)
-        let textTap = readingPage.coordinate(withNormalizedOffset: CGVector(
-            dx: (paragraph.midX - viewport.minX) / viewport.width,
-            dy: (paragraph.midY - viewport.minY) / viewport.height
-        ))
-        textTap.tap()
-        let expandedRows = settledSpread(expanded: true)
+        // Find a spread whose right-leaf text runs under the open player:
+        // a chapter's short last page leaves room above it.
+        var compactRows: [ParagraphFrame] = []
+        var expandedRows: [ParagraphFrame] = []
+        var deckTop: CGFloat = 0
+        var textTap = readingPage.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.4))
+        var leftBottom: CGFloat = 0
+        var rightBottom: CGFloat = 0
+        var readingPosition = ""
+        var scrubber: XCUIElement?
+        for attempt in 0..<5 {
+            if attempt > 0 {
+                textTap.tap()
+                _ = settledSpread(expanded: false)
+                // Toward the middle of the book: its last page is short.
+                let percent = Int(progress.label.split(separator: " ").last { $0.hasSuffix("%") }?.dropLast() ?? "0") ?? 0
+                turnDuoPage(readingPage, forward: percent < 50)
+                Thread.sleep(forTimeInterval: 1.2)
+            }
+            compactRows = settledSpread(expanded: false)
+            for label in ["Play", "Pause", "Back 15 seconds", "Forward 15 seconds", "Show audio controls"] {
+                XCTAssertFalse(app.buttons[label].exists, "Collapsed measurement exposed \(label)")
+            }
+            XCTAssertTrue(progress.waitForExistence(timeout: 5))
+            readingPosition = progress.label
+            let leftRows = compactRows.filter { $0.frame.midX < viewport.midX }
+            leftBottom = try XCTUnwrap(leftRows.map(\.frame.maxY).max())
+            rightBottom = try XCTUnwrap(compactRows.filter { $0.frame.midX > viewport.midX }.map(\.frame.maxY).max())
+            // The left leaf stays interactive when the player opens over the right.
+            let paragraph = try XCTUnwrap(leftRows.last?.frame)
+            textTap = readingPage.coordinate(withNormalizedOffset: CGVector(
+                dx: (paragraph.midX - viewport.minX) / viewport.width,
+                dy: (paragraph.midY - viewport.minY) / viewport.height
+            ))
+            textTap.tap()
+            expandedRows = settledSpread(expanded: true)
+            scrubber = scrubbers.allElementsBoundByIndex.first(where: \.isHittable)
+            deckTop = (scrubber?.frame.minY ?? 0) - 8 // The stacked panel's top padding.
+            let top = deckTop
+            if compactRows.contains(where: { $0.frame.midX > viewport.midX && $0.frame.maxY >= top + 12 }) { break }
+        }
         XCTAssertEqual(app.buttons.matching(identifier: "Play").count, 1)
         XCTAssertFalse(app.buttons["Show audio controls"].exists)
-        let scrubber = try XCTUnwrap(scrubbers.allElementsBoundByIndex.first(where: \.isHittable))
-        let deckTop = scrubber.frame.minY - 8 // The stacked panel's top padding.
+        let player = try XCTUnwrap(scrubber)
         capture("duo-expanded-overlay")
-        XCTAssertGreaterThan(scrubber.frame.minX, viewport.midX, "The player should be on the right leaf")
+        XCTAssertGreaterThan(player.frame.minX, viewport.midX, "The player should be on the right leaf")
         XCTAssertGreaterThan(leftBottom, deckTop, "Left-leaf text should extend into the deck's vertical range")
         XCTAssertGreaterThan(rightBottom, deckTop, "The deck should overlay right-leaf text")
-        // Rows that start under the player leave the VoiceOver order while
-        // it shows; every other row keeps its text and frame. Rows within a
-        // few points of the deck's estimated top are left out of the check.
-        let covered = compactRows.filter { $0.frame.midX > viewport.midX && $0.frame.minY >= deckTop + 12 }
-        let open = compactRows.filter { $0.frame.midX < viewport.midX || $0.frame.minY < deckTop - 12 }
-        XCTAssertFalse(covered.isEmpty, "Some right-leaf rows should start under the player")
-        XCTAssertTrue(covered.allSatisfy { !expandedRows.contains($0) }, "Covered rows are left out of VoiceOver")
+        // VoiceOver leaves out what the player covers: a row that starts
+        // under it disappears, a row that runs under it is read only down to
+        // it, and every other row keeps its text and frame. Rows within a few
+        // points of the deck's estimated top are left out of the check.
+        let top = deckTop
+        let right = compactRows.filter { $0.frame.midX > viewport.midX }
+        let covered = right.filter { $0.frame.minY >= top + 12 }
+        let crossing = right.filter { $0.frame.minY < top - 12 && $0.frame.maxY > top + 12 }
+        let open = compactRows.filter { $0.frame.midX < viewport.midX || $0.frame.maxY < top - 12 }
+        XCTAssertFalse(covered.isEmpty && crossing.isEmpty, "Some right-leaf text should run under the player")
+        XCTAssertTrue(covered.allSatisfy { row in !expandedRows.contains { $0.frame == row.frame } },
+                      "Rows under the player are left out of VoiceOver")
+        for row in crossing {
+            let read = expandedRows.first { $0.frame == row.frame }?.text
+            XCTAssertTrue(read.map { $0.count < row.text.count && row.text.hasPrefix($0) } ?? false,
+                          "A row running under the player is read only down to it: \(read ?? "nil")")
+        }
         XCTAssertTrue(open.allSatisfy { expandedRows.contains($0) }, "Opening the deck must preserve the visible text and frames")
         XCTAssertEqual(progress.label, readingPosition)
         textTap.tap()

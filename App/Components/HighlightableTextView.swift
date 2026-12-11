@@ -20,6 +20,8 @@ struct HighlightableTextView: UIViewRepresentable {
     let onPaintEnded: () -> Void
     let onToggleChrome: () -> Void
     let onOpenParagraphMenu: (UIAction?) -> Void
+    /// Set while an overlaid player covers the lower part of this row.
+    var accessibleHeight: CGFloat?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -60,6 +62,7 @@ struct HighlightableTextView: UIViewRepresentable {
         #endif
         view.paragraphMenu = paragraphMenu
         view.paragraphActions = paragraphActions
+        view.accessibleHeight = accessibleHeight
         view.traitOverrides.userInterfaceStyle = palette.interfaceStyle
         view.tintColor = UIColor(palette.accent)
         view.apply(
@@ -118,6 +121,31 @@ struct HighlightableTextView: UIViewRepresentable {
     }
 
     final class InnerTextView: UITextView {
+        /// Height of the text still visible above an overlaid player. VoiceOver
+        /// then reads only the lines that start above it.
+        var accessibleHeight: CGFloat?
+
+        override var accessibilityValue: String? {
+            get {
+                guard let accessibleHeight, let text else { return super.accessibilityValue }
+                // Lines that end above the player; a line it partly covers is left out.
+                var visibleGlyphs = 0
+                let all = layoutManager.glyphRange(for: textContainer)
+                layoutManager.enumerateLineFragments(forGlyphRange: all) { rect, _, _, glyphs, stop in
+                    if rect.maxY <= accessibleHeight + 1 {
+                        visibleGlyphs = NSMaxRange(glyphs)
+                    } else {
+                        stop.pointee = true
+                    }
+                }
+                let characters = layoutManager.characterRange(
+                    forGlyphRange: NSRange(location: 0, length: visibleGlyphs), actualGlyphRange: nil
+                )
+                return (text as NSString).substring(with: characters)
+            }
+            set { super.accessibilityValue = newValue }
+        }
+
         private let capLabel = UILabel()
         private var dropCap: ReaderDropCap?
         var wordRanges: [(localIndex: Int, range: NSRange)] = []

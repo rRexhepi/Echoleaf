@@ -223,6 +223,7 @@ struct ReaderView: View {
     /// The collapsed capsule's strip, its 6 points of outer padding included.
     @State var readerCapsuleHeight: CGFloat?
     @State var balancesDuoSpreadText = false
+    @State var playerCover = ReaderPlayerCover()
     @State var readerExpandedDeckHeight: CGFloat = 0
     var committedAudioClearance: CGFloat { readerGeometry?.audioClearance ?? 0 }
 
@@ -1775,9 +1776,11 @@ struct ReaderView: View {
     }
 
     @ViewBuilder
-    /// `coveredFrom`: the leaf's y where an overlaid player begins. Rows that
-    /// start below it are left out of VoiceOver while it shows.
-    func pageSurface(segment: TextSegment, page: PageContent, pageIndex: Int, coveredFrom: CGFloat? = nil) -> some View {
+    /// `playerCover`: where an overlaid player begins on this leaf, if it can.
+    /// What it covers is left out of VoiceOver while it shows.
+    func pageSurface(
+        segment: TextSegment, page: PageContent, pageIndex: Int, playerCover: ReaderPlayerCover? = nil
+    ) -> some View {
         if let chapter = readerChapters[segment.id], let geometry = readerGeometry {
             Group {
                 if chapter.isCover, let cover = readerCoverImage {
@@ -1797,7 +1800,7 @@ struct ReaderView: View {
                                     offset: paragraph.wordOffsetWithinParagraph, segment: segment,
                                     chapter: chapter, geometry: geometry
                                 )
-                                .modifier(ReaderCoveredRow(coveredFrom: coveredFrom))
+                                .modifier(ReaderCoveredRow(cover: playerCover))
                             }
                         }
                     }
@@ -3762,17 +3765,37 @@ struct ParagraphAnchor: Identifiable, Equatable {
     var id: String { "\(segmentID)#p\(paragraphIndex)" }
 }
 
-/// Hides a page row from VoiceOver while an overlaid player covers its start.
+/// Where the expanded player begins on the Duo spread's right leaf, in leaf
+/// points, while it shows there. Observed by that leaf's rows.
+@MainActor @Observable
+final class ReaderPlayerCover {
+    var coveredFrom: CGFloat?
+}
+
+/// Leaves what an overlaid player covers out of VoiceOver: a row that starts
+/// under it is hidden, and a row that runs under it is read only down to it.
 struct ReaderCoveredRow: ViewModifier {
     nonisolated static let leafSpace = "reader-leaf"
-    let coveredFrom: CGFloat?
-    @State private var covered = false
+    let cover: ReaderPlayerCover?
+    @State private var frame: CGRect?
 
     func body(content: Content) -> some View {
+        let visible = visibleHeight(below: cover?.coveredFrom)
         content
-            .onGeometryChange(for: Bool.self) { proxy in
-                coveredFrom.map { proxy.frame(in: .named(Self.leafSpace)).minY >= $0 } ?? false
-            } action: { covered = $0 }
-            .accessibilityHidden(coveredFrom != nil && covered)
+            .environment(\.readerAccessibleHeight, visible)
+            .onGeometryChange(for: CGRect?.self) { proxy in
+                cover == nil ? nil : proxy.frame(in: .named(Self.leafSpace))
+            } action: { frame = $0 }
+            .accessibilityHidden((visible ?? 1) <= 0)
     }
+
+    /// The row's height above the player, or nil when none of it is covered.
+    private func visibleHeight(below top: CGFloat?) -> CGFloat? {
+        guard let top, let frame, frame.maxY > top else { return nil }
+        return (top - frame.minY).rounded()
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var readerAccessibleHeight: CGFloat? = nil
 }
