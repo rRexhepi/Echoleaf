@@ -17,7 +17,7 @@ final class ReaderPageTurnAccessibilityTests: XCTestCase {
     /// pager's own flip, as an edge tap does, and then announce the page.
     func testScrollingThePageTurnsItLikeAnEdgeTap() async throws {
         var index = 2
-        var announcements = 0
+        var announced: [String] = []
         let pager = PageCurlReaderContainer(
             totalPages: 5, currentIndex: Binding(get: { index }, set: { index = $0 }), useSpread: false,
             paperColor: .white, pageBuilder: { _ in AnyView(Color.white) }, fillerBuilder: { _ in AnyView(Color.white) },
@@ -28,13 +28,11 @@ final class ReaderPageTurnAccessibilityTests: XCTestCase {
             let host = UIHostingController(rootView: Text("Every afternoon").frame(width: 200, height: 200)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Reading page")
-                .modifier(ReaderPageScrollAction(
-                    turn: turns ? { coordinator.flipPage(forward: $0) } : nil,
-                    announcement: {
-                        announcements += 1
-                        return "Page \(index + 1) of 5"
-                    }
-                )))
+                .modifier(ReaderPageScrollAction(scroll: turns ? ReaderPageScroll(
+                    turn: { coordinator.flipPage(forward: $0) },
+                    announcement: { "Page \(index + 1) of 5" },
+                    announce: { announced.append($0) }
+                ) : nil)))
             host.view.frame = CGRect(x: 0, y: 0, width: 200, height: 200)
             host.view.layoutIfNeeded()
             hosts.append(host)
@@ -45,15 +43,15 @@ final class ReaderPageTurnAccessibilityTests: XCTestCase {
             XCTAssertTrue(page.accessibilityScroll(direction))
             XCTAssertEqual(index, expected, "after scrolling \(direction.rawValue)")
         }
-        await Task.yield()
         try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(announcements, 5)
+        // Each turn says the page it shows, read once the turn has moved it.
+        XCTAssertEqual(announced, Array(repeating: "Page 4 of 5", count: 5))
 
         // Scrolling mode has no page turn: nothing moves or is said.
         XCTAssertTrue(try readingPage(turns: false).accessibilityScroll(.left))
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(index, 3)
-        XCTAssertEqual(announcements, 5)
+        XCTAssertEqual(announced.count, 5)
     }
 
     private var hosts: [UIViewController] = []
@@ -78,5 +76,54 @@ final class ReaderPageTurnAccessibilityTests: XCTestCase {
             .compactMap { object.accessibilityElement(at: $0) as? NSObject }
         if children.isEmpty, let view = object as? UIView { children = view.subviews }
         return [object] + children.flatMap { nodes(in: $0) }
+    }
+}
+
+/// A three-finger swipe starts on the focused paragraph, a text view that
+/// never scrolls: it turns its page through the pager's own flip.
+@MainActor
+final class ReaderParagraphScrollTests: XCTestCase {
+    func testAParagraphsScrollTurnsTheSinglePageAndTheSpread() async throws {
+        for spread in [false, true] {
+            var index = 2
+            var announced: [String] = []
+            let pager = PageCurlReaderContainer(
+                totalPages: 8, currentIndex: Binding(get: { index }, set: { index = $0 }), useSpread: spread,
+                paperColor: .white, pageBuilder: { _ in AnyView(Color.white) },
+                fillerBuilder: { _ in AnyView(Color.white) }, flipController: .constant(nil), animationsEnabled: false
+            )
+            let coordinator = pager.makeCoordinator()
+            let view = HighlightableTextView.InnerTextView()
+            view.isScrollEnabled = false
+            view.textContainerInset = .zero
+            view.textContainer.lineFragmentPadding = 0
+            view.font = .systemFont(ofSize: 17)
+            view.text = Array(repeating: "Every afternoon the children played in the garden.", count: 4).joined(separator: " ")
+            view.frame = CGRect(x: 0, y: 0, width: 200, height: 400)
+            view.layoutIfNeeded()
+            view.layoutManager.ensureLayout(for: view.textContainer)
+            view.pageScroll = ReaderPageScroll(
+                turn: { coordinator.flipPage(forward: $0) },
+                announcement: { "Page \(index + 1) of 8" },
+                announce: { announced.append($0) }
+            )
+            let step = spread ? 2 : 1
+            XCTAssertTrue(view.accessibilityScroll(.left))
+            XCTAssertEqual(index, 2 + step, spread ? "spread" : "single page")
+            // A row half under the player reads through its visible lines.
+            view.accessibleHeight = 30
+            let lines = try XCTUnwrap(view.accessibilityElements?.first as? NSObject)
+            XCTAssertTrue(lines.accessibilityScroll(.right))
+            XCTAssertEqual(index, 2, spread ? "spread" : "single page")
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(announced.count, 2)
+        }
+    }
+
+    func testAParagraphOutsideThePagerLeavesTheScrollToItsScrollView() {
+        let view = HighlightableTextView.InnerTextView()
+        view.isScrollEnabled = false
+        view.frame = CGRect(x: 0, y: 0, width: 200, height: 40)
+        XCTAssertFalse(view.accessibilityScroll(.left))
     }
 }

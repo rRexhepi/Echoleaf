@@ -20,6 +20,7 @@ enum HighlightMode {
 /// margins, so the text always wraps at the width used for pagination.
 struct ParagraphRow: View {
     @Environment(\.readerAccessibleHeight) private var accessibleHeight
+    @Environment(\.readerPageScroll) private var pageScroll
     let text: String
     let paragraphIndex: Int
     let wordOffset: Int
@@ -87,7 +88,8 @@ struct ParagraphRow: View {
             onPaintEnded: onPaintEnded,
             onToggleChrome: onToggleChrome,
             onOpenParagraphMenu: openParagraphMenu,
-            accessibleHeight: accessibleHeight
+            accessibleHeight: accessibleHeight,
+            pageScroll: pageScroll
         )
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {

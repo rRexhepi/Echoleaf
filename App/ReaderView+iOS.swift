@@ -320,10 +320,14 @@ extension ReaderView {
         .accessibilityAction(.magicTap) {
             if !readerPresentationActive && canToggleReaderPlayback { audio.toggleReaderPlayback() }
         }
-        .modifier(ReaderPageScrollAction(
-            turn: paginated && !readerPresentationActive ? readerPageFlip(layout) : nil,
-            announcement: { readerPageAnnouncement }
-        ))
+        .modifier(ReaderPageScrollAction(scroll: readerPageScroll(readerPageFlip(layout))))
+    }
+
+    /// The page turn an assistive technology's scroll makes, none while
+    /// scrolling or while a presentation covers the page.
+    private func readerPageScroll(_ flip: ((Bool) -> Bool)?) -> ReaderPageScroll? {
+        guard paginated, !readerPresentationActive, let flip else { return nil }
+        return ReaderPageScroll(turn: flip, announcement: { readerPageAnnouncement })
     }
 
     /// The turn an edge tap or a key makes: the spread's own controller
@@ -659,12 +663,15 @@ extension ReaderView {
         let content = pageSurface(
             segment: segment, page: pages[mapping.pageIdx], pageIndex: mapping.pageIdx, playerCover: playerCover
         )
+        // A paragraph forwards a three-finger swipe to its own pager's turn.
+        let flip = paperSide == nil ? iosFlipController : iosSpreadFlipController
         return AnyView(
             Group {
                 if let contentFrame { content.clippedReaderFrame(in: contentFrame) }
                 else { content }
             }
             .background { paper }
+            .environment(\.readerPageScroll, readerPageScroll(flip))
         )
     }
 
@@ -1215,21 +1222,49 @@ struct ReaderCurlContentVersion: Equatable {
     let pairing: ReaderPagePairing
 }
 
-/// VoiceOver's three-finger swipes turn the page the way an edge tap does,
-/// then say which page shows: left or up for the next page, right or down
-/// for the previous one. Without a turn (scrolling mode) it does nothing.
-/// Hosted tests call the scroll; a real three-finger swipe is a device check.
-struct ReaderPageScrollAction: ViewModifier {
-    let turn: ((_ forward: Bool) -> Bool)?
+/// An assistive technology's scroll turns the page the way an edge tap
+/// does, then says which page shows: left, up or next for the next page,
+/// right, down or previous for the one before. Hosted tests call the
+/// scroll; a real three-finger swipe is a device check.
+@MainActor
+struct ReaderPageScroll {
+    let turn: (_ forward: Bool) -> Bool
     let announcement: () -> String
+    var announce: (String) -> Void = { UIAccessibility.post(notification: .pageScrolled, argument: $0) }
+
+    func scroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+        guard let forward = Self.turnsForward(direction) else { return false }
+        return scroll(forward: forward)
+    }
+
+    func scroll(forward: Bool) -> Bool {
+        guard turn(forward) else { return false }
+        // Read the place once the turn has moved it.
+        DispatchQueue.main.async { announce(announcement()) }
+        return true
+    }
+
+    nonisolated static func turnsForward(_ direction: UIAccessibilityScrollDirection) -> Bool? {
+        switch direction {
+        case .left, .up, .next: true
+        case .right, .down, .previous: false
+        @unknown default: nil
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// The page's turn, for a paragraph that receives a page scroll.
+    @Entry var readerPageScroll: ReaderPageScroll? = nil
+}
+
+/// The page container's scroll: without a turn (scrolling mode) it does nothing.
+struct ReaderPageScrollAction: ViewModifier {
+    let scroll: ReaderPageScroll?
 
     func body(content: Content) -> some View {
         content.accessibilityScrollAction { edge in
-            guard let turn, turn(Self.turnsForward(edge)) else { return }
-            // Read the place once the turn has moved it.
-            DispatchQueue.main.async {
-                UIAccessibility.post(notification: .pageScrolled, argument: announcement())
-            }
+            _ = scroll?.scroll(forward: Self.turnsForward(edge))
         }
     }
 

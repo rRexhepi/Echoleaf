@@ -22,6 +22,8 @@ struct HighlightableTextView: UIViewRepresentable {
     let onOpenParagraphMenu: (UIAction?) -> Void
     /// Set while an overlaid player covers the lower part of this row.
     var accessibleHeight: CGFloat?
+    /// The page's turn, for a page scroll that starts on this paragraph.
+    var pageScroll: ReaderPageScroll?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -63,6 +65,7 @@ struct HighlightableTextView: UIViewRepresentable {
         view.paragraphMenu = paragraphMenu
         view.paragraphActions = paragraphActions
         view.accessibleHeight = accessibleHeight
+        view.pageScroll = pageScroll
         view.traitOverrides.userInterfaceStyle = palette.interfaceStyle
         view.tintColor = UIColor(palette.accent)
         view.apply(
@@ -120,6 +123,14 @@ struct HighlightableTextView: UIViewRepresentable {
         }
     }
 
+    /// The lines above an overlaid player. A scroll from it goes to its
+    /// text view, which turns the page.
+    final class VisibleLinesElement: UIAccessibilityElement {
+        override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+            (accessibilityContainer as? UIView)?.accessibilityScroll(direction) ?? false
+        }
+    }
+
     final class InnerTextView: UITextView {
         /// Height of the text still visible above an overlaid player. While it
         /// is set the text view stops being a text element, whose line rotor
@@ -128,7 +139,14 @@ struct HighlightableTextView: UIViewRepresentable {
         var accessibleHeight: CGFloat? {
             didSet { if accessibleHeight != oldValue { UIAccessibility.post(notification: .layoutChanged, argument: nil) } }
         }
-        private lazy var visibleElement = UIAccessibilityElement(accessibilityContainer: self)
+        private lazy var visibleElement = VisibleLinesElement(accessibilityContainer: self)
+        /// The page's turn: a paragraph never scrolls, so VoiceOver's
+        /// three-finger swipe from it turns the page instead.
+        var pageScroll: ReaderPageScroll?
+
+        override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+            pageScroll?.scroll(direction) ?? super.accessibilityScroll(direction)
+        }
 
         /// The lines that end above `accessibleHeight`, nil when it is unset.
         var visibleAccessibleText: String? {
