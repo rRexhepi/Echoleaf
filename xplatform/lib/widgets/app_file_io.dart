@@ -7,7 +7,24 @@ import 'package:share_plus/share_plus.dart';
 
 import '../platform/form_factor.dart';
 
-enum AppFileExportOutcome { shared, saved, cancelled }
+enum AppFileExportOutcome {
+  /// The share sheet reported that the user picked a target.
+  shared,
+
+  /// The share sheet closed, but the platform cannot tell whether the user
+  /// picked a target or dismissed it.
+  sharedUnconfirmed,
+  saved,
+  cancelled,
+}
+
+/// The export outcome for a share sheet's [status]: dismissed is a cancel.
+AppFileExportOutcome exportOutcomeForShare(ShareResultStatus status) =>
+    switch (status) {
+      ShareResultStatus.success => AppFileExportOutcome.shared,
+      ShareResultStatus.dismissed => AppFileExportOutcome.cancelled,
+      ShareResultStatus.unavailable => AppFileExportOutcome.sharedUnconfirmed,
+    };
 
 /// Adaptive file export atom.
 ///
@@ -34,14 +51,14 @@ Future<AppFileExportOutcome> shareOrSaveAppFile({
       final file = File('${temp.path}/$fileName');
       await writeFile(file);
       if (!context.mounted) return AppFileExportOutcome.cancelled;
-      await SharePlus.instance.share(
+      final result = await SharePlus.instance.share(
         ShareParams(
           files: [XFile(file.path, mimeType: mimeType)],
           title: dialogTitle,
           sharePositionOrigin: origin,
         ),
       );
-      return AppFileExportOutcome.shared;
+      return exportOutcomeForShare(result.status);
     } finally {
       await temp.delete(recursive: true);
     }

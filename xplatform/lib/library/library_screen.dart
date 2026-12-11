@@ -57,6 +57,10 @@ class LibraryScreen extends StatefulWidget {
   final ValueChanged<AlignmentChoice>? onAlignmentChoiceChanged;
   final ValueChanged<String?> onOpenBook;
 
+  /// Stands in for the save dialog or share sheet in tests.
+  @visibleForTesting
+  final AppFileExporter? exportFileOverride;
+
   const LibraryScreen({
     super.key,
     required this.store,
@@ -76,6 +80,7 @@ class LibraryScreen extends StatefulWidget {
     this.alignmentChoice = AlignmentChoice.normal,
     this.onAlignmentChoiceChanged,
     required this.onOpenBook,
+    @visibleForTesting this.exportFileOverride,
   });
 
   /// Pushes the app's Settings. The reader opens it too (brief 40 C11).
@@ -219,20 +224,32 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   /// Asks before removing [book], first offering the export that keeps its
-  /// work (brief 40 C10). After a successful export it asks Remove / Cancel
-  /// again, without the extra button, as Apple does.
-  Future<void> _confirmDelete(StoredBook book, {bool exported = false}) async {
-    final backup = exported
+  /// work (brief 40 C10). After an export it asks Remove / Cancel again,
+  /// without the extra button, as Apple does. A share sheet that cannot say
+  /// whether the file went anywhere ([exported] is
+  /// [AppFileExportOutcome.sharedUnconfirmed]) gets a re-ask that does not
+  /// claim the export was saved.
+  Future<void> _confirmDelete(
+    StoredBook book, {
+    AppFileExportOutcome? exported,
+  }) async {
+    final backup = exported != null
         ? null
         : await removalBackupFor(widget.store, book);
     if (!mounted) return;
     final choice = await showAppConfirmChoiceDialog(
       context: context,
-      title: 'Remove "${book.title}"?',
-      message: exported
-          ? 'Export saved. Remove “${book.title}” from your library?'
-          : 'Removes the EPUB, audio, alignment, and annotations '
-                'for this book from this device.',
+      title: exported == null
+          ? 'Remove “${book.title}”?'
+          : 'Remove “${book.title}” from your library?',
+      message: switch (exported) {
+        null =>
+          'Removes the EPUB, audio, alignment, and annotations '
+              'for this book from this device.',
+        AppFileExportOutcome.sharedUnconfirmed =>
+          'Make sure the export was saved before you remove the book.',
+        _ => 'Export saved.',
+      },
       confirmLabel: 'Remove',
       alternateLabel: backup?.buttonLabel,
       destructive: true,
@@ -242,8 +259,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
       case AppConfirmChoice.cancel:
         return;
       case AppConfirmChoice.alternate:
-        if (await _exportBeforeRemoving(book, backup!) && mounted) {
-          await _confirmDelete(book, exported: true);
+        final outcome = await _exportBeforeRemoving(book, backup!);
+        if (outcome != null && mounted) {
+          await _confirmDelete(book, exported: outcome);
         }
         return;
       case AppConfirmChoice.confirm:
@@ -260,8 +278,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  /// True when the export was saved or shared.
-  Future<bool> _exportBeforeRemoving(
+  /// The export's outcome, or null when it was cancelled or failed.
+  Future<AppFileExportOutcome?> _exportBeforeRemoving(
     StoredBook book,
     RemovalBackup backup,
   ) async {
@@ -275,8 +293,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
         store: widget.store,
         book: book,
         backup: backup,
+        exporter: widget.exportFileOverride,
       );
-      return outcome != AppFileExportOutcome.cancelled;
+      return outcome == AppFileExportOutcome.cancelled ? null : outcome;
     } on FormatException catch (error) {
       message = '$failure. ${error.message}';
     } catch (error) {
@@ -287,7 +306,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         context,
       ).showSnackBar(SnackBar(content: Text(message)));
     }
-    return false;
+    return null;
   }
 
   void _openSettings() => widget.openSettings(context);

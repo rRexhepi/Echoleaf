@@ -11,9 +11,11 @@ import 'package:ink_and_echo/alignment/transcript_cache.dart';
 import 'package:ink_and_echo/annotations/annotation_store.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
 import 'package:ink_and_echo/audio/audio_coordinator.dart';
+import 'package:ink_and_echo/audio/audio_duration.dart';
 import 'package:ink_and_echo/audio/audiobook_chapters.dart';
 import 'package:ink_and_echo/formats/audio_format_probe.dart';
 import 'package:ink_and_echo/library/audiobook_offer.dart';
+import 'package:ink_and_echo/library/book_removal_backup.dart';
 import 'package:ink_and_echo/library/library_screen.dart';
 import 'package:ink_and_echo/library/library_widgets.dart';
 import 'package:ink_and_echo/main.dart';
@@ -25,6 +27,9 @@ import 'package:ink_and_echo/settings/settings_screen.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
 import 'package:ink_and_echo/update/update_service.dart';
+import 'package:ink_and_echo/widgets/app_dialog.dart';
+import 'package:ink_and_echo/widgets/app_file_io.dart';
+import 'package:share_plus/share_plus.dart' show ShareResultStatus;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fake_file_picker.dart';
@@ -43,11 +48,27 @@ class _Harness {
   _Harness(this.temp, this.store, this.coordinator, this.picker);
 }
 
+/// A store whose [busyBookId] has a running alignment.
+class _BusyStore extends LibraryStore {
+  _BusyStore({required super.storage, required this.busyBookId});
+  final String busyBookId;
+  final AlignmentJob job = AlignmentJob('busy');
+
+  @override
+  AlignmentJob? alignmentJobFor(String bookId) =>
+      bookId == busyBookId ? job : null;
+}
+
+Future<double?> _noDuration(String _) async => null;
+
 Future<_Harness> _harness(
   WidgetTester tester, {
   List<StoredBook> books = const [],
   bool withSyncService = false,
   double probedSeconds = 3.5,
+  AudioDurationReader ffprobe = _noDuration,
+  AudioDurationReader player = _noDuration,
+  String? busyBookId,
 }) async {
   final temp = Directory.systemTemp.createTempSync('c40_library_');
   final storage = LibraryStorage(root: Directory('${temp.path}/Books'));
@@ -66,7 +87,11 @@ Future<_Harness> _harness(
           ),
           audioProbe: (_, {fileName}) async =>
               AudioProbeResult.playable(durationSeconds: probedSeconds),
+          ffprobeDuration: ffprobe,
+          playerDuration: player,
         )
+      : busyBookId != null
+      ? _BusyStore(storage: storage, busyBookId: busyBookId)
       : LibraryStore(storage: storage);
   await tester.runAsync(store.load);
   final coordinator = AudioCoordinator(
@@ -89,7 +114,7 @@ Future<_Harness> _harness(
   return _Harness(temp, store, coordinator, picker);
 }
 
-Widget _library(_Harness h) => MaterialApp(
+Widget _library(_Harness h, {AppFileExporter? exporter}) => MaterialApp(
   theme: buildTheme(Brightness.light),
   home: LibraryScreen(
     store: h.store,
@@ -105,6 +130,7 @@ Widget _library(_Harness h) => MaterialApp(
     readAlongMode: ReadAlongMode.sentence,
     onReadAlongModeChanged: (_) {},
     onOpenBook: (_) {},
+    exportFileOverride: exporter,
   ),
 );
 
@@ -243,6 +269,51 @@ void main() {
       expect(find.byType(ReaderScreen), findsNothing);
     });
 
+    testWidgets('Add Audiobook… is hidden while an alignment is running', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(1100, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final h = await _harness(
+        tester,
+        books: [_book('a'), _book('b')],
+        busyBookId: 'a',
+      );
+      // The running job's badge spins, so pump frames instead of settling.
+      Future<void> frames() async {
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+      }
+
+      Future<void> rightClick(String title) async {
+        final gesture = await tester.startGesture(
+          tester.getCenter(find.text(title).last),
+          kind: PointerDeviceKind.mouse,
+          buttons: kSecondaryMouseButton,
+        );
+        await gesture.up();
+        await frames();
+      }
+
+      await tester.pumpWidget(_library(h));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey<String>('library_alignment_badge_a')),
+        findsOneWidget,
+      );
+      await rightClick('Book a');
+      expect(find.text('Remove from library'), findsOneWidget);
+      expect(find.text('Add Audiobook…'), findsNothing);
+      await tester.tapAt(const Offset(5, 5));
+      await frames();
+      await rightClick('Book b');
+      expect(find.text('Add Audiobook…'), findsOneWidget);
+      await tester.tapAt(const Offset(5, 5));
+      await frames();
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('removing a book forgets its after-import question', (
       tester,
     ) async {
@@ -374,7 +445,8 @@ void main() {
 
       // Asked again, without the extra button.
       expect(find.byType(AlertDialog), findsOneWidget);
-      expect(find.text('Export saved. Remove “Book a” from your library?'), findsOneWidget);
+      expect(find.text('Remove “Book a” from your library?'), findsOneWidget);
+      expect(find.text('Export saved.'), findsOneWidget);
       expect(alternate, findsNothing);
       await tester.tap(find.widgetWithText(TextButton, 'Remove').last);
       await _settle(tester);
@@ -398,7 +470,7 @@ void main() {
       expect(find.text('Export Annotations First'), findsNothing);
       expect(find.text('Export Backup First'), findsOneWidget);
       await tester.tap(alternate);
-      for (var i = 0; i < 40 && find.textContaining('Export saved.').evaluate().isEmpty; i++) {
+      for (var i = 0; i < 40 && find.text('Export saved.').evaluate().isEmpty; i++) {
         await _settle(tester);
       }
       await tester.pumpAndSettle();
@@ -407,7 +479,8 @@ void main() {
       expect((json['audio'] as Map<String, dynamic>)['durationSeconds'], 3.5);
 
       // Asked again; Cancel keeps the book.
-      expect(find.text('Export saved. Remove “Book a” from your library?'), findsOneWidget);
+      expect(find.text('Remove “Book a” from your library?'), findsOneWidget);
+      expect(find.text('Export saved.'), findsOneWidget);
       expect(alternate, findsNothing);
       await tester.tap(find.widgetWithText(TextButton, 'Cancel').last);
       await tester.pumpAndSettle();
@@ -444,31 +517,350 @@ void main() {
       expect(carried.map((a) => a.note), contains('Remember this'));
     });
 
-    testWidgets('a sync export that cannot read the audio length says so and keeps the book', (
+    testWidgets('without ffprobe or a player duration the export uses the sync timings', (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(1100, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final h = await _harness(tester, withSyncService: true, probedSeconds: 0);
-      await tester.runAsync(() => syncedBook(h, 'a'));
-      // No ffprobe fallback can read this fake file either.
-      h.picker.saveTo = '${h.temp.path}/never.json';
+      final book = (await tester.runAsync(() => syncedBook(h, 'a')))!;
+      final map = (await tester.runAsync(() => h.store.loadAlignment(book)))!;
+      final lastEnd = map.words
+          .map((w) => w.endSeconds)
+          .reduce((a, b) => a > b ? a : b);
+      final saved = File('${h.temp.path}/backup.inkecho-sync.json');
+      h.picker.saveTo = saved.path;
       await tester.pumpWidget(_library(h));
       await tester.pump();
       await openRemove(tester, 'Book a');
       await tester.tap(alternate);
-      for (var i = 0; i < 40 && find.byType(SnackBar).evaluate().isEmpty; i++) {
+      for (var i = 0; i < 40 && find.text('Export saved.').evaluate().isEmpty; i++) {
         await _settle(tester);
       }
+      expect(find.text('Export saved.'), findsOneWidget);
+      final json = jsonDecode(saved.readAsStringSync()) as Map<String, dynamic>;
+      expect((json['audio'] as Map<String, dynamic>)['durationSeconds'], lastEnd);
+    });
+
+    AppFileExporter shareSheet(AppFileExportOutcome outcome, List<String> titles) =>
+        ({
+          required context,
+          required dialogTitle,
+          required fileName,
+          required mimeType,
+          required allowedExtensions,
+          required writeFile,
+        }) async {
+          titles.add(dialogTitle);
+          return outcome;
+        };
+
+    for (final (outcome, message) in const [
+      (AppFileExportOutcome.shared, 'Export saved.'),
+      (
+        AppFileExportOutcome.sharedUnconfirmed,
+        'Make sure the export was saved before you remove the book.',
+      ),
+      (AppFileExportOutcome.cancelled, null),
+    ]) {
+      testWidgets('a share sheet that reports ${outcome.name} ${message == null ? 'keeps the book without asking again' : 'asks again with "$message"'}', (
+        tester,
+      ) async {
+        await tester.binding.setSurfaceSize(const Size(1100, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final h = await _harness(tester, books: [_book('a')]);
+        await tester.runAsync(() => addNote(h, h.store.books.single));
+        final titles = <String>[];
+        await tester.pumpWidget(
+          _library(h, exporter: shareSheet(outcome, titles)),
+        );
+        await tester.pump();
+        await openRemove(tester, 'Book a');
+        await tester.tap(alternate);
+        await _settle(tester);
+        await tester.pumpAndSettle();
+        expect(titles, ['Export annotations']);
+        if (message == null) {
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(find.byType(SnackBar), findsNothing);
+        } else {
+          expect(find.text('Remove “Book a” from your library?'), findsOneWidget);
+          expect(find.text(message), findsOneWidget);
+          if (outcome == AppFileExportOutcome.sharedUnconfirmed) {
+            expect(find.text('Export saved.'), findsNothing);
+          }
+          expect(alternate, findsNothing);
+          await tester.tap(find.widgetWithText(TextButton, 'Remove').last);
+          await _settle(tester);
+        }
+        expect(h.store.books.map((b) => b.id), message == null ? ['a'] : isEmpty);
+      });
+    }
+
+    test('share results map to export outcomes', () {
       expect(
-        find.text(
-          'Could not export sync backup. Could not read the audiobook’s duration. Check the audio file.',
-        ),
-        findsOneWidget,
+        exportOutcomeForShare(ShareResultStatus.success),
+        AppFileExportOutcome.shared,
       );
+      expect(
+        exportOutcomeForShare(ShareResultStatus.dismissed),
+        AppFileExportOutcome.cancelled,
+      );
+      expect(
+        exportOutcomeForShare(ShareResultStatus.unavailable),
+        AppFileExportOutcome.sharedUnconfirmed,
+      );
+    });
+  });
+
+  group('C10 audiobook duration for a library export', () {
+    final appleFixture = File(
+      '../InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/sync-backup-progress.inkecho-sync.json',
+    );
+    const fixtureSegments = [
+      TextSegment(id: 'chapter-1', text: 'Call me Ishmael.'),
+      TextSegment(id: 'appendix-🌿', text: 'Café déjà vu.'),
+    ];
+    late Directory temp;
+    late LibraryStorage storage;
+    final calls = <String>[];
+
+    setUp(() {
+      temp = Directory.systemTemp.createTempSync('c40_duration_');
+      storage = LibraryStorage(root: Directory('${temp.path}/Books'));
+      calls.clear();
+    });
+    tearDown(() => deleteTempDirBestEffort(temp));
+
+    LibraryStore storeWith({
+      double? probe,
+      Future<double?> Function()? ffprobe,
+      Future<double?> Function()? player,
+    }) => LibraryStore(
+      alignment: AlignmentService(
+        storage: storage,
+        transcriptCache: TranscriptCache(
+          directory: Directory('${temp.path}/transcript_cache'),
+        ),
+        transcriberFactory: () => throw StateError('no whisper'),
+      ),
+      audioProbe: (_, {fileName}) async {
+        calls.add('probe');
+        return AudioProbeResult.playable(durationSeconds: probe);
+      },
+      ffprobeDuration: (_) {
+        calls.add('ffprobe');
+        return ffprobe == null ? Future.value(null) : ffprobe();
+      },
+      playerDuration: (_) {
+        calls.add('player');
+        return player == null ? Future.value(null) : player();
+      },
+    );
+
+    Future<StoredBook> addBook(LibraryStore store, {bool synced = true}) async {
+      final dir = await storage.bookDir('a');
+      final audio = await File('${dir.path}/audiobook.m4b')
+          .writeAsString('fixture audio');
+      final book = StoredBook(
+        id: 'a',
+        title: 'Book a',
+        author: 'Author',
+        segments: fixtureSegments,
+        audioPath: audio.path,
+        addedAt: DateTime.utc(2026, 12, 1),
+      );
+      await storage.save(book);
+      await store.load();
+      if (!synced) return store.latestBook(book);
+      return (await store.importSyncBackup(store.latestBook(book), appleFixture))
+          .book;
+    }
+
+    test('the attach probe comes first', () async {
+      final store = storeWith(probe: 3.5, ffprobe: () async => 9);
+      addTearDown(store.dispose);
+      final book = await addBook(store);
+      calls.clear();
+      expect(await store.audioDurationSecondsForExport(book), 3.5);
+      expect(calls, ['probe']);
+    });
+
+    test('then ffprobe, even when the probe threw', () async {
+      final store = LibraryStore(
+        storage: storage,
+        audioProbe: (_, {fileName}) => throw const FileSystemException('x'),
+        ffprobeDuration: (_) async => 4.25,
+        playerDuration: (_) async => fail('player not needed'),
+      );
+      addTearDown(store.dispose);
+      final book = await addBook(store, synced: false);
+      expect(await store.audioDurationSecondsForExport(book), 4.25);
+    });
+
+    test('then the bundled player when ffprobe is missing', () async {
+      final store = storeWith(
+        ffprobe: () => throw const ProcessException('ffprobe', [], 'missing', 2),
+        player: () async => 5.5,
+      );
+      addTearDown(store.dispose);
+      final book = await addBook(store);
+      calls.clear();
+      expect(await store.audioDurationSecondsForExport(book), 5.5);
+      expect(calls, ['probe', 'ffprobe', 'player']);
+    });
+
+    test('then the sync map’s last word end', () async {
+      final store = storeWith(player: () async => 0);
+      addTearDown(store.dispose);
+      final book = await addBook(store);
+      final map = (await store.loadAlignment(book))!;
+      final lastEnd = map.words
+          .map((w) => w.endSeconds)
+          .reduce((a, b) => a > b ? a : b);
+      expect(lastEnd, greaterThan(0));
+      calls.clear();
+      expect(await store.audioDurationSecondsForExport(book), lastEnd);
+      expect(calls, ['probe', 'ffprobe', 'player']);
+    });
+
+    test('only when every source fails it names the cause', () async {
+      final store = storeWith();
+      addTearDown(store.dispose);
+      final book = await addBook(store, synced: false);
+      await expectLater(
+        store.audioDurationSecondsForExport(book),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('ffprobe'), contains('audio player'), contains('sync')),
+          ),
+        ),
+      );
+    });
+
+    test('a missing audio file says so', () async {
+      final store = storeWith(probe: 3.5);
+      addTearDown(store.dispose);
+      final book = await addBook(store, synced: false);
+      await File(book.audioPath!).delete();
+      await expectLater(
+        store.audioDurationSecondsForExport(book),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('audiobook file is missing'),
+          ),
+        ),
+      );
+      expect(calls, isEmpty);
+    });
+  });
+
+  group('C10 three-button sheet on mobile', () {
+    Future<AppConfirmChoice?> Function() openSheet(
+      WidgetTester tester, {
+      String? alternate,
+    }) {
+      AppConfirmChoice? result;
+      return () async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: Builder(
+              builder: (context) => Center(
+                child: TextButton(
+                  onPressed: () async {
+                    result = await showAppConfirmChoiceDialog(
+                      context: context,
+                      title: 'Remove “Book a”?',
+                      message: 'Removes it.',
+                      confirmLabel: 'Remove',
+                      alternateLabel: alternate,
+                      destructive: true,
+                      mobileOverride: true,
+                    );
+                  },
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+        return result;
+      };
+    }
+
+    final alternateButton = find.byKey(
+      const ValueKey<String>('app_confirm_alternate'),
+    );
+
+    testWidgets('the alternate is a full-width row above Cancel and Remove', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(400, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await openSheet(tester, alternate: 'Export Backup First')();
       expect(find.byType(AlertDialog), findsNothing);
-      expect(h.store.books.map((b) => b.id), ['a']);
-      expect(File('${h.temp.path}/never.json').existsSync(), isFalse);
+      expect(find.byType(BottomSheet), findsOneWidget);
+      final alt = tester.getRect(alternateButton);
+      final cancel = tester.getRect(find.widgetWithText(TextButton, 'Cancel'));
+      final remove = tester.getRect(find.widgetWithText(TextButton, 'Remove'));
+      expect(alt.bottom, lessThanOrEqualTo(cancel.top));
+      expect(alt.left, closeTo(cancel.left, 0.5));
+      expect(alt.right, closeTo(remove.right, 0.5));
+      expect(find.text('Export Backup First'), findsOneWidget);
+    });
+
+    testWidgets('each button returns its choice', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(400, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      for (final (label, choice) in [
+        ('Export Backup First', AppConfirmChoice.alternate),
+        ('Cancel', AppConfirmChoice.cancel),
+        ('Remove', AppConfirmChoice.confirm),
+      ]) {
+        AppConfirmChoice? got;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: Builder(
+              builder: (context) => Center(
+                child: TextButton(
+                  onPressed: () async => got = await showAppConfirmChoiceDialog(
+                    context: context,
+                    title: 'Remove “Book a”?',
+                    message: 'Removes it.',
+                    confirmLabel: 'Remove',
+                    alternateLabel: 'Export Backup First',
+                    mobileOverride: true,
+                  ),
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(TextButton, label));
+        await tester.pumpAndSettle();
+        expect(got, choice, reason: label);
+      }
+    });
+
+    testWidgets('without an alternate the sheet keeps two buttons', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(400, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await openSheet(tester)();
+      expect(find.byType(BottomSheet), findsOneWidget);
+      expect(alternateButton, findsNothing);
     });
   });
 
