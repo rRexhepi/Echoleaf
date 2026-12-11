@@ -26,8 +26,12 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
     }
 
     func testFloatingPlayer() throws {
-        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "VoiceOver opens the iPad reader controls")
         try runSweep(orientation: .portrait, player: .floating)
+    }
+
+    func testDuoSidebarPrecedesThePage() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Uses an iPad to inject a Duo book posture")
+        try runSweep(orientation: .landscapeLeft, player: .stacked, duoPose: "book", twoPages: "Never")
     }
 
     func testReadingSettingsPopoverRemainsAccessible() throws {
@@ -55,13 +59,15 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
 
     private enum Player { case stacked, compact, seated, floating }
 
-    private func runSweep(orientation: UIDeviceOrientation, player: Player? = nil, duoPose: String? = nil) throws {
+    private func runSweep(
+        orientation: UIDeviceOrientation, player: Player? = nil, duoPose: String? = nil, twoPages: String = "Auto"
+    ) throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("XCUIVoiceOverService needs iOS 27") }
-        try launchReader(orientation: orientation, duoPose: duoPose)
+        try launchReader(orientation: orientation, duoPose: duoPose, twoPages: twoPages)
         if player == .floating { startAndPauseAudio() }
         // In landscape, ordinary phones use compact controls, while iPad
         // and the Duo's inner display can fit the stacked panel.
-        try sweep(player: player ?? (readerWindow.frame.height < 520 ? .compact : .stacked))
+        try sweep(player: player ?? (readerWindow.frame.height < 520 ? .compact : .stacked), expectSidebar: duoPose == "book")
     }
 
     private func startAndPauseAudio() {
@@ -75,7 +81,7 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
     }
 
     @available(iOS 27.0, *)
-    private func sweep(player: Player) throws {
+    private func sweep(player: Player, expectSidebar: Bool) throws {
         let voiceOver = XCUIDevice.shared.voiceOverService
         try voiceOver.enable()
         defer { try? voiceOver.disable() }
@@ -86,9 +92,12 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
             app.typeKey(.escape, modifierFlags: [])
             if !revealPlayer.waitForExistence(timeout: 3) {
                 // VoiceOver can intercept Escape. Activate the paper margin.
-                readerWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.5)).doubleTap()
+                let margin = UIDevice.current.userInterfaceIdiom == .pad ? 0.94 : 0.06
+                readerWindow.coordinate(withNormalizedOffset: CGVector(dx: margin, dy: 0.5)).doubleTap()
             }
-            XCTAssertTrue(revealPlayer.waitForExistence(timeout: 5))
+            guard revealPlayer.waitForExistence(timeout: 5) else {
+                return XCTFail("Could not hide the reader controls with VoiceOver enabled")
+            }
             XCTAssertFalse(options.exists)
         } else {
             XCTAssertTrue(options.waitForExistence(timeout: 5))
@@ -99,9 +108,10 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
             }
         }
 
-        let pageText: [Substring] = player == .floating ? app.textViews.allElementsBoundByIndex.compactMap {
+        // Use paragraph prefixes so the same book title in the header cannot match.
+        let pageText = app.textViews.allElementsBoundByIndex.compactMap {
             ($0.value as? String)?.prefix(32)
-        }.filter { !$0.isEmpty } : []
+        }.filter { $0.count == 32 }
         let stops = try swipeOrder(voiceOver) { $0.contains("min left in chapter") && $0.contains("Button") }
         let order = stops.enumerated().map { "\($0.offset): \($0.element)" }.joined(separator: "\n")
         print("VoiceOver \(player), \(readerWindow.frame)\n\(order)")
@@ -127,9 +137,16 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
         } else {
             XCTAssertLessThan(forward, scrubber, order)
         }
+        let textStops = stops.indices.filter { index in pageText.contains { stops[index].hasPrefix($0) } }
+        let lastText = try XCTUnwrap(textStops.last, order)
+        XCTAssertLessThan(lastText, min(back, scrubber), "The audio controls follow the page content:\n\(order)")
+        if expectSidebar {
+            let firstText = try XCTUnwrap(textStops.first, order)
+            let pageGroup = stops.firstIndex { $0.hasPrefix("Reading page") } ?? firstText
+            XCTAssertLessThan(try index(of: "Notes Button"), min(firstText, pageGroup),
+                              "The left sidebar precedes the right page:\n\(order)")
+        }
         if player == .floating {
-            let text = try XCTUnwrap(stops.lastIndex { stop in pageText.contains { stop.hasPrefix($0) } }, order)
-            XCTAssertLessThan(text, back, "The floating controls follow the page content:\n\(order)")
             XCTAssertLessThan(scrubber, try index(of: "Show audio controls"), order)
         }
     }
@@ -180,7 +197,7 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
     }
 
     @available(iOS 27.0, *)
-    private func launchReader(orientation: UIDeviceOrientation, duoPose: String? = nil) throws {
+    private func launchReader(orientation: UIDeviceOrientation, duoPose: String? = nil, twoPages: String = "Auto") throws {
         XCUIDevice.shared.orientation = orientation
         let epub = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "front_matter_sample", withExtension: "epub"))
         app.launchEnvironment["ECHOLEAF_TEST_PROGRESS_LIBRARY"] = UUID().uuidString
@@ -190,7 +207,7 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
             "-inkandecho.didMigratePalimpsest", "YES",
             "-inkandecho.lastOpenedBookID", "library",
             "-inkandecho.reader.theme", "paper",
-            "-inkandecho.reader.twoPages", "Auto",
+            "-inkandecho.reader.twoPages", twoPages,
             "-inkandecho.paginated", "YES",
         ]
         if let duoPose { app.launchArguments += ["-debugDuoPose", duoPose] }

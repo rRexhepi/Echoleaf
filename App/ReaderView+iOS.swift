@@ -160,6 +160,7 @@ extension ReaderView {
                         x: layout.rail.minX, y: layout.rail.minY + top,
                         width: layout.expanded ? layout.rail.width : readerRailWidth, height: max(1, layout.rail.height - top)
                     ))
+                    .accessibilitySortPriority(3)
             }
             readerBottomOverlay(
                 canExpandRail: layout.canExpandRail, compactPanel: layout.compactPanel, seated: layout.seated,
@@ -176,7 +177,7 @@ extension ReaderView {
                     popoverMaxHeight: layout.seated ? max(44, layout.deck.height - readerTitleBarHeight - 28) : nil
                 )
                 .readerFrame(in: layout.title)
-                .accessibilitySortPriority(1)
+                .accessibilitySortPriority(layout.seated ? 1 : 4)
             }
             readerProgressFooter
                 .readerFrame(in: layout.footer)
@@ -251,8 +252,8 @@ extension ReaderView {
         #endif
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Reading page")
-        // In immersive mode the page precedes the player below it.
-        .accessibilitySortPriority(iosChromeHidden ? 1 : 0)
+        // Read the page after the left rail and before the controls below it.
+        .accessibilitySortPriority(2)
         .accessibilityAction(named: Text(iosChromeHidden ? "Show reader controls" : "Hide reader controls")) {
             toggleReaderChrome()
         }
