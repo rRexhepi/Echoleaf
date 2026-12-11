@@ -1,7 +1,9 @@
-// Renders the brief 40 C18 contact sheet: every theme's bookmark on its paper
-// at the Duo spread size and the phone size, the four shapes by three
-// finishes, and the Increase Contrast fallback. Always builds the sheets (so
-// they stay renderable); writes PNGs only when C18_SHEET_DIR names a folder.
+// Renders the brief 40 C18 contact sheets: every theme's bookmark as the
+// real reader draws it (a Duo spread with its spine ribbon, and a phone page
+// with the filled top-bar button and a marked paragraph), the four shapes by
+// three finishes, the Increase Contrast fallback, and the customizer. Always
+// builds the sheets (so they stay renderable); writes PNGs only when
+// C18_SHEET_DIR names a folder.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -10,24 +12,66 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ink_and_echo/alignment/alignment_types.dart';
+import 'package:ink_and_echo/annotations/annotation_types.dart';
 import 'package:ink_and_echo/reader/custom_theme_editor.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart';
 import 'package:ink_and_echo/theme.dart';
 
-const _text =
-    'Every afternoon, as they were coming from school, the children used to '
-    'go and play in the Giant’s garden.';
+import 'support/reader_host.dart';
+
 const _labelFont = 'Atkinson Hyperlegible Next';
-const _bodyFont = 'Literata';
 const _sheetBg = Color(0xFFEDEDED);
 const _labelInk = Color(0xFF1A1A1A);
 
-/// The spine ribbon's size on a Duo spread, as C15 draws it on a full-height
-/// leaf: `min(18, gutter)` wide, `min(176, 40% of the height)` tall.
-const _spreadRibbon = Size(18, 176);
-
-/// The paragraph margin mark.
+/// The paragraph margin mark, as the reader draws it.
 const _markSize = Size(8, 13);
+
+/// An open Duo as the C15 spine tests hold it: a spread with the fold
+/// between the leaves.
+const _duoSpread = Size(840, 900);
+const _fold = 420.0;
+
+/// An iPhone-sized phone page.
+const _phone = Size(393, 852);
+
+/// What each tile shows of a capture, in logical pixels.
+const _spreadCrop = Rect.fromLTWH(_fold - 200, 0, 400, 470);
+const _phoneCrop = Rect.fromLTWH(0, 0, 393, 470);
+
+final _segments = [
+  TextSegment(
+    id: 'giant',
+    title: 'The Selfish Giant',
+    text: [
+      'Every afternoon, as they were coming from school, the children used '
+          'to go and play in the Giant’s garden.',
+      'It was a large lovely garden, with soft green grass. Here and there '
+          'over the grass stood beautiful flowers like stars, and there were '
+          'twelve peach-trees that in the spring-time broke out into delicate '
+          'blossoms of pink and pearl.',
+      'The birds sat on the trees and sang so sweetly that the children used '
+          'to stop their games in order to listen to them. “How happy we '
+          'are here!” they cried to each other.',
+      'One day the Giant came back. He had been to visit his friend the '
+          'Cornish ogre, and had stayed with him for seven years.',
+      'After the seven years were over he had said all that he had to say, '
+          'for his conversation was limited, and he determined to return to '
+          'his own castle.',
+    ].join('\n\n'),
+  ),
+];
+
+/// The bookmarked paragraph: the one opening the right leaf of the spread
+/// (beside the spine), and the first paragraph on the phone page.
+Annotation _markOn(int paragraph) => Annotation(
+  id: 'c18-mark',
+  segmentId: 'giant',
+  paragraphIndex: paragraph,
+  kind: AnnotationKind.bookmark,
+  quote: _segments.single.text.split('\n\n')[paragraph],
+  createdAt: DateTime.utc(2026),
+);
 
 Future<void> _loadFonts() async {
   final manifest =
@@ -40,7 +84,7 @@ Future<void> _loadFonts() async {
     await loader.load();
   }
   // The app's UI text uses the platform default font, which tests draw as
-  // boxes; give this renderer Roboto there so the customizer reads.
+  // boxes; give this renderer Roboto there so the chrome reads.
   final roboto = File(
     '${Platform.environment['FLUTTER_ROOT'] ?? ''}'
     '/bin/cache/artifacts/material_fonts/Roboto-Regular.ttf',
@@ -57,26 +101,23 @@ Future<void> _loadFonts() async {
 }
 
 class _Entry {
-  const _Entry(this.title, this.palette);
+  const _Entry(this.title, this.theme, this.brightness);
   final String title;
-  final ReaderPalette palette;
+  final ReaderTheme theme;
+  final Brightness brightness;
+
+  ReaderPalette get palette => resolveReaderPalette(theme, brightness);
 }
 
 List<_Entry> _entries() => [
   for (final theme in ReaderTheme.values)
     if (theme == ReaderTheme.system) ...[
-      _Entry(
-        'Match Device (light)',
-        resolveReaderPalette(theme, Brightness.light),
-      ),
-      _Entry(
-        'Match Device (dark)',
-        resolveReaderPalette(theme, Brightness.dark),
-      ),
+      _Entry('Match Device (light)', theme, Brightness.light),
+      _Entry('Match Device (dark)', theme, Brightness.dark),
     ] else if (theme == ReaderTheme.custom)
-      _Entry('Custom (default)', resolveReaderPalette(theme, Brightness.light))
+      _Entry('Custom (default)', theme, Brightness.light)
     else
-      _Entry(theme.label, resolveReaderPalette(theme, Brightness.light)),
+      _Entry(theme.label, theme, Brightness.light),
 ];
 
 String _hex(Color c) => '#${CustomReaderThemeColors.formatRgbHex(c)}';
@@ -100,137 +141,108 @@ String _label(_Entry entry) {
       '(lowest stop ${_ratio(lowest)})';
 }
 
-TextStyle _body(ReaderPalette p, double size) => TextStyle(
-  fontFamily: _bodyFont,
-  fontSize: size,
-  height: 1.45,
-  color: p.ink,
-);
-
-Widget _markedParagraph(ReaderPalette p, double width, double fontSize) {
-  return SizedBox(
-    width: width,
-    child: Stack(
-      clipBehavior: Clip.none,
-      children: [
-        Positioned(
-          left: -14,
-          top: 5,
-          child: ReaderBookmarkRibbon(style: p.bookmark, size: _markSize),
-        ),
-        Text(_text, style: _body(p, fontSize)),
-      ],
-    ),
-  );
+class _Shot {
+  const _Shot(this.image, this.pixelRatio);
+  final ui.Image image;
+  final double pixelRatio;
 }
 
-/// The middle of a Duo spread: two leaves, the gutter, the spine ribbon, and
-/// a marked paragraph on the right leaf.
-Widget _spreadTile(ReaderPalette p) {
-  const height = 210.0;
-  const leaf = 160.0;
-  const gutter = 20.0;
-  return ClipRect(
-    child: Container(
-      width: leaf * 2 + gutter,
-      height: height,
-      color: p.background,
-      child: Stack(
-        clipBehavior: Clip.hardEdge,
-        children: [
-          Positioned(
-            left: leaf,
-            width: gutter,
-            top: 0,
-            bottom: 0,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    p.background,
-                    Color.alphaBlend(p.line, p.background),
-                    p.background,
+/// Opens the real reader on [entry]'s theme at [size] with the bookmark in
+/// [_marks], and captures the screen.
+Future<_Shot> _shootReader(
+  WidgetTester tester,
+  _Entry entry,
+  Size size, {
+  bool spread = false,
+}) async {
+  const pixelRatio = 2.0;
+  tester.platformDispatcher.platformBrightnessTestValue = entry.brightness;
+  final key = GlobalKey();
+  await openHostedReader(
+    tester,
+    segments: _segments,
+    size: size,
+    settings: ReaderSettings(
+      theme: entry.theme,
+      twoPages: spread ? ReaderTwoPagesMode.auto : ReaderTwoPagesMode.never,
+    ),
+    initialAnnotations: [_markOn(spread ? 4 : 0)],
+    wrap: (reader) => RepaintBoundary(
+      key: key,
+      child: spread
+          ? Builder(
+              builder: (context) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  displayFeatures: const [
+                    ui.DisplayFeature(
+                      bounds: Rect.fromLTWH(_fold, 0, 0, 900),
+                      type: ui.DisplayFeatureType.fold,
+                      state: ui.DisplayFeatureState.postureFlat,
+                    ),
                   ],
                 ),
+                child: reader,
               ),
-            ),
-          ),
-          Positioned(
-            left: 18,
-            top: 24,
-            child: SizedBox(
-              width: leaf - 30,
-              child: Text(_text, style: _body(p, 15)),
-            ),
-          ),
-          Positioned(
-            left: leaf + gutter + 14,
-            top: 24,
-            child: _markedParagraph(p, leaf - 26, 15),
-          ),
-          Positioned(
-            left: leaf + gutter / 2 - _spreadRibbon.width / 2,
-            top: 0,
-            child: ReaderBookmarkRibbon(
-              style: p.bookmark,
-              size: _spreadRibbon,
-              shadow: true,
-            ),
-          ),
-        ],
+            )
+          : reader,
+    ),
+  );
+  expect(
+    find.byKey(const ValueKey<String>('paragraph-bookmark-mark')),
+    findsOneWidget,
+    reason: '${entry.title}: the marked paragraph is on screen',
+  );
+  if (spread) {
+    expect(
+      find.byKey(const ValueKey<String>('reader-spine-ribbon')),
+      findsOneWidget,
+      reason: '${entry.title}: the spine ribbon shows',
+    );
+  } else {
+    expect(find.byTooltip('Remove bookmark'), findsOneWidget);
+  }
+  final boundary =
+      key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+  final image = await tester.runAsync(
+    () => boundary.toImage(pixelRatio: pixelRatio),
+  );
+  await tester.pumpWidget(const SizedBox.shrink());
+  tester.platformDispatcher.clearPlatformBrightnessTestValue();
+  return _Shot(image!, pixelRatio);
+}
+
+/// Draws the [crop] of a capture at its logical size.
+class _CropPainter extends CustomPainter {
+  const _CropPainter(this.shot, this.crop);
+  final _Shot shot;
+  final Rect crop;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = shot.pixelRatio;
+    canvas.drawImageRect(
+      shot.image,
+      Rect.fromLTRB(
+        crop.left * r,
+        crop.top * r,
+        crop.right * r,
+        crop.bottom * r,
       ),
-    ),
-  );
+      Offset.zero & size,
+      Paint()..filterQuality = FilterQuality.medium,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _CropPainter oldDelegate) => false;
 }
 
-/// The top of a phone page: the top bar with the filled bookmark button in
-/// the bookmark colour, and a marked paragraph.
-Widget _phoneTile(ReaderPalette p) {
-  const width = 250.0;
-  const height = 210.0;
-  return Container(
-    width: width,
-    height: height,
-    color: p.background,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          height: 44,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: Color.alphaBlend(p.chrome, p.background),
-            border: Border(bottom: BorderSide(color: p.line)),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.chevron_left, color: p.accent, size: 24),
-              const Spacer(),
-              Icon(Icons.bookmark, color: p.bookmark.color, size: 20),
-              const SizedBox(width: 14),
-              Text(
-                'Aa',
-                style: TextStyle(
-                  fontFamily: _labelFont,
-                  color: p.ink,
-                  fontSize: 15,
-                ),
-              ),
-              const SizedBox(width: 14),
-              Icon(Icons.menu, color: p.ink, size: 20),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(26, 16, 16, 0),
-          child: _markedParagraph(p, width - 42, 15),
-        ),
-      ],
-    ),
-  );
-}
+Widget _crop(_Shot shot, Rect crop) => DecoratedBox(
+  decoration: BoxDecoration(border: Border.all(color: const Color(0x33000000))),
+  child: CustomPaint(size: crop.size, painter: _CropPainter(shot, crop)),
+);
 
-Widget _themeTile(_Entry entry) => Padding(
+Widget _themeTile(_Entry entry, _Shot spread, _Shot phone) => Padding(
   padding: const EdgeInsets.only(bottom: 18),
   child: Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -239,9 +251,9 @@ Widget _themeTile(_Entry entry) => Padding(
       Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _spreadTile(entry.palette),
+          _crop(spread, _spreadCrop),
           const SizedBox(width: 12),
-          _phoneTile(entry.palette),
+          _crop(phone, _phoneCrop),
         ],
       ),
       const SizedBox(height: 4),
@@ -477,9 +489,13 @@ Future<void> _capture(WidgetTester tester, Widget sheet, String? path) async {
     MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: buildTheme(Brightness.light),
-      home: Align(
-        alignment: Alignment.topLeft,
-        child: RepaintBoundary(key: key, child: sheet),
+      // A Material gives the sheet's text a real DefaultTextStyle.
+      home: Material(
+        color: _sheetBg,
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: RepaintBoundary(key: key, child: sheet),
+        ),
       ),
     ),
   );
@@ -505,29 +521,47 @@ void main() {
   setUpAll(_loadFonts);
 
   testWidgets('the C18 contact sheets render', (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(700, 2000);
     addTearDown(tester.view.reset);
 
     final entries = _entries();
-    final half = (entries.length + 1) ~/ 2;
+    final tiles = <Widget>[];
+    for (final entry in entries) {
+      final spread = await _shootReader(
+        tester,
+        entry,
+        _duoSpread,
+        spread: true,
+      );
+      final phone = await _shootReader(tester, entry, _phone);
+      tiles.add(_themeTile(entry, spread, phone));
+    }
+
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(860, 3800);
+    final half = (tiles.length + 1) ~/ 2;
     const subtitle =
-        'Left: the middle of a Duo spread (spine ribbon 18 × 176 as C15 '
-        'draws it, a marked paragraph on the right leaf). Right: the top of a '
-        'phone page (top-bar button filled in the bookmark colour, margin '
-        'mark 8 × 13). Contrast is against the theme’s paper.';
+        'The real reader, captured. Left: the middle of an open Duo spread '
+        '(840 × 900, the C15 spine ribbon under the top bar, the paragraph '
+        'opening the right leaf marked). Right: the top of an iPhone-sized '
+        'page (393 × 852: the filled top-bar button in the bookmark color, the '
+        'margin mark on the marked paragraph). Contrast is against the '
+        'theme’s paper.';
     await _capture(
       tester,
-      _sheet('Bookmarks by theme (1 of 2)', subtitle, [
-        for (final e in entries.take(half)) _themeTile(e),
-      ]),
+      _sheet(
+        'Bookmarks by theme (1 of 2)',
+        subtitle,
+        tiles.take(half).toList(),
+      ),
       out('c18-themes-1.png'),
     );
     await _capture(
       tester,
-      _sheet('Bookmarks by theme (2 of 2)', subtitle, [
-        for (final e in entries.skip(half)) _themeTile(e),
-      ]),
+      _sheet(
+        'Bookmarks by theme (2 of 2)',
+        subtitle,
+        tiles.skip(half).toList(),
+      ),
       out('c18-themes-2.png'),
     );
     tester.view.physicalSize = const Size(1200, 900);
