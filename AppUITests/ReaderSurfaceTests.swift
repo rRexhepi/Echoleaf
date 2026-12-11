@@ -50,6 +50,12 @@ final class ReaderSurfaceTests: XCTestCase {
     func testAlignStaysInTheReadAlongMenuDimmedWhileAligning() throws {
         try launchReader(theme: "paper", seconds: 30)
         try startAlignment()
+        defer {
+            // Close the menu, then stop the run: left running, it is paused
+            // on the next launch, which disables aligning in later tests.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+            cancelAlignment()
+        }
         app.buttons["alignment.background"].tap()
         XCTAssertTrue(app.buttons["alignment.readerPill"].waitForExistence(timeout: 5))
         showControls()
@@ -180,6 +186,19 @@ final class ReaderSurfaceTests: XCTestCase {
             demo.tap()
         }
         showControls()
+        // An earlier run may have left an alignment paused on the demo.
+        cancelAlignment()
+    }
+
+    /// Cancels a running or paused alignment from the reader's pill.
+    private func cancelAlignment() {
+        let pill = app.buttons["alignment.readerPill"]
+        guard pill.waitForExistence(timeout: 2) else { return }
+        pill.tap()
+        let cancel = app.buttons["alignment.cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 5), "The alignment should stop")
     }
 
     private func showControls() {
