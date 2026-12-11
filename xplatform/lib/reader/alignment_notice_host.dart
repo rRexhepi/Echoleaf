@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../state/library_store.dart';
+import 'model_download_prompt.dart';
 import 'reader_theme.dart';
 
 /// Listens to [LibraryStore.alignmentOutcomes] and presents reading-themed
@@ -124,7 +125,7 @@ class _AlignmentNoticeHostState extends State<AlignmentNoticeHost> {
         message =
             'Alignment finished for $bookTitle, but no anchors landed. The audiobook may not match this EPUB.';
         actionLabel = 'Retry';
-        onAction = () => _retry(outcome);
+        onAction = () => unawaited(_retry(outcome));
         duration = const Duration(seconds: 6);
       case AlignmentOutcomeKind.failed:
         final detail = (outcome.errorMessage ?? '').trim();
@@ -132,7 +133,7 @@ class _AlignmentNoticeHostState extends State<AlignmentNoticeHost> {
             ? 'Alignment failed for $bookTitle.'
             : 'Alignment failed for $bookTitle: $detail';
         actionLabel = 'Retry';
-        onAction = () => _retry(outcome);
+        onAction = () => unawaited(_retry(outcome));
         duration = const Duration(seconds: 6);
       case AlignmentOutcomeKind.cancelled:
         return;
@@ -152,9 +153,17 @@ class _AlignmentNoticeHostState extends State<AlignmentNoticeHost> {
       );
   }
 
-  void _retry(AlignmentOutcome outcome) {
+  Future<void> _retry(AlignmentOutcome outcome) async {
     final book = widget.store.bookById(outcome.bookId);
     if (book == null) return;
+    // A retry asks before downloading the speech model, as Align does (C8).
+    final proceed = await confirmSpeechModelDownload(
+      context: context,
+      store: widget.store,
+      book: book,
+      model: outcome.model,
+    );
+    if (!proceed || !mounted) return;
     try {
       widget.store.startAlignment(
         book,

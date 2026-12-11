@@ -46,6 +46,7 @@ import 'alignment_progress_screen.dart';
 import 'audio_sheet.dart';
 import 'bedside_face.dart';
 import 'curl_page_view.dart';
+import 'model_download_prompt.dart';
 import 'page_turn_mode.dart';
 import 'paginator.dart';
 import 'paragraph_typography.dart';
@@ -2459,6 +2460,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
     TranscriptionModel? model,
     TranscriptionPerformance? performance,
   }) async {
+    if (_audioActionsBusy) {
+      _showAudioMessage('An audio sync operation is already in progress.');
+      return;
+    }
+    // Say the speech model's size before its first download (C8).
+    final proceed = await confirmSpeechModelDownload(
+      context: context,
+      store: widget.store,
+      book: _book,
+      choice: choice,
+      model: model,
+    );
+    if (!proceed || !mounted) return;
     if (_audioActionsBusy) {
       _showAudioMessage('An audio sync operation is already in progress.');
       return;

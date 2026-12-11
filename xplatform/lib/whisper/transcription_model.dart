@@ -60,6 +60,13 @@ enum TranscriptionModel {
   /// Human-readable one-time download size label, e.g. `~161 MB`.
   String get downloadSizeLabel => '~$approximateDownloadMb MB';
 
+  /// The model's name in sentences people read, as Apple's
+  /// `AlignmentChoice.modelDisplayName`.
+  String get displayName => switch (this) {
+    standard => 'Whisper Base',
+    fast => 'Whisper Tiny',
+  };
+
   /// True when [identifier] belongs to the fast model on either platform.
   static bool isFastModelIdentifier(String? identifier) =>
       identifier == fastModelIdentifier ||

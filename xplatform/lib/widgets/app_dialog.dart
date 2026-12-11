@@ -334,8 +334,10 @@ Future<bool> showAppConfirmDialog({
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                const SizedBox(height: 8),
-                Text(message, style: TextStyle(color: colors.inkSoft)),
+                if (message.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(message, style: TextStyle(color: colors.inkSoft)),
+                ],
                 const SizedBox(height: 20),
                 Row(
                   children: [
@@ -382,7 +384,9 @@ Future<bool> showAppConfirmDialog({
           side: BorderSide(color: colors.hairline),
         ),
         title: Text(title, style: TextStyle(color: colors.ink, fontSize: 16)),
-        content: Text(message, style: TextStyle(color: colors.inkSoft)),
+        content: message.isEmpty
+            ? null
+            : Text(message, style: TextStyle(color: colors.inkSoft)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialog).pop(false),

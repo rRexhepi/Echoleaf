@@ -146,6 +146,13 @@ class _NoopPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
 class _ThrowingResetAlignmentService extends AlignmentService {
   _ThrowingResetAlignmentService({required super.storage});
 
+  // These fakes never download a speech model (brief 40 C8).
+  @override
+  Future<bool> needsModelDownload(
+    StoredBook book,
+    TranscriptionModel model,
+  ) async => false;
+
   int resetCalls = 0;
 
   @override
@@ -285,6 +292,13 @@ class _FakeForegroundTaskClient implements AndroidForegroundTaskClient {
 
 class _RecordingAlignmentService extends AlignmentService {
   _RecordingAlignmentService({required super.storage, this.gates});
+
+  // These fakes never download a speech model (brief 40 C8).
+  @override
+  Future<bool> needsModelDownload(
+    StoredBook book,
+    TranscriptionModel model,
+  ) async => false;
 
   final List<Completer<void>>? gates;
   final List<

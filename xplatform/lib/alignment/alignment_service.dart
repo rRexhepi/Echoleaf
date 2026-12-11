@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import '../annotations/annotation_exchange.dart';
 import '../annotations/annotation_store.dart';
 import '../persistence/json_file.dart';
@@ -85,6 +87,7 @@ class AlignmentService {
   final TranscriptCache transcriptCache;
   WhisperTranscriber? _transcriber;
   final WhisperTranscriber Function()? _transcriberFactory;
+  final Future<Directory> Function()? _modelDirectoryProvider;
 
   AlignmentService({
     required this.storage,
@@ -92,9 +95,11 @@ class AlignmentService {
     Aligner? aligner,
     WhisperTranscriber Function()? transcriberFactory,
     this.transcriptCache = const TranscriptCache(),
+    @visibleForTesting Future<Directory> Function()? modelDirectoryProvider,
   }) : aligner = aligner ?? const Aligner(),
        _transcriber = transcriber,
-       _transcriberFactory = transcriberFactory;
+       _transcriberFactory = transcriberFactory,
+       _modelDirectoryProvider = modelDirectoryProvider;
 
   /// Lazily build the transcriber so the FFmpeg + ffi plugins don't load
   /// in tests / on screens that never trigger alignment.
@@ -104,6 +109,36 @@ class AlignmentService {
     final created = (_transcriberFactory ?? WhisperTranscriber.new)();
     _transcriber = created;
     return created;
+  }
+
+  /// Whether aligning [book] with [model] would download the model first.
+  /// False when the model is on disk, when a cached transcript of this
+  /// audiobook serves the alignment, or when the audio file is missing (the
+  /// alignment then fails before any download). The audio is hashed only
+  /// when the transcript cache holds a transcript at all (brief 40 C8).
+  Future<bool> needsModelDownload(
+    StoredBook book,
+    TranscriptionModel model,
+  ) async {
+    final modelOnDisk = await WhisperTranscriber.isModelCachedOnDisk(
+      model,
+      applicationSupportDirectoryProvider: _modelDirectoryProvider,
+    );
+    if (modelOnDisk) return false;
+    final audioPath = book.audioPath;
+    if (audioPath == null) return false;
+    final audioFile = File(audioPath);
+    if (!await audioFile.exists()) return false;
+    final cacheDir = await transcriptCache.resolveDirectory();
+    final hasTranscripts =
+        await cacheDir.exists() &&
+        await cacheDir.list().any((entry) => entry.path.endsWith('.json'));
+    if (!hasTranscripts) return true;
+    final cached = await transcriptCache.read(
+      await audioSha256(audioFile),
+      modelIdentifier: model.modelIdentifier,
+    );
+    return cached == null;
   }
 
   /// Disposes the worker pool. Next [alignBook] respawns it, picking up

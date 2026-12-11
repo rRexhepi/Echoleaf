@@ -1514,6 +1514,26 @@ class LibraryStore extends ChangeNotifier {
     return job;
   }
 
+  /// The model [startAlignment] would use for [choice] and [model], when
+  /// aligning [book] would download it first; null when no download would
+  /// happen, including while a job for [book] already runs (brief 40 C8).
+  Future<TranscriptionModel?> modelDownloadNeededFor(
+    StoredBook book, {
+    AlignmentChoice? choice,
+    TranscriptionModel? model,
+  }) async {
+    if (isAligning(book.id)) return null;
+    final chosen = model ?? (choice ?? _alignmentChoice).model;
+    try {
+      return await alignment.needsModelDownload(latestBook(book), chosen)
+          ? chosen
+          : null;
+    } catch (_) {
+      // A check that cannot run must not hide the size: ask.
+      return chosen;
+    }
+  }
+
   /// Requests cooperative cancellation for the active alignment job on
   /// [bookId]. Resolves once the worker/service has unwound and released its
   /// slot or pool lease. If the job already published its result, that result

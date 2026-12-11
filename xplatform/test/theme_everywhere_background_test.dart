@@ -161,6 +161,13 @@ class _StubPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
 class _ControlledAlignmentService extends AlignmentService {
   _ControlledAlignmentService({required super.storage});
 
+  // These fakes never download a speech model (brief 40 C8).
+  @override
+  Future<bool> needsModelDownload(
+    StoredBook book,
+    TranscriptionModel model,
+  ) async => false;
+
   final List<StreamController<AlignStage>> controllers = [];
   final List<bool> cancelledFlags = [];
   int startCount = 0;
