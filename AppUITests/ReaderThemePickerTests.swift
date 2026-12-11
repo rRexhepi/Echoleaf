@@ -163,6 +163,8 @@ final class ReaderThemePickerTests: XCTestCase {
         XCTAssertFalse(app.buttons["reader.custom.bookmark.finish.silk"].isSelected)
         XCTAssertTrue(leaf.isSelected)
         XCTAssertTrue(oxblood.isSelected)
+        // The form drops the preview row once it scrolls away.
+        for _ in 0..<4 where !preview.exists { app.swipeDown() }
         XCTAssertEqual(preview.label, "Bookmark: Leaf, Oxblood, Gilt")
     }
 

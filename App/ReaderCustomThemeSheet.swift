@@ -181,8 +181,8 @@ struct ReaderCustomThemeSheet: View {
                 .accessibilityRepresentation {
                     Image(systemName: "bookmark.fill")
                         .accessibilityLabel("Bookmark: \(palette.bookmark.accessibilityDescription)")
+                        .accessibilityIdentifier("reader.custom.bookmark.preview")
                 }
-                .accessibilityIdentifier("reader.custom.bookmark.preview")
         }
     }
 
