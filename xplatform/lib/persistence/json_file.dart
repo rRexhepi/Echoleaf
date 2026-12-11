@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
-
-Future<Object?> readJsonFile(File file) =>
-    file.openRead().transform(utf8.decoder).transform(json.decoder).single;
+Future<Object?> readJsonFile(File file) async {
+  // Close the file before parsing so a concurrent Windows save can replace it.
+  return jsonDecode(utf8.decode(await file.readAsBytes()));
+}
 
 Future<void> writeJsonFileAtomically(File file, Object value) async {
   final staging = await file.parent.createTemp('.json-');
@@ -31,7 +31,7 @@ Future<void> writeJsonFileAtomically(File file, Object value) async {
   }
 }
 
-@visibleForTesting
+// Exposed for tests to inject rename failures and select the platform.
 Future<void> renameJsonFileWithRetry(
   Future<void> Function() rename, {
   required bool isWindows,

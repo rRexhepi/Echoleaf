@@ -9,6 +9,16 @@ void main() {
     OSError('Access is denied', 5),
   );
 
+  test('reports malformed UTF-8 as a format error', () async {
+    final directory = await Directory.systemTemp.createTemp('json-file-test-');
+    addTearDown(() => directory.delete(recursive: true));
+    final file = await File(
+      '${directory.path}/invalid.json',
+    ).writeAsBytes([0xff]);
+
+    await expectLater(readJsonFile(file), throwsFormatException);
+  });
+
   test('retries Windows access errors until the rename succeeds', () async {
     var attempts = 0;
     await renameJsonFileWithRetry(() async {
