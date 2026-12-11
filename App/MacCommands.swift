@@ -13,13 +13,13 @@ struct MacCommands: Commands {
                 .keyboardShortcut(",", modifiers: .command)
         }
 
-        CommandGroup(before: .newItem) {
+        // Replacing these groups preserves command order on Catalyst.
+        CommandGroup(replacing: .newItem) {
             command("Import Book…", action: readerModalActive == true ? nil : library?.importBook)
+            command("Attach Audiobook…", action: reader?.attachAudiobook)
         }
 
-        CommandGroup(before: .importExport) {
-            command("Attach Audiobook…", action: reader?.attachAudiobook)
-            Divider()
+        CommandGroup(replacing: .importExport) {
             command("Export Sync Backup…", action: reader?.exportSyncBackup)
             command("Import Sync Backup…", action: reader?.importSyncBackup)
         }
