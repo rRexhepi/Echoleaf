@@ -98,6 +98,7 @@
 		DF9BD6DB0467C3B01C600113 /* ReaderPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B9FCDCA9B83684969F8DC82 /* ReaderPreferences.swift */; };
 		E2E3653DDE4DE2A61136804E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F3A872832608CF8CDE642DBB /* Assets.xcassets */; };
 		E30334F8FAF90446B2260AD8 /* AlignmentService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFF009345723E68F5306F679 /* AlignmentService.swift */; };
+		E38368A87F32FCCA8339D78A /* ReaderVoiceOverSweepTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6379A44DBF74C7D1CDC3E1F /* ReaderVoiceOverSweepTests.swift */; };
 		E8B7AB866D46B331176A8784 /* front_matter_sample.epub in Resources */ = {isa = PBXBuildFile; fileRef = 15225A5D165C03D5622E7AE9 /* front_matter_sample.epub */; };
 		E94BC66FEAB13FE123A368C8 /* MigrationImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2072F1CE4A465B80C6DCA2D2 /* MigrationImporter.swift */; };
 		EB42A38F6FB37193CD8D71F2 /* reader-themes.json in Resources */ = {isa = PBXBuildFile; fileRef = BF229452783B9E4DD6A93164 /* reader-themes.json */; };
@@ -222,6 +223,7 @@
 		9660C39440D778B0CDA7A33E /* AtkinsonHyperlegibleNext-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "AtkinsonHyperlegibleNext-Variable.ttf"; sourceTree = "<group>"; };
 		97774731905DC84D1F3E986B /* ReaderView+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReaderView+iOS.swift"; sourceTree = "<group>"; };
 		A0D6E262A776A2E4ACE1BCF0 /* AudioCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioCoordinator.swift; sourceTree = "<group>"; };
+		A6379A44DBF74C7D1CDC3E1F /* ReaderVoiceOverSweepTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderVoiceOverSweepTests.swift; sourceTree = "<group>"; };
 		A8F2BCBEFC1E3615B6216348 /* InkAndEchoiOSUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = InkAndEchoiOSUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA3F84C246400BD4A5B153EE /* HighlightableTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HighlightableTextView.swift; sourceTree = "<group>"; };
 		AFF009345723E68F5306F679 /* AlignmentService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlignmentService.swift; sourceTree = "<group>"; };
@@ -478,6 +480,7 @@
 				B6BE5C9FEE77D2B0DB5005DD /* ReaderLayoutTests.swift */,
 				1828A8EA8C4AE2C60BA28461 /* ReaderSurfaceTests.swift */,
 				5387DDD2A5C7084959F84DB7 /* ReaderThemePickerTests.swift */,
+				A6379A44DBF74C7D1CDC3E1F /* ReaderVoiceOverSweepTests.swift */,
 				8E6925859658E8BE748F59C5 /* ReadingProgressUITests.swift */,
 				DBF61971376A45A8766103AD /* SettingsFoldersTests.swift */,
 			);
@@ -727,6 +730,7 @@
 				80F495B0DDEFF575C3DF6D8E /* ReaderLayoutTests.swift in Sources */,
 				5B03F448481645E7758B6FBA /* ReaderSurfaceTests.swift in Sources */,
 				814354B310D892DD4619765B /* ReaderThemePickerTests.swift in Sources */,
+				E38368A87F32FCCA8339D78A /* ReaderVoiceOverSweepTests.swift in Sources */,
 				D7B9A31DDDD6E817609BD8EF /* ReadingProgressUITests.swift in Sources */,
 				5EF665364E3FEF5CFA0EC471 /* SettingsFoldersTests.swift in Sources */,
 			);

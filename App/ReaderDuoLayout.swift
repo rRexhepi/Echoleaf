@@ -351,7 +351,8 @@ struct ReaderTentObserver: View {
                 onChange(candidate)
             }
             .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            // Hinge observation creates a host that VoiceOver can focus.
+            .accessibilityRepresentation { EmptyView() }
     }
 
     @ViewBuilder
@@ -412,7 +413,7 @@ struct ReaderHingeRibbon: View {
         }
         .clipped()
         .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        .accessibilityRepresentation { EmptyView() }
     }
 
     private func edgeShade(_ leaf: CGRect, leading: Bool) -> some View {
