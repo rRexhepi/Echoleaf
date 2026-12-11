@@ -220,6 +220,9 @@ struct ReaderView: View {
     @State var readerPagePairing = ReaderPagePairing()
     @State private var readerGeometry: ReaderGeometry?
     @State var readerAudioClearance: CGFloat?
+    /// The collapsed capsule's strip, its 6 points of outer padding included.
+    @State var readerCapsuleHeight: CGFloat?
+    @State var balancesDuoSpreadText = false
     @State var readerExpandedDeckHeight: CGFloat = 0
     var committedAudioClearance: CGFloat { readerGeometry?.audioClearance ?? 0 }
 
@@ -1790,12 +1793,25 @@ struct ReaderView: View {
                         }
                     }
                     .frame(width: geometry.columnWidth, alignment: .leading)
-                    .padding(.vertical, geometry.verticalPadding)
+                    .padding(.top, pageTextTop(geometry))
+                    .padding(.bottom, balancesDuoSpreadText ? 0 : geometry.verticalPadding)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
             }
             .padding(.bottom, geometry.audioClearance)
         }
+    }
+
+    /// Every page's first line sits here. On the Duo spread the text box has
+    /// as much room above it as below it; elsewhere the page-mode margin.
+    private func pageTextTop(_ geometry: ReaderGeometry) -> CGFloat {
+        guard balancesDuoSpreadText else { return geometry.verticalPadding }
+        guard geometry.audioClearance > 0 else {
+            return geometry.balancedTextTop(bottomReference: geometry.area.height)
+        }
+        // The capsule sits at the bottom of the reserved strip, inside its padding.
+        let capsuleRise = max(0, (readerCapsuleHeight ?? geometry.audioClearance) - 6)
+        return geometry.balancedTextTop(bottomReference: geometry.area.height - capsuleRise)
     }
 
     private var readerCoverImage: Image? {

@@ -173,11 +173,203 @@ final class ReaderLayoutTests: XCTestCase {
         capture(turnedForward ? "duo-backward-curl-landing" : "duo-forward-curl-landing")
     }
 
-    private func launchDuoSpread() throws -> XCUIElement {
+    /// C17: on the Duo spread the text box sits as far below the screen top
+    /// as its bottom sits above the collapsed player capsule. Both leaves
+    /// share the box, and the capsule's showing moves nothing.
+    func testDuoSpreadKeepsEqualSpaceAboveAndBelowTheText() throws {
+        // Report every size even when one fails.
+        continueAfterFailure = true
+        // The iPad stands in with an injected Duo spine.
+        for size in [UIDevice.current.userInterfaceIdiom == .pad ? 23 : 18, 14, 32] {
+            let readingPage = try launchDuoSpread(size: size, openLastChapter: true)
+            let footer = app.buttons["reader.progress"]
+            XCTAssertTrue(footer.waitForExistence(timeout: 5))
+            turnDuoSpread(toPercent: 90)
+            // The page's top: the screen's top on the Duo, below the status bar on iPad.
+            let top = readingPage.frame.minY
+            let plain = duoSpreadLines(readingPage, spreads: 3)
+            print("C17 size \(size) capsule hidden: top inset \(plain.firstTop - top) pt, "
+                + "smallest gap to the footer \(footer.frame.minY - plain.lowestBottom) pt, "
+                + "first lines \(plain.firstTops), \(footer.label)")
+            capture("duo-spread-\(size)-capsule-hidden")
+
+            showCollapsedCapsule()
+            let capsule = app.buttons["Show audio controls"]
+            XCTAssertTrue(capsule.waitForExistence(timeout: 5))
+            // The capsule draws 3 points of padding around its buttons.
+            let capsuleTop = capsule.frame.minY - 3
+            let lines = duoSpreadLines(readingPage, spreads: 3)
+            let gap = capsuleTop - lines.lowestBottom
+            print("C17 size \(size) capsule shown: top inset \(lines.firstTop - top) pt, "
+                + "smallest gap to the capsule \(gap) pt (capsule top \(capsuleTop), lowest line \(lines.lowestBottom)), "
+                + "first lines \(lines.firstTops), \(footer.label)")
+            capture("duo-spread-\(size)-capsule-shown")
+            XCTAssertEqual(lines.spreadTops.max()! - lines.spreadTops.min()!, 0, accuracy: 0.5, "First lines stay level")
+            XCTAssertEqual(lines.firstTop, plain.firstTop, accuracy: 0.5, "The capsule moves nothing")
+            // The lowest line ends at most a line above the box's bottom. The
+            // iPad stand-in draws its page below the status bar, so only the
+            // Duo, whose page starts at the screen's top, checks the rule.
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                let leftover = gap - (lines.firstTop - top)
+                XCTAssertGreaterThanOrEqual(leftover, -1, "The text box ends where its bottom gap equals its top inset")
+                XCTAssertLessThan(leftover, CGFloat(size) * 1.6, "The text box ends where its bottom gap equals its top inset")
+            }
+            app.terminate()
+        }
+    }
+
+    /// C15: the spine ribbon shows exactly while the spread has a bookmark.
+    func testDuoSpineRibbonMarksTheSpreadsBookmark() throws {
+        defer { app.terminate() }
+        let readingPage = try launchDuoSpread()
+        // The demo opens on its cover: turn to a spread with text on both leaves.
+        let middle = readingPage.frame.midX
+        let texts = readingPage.textViews.allElementsBoundByIndex.map(\.frame)
+        if !texts.contains(where: { $0.midX < middle }) || !texts.contains(where: { $0.midX > middle }) {
+            stepSpread(forward: true)
+        }
+        let bookmark = app.buttons["reader.bookmark.page"]
+        func ribbonShows() -> Bool {
+            let options = app.buttons["Reader options"]
+            if options.exists {
+                app.textViews.allElementsBoundByIndex.first(where: \.isHittable)?.tap()
+                XCTAssertTrue(options.waitForNonExistence(timeout: 5))
+            }
+            Thread.sleep(forTimeInterval: 1)
+            let shot = XCUIScreen.main.screenshot()
+            let frame = readingPage.frame
+            // The spine is midway between the two leaves' text columns.
+            let rows = readingPage.textViews.allElementsBoundByIndex.map(\.frame).filter { !$0.isEmpty }
+            let leftEdge = rows.filter { $0.midX < frame.midX }.map(\.maxX).max() ?? frame.midX
+            let rightEdge = rows.filter { $0.midX > frame.midX }.map(\.minX).min() ?? frame.midX
+            let spine = (leftEdge + rightEdge) / 2
+            // Sample the gutter below where the title bar would be.
+            let samples = stride(from: frame.minY + 70, to: frame.minY + 130, by: 6).map {
+                CGPoint(x: spine, y: $0)
+            }
+            return Self.accentPixels(in: shot, at: samples) >= samples.count / 2
+        }
+        XCTAssertFalse(ribbonShows(), "No ribbon without a bookmark")
+        capture("duo-spine-no-bookmark")
+        showControls()
+        XCTAssertTrue(bookmark.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        if bookmark.label == "Remove bookmark" { bookmark.tap() }
+        XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Bookmark this page", timeout: 5))
+        bookmark.tap()
+        XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Remove bookmark", timeout: 5))
+        capture("duo-spine-bookmark-under-title-bar")
+        XCTAssertTrue(ribbonShows(), "The bookmarked spread shows the ribbon")
+        capture("duo-spine-bookmark")
+        showControls()
+        bookmark.tap()
+        XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Bookmark this page", timeout: 5))
+        XCTAssertFalse(ribbonShows(), "Removing the last bookmark lifts the ribbon out")
+    }
+
+    /// Paper's accent ribbon is a saturated brown, unlike paper, ink or shade.
+    private static func accentPixels(in shot: XCUIScreenshot, at points: [CGPoint]) -> Int {
+        // The raw pixels keep the device's portrait orientation: draw upright.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = shot.image.scale
+        let upright = UIGraphicsImageRenderer(size: shot.image.size, format: format).image { _ in
+            shot.image.draw(in: CGRect(origin: .zero, size: shot.image.size))
+        }
+        guard let image = upright.cgImage else { return 0 }
+        let scale = CGFloat(image.width) / upright.size.width
+        var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        bytes.withUnsafeMutableBytes { buffer in
+            CGContext(
+                data: buffer.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
+                bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+        return points.filter { point in
+            let x = Int(point.x * scale), y = Int(point.y * scale)
+            guard x >= 0, y >= 0, x < image.width, y < image.height else { return false }
+            let i = (y * image.width + x) * 4
+            let (r, g, b) = (Int(bytes[i]), Int(bytes[i + 1]), Int(bytes[i + 2]))
+            return r - b > 40 && r < 200
+        }.count
+    }
+
+    private struct SpreadLines {
+        /// Each leaf's first row on the first measured spread.
+        var spreadTops: [CGFloat] = []
+        var firstTops: [CGFloat] = []
+        var lowestBottom: CGFloat = 0
+        var firstTop: CGFloat { firstTops.min() ?? 0 }
+    }
+
+    /// Text rows on both leaves over a few spreads, stepping back and then
+    /// forward again. The lowest last line marks the bottom of the text box;
+    /// a page's leftover is above it.
+    private func duoSpreadLines(_ readingPage: XCUIElement, spreads: Int) -> SpreadLines {
+        var lines = SpreadLines()
+        let viewport = readingPage.frame
+        for index in 0..<spreads {
+            if index > 0 { stepSpread(forward: false) }
+            // Hittable rows only: the pager keeps neighboring pages' views.
+            let rows = readingPage.textViews.allElementsBoundByIndex.compactMap { row -> CGRect? in
+                guard let value = row.value as? String, !value.isEmpty, row.isHittable else { return nil }
+                let frame = row.frame
+                guard !frame.isEmpty, frame.minX >= viewport.minX, frame.maxX <= viewport.maxX,
+                      frame.maxX < viewport.midX || frame.minX > viewport.midX else { return nil }
+                return frame
+            }
+            for leaf in [rows.filter { $0.midX < viewport.midX }, rows.filter { $0.midX > viewport.midX }] {
+                guard let first = leaf.map(\.minY).min(), let last = leaf.map(\.maxY).max() else { continue }
+                if index == 0 { lines.spreadTops.append(first) }
+                lines.firstTops.append(first)
+                lines.lowestBottom = max(lines.lowestBottom, last)
+            }
+        }
+        for _ in 1..<spreads { stepSpread(forward: true) }
+        XCTAssertEqual(lines.spreadTops.count, 2, "Both leaves hold text")
+        return lines
+    }
+
+    private func stepSpread(forward: Bool) {
+        // On iPad the open contents list would take the arrow keys.
+        turnDuoPage(app.otherElements["Reading page"], forward: forward)
+        Thread.sleep(forTimeInterval: 1.2)
+    }
+
+    private func turnDuoSpread(toPercent target: Int) {
+        let footer = app.buttons["reader.progress"]
+        func percent() -> Int {
+            let digits = footer.label.split(separator: " ").last { $0.hasSuffix("%") }?.dropLast() ?? "0"
+            return Int(digits) ?? 0
+        }
+        var last = -1
+        for _ in 0..<60 where percent() < target && percent() != last {
+            last = percent()
+            stepSpread(forward: true)
+        }
+        print("C17 reached \(footer.label)")
+        XCTAssertGreaterThanOrEqual(percent(), target - 10)
+    }
+
+    /// Loads the demo audio paused, then hides the controls so the
+    /// collapsed capsule shows on the right leaf.
+    private func showCollapsedCapsule() {
+        showControls()
+        let play = app.buttons["Play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        play.tap()
+        let pause = app.buttons["Pause"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 5))
+        pause.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        app.textViews.allElementsBoundByIndex.first(where: \.isHittable)?.tap()
+        XCTAssertTrue(app.buttons["Reader options"].waitForNonExistence(timeout: 5))
+    }
+
+    private func launchDuoSpread(size: Int? = nil, openLastChapter: Bool = false) throws -> XCUIElement {
         let injectSpine = UIDevice.current.userInterfaceIdiom == .pad
         XCUIDevice.shared.orientation = .landscapeLeft
-        launchReader(theme: "paper", size: injectSpine ? 23 : 18,
-                     duoPose: injectSpine ? "book" : nil, openChapter: false)
+        launchReader(theme: "paper", size: size ?? (injectSpine ? 23 : 18),
+                     duoPose: injectSpine ? "book" : nil, openChapter: openLastChapter, readAlongOff: true)
         try XCTSkipUnless(injectSpine || app.windows.firstMatch.frame.width >= 900,
                           "Requires iPhone Duo in landscape on the inner display, or an iPad")
         let readingPage = app.otherElements["Reading page"]
@@ -363,19 +555,29 @@ final class ReaderLayoutTests: XCTestCase {
 
     private func launchReader(
         theme: String, size: Int? = nil, paginated: Bool = true, narrowMargins: Bool = false,
-        duoPose: String? = nil, openChapter: Bool = true
+        duoPose: String? = nil, openChapter: Bool = true, readAlongOff: Bool = false
     ) {
         app.launchArguments = [
             "-inkandecho.reader.theme", theme,
             "-inkandecho.theme", "readingTheme",
             "-inkandecho.paginated", paginated ? "YES" : "NO"
         ]
+        // Playing the demo must not turn the page to the narration.
+        if readAlongOff { app.launchArguments += ["-inkandecho.readAlongMode", "off"] }
         if let size { app.launchArguments += ["-inkandecho.reader.size", String(size)] }
         if narrowMargins { app.launchArguments += ["-inkandecho.reader.margins", "narrow"] }
         if let duoPose { app.launchArguments += ["-debugDuoPose", duoPose] }
         app.launch()
 
         let next = app.buttons["Continue"]
+        let installedDemo = app.buttons.containing(NSPredicate(format: "label CONTAINS[c] %@", "The Selfish Giant")).firstMatch
+        if !next.waitForExistence(timeout: 3), app.buttons["library.settings"].isHittable,
+           !installedDemo.waitForExistence(timeout: 3) {
+            // Another run removed the demo: the welcome installs it again.
+            app.terminate()
+            app.launchArguments += ["-inkandecho.hasCompletedOnboarding", "NO"]
+            app.launch()
+        }
         if next.waitForExistence(timeout: 3) {
             for _ in 0..<3 { next.tap() }
             let demo = app.buttons["Try it with a demo book"]

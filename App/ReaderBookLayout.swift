@@ -118,6 +118,16 @@ struct ReaderGeometry: Sendable {
     var paragraphMenuWidth: CGFloat { min(44, max(0, (area.width - columnWidth) / 2)) }
     var availableHeight: CGFloat { max(1, area.height - audioClearance - 2 * verticalPadding - 4) }
 
+    /// The Duo spread's text box top: as far below the page top as the box's
+    /// bottom is above `bottomReference`, the collapsed capsule's top or the
+    /// footer's top, in page points. Only shifts the box: the pages stay
+    /// as measured, and the box never reaches into the reserved clearance.
+    func balancedTextTop(bottomReference: CGFloat) -> CGFloat {
+        let balanced = ((bottomReference - availableHeight) / 2).rounded()
+        let lowest = area.height - audioClearance - availableHeight
+        return min(max(verticalPadding, balanced), max(verticalPadding, lowest))
+    }
+
     static func averageCharacterWidth(in font: UIFont) -> CGFloat {
         let sample = ReaderTextMeasure.characterWidthSample
         return (sample as NSString).size(withAttributes: [.font: font]).width / CGFloat(sample.count)

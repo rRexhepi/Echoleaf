@@ -248,9 +248,14 @@ extension ReaderView {
             ) ? duoLayoutPreferences : nil,
             sidebarExpanded: layout.sidebarExpanded
         )
+        // Brief 40 C17: only the Duo spread balances the text box.
+        let balancesText = layout.spine != nil && layout.leaves != nil && paginated
         return pageSlot(layout)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+            .onChange(of: balancesText, initial: true) { _, balances in
+                if balancesDuoSpreadText != balances { balancesDuoSpreadText = balances }
+            }
             .onChange(of: slot, initial: true) { _, observed in
                 // Record each continuity slot synchronously, before a new
                 // slot can supersede it or the cancellable task below can
@@ -947,7 +952,7 @@ extension ReaderView {
             bookID: book.id, palette: readerPalette, hasAttachedAudio: book.audiobookFileURL != nil,
             reservesExpandedDeck: reservesExpandedDeck,
             canShowFloating: !seated && iosChromeHidden && attachProgress == nil && audioIsThisBook,
-            showSwitch: showSwitch, audioClearance: $readerAudioClearance,
+            showSwitch: showSwitch, audioClearance: $readerAudioClearance, capsuleHeight: $readerCapsuleHeight,
             onExpand: toggleReaderChrome, onSwitch: activateThisBookAudio
         ) {
             if seated {
@@ -1068,6 +1073,7 @@ private struct ReaderBottomOverlay<Chrome: View>: View {
     let canShowFloating: Bool
     let showSwitch: Bool
     @Binding var audioClearance: CGFloat?
+    @Binding var capsuleHeight: CGFloat?
     let onExpand: () -> Void
     let onSwitch: () -> Void
     @ViewBuilder let chrome: () -> Chrome
@@ -1082,6 +1088,11 @@ private struct ReaderBottomOverlay<Chrome: View>: View {
                     ReaderFloatingAudioControls(
                         bookID: bookID, palette: palette, isVisible: showFloating, onExpand: onExpand
                     )
+                    .onGeometryChange(for: CGFloat.self) { geometry in
+                        geometry.size.height.rounded(.up)
+                    } action: { height in
+                        capsuleHeight = height
+                    }
                     ReaderSwitchToAudiobookBar(
                         palette: palette, loadedTitle: audio.loadedTitle, immersive: true, onSwitch: onSwitch
                     )
