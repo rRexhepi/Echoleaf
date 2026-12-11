@@ -11,6 +11,8 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/gestures.dart'
     show PointerScrollEvent, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show RenderObjectWithLayoutCallbackMixin, RenderProxyBox;
 import 'package:flutter/semantics.dart' show CustomSemanticsAction, OrdinalSortKey;
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -197,10 +199,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
   String _lastObservedLoadedTitle = '';
   bool _lastObservedActivePlaying = false;
   late final AnnotationStore _annotations;
-  final _pageBookmarkLocators = ValueNotifier<List<ReaderBookmarkLocator>>(
-    const [],
-  );
-  bool _pageBookmarkRefreshScheduled = false;
 
   AudioCoordinator? get _coordinator => widget.audioCoordinator;
 
@@ -254,7 +252,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _readAlongModeOverride ?? widget.readAlongMode;
 
   void _toggleReaderChrome() {
-    if (!_chromeShown) _refreshPageBookmarkLocators();
     setState(() => _chromeShown = !_chromeShown);
   }
 
@@ -849,7 +846,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _aaButtonFocusNode.dispose();
     if (_ownsPlayer) _player.dispose();
     _annotations.dispose();
-    _pageBookmarkLocators.dispose();
     super.dispose();
   }
 
@@ -3698,6 +3694,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                     verticalFolds: bodyVerticalFolds,
                                   )
                                 : null,
+                            headerScrollRevision:
+                                showChrome && readerSettings.scroll
+                                ? _scrollState.offsetChanges
+                                : null,
                             alignBanner: _aligning && _alignStage != null
                                 ? _AlignBanner(
                                     stage: _alignStage!,
@@ -3754,33 +3754,33 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final title = _book.title.trim().isNotEmpty
         ? _book.title.trim()
         : _displayChapterLabel(_segmentIndex);
-    return ValueListenableBuilder<List<ReaderBookmarkLocator>>(
-      valueListenable: _pageBookmarkLocators,
-      builder: (_, locators, _) => ReaderHeader(
-        title: title,
-        palette: palette,
-        verticalFolds: verticalFolds,
-        onBack: () => Navigator.of(themedCtx).pop(),
-        // Pass outer `context` so ReaderTheme.system inside the Aa sheet
-        // resolves against the true app/platform brightness rather than our
-        // local reader Theme override.
-        readerSettingsFocusNode: _aaButtonFocusNode,
-        onReaderSettings: () => unawaited(
-          showReaderSettingsSheet(context).whenComplete(() {
-            if (mounted && _chromeShown) {
-              _aaButtonFocusNode.requestFocus();
-            }
-          }),
-        ),
-        onChapters: () => _openContents(themedCtx, palette),
-        onOverflow: () => _showOverflowMenu(themedCtx, palette),
-        pageBookmarked: _annotations.items.any(
-          (a) => bookmarkCountsOnPage(a, locators),
-        ),
-        onPageBookmark: locators.isEmpty || !_annotations.isLoaded
-            ? null
-            : () => unawaited(_togglePageBookmark()),
-      ),
+    return LayoutBuilder(
+      builder: (_, _) {
+        final bookmarkState = _bookmarkHeaderState();
+        return ReaderHeader(
+          title: title,
+          palette: palette,
+          verticalFolds: verticalFolds,
+          onBack: () => Navigator.of(themedCtx).pop(),
+          // Pass outer `context` so ReaderTheme.system inside the Aa sheet
+          // resolves against the true app/platform brightness rather than our
+          // local reader Theme override.
+          readerSettingsFocusNode: _aaButtonFocusNode,
+          onReaderSettings: () => unawaited(
+            showReaderSettingsSheet(context).whenComplete(() {
+              if (mounted && _chromeShown) {
+                _aaButtonFocusNode.requestFocus();
+              }
+            }),
+          ),
+          onChapters: () => _openContents(themedCtx, palette),
+          onOverflow: () => _showOverflowMenu(themedCtx, palette),
+          pageBookmarked: bookmarkState.filled,
+          onPageBookmark: bookmarkState.enabled
+              ? () => unawaited(_togglePageBookmark())
+              : null,
+        );
+      },
     );
   }
 
@@ -4092,18 +4092,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final palette = settings.resolvePalette(
       MediaQuery.platformBrightnessOf(context),
     );
-    return LayoutBuilder(
+    return _ReaderPageLayout(
       builder: (pageCtx, constraints) {
         if (constraints.maxWidth <= 0 || constraints.maxHeight <= 0) {
           return const SizedBox.shrink();
         }
-        assert(
-          constraints is ReaderPageSlotConstraints,
-          'ReaderScreen._readerPageView must receive ReaderPageSlotConstraints directly from ReaderShell',
-        );
-        final bottomReservedInset = constraints is ReaderPageSlotConstraints
-            ? constraints.bottomReservedInset
-            : 0.0;
+        final bottomReservedInset = constraints.bottomReservedInset;
         final screenSize = MediaQuery.sizeOf(pageCtx);
         final isMobilePlatform =
             isMobileTargetPlatform(Theme.of(pageCtx).platform);
@@ -4121,7 +4115,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
           hasWindowFolds: hasWindowFolds,
         );
         final activeSpread = _spreadMode;
-        _schedulePageBookmarkRefresh();
         final Widget readingBody = settings.scroll && _activeMetrics != null
             ? _buildReaderScrollSurface(pageCtx, palette, _activeMetrics!)
             : Listener(

@@ -897,9 +897,10 @@ void main() {
         final aaIndex = traversal.indexWhere(
           (node) => node.label == 'Reading settings',
         );
-        expect(aaIndex, greaterThan(0));
+        expect(aaIndex, greaterThanOrEqualTo(2));
         expect(aaIndex, lessThan(traversal.length - 1));
-        expect(traversal[aaIndex - 1].label, 'The Selfish Giant');
+        expect(traversal[aaIndex - 2].label, 'The Selfish Giant');
+        expect(traversal[aaIndex - 1].label, 'Bookmark this page');
         expect(traversal[aaIndex + 1].label, 'Contents');
 
         tester.semantics.tap(paragraph);
@@ -961,11 +962,23 @@ void main() {
       expect(
         tester.semantics.simulatedAccessibilityTraversal(),
         containsAllInOrder([
+          tester.getSemantics(find.byTooltip('Bookmark this page')),
+          tester.getSemantics(find.byTooltip('Reading settings')),
           tester.getSemantics(find.byTooltip('Contents')),
           tester.getSemantics(more),
           pageText,
         ]),
       );
+      final centers = [
+        for (final label in [
+          'Bookmark this page',
+          'Reading settings',
+          'Contents',
+          'More options',
+        ])
+          tester.getCenter(find.byTooltip(label)).dx,
+      ];
+      expect(centers, orderedEquals([...centers]..sort()));
     });
 
     testWidgets('each paragraph is one traversal stop with its custom actions', (

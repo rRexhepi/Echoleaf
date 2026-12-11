@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' show SemanticsAction;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/annotations/annotation_store.dart';
@@ -91,6 +92,7 @@ Future<AnnotationStore> _openReader(
     twoPages: ReaderTwoPagesMode.never,
   ),
   int? wordsPerPage,
+  PageTurnMode turnMode = PageTurnMode.none,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -139,7 +141,7 @@ Future<AnnotationStore> _openReader(
         player: player,
         annotationStore: annotations,
         wordsPerPageOverride: wordsPerPage,
-        pageTurnMode: PageTurnMode.none,
+        pageTurnMode: turnMode,
       ),
     ),
   );
@@ -291,7 +293,7 @@ void main() {
     await tester.pumpAndSettle();
     final controller = tester.widget<CurlPageView>(pager).controller;
     await controller.animateToPage(1, fromUser: true);
-    await tester.pumpAndSettle();
+    await tester.pump();
     expect(add, findsOneWidget);
     await pickReaderChapter(tester, 0);
     expect(remove, findsOneWidget);
@@ -308,6 +310,62 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     semantics.dispose();
   });
+
+  for (final mode in PageTurnMode.values) {
+    testWidgets('bar ignores taps during a ${mode.name} drag', (tester) async {
+      final annotations = await _openReader(
+        tester,
+        segments: _chapters,
+        turnMode: mode,
+      );
+      final pager = find.byType(CurlPageView);
+      await _showChrome(tester, pager);
+      final rect = tester.getRect(pager);
+      final drag = await tester.startGesture(
+        rect.topRight + const Offset(-20, 8),
+      );
+      await drag.moveBy(Offset(-rect.width * .75, 0));
+      await tester.pump();
+      final controller = tester.widget<CurlPageView>(pager).controller;
+      expect(controller.isTurning, isTrue);
+      await tester.tap(find.byTooltip('Bookmark this page'));
+      expect(annotations.items, isEmpty);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(controller.page, 1);
+      expect(controller.isTurning, isFalse);
+
+      await tester.tap(find.byTooltip('Bookmark this page'));
+      expect(annotations.items.single.segmentId, 'second');
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final mode in [PageTurnMode.curl, PageTurnMode.slide]) {
+    testWidgets('bar ignores taps while a keyboard ${mode.name} turn lands', (
+      tester,
+    ) async {
+      final annotations = await _openReader(
+        tester,
+        segments: _chapters,
+        turnMode: mode,
+        initialAnnotations: [_annotation('original', 'first')],
+      );
+      final pager = find.byType(CurlPageView);
+      await _showChrome(tester, pager);
+      final controller = tester.widget<CurlPageView>(pager).controller;
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(controller.page, 0);
+      expect(controller.isTurning, isTrue);
+      await tester.tap(find.byTooltip('Remove bookmark'));
+      expect(annotations.items.single.id, 'original');
+      await tester.pumpAndSettle();
+      expect(controller.page, 1);
+      expect(find.byTooltip('Bookmark this page'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets(
     'reopening the bar shows the new page bookmark on the first frame',
@@ -410,10 +468,13 @@ void main() {
     await tester.scrollUntilVisible(second, 180, scrollable: scrollable);
     await tester.pumpAndSettle();
     final viewportTop = tester.getTopLeft(scrollView).dy;
-    position.jumpTo(
-      position.pixels + tester.getTopLeft(second).dy - viewportTop - 80,
-    );
+    final secondOffset =
+        position.pixels + tester.getTopLeft(second).dy - viewportTop - 80;
+    position.jumpTo(200);
     await tester.pumpAndSettle();
+    expect(find.byTooltip('Remove bookmark'), findsOneWidget);
+    position.jumpTo(secondOffset);
+    await tester.pump();
     expect(tester.getTopLeft(second).dy, closeTo(viewportTop + 80, 1));
     expect(find.byTooltip('Bookmark this page'), findsOneWidget);
     await tester.tap(find.byTooltip('Bookmark this page'));

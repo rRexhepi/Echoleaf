@@ -3,7 +3,7 @@ part of 'reader_screen.dart';
 /// Immersive top chrome strip shown when reader bars are visible.
 ///
 /// Unified across mobile and desktop per Brief 21: Back, book/chapter title,
-/// `Aa` reading settings, Contents, bookmark, and overflow menu preserving existing
+/// bookmark, `Aa` reading settings, Contents, and overflow menu preserving existing
 /// annotations/audio/sync actions. Uses the system UI font (never the reading
 /// typeface) and explicit [ReaderPalette] tokens.
 class ReaderHeader extends StatelessWidget {
@@ -106,10 +106,6 @@ class ReaderHeader extends StatelessWidget {
             child: const Icon(Icons.more_horiz, size: 20),
           );
           final actions = [
-            aaBtn,
-            SizedBox(width: gap),
-            contentsBtn,
-            SizedBox(width: gap),
             if (pageBookmarked case final bool filled) ...[
               _HeaderActionBtn(
                 tooltip: filled ? 'Remove bookmark' : 'Bookmark this page',
@@ -124,6 +120,10 @@ class ReaderHeader extends StatelessWidget {
               ),
               SizedBox(width: gap),
             ],
+            aaBtn,
+            SizedBox(width: gap),
+            contentsBtn,
+            SizedBox(width: gap),
             moreBtn,
           ];
 

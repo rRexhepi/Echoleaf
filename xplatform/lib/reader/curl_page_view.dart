@@ -119,6 +119,9 @@ class CurlPageController extends ChangeNotifier {
   bool get hasClients => _attached != null;
   bool get isUserInteracting => _attached?._isUserInteracting ?? false;
 
+  /// Whether a drag or animated turn is still moving the displayed leaves.
+  bool get isTurning => _attached?._isTurning ?? false;
+
   /// Logical current page, or the committed destination of an in-flight turn.
   /// Keyboard and rapid-turn callers can step from this index so consecutive
   /// turns chain smoothly instead of re-targeting the same page.
@@ -296,6 +299,8 @@ class _CurlPageViewState extends State<CurlPageView>
 
   bool get _isUserInteracting =>
       _isDragging || _userTurnAnimating || _dragLocked;
+
+  bool get _isTurning => _isUserInteracting || _isProgrammatic;
 
   int get _effectiveCurrentPage =>
       (_commitPending && _targetPage != null) ? _targetPage! : _currentPage;

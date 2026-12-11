@@ -5,21 +5,12 @@ String get _paragraphMenuHint => isDesktop
     : 'Press and hold a paragraph';
 
 extension _ReaderPageBookmarks on _ReaderScreenState {
-  void _schedulePageBookmarkRefresh() {
-    if (!_chromeShown || _pageBookmarkRefreshScheduled) return;
-    _pageBookmarkRefreshScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _pageBookmarkRefreshScheduled = false;
-      if (!mounted || !_chromeShown) return;
-      _refreshPageBookmarkLocators();
-    });
-  }
-
-  void _refreshPageBookmarkLocators() {
+  ({bool filled, bool enabled}) _bookmarkHeaderState() {
     final locators = _visibleBookmarkLocators();
-    if (!listEquals(locators, _pageBookmarkLocators.value)) {
-      _pageBookmarkLocators.value = locators;
-    }
+    return (
+      filled: _annotations.items.any((a) => bookmarkCountsOnPage(a, locators)),
+      enabled: locators.isNotEmpty && _annotations.isLoaded,
+    );
   }
 
   List<ReaderBookmarkLocator> _visibleBookmarkLocators() {
@@ -97,6 +88,7 @@ extension _ReaderPageBookmarks on _ReaderScreenState {
   }
 
   Future<void> _togglePageBookmark() async {
+    if (!_scrollMode && _pageController.isTurning) return;
     final locators = _visibleBookmarkLocators();
     if (locators.isEmpty || !_annotations.isLoaded) return;
     bool counts(Annotation annotation) =>
