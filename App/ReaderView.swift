@@ -61,7 +61,7 @@ struct ReaderView: View {
     @State private var syncBackupShare: SyncBackupShare?
     #else
     @State private var showSyncBackupExporter = false
-    @State private var syncBackupDocument: SyncBackupDocument?
+    @State private var syncBackupDocument: LibraryBackupDocument?
     #endif
     /// One-shot alert when a SwiftData save fails. Annotation and progress
     /// writes used `try?` — a persistent failure (disk full beside multi-GB
@@ -3210,7 +3210,7 @@ extension ReaderView {
             isPresented: $showSyncBackupExporter,
             document: syncBackupDocument,
             contentTypes: [.json],
-            defaultFilename: SyncBackup.fileName(for: book.title)
+            defaultFilename: syncBackupDocument?.fileName
         ) { @Sendable result in
             Task { @MainActor in
                 syncBackupDocument = nil
@@ -3238,12 +3238,12 @@ extension ReaderView {
                 syncBackupWorkingMessage = nil
             }
             do {
-                let service = AlignmentService(modelContext: modelContext)
-                let data = try await service.exportSyncBackup(for: book, input: input)
+                let data = try await SyncBackupExporter.data(for: book, input: input)
+                let fileName = SyncBackup.fileName(for: book.title)
                 #if os(iOS) && !targetEnvironment(macCatalyst)
-                syncBackupShare = try await SyncBackupShare.prepare(data, fileName: SyncBackup.fileName(for: book.title))
+                syncBackupShare = try await SyncBackupShare.prepare(data, fileName: fileName)
                 #else
-                syncBackupDocument = SyncBackupDocument(data: data)
+                syncBackupDocument = LibraryBackupDocument(data: data, fileName: fileName)
                 showSyncBackupExporter = true
                 #endif
             } catch {
@@ -3349,22 +3349,6 @@ private struct SyncBackupShareSheet: UIViewControllerRepresentable {
 
     static func dismantleUIViewController(_ controller: UIActivityViewController, coordinator: URL) {
         try? FileManager.default.removeItem(at: coordinator.deletingLastPathComponent())
-    }
-}
-#else
-private struct SyncBackupDocument: FileDocument {
-    static let readableContentTypes: [UTType] = [.json]
-    let data: Data
-
-    init(data: Data) { self.data = data }
-
-    init(configuration: ReadConfiguration) throws {
-        guard let contents = configuration.file.regularFileContents else { throw AlignmentServiceError.invalidBackup }
-        data = contents
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
     }
 }
 #endif
