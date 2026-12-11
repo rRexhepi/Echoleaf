@@ -921,7 +921,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         key: ValueKey(('reader-scroll-cover', _book.segments[segIdx].id)),
         controller: _scrollState.controller,
         physics: const ClampingScrollPhysics(),
-        child: ConstrainedBox(
+        child: _withRoomForOverlaidControls(ConstrainedBox(
           constraints: BoxConstraints(minHeight: viewportHeight),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -948,10 +948,24 @@ extension _ReaderScreenScroll on _ReaderScreenState {
               ),
             ],
           ),
-        ),
+        )),
       ),
     );
   }
+
+  /// [child], then as much room as the audio controls drawn over the page
+  /// bottom take, so the reader can scroll the end of the text out from
+  /// under them. Nothing above moves when they show or hide (brief 40 C1).
+  Widget _withRoomForOverlaidControls(Widget child) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      child,
+      ValueListenableBuilder<double>(
+        valueListenable: _overlayInsets.bottomListenable,
+        builder: (_, height, _) => SizedBox(height: height),
+      ),
+    ],
+  );
 
   Widget _buildContinuousChapterScrollView(
     BuildContext context, {
@@ -1000,14 +1014,16 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         );
       }
       if (linearIdx == segData.footerItemIndex) {
-        return _buildScrollChapterNavFooter(
-          ctx,
-          segIdx: segIdx,
-          palette: palette,
-          leftPadding: leftPadding,
-          rightPadding: rightPadding,
-          viewportHeight: viewportHeight,
-          bottomReservedInset: metrics.bottomReservedInset,
+        return _withRoomForOverlaidControls(
+          _buildScrollChapterNavFooter(
+            ctx,
+            segIdx: segIdx,
+            palette: palette,
+            leftPadding: leftPadding,
+            rightPadding: rightPadding,
+            viewportHeight: viewportHeight,
+            bottomReservedInset: metrics.bottomReservedInset,
+          ),
         );
       }
       final bodyIdx = linearIdx - segData.bodyBaseIndex;

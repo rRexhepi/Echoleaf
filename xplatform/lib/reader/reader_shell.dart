@@ -125,6 +125,32 @@ class _RenderReaderPageLayout extends RenderProxyBox
   }
 }
 
+/// How much of the page the overlaid header and audio controls cover, as
+/// the last layout measured them (brief 40 C1). The scroll page rule leaves
+/// covered text out, and scroll content keeps room at its end so nothing
+/// stays under the controls.
+class ReaderOverlayInsets {
+  /// The header over the page top.
+  double top = 0.0;
+
+  /// The audio controls over the page bottom.
+  double bottom = 0.0;
+
+  /// [bottom], published after the frame that measured it.
+  final ValueNotifier<double> bottomListenable = ValueNotifier<double>(0.0);
+
+  void report({required double top, required double bottom}) {
+    this.top = top;
+    if (this.bottom == bottom) return;
+    this.bottom = bottom;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      bottomListenable.value = this.bottom;
+    });
+  }
+
+  void dispose() => bottomListenable.dispose();
+}
+
 enum _ReaderPageSlotId {
   header,
   alignBanner,
@@ -168,12 +194,16 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
   /// The tallest the overlaid audio controls may be.
   final double maxAudioBarHeight;
 
+  /// Receives what the header and audio controls cover.
+  final ReaderOverlayInsets? overlayInsets;
+
   _ReaderPageSlotDelegate({
     required this.verticalFolds,
     required this.headerHeight,
     required this.header,
     required this.headerScrollRevision,
     required this.maxAudioBarHeight,
+    this.overlayInsets,
   }) : super(relayout: headerScrollRevision);
 
   FoldFreeSpan? _preferredFloatingPane(double maxWidth) {
@@ -305,6 +335,32 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
       positionChild(_ReaderPageSlotId.pageView, Offset(0, pageTop));
     }
 
+    var overlayBottom = 0.0;
+    if (hasChild(_ReaderPageSlotId.audioBar)) {
+      // Over the bottom of the page, just above the progress footer, as the
+      // Apple reader's controls deck. Laid out before the header, whose
+      // bookmark state reads its height.
+      final barSize = layoutChild(
+        _ReaderPageSlotId.audioBar,
+        BoxConstraints(
+          minWidth: maxWidth,
+          maxWidth: maxWidth,
+          maxHeight: math.max(0.0, math.min(maxAudioBarHeight, pageAreaHeight)),
+        ),
+      );
+      positionChild(
+        _ReaderPageSlotId.audioBar,
+        Offset(0.0, pageTop + pageAreaHeight - barSize.height),
+      );
+      overlayBottom = barSize.height;
+    }
+    overlayInsets?.report(
+      top: hasChild(_ReaderPageSlotId.header)
+          ? math.max(0.0, headerHeight - pageTop)
+          : 0.0,
+      bottom: overlayBottom,
+    );
+
     if (hasChild(_ReaderPageSlotId.header)) {
       // The header has a fixed height, so the page can lay out first and
       // supply the bookmark state for the same frame as the page text.
@@ -341,22 +397,6 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
       );
     }
 
-    if (hasChild(_ReaderPageSlotId.audioBar)) {
-      // Over the bottom of the page, just above the progress footer, as the
-      // Apple reader's controls deck.
-      final barSize = layoutChild(
-        _ReaderPageSlotId.audioBar,
-        BoxConstraints(
-          minWidth: maxWidth,
-          maxWidth: maxWidth,
-          maxHeight: math.max(0.0, math.min(maxAudioBarHeight, pageAreaHeight)),
-        ),
-      );
-      positionChild(
-        _ReaderPageSlotId.audioBar,
-        Offset(0.0, pageTop + pageAreaHeight - barSize.height),
-      );
-    }
   }
 
   @override
@@ -423,6 +463,9 @@ class ReaderShell extends StatelessWidget {
 
   /// The one-time "Tap the middle of the page…" hint (C1).
   final Widget? controlsHint;
+
+  /// Receives what the overlaid header and audio controls cover.
+  final ReaderOverlayInsets? overlayInsets;
   final Color? dividerColor;
 
   const ReaderShell({
@@ -447,6 +490,7 @@ class ReaderShell extends StatelessWidget {
     this.floatingAudio,
     this.floatingAudioReservation,
     this.controlsHint,
+    this.overlayInsets,
     this.dividerColor,
   });
 
@@ -630,6 +674,7 @@ class ReaderShell extends StatelessWidget {
                           header: header,
                           headerScrollRevision: headerScrollRevision,
                           maxAudioBarHeight: maxAudioHeight,
+                          overlayInsets: overlayInsets,
                         ),
                         // Paint order: the page first, the controls over it.
                         children: [

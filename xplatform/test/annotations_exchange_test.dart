@@ -61,9 +61,6 @@ String _canonicalPrettyJson(Map<String, dynamic> value) =>
     '${const JsonEncoder.withIndent('  ').convert(_sortKeys(value))}\n';
 
 void main() {
-  // Written for the reader's immersive start before brief 40 C1.
-  setUp(() => ReaderScreen.debugOpenImmersive = true);
-  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUpAll(() async {
@@ -1040,6 +1037,8 @@ void main() {
           MaterialApp(
             theme: buildTheme(Brightness.light),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: store.latestBook(book),
               annotationStore: annStore,

@@ -140,6 +140,12 @@ class ReaderScreen extends StatefulWidget {
   @visibleForTesting
   final String? appVersionOverride;
 
+  /// Opens the reader the way it opened before brief 40 C1: controls
+  /// hidden, no automatic hide and no hint. Only for tests written for
+  /// that start.
+  @visibleForTesting
+  final bool openImmersive;
+
   const ReaderScreen({
     super.key,
     required this.store,
@@ -162,12 +168,8 @@ class ReaderScreen extends StatefulWidget {
     this.exportFileOverride,
     this.pickFileOverride,
     this.appVersionOverride,
+    this.openImmersive = false,
   });
-
-  /// Opens readers the way they opened before brief 40 C1: controls hidden,
-  /// no automatic hide and no hint. Only for tests written for that start.
-  @visibleForTesting
-  static bool debugOpenImmersive = false;
 
   @override
   State<ReaderScreen> createState() => _ReaderScreenState();
@@ -273,12 +275,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // The controls show when a book opens and hide by themselves once: on the
   // first page turn of any kind, or after a quarter screen of scrolling
   // (brief 40 C1, Apple's `ReaderChromeAutoHide`).
-  bool _chromeShown = !ReaderScreen.debugOpenImmersive;
-  bool _chromeAutoHidden = ReaderScreen.debugOpenImmersive;
+  late bool _chromeShown = !widget.openImmersive;
+  late bool _chromeAutoHidden = widget.openImmersive;
 
   // Brief 40 C9: while a sync restore decides the place, nothing turns the
   // page to the narrated word (`restore-place.md` 4.4).
   bool _restoreFollowHold = false;
+
+  final _overlayInsets = ReaderOverlayInsets();
   bool _controlsHintShowing = false;
   String get _chromeTapHint => _chromeShown ? 'hide controls' : 'show controls';
   ReadAlongMode? _readAlongModeOverride;
@@ -295,7 +299,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   /// The device's first book open shows the middle-tap hint, once.
   Future<void> _maybeShowControlsHint() async {
-    if (ReaderScreen.debugOpenImmersive) return;
+    if (widget.openImmersive) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.getBool(kReaderControlsHintShownPref) == true) return;
@@ -906,6 +910,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _pageController.dispose();
     _scrollState.dispose();
     _aaButtonFocusNode.dispose();
+    _overlayInsets.dispose();
     if (_ownsPlayer) _player.dispose();
     _annotations.dispose();
     super.dispose();
@@ -4210,6 +4215,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                       ? _buildFloatingSwitchAudio(palette)
                                       : _buildFloatingAudio(palette))
                                 : null,
+                            overlayInsets: _overlayInsets,
                             controlsHint: _controlsHintShowing
                                 ? _ReaderControlsHint(palette: palette)
                                 : null,

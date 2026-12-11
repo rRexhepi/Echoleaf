@@ -18,9 +18,6 @@ import 'package:ink_and_echo/theme.dart';
 import 'reader_test_support.dart';
 
 void main() {
-  // Written for the reader's immersive start before brief 40 C1.
-  setUp(() => ReaderScreen.debugOpenImmersive = true);
-  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory directory;
   late LibraryStore store;
@@ -59,6 +56,8 @@ void main() {
         child: MaterialApp(
           theme: buildTheme(Brightness.light).copyWith(platform: platform),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book ?? _bookAt(wordIndex),
             pageTurnMode: PageTurnMode.none,

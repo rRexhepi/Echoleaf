@@ -282,9 +282,6 @@ Future<void> _tapPageSurface(WidgetTester tester) async {
 }
 
 void main() {
-  // Written for the reader's immersive start before brief 40 C1.
-  setUp(() => ReaderScreen.debugOpenImmersive = true);
-  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   tearDown(() {
     activeReaderSettings.value = const ReaderSettings();
     activeReadAlongMode.value = ReadAlongMode.sentence;
@@ -521,6 +518,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             audioCoordinator: coordinator,
@@ -1230,6 +1229,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             audioCoordinator: coordinator,
@@ -1371,6 +1372,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store1,
             book: book1,
             audioCoordinator: coordinator1,
@@ -1452,6 +1455,8 @@ void main() {
           child: MaterialApp(
             theme: buildTheme(Brightness.light),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store2,
               book: book2,
               audioCoordinator: coordinator2,
@@ -1535,6 +1540,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             audioCoordinator: coordinator,
@@ -1622,6 +1629,8 @@ void main() {
       navKey.currentState!.push<void>(
         MaterialPageRoute<void>(
           builder: (_) => ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             audioCoordinator: coordinator,

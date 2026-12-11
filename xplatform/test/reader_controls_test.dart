@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
+import 'package:ink_and_echo/annotations/annotation_types.dart';
 import 'package:ink_and_echo/reader/curl_page_view.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart';
@@ -219,6 +220,106 @@ void main() {
     await tester.tap(find.byTooltip('Bookmark this page'));
     await tester.pumpAndSettle();
     expect(hosted.annotations.items.single.paragraphIndex, 6);
+  });
+
+  for (final withAudio in [false, true]) {
+    testWidgets('in scroll mode, text under the audio controls is not on the '
+        'page (${withAudio ? 'with' : 'without'} an audiobook)', (
+      tester,
+    ) async {
+      final long = List.filled(40, 'word').join(' ');
+      final hosted = await openHostedReader(
+        tester,
+        segments: [
+          TextSegment(
+            id: 'one',
+            title: 'Chapter 1',
+            text: [
+              for (var i = 0; i < 30; i++) i == 12 ? 'Short marked line.' : long,
+            ].join('\n\n'),
+          ),
+        ],
+        settings: const ReaderSettings(
+          twoPages: ReaderTwoPagesMode.never,
+          scroll: true,
+        ),
+        player: withAudio ? await _audioPlayer(tester) : null,
+        audioPath: withAudio ? '/books/host/audiobook.m4a' : null,
+        initialAnnotations: [
+          Annotation(
+            id: 'marked',
+            segmentId: 'one',
+            paragraphIndex: 12,
+            kind: AnnotationKind.bookmark,
+            quote: 'Short marked line.',
+            createdAt: DateTime.utc(2026),
+          ),
+        ],
+      );
+      final controller = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!;
+      final marked = find.byWidgetPredicate(
+        (widget) =>
+            widget is SelectableText &&
+            (widget.textSpan?.toPlainText() ?? '').contains('Short marked'),
+      );
+      for (var step = 0; step < 40 && marked.evaluate().isEmpty; step++) {
+        controller.jumpTo(controller.offset + 300);
+        await tester.pumpAndSettle();
+      }
+      if (!_controlsShow()) await _tapMiddle(tester);
+      final bar = tester.getRect(find.byType(ReaderAudioBar));
+      // Put the short paragraph fully under the audio controls.
+      controller.jumpTo(
+        controller.offset + tester.getRect(marked).top - bar.top - 4,
+      );
+      await tester.pumpAndSettle();
+      if (!_controlsShow()) await _tapMiddle(tester);
+      expect(tester.getRect(marked).top, greaterThan(bar.top));
+      expect(tester.getRect(marked).bottom, lessThan(bar.bottom));
+      expect(find.byTooltip('Bookmark this page'), findsOneWidget);
+      expect(find.byTooltip('Remove bookmark'), findsNothing);
+      expect(hosted.annotations.items, hasLength(1));
+    });
+  }
+
+  testWidgets('in scroll mode the end of a chapter scrolls out from under '
+      'the audio controls', (tester) async {
+    await openHostedReader(
+      tester,
+      segments: [
+        ..._book(paragraphs: 30),
+        const TextSegment(id: 'two', title: 'Chapter 2', text: 'Next words.'),
+      ],
+      size: const Size(412, 560),
+      settings: const ReaderSettings(
+        twoPages: ReaderTwoPagesMode.never,
+        scroll: true,
+      ),
+      player: await _audioPlayer(tester),
+      audioPath: '/books/host/audiobook.m4a',
+    );
+    final controller = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    final next = find.byKey(const ValueKey('scroll-next-chapter'));
+    for (var step = 0; step < 60; step++) {
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      if (next.evaluate().isNotEmpty &&
+          controller.offset >= controller.position.maxScrollExtent) {
+        break;
+      }
+    }
+    if (!_controlsShow()) await _tapMiddle(tester);
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    if (!_controlsShow()) await _tapMiddle(tester);
+    expect(
+      tester.getRect(next).bottom,
+      lessThanOrEqualTo(tester.getRect(find.byType(ReaderAudioBar)).top),
+    );
   });
 
   group('the one automatic hide', () {

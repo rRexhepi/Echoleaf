@@ -325,9 +325,6 @@ List<({ReadAlongLayerPainter word, ReadAlongLayerPainter sentence})>
 }
 
 void main() {
-  // Written for the reader's immersive start before brief 40 C1.
-  setUp(() => ReaderScreen.debugOpenImmersive = true);
-  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadReaderTestFonts);
   late Directory tempDir;
@@ -404,6 +401,8 @@ void main() {
       modelIdentifier: 'test',
     );
     await tester.pumpWidget(wrapReader(ReaderScreen(
+      // Written for the immersive start before brief 40 C1.
+      openImmersive: true,
       store: store,
       book: makeBook(segments),
       player: player,
@@ -432,6 +431,8 @@ void main() {
     final alignment = _buildAnchoredAlignment(segments);
 
     final screen = ReaderScreen(
+      // Written for the immersive start before brief 40 C1.
+      openImmersive: true,
       store: store,
       book: book,
       player: player,
@@ -475,6 +476,8 @@ void main() {
     // Light theme word mode.
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -499,6 +502,8 @@ void main() {
     activeReaderSettings.value = const ReaderSettings(theme: ReaderTheme.dark);
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -517,6 +522,8 @@ void main() {
     // Switch to off -> highlight clears immediately.
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -549,6 +556,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -599,6 +608,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -674,6 +685,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -754,6 +767,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -818,6 +833,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -906,6 +923,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -951,6 +970,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -1025,6 +1046,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -1126,6 +1149,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -1190,6 +1215,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -1256,6 +1283,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -1323,6 +1352,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -1375,6 +1406,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -1445,6 +1478,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -1558,6 +1593,8 @@ void main() {
           child: DefaultTextHeightBehavior(
             textHeightBehavior: customHeightBehavior,
             child: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -1636,6 +1673,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,
@@ -1672,6 +1711,8 @@ void main() {
 
     await tester.pumpWidget(wrapReader(
       ReaderScreen(
+        // Written for the immersive start before brief 40 C1.
+        openImmersive: true,
         store: store,
         book: book,
         player: player,

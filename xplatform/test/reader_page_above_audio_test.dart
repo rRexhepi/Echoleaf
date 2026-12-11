@@ -288,9 +288,6 @@ String _allVisibleText(WidgetTester tester) => tester
     .join('\n');
 
 void main() {
-  // Written for the reader's immersive start before brief 40 C1.
-  setUp(() => ReaderScreen.debugOpenImmersive = true);
-  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUpAll(loadReaderTestFonts);
@@ -358,6 +355,8 @@ void main() {
                   child: child!,
                 ),
                 home: ReaderScreen(
+                  // Written for the immersive start before brief 40 C1.
+                  openImmersive: true,
                   store: store,
                   book: book,
                   player: player,
@@ -465,6 +464,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             key: const ValueKey('with-audio'),
             store: store,
             book: withAudio,
@@ -497,6 +498,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             key: const ValueKey('no-audio'),
             store: store,
             book: noAudio,
@@ -557,6 +560,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             player: player,
@@ -677,6 +682,8 @@ void main() {
               child: child!,
             ),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: bookB,
               audioCoordinator: coordinator,
@@ -787,6 +794,8 @@ void main() {
               child: child!,
             ),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -952,6 +961,8 @@ void main() {
               child: child!,
             ),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -1107,6 +1118,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             player: player,
@@ -1230,6 +1243,8 @@ void main() {
               child: child!,
             ),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -1309,6 +1324,8 @@ void main() {
         await tester.pumpWidget(
           wrap(
             ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               key: ValueKey('no-audio-$scale'),
               store: store,
               book: noAudio,
@@ -1329,6 +1346,8 @@ void main() {
         await tester.pumpWidget(
           wrap(
             ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               key: ValueKey('with-audio-$scale'),
               store: store,
               book: withAudio,
@@ -1387,6 +1406,8 @@ void main() {
                 child: child!,
               ),
               home: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 store: store,
                 book: book,
                 player: player,
@@ -1462,6 +1483,8 @@ void main() {
             child: child!,
           ),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             player: player,
@@ -1554,6 +1577,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: bookB,
             audioCoordinator: coordinator,

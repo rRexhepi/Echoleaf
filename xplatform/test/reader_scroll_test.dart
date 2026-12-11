@@ -322,9 +322,6 @@ Future<void> _openParagraphMenuAt(WidgetTester tester, Finder target) async {
 }
 
 void main() {
-  // Written for the reader's immersive start before brief 40 C1.
-  setUp(() => ReaderScreen.debugOpenImmersive = true);
-  tearDown(() => ReaderScreen.debugOpenImmersive = false);
   tearDown(() {
     activeReaderSettings.value = const ReaderSettings();
   });
@@ -402,8 +399,25 @@ void main() {
         findsNothing,
       );
 
-      // Advance from cover to chapter 1 via scroll footer button.
-      await tester.tap(find.byKey(const ValueKey('scroll-next-chapter')));
+      // The audio controls are drawn over the page bottom while they show
+      // (brief 40 C1): scroll the footer out from under them, then advance
+      // from cover to chapter 1 via its button.
+      final nextChapter = find.byKey(const ValueKey('scroll-next-chapter'));
+      final controls = find.text('No audiobook attached');
+      expect(
+        tester.getRect(nextChapter).overlaps(tester.getRect(controls)),
+        isTrue,
+      );
+      // A short scroll brings it out, under a quarter screen so the controls
+      // stay.
+      await tester.drag(coverSurface, const Offset(0, -120));
+      await tester.pumpAndSettle();
+      expect(controls, findsOneWidget);
+      expect(
+        tester.getRect(nextChapter).bottom,
+        lessThan(tester.getRect(controls).top),
+      );
+      await tester.tap(nextChapter);
       await tester.pumpAndSettle();
 
       expect(find.byType(CustomScrollView), findsOneWidget);
@@ -445,7 +459,14 @@ void main() {
 
       // Bookmark icon renders on paragraph 3 and annotations.json records exact
       // segment-local source paragraphIndex == 3 (unshifted by skipped heading).
-      expect(find.byIcon(Icons.bookmark), findsOneWidget);
+      // The paragraph's mark, not the header's filled button.
+      expect(
+        find.descendant(
+          of: find.byType(CustomScrollView),
+          matching: find.byIcon(Icons.bookmark),
+        ),
+        findsOneWidget,
+      );
       expect(savedJson, contains('"segmentId":"ch01_split_000"'));
       expect(savedJson, contains('"paragraphIndex":3'));
 
