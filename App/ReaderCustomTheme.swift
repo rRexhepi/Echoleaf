@@ -106,7 +106,7 @@ struct ReaderCustomTheme: Equatable {
 
     private static func channel(_ rgb: UInt32, at shift: Int) -> UInt32 { (rgb >> shift) & 0xFF }
 
-    private static func luminance(_ rgb: UInt32) -> Double {
+    static func luminance(_ rgb: UInt32) -> Double {
         let linear = [16, 8, 0].map { shift in
             let value = Double(channel(rgb, at: shift)) / 255
             return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
@@ -114,28 +114,29 @@ struct ReaderCustomTheme: Equatable {
         return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
     }
 
-    private static func contrast(_ first: UInt32, _ second: UInt32) -> Double {
+    static func contrast(_ first: UInt32, _ second: UInt32) -> Double {
         let a = luminance(first)
         let b = luminance(second)
         return (max(a, b) + 0.05) / (min(a, b) + 0.05)
     }
 
-    private static func bestInk(against background: UInt32) -> UInt32 {
+    static func bestInk(against background: UInt32) -> UInt32 {
         contrast(0x000000, background) >= contrast(0xFFFFFF, background) ? 0x000000 : 0xFFFFFF
     }
 
-    private static func mix(_ first: UInt32, _ second: UInt32, by percent: UInt32) -> UInt32 {
+    static func mix(_ first: UInt32, _ second: UInt32, by percent: UInt32) -> UInt32 {
         [16, 8, 0].reduce(0) { rgb, shift in
             let mixed = (channel(first, at: shift) * (100 - percent) + channel(second, at: shift) * percent + 50) / 100
             return rgb | (mixed << shift)
         }
     }
 
-    private static func readable(_ candidate: UInt32, against background: UInt32) -> UInt32 {
+    /// The candidate moved toward black or white just far enough to reach the minimum contrast.
+    static func readable(_ candidate: UInt32, against background: UInt32, minimum: Double = 4.5) -> UInt32 {
         let endpoint = bestInk(against: background)
         for percent in UInt32(0)...100 {
             let color = mix(candidate, endpoint, by: percent)
-            if contrast(color, background) >= 4.5 { return color }
+            if contrast(color, background) >= minimum { return color }
         }
         return endpoint
     }
