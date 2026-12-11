@@ -4414,13 +4414,37 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   },
                 ),
               );
+        final ribbonGeometry = _activeMetrics?.curlSpreadGeometry;
+        final showsRibbon =
+            activeSpread &&
+            !settings.scroll &&
+            ribbonGeometry != null &&
+            Theme.of(pageCtx).platform == TargetPlatform.android;
+        Widget body = ColoredBox(color: palette.background, child: readingBody);
+        if (showsRibbon) {
+          final viewportHeight = _ReaderShellMetrics.heightOf(pageCtx);
+          final bookmark = _bookmarkHeaderState();
+          body = Stack(
+            fit: StackFit.expand,
+            children: [
+              body,
+              _SpineBookmarkRibbon(
+                geometry: ribbonGeometry,
+                height: constraints.maxHeight,
+                top: _chromeShown && viewportHeight != null
+                    ? _readerHeaderHeight(viewportHeight)
+                    : 0.0,
+                bookmarked: bookmark.filled,
+                page: _visibleBookmarkLocators(),
+                palette: palette,
+              ),
+            ],
+          );
+        }
         return Semantics(
           label: 'Reading area',
           onTapHint: _chromeTapHint,
-          child: ColoredBox(
-            color: palette.background,
-            child: readingBody,
-          ),
+          child: body,
         );
       },
     );

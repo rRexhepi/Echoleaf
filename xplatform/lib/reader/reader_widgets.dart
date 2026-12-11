@@ -1110,6 +1110,137 @@ class _SpreadSpineGutter extends StatelessWidget {
   }
 }
 
+/// The bookmark ribbon hanging from the top of the spine of an Android
+/// two-page spread (brief 40 C15, Apple's `ReaderHingeRibbon`). It shows
+/// exactly when the top-bar bookmark button is filled: a bookmark on either
+/// leaf. It drops in when a bookmark is added and lifts out when the last one
+/// goes; a page turn or disabled animations just show or hide it. Display
+/// only: no tap target, and hidden from TalkBack, whose top-bar button
+/// already says "Remove bookmark".
+class _SpineBookmarkRibbon extends StatefulWidget {
+  const _SpineBookmarkRibbon({
+    required this.geometry,
+    required this.height,
+    required this.top,
+    required this.bookmarked,
+    required this.page,
+    required this.palette,
+  });
+
+  final CurlSpreadGeometry geometry;
+
+  /// The spread's height.
+  final double height;
+
+  /// Where the ribbon hangs from: below the header while it shows.
+  final double top;
+  final bool bookmarked;
+
+  /// The spread's paragraphs, so a page turn is not read as an add.
+  final List<ReaderBookmarkLocator> page;
+  final ReaderPalette palette;
+
+  @override
+  State<_SpineBookmarkRibbon> createState() => _SpineBookmarkRibbonState();
+}
+
+class _SpineBookmarkRibbonState extends State<_SpineBookmarkRibbon>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _drop = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 280),
+    value: widget.bookmarked ? 1 : 0,
+  );
+
+  @override
+  void didUpdateWidget(covariant _SpineBookmarkRibbon oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.bookmarked == widget.bookmarked) return;
+    final target = widget.bookmarked ? 1.0 : 0.0;
+    final samePage = listEquals(oldWidget.page, widget.page);
+    if (samePage && !MediaQuery.disableAnimationsOf(context)) {
+      _drop.animateTo(target, curve: Curves.easeOut);
+    } else {
+      _drop.value = target;
+    }
+  }
+
+  @override
+  void dispose() {
+    _drop.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final geometry = widget.geometry;
+    final gutter = geometry.rightStart - geometry.leftEnd;
+    final width = math.min(18.0, math.max(8.0, gutter));
+    final height = math.min(176.0, widget.height * 0.40);
+    final spine = (geometry.leftEnd + geometry.rightStart) / 2;
+    return Positioned(
+      left: spine - width / 2,
+      top: widget.top,
+      width: width,
+      height: height,
+      child: ExcludeSemantics(
+        child: IgnorePointer(
+          child: ClipRect(
+            child: AnimatedBuilder(
+              animation: _drop,
+              builder: (context, child) => _drop.value == 0
+                  ? const SizedBox.shrink()
+                  : FractionalTranslation(
+                      translation: Offset(0, _drop.value - 1),
+                      child: child,
+                    ),
+              child: CustomPaint(
+                key: const ValueKey<String>('reader-spine-ribbon'),
+                size: Size(width, height),
+                painter: _RibbonPainter(widget.palette),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RibbonPainter extends CustomPainter {
+  const _RibbonPainter(this.palette);
+
+  final ReaderPalette palette;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..moveTo(0, 0)
+      ..lineTo(size.width, 0)
+      ..lineTo(size.width, size.height)
+      ..lineTo(size.width / 2, size.height - size.width * 0.60)
+      ..lineTo(0, size.height)
+      ..close();
+    canvas.drawShadow(path, Colors.black, 3, false);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..shader = LinearGradient(
+          colors: [
+            palette.accent,
+            palette.accent.withValues(alpha: 0.82),
+            palette.accent,
+            palette.ink.withValues(alpha: 0.82),
+          ],
+        ).createShader(Offset.zero & size),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _RibbonPainter oldDelegate) =>
+      oldDelegate.palette != palette;
+}
+
 /// Reusable cover page surface for both paginated `_PageView` and scroll mode.
 /// Renders the book's cover image when available, or a dignified typographic
 /// cover when no image exists on disk — never the literal word `"Cover"`.
