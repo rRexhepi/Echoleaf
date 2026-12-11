@@ -70,15 +70,21 @@ final class DuoSpreadFillTests: XCTestCase {
         // next leaf alone and the line left over needs more than 8 points a
         // gap; with indents off the paragraph spacing leaves some leaves a
         // line short (accepted, as on Flutter).
+        // 18 points is the Duo's default and 21 the largest Literata size it
+        // shows as a spread (a spread needs 32 average characters a line);
+        // 32 points checks the algorithm only.
         let expected: [String: [String]] = [
             "18 indented": ["4 no gap", "11 gap"],
+            "21 indented": ["19 gap", "20 end"],
             "32 indented": ["0 gap", "17 no gap", "36 no gap", "48 end"],
             "18 indents off": ["1 gap", "3 gap", "6 gap", "8 no gap", "15 end"],
+            "21 indents off": ["1 gap", "4 gap", "8 gap", "9 no gap", "10 gap", "12 gap", "13 gap", "17 gap", "19 gap",
+                               "21 gap", "22 end"],
             "32 indents off": ["1 gap", "3 gap", "5 gap", "6 gap", "7 gap", "8 gap", "15 no gap", "16 gap", "17 gap",
                                "19 gap", "28 gap", "30 gap", "35 gap", "36 gap", "38 gap", "40 gap", "42 gap", "43 gap",
                                "45 gap", "46 no gap", "48 gap", "49 gap", "50 end"],
         ]
-        for (size, indent) in [(CGFloat(18), true), (32, true), (18, false), (32, false)] {
+        for (size, indent) in [(CGFloat(18), true), (21, true), (32, true), (18, false), (21, false), (32, false)] {
             let geometry = Self.duoLeaf(size: size, indent: indent)
             let leaves = Self.leaves(geometry, chapters)
             let top = geometry.textTop(capsuleHeight: 62)
