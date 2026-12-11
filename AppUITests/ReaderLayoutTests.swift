@@ -91,6 +91,15 @@ final class ReaderLayoutTests: XCTestCase {
             }
         }
 
+        // Right-leaf rows the player covers, or runs across. Rows within a
+        // few points of the deck's estimated top are left out of both.
+        func isCovered(_ row: ParagraphFrame, from top: CGFloat) -> Bool {
+            row.frame.midX > viewport.midX && row.frame.minY >= top + 12
+        }
+        func isCrossing(_ row: ParagraphFrame, at top: CGFloat) -> Bool {
+            row.frame.midX > viewport.midX && row.frame.minY < top - 12 && row.frame.maxY > top + 12
+        }
+
         // A cover or end filler can leave one leaf without text.
         let initial = paragraphs()
         let hasLeft = initial.contains { $0.frame.midX < viewport.midX }
@@ -160,7 +169,8 @@ final class ReaderLayoutTests: XCTestCase {
             scrubber = scrubbers.allElementsBoundByIndex.first(where: \.isHittable)
             deckTop = (scrubber?.frame.minY ?? 0) - 8 // The stacked panel's top padding.
             let top = deckTop
-            if compactRows.contains(where: { $0.frame.midX > viewport.midX && $0.frame.maxY >= top + 12 }) { break }
+            print("Overlay attempt \(attempt): \(readingPosition), right leaf to \(rightBottom), deck from \(top)")
+            if compactRows.contains(where: { isCovered($0, from: top) || isCrossing($0, at: top) }) { break }
         }
         XCTAssertEqual(app.buttons.matching(identifier: "Play").count, 1)
         XCTAssertFalse(app.buttons["Show audio controls"].exists)
@@ -171,12 +181,10 @@ final class ReaderLayoutTests: XCTestCase {
         XCTAssertGreaterThan(rightBottom, deckTop, "The deck should overlay right-leaf text")
         // VoiceOver leaves out what the player covers: a row that starts
         // under it disappears, a row that runs under it is read only down to
-        // it, and every other row keeps its text and frame. Rows within a few
-        // points of the deck's estimated top are left out of the check.
+        // it, and every other row keeps its text and frame.
         let top = deckTop
-        let right = compactRows.filter { $0.frame.midX > viewport.midX }
-        let covered = right.filter { $0.frame.minY >= top + 12 }
-        let crossing = right.filter { $0.frame.minY < top - 12 && $0.frame.maxY > top + 12 }
+        let covered = compactRows.filter { isCovered($0, from: top) }
+        let crossing = compactRows.filter { isCrossing($0, at: top) }
         let open = compactRows.filter { $0.frame.midX < viewport.midX || $0.frame.maxY < top - 12 }
         XCTAssertFalse(covered.isEmpty && crossing.isEmpty, "Some right-leaf text should run under the player")
         // XCUITest lists every text view, read or not; VoiceOver reads the
