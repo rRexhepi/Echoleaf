@@ -3431,6 +3431,63 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
 
   SelectionChangedCause? _lastSelectionCause;
 
+  /// Where a primary mouse press began, while it is held (C4).
+  Offset? _mouseDownAt;
+  bool _mouseDragged = false;
+
+  void _handleMouseDown(PointerDownEvent event) {
+    final primaryMouse =
+        event.kind == ui.PointerDeviceKind.mouse &&
+        event.buttons == kPrimaryMouseButton;
+    _mouseDownAt = isDesktop && primaryMouse ? event.position : null;
+    _mouseDragged = false;
+  }
+
+  void _handleMouseMove(PointerMoveEvent event) {
+    final start = _mouseDownAt;
+    if (start != null && (event.position - start).distance > 2) {
+      _mouseDragged = true;
+    }
+  }
+
+  /// After a mouse drag selects words on Windows and Linux, the range menu
+  /// opens on mouse-up (brief 40 C4).
+  void _handleMouseUp(PointerUpEvent event) {
+    final dragged = _mouseDownAt != null && _mouseDragged;
+    _mouseDownAt = null;
+    _mouseDragged = false;
+    if (!dragged) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final editable = _editableTextState();
+      final selection = editable?.textEditingValue.selection;
+      if (editable == null ||
+          selection == null ||
+          !selection.isValid ||
+          selection.isCollapsed) {
+        return;
+      }
+      editable.showToolbar();
+    });
+    // Nothing else may schedule a frame after a mouse-up.
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  EditableTextState? _editableTextState() {
+    EditableTextState? found;
+    void visit(Element element) {
+      if (found != null) return;
+      if (element is StatefulElement && element.state is EditableTextState) {
+        found = element.state as EditableTextState;
+        return;
+      }
+      element.visitChildElements(visit);
+    }
+
+    context.visitChildElements(visit);
+    return found;
+  }
+
   void _handleSelectionChanged(
     TextSelection selection,
     SelectionChangedCause? cause,
@@ -3478,22 +3535,27 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
               (start: r.start, end: r.end, color: r.color.fill),
           ];
 
-    final selectable = SelectableText.rich(
-      TextSpan(
+    final Widget selectable = Listener(
+      onPointerDown: _handleMouseDown,
+      onPointerMove: _handleMouseMove,
+      onPointerUp: _handleMouseUp,
+      child: SelectableText.rich(
+        TextSpan(
+          style: typography.style,
+          children: typography.composeSpans(mappedHighlights),
+        ),
+        focusNode: widget.focusNode,
         style: typography.style,
-        children: typography.composeSpans(mappedHighlights),
-      ),
-      focusNode: widget.focusNode,
-      style: typography.style,
-      textAlign: typography.textAlign,
-      onTap: widget.onTap,
-      onSelectionChanged: _handleSelectionChanged,
-      contextMenuBuilder: (ctx, state) => widget.contextMenuBuilder(
-        ctx,
-        state,
-        typography,
-        _handleToolbarSelectionDismissed,
-        _lastSelectionCause == SelectionChangedCause.longPress,
+        textAlign: typography.textAlign,
+        onTap: widget.onTap,
+        onSelectionChanged: _handleSelectionChanged,
+        contextMenuBuilder: (ctx, state) => widget.contextMenuBuilder(
+          ctx,
+          state,
+          typography,
+          _handleToolbarSelectionDismissed,
+          _lastSelectionCause == SelectionChangedCause.longPress,
+        ),
       ),
     );
     final notifier = _notifier;
