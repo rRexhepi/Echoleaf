@@ -852,10 +852,12 @@ extension ReaderView {
 
     private func readerBookmarkButton(_ page: ReaderBookmarkPage?) -> some View {
         let bookmarked = isBookmarked(page)
+        // The system glyph, filled in the theme's bookmark colour.
         return readerIconButton(
             bookmarked ? "bookmark.fill" : "bookmark",
             label: bookmarked ? "Remove bookmark" : "Bookmark this page",
-            size: readerToolbarButtonSize
+            size: readerToolbarButtonSize,
+            tint: bookmarked ? readerPalette.bookmark.swiftUIColor : nil
         ) {
             if let page { togglePageBookmark(on: page) }
         }
@@ -948,17 +950,19 @@ extension ReaderView {
         }
     }
 
-    private func readerIconButton(_ symbol: String, label: String, size: CGFloat = 44, action: @escaping () -> Void) -> some View {
-        Button(action: action) { readerIcon(symbol, size: size) }
+    private func readerIconButton(
+        _ symbol: String, label: String, size: CGFloat = 44, tint: Color? = nil, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) { readerIcon(symbol, size: size, tint: tint) }
             .readerButtonStyle(ink: readerPalette.ink)
             .accessibilityLabel(label)
             .help(label)
     }
 
-    private func readerIcon(_ symbol: String, size: CGFloat) -> some View {
+    private func readerIcon(_ symbol: String, size: CGFloat, tint: Color? = nil) -> some View {
         Image(systemName: symbol)
             .font(.system(size: size < 44 ? 11 : 16, weight: .semibold))
-            .foregroundStyle(readerPalette.accent)
+            .foregroundStyle(tint ?? readerPalette.accent)
             .frame(width: size, height: min(size + 6, 44))
             .contentShape(Rectangle())
     }

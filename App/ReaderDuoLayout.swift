@@ -422,11 +422,7 @@ struct ReaderHingeRibbon: View {
             let height = min(176, leaves.left.height * 0.40)
             // Kept in place while hidden so the lift-out can animate. The
             // fade keeps its shadow from showing below the title bar.
-            ReaderRibbonShape()
-                .fill(LinearGradient(
-                    colors: [palette.accent, palette.accent.opacity(0.82), palette.accent, palette.ink.opacity(0.82)],
-                    startPoint: .leading, endPoint: .trailing
-                ))
+            ReaderBookmarkRibbon(style: palette.bookmark)
                 .frame(width: width, height: height)
                 .shadow(color: .black.opacity(0.30), radius: 3, x: 2, y: 2)
                 .position(x: leaves.spine, y: revealTop + height / 2)
@@ -505,16 +501,4 @@ struct ReaderHingeRibbon: View {
     }
 }
 
-private struct ReaderRibbonShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        Path { path in
-            path.move(to: rect.origin)
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-            path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY - rect.width * 0.60))
-            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-            path.closeSubpath()
-        }
-    }
-}
 #endif

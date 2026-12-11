@@ -127,6 +127,48 @@ final class ReaderThemePickerTests: XCTestCase {
         XCTAssertTrue(tab("themes").isSelected)
     }
 
+    func testBookmarkCustomizerNamesShapeColorAndFinish() throws {
+        try requirePhoneAutomation()
+        app.launchArguments = [
+            "-inkandecho.reader.theme", "custom",
+            "-inkandecho.reader.customColors", "F4EFE6:1F1A14:8B5A2B",
+            "-inkandecho.theme", "readingTheme"
+        ]
+        launchReader()
+        openPicker()
+        try selectTab("themes")
+        let edit = app.buttons["reader.theme.custom.edit"]
+        (edit.exists ? edit : app.buttons["reader.theme.custom"]).tap()
+        XCTAssertTrue(app.navigationBars["Custom Theme"].waitForExistence(timeout: 5))
+
+        // VoiceOver hears each choice by name, and which one is chosen.
+        let preview = element("reader.custom.bookmark.preview")
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertEqual(preview.label, "Bookmark: Forked, Accent, Silk")
+        let gilt = app.buttons["reader.custom.bookmark.finish.gilt"]
+        for _ in 0..<4 where !gilt.isHittable { app.swipeUp() }
+        XCTAssertEqual(gilt.label, "Gilt finish")
+        XCTAssertGreaterThanOrEqual(gilt.frame.height, 44)
+        XCTAssertEqual(app.buttons["reader.custom.bookmark.finish.silk"].label, "Silk finish")
+        XCTAssertTrue(app.buttons["reader.custom.bookmark.finish.silk"].isSelected)
+        let leaf = app.buttons["reader.custom.bookmark.shape.leaf"]
+        XCTAssertEqual(leaf.label, "Leaf shape")
+        let oxblood = app.buttons["reader.custom.bookmark.color.8E2F2A"]
+        XCTAssertEqual(oxblood.label, "Oxblood color")
+        XCTAssertEqual(app.buttons["reader.custom.bookmark.color.accent"].label, "Match accent color")
+
+        gilt.tap()
+        leaf.tap()
+        oxblood.tap()
+        XCTAssertTrue(gilt.isSelected)
+        XCTAssertFalse(app.buttons["reader.custom.bookmark.finish.silk"].isSelected)
+        XCTAssertTrue(leaf.isSelected)
+        XCTAssertTrue(oxblood.isSelected)
+        // The form drops the preview row once it scrolls away.
+        for _ in 0..<4 where !preview.exists { app.swipeDown() }
+        XCTAssertEqual(preview.label, "Bookmark: Leaf, Oxblood, Gilt")
+    }
+
     private func requireHardwareKeyboard() throws {
         #if targetEnvironment(simulator)
         throw XCTSkip("Simulator Escape did not dismiss the reading settings presentations. Verify this with a hardware keyboard.")

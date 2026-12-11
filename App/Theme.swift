@@ -55,6 +55,8 @@ struct ReaderPalette {
     let wordInk: UIColor?
     let sentenceUnderline: UIColor
     let isDark: Bool
+    /// The theme's bookmark: the spine ribbon, margin marks, rows and the filled top-bar button.
+    var bookmark: ReaderBookmarkStyle
 
     var colorScheme: ColorScheme { isDark ? .dark : .light }
     var interfaceStyle: UIUserInterfaceStyle { isDark ? .dark : .light }
@@ -109,6 +111,12 @@ struct ReaderPalette {
         case .custom:
             self = custom.palette
         }
+        if let entry = ReaderBookmarkStyle.builtIn(resolved) {
+            bookmark = ReaderBookmarkStyle(
+                tip: entry.tip, color: entry.swatch.rgb, colorName: entry.swatch.name,
+                finish: entry.finish, paper: bookmark.paper
+            )
+        }
     }
 
     init(
@@ -127,6 +135,7 @@ struct ReaderPalette {
         self.wordInk = (wordInk ?? (isDark ? ink : nil)).map { Self.uiColor($0) }
         self.sentenceUnderline = Self.uiColor(underline)
         self.isDark = isDark
+        self.bookmark = ReaderBookmarkStyle(tip: .forked, color: accent, colorName: "Accent", finish: .silk, paper: paper)
     }
 
     static func uiColor(_ rgb: UInt32, alpha: UInt32 = 0xFF) -> UIColor {

@@ -403,8 +403,9 @@ struct AnnotationRow: View {
             Image(systemName: "highlighter")
                 .foregroundStyle(palette.accent)
         case .bookmark:
-            Image(systemName: "bookmark.fill")
-                .foregroundStyle(palette.accent)
+            ReaderBookmarkRibbon(style: palette.bookmark)
+                .frame(width: 11, height: 18)
+                .accessibilityRepresentation { Image(systemName: "bookmark.fill").accessibilityLabel("Bookmark") }
         case .note:
             Image(systemName: "text.bubble.fill")
                 .foregroundStyle(palette.accent)
