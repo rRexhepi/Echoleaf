@@ -493,7 +493,10 @@ class _ExpandedSidebar extends StatelessWidget {
                       onJumpTo: onJumpToAnnotation,
                       colors: colors,
                       emptyLabel:
-                          'Long-press a paragraph to bookmark or highlight it.',
+                          'Use the top bar’s bookmark icon. '
+                          'If the bar is hidden, ${isDesktop ? 'click' : 'tap'} '
+                          'the middle of the page to show it. '
+                          '$_paragraphMenuHint to bookmark or highlight it.',
                       onExport: onExportAnnotations,
                       onImport: onImportAnnotations,
                       activeAudioLocation: activeAudioLocation,
@@ -509,7 +512,7 @@ class _ExpandedSidebar extends StatelessWidget {
                       book: book,
                       onJumpTo: onJumpToAnnotation,
                       colors: colors,
-                      emptyLabel: 'Long-press a paragraph to add a note.',
+                      emptyLabel: '$_paragraphMenuHint to add a note.',
                       onExport: onExportAnnotations,
                       onImport: onImportAnnotations,
                       activeAudioLocation: activeAudioLocation,

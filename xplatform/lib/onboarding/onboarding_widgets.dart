@@ -37,22 +37,23 @@ const List<OnboardingSlide> kOnboardingSlides = [
     kicker: 'How it works',
     title: 'Three steps',
     body:
-        'Import an EPUB. Attach an audiobook. Run alignment once and the reader '
-        'marries page to narration. Pick Normal, Fast, Light, or Light and fast '
-        'in Settings.',
+        'Import an ebook. Open it and attach the matching audiobook. '
+        'Run alignment to sync the text with narration. Pick Normal, Fast, '
+        'Light, or Light and fast in Settings.',
     icon: Icons.auto_awesome,
   ),
   OnboardingSlide(
     kicker: 'Local first',
     title: 'Your library stays on this device',
     body:
-        'Audio, text, and Whisper transcription all run on-device. Nothing leaves the phone unless you share it.',
+        'Echoleaf processes your books and transcribes audiobooks on this device. '
+        'Nothing leaves this device unless you share it.',
     icon: Icons.shield_outlined,
   ),
   OnboardingSlide(
     kicker: "You're set",
     title: 'Begin reading',
-    body: 'Tap Start to open your library and import your first book.',
+    body: 'Choose Start to open your library and import your first book.',
     icon: Icons.east,
   ),
 ];

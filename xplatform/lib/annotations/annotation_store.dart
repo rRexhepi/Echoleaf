@@ -327,8 +327,10 @@ class AnnotationStore extends ChangeNotifier {
     return a;
   }
 
-  Future<void> remove(String id) async {
-    _items.removeWhere((a) => a.id == id);
+  Future<void> remove(String id) => removeWhere((a) => a.id == id);
+
+  Future<void> removeWhere(bool Function(Annotation) predicate) async {
+    _items.removeWhere(predicate);
     _revision++;
     notifyListeners();
     await _save();

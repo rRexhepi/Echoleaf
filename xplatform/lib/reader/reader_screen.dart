@@ -49,6 +49,7 @@ import 'paginator.dart';
 import 'paragraph_typography.dart';
 import 'read_along_tracker.dart';
 import 'reader_layout.dart';
+import 'reader_page_bookmarks.dart';
 import 'reader_settings.dart';
 import 'reader_settings_sheet.dart';
 import 'reader_theme.dart';
@@ -56,6 +57,7 @@ import 'reader_theme.dart';
 part 'reader_widgets.dart';
 part 'reader_scroll.dart';
 part 'reader_header.dart';
+part 'reader_page_bookmark_controls.dart';
 part 'reader_audio_bar.dart';
 part 'reader_chapter_nav.dart';
 part 'reader_shell.dart';
@@ -195,6 +197,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
   String _lastObservedLoadedTitle = '';
   bool _lastObservedActivePlaying = false;
   late final AnnotationStore _annotations;
+  final _pageBookmarkLocators = ValueNotifier<List<ReaderBookmarkLocator>>(
+    const [],
+  );
+  bool _pageBookmarkRefreshScheduled = false;
 
   AudioCoordinator? get _coordinator => widget.audioCoordinator;
 
@@ -248,6 +254,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _readAlongModeOverride ?? widget.readAlongMode;
 
   void _toggleReaderChrome() {
+    if (!_chromeShown) _refreshPageBookmarkLocators();
     setState(() => _chromeShown = !_chromeShown);
   }
 
@@ -842,6 +849,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _aaButtonFocusNode.dispose();
     if (_ownsPlayer) _player.dispose();
     _annotations.dispose();
+    _pageBookmarkLocators.dispose();
     super.dispose();
   }
 
@@ -2835,14 +2843,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
           createdAt: DateTime.now().toUtc(),
         ));
       case _ParaActionType.bookmark:
-        await _annotations.add(Annotation(
-          id: id,
-          segmentId: segId,
-          paragraphIndex: sourceParagraphIndex,
-          kind: AnnotationKind.bookmark,
-          quote: sourceParagraphText,
-          createdAt: DateTime.now().toUtc(),
-        ));
+        await _addParagraphBookmark(
+          segId,
+          sourceParagraphIndex,
+          sourceParagraphText,
+        );
       case _ParaActionType.note:
         if (!mounted) return;
         String? note;
@@ -3749,24 +3754,33 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final title = _book.title.trim().isNotEmpty
         ? _book.title.trim()
         : _displayChapterLabel(_segmentIndex);
-    return ReaderHeader(
-      title: title,
-      palette: palette,
-      verticalFolds: verticalFolds,
-      onBack: () => Navigator.of(themedCtx).pop(),
-      // Pass outer `context` so ReaderTheme.system inside the Aa sheet
-      // resolves against the true app/platform brightness rather than our
-      // local reader Theme override.
-      readerSettingsFocusNode: _aaButtonFocusNode,
-      onReaderSettings: () => unawaited(
-        showReaderSettingsSheet(context).whenComplete(() {
-          if (mounted && _chromeShown) {
-            _aaButtonFocusNode.requestFocus();
-          }
-        }),
+    return ValueListenableBuilder<List<ReaderBookmarkLocator>>(
+      valueListenable: _pageBookmarkLocators,
+      builder: (_, locators, _) => ReaderHeader(
+        title: title,
+        palette: palette,
+        verticalFolds: verticalFolds,
+        onBack: () => Navigator.of(themedCtx).pop(),
+        // Pass outer `context` so ReaderTheme.system inside the Aa sheet
+        // resolves against the true app/platform brightness rather than our
+        // local reader Theme override.
+        readerSettingsFocusNode: _aaButtonFocusNode,
+        onReaderSettings: () => unawaited(
+          showReaderSettingsSheet(context).whenComplete(() {
+            if (mounted && _chromeShown) {
+              _aaButtonFocusNode.requestFocus();
+            }
+          }),
+        ),
+        onChapters: () => _openContents(themedCtx, palette),
+        onOverflow: () => _showOverflowMenu(themedCtx, palette),
+        pageBookmarked: _annotations.items.any(
+          (a) => bookmarkCountsOnPage(a, locators),
+        ),
+        onPageBookmark: locators.isEmpty || !_annotations.isLoaded
+            ? null
+            : () => unawaited(_togglePageBookmark()),
       ),
-      onChapters: () => _openContents(themedCtx, palette),
-      onOverflow: () => _showOverflowMenu(themedCtx, palette),
     );
   }
 
@@ -4107,6 +4121,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           hasWindowFolds: hasWindowFolds,
         );
         final activeSpread = _spreadMode;
+        _schedulePageBookmarkRefresh();
         final Widget readingBody = settings.scroll && _activeMetrics != null
             ? _buildReaderScrollSurface(pageCtx, palette, _activeMetrics!)
             : Listener(

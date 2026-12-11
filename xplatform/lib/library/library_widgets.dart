@@ -9,6 +9,9 @@ import '../theme.dart';
 import '../widgets/app_context_menu.dart';
 
 class LibraryEmptyState extends StatelessWidget {
+  static const _importHint = 'Choose Import book to add an ebook. '
+      'Open it to attach a matching audiobook.';
+
   final InkAndEchoColors colors;
   const LibraryEmptyState({super.key, required this.colors});
 
@@ -75,7 +78,7 @@ class LibraryEmptyState extends StatelessWidget {
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 440),
                       child: Text(
-                        'Import an EPUB to begin. Attach an audiobook from the reader.',
+                        _importHint,
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: colors.inkMuted,
@@ -153,7 +156,7 @@ class LibraryEmptyState extends StatelessWidget {
                             ),
                             const SizedBox(height: 8),
                             Text(
-                              'Import an EPUB to begin. Attach an audiobook from the reader.',
+                              _importHint,
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 color: colors.inkMuted,
@@ -209,7 +212,7 @@ class LibraryEmptyState extends StatelessWidget {
                             ),
                             const SizedBox(height: 8),
                             Text(
-                              'Import an EPUB to begin. Attach an audiobook from the reader.',
+                              _importHint,
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 color: colors.inkMuted,
@@ -253,7 +256,7 @@ class LibraryEmptyState extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Import an EPUB to begin. Attach an audiobook from the reader.',
+                    _importHint,
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: colors.inkMuted,
