@@ -179,7 +179,11 @@ final class ReaderLayoutTests: XCTestCase {
         let crossing = right.filter { $0.frame.minY < top - 12 && $0.frame.maxY > top + 12 }
         let open = compactRows.filter { $0.frame.midX < viewport.midX || $0.frame.maxY < top - 12 }
         XCTAssertFalse(covered.isEmpty && crossing.isEmpty, "Some right-leaf text should run under the player")
-        XCTAssertTrue(covered.allSatisfy { row in !expandedRows.contains { $0.frame == row.frame } },
+        // XCUITest lists every text view, read or not; VoiceOver reads the
+        // labelled element inside it, which a covered row no longer has.
+        let readable = (readingPage.textViews.allElementsBoundByIndex + readingPage.staticTexts.allElementsBoundByIndex)
+            .filter { !$0.label.isEmpty && !$0.frame.isEmpty }.map(\.frame)
+        XCTAssertTrue(covered.allSatisfy { row in !readable.contains { row.frame.insetBy(dx: -1, dy: -1).contains($0) } },
                       "Rows under the player are left out of VoiceOver")
         // A row running under the player stops being a text element, so
         // neither the line rotor nor Read All reaches its covered lines; a
