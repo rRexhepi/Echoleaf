@@ -21,6 +21,26 @@ class AlignStage {
   const AlignStage(this.label, {this.fraction});
 }
 
+/// Thrown when a sync backup cannot be exported or imported because the
+/// attached audiobook's duration is not known yet. The reader offers Retry
+/// (brief 40 C13).
+class AudioDurationUnavailableException implements FormatException {
+  const AudioDurationUnavailableException();
+
+  @override
+  String get message =>
+      'Audiobook duration is not available yet. Try again in a moment.';
+
+  @override
+  int? get offset => null;
+
+  @override
+  dynamic get source => null;
+
+  @override
+  String toString() => message;
+}
+
 /// Thrown when a sync backup's audio matches this book, alignment could not be
 /// restored because the book text edition differs, and any bundled annotations
 /// were still merged (or attempted).
@@ -325,9 +345,7 @@ class AlignmentService {
     List<SharedAnnotation>? annotations,
   }) async {
     if (!durationSeconds.isFinite || durationSeconds <= 0) {
-      throw const FormatException(
-        'Audiobook duration is not available yet. Try again in a moment.',
-      );
+      throw const AudioDurationUnavailableException();
     }
     final alignmentPath = book.alignmentPath;
     if (alignmentPath == null || !await File(alignmentPath).exists()) {
@@ -500,9 +518,7 @@ class AlignmentService {
       if (attachedDurationSeconds == null ||
           !attachedDurationSeconds.isFinite ||
           attachedDurationSeconds <= 0) {
-        throw const FormatException(
-          'Audiobook duration is not available yet. Try again in a moment.',
-        );
+        throw const AudioDurationUnavailableException();
       }
       if (!backupHasKnownDuration ||
           (attachedDurationSeconds - backup.audio.durationSeconds).abs() >=

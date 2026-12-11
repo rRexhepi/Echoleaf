@@ -75,6 +75,12 @@ Future<HostedReader> openHostedReader(
   String? audioPath,
   AlignmentMap? alignment,
   VoidCallback? onOpenSettings,
+  LibraryStore Function(LibraryStorage storage)? makeStore,
+  Future<File?> Function({
+    required String dialogTitle,
+    required List<String> allowedExtensions,
+  })?
+  pickFile,
   Widget Function(Widget reader)? wrap,
 }) async {
   tester.view.devicePixelRatio = 1;
@@ -86,7 +92,7 @@ Future<HostedReader> openHostedReader(
 
   final directory = Directory.systemTemp.createTempSync('echoleaf-host-');
   final storage = HostStorage(directory);
-  final store = LibraryStore(storage: storage);
+  final store = makeStore?.call(storage) ?? LibraryStore(storage: storage);
   final effectivePlayer = player ?? IdleHostPlayer();
   addTearDown(() async {
     if (player == null) await effectivePlayer.dispose();
@@ -121,6 +127,7 @@ Future<HostedReader> openHostedReader(
     annotationStore: annotations,
     initialAlignment: alignment,
     onOpenSettings: onOpenSettings,
+    pickFileOverride: pickFile,
     wordsPerPageOverride: wordsPerPage,
     pageTurnMode: turnMode,
   );

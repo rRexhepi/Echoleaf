@@ -2173,10 +2173,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
       );
   }
 
+  /// Duration failures in a row for the sync backup actions (C13).
+  int _durationFailures = 0;
+
   Future<void> _performAudioAction(
     String failure,
-    Future<void> Function() action,
-  ) async {
+    Future<void> Function() action, {
+    VoidCallback? retry,
+  }) async {
     if (_audioActionsBusy) {
       _showAudioMessage('An audio sync operation is already in progress.');
       return;
@@ -2184,6 +2188,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
     setState(() => _audioOperationInProgress = true);
     try {
       await action();
+      if (retry != null) _durationFailures = 0;
+    } on AudioDurationUnavailableException catch (error) {
+      // The first failure says to try again; a second says where to look.
+      _durationFailures++;
+      _showAudioMessage(
+        _durationFailures < 2
+            ? error.message
+            : 'Audiobook duration is still not available. Check the audio '
+                  'file and the audio output.',
+        actionLabel: retry == null ? null : 'Retry',
+        onAction: retry,
+      );
     } on AudioAttachException catch (error) {
       _showAudioMessage(error.message);
     } on FormatException catch (error) {
@@ -2296,9 +2312,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     await _performAudioAction('Could not export sync backup', () async {
       final durationSeconds = _readyAudioDurationSeconds;
       if (durationSeconds == null) {
-        throw const FormatException(
-          'Audiobook duration is not available yet. Try again in a moment.',
-        );
+        throw const AudioDurationUnavailableException();
       }
       final appVersion = await _resolveAppVersion();
       if (!mounted) return;
@@ -2320,13 +2334,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
       if (outcome == AppFileExportOutcome.saved && mounted) {
         _showAudioMessage('Sync backup exported.');
       }
-    });
+    }, retry: () => unawaited(_exportSyncBackup()));
   }
 
-  Future<void> _importSyncBackup() =>
-      _performAudioAction('Could not import sync backup', () async {
+  /// Imports a sync backup the user picks, or [file] again on Retry.
+  Future<void> _importSyncBackup([File? file]) {
+    var picked = file;
+    return _performAudioAction('Could not import sync backup', () async {
         final picker = widget.pickFileOverride ?? pickAppFile;
-        final file = await picker(
+        final file = picked ??= await picker(
           dialogTitle: 'Import sync backup',
           allowedExtensions: const ['json'],
         );
@@ -2375,7 +2391,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
             ),
           );
         }
-      });
+      }, retry: () => unawaited(_importSyncBackup(picked)));
+  }
 
   Future<String?> _exportAnnotations() async {
     try {
@@ -2588,10 +2605,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return metrics.supportsSideBySide;
   }
 
-  void _openContents(BuildContext themedCtx, [ReaderPalette? palette]) {
+  /// Opens Contents: the side rail on Chapters, or the chapter sheet. The
+  /// header's Contents button [toggles] an open rail closed; the audio bar's
+  /// Chapters chip always opens it (C13).
+  void _openContents(
+    BuildContext themedCtx, [
+    ReaderPalette? palette,
+    bool toggles = true,
+  ]) {
     final metrics = WindowMetrics.of(themedCtx);
     if (_usesSideRail(themedCtx, metrics)) {
-      if (_railExpanded && _railTab == ReaderSidebarTab.chapters) {
+      if (toggles &&
+          _railExpanded &&
+          _railTab == ReaderSidebarTab.chapters) {
         _setRailExpanded(false);
       } else {
         _setRailTabAndExpand(ReaderSidebarTab.chapters);
@@ -3864,7 +3890,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         onSwitchToThisBook: () => unawaited(_activateThisBookAudio()),
         onAttach: _attachAudio,
         onAlign: _runAlign,
-        onChapters: () => _openContents(themedCtx, palette),
+        onChapters: () => _openContents(themedCtx, palette, false),
         onBedside: () => unawaited(_openBedsideFace(themedCtx)),
       );
 
