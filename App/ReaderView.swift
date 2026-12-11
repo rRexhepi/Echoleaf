@@ -44,6 +44,8 @@ struct ReaderView: View {
     /// background mode the engine may be playing a different book.
     var audioIsThisBook: Bool { audio.isLoaded(book) }
     @State var showAudioImporter = false
+    @Binding var libraryAudioRequest: ReaderAudioRequest?
+    @State private var offersAudiobookAfterImport = false
     @State var attachError: String?
     /// Multi-file pick: resolved playback order awaiting the user's confirm.
     @State var pendingAudioParts: [URL]?
@@ -274,7 +276,7 @@ struct ReaderView: View {
     private var readerHasModal: Bool { bedsidePresentation != nil || readerHasOtherModal }
 
     private var readerHasOtherModal: Bool {
-        if showAudioImporter || pendingAudioParts != nil || attachError != nil
+        if showAudioImporter || offersAudiobookAfterImport || pendingAudioParts != nil || attachError != nil
             || alignPromptMessage != nil || realignmentChoice != nil || alignment.showsProgress
             || persistError != nil || noteAnchor != nil || noteEditingExisting != nil
             || viewingNote != nil || showAnnotationsSheet || showTypographyPopover
@@ -375,6 +377,9 @@ struct ReaderView: View {
                 showsReaderControlsHint = true
             }
             restoreChangedTextPosition()
+        }
+        .onChange(of: readyLibraryAudioRequest, initial: true) { _, request in
+            if let request { handleLibraryAudioRequest(request) }
         }
         .onChange(of: persistedTextPosition) { _, _ in
             restoreChangedTextPosition()
@@ -526,7 +531,38 @@ struct ReaderView: View {
         #endif
     }
 
+    private var readyLibraryAudioRequest: ReaderAudioRequest? {
+        guard readerIsVisible, !loadingSegments, !readerPresentationActive,
+              libraryAudioRequest?.bookID == book.id else { return nil }
+        return libraryAudioRequest
+    }
+
+    private func handleLibraryAudioRequest(_ request: ReaderAudioRequest) {
+        libraryAudioRequest = nil
+        guard book.audiobookFileURL == nil else { return }
+        switch request.action {
+        case .chooseFile:
+            showAudioImporter = true
+        case .offer:
+            let key = "inkandecho.offeredAudiobookAfterImport.\(book.id.uuidString)"
+            guard !UserDefaults.standard.bool(forKey: key) else { return }
+            UserDefaults.standard.set(true, forKey: key)
+            offersAudiobookAfterImport = true
+        }
+    }
+
     private var readerDialog: ReaderDialog? {
+        if offersAudiobookAfterImport {
+            return ReaderDialog(
+                title: "Add the audiobook for this book?", message: "", palette: readerPalette,
+                confirmTitle: "Choose File", cancelTitle: "Later",
+                onConfirm: {
+                    offersAudiobookAfterImport = false
+                    showAudioImporter = true
+                },
+                onCancel: { offersAudiobookAfterImport = false }
+            )
+        }
         if let attachError {
             return ReaderDialog(title: "Audio attach failed", message: attachError, palette: readerPalette) {
                 self.attachError = nil
@@ -3067,6 +3103,12 @@ struct ReaderView: View {
         guard !WhisperAligner.isModelDownloaded(variant: choice.modelIdentifier) else { return "" }
         return " The first sync with \(choice.title) may download an alignment model (\(choice.modelDownloadSize))."
     }
+}
+
+struct ReaderAudioRequest: Equatable {
+    enum Action { case offer, chooseFile }
+    let bookID: UUID
+    let action: Action
 }
 
 // MARK: - Sync backup

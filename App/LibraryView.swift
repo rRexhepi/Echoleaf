@@ -45,6 +45,7 @@ struct LibraryView: View {
     @Query private var books: [Book]
     @AppStorage("inkandecho.librarySort") private var librarySortRaw: String = LibrarySort.lastRead.rawValue
     @State private var selectedBook: Book?
+    @State private var readerAudioRequest: ReaderAudioRequest?
     @State private var showingImporter = false
     @State private var importing = false
     @State private var importError: String?
@@ -133,6 +134,7 @@ struct LibraryView: View {
                 }
             }
             .onChange(of: selectedBook) { _, newValue in
+                if readerAudioRequest?.bookID != newValue?.id { readerAudioRequest = nil }
                 if let id = newValue?.id.uuidString, id != lastOpenedBookID {
                     lastOpenedBookID = id
                 }
@@ -299,7 +301,7 @@ struct LibraryView: View {
                 .appNavigationBar(theme, backgroundVisibility: libraryNavigationBarBackgroundVisibility)
                 .navigationBarTitleDisplayMode(libraryTitleDisplayMode)
                 .navigationDestination(item: $selectedBook) { book in
-                    ReaderView(book: book, audio: audio, alignment: alignment)
+                    ReaderView(book: book, audio: audio, libraryAudioRequest: $readerAudioRequest, alignment: alignment)
                         .environment(audio)
                         .environment(\.modelContext, modelContext)
                         .id(book.id)
@@ -652,6 +654,14 @@ struct LibraryView: View {
             Label("Open Book", systemImage: "book")
         }
         #endif
+        if book.audiobookFileURL == nil {
+            Button {
+                readerAudioRequest = ReaderAudioRequest(bookID: book.id, action: .chooseFile)
+                selectedBook = book
+            } label: {
+                Label("Add Audiobook…", systemImage: "headphones")
+            }
+        }
         Button(role: .destructive) {
             removalConfirmation = LibraryBookRemoval(book: book)
         } label: {
@@ -674,7 +684,7 @@ struct LibraryView: View {
         Task { @MainActor in
             defer { importing = false }
             do {
-                selectedBook = try await importEbook(from: url)
+                openAfterEbookImport(try await importEbook(from: url))
             } catch {
                 importError = error.localizedDescription
             }
@@ -683,6 +693,13 @@ struct LibraryView: View {
 
     private func importEbook(from url: URL) async throws -> Book {
         try await ImportService(modelContext: modelContext).importBook(from: url)
+    }
+
+    private func openAfterEbookImport(_ book: Book) {
+        if book.audiobookFileURL == nil, book.id.uuidString != demoBookID {
+            readerAudioRequest = ReaderAudioRequest(bookID: book.id, action: .offer)
+        }
+        selectedBook = book
     }
 
     #if targetEnvironment(macCatalyst)
@@ -722,7 +739,7 @@ struct LibraryView: View {
             importing = false
 
             if audioFiles.isEmpty {
-                if let importedBook { selectedBook = importedBook }
+                if let importedBook { openAfterEbookImport(importedBook) }
             } else {
                 let urls = await ImportService.resolvedPartOrder(audioFiles.map(\.url))
                 // A dropped ebook and its audio can go straight into the
