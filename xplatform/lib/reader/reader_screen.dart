@@ -3261,14 +3261,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
       case _ParaActionType.play:
         await _seekToParagraph(segment, item.startWordIndex);
         return;
-      case _ParaActionType.playNeedsAlign:
-        if (!mounted) return;
-        _showAudioMessage(
-          'Run audio alignment first to play from a specific paragraph.',
-          actionLabel: _book.audioPath == null ? null : 'Align now',
-          onAction: _book.audioPath == null ? null : _runAlign,
-        );
-        return;
       case _ParaActionType.remove:
         if (action.annotationId != null) {
           await _annotations.remove(action.annotationId!);
@@ -3369,7 +3361,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
         return;
       case _ParaActionType.bookmark:
       case _ParaActionType.play:
-      case _ParaActionType.playNeedsAlign:
       case _ParaActionType.remove:
       case _ParaActionType.removeBookmarks:
       case _ParaActionType.viewNote:

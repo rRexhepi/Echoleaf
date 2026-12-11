@@ -1,5 +1,6 @@
 // Brief 40 C2 and C3: the paragraph menu's order and labels, and the
 // paragraph Bookmark as a toggle.
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -98,10 +99,10 @@ void main() {
         'Copy Paragraph',
       ]);
       // The colors live inside the one Highlight entry.
-      expect(find.bySemanticsLabel('Highlight sage'), findsNothing);
+      expect(find.bySemanticsLabel('Highlight Sage'), findsNothing);
       await tester.tap(find.text('Highlight'));
       await tester.pumpAndSettle();
-      await tester.tap(find.bySemanticsLabel('Highlight sage'));
+      await tester.tap(find.bySemanticsLabel('Highlight Sage'));
       await tester.pumpAndSettle();
       expect(actions, ['highlight']);
     });
@@ -150,7 +151,8 @@ void main() {
       );
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();
-      expect(actions, ['playNeedsAlign']);
+      expect(actions, isEmpty, reason: 'disabled, as on Apple');
+      expect(find.text(label), findsOneWidget);
       handle.dispose();
     });
 
@@ -259,6 +261,179 @@ void main() {
     });
   });
 
+  SemanticsNode rowNode(WidgetTester tester) {
+    SemanticsNode? row;
+    void visit(SemanticsNode node) {
+      final ids = node.getSemanticsData().customSemanticsActionIds;
+      if (ids != null && ids.isNotEmpty) row ??= node;
+      node.visitChildren((child) {
+        visit(child);
+        return true;
+      });
+    }
+
+    visit(
+      tester.binding.renderViews.first.owner!.semanticsOwner!.rootSemanticsNode!,
+    );
+    return row!;
+  }
+
+  List<String> actionLabels(WidgetTester tester) => [
+    for (final id in rowNode(tester).getSemanticsData().customSemanticsActionIds!)
+      CustomSemanticsAction.getAction(id)!.label!,
+  ];
+
+  testWidgets('without a sync, screen readers get no Play action', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    await tester.pumpWidget(
+      _harness(
+        const ReaderParagraphRowTestHarness(
+          text: _text,
+          wordCount: 8,
+          hasAlignment: false,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(actionLabels(tester).where((l) => l.startsWith('Play')), isEmpty);
+    handle.dispose();
+  });
+
+  testWidgets('every note and highlight keeps its own screen-reader actions', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    final actions = <String>[];
+    Annotation range(String id) => Annotation(
+      id: id,
+      segmentId: 'seg-1',
+      paragraphIndex: 0,
+      kind: AnnotationKind.highlight,
+      quote: 'children',
+      quoteStart: 20,
+      quoteEnd: 28,
+      createdAt: DateTime.utc(2026),
+    );
+    await tester.pumpWidget(
+      _harness(
+        ReaderParagraphRowTestHarness(
+          text: _text,
+          wordCount: 8,
+          existingAnnotations: [
+            range('h1'),
+            range('h2'),
+            _mark('n1', AnnotationKind.note, note: 'Same thought'),
+            _mark('n2', AnnotationKind.note, note: 'Same thought'),
+          ],
+          onAction: (type, {color, id}) => actions.add('$type:$id'),
+        ),
+      ),
+    );
+    await tester.pump();
+    final labels = actionLabels(tester);
+    expect(labels, containsAll([
+      'Remove Highlight: “children”',
+      'Remove Highlight: “children” (2)',
+      'View Note: Same thought',
+      'View Note: Same thought (2)',
+      'Delete Note: Same thought',
+      'Delete Note: Same thought (2)',
+    ]));
+    final node = rowNode(tester);
+    final ids = node.getSemanticsData().customSemanticsActionIds!;
+    int idOf(String label) =>
+        ids.firstWhere((id) => CustomSemanticsAction.getAction(id)!.label == label);
+    final owner = tester.binding.renderViews.first.owner!.semanticsOwner!;
+    owner.performAction(
+      node.id,
+      SemanticsAction.customAction,
+      idOf('Delete Note: Same thought (2)'),
+    );
+    owner.performAction(
+      node.id,
+      SemanticsAction.customAction,
+      idOf('Remove Highlight: “children” (2)'),
+    );
+    await tester.pump();
+    expect(actions, ['remove:n2', 'remove:h2']);
+    handle.dispose();
+  });
+
+  for (final opening in ['press and hold', 'right-click']) {
+    testWidgets('a menu that grows near the screen bottom stays on screen '
+        '($opening)', (tester) async {
+      tester.view.physicalSize = const Size(400, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Spacer(),
+                Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                child: SizedBox(
+                  width: 340,
+                  child: ReaderParagraphRowTestHarness(
+                    text: _text,
+                    wordCount: 8,
+                    existingAnnotations: [
+                      _mark('hl', AnnotationKind.highlight),
+                      for (var i = 0; i < 3; i++)
+                        _mark('n$i', AnnotationKind.note, note: 'Thought $i'),
+                    ],
+                  ),
+                ),
+              ),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(
+        tester.getRect(find.byType(SelectableText)).bottom,
+        greaterThan(600),
+      );
+      if (opening == 'press and hold') {
+        await _openMenu(tester);
+      } else {
+        final click = await tester.startGesture(
+          tester.getCenter(find.byType(SelectableText)),
+          kind: PointerDeviceKind.mouse,
+          buttons: kSecondaryMouseButton,
+        );
+        await click.up();
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('Copy Paragraph'), findsOneWidget);
+      Future<void> expectAllOnScreen() async {
+        for (final label in ['Highlight', 'Bookmark', 'Copy Paragraph']) {
+          final finder = find.text(label == 'Bookmark' ? 'Remove Bookmark' : label);
+          if (label == 'Bookmark' && finder.evaluate().isEmpty) {
+            expect(find.text('Bookmark'), findsOneWidget);
+            continue;
+          }
+          final rect = tester.getRect(finder);
+          expect(rect.bottom, lessThanOrEqualTo(700), reason: label);
+          expect(rect.top, greaterThanOrEqualTo(0), reason: label);
+        }
+      }
+
+      await expectAllOnScreen();
+      await tester.tap(find.text('Highlight'));
+      await tester.pumpAndSettle();
+      await expectAllOnScreen();
+      await tester.tap(find.text('Note: Thought 2'));
+      await tester.pumpAndSettle();
+      await expectAllOnScreen();
+      expect(tester.getRect(find.text('Delete')).bottom, lessThanOrEqualTo(700));
+    });
+  }
+
   group('C3 paragraph Bookmark toggle', () {
     setUpAll(loadReaderTestFonts);
 
@@ -324,7 +499,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Highlight'));
       await tester.pumpAndSettle();
-      await tester.tap(find.bySemanticsLabel('Highlight plum'));
+      await tester.tap(find.bySemanticsLabel('Highlight Plum'));
       await tester.pumpAndSettle();
       final highlights = hosted.annotations.items
           .where((a) => a.kind == AnnotationKind.highlight)

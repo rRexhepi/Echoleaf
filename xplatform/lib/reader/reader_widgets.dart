@@ -1954,22 +1954,22 @@ class _ParagraphRowState extends State<_ParagraphRow> {
     ];
     final hasBookmark = existing.any((a) => a.kind == AnnotationKind.bookmark);
     final wholeColor = widget.resolvedAnnotations.wholeHighlight?.color;
+    // Actions are keyed by label, so equal ones would collapse into one.
+    final removeHighlightLabels = _distinctLabels([
+      for (final h in highlights) _highlightRemovalLabel(h, highlights.length),
+    ]);
+    final noteLabels = _distinctLabels([for (final n in notes) _notePreview(n)]);
     void act(_ParaAction action) => _triggerDirectAction(action);
     return <CustomSemanticsAction, VoidCallback>{
       const CustomSemanticsAction(label: 'Paragraph actions'):
           openParagraphMenu,
       const CustomSemanticsAction(label: 'Select text'):
           _textFocusNode.requestFocus,
-      if (widget.hasAudio)
-        CustomSemanticsAction(
-          label: widget.hasAlignment
-              ? 'Play from Here'
-              : 'Play from Here (Align Audio First)',
-        ): () => act(
-          widget.hasAlignment
-              ? const _ParaAction.play()
-              : const _ParaAction.playNeedsAlign(),
-        ),
+      // Without a sync the menu's Play from Here is disabled, so screen
+      // readers get no action for it, as on Apple.
+      if (widget.hasAudio && widget.hasAlignment)
+        const CustomSemanticsAction(label: 'Play from Here'): () =>
+            act(const _ParaAction.play()),
       if (highlights.isEmpty)
         const CustomSemanticsAction(label: 'Highlight'): () =>
             act(_ParaAction.highlight(widget.defaultHighlightColor))
@@ -1979,10 +1979,9 @@ class _ParagraphRowState extends State<_ParagraphRow> {
             CustomSemanticsAction(
               label: 'Highlight ${_highlightColorName(c)}',
             ): () => act(_ParaAction.highlight(c)),
-        for (final h in highlights)
-          CustomSemanticsAction(
-            label: _highlightRemovalLabel(h, highlights.length),
-          ): () => act(_ParaAction.removeOne(h.id)),
+        for (final (i, h) in highlights.indexed)
+          CustomSemanticsAction(label: removeHighlightLabels[i]): () =>
+              act(_ParaAction.removeOne(h.id)),
       },
       const CustomSemanticsAction(label: 'Add Note…'): () =>
           act(const _ParaAction.note()),
@@ -1992,10 +1991,10 @@ class _ParagraphRowState extends State<_ParagraphRow> {
       else
         const CustomSemanticsAction(label: 'Bookmark'): () =>
             act(const _ParaAction.bookmark()),
-      for (final n in notes) ...{
-        CustomSemanticsAction(label: 'View ${_notePreview(n)}'): () =>
+      for (final (i, n) in notes.indexed) ...{
+        CustomSemanticsAction(label: 'View ${noteLabels[i]}'): () =>
             act(_ParaAction.viewNote(n.id)),
-        CustomSemanticsAction(label: 'Delete ${_notePreview(n)}'): () =>
+        CustomSemanticsAction(label: 'Delete ${noteLabels[i]}'): () =>
             act(_ParaAction.removeOne(n.id)),
       },
       const CustomSemanticsAction(label: 'Copy Paragraph'): () =>
@@ -2344,7 +2343,6 @@ class _ParagraphRowState extends State<_ParagraphRow> {
         case _ParaActionType.copy:
           Clipboard.setData(ClipboardData(text: selectedQuote));
         case _ParaActionType.play:
-        case _ParaActionType.playNeedsAlign:
         case _ParaActionType.bookmark:
         case _ParaActionType.remove:
         case _ParaActionType.removeBookmarks:
@@ -2358,9 +2356,11 @@ class _ParagraphRowState extends State<_ParagraphRow> {
       onMountedChanged: _handleSelectionOverlayMountedChanged,
       onDismiss: dismiss,
       child: CustomSingleChildLayout(
-        delegate: TextSelectionToolbarLayoutDelegate(
+        delegate: _ParagraphMenuPlacement(
           anchorAbove: anchors.primaryAnchor,
           anchorBelow: anchors.secondaryAnchor ?? anchors.primaryAnchor,
+          preferAbove: true,
+          flips: true,
         ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(minWidth: 220, maxWidth: 300),
@@ -4190,7 +4190,6 @@ enum _ParaActionType {
   note,
   copy,
   play,
-  playNeedsAlign,
   remove,
 
   /// Removes every bookmark on the paragraph, duplicates included (C3).
@@ -4228,10 +4227,6 @@ class _ParaAction {
       : type = _ParaActionType.play,
         color = null,
         annotationId = null;
-  const _ParaAction.playNeedsAlign()
-      : type = _ParaActionType.playNeedsAlign,
-        color = null,
-        annotationId = null;
   const _ParaAction.removeOne(String id)
       : type = _ParaActionType.remove,
         color = null,
@@ -4261,6 +4256,19 @@ String _highlightRemovalLabel(Annotation highlight, int highlightCount) {
   final quote = highlight.quote.trim();
   final short = quote.length > 28 ? '${quote.substring(0, 28)}…' : quote;
   return 'Remove Highlight: “$short”';
+}
+
+/// [labels], with a later repeat of a label numbered: "Note: Hi", "Note: Hi
+/// (2)".
+List<String> _distinctLabels(List<String> labels) {
+  final seen = <String, int>{};
+  return [
+    for (final label in labels)
+      switch (seen.update(label, (count) => count + 1, ifAbsent: () => 1)) {
+        1 => label,
+        final count => '$label ($count)',
+      },
+  ];
 }
 
 String _highlightColorName(HighlightColor color) =>
@@ -4318,51 +4326,100 @@ Future<_ParaAction?> _showSelectionMenu({
               .clamp(20.0, math.max(20.0, menuWidth - 20.0))
               .toDouble();
           final showAbove = localAnchor.dy > size.height / 2;
-          // Approximate height of the closed menu: one 46 px row each for
-          // Play from Here (with audio), Highlight, Add Note…, Bookmark,
-          // every note and Copy Paragraph, clamped within the sub-screen so
-          // menus stay visible.
-          final rows = (hasAudio ? 1 : 0) +
-              4 +
-              existing.where((a) => a.kind == AnnotationKind.note).length;
-          final approxHeight = math.min(
-            math.max(0.0, size.height - 32.0),
-            rows * 46.0,
-          );
-          final rawTop = showAbove
-              ? localAnchor.dy - approxHeight
-              : localAnchor.dy + 12.0;
-          final menuTop = rawTop
-              .clamp(16.0, math.max(16.0, size.height - approxHeight - 16.0))
-              .toDouble();
-
-          return Stack(
-            children: [
-              Positioned(
-                left: left,
-                top: menuTop,
-                width: menuWidth,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: math.max(0.0, size.height - 32.0),
-                  ),
-                  child: _SelectionMenu(
-                    hasAudio: hasAudio,
-                    hasAlignment: hasAlignment,
-                    defaultHighlightColor: defaultHighlightColor,
-                    existing: existing,
-                    tipDx: tipDx,
-                    tipUp: !showAbove,
-                    palette: effectivePalette,
-                  ),
-                ),
-              ),
-            ],
+          // Placed from the card's real height, so opening the Highlight
+          // submenu or a note's items moves it up instead of off screen.
+          return CustomSingleChildLayout(
+            delegate: _ParagraphMenuPlacement(
+              anchorAbove: localAnchor,
+              anchorBelow: localAnchor + const Offset(0, 12),
+              preferAbove: showAbove,
+              left: left,
+              width: menuWidth,
+            ),
+            child: _SelectionMenu(
+              hasAudio: hasAudio,
+              hasAlignment: hasAlignment,
+              defaultHighlightColor: defaultHighlightColor,
+              existing: existing,
+              tipDx: tipDx,
+              tipUp: !showAbove,
+              palette: effectivePalette,
+            ),
           );
         },
       ),
     ),
   );
+}
+
+/// Places a paragraph or selection menu above [anchorAbove] or below
+/// [anchorBelow], from the card's real height, and keeps the whole card on
+/// screen as it grows (opening the Highlight submenu or a note's items moves
+/// it up instead of off screen).
+class _ParagraphMenuPlacement extends SingleChildLayoutDelegate {
+  const _ParagraphMenuPlacement({
+    required this.anchorAbove,
+    required this.anchorBelow,
+    required this.preferAbove,
+    this.flips = false,
+    this.left,
+    this.width,
+  });
+
+  final Offset anchorAbove;
+  final Offset anchorBelow;
+  final bool preferAbove;
+
+  /// Whether the card may take the other side when it does not fit.
+  final bool flips;
+
+  /// A fixed left edge and width, or centred on the anchor.
+  final double? left;
+  final double? width;
+
+  static const _margin = 16.0;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      BoxConstraints(
+        minWidth: width ?? 0.0,
+        maxWidth: width ?? constraints.maxWidth,
+        maxHeight: math.max(0.0, constraints.maxHeight - 2 * _margin),
+      );
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final fitsAbove = anchorAbove.dy - childSize.height >= _margin;
+    final fitsBelow = anchorBelow.dy + childSize.height <= size.height - _margin;
+    final above = !flips
+        ? preferAbove
+        : (preferAbove ? fitsAbove || !fitsBelow : !fitsBelow && fitsAbove);
+    final wanted = above ? anchorAbove.dy - childSize.height : anchorBelow.dy;
+    final top = wanted
+        .clamp(
+          _margin,
+          math.max(_margin, size.height - childSize.height - _margin),
+        )
+        .toDouble();
+    final x =
+        left ??
+        (anchorAbove.dx - childSize.width / 2)
+            .clamp(
+              _margin,
+              math.max(_margin, size.width - childSize.width - _margin),
+            )
+            .toDouble();
+    return Offset(x, top);
+  }
+
+  @override
+  bool shouldRelayout(_ParagraphMenuPlacement oldDelegate) =>
+      anchorAbove != oldDelegate.anchorAbove ||
+      anchorBelow != oldDelegate.anchorBelow ||
+      preferAbove != oldDelegate.preferAbove ||
+      flips != oldDelegate.flips ||
+      left != oldDelegate.left ||
+      width != oldDelegate.width;
 }
 
 class _SelectionMenu extends StatelessWidget {
@@ -4473,9 +4530,9 @@ class _ParagraphMenuCardState extends State<_ParagraphMenuCard> {
           for (final c in HighlightColor.values)
             Semantics(
               button: true,
-              label: 'Highlight ${c.name}',
+              label: 'Highlight ${_highlightColorName(c)}',
               child: Tooltip(
-                message: 'Highlight ${c.name}',
+                message: 'Highlight ${_highlightColorName(c)}',
                 child: InkWell(
                   onTap: () => widget.onSelect(_ParaAction.highlight(c)),
                   customBorder: const CircleBorder(),
@@ -4522,9 +4579,8 @@ class _ParagraphMenuCardState extends State<_ParagraphMenuCard> {
     final groups = <List<Widget>>[
       if (widget.hasAudio && !widget.selectionOnly)
         [
-          // With an audiobook but no sync yet, the row stays visible and
-          // dimmed. Tapping it pops `playNeedsAlign` so the reader says to
-          // align first instead of silently doing nothing.
+          // With an audiobook but no sync, the row shows disabled, as
+          // Apple's menu item does.
           _MenuRow(
             icon: Icons.play_arrow_rounded,
             label: widget.hasAlignment
@@ -4532,11 +4588,9 @@ class _ParagraphMenuCardState extends State<_ParagraphMenuCard> {
                 : 'Play from Here (Align Audio First)',
             accent: widget.hasAlignment,
             disabled: !widget.hasAlignment,
-            onTap: () => onSelect(
-              widget.hasAlignment
-                  ? const _ParaAction.play()
-                  : const _ParaAction.playNeedsAlign(),
-            ),
+            onTap: widget.hasAlignment
+                ? () => onSelect(const _ParaAction.play())
+                : null,
             palette: palette,
           ),
         ],
@@ -4735,7 +4789,7 @@ class _MenuRow extends StatelessWidget {
 
   /// Insets an item inside an open submenu.
   final bool indent;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final ReaderPalette palette;
 
   const _MenuRow({
@@ -4779,7 +4833,7 @@ class _MenuRow extends StatelessWidget {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: onTap,
+          onTap: disabled ? null : onTap,
           child: Padding(
             padding: EdgeInsets.fromLTRB(indent ? 32 : 16, 12, 16, 12),
             child: Row(

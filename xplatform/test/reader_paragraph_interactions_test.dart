@@ -897,7 +897,7 @@ void main() {
         // source range [4, 16)!
         await tester.tap(find.text('Highlight'));
         await tester.pumpAndSettle();
-        await tester.tap(find.bySemanticsLabel('Highlight sage'));
+        await tester.tap(find.bySemanticsLabel('Highlight Sage'));
         await tester.pumpAndSettle();
 
         expect(selActions.length, 1);
