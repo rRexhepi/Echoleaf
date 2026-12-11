@@ -321,6 +321,7 @@ Future<AppConfirmChoice> showAppConfirmChoiceDialog({
   bool destructive = false,
   ReaderPalette? palette,
   Offset? anchorPoint,
+  @visibleForTesting bool? mobileOverride,
 }) async {
   final colors = palette != null
       ? readerColorsFromPalette(palette)
@@ -339,7 +340,7 @@ Future<AppConfirmChoice> showAppConfirmChoiceDialog({
     child: Text(alternateLabel!, style: TextStyle(color: colors.accent)),
   );
 
-  if (isMobile) {
+  if (mobileOverride ?? isMobile) {
     final result = await showAppModalBottomSheet<Object>(
       context: context,
       backgroundColor: colors.canvas,

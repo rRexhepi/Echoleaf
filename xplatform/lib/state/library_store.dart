@@ -14,6 +14,7 @@ import '../alignment/transcript_cache.dart';
 import '../alignment/transcription_task_handler.dart';
 import '../annotations/annotation_exchange.dart';
 import '../annotations/annotation_store.dart';
+import '../audio/audio_duration.dart';
 import '../formats/audio_format_probe.dart';
 import '../formats/supported_formats.dart';
 import '../import/ebook_importer.dart';
@@ -406,6 +407,8 @@ class LibraryStore extends ChangeNotifier {
   final AndroidForegroundTaskClient? _foregroundTaskClient;
   final Duration _androidServicePollInterval;
   final AudioProbeCallback _audioProbe;
+  final AudioDurationReader _ffprobeDuration;
+  final AudioDurationReader _playerDuration;
   final bool? _isAndroidOverride;
   final String? _ebookConvertBinOverride;
   final Future<FfmpegResult> Function({
@@ -441,7 +444,11 @@ class LibraryStore extends ChangeNotifier {
     })? concatAudioOverride,
     @visibleForTesting void Function(Directory dir)? onPostCommitCleanup,
     @visibleForTesting DateTime Function()? clock,
-  }) : storage = storage ?? alignment?.storage ?? LibraryStorage(),
+    @visibleForTesting AudioDurationReader? ffprobeDuration,
+    @visibleForTesting AudioDurationReader? playerDuration,
+  }) : _ffprobeDuration = ffprobeDuration ?? _defaultFfprobeDuration,
+       _playerDuration = playerDuration ?? readDurationWithPlayer,
+       storage = storage ?? alignment?.storage ?? LibraryStorage(),
        _alignment = alignment,
        _alignmentChoice =
            alignmentChoice ??
@@ -1250,27 +1257,60 @@ class LibraryStore extends ChangeNotifier {
     progressUpdatedAt: book.progressUpdatedAt,
   );
 
-  /// The attached audiobook's length in seconds, read from its file, for a
-  /// sync backup exported from the library, where no player has loaded the
-  /// audio (brief 40 C10). Null when the book has no audio or the length
-  /// cannot be read.
-  Future<double?> probeAudioDurationSeconds(StoredBook book) async {
+  /// The attached audiobook's length in seconds for a sync backup exported
+  /// from the library, where no player has loaded the audio (brief 40 C10).
+  /// Tries the attach probe, ffprobe (not shipped on Windows or Linux) and
+  /// the bundled player; when none can read it, returns 0, the sync backup
+  /// format's "unknown". Throws a [FormatException] only when the audio file
+  /// or the sync is missing.
+  Future<double> audioDurationSecondsForExport(StoredBook book) async {
     final current = latestBook(book);
     final path = current.audioPath;
-    if (path == null) return null;
-    final file = File(path);
-    if (!await file.exists()) return null;
-    final probe = await _audioProbe(
-      file,
-      fileName: current.audioOriginalFileName,
-    );
-    if (probe.status != AudioProbeStatus.playable) return null;
-    var seconds = probe.durationSeconds;
-    if (seconds == null || !seconds.isFinite || seconds <= 0) {
-      seconds = await FfmpegRunner.instance.probeDurationSeconds(path);
+    if (path == null) {
+      throw const FormatException('This book has no audiobook attached.');
     }
-    return seconds.isFinite && seconds > 0 ? seconds : null;
+    final file = File(path);
+    if (!await file.exists()) {
+      throw const FormatException(
+        'The audiobook file is missing from this book’s folder.',
+      );
+    }
+    double? usable(double? seconds) =>
+        seconds != null && seconds.isFinite && seconds > 0 ? seconds : null;
+    Future<double?> attempt(Future<double?> Function() read) async {
+      try {
+        return usable(await read());
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final fromProbe = await attempt(() async {
+      final probe = await _audioProbe(
+        file,
+        fileName: current.audioOriginalFileName,
+      );
+      return probe.status == AudioProbeStatus.playable
+          ? probe.durationSeconds
+          : null;
+    });
+    if (fromProbe != null) return fromProbe;
+    final fromFfprobe = await attempt(() => _ffprobeDuration(path));
+    if (fromFfprobe != null) return fromFfprobe;
+    final fromPlayer = await attempt(() => _playerDuration(path));
+    if (fromPlayer != null) return fromPlayer;
+    // Nothing could measure it: write the format's "unknown" (0). Both
+    // importers match the audio by its sha256 and skip the duration check
+    // for 0, while a last-word end can be short enough to be refused.
+    final alignmentPath = current.alignmentPath;
+    if (alignmentPath == null || !await File(alignmentPath).exists()) {
+      throw const FormatException('Sync this book before exporting a backup.');
+    }
+    return 0;
   }
+
+  static Future<double?> _defaultFfprobeDuration(String path) async =>
+      FfmpegRunner.instance.probeDurationSeconds(path);
 
   Future<AlignmentMap?> loadAlignment(StoredBook book) =>
       storage.loadAlignment(book);
@@ -1281,6 +1321,7 @@ class LibraryStore extends ChangeNotifier {
     required String appVersion,
     required double durationSeconds,
     AnnotationStore? annotationStore,
+    bool allowUnknownDuration = false,
   }) => _withAudioOperation(book, (current) async {
     final pendingWrite = _bookWrites[current.id];
     if (pendingWrite != null) await pendingWrite;
@@ -1306,6 +1347,7 @@ class LibraryStore extends ChangeNotifier {
       progress: progress,
       includeBookProgress: false,
       annotations: annotations,
+      allowUnknownDuration: allowUnknownDuration,
     );
   });
 
