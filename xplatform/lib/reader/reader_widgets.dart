@@ -595,6 +595,8 @@ class _ReaderPageMetrics {
       caretMargin: _CachedParagraphLayout._kRenderEditableCaretMargin,
       bottomReservedInset: bottomReservedInset,
       verticalFolds: inputs.verticalFolds,
+      equalSpreadInsets: inputs.isMobilePlatform,
+      capsuleTopGap: _kFloatingAudioTopGap,
     );
 
     final lineTp = _CachedParagraphLayout.createTextPainter(

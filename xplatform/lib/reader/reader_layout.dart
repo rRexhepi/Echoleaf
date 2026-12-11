@@ -506,16 +506,25 @@ PageColumnGeometry computePageColumnGeometry({
   double caretMargin = kReaderEditableCaretMargin,
   double bottomReservedInset = 0.0,
   List<FoldFeature> verticalFolds = const [],
+  bool equalSpreadInsets = false,
+  double capsuleTopGap = 0.0,
 }) {
   final vw = math.max(0.0, viewportWidth.floorToDouble());
   final vh = math.max(0.0, viewportHeight.floorToDouble());
   final leafHeight = vh;
 
   final topPadding = vh >= 650.0 ? 24.0 : 14.0;
-  final bottomPadding = vh >= 650.0 ? 12.0 : 8.0;
   final reserved = bottomReservedInset.isFinite && bottomReservedInset > 0
       ? bottomReservedInset
       : 0.0;
+  // [equalSpreadInsets]: on an Android spread the gap from the text box to
+  // the top of the floating player capsule, which sits [capsuleTopGap] below
+  // its reserved strip's top, or to the progress footer without a capsule,
+  // equals the top inset (brief 40 C17, the owner's Duo request). A leftover
+  // of less than one line stays at the bottom.
+  final bottomPadding = spread && equalSpreadInsets
+      ? math.max(0.0, topPadding - (reserved > 0 ? capsuleTopGap : 0.0))
+      : (vh >= 650.0 ? 12.0 : 8.0);
   final contentHeight = math.max(
     0.0,
     leafHeight - topPadding - bottomPadding - reserved,
