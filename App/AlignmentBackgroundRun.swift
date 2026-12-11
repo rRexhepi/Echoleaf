@@ -208,7 +208,10 @@ final class SystemAlignmentContinuedScheduling: AlignmentContinuedScheduling {
 
     /// Registered from a nonisolated context, so the closure handed to the
     /// system cannot inherit the main actor: the system runs it on its own
-    /// queue, where a main-actor closure traps on a device.
+    /// queue, where a main-actor closure traps on a device. Keep it
+    /// nonisolated and out of `submit`: written there, the closure would be
+    /// main-actor isolated again and still compile. A hosted test calls it
+    /// from a nonisolated function to hold it there.
     nonisolated static func register(
         _ identifier: String, handler: @escaping @Sendable (any AlignmentContinuedTaskHandle) -> Void
     ) -> Bool {

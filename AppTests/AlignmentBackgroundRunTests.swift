@@ -103,6 +103,15 @@ final class AlignmentBackgroundRunTests: XCTestCase {
         await fulfillment(of: [started, expired], timeout: 5)
         XCTAssertEqual(other.completed, [false])
     }
+
+    /// Called synchronously from a nonisolated function: this stops
+    /// compiling if `register` gains the main actor, whose closure would
+    /// trap when the system runs it on its own queue.
+    nonisolated func testRegisterBuildsTheSystemsHandlerOffTheMainActor() throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Continued processing needs iOS 26") }
+        let identifier = "\(Bundle.main.bundleIdentifier ?? "").alignment.\(UUID().uuidString)"
+        _ = SystemAlignmentContinuedScheduling.register(identifier) { task in task.setTaskCompleted(success: false) }
+    }
     #endif
 
     /// The app on iPhone and iPad keeps the mel step off the GPU; the Mac,
