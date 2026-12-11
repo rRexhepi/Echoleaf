@@ -1778,8 +1778,7 @@ struct ReaderView: View {
     }
 
     private func canUseReaderSpread(leafWidth: CGFloat, minimumCharacters: CGFloat) -> Bool {
-        let margin = ReaderGeometry.horizontalMargin(in: leafWidth, fraction: readerPreferences.margins.fraction)
-        let columnWidth = leafWidth - 2 * margin
+        let columnWidth = ReaderTextMeasure.columnWidth(in: leafWidth, marginFraction: readerPreferences.margins.fraction)
         return columnWidth >= ReaderGeometry.averageCharacterWidth(in: readerTypography.font) * minimumCharacters
     }
 

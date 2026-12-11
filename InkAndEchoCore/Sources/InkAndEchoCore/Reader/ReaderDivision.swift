@@ -56,6 +56,36 @@ public struct ReaderDivision: Equatable, Sendable {
         case .vertical: return sides.first.width >= sides.second.width ? sides.first : sides.second
         }
     }
+
+    public func spread(in bounds: CGRect, minimumGutter: CGFloat, railWidth: CGFloat) -> ReaderLeaves? {
+        guard axis == .vertical, let leaves = split(bounds, minimumGutter: minimumGutter, symmetric: true) else {
+            return nil
+        }
+        // Put the collapsed rail in the space beside the paper first.
+        let inset = leaves.first.minX - bounds.minX
+        let railMargin = min(leaves.first.width, max(0, railWidth - inset))
+        return ReaderLeaves(left: leaves.first, right: leaves.second, leftRailMargin: railMargin)
+    }
+}
+
+public struct ReaderLeaves: Equatable, Sendable {
+    public let left: CGRect
+    public let right: CGRect
+    public let leftRailMargin: CGFloat
+
+    public init(left: CGRect, right: CGRect, leftRailMargin: CGFloat = 0) {
+        self.left = left
+        self.right = right
+        self.leftRailMargin = leftRailMargin
+    }
+
+    public var narrowestWidth: CGFloat { min(left.width - leftRailMargin, right.width) }
+
+    public var leftContent: CGRect {
+        CGRect(x: leftRailMargin, y: 0, width: left.width - leftRailMargin, height: left.height)
+    }
+
+    public var spine: CGFloat { (left.maxX + right.minX) / 2 }
 }
 
 /// Converts physical text-page indices into visible spreads. A shifted
@@ -94,6 +124,8 @@ public struct ReaderCurlCanvas: Equatable, Sendable {
     public let rightPage: CGRect
     /// The physical crease, in viewport coordinates.
     public let gutter: CGRect
+    /// Room for back-turn gestures between the viewport edge and left paper.
+    public let leadingTurnStrip: CGRect
 
     public init(viewport: CGRect, leftPaper: CGRect, rightPaper: CGRect) {
         let spine = (leftPaper.maxX + rightPaper.minX) / 2
@@ -104,6 +136,8 @@ public struct ReaderCurlCanvas: Equatable, Sendable {
         rightPage = rightPaper.offsetBy(dx: -spine, dy: -frame.minY)
         gutter = CGRect(x: leftPaper.maxX, y: viewport.minY,
                         width: rightPaper.minX - leftPaper.maxX, height: viewport.height)
+        leadingTurnStrip = CGRect(x: viewport.minX, y: viewport.minY,
+                                  width: max(0, frame.minX - viewport.minX), height: viewport.height)
     }
 
     public func acceptsTouch(at point: CGPoint) -> Bool {

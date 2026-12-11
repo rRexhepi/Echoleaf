@@ -67,7 +67,7 @@ final class ReaderLayoutTests: XCTestCase {
         let readingPage = try launchDuoSpread()
         let sleep = app.buttons["Sleep timer"]
         let scrubbers = app.descendants(matching: .any).matching(identifier: "Audiobook position")
-        let progress = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "min left in chapter")).firstMatch
+        let progress = app.buttons["reader.progress"]
         let viewport = readingPage.frame
 
         func paragraphs() -> [ParagraphFrame] {
@@ -189,9 +189,12 @@ final class ReaderLayoutTests: XCTestCase {
 
     private func turnDuoPage(_ readingPage: XCUIElement, forward: Bool) {
         if UIDevice.current.userInterfaceIdiom == .pad {
-            // The injected book pose centers the spread at 48% of the slot.
-            let inset = 10 / readingPage.frame.width
-            let edge = forward ? 0.96 - inset : inset
+            let footer = app.buttons["reader.progress"]
+            XCTAssertTrue(footer.waitForExistence(timeout: 5))
+            let viewport = readingPage.frame
+            // The footer follows the right leaf, with 31 points of padding.
+            let x = forward ? footer.frame.maxX + 20 : viewport.minX + 10
+            let edge = (x - viewport.minX) / viewport.width
             readingPage.coordinate(withNormalizedOffset: CGVector(dx: edge, dy: 0.38)).tap()
         } else {
             app.typeKey(forward ? XCUIKeyboardKey.rightArrow : .leftArrow, modifierFlags: [])

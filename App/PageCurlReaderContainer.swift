@@ -5,6 +5,7 @@ import UIKit
 
 struct PageCurlReaderContainer: UIViewControllerRepresentable {
     static let edgeTapWidth: CGFloat = 24
+    static let dragTurnDistance: CGFloat = 50
 
     let totalPages: Int
     @Binding var currentIndex: Int
@@ -213,7 +214,7 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         @objc func handleInstantPan(_ g: UIPanGestureRecognizer) {
             guard g.state == .ended, let view = g.view else { return }
             let dx = g.translation(in: view).x
-            let threshold: CGFloat = 50
+            let threshold = PageCurlReaderContainer.dragTurnDistance
             if dx < -threshold {
                 flipPage(forward: true)
             } else if dx > threshold {

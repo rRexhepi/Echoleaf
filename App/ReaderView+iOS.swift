@@ -80,12 +80,11 @@ extension ReaderView {
         var expandedSidebar = expanded
         var singleLeaf: CGRect?
 
-        if let spine, let spread = division?.split(pageBounds, minimumGutter: 18, symmetric: true) {
+        if let spine, let candidate = division?.spread(
+            in: pageBounds, minimumGutter: 18, railWidth: railLayout.usesRail ? readerRailWidth : 0
+        ) {
             let left = CGRect(x: spine.left.minX, y: 0, width: spine.left.width, height: page.height)
             let right = CGRect(x: spine.right.minX, y: 0, width: spine.right.width, height: page.height)
-            // Keep the same measured text area when the collapsed rail appears.
-            let railMargin = railLayout.usesRail ? min(readerRailWidth, spread.first.width) : 0
-            let candidate = ReaderLeaves(left: spread.first, right: spread.second, leftRailMargin: railMargin)
             let wantSpread = readerWantsSpread(
                 automatic: bounds.width > bounds.height, leafWidth: candidate.narrowestWidth, hasSpine: true
             )
@@ -95,7 +94,7 @@ extension ReaderView {
                 expandedSidebar = true
             } else if wantSpread {
                 leaves = candidate
-                rail = candidate.left
+                rail = left
                 if division?.isActive == true { singleLeaf = right }
             }
         } else if !seated {
@@ -115,13 +114,12 @@ extension ReaderView {
             }
         }
 
-        let footerX = spine?.right.minX ?? 0
-        let footer = CGRect(x: footerX, y: pageBounds.maxY, width: max(1, bounds.width - footerX), height: 44)
+        let rightLeaf = spine.map { leaves?.right ?? $0.right }
+        let rightX = rightLeaf?.minX ?? 0
+        let rightWidth = rightLeaf?.width ?? bounds.width
+        let footer = CGRect(x: rightX, y: pageBounds.maxY, width: max(1, rightWidth), height: 44)
         let deckTop = dedicatedDeck?.minY ?? page.minY
-        let deckLeaf = spine.map { leaves?.right ?? $0.right }
-        let deckX = deckLeaf?.minX ?? 0
-        let deckWidth = deckLeaf?.width ?? bounds.width
-        let deck = CGRect(x: deckX, y: deckTop, width: deckWidth, height: max(1, footer.minY - deckTop))
+        let deck = CGRect(x: rightX, y: deckTop, width: rightWidth, height: max(1, footer.minY - deckTop))
         let titleY = dedicatedDeck?.minY ?? page.minY
         let title = CGRect(x: 0, y: titleY, width: bounds.width, height: readerTitleBarHeight)
         let display = ReaderDisplayArea(division: division, window: window, pageSize: page.size)
@@ -503,6 +501,20 @@ extension ReaderView {
                 turnActivityChanged: { followState.setCurl(.adaptiveSpread, turning: $0) }
             )
             .readerFrame(in: frame)
+            if let strip = canvas?.leadingTurnStrip, !strip.isEmpty {
+                // This strip sits below the rail and outside UIKit's live curl.
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { _ = iosSpreadFlipController?(false) }
+                    .simultaneousGesture(DragGesture().onEnded { drag in
+                        let translation = drag.translation
+                        if translation.width > max(PageCurlReaderContainer.dragTurnDistance, abs(translation.height)) {
+                            _ = iosSpreadFlipController?(false)
+                        }
+                    })
+                    .accessibilityHidden(true)
+                    .readerFrame(in: strip)
+            }
         }
         .frame(width: viewport.width, height: viewport.height)
         .clipped()

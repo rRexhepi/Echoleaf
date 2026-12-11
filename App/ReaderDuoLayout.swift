@@ -221,20 +221,6 @@ struct ReaderRailLayout {
     }
 }
 
-struct ReaderLeaves: Equatable {
-    let left: CGRect
-    let right: CGRect
-    var leftRailMargin: CGFloat = 0
-
-    var narrowestWidth: CGFloat { min(left.width - leftRailMargin, right.width) }
-
-    var leftContent: CGRect {
-        CGRect(x: leftRailMargin, y: 0, width: left.width - leftRailMargin, height: left.height)
-    }
-
-    var spine: CGFloat { (left.maxX + right.minX) / 2 }
-}
-
 struct ReaderBedsideOverlay: View {
     let book: Book
     let palette: ReaderPalette
