@@ -111,6 +111,40 @@ void main() {
     });
   });
 
+  group('shapes', () {
+    test('every tip stays inside its box at every size it is drawn', () {
+      for (final rect in const [
+        Rect.fromLTWH(0, 0, 18, 176),
+        Rect.fromLTWH(10, 20, 14, 72),
+        Rect.fromLTWH(0, 0, 8, 13),
+        Rect.fromLTWH(3, 4, 5, 8),
+      ]) {
+        for (final tip in ReaderBookmarkTip.values) {
+          final bounds = readerBookmarkPath(tip, rect).getBounds();
+          expect(
+            rect.inflate(1e-9).contains(bounds.topLeft) &&
+                rect.inflate(1e-9).contains(bounds.bottomRight),
+            isTrue,
+            reason: '$tip in $rect drew $bounds',
+          );
+          for (final metric in readerBookmarkPath(tip, rect).computeMetrics()) {
+            for (var d = 0.0; d <= metric.length; d += 0.25) {
+              final point = metric.getTangentForOffset(d)!.position;
+              expect(
+                point.dx >= rect.left - 1e-6 &&
+                    point.dx <= rect.right + 1e-6 &&
+                    point.dy >= rect.top - 1e-6 &&
+                    point.dy <= rect.bottom + 1e-6,
+                isTrue,
+                reason: '$tip in $rect reaches $point',
+              );
+            }
+          }
+        }
+      }
+    });
+  });
+
   group('contrast', () {
     test('every table colour and every finish stop keeps 3:1 on its paper', () {
       for (final theme in ReaderTheme.values) {

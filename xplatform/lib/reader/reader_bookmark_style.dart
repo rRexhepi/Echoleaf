@@ -439,13 +439,14 @@ Path readerBookmarkPath(ReaderBookmarkTip tip, Rect rect) {
         ..lineTo(rect.right, rect.bottom)
         ..lineTo(rect.left, rect.bottom);
     case ReaderBookmarkTip.leaf:
-      // An Echoleaf tip: the sides swell out a little, then curve to a point.
+      // An Echoleaf tip: the sides run full width, then curve to a point,
+      // every control point inside the box (Apple's `ReaderBookmarkShape`).
       final base = rect.bottom - w * 1.25;
       path
         ..lineTo(rect.right, base)
         ..cubicTo(
-          rect.right + w * 0.10,
-          base + w * 0.55,
+          rect.right,
+          base + w * 0.60,
           midX + w * 0.30,
           rect.bottom - w * 0.18,
           midX + w * 0.06,
@@ -454,8 +455,8 @@ Path readerBookmarkPath(ReaderBookmarkTip tip, Rect rect) {
         ..cubicTo(
           midX - w * 0.32,
           rect.bottom - w * 0.26,
-          rect.left - w * 0.10,
-          base + w * 0.50,
+          rect.left,
+          base + w * 0.55,
           rect.left,
           base,
         );
