@@ -1385,6 +1385,13 @@ class _BookmarkSection extends StatelessWidget {
     );
   }
 
+  /// [color] as a bookmark draws it on this page.
+  Color _drawn(Color color) => readerReadableColor(
+    color,
+    palette.background,
+    ReaderBookmarkStyle.minimumContrast,
+  );
+
   Widget _label(String text) => Padding(
     padding: const EdgeInsets.only(bottom: 6),
     child: Text(
@@ -1494,7 +1501,8 @@ class _BookmarkSection extends StatelessWidget {
                 _swatch(
                   key: CustomReaderThemeColors.formatRgbHex(swatch.color),
                   label: '${swatch.name} color',
-                  fill: swatch.color,
+                  // Shown as it will draw on this page, after the 3:1 repair.
+                  fill: _drawn(swatch.color),
                   selected:
                       chosen != null &&
                       CustomReaderThemeColors.formatRgbHex(chosen) ==
@@ -1526,7 +1534,7 @@ class _BookmarkSection extends StatelessWidget {
                             width: 16,
                             height: 16,
                             decoration: BoxDecoration(
-                              color: chosen,
+                              color: style.color,
                               shape: BoxShape.circle,
                             ),
                           ),

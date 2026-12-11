@@ -443,6 +443,66 @@ void main() {
       );
     });
 
+    testWidgets('swatches show each color as it draws on the page, and '
+        'finishes are announced by name', (tester) async {
+      const page = Color(0xFF14243E);
+      final semantics = tester.ensureSemantics();
+      await openEditor(
+        tester,
+        const CustomReaderThemeColors(page: page, text: Color(0xFFDEEBFA)),
+        () async {
+          for (final swatch in ReaderBookmarkSwatch.customChoices) {
+            final fill =
+                tester
+                        .widget<Container>(
+                          find.descendant(
+                            of: find.byKey(
+                              ValueKey<String>(
+                                'custom_theme_bookmark_color_'
+                                '${_hex(swatch.color)}',
+                              ),
+                            ),
+                            matching: find.byType(Container),
+                          ),
+                        )
+                        .decoration!
+                    as BoxDecoration;
+            expect(
+              readerContrastRatio(fill.color!, page),
+              greaterThanOrEqualTo(3.0),
+              reason: swatch.name,
+            );
+            expect(
+              fill.color,
+              readerReadableColor(swatch.color, page, 3.0),
+              reason: swatch.name,
+            );
+          }
+          // Navy is too dark for Midnight's page, so its swatch shows the
+          // lightened color the ribbon will use.
+          final navy =
+              tester
+                      .widget<Container>(
+                        find.descendant(
+                          of: find.byKey(
+                            const ValueKey(
+                              'custom_theme_bookmark_color_2E4A7A',
+                            ),
+                          ),
+                          matching: find.byType(Container),
+                        ),
+                      )
+                      .decoration!
+                  as BoxDecoration;
+          expect(navy.color, isNot(const Color(0xFF2E4A7A)));
+          for (final finish in ['Silk finish', 'Flat finish', 'Gilt finish']) {
+            expect(find.bySemanticsLabel(finish), findsOneWidget);
+          }
+        },
+      );
+      semantics.dispose();
+    });
+
     testWidgets('Custom… takes a picked colour, and Match accent clears it', (
       tester,
     ) async {
