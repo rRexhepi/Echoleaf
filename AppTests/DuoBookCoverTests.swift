@@ -11,10 +11,14 @@ final class DuoBookCoverTests: XCTestCase {
 
         let epub = try XCTUnwrap(Bundle.main.url(forResource: "demo-book", withExtension: "epub"))
         let demo = try await EPUBImporter().importBook(from: epub)
-        let art = try XCTUnwrap(demo.coverImageData)
-        try render(Book(title: demo.title, author: demo.author, coverImageData: downsampledCoverData(art)),
-                   named: "cover-A")
+        let art = try downsampledCoverData(XCTUnwrap(demo.coverImageData))
+        try render(Book(title: demo.title, author: demo.author, coverImageData: art), named: "cover-A")
         try render(Book(title: demo.title, author: demo.author), named: "cover-C")
+
+        let longTitle = "The Strange Case of Dr Jekyll and Mr Hyde"
+        let longTitleAuthor = "Robert Louis Stevenson"
+        try render(Book(title: longTitle, author: longTitleAuthor, coverImageData: art), named: "cover-A-long")
+        try render(Book(title: longTitle, author: longTitleAuthor), named: "cover-C-long")
     }
 
     @available(iOS 27.1, *)

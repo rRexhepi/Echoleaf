@@ -502,7 +502,7 @@ struct DuoBookCover: View {
         .zero, CGSize(width: 3, height: 2), CGSize(width: -2, height: 3),
         CGSize(width: -3, height: -2), CGSize(width: 2, height: -3)
     ]
-    private let overscan: CGFloat = 3 // Maximum shift on either axis.
+    private let overscan: CGFloat = 4 // One point beyond the maximum shift on either axis.
 
     private static let titleInk = Color(red: 250 / 255, green: 246 / 255, blue: 238 / 255)
     private static let authorInk = Color(red: 228 / 255, green: 216 / 255, blue: 198 / 255)
@@ -547,16 +547,15 @@ struct DuoBookCover: View {
         let scale = max(bleed.width / image.size.width, bleed.height / image.size.height)
         let verticalCrop = image.size.height * scale - bleed.height
 
-        return ZStack {
+        return VStack(spacing: size.height * 0.005) {
             title(size: size.height * 112 / 2034, ink: Self.titleInk)
-                .frame(width: size.width * 0.88, height: size.height * 0.18, alignment: .bottom)
-                .position(x: size.width / 2, y: size.height * 0.815)
             if !book.author.isEmpty {
                 author(size: size.height * 62 / 2034, ink: Self.authorInk)
-                    .frame(width: size.width * 0.88)
-                    .position(x: size.width / 2, y: size.height * 0.917)
             }
         }
+        .frame(width: size.width * 0.88)
+        .padding(.bottom, size.height * (book.author.isEmpty ? 0.095 : 0.06))
+        .frame(width: size.width, height: size.height, alignment: .bottom)
         .background {
             Image(uiImage: image)
                 .resizable()
@@ -583,7 +582,7 @@ struct DuoBookCover: View {
                 .padding(size.width * 112 / 1398)
                 .accessibilityHidden(true)
             title(size: size.height * 150 / 2034, ink: Self.paperInk)
-                .lineHeight(.exact(points: size.height * 180 / 2034))
+                .lineHeight(.multiple(factor: 1.2))
                 .frame(width: size.width * 2 / 3)
                 .position(x: size.width / 2, y: size.height * 0.404)
             Rectangle()
@@ -606,7 +605,6 @@ struct DuoBookCover: View {
             .foregroundStyle(ink)
             .lineLimit(2)
             .minimumScaleFactor(0.5)
-            .accessibilityLabel(Text(verbatim: book.title))
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -616,16 +614,14 @@ struct DuoBookCover: View {
             .foregroundStyle(ink)
             .lineLimit(1)
             .minimumScaleFactor(0.5)
-            .accessibilityLabel(Text(verbatim: book.author))
     }
 
     private func coverFont(size: CGFloat, italic: Bool) -> Font {
         let literata = ReaderFont.literata.uiFont(size: size, italic: italic)
         let base = CTFontCreateWithName(literata.fontName as CFString, size, nil)
-        // Literata's display cut and semibold weight use the OpenType opsz and wght axes.
+        // Match the mockup's display optical size at Literata's default weight.
         let display = CTFontDescriptorCreateCopyWithVariation(CTFontCopyFontDescriptor(base), 0x6F70737A as CFNumber, 72)
-        let descriptor = italic ? display : CTFontDescriptorCreateCopyWithVariation(display, 0x77676874 as CFNumber, 600)
-        return Font(CTFontCreateWithFontDescriptor(descriptor, size, nil))
+        return Font(CTFontCreateWithFontDescriptor(display, size, nil))
     }
 }
 #endif
