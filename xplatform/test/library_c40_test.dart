@@ -1,13 +1,18 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ink_and_echo/alignment/alignment_service.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
+import 'package:ink_and_echo/alignment/transcript_cache.dart';
+import 'package:ink_and_echo/annotations/annotation_store.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
 import 'package:ink_and_echo/audio/audio_coordinator.dart';
 import 'package:ink_and_echo/audio/audiobook_chapters.dart';
+import 'package:ink_and_echo/formats/audio_format_probe.dart';
 import 'package:ink_and_echo/library/audiobook_offer.dart';
 import 'package:ink_and_echo/library/library_screen.dart';
 import 'package:ink_and_echo/library/library_widgets.dart';
@@ -41,13 +46,28 @@ class _Harness {
 Future<_Harness> _harness(
   WidgetTester tester, {
   List<StoredBook> books = const [],
+  bool withSyncService = false,
+  double probedSeconds = 3.5,
 }) async {
   final temp = Directory.systemTemp.createTempSync('c40_library_');
   final storage = LibraryStorage(root: Directory('${temp.path}/Books'));
   for (final book in books) {
     await tester.runAsync(() => storage.save(book));
   }
-  final store = LibraryStore(storage: storage);
+  final store = withSyncService
+      ? LibraryStore(
+          alignment: AlignmentService(
+            storage: storage,
+            transcriptCache: TranscriptCache(
+              directory: Directory('${temp.path}/transcript_cache'),
+            ),
+            transcriberFactory: () =>
+                throw StateError('Whisper must not be opened'),
+          ),
+          audioProbe: (_, {fileName}) async =>
+              AudioProbeResult.playable(durationSeconds: probedSeconds),
+        )
+      : LibraryStore(storage: storage);
   await tester.runAsync(store.load);
   final coordinator = AudioCoordinator(
     store: store,
@@ -244,6 +264,211 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.containsKey(audiobookOfferedPrefKey('a')), isFalse);
       expect(prefs.getBool(audiobookOfferedPrefKey('b')), isTrue);
+    });
+  });
+
+
+  group('C10 export before removing', () {
+    final appleFixture = File(
+      '../InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/sync-backup-progress.inkecho-sync.json',
+    );
+    const fixtureSegments = [
+      TextSegment(id: 'chapter-1', text: 'Call me Ishmael.'),
+      TextSegment(id: 'appendix-🌿', text: 'Café déjà vu.'),
+    ];
+
+    Future<StoredBook> syncedBook(_Harness h, String id) async {
+      final dir = await h.store.storage.bookDir(id);
+      final audio = await File('${dir.path}/audiobook.m4b')
+          .writeAsString('fixture audio');
+      final book = StoredBook(
+        id: id,
+        title: 'Book $id',
+        author: 'Author',
+        segments: fixtureSegments,
+        audioPath: audio.path,
+        addedAt: DateTime.utc(2026, 12, 1),
+      );
+      await h.store.storage.save(book);
+      await h.store.load();
+      final restored = await h.store.importSyncBackup(
+        h.store.latestBook(book),
+        appleFixture,
+      );
+      expect(restored.book.alignmentPath, isNotNull);
+      return restored.book;
+    }
+
+    Future<void> addNote(
+      _Harness h,
+      StoredBook book, {
+      String segmentId = 'ch-1',
+    }) async {
+      final annotations = AnnotationStore(storage: h.store.storage, book: book);
+      await annotations.load();
+      await annotations.add(
+        Annotation(
+          id: 'n1',
+          segmentId: segmentId,
+          paragraphIndex: 0,
+          kind: AnnotationKind.note,
+          note: 'Remember this',
+          quote: 'Call me Ishmael.',
+          createdAt: DateTime.utc(2026, 12, 2),
+        ),
+      );
+      await annotations.flushPendingWrites();
+    }
+
+    Future<void> openRemove(WidgetTester tester, String title) async {
+      await _rightClick(tester, find.text(title).last);
+      await tester.tap(find.text('Remove from library'));
+      for (var i = 0; i < 10 && find.byType(AlertDialog).evaluate().isEmpty; i++) {
+        await _settle(tester);
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+    }
+
+    final alternate = find.byKey(const ValueKey<String>('app_confirm_alternate'));
+
+    testWidgets('no sync and no annotations: Remove and Cancel only', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(1100, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final h = await _harness(tester, books: [_book('a')]);
+      await tester.pumpWidget(_library(h));
+      await tester.pump();
+      await openRemove(tester, 'Book a');
+      expect(alternate, findsNothing);
+      expect(find.text('Export Backup First'), findsNothing);
+      expect(find.text('Export Annotations First'), findsNothing);
+      await tester.tap(find.widgetWithText(TextButton, 'Remove').last);
+      await _settle(tester);
+      expect(h.store.books, isEmpty);
+    });
+
+    testWidgets('annotations without a sync: Export Annotations First, then ask again', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(1100, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final h = await _harness(tester, books: [_book('a')]);
+      await tester.runAsync(() => addNote(h, h.store.books.single));
+      final saved = File('${h.temp.path}/notes-export.json');
+      h.picker.saveTo = saved.path;
+      await tester.pumpWidget(_library(h));
+      await tester.pump();
+
+      await openRemove(tester, 'Book a');
+      expect(find.text('Export Backup First'), findsNothing);
+      expect(find.text('Export Annotations First'), findsOneWidget);
+      await tester.tap(alternate);
+      for (var i = 0; i < 20 && !saved.existsSync(); i++) {
+        await _settle(tester);
+      }
+      await tester.pumpAndSettle();
+      final json = jsonDecode(saved.readAsStringSync()) as Map<String, dynamic>;
+      expect(jsonEncode(json), contains('Remember this'));
+
+      // Asked again, without the extra button.
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.text('Export saved. Remove “Book a” from your library?'), findsOneWidget);
+      expect(alternate, findsNothing);
+      await tester.tap(find.widgetWithText(TextButton, 'Remove').last);
+      await _settle(tester);
+      expect(h.store.books, isEmpty);
+    });
+
+    testWidgets('a synced book offers Export Backup First; the export imports back', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(1100, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final h = await _harness(tester, withSyncService: true);
+      final book = (await tester.runAsync(() => syncedBook(h, 'a')))!;
+      await tester.runAsync(() => addNote(h, book, segmentId: 'chapter-1'));
+      final saved = File('${h.temp.path}/backup-export.inkecho-sync.json');
+      h.picker.saveTo = saved.path;
+      await tester.pumpWidget(_library(h));
+      await tester.pump();
+
+      await openRemove(tester, 'Book a');
+      expect(find.text('Export Annotations First'), findsNothing);
+      expect(find.text('Export Backup First'), findsOneWidget);
+      await tester.tap(alternate);
+      for (var i = 0; i < 40 && find.textContaining('Export saved.').evaluate().isEmpty; i++) {
+        await _settle(tester);
+      }
+      await tester.pumpAndSettle();
+      expect(saved.existsSync(), isTrue);
+      final json = jsonDecode(saved.readAsStringSync()) as Map<String, dynamic>;
+      expect((json['audio'] as Map<String, dynamic>)['durationSeconds'], 3.5);
+
+      // Asked again; Cancel keeps the book.
+      expect(find.text('Export saved. Remove “Book a” from your library?'), findsOneWidget);
+      expect(alternate, findsNothing);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel').last);
+      await tester.pumpAndSettle();
+      expect(h.store.books.map((b) => b.id), ['a']);
+
+      // Round trip: the existing import takes the library export into a
+      // fresh copy of the same book and audio.
+      final restored = (await tester.runAsync(() async {
+        final dir = await h.store.storage.bookDir('b');
+        final audio = await File('${dir.path}/audiobook.m4b')
+            .writeAsString('fixture audio');
+        final copy = StoredBook(
+          id: 'b',
+          title: 'Book b',
+          author: 'Author',
+          segments: fixtureSegments,
+          audioPath: audio.path,
+          addedAt: DateTime.utc(2026, 12, 3),
+        );
+        await h.store.storage.save(copy);
+        await h.store.load();
+        return h.store.importSyncBackup(
+          h.store.latestBook(copy),
+          saved,
+          attachedDurationSeconds: 3.5,
+        );
+      }))!;
+      expect(restored.map.words, isNotEmpty);
+      expect(restored.book.alignmentPath, isNotNull);
+      expect(restored.annotationSummary, isNotNull);
+      final carried = (await tester.runAsync(
+        () => AnnotationStore.readForBookBestEffort(h.store.storage, 'b'),
+      ))!;
+      expect(carried.map((a) => a.note), contains('Remember this'));
+    });
+
+    testWidgets('a sync export that cannot read the audio length says so and keeps the book', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(1100, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final h = await _harness(tester, withSyncService: true, probedSeconds: 0);
+      await tester.runAsync(() => syncedBook(h, 'a'));
+      // No ffprobe fallback can read this fake file either.
+      h.picker.saveTo = '${h.temp.path}/never.json';
+      await tester.pumpWidget(_library(h));
+      await tester.pump();
+      await openRemove(tester, 'Book a');
+      await tester.tap(alternate);
+      for (var i = 0; i < 40 && find.byType(SnackBar).evaluate().isEmpty; i++) {
+        await _settle(tester);
+      }
+      expect(
+        find.text(
+          'Could not export sync backup. Could not read the audiobook’s duration. Check the audio file.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(h.store.books.map((b) => b.id), ['a']);
+      expect(File('${h.temp.path}/never.json').existsSync(), isFalse);
     });
   });
 

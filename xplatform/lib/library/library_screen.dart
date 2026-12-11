@@ -33,7 +33,9 @@ import '../whisper/alignment_choice.dart';
 import '../widgets/app_header.dart';
 import '../widgets/app_primary_action.dart';
 import '../widgets/app_scaffold.dart';
+import '../widgets/app_file_io.dart';
 import 'audiobook_offer.dart';
+import 'book_removal_backup.dart';
 import 'library_widgets.dart';
 
 class LibraryScreen extends StatefulWidget {
@@ -216,17 +218,37 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  Future<void> _confirmDelete(StoredBook book) async {
-    final confirmed = await showAppConfirmDialog(
+  /// Asks before removing [book], first offering the export that keeps its
+  /// work (brief 40 C10). After a successful export it asks Remove / Cancel
+  /// again, without the extra button, as Apple does.
+  Future<void> _confirmDelete(StoredBook book, {bool exported = false}) async {
+    final backup = exported
+        ? null
+        : await removalBackupFor(widget.store, book);
+    if (!mounted) return;
+    final choice = await showAppConfirmChoiceDialog(
       context: context,
       title: 'Remove "${book.title}"?',
-      message:
-          'Removes the EPUB, audio, alignment, and annotations '
-          'for this book from this device.',
+      message: exported
+          ? 'Export saved. Remove “${book.title}” from your library?'
+          : 'Removes the EPUB, audio, alignment, and annotations '
+                'for this book from this device.',
       confirmLabel: 'Remove',
+      alternateLabel: backup?.buttonLabel,
       destructive: true,
     );
-    if (!confirmed || !mounted) return;
+    if (!mounted) return;
+    switch (choice) {
+      case AppConfirmChoice.cancel:
+        return;
+      case AppConfirmChoice.alternate:
+        if (await _exportBeforeRemoving(book, backup!) && mounted) {
+          await _confirmDelete(book, exported: true);
+        }
+        return;
+      case AppConfirmChoice.confirm:
+        break;
+    }
     try {
       await widget.store.delete(book);
       await forgetAudiobookOffer(book.id);
@@ -236,6 +258,36 @@ class _LibraryScreenState extends State<LibraryScreen> {
         context,
       ).showSnackBar(SnackBar(content: Text(error.message)));
     }
+  }
+
+  /// True when the export was saved or shared.
+  Future<bool> _exportBeforeRemoving(
+    StoredBook book,
+    RemovalBackup backup,
+  ) async {
+    final failure = backup == RemovalBackup.sync
+        ? 'Could not export sync backup'
+        : 'Could not export annotations';
+    String? message;
+    try {
+      final outcome = await exportRemovalBackup(
+        context: context,
+        store: widget.store,
+        book: book,
+        backup: backup,
+      );
+      return outcome != AppFileExportOutcome.cancelled;
+    } on FormatException catch (error) {
+      message = '$failure. ${error.message}';
+    } catch (error) {
+      message = '$failure. $error';
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    }
+    return false;
   }
 
   void _openSettings() => widget.openSettings(context);

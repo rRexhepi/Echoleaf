@@ -266,6 +266,9 @@ Future<T?> showAppGeneralDialog<T extends Object?>({
   );
 }
 
+/// What the user chose in [showAppConfirmChoiceDialog].
+enum AppConfirmChoice { cancel, confirm, alternate }
+
 /// Adaptive confirmation prompt. Returns `true` if the user accepted,
 /// `false` (or `null`) on cancel/dismiss.
 ///
@@ -284,6 +287,32 @@ Future<bool> showAppConfirmDialog({
   bool destructive = false,
   ReaderPalette? palette,
   Offset? anchorPoint,
+}) async =>
+    await showAppConfirmChoiceDialog(
+      context: context,
+      title: title,
+      message: message,
+      cancelLabel: cancelLabel,
+      confirmLabel: confirmLabel,
+      destructive: destructive,
+      palette: palette,
+      anchorPoint: anchorPoint,
+    ) ==
+    AppConfirmChoice.confirm;
+
+/// [showAppConfirmDialog] with an optional third button, [alternateLabel],
+/// between Cancel and Confirm (on mobile, a full-width row above them).
+/// Dismissing counts as [AppConfirmChoice.cancel].
+Future<AppConfirmChoice> showAppConfirmChoiceDialog({
+  required BuildContext context,
+  required String title,
+  required String message,
+  String cancelLabel = 'Cancel',
+  String confirmLabel = 'Confirm',
+  String? alternateLabel,
+  bool destructive = false,
+  ReaderPalette? palette,
+  Offset? anchorPoint,
 }) async {
   final colors = palette != null
       ? readerColorsFromPalette(palette)
@@ -296,8 +325,14 @@ Future<bool> showAppConfirmDialog({
   Widget wrapScope(Widget child) =>
       scopedTheme != null ? Theme(data: scopedTheme, child: child) : child;
 
+  Widget alternateButton(BuildContext route) => TextButton(
+    key: const ValueKey<String>('app_confirm_alternate'),
+    onPressed: () => Navigator.of(route).pop(AppConfirmChoice.alternate),
+    child: Text(alternateLabel!, style: TextStyle(color: colors.accent)),
+  );
+
   if (isMobile) {
-    final result = await showAppModalBottomSheet<bool>(
+    final result = await showAppModalBottomSheet<AppConfirmChoice>(
       context: context,
       backgroundColor: colors.canvas,
       isScrollControlled: true,
@@ -337,11 +372,16 @@ Future<bool> showAppConfirmDialog({
                 const SizedBox(height: 8),
                 Text(message, style: TextStyle(color: colors.inkSoft)),
                 const SizedBox(height: 20),
+                if (alternateLabel != null) ...[
+                  alternateButton(sheet),
+                  const SizedBox(height: 4),
+                ],
                 Row(
                   children: [
                     Expanded(
                       child: TextButton(
-                        onPressed: () => Navigator.of(sheet).pop(false),
+                        onPressed: () =>
+                            Navigator.of(sheet).pop(AppConfirmChoice.cancel),
                         child: Text(
                           cancelLabel,
                           style: TextStyle(color: colors.inkSoft),
@@ -351,7 +391,8 @@ Future<bool> showAppConfirmDialog({
                     const SizedBox(width: 8),
                     Expanded(
                       child: TextButton(
-                        onPressed: () => Navigator.of(sheet).pop(true),
+                        onPressed: () =>
+                            Navigator.of(sheet).pop(AppConfirmChoice.confirm),
                         child: Text(
                           confirmLabel,
                           style: TextStyle(color: accent),
@@ -366,10 +407,10 @@ Future<bool> showAppConfirmDialog({
         ),
       ),
     );
-    return result == true;
+    return result ?? AppConfirmChoice.cancel;
   }
 
-  final result = await showAppDialog<bool>(
+  final result = await showAppDialog<AppConfirmChoice>(
     context: context,
     anchorPoint: anchorPoint,
     maxWidth: kAppActionSheetMaxWidth,
@@ -385,18 +426,19 @@ Future<bool> showAppConfirmDialog({
         content: Text(message, style: TextStyle(color: colors.inkSoft)),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(dialog).pop(false),
+            onPressed: () => Navigator.of(dialog).pop(AppConfirmChoice.cancel),
             child: Text(cancelLabel, style: TextStyle(color: colors.inkSoft)),
           ),
+          if (alternateLabel != null) alternateButton(dialog),
           TextButton(
-            onPressed: () => Navigator.of(dialog).pop(true),
+            onPressed: () => Navigator.of(dialog).pop(AppConfirmChoice.confirm),
             child: Text(confirmLabel, style: TextStyle(color: accent)),
           ),
         ],
       ),
     ),
   );
-  return result == true;
+  return result ?? AppConfirmChoice.cancel;
 }
 
 class _FoldSafeModalBottomSheetRoute<T> extends ModalBottomSheetRoute<T> {

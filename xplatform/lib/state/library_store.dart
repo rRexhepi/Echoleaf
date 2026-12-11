@@ -1211,6 +1211,28 @@ class LibraryStore extends ChangeNotifier {
     progressUpdatedAt: book.progressUpdatedAt,
   );
 
+  /// The attached audiobook's length in seconds, read from its file, for a
+  /// sync backup exported from the library, where no player has loaded the
+  /// audio (brief 40 C10). Null when the book has no audio or the length
+  /// cannot be read.
+  Future<double?> probeAudioDurationSeconds(StoredBook book) async {
+    final current = latestBook(book);
+    final path = current.audioPath;
+    if (path == null) return null;
+    final file = File(path);
+    if (!await file.exists()) return null;
+    final probe = await _audioProbe(
+      file,
+      fileName: current.audioOriginalFileName,
+    );
+    if (probe.status != AudioProbeStatus.playable) return null;
+    var seconds = probe.durationSeconds;
+    if (seconds == null || !seconds.isFinite || seconds <= 0) {
+      seconds = await FfmpegRunner.instance.probeDurationSeconds(path);
+    }
+    return seconds.isFinite && seconds > 0 ? seconds : null;
+  }
+
   Future<AlignmentMap?> loadAlignment(StoredBook book) =>
       storage.loadAlignment(book);
 
