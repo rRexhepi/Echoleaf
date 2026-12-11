@@ -128,7 +128,7 @@ struct AnnotationsListSheet: View {
                 .font(.system(.title3, design: .serif))
                 .fontWeight(.semibold)
                 .foregroundStyle(palette.ink)
-            Text("Tap the ⋯ beside a paragraph to bookmark it, write a note, or highlight a passage. Everything you mark shows up here.")
+            Text(emptyAnnotationsHint)
                 .font(.system(.callout, design: .serif))
                 .foregroundStyle(palette.muted)
                 .multilineTextAlignment(.center)
@@ -139,6 +139,14 @@ struct AnnotationsListSheet: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.vertical, 32)
+    }
+
+    private var emptyAnnotationsHint: LocalizedStringKey {
+        #if targetEnvironment(macCatalyst)
+        "Tap the ⋯ beside a paragraph to bookmark it, write a note, or highlight a passage. Everything you mark shows up here."
+        #else
+        "Tap the bookmark button at the top of the reader to bookmark the page. Press and hold a paragraph to bookmark it, add a note, or highlight a passage."
+        #endif
     }
 
     private var exportContents: [String] { AnnotationExporter.contents(of: book.annotations) }

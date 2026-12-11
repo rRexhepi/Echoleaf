@@ -190,6 +190,7 @@ final class ReaderScrollPosition {
     @ObservationIgnored private var rowFrames: [Int: CGRect] = [:]
     @ObservationIgnored var viewportHeight: CGFloat = 0
     var progressWord = 0
+    private var bookmarkPage: ReaderBookmarkPage?
 
     func update(segmentID: String, paragraph: Int, offset: CGFloat, word: Int) {
         self.segmentID = segmentID
@@ -208,6 +209,17 @@ final class ReaderScrollPosition {
         return rowFrames[paragraph]
     }
 
+    func updateBookmarkPage(segmentID: String, insets: EdgeInsets) {
+        guard rowSegmentID == segmentID else { return }
+        let bottom = max(insets.top, viewportHeight - insets.bottom)
+        let page = ReaderBookmarkPage(segmentID: segmentID, rows: rowFrames, visibleText: insets.top..<bottom)
+        if bookmarkPage != page { bookmarkPage = page }
+    }
+
+    func bookmarkPage(for segmentID: String) -> ReaderBookmarkPage? {
+        rowSegmentID == segmentID ? bookmarkPage : nil
+    }
+
     func reset() {
         segmentID = nil
         paragraph = nil
@@ -215,6 +227,7 @@ final class ReaderScrollPosition {
         rowSegmentID = nil
         rowFrames = [:]
         progressWord = 0
+        if bookmarkPage != nil { bookmarkPage = nil }
     }
 }
 

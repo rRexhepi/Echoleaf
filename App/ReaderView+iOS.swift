@@ -169,9 +169,11 @@ extension ReaderView {
             .padding(.top, layout.seated && !iosChromeHidden ? readerTitleBarHeight : 0)
             .readerFrame(in: layout.deck, alignment: layout.seated ? .center : .bottom)
             if !iosChromeHidden {
+                let showsSpread = flatBoundariesUseSpread && (!readerUsesAdaptivePager || layout.leaves != nil)
                 readerTitleBar(
                     canExpandRail: layout.canExpandRail,
                     spine: layout.spine,
+                    bookmarkPage: bookmarkPage(spread: showsSpread ? readerPagePairing : nil),
                     optionsMaxHeight: layout.seated ? max(44, layout.deck.height - readerTitleBarHeight - 28) : 400
                 )
                 .readerFrame(in: layout.title)
@@ -291,13 +293,18 @@ extension ReaderView {
         } else if paginated && flatTotalPages > 0 {
             curlSurface(layout)
         } else if let segment = currentSegment, !paginated {
-            scrollView(segment: segment)
+            // Resolve bookmarks against the text visible between the controls.
+            // In the seated layout both bars are below the reading pane.
+            scrollView(segment: segment, bookmarkInsets: EdgeInsets(
+                top: layout.seated ? 0 : readerTitleBarHeight, leading: 0,
+                bottom: layout.seated ? 0 : readerExpandedDeckHeight, trailing: 0
+            ))
         } else {
             Group {
                 if currentSegment != nil {
                     ProgressView().tint(readerPalette.accent)
                 } else {
-                    Text("Empty chapter").foregroundStyle(readerPalette.muted)
+                    Text("No chapters available").foregroundStyle(readerPalette.muted)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -339,7 +346,8 @@ extension ReaderView {
             pageBuilder: { iosBuildPage(at: $0, identity: identity) },
             fillerBuilder: { AnyView(readerPaper(at: $0, useSpread: identity.useSpread)) },
             flipController: $iosFlipController,
-            animationsEnabled: animate
+            animationsEnabled: animate,
+            turnActivityChanged: { followState.setCurl(.legacy, turning: $0) }
         )
         .id(identity)
         #if targetEnvironment(macCatalyst)
@@ -438,7 +446,8 @@ extension ReaderView {
                 flipController: $iosFlipController,
                 animationsEnabled: animate,
                 contentVersion: version,
-                protectedHorizontalRange: layout.page.minX == 0 ? gutter : nil
+                protectedHorizontalRange: layout.page.minX == 0 ? gutter : nil,
+                turnActivityChanged: { followState.setCurl(.adaptiveSingle, turning: $0) }
             )
             .opacity(leaves == nil ? 1 : 0)
             .allowsHitTesting(leaves == nil)
@@ -498,7 +507,7 @@ extension ReaderView {
                 animationsEnabled: animate,
                 contentVersion: version,
                 curlCanvas: canvas,
-                turnActivityChanged: canvas == nil ? nil : { followState.isTurningLeaf = $0 }
+                turnActivityChanged: { followState.setCurl(.adaptiveSpread, turning: $0) }
             )
             .readerFrame(in: frame)
         }
@@ -661,7 +670,9 @@ extension ReaderView {
     }
     #endif
 
-    private func readerTitleBar(canExpandRail: Bool, spine: ReaderLeaves?, optionsMaxHeight: CGFloat) -> some View {
+    private func readerTitleBar(
+        canExpandRail: Bool, spine: ReaderLeaves?, bookmarkPage: ReaderBookmarkPage?, optionsMaxHeight: CGFloat
+    ) -> some View {
         let gap = spine.map { $0.right.minX - $0.left.maxX } ?? 0
         return HStack(spacing: gap) {
             HStack(spacing: 0) {
@@ -677,6 +688,7 @@ extension ReaderView {
             .padding(.leading, readerTitleBarInset)
             .frame(width: spine?.left.width)
             HStack(spacing: 0) {
+                readerBookmarkButton(bookmarkPage)
                 readerTitleActions(
                     canExpandRail: canExpandRail, optionsMaxHeight: optionsMaxHeight,
                     optionsMaxWidth: spine.map { max(44, $0.right.width - 24) } ?? 280
@@ -689,6 +701,20 @@ extension ReaderView {
         .background(readerPalette.chrome)
         .background(readerPalette.paper)
         .overlay(alignment: .bottom) { readerChromeRule.frame(height: 1) }
+    }
+
+    private func readerBookmarkButton(_ page: ReaderBookmarkPage?) -> some View {
+        _ = annotationRevision
+        let bookmarked = page.map { !$0.bookmarks(in: book.annotations).isEmpty } ?? false
+        return readerIconButton(
+            bookmarked ? "bookmark.fill" : "bookmark",
+            label: bookmarked ? "Remove bookmark" : "Bookmark this page",
+            size: readerToolbarButtonSize
+        ) {
+            if let page { togglePageBookmark(on: page) }
+        }
+        .disabled(page?.firstLocator == nil)
+        .accessibilityIdentifier("reader.bookmark.page")
     }
 
     @ViewBuilder
@@ -810,6 +836,7 @@ extension ReaderView {
             || (readerExpandedDeckHeight > 0 && readerExpandedDeckHeight <= committedClearance)
         let hideReservedDeck = reservesExpandedDeck && iosChromeHidden
             && attachProgress == nil && audioLoadErrorMessage == nil
+        let measuresDeckHeight = reservesExpandedDeck || !paginated
         return ReaderBottomOverlay(
             bookID: book.id, palette: readerPalette, hasAttachedAudio: book.audiobookFileURL != nil,
             reservesExpandedDeck: reservesExpandedDeck,
@@ -849,7 +876,7 @@ extension ReaderView {
                 .allowsHitTesting(deckIsReady)
                 // Observe the size even while the deck is hidden for measurement.
                 .onGeometryChange(for: CGFloat.self) { geometry in
-                    reservesExpandedDeck ? geometry.size.height.rounded(.up) : 0
+                    measuresDeckHeight ? geometry.size.height.rounded(.up) : 0
                 } action: { height in
                     readerExpandedDeckHeight = height
                 }
