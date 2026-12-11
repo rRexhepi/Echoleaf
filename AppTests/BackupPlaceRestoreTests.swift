@@ -35,10 +35,10 @@ final class BackupPlaceRestoreTests: XCTestCase {
         // a newer timestamp, but it is still the first page.
         let book = try makeBook()
         let local = try saveLocalPlace(
-            book, word: 6, audio: nil, at: Date(timeIntervalSince1970: 1_797_840_060)
+            book, word: 6, audio: nil, at: Date(timeIntervalSince1970: 1_796_724_060)
         )
         let incoming = SyncBackup.Progress(
-            wordIndex: 1_500, audioSeconds: 140, percent: 15, updatedAt: Date(timeIntervalSince1970: 1_797_795_000)
+            wordIndex: 1_500, audioSeconds: 140, percent: 15, updatedAt: Date(timeIntervalSince1970: 1_796_679_000)
         )
         let source = try makeBackup(for: book, progress: incoming)
         XCTAssertTrue(alignment.beginBookFileOperation(for: book.id))
