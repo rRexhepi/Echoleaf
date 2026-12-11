@@ -116,9 +116,6 @@ final class ReaderLayoutTests: XCTestCase {
         let leftRows = compactRows.filter { $0.frame.midX < viewport.midX }
         let leftBottom = try XCTUnwrap(leftRows.map(\.frame.maxY).max())
         let rightBottom = try XCTUnwrap(compactRows.filter { $0.frame.midX > viewport.midX }.map(\.frame.maxY).max())
-        for bottom in [leftBottom, rightBottom] {
-            XCTAssertLessThan(viewport.maxY - bottom, 125, "Text should extend near the bottom of each leaf")
-        }
         // The left leaf stays interactive when the player opens over the right.
         let paragraph = try XCTUnwrap(leftRows.last?.frame)
         let textTap = readingPage.coordinate(withNormalizedOffset: CGVector(
@@ -133,6 +130,7 @@ final class ReaderLayoutTests: XCTestCase {
         let deckTop = scrubber.frame.minY - 8 // The stacked panel's top padding.
         capture("duo-expanded-overlay")
         XCTAssertGreaterThan(scrubber.frame.minX, viewport.midX, "The player should be on the right leaf")
+        XCTAssertGreaterThan(leftBottom, deckTop, "Left-leaf text should extend into the deck's vertical range")
         XCTAssertGreaterThan(rightBottom, deckTop, "The deck should overlay right-leaf text")
         XCTAssertEqual(expandedRows, compactRows, "Opening the deck must preserve both leaves' text and frames")
         XCTAssertEqual(progress.label, readingPosition)

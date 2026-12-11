@@ -61,10 +61,12 @@ public struct ReaderDivision: Equatable, Sendable {
         guard axis == .vertical, let leaves = split(bounds, minimumGutter: minimumGutter, symmetric: true) else {
             return nil
         }
-        // Put the collapsed rail in the space beside the paper first.
-        let inset = leaves.first.minX - bounds.minX
-        let railMargin = min(leaves.first.width, max(0, railWidth - inset))
-        return ReaderLeaves(left: leaves.first, right: leaves.second, leftRailMargin: railMargin)
+        let leftInset = leaves.first.minX - bounds.minX
+        let rightInset = bounds.maxX - leaves.second.maxX
+        // Use the other edge when it can fit the rail outside the paper.
+        let railOnRight = leftInset < railWidth && rightInset >= railWidth
+        let railMargin = railOnRight ? 0 : min(leaves.first.width, max(0, railWidth - leftInset))
+        return ReaderLeaves(left: leaves.first, right: leaves.second, leftRailMargin: railMargin, railOnRight: railOnRight)
     }
 }
 
@@ -72,11 +74,13 @@ public struct ReaderLeaves: Equatable, Sendable {
     public let left: CGRect
     public let right: CGRect
     public let leftRailMargin: CGFloat
+    public let railOnRight: Bool
 
-    public init(left: CGRect, right: CGRect, leftRailMargin: CGFloat = 0) {
+    public init(left: CGRect, right: CGRect, leftRailMargin: CGFloat = 0, railOnRight: Bool = false) {
         self.left = left
         self.right = right
         self.leftRailMargin = leftRailMargin
+        self.railOnRight = railOnRight
     }
 
     public var narrowestWidth: CGFloat { min(left.width - leftRailMargin, right.width) }
@@ -124,8 +128,9 @@ public struct ReaderCurlCanvas: Equatable, Sendable {
     public let rightPage: CGRect
     /// The physical crease, in viewport coordinates.
     public let gutter: CGRect
-    /// Room for back-turn gestures between the viewport edge and left paper.
+    /// Room for page-turn gestures outside the native curl on each edge.
     public let leadingTurnStrip: CGRect
+    public let trailingTurnStrip: CGRect
 
     public init(viewport: CGRect, leftPaper: CGRect, rightPaper: CGRect) {
         let spine = (leftPaper.maxX + rightPaper.minX) / 2
@@ -138,6 +143,8 @@ public struct ReaderCurlCanvas: Equatable, Sendable {
                         width: rightPaper.minX - leftPaper.maxX, height: viewport.height)
         leadingTurnStrip = CGRect(x: viewport.minX, y: viewport.minY,
                                   width: max(0, frame.minX - viewport.minX), height: viewport.height)
+        trailingTurnStrip = CGRect(x: frame.maxX, y: viewport.minY,
+                                   width: max(0, viewport.maxX - frame.maxX), height: viewport.height)
     }
 
     public func acceptsTouch(at point: CGPoint) -> Bool {

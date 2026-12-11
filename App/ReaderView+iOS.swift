@@ -94,7 +94,10 @@ extension ReaderView {
                 expandedSidebar = true
             } else if wantSpread {
                 leaves = candidate
-                rail = left
+                rail = candidate.railOnRight
+                    ? CGRect(x: pageBounds.maxX - readerRailWidth, y: left.minY,
+                             width: readerRailWidth, height: left.height)
+                    : left
                 if division?.isActive == true { singleLeaf = right }
             }
         } else if !seated {
@@ -153,6 +156,7 @@ extension ReaderView {
             if layout.usesRail && (!iosChromeHidden || (layout.expanded && layout.spine != nil)) {
                 let top = iosChromeHidden ? 0 : readerTitleBarHeight
                 readerRail(canExpand: layout.canExpandRail, expanded: layout.expanded,
+                           onRight: layout.leaves?.railOnRight == true,
                            sidebarWidth: layout.spine == nil ? readerSidebarWidth : layout.rail.width - readerRailWidth - 1)
                     .readerFrame(in: CGRect(
                         x: layout.rail.minX, y: layout.rail.minY + top,
@@ -501,24 +505,32 @@ extension ReaderView {
                 turnActivityChanged: { followState.setCurl(.adaptiveSpread, turning: $0) }
             )
             .readerFrame(in: frame)
-            if let strip = canvas?.leadingTurnStrip, !strip.isEmpty {
-                // This strip sits below the rail and outside UIKit's live curl.
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture { _ = iosSpreadFlipController?(false) }
-                    .simultaneousGesture(DragGesture().onEnded { drag in
-                        let translation = drag.translation
-                        if translation.width > max(PageCurlReaderContainer.dragTurnDistance, abs(translation.height)) {
-                            _ = iosSpreadFlipController?(false)
-                        }
-                    })
-                    .accessibilityHidden(true)
-                    .readerFrame(in: strip)
+            if let canvas {
+                spreadTurnStrip(canvas.leadingTurnStrip, forward: false)
+                spreadTurnStrip(canvas.trailingTurnStrip, forward: true)
             }
         }
         .frame(width: viewport.width, height: viewport.height)
         .clipped()
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func spreadTurnStrip(_ strip: CGRect, forward: Bool) -> some View {
+        if !strip.isEmpty {
+            // The inset sits below the rail and outside UIKit's live curl.
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { _ = iosSpreadFlipController?(forward) }
+                .simultaneousGesture(DragGesture().onEnded { drag in
+                    let translation = drag.translation
+                    if abs(translation.width) > max(PageCurlReaderContainer.dragTurnDistance, abs(translation.height)) {
+                        _ = iosSpreadFlipController?(translation.width < 0)
+                    }
+                })
+                .accessibilityHidden(true)
+                .readerFrame(in: strip)
+        }
     }
 
     private var curlIdentity: ReaderCurlIdentity {
@@ -770,7 +782,7 @@ extension ReaderView {
                 }
     }
 
-    private func readerRail(canExpand: Bool, expanded: Bool, sidebarWidth: CGFloat) -> some View {
+    private func readerRail(canExpand: Bool, expanded: Bool, onRight: Bool, sidebarWidth: CGFloat) -> some View {
         HStack(spacing: 0) {
             VStack(spacing: 4) {
                 ForEach(SidebarTab.allCases, id: \.self) { tab in
@@ -794,7 +806,7 @@ extension ReaderView {
         }
         .background(expanded ? Color.clear : readerPalette.chrome)
         .background(readerPalette.paper)
-        .overlay(alignment: .trailing) { readerChromeRule.frame(width: 1) }
+        .overlay(alignment: onRight ? .leading : .trailing) { readerChromeRule.frame(width: 1) }
     }
 
     private func readerRailIcon(for tab: SidebarTab) -> String {
