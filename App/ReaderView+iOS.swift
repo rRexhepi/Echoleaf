@@ -687,7 +687,10 @@ extension ReaderView {
             .padding(.leading, readerTitleBarInset)
             .frame(width: spine?.left.width)
             HStack(spacing: 0) {
-                ReaderBookmarkButton(resolvePage: { bookmarkPage(adaptiveSinglePage: adaptiveSinglePage) }) { page in
+                ReaderBookmarkButton(
+                    annotationRevision: annotationRevision,
+                    resolvePage: { bookmarkPage(adaptiveSinglePage: adaptiveSinglePage) }
+                ) { page in
                     readerBookmarkButton(page)
                 }
                 readerTitleActions(
@@ -705,7 +708,6 @@ extension ReaderView {
     }
 
     private func readerBookmarkButton(_ page: ReaderBookmarkPage?) -> some View {
-        _ = annotationRevision
         let bookmarked = page.map { !$0.bookmarks(in: book.annotations).isEmpty } ?? false
         return readerIconButton(
             bookmarked ? "bookmark.fill" : "bookmark",
@@ -935,6 +937,8 @@ extension ReaderView {
 }
 
 private struct ReaderBookmarkButton<Content: View>: View {
+    // A changed revision invalidates this view even in scroll mode.
+    let annotationRevision: Int
     let resolvePage: () -> ReaderBookmarkPage?
     @ViewBuilder let button: (ReaderBookmarkPage?) -> Content
 
