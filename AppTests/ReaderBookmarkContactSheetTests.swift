@@ -37,7 +37,7 @@ final class ReaderBookmarkContactSheetTests: XCTestCase {
 
     private func row(_ label: String, theme: ReaderTheme, scheme: ColorScheme) -> Row {
         Row(label: label, palette: ReaderPalette(theme: theme, scheme: scheme),
-            style: ReaderBookmarkStyle.resolve(theme, scheme: scheme))
+            style: ReaderPalette(theme: theme, scheme: scheme).bookmark)
     }
 
     // MARK: Sheets
@@ -117,7 +117,7 @@ final class ReaderBookmarkContactSheetTests: XCTestCase {
             HStack(alignment: .top, spacing: 12) {
                 ForEach(themes) { theme in
                     let palette = ReaderPalette(theme: theme, scheme: .light)
-                    let style = ReaderBookmarkStyle.resolve(theme, scheme: .light)
+                    let style = ReaderPalette(theme: theme, scheme: .light).bookmark
                     VStack(spacing: 6) {
                         HStack(alignment: .top, spacing: 10) {
                             ReaderBookmarkRibbon(style: style).frame(width: 18, height: 176)

@@ -56,6 +56,9 @@ struct ReaderCustomThemeSheet: View {
                 }
                 .listRowBackground(palette.chrome)
                 .listRowSeparatorTint(palette.line)
+                bookmarkSection(previewPalette)
+                    .listRowBackground(palette.chrome)
+                    .listRowSeparatorTint(palette.line)
                 Section("Readability") {
                     LabeledContent("Text contrast") {
                         Text("\(draft.status.label) · \(draft.contrast.formatted(.number.precision(.fractionLength(2)).rounded(rule: .down))):1")
@@ -123,7 +126,12 @@ struct ReaderCustomThemeSheet: View {
     private var presets: some View {
         List(ReaderTheme.allCases.filter { $0 != .system && $0 != .custom }) { theme in
             Button(theme.title) {
-                draft = ReaderCustomTheme(startingFrom: ReaderPalette(theme: theme, scheme: .light))
+                // A preset sets the colours; the bookmark choices stay.
+                var next = ReaderCustomTheme(startingFrom: ReaderPalette(theme: theme, scheme: .light))
+                next.bookmarkTip = draft.bookmarkTip
+                next.bookmarkColor = draft.bookmarkColor
+                next.bookmarkFinish = draft.bookmarkFinish
+                draft = next
                 showingPresets = false
             }
             .accessibilityIdentifier("reader.custom.preset.\(theme.rawValue)")
@@ -154,9 +162,140 @@ struct ReaderCustomThemeSheet: View {
                 .background(palette.chrome)
                 .overlay(alignment: .bottom) { palette.line.frame(height: 1).accessibilityHidden(true) }
             ReaderCustomThemePreview(palette: palette, font: font, scaledSize: scaledSize)
-                .padding(16)
+                .overlay(alignment: .topLeading) {
+                    // The paragraph's margin mark, as `ParagraphRow` draws it.
+                    ReaderBookmarkRibbon(style: palette.bookmark)
+                        .frame(width: 8, height: 13)
+                        .offset(x: -10, y: 2)
+                }
+                .padding(.leading, 20)
+                .padding(.trailing, 44)
+                .padding(.vertical, 16)
         }
         .background(palette.paper)
+        .overlay(alignment: .topTrailing) {
+            ReaderBookmarkRibbon(style: palette.bookmark)
+                .frame(width: 14, height: 72)
+                .shadow(color: .black.opacity(0.30), radius: 2, x: 1, y: 1)
+                .padding(.trailing, 18)
+                .accessibilityRepresentation {
+                    Image(systemName: "bookmark.fill")
+                        .accessibilityLabel("Bookmark: \(palette.bookmark.accessibilityDescription)")
+                }
+                .accessibilityIdentifier("reader.custom.bookmark.preview")
+        }
+    }
+
+    // MARK: Bookmark
+
+    private func bookmarkSection(_ previewPalette: ReaderPalette) -> some View {
+        let style = previewPalette.bookmark
+        return Section("Bookmark") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Shape")
+                HStack(spacing: 10) {
+                    ForEach(ReaderBookmarkStyle.Tip.allCases) { tip in
+                        shapeOption(tip, style: style)
+                    }
+                }
+            }
+            .accessibilityElement(children: .contain)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Color")
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 36), spacing: 10)], alignment: .leading, spacing: 10) {
+                    colorOption(nil, fill: previewPalette.accent, name: "Match accent")
+                    ForEach(ReaderBookmarkStyle.swatches) { swatch in
+                        colorOption(swatch.rgb, fill: ReaderCustomTheme.color(swatch.rgb), name: swatch.name)
+                    }
+                }
+            }
+            .accessibilityElement(children: .contain)
+            ColorPicker(selection: Binding(
+                get: { style.swiftUIColor },
+                set: { draft.bookmarkColor = ReaderCustomTheme.rgb($0) }
+            ), supportsOpacity: false) {
+                HStack {
+                    Text("Custom…")
+                    if isCustomBookmarkColor {
+                        Spacer()
+                        Image(systemName: "checkmark").foregroundStyle(palette.accent).accessibilityHidden(true)
+                    }
+                }
+            }
+            .accessibilityLabel("Custom bookmark color")
+            .accessibilityValue(isCustomBookmarkColor ? "Selected" : "")
+            .accessibilityIdentifier("reader.custom.bookmark.customColor")
+            if let chosen = draft.bookmarkColor, chosen != style.color {
+                Text("The preview adjusts the bookmark color so it stands out on the page.")
+                    .font(.footnote)
+                    .foregroundStyle(palette.muted)
+            }
+            Picker("Finish", selection: $draft.bookmarkFinish) {
+                ForEach(ReaderBookmarkStyle.Finish.allCases) { finish in
+                    Text(finish.title).tag(finish)
+                        .accessibilityLabel("\(finish.title) finish")
+                }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("reader.custom.bookmark.finish")
+        }
+    }
+
+    private var isCustomBookmarkColor: Bool {
+        guard let chosen = draft.bookmarkColor else { return false }
+        return !ReaderBookmarkStyle.swatches.contains { $0.rgb == chosen }
+    }
+
+    private func shapeOption(_ tip: ReaderBookmarkStyle.Tip, style: ReaderBookmarkStyle) -> some View {
+        let selected = draft.bookmarkTip == tip
+        return Button {
+            draft.bookmarkTip = tip
+        } label: {
+            VStack(spacing: 4) {
+                ReaderBookmarkRibbon(style: ReaderBookmarkStyle(
+                    tip: tip, color: style.color, colorName: style.colorName, finish: style.finish, paper: style.paper
+                ))
+                .frame(width: 14, height: 40)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(ReaderCustomTheme.color(style.paper), in: .rect(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(selected ? palette.accent : palette.line, lineWidth: selected ? 2 : 1)
+                }
+                Text(tip.title)
+                    .font(.caption)
+                    .foregroundStyle(selected ? palette.ink : palette.muted)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(tip.title) shape")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("reader.custom.bookmark.shape.\(tip.rawValue)")
+    }
+
+    private func colorOption(_ rgb: UInt32?, fill: Color, name: String) -> some View {
+        let selected = draft.bookmarkColor == rgb
+        return Button {
+            draft.bookmarkColor = rgb
+        } label: {
+            Circle()
+                .fill(fill)
+                .frame(width: 30, height: 30)
+                .overlay {
+                    if rgb == nil {
+                        Text("A").font(.caption.weight(.bold)).foregroundStyle(ReaderCustomTheme.color(draft.page))
+                    }
+                }
+                .padding(3)
+                .overlay { Circle().strokeBorder(selected ? palette.ink : .clear, lineWidth: 2) }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(name) color")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("reader.custom.bookmark.color.\(rgb.map { String(format: "%06X", $0) } ?? "accent")")
     }
 }
 

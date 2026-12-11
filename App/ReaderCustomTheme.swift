@@ -20,24 +20,47 @@ struct ReaderCustomTheme: Equatable {
     var page: UInt32
     var text: UInt32
     var accent: UInt32?
+    var bookmarkTip: ReaderBookmarkStyle.Tip = .forked
+    /// nil matches the accent.
+    var bookmarkColor: UInt32?
+    var bookmarkFinish: ReaderBookmarkStyle.Finish = .silk
 
-    init(page: UInt32, text: UInt32, accent: UInt32? = nil) {
+    init(
+        page: UInt32, text: UInt32, accent: UInt32? = nil,
+        bookmarkTip: ReaderBookmarkStyle.Tip = .forked, bookmarkColor: UInt32? = nil,
+        bookmarkFinish: ReaderBookmarkStyle.Finish = .silk
+    ) {
         self.page = page
         self.text = text
         self.accent = accent
+        self.bookmarkTip = bookmarkTip
+        self.bookmarkColor = bookmarkColor
+        self.bookmarkFinish = bookmarkFinish
     }
 
+    /// `PAGE:TEXT[:ACCENT]`, then `/tip/color/finish` when the bookmark is not
+    /// the default (color is `accent` or six hex digits). Themes saved before
+    /// the bookmark existed have no suffix and get the default bookmark; an
+    /// unreadable bookmark part falls back to its default alone.
     init?(hex: String) {
-        let parts = hex.split(separator: ":", omittingEmptySubsequences: false)
+        let sections = hex.split(separator: "/", omittingEmptySubsequences: false)
+        let parts = sections[0].split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 2 || parts.count == 3 else { return nil }
-        let colors = parts.compactMap { part -> UInt32? in
-            guard part.utf8.count == 6,
-                  part.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })
-            else { return nil }
-            return UInt32(part, radix: 16)
-        }
+        let colors = parts.compactMap(Self.hexColor)
         guard colors.count == parts.count else { return nil }
         self.init(page: colors[0], text: colors[1], accent: colors.count == 3 ? colors[2] : nil)
+        if sections.count == 4 {
+            bookmarkTip = ReaderBookmarkStyle.Tip(rawValue: String(sections[1])) ?? .forked
+            bookmarkColor = Self.hexColor(sections[2])
+            bookmarkFinish = ReaderBookmarkStyle.Finish(rawValue: String(sections[3])) ?? .silk
+        }
+    }
+
+    private static func hexColor(_ part: Substring) -> UInt32? {
+        guard part.utf8.count == 6,
+              part.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })
+        else { return nil }
+        return UInt32(part, radix: 16)
     }
 
     init(startingFrom palette: ReaderPalette) {
@@ -45,7 +68,21 @@ struct ReaderCustomTheme: Equatable {
     }
 
     var hex: String {
-        [page, text, accent].compactMap { $0 }.map { String(format: "%06X", $0) }.joined(separator: ":")
+        let colors = [page, text, accent].compactMap { $0 }.map { String(format: "%06X", $0) }.joined(separator: ":")
+        guard bookmarkTip != .forked || bookmarkColor != nil || bookmarkFinish != .silk else { return colors }
+        let color = bookmarkColor.map { String(format: "%06X", $0) } ?? "accent"
+        return [colors, bookmarkTip.rawValue, color, bookmarkFinish.rawValue].joined(separator: "/")
+    }
+
+    /// The bookmark as drawn on this theme's page. Match accent uses the accent the palette shows.
+    func bookmarkStyle(accent shownAccent: UInt32) -> ReaderBookmarkStyle {
+        let name = bookmarkColor.map { rgb in
+            ReaderBookmarkStyle.swatches.first { $0.rgb == rgb }?.name ?? "Custom color"
+        } ?? "Accent"
+        return ReaderBookmarkStyle(
+            tip: bookmarkTip, color: bookmarkColor ?? shownAccent, colorName: name,
+            finish: bookmarkFinish, paper: page
+        )
     }
 
     static func load(_ hex: String) -> Self? {
@@ -74,7 +111,7 @@ struct ReaderCustomTheme: Equatable {
         let effectiveAccent = Self.readable(accentCandidate, against: page)
         let chrome = Self.chrome(on: page, ink: ink, muted: muted, accent: effectiveAccent, isDark: isDark)
         let word = Self.wordColors(on: page, ink: ink, accent: effectiveAccent)
-        return ReaderPalette(
+        var palette = ReaderPalette(
             paper: page, ink: ink, muted: muted,
             accent: effectiveAccent,
             chrome: chrome << 8 | 0xF2,
@@ -84,6 +121,8 @@ struct ReaderCustomTheme: Equatable {
             underline: Self.readable(Self.mix(effectiveAccent, neutral, by: 12), against: page),
             isDark: isDark
         )
+        palette.bookmark = bookmarkStyle(accent: effectiveAccent)
+        return palette
     }
 
     static func color(_ rgb: UInt32) -> Color {

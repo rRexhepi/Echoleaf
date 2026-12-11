@@ -122,8 +122,11 @@ struct ParagraphRow: View {
     private var marginAnnotations: some View {
         HStack(spacing: 2) {
             if bookmark != nil {
-                Image(systemName: "bookmark.fill")
-                    .accessibilityLabel("Bookmarked")
+                ReaderBookmarkRibbon(style: palette.bookmark)
+                    .frame(width: 8, height: 13)
+                    .accessibilityRepresentation {
+                        Image(systemName: "bookmark.fill").accessibilityLabel("Bookmarked")
+                    }
                     .allowsHitTesting(false)
             }
             if let note = notes.first {

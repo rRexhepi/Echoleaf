@@ -1454,17 +1454,24 @@ struct ReaderView: View {
             jump(to: annotation)
             onNavigate?()
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(sidebarAnnotationChapterLabel(annotation))
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.6)
-                    .textCase(.uppercase)
-                    .foregroundStyle(readerPalette.muted)
-                Text(sidebarAnnotationSnippet(annotation))
-                    .font(.system(size: 12, design: .serif))
-                    .foregroundStyle(readerPalette.ink)
-                    .lineLimit(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(alignment: .top, spacing: 8) {
+                if annotation.kind == .bookmark {
+                    ReaderBookmarkRibbon(style: readerPalette.bookmark)
+                        .frame(width: 8, height: 13)
+                        .padding(.top, 1)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(sidebarAnnotationChapterLabel(annotation))
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(0.6)
+                        .textCase(.uppercase)
+                        .foregroundStyle(readerPalette.muted)
+                    Text(sidebarAnnotationSnippet(annotation))
+                        .font(.system(size: 12, design: .serif))
+                        .foregroundStyle(readerPalette.ink)
+                        .lineLimit(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)

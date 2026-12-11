@@ -75,7 +75,7 @@ struct ReaderBookmarkStyle: Equatable {
 
     static let minimumContrast = 3.0
 
-    /// The built-in themes' bookmarks. Match Device follows the theme it shows; Custom has its own.
+    /// The built-in themes' bookmarks. `ReaderPalette` resolves Match Device to the theme it shows first; Custom has its own.
     static func builtIn(_ theme: ReaderTheme) -> (tip: Tip, swatch: Swatch, finish: Finish)? {
         switch theme {
         case .paper: (.forked, oxblood, .silk)
@@ -91,17 +91,6 @@ struct ReaderBookmarkStyle: Equatable {
         case .black: (.pointed, dimAmber, .flat)
         case .system, .custom: nil
         }
-    }
-
-    /// The style a theme draws. Match Device follows Parchment or Warm Charcoal, as its colours do.
-    static func resolve(_ theme: ReaderTheme, scheme: ColorScheme, custom: ReaderCustomTheme = .defaultValue) -> Self {
-        let shown = theme == .system ? (scheme == .dark ? ReaderTheme.dark : .paper) : theme
-        let palette = ReaderPalette(theme: shown, scheme: scheme, custom: custom)
-        let paper = ReaderCustomTheme.rgb(palette.paper)
-        if let entry = builtIn(shown) {
-            return Self(tip: entry.tip, color: entry.swatch.rgb, colorName: entry.swatch.name, finish: entry.finish, paper: paper)
-        }
-        return Self(tip: .forked, color: ReaderCustomTheme.rgb(palette.accent), colorName: "Accent", finish: .silk, paper: paper)
     }
 
     var uiColor: UIColor { ReaderPalette.uiColor(color) }
