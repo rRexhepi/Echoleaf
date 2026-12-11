@@ -224,11 +224,13 @@ struct ReaderRailLayout {
 struct ReaderLeaves: Equatable {
     let left: CGRect
     let right: CGRect
+    var leftRailMargin: CGFloat = 0
 
-    var narrowestWidth: CGFloat { min(left.width, right.width) }
+    var narrowestWidth: CGFloat { min(left.width - leftRailMargin, right.width) }
 
-    /// The collapsed rail's margin remains part of the paper and its tap area.
-    var leftPaper: CGRect { CGRect(x: 0, y: left.minY, width: left.maxX, height: left.height) }
+    var leftContent: CGRect {
+        CGRect(x: leftRailMargin, y: 0, width: left.width - leftRailMargin, height: left.height)
+    }
 
     var spine: CGFloat { (left.maxX + right.minX) / 2 }
 }
@@ -394,7 +396,7 @@ struct ReaderHingeRibbon: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             hingeObservation
-            edgeShade(leaves.leftPaper, leading: true)
+            edgeShade(leaves.left, leading: true)
             edgeShade(leaves.right, leading: false)
 
             let width = min(18, max(8, leaves.right.minX - leaves.left.maxX))

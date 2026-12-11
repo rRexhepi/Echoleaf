@@ -19,15 +19,23 @@ public struct ReaderDivision: Equatable, Sendable {
 
     /// The usable sides of the band. Inactive divisions can still define a
     /// spine with a minimum gutter. The input and results use the same space.
-    public func split(_ bounds: CGRect, minimumGutter: CGFloat = 0) -> (first: CGRect, second: CGRect)? {
+    /// Symmetric sides use the shorter distance to the band on both sides.
+    public func split(
+        _ bounds: CGRect, minimumGutter: CGFloat = 0, symmetric: Bool = false
+    ) -> (first: CGRect, second: CGRect)? {
         let horizontal = axis == .horizontal
-        let lower = horizontal ? bounds.minY : bounds.minX
-        let upper = horizontal ? bounds.maxY : bounds.maxX
+        var lower = horizontal ? bounds.minY : bounds.minX
+        var upper = horizontal ? bounds.maxY : bounds.maxX
         let center = horizontal ? frame.midY : frame.midX
         let thickness = max(minimumGutter, horizontal ? frame.height : frame.width)
         let before = center - thickness / 2
         let after = center + thickness / 2
         guard before > lower, after < upper else { return nil }
+        if symmetric {
+            let side = min(before - lower, upper - after)
+            lower = before - side
+            upper = after + side
+        }
 
         if horizontal {
             return (
@@ -75,8 +83,7 @@ public struct ReaderPagePairing: Equatable, Sendable {
     public func page(atCurlSlot slot: Int) -> Int { slot - shift }
 }
 
-/// Places a centered native curl over an asymmetric reading viewport without
-/// changing the measured paper sizes. The overflow is clipped by the viewport.
+/// Centers the native curl on the crease and keeps its edges at the paper.
 public struct ReaderCurlCanvas: Equatable, Sendable {
     /// In viewport coordinates, before clipping.
     public let frame: CGRect
@@ -90,9 +97,9 @@ public struct ReaderCurlCanvas: Equatable, Sendable {
 
     public init(viewport: CGRect, leftPaper: CGRect, rightPaper: CGRect) {
         let spine = (leftPaper.maxX + rightPaper.minX) / 2
-        let half = max(spine - viewport.minX, viewport.maxX - spine)
+        let half = max(spine - leftPaper.minX, rightPaper.maxX - spine)
         frame = CGRect(x: spine - half, y: viewport.minY, width: half * 2, height: viewport.height)
-        visibleBounds = viewport.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        visibleBounds = viewport.intersection(frame).offsetBy(dx: -frame.minX, dy: -frame.minY)
         leftPage = leftPaper.offsetBy(dx: -frame.minX, dy: -frame.minY)
         rightPage = rightPaper.offsetBy(dx: -spine, dy: -frame.minY)
         gutter = CGRect(x: leftPaper.maxX, y: viewport.minY,
