@@ -230,14 +230,18 @@ struct ReaderCustomThemeSheet: View {
                     .font(.footnote)
                     .foregroundStyle(palette.muted)
             }
-            Picker("Finish", selection: $draft.bookmarkFinish) {
-                ForEach(ReaderBookmarkStyle.Finish.allCases) { finish in
-                    Text(finish.title).tag(finish)
-                        .accessibilityLabel("\(finish.title) finish")
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Finish")
+                    .accessibilityHidden(true)
+                Picker("Finish", selection: $draft.bookmarkFinish) {
+                    ForEach(ReaderBookmarkStyle.Finish.allCases) { finish in
+                        Text(finish.title).tag(finish)
+                            .accessibilityLabel("\(finish.title) finish")
+                    }
                 }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("reader.custom.bookmark.finish")
             }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("reader.custom.bookmark.finish")
         }
     }
 
