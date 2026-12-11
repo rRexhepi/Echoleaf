@@ -193,10 +193,11 @@ struct ReaderCustomThemeSheet: View {
         return Section("Bookmark") {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Shape")
-                HStack(spacing: 10) {
-                    ForEach(ReaderBookmarkStyle.Tip.allCases) { tip in
-                        shapeOption(tip, style: style)
-                    }
+                // Four, two or one to a row: the most that lets every caption fit whole.
+                ViewThatFits(in: .horizontal) {
+                    shapeRows(perRow: 4, style: style)
+                    shapeRows(perRow: 2, style: style)
+                    shapeRows(perRow: 1, style: style)
                 }
             }
             .accessibilityElement(children: .contain)
@@ -286,6 +287,19 @@ struct ReaderCustomThemeSheet: View {
         return !ReaderBookmarkStyle.swatches.contains { $0.rgb == chosen }
     }
 
+    private func shapeRows(perRow: Int, style: ReaderBookmarkStyle) -> some View {
+        let tips = ReaderBookmarkStyle.Tip.allCases
+        return VStack(spacing: 10) {
+            ForEach(Array(stride(from: 0, to: tips.count, by: perRow)), id: \.self) { start in
+                HStack(spacing: 10) {
+                    ForEach(tips[start..<min(start + perRow, tips.count)]) { tip in
+                        shapeOption(tip, style: style)
+                    }
+                }
+            }
+        }
+    }
+
     private func shapeOption(_ tip: ReaderBookmarkStyle.Tip, style: ReaderBookmarkStyle) -> some View {
         let selected = draft.bookmarkTip == tip
         return Button {
@@ -303,9 +317,16 @@ struct ReaderCustomThemeSheet: View {
                     RoundedRectangle(cornerRadius: 8)
                         .strokeBorder(selected ? palette.accent : palette.line, lineWidth: selected ? 2 : 1)
                 }
-                Text(tip.title)
-                    .font(.caption)
-                    .foregroundStyle(selected ? palette.ink : palette.muted)
+                // Every option as wide as the widest caption, so the row's
+                // ideal width says whether all four words fit.
+                ZStack {
+                    ForEach(ReaderBookmarkStyle.Tip.allCases) { Text($0.title).hidden() }
+                    Text(tip.title)
+                        .foregroundStyle(selected ? palette.ink : palette.muted)
+                }
+                .font(.caption)
+                .lineLimit(1)
+                .fixedSize()
             }
             .contentShape(Rectangle())
         }
