@@ -429,8 +429,7 @@ struct ReaderView: View {
             openingPageIndex = nil
             let isReflow = readingAnchor?.pageIndex == newValue && readingAnchor?.segmentID == selectedSegmentID
             if ReaderChromeAutoHide.isTurn(
-                didRestoreProgress: didRestoreProgress, isOpeningPage: isOpeningPage, isReflow: isReflow,
-                drivenByNarration: newValue == followState.drivenPage
+                didRestoreProgress: didRestoreProgress, isOpeningPage: isOpeningPage, isReflow: isReflow
             ) {
                 readerDidTurnPage()
             }

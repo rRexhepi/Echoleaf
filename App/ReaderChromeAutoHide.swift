@@ -31,9 +31,9 @@ struct ReaderChromeAutoHide: Equatable {
     }
 
     /// Whether a change of the current page is a turn. Opening on the saved
-    /// page and a reflow that keeps the same word are not; a turn driven by
-    /// narration is, like the reader's own.
-    static func isTurn(didRestoreProgress: Bool, isOpeningPage: Bool, isReflow: Bool, drivenByNarration: Bool) -> Bool {
+    /// page and a reflow that keeps the same word are not; any other change
+    /// is, whether the reader or narration turned the page.
+    static func isTurn(didRestoreProgress: Bool, isOpeningPage: Bool, isReflow: Bool) -> Bool {
         didRestoreProgress && !isOpeningPage && !isReflow
     }
 }

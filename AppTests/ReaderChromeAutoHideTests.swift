@@ -36,21 +36,11 @@ final class ReaderChromeAutoHideTests: XCTestCase {
     }
 
     func testWhichPageChangesAreTurns() {
-        // Manual and read-along turns alike.
-        for narration in [false, true] {
-            XCTAssertTrue(ReaderChromeAutoHide.isTurn(
-                didRestoreProgress: true, isOpeningPage: false, isReflow: false, drivenByNarration: narration
-            ))
-        }
-        XCTAssertFalse(ReaderChromeAutoHide.isTurn(
-            didRestoreProgress: false, isOpeningPage: false, isReflow: false, drivenByNarration: false
-        ))
-        XCTAssertFalse(ReaderChromeAutoHide.isTurn(
-            didRestoreProgress: true, isOpeningPage: true, isReflow: false, drivenByNarration: false
-        ))
-        XCTAssertFalse(ReaderChromeAutoHide.isTurn(
-            didRestoreProgress: true, isOpeningPage: false, isReflow: true, drivenByNarration: true
-        ))
+        // Manual and read-along turns alike: no reflow, not the opening page.
+        XCTAssertTrue(ReaderChromeAutoHide.isTurn(didRestoreProgress: true, isOpeningPage: false, isReflow: false))
+        XCTAssertFalse(ReaderChromeAutoHide.isTurn(didRestoreProgress: false, isOpeningPage: false, isReflow: false))
+        XCTAssertFalse(ReaderChromeAutoHide.isTurn(didRestoreProgress: true, isOpeningPage: true, isReflow: false))
+        XCTAssertFalse(ReaderChromeAutoHide.isTurn(didRestoreProgress: true, isOpeningPage: false, isReflow: true))
     }
 
     @MainActor
