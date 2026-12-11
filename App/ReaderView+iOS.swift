@@ -12,6 +12,7 @@ extension ReaderView {
                 .onChange(of: commandLayout(for: layout), initial: true) { _, value in
                     macReaderCommandLayout = value
                 }
+                .background { macBookmarkCommand(commandLayout(for: layout)) }
                 #endif
                 .background {
                     ReaderTentObserver(outerLandscape: layout.outerLandscape) { duoTentCandidate = $0 }
@@ -703,9 +704,17 @@ extension ReaderView {
             .buttonRepeatBehavior(.disabled)
             .disabled(readerPresentationActive || (!canToggleReaderPlayback && !paginated))
             if UIDevice.current.userInterfaceIdiom == .pad {
-                Button("Bookmark This Page") { bookmarkCurrentPage(adaptiveSinglePage: commands.adaptiveSinglePage) }
+                // Its own view, so only this shortcut observes the visible page.
+                ReaderBookmarkState(
+                    annotationRevision: annotationRevision,
+                    resolvePage: { bookmarkPage(adaptiveSinglePage: commands.adaptiveSinglePage) }
+                ) { page in
+                    Button(isBookmarked(page) ? "Remove Bookmark" : "Bookmark This Page") {
+                        bookmarkCurrentPage(adaptiveSinglePage: commands.adaptiveSinglePage)
+                    }
                     .keyboardShortcut("d", modifiers: .command)
-                    .disabled(readerPresentationActive || bookmarkPage(adaptiveSinglePage: commands.adaptiveSinglePage)?.firstLocator == nil)
+                    .disabled(readerPresentationActive || page?.firstLocator == nil)
+                }
                 Button("Show Bookmarks & Notes") { showBookmarks(canExpandRail: commands.canExpandRail) }
                     .keyboardShortcut("b", modifiers: [.option, .command])
                     .disabled(readerPresentationActive || loadingSegments || currentSegment == nil)
@@ -717,6 +726,19 @@ extension ReaderView {
     #endif
 
     #if targetEnvironment(macCatalyst)
+    private func macBookmarkCommand(_ commands: ReaderCommandLayout) -> some View {
+        ReaderBookmarkState(
+            annotationRevision: annotationRevision,
+            resolvePage: { bookmarkPage(adaptiveSinglePage: commands.adaptiveSinglePage) }
+        ) { page in
+            let enabled = !readerPresentationActive && page?.firstLocator != nil
+            Color.clear.focusedSceneValue(\.readerBookmarkCommand, ReaderBookmarkCommand(
+                title: isBookmarked(page) ? "Remove Bookmark" : "Bookmark This Page",
+                action: enabled ? { bookmarkCurrentPage(adaptiveSinglePage: commands.adaptiveSinglePage) } : nil
+            ))
+        }
+    }
+
     private func desktopPageButton(forward: Bool, identity: ReaderCurlIdentity) -> some View {
         let current = iosCurlBinding(identity: identity).wrappedValue
         let next = identity.useSpread ? (current / 2) * 2 + 2 : current + 1
@@ -747,7 +769,7 @@ extension ReaderView {
             .padding(.leading, readerTitleBarInset)
             .frame(width: spine?.left.width)
             HStack(spacing: 0) {
-                ReaderBookmarkButton(
+                ReaderBookmarkState(
                     annotationRevision: annotationRevision,
                     resolvePage: { bookmarkPage(adaptiveSinglePage: adaptiveSinglePage) }
                 ) { page in
@@ -767,8 +789,14 @@ extension ReaderView {
         .overlay(alignment: .bottom) { readerChromeRule.frame(height: 1) }
     }
 
+    /// The page rule: filled when any paragraph that starts on the visible
+    /// page or spread is bookmarked.
+    func isBookmarked(_ page: ReaderBookmarkPage?) -> Bool {
+        page.map { !$0.bookmarks(in: book.annotations).isEmpty } ?? false
+    }
+
     private func readerBookmarkButton(_ page: ReaderBookmarkPage?) -> some View {
-        let bookmarked = page.map { !$0.bookmarks(in: book.annotations).isEmpty } ?? false
+        let bookmarked = isBookmarked(page)
         return readerIconButton(
             bookmarked ? "bookmark.fill" : "bookmark",
             label: bookmarked ? "Remove bookmark" : "Bookmark this page",
@@ -1009,7 +1037,9 @@ struct ReaderCommandLayout: Equatable {
     let canExpandRail: Bool
 }
 
-private struct ReaderBookmarkButton<Content: View>: View {
+/// Resolves the visible page's bookmark state inside its own body, so in
+/// scroll mode only this view observes the visible paragraphs.
+private struct ReaderBookmarkState<Content: View>: View {
     // A changed revision invalidates this view even in scroll mode.
     let annotationRevision: Int
     let resolvePage: () -> ReaderBookmarkPage?

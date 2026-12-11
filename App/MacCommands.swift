@@ -6,6 +6,7 @@ struct MacCommands: Commands {
     @FocusedValue(\.libraryCommands) private var library
     @FocusedValue(\.readerCommands) private var reader
     @FocusedValue(\.readerModalActive) private var readerModalActive
+    @FocusedValue(\.readerBookmarkCommand) private var bookmark
 
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
@@ -40,7 +41,7 @@ struct MacCommands: Commands {
         CommandGroup(before: .toolbar) {
             command("Show/Hide Reader Controls", action: reader?.toggleControls)
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-            command("Bookmark This Page", action: reader?.bookmarkPage)
+            command(LocalizedStringKey(bookmark?.title ?? "Bookmark This Page"), action: reader == nil ? nil : bookmark?.action)
                 .keyboardShortcut("d", modifiers: .command)
             command("Show Bookmarks & Notes", action: reader?.showBookmarks)
                 .keyboardShortcut("b", modifiers: [.option, .command])

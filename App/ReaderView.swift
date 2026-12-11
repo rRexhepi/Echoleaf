@@ -788,9 +788,6 @@ struct ReaderView: View {
             commands.cyclePageTurn = switchPageTurnMode
             commands.openTypography = openTypographyFromMenu
             commands.toggleControls = toggleReaderChrome
-            if bookmarkPage(adaptiveSinglePage: macReaderCommandLayout.adaptiveSinglePage)?.firstLocator != nil {
-                commands.bookmarkPage = { bookmarkCurrentPage(adaptiveSinglePage: macReaderCommandLayout.adaptiveSinglePage) }
-            }
             commands.showBookmarks = { showBookmarks(canExpandRail: macReaderCommandLayout.canExpandRail) }
             if readerPreferences.size < 32 {
                 commands.increaseTextSize = { readerPreferences.size += 1 }
