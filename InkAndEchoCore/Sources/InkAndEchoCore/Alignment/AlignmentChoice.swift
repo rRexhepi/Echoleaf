@@ -42,6 +42,14 @@ public enum AlignmentChoice: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// The speech model's name in the download question and Settings.
+    public var modelDisplayName: String {
+        switch self {
+        case .normal, .light: "Whisper Base"
+        case .fast, .lightFast: "Whisper Tiny"
+        }
+    }
+
     public static func isFastModel(_ modelIdentifier: String) -> Bool {
         modelIdentifier == WhisperAligner.fastModel || modelIdentifier == sherpaTinyModel
     }

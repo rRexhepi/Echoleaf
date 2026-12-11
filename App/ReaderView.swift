@@ -88,7 +88,7 @@ struct ReaderView: View {
     /// Transient reader notice (e.g. tapping a not-yet-synced word during a
     /// running alignment). Auto-clears; rendered in the banner slot.
     @State var seekNotice: String?
-    @State private var alignmentPrompt: AlignmentPrompt?
+    @State private var alignmentPrompt: AlignmentConsent?
     @AppStorage(AppSettings.alignmentChoiceKey) private var alignmentChoice: AlignmentChoice = .normal
 
     @State var noteAnchor: ParagraphAnchor?
@@ -2986,33 +2986,12 @@ struct ReaderView: View {
     }
 
     private func requestAlignment(using choice: AlignmentChoice) {
-        let realign = alignmentMap != nil
-        offerAlignment(using: choice, prompt: realign ? AlignmentPrompt(
-            choice: choice, allowOtherTranscriptModels: false,
-            title: "Re-align audio?", message: "Re-align reuses a transcript from this device when available.",
-            confirmTitle: "Re-align with \(choice.title)", cancelTitle: "Cancel"
-        ) : nil)
-    }
-
-    private func offerAlignment(using choice: AlignmentChoice, prompt: AlignmentPrompt?) {
-        if let download = modelDownloadDetails(for: choice) {
-            alignmentPrompt = AlignmentPrompt(
-                choice: choice, allowOtherTranscriptModels: prompt?.allowOtherTranscriptModels ?? true,
-                title: "\(download) Download now?",
-                message: prompt?.message ?? "", confirmTitle: "Download", cancelTitle: "Cancel"
-            )
-        } else if let prompt {
-            alignmentPrompt = prompt
+        let needsDownload = !WhisperAligner.isModelDownloaded(variant: choice.modelIdentifier)
+        if let consent = AlignmentConsent.align(choice: choice, needsDownload: needsDownload, realign: alignmentMap != nil) {
+            alignmentPrompt = consent
         } else {
             startAlignment(using: choice)
         }
-    }
-
-    private func modelDownloadDetails(for choice: AlignmentChoice) -> String? {
-        guard !WhisperAligner.isModelDownloaded(variant: choice.modelIdentifier) else { return nil }
-        let model = AlignmentChoice.isFastModel(choice.modelIdentifier) ? "Whisper Tiny" : "Whisper Base"
-        let size = choice.modelDownloadSize.trimmingCharacters(in: CharacterSet(charactersIn: "~"))
-        return "Echoleaf downloads the \(model) speech model once, about \(size)."
     }
 
     private func startAlignment(using choice: AlignmentChoice, allowOtherTranscriptModels: Bool = true) {
@@ -3150,15 +3129,10 @@ struct ReaderView: View {
     private func promptAlignAfterAttach() {
         guard !alignment.isRunning else { return }
         let minutes = max(1, Int((book.totalDurationSeconds / WhisperAligner.realtimeFactor / 60).rounded()))
-        let estimate = alignmentChoice == .normal ? " Allow about \(minutes) min for this audiobook." : ""
-        // This prompt already asks for consent immediately after attachment.
-        // Include the download here so Start syncing needs only one decision.
-        let download = modelDownloadDetails(for: alignmentChoice).map { " \($0)" } ?? ""
-        alignmentPrompt = AlignmentPrompt(
-            choice: alignmentChoice, allowOtherTranscriptModels: true,
-            title: "Sync the narration to the text?",
-            message: "Read-along needs a one-time sync.\(estimate) Keep the app open while it runs.\(download)",
-            confirmTitle: "Start syncing", cancelTitle: "Later"
+        alignmentPrompt = AlignmentConsent.afterAttach(
+            choice: alignmentChoice,
+            needsDownload: !WhisperAligner.isModelDownloaded(variant: alignmentChoice.modelIdentifier),
+            estimateMinutes: alignmentChoice == .normal ? minutes : nil
         )
     }
 }
@@ -3167,15 +3141,6 @@ struct ReaderAudioRequest: Equatable {
     enum Action { case offer, chooseFile }
     let bookID: UUID
     let action: Action
-}
-
-private struct AlignmentPrompt {
-    let choice: AlignmentChoice
-    let allowOtherTranscriptModels: Bool
-    let title: String
-    let message: String
-    let confirmTitle: String
-    let cancelTitle: String
 }
 
 // MARK: - Sync backup
