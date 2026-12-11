@@ -223,6 +223,35 @@ void ribbonFollowUps() {
     expect(_ribbon, findsNothing);
   });
 
+  testWidgets('a spread over a horizontal fold has no ribbon', (tester) async {
+    await openHostedReader(
+      tester,
+      segments: _segments,
+      size: const Size(1600, 1000),
+      settings: const ReaderSettings(twoPages: ReaderTwoPagesMode.always),
+      initialAnnotations: [_bookmark(1)],
+      wrap: (reader) => Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            displayFeatures: const [
+              ui.DisplayFeature(
+                bounds: Rect.fromLTWH(0, 500, 1600, 0),
+                type: ui.DisplayFeatureType.fold,
+                state: ui.DisplayFeatureState.postureFlat,
+              ),
+            ],
+          ),
+          child: reader,
+        ),
+      ),
+    );
+    expect(
+      tester.widget<CurlPageView>(find.byType(CurlPageView)).spread,
+      isTrue,
+    );
+    expect(_ribbon, findsNothing);
+  });
+
   testWidgets('turning onto a bookmarked spread shows the ribbon without '
       'dropping it in', (tester) async {
     await _open(tester);
