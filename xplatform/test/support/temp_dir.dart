@@ -10,6 +10,8 @@ import 'dart:io';
 /// delays first. If the folder is still locked after that, on Windows only,
 /// it is left for the OS temp cleanup. Every other failure is rethrown.
 ///
+/// The delete is unconditional, as a plain `delete(recursive: true)`: a call
+/// site that tolerated a missing folder before keeps its own `existsSync` guard.
 /// Use this only for teardown deletes: never to hide a test's own IO.
 Future<void> deleteTempDirBestEffort(
   Directory dir, {
@@ -18,7 +20,7 @@ Future<void> deleteTempDirBestEffort(
 }) async {
   for (var attempt = 1; ; attempt++) {
     try {
-      if (dir.existsSync()) await dir.delete(recursive: true);
+      await dir.delete(recursive: true);
       return;
     } on FileSystemException catch (e) {
       if (!Platform.isWindows || e.osError?.errorCode != 32) rethrow;

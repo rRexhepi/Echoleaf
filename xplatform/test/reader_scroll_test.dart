@@ -40,7 +40,11 @@ class _TempLibraryStorage extends LibraryStorage {
   @override
   Future<void> save(StoredBook book) async {}
 
-  Future<void> cleanup() => deleteTempDirBestEffort(_dir);
+  Future<void> cleanup() async {
+    if (_dir.existsSync()) {
+      await deleteTempDirBestEffort(_dir);
+    }
+  }
 }
 
 class _TrackingLibraryStore extends LibraryStore {

@@ -518,7 +518,9 @@ void main() {
       activeReaderSettings.value = savedSettings;
       store.dispose();
       await player.dispose();
-      await deleteTempDirBestEffort(tempDir);
+      if (tempDir.existsSync()) {
+        await deleteTempDirBestEffort(tempDir);
+      }
     });
 
     Future<StoredBook> installFixtureBook({required bool includeEpubFile}) async {
