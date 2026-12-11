@@ -1,5 +1,5 @@
 import Foundation
-import InkAndEchoCore
+@testable import InkAndEchoCore
 import XCTest
 @testable import InkAndEcho
 
