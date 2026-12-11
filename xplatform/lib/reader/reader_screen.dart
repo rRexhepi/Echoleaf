@@ -4649,9 +4649,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 ),
               );
         final ribbonGeometry = _activeMetrics?.curlSpreadGeometry;
+        // Only a spread with a gutter: an open Fold or tabletop, where the
+        // window has a fold (C15).
         final showsRibbon =
             activeSpread &&
             !settings.scroll &&
+            hasWindowFolds &&
             ribbonGeometry != null &&
             Theme.of(pageCtx).platform == TargetPlatform.android;
         Widget body = ColoredBox(color: palette.background, child: readingBody);
