@@ -322,6 +322,10 @@ class ReaderBookmarkRibbon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Increase Contrast draws every finish flat. Flutter has no Reduce
+    // Transparency setting, and its Android engine never sets highContrast,
+    // so on Android Silk and Gilt always keep their sheen: an accepted
+    // platform limit (brief 40 C18), with no other fallback.
     final plain = forcePlain || MediaQuery.highContrastOf(context);
     return ExcludeSemantics(
       child: CustomPaint(
