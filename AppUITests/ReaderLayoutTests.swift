@@ -100,6 +100,10 @@ final class ReaderLayoutTests: XCTestCase {
             row.frame.midX > viewport.midX && row.frame.minY < top - 12 && row.frame.maxY > top + 12
         }
 
+        // The controls show when a book opens; the compact player needs
+        // them hidden, and with them showing a backward edge tap lands on
+        // the rail.
+        hideControls(readingPage)
         // A cover or end filler can leave one leaf without text.
         let initial = paragraphs()
         let hasLeft = initial.contains { $0.frame.midX < viewport.midX }
@@ -127,9 +131,6 @@ final class ReaderLayoutTests: XCTestCase {
             return previous
         }
 
-        // The controls show when a book opens; the compact player needs
-        // them hidden.
-        hideControls(readingPage)
         // Find a spread whose right-leaf text runs under the open player:
         // a chapter's short last page leaves room above it.
         var compactRows: [ParagraphFrame] = []
