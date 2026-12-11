@@ -25,9 +25,11 @@ struct AlignmentChoiceTests {
         #expect(choices.map(\.maxReadFrames) == [nil, nil, 441_000, 441_000])
         #expect(choices.map(\.taskPriority) == [nil, .userInitiated, .utility, .utility])
         #if !targetEnvironment(simulator)
-        #expect(choices.map { $0.computeOptions.melCompute } == [
+        #expect(choices.map { $0.computeOptions(canRunInBackground: false).melCompute } == [
             .cpuAndGPU, .cpuAndGPU, .cpuAndNeuralEngine, .cpuAndNeuralEngine,
         ])
+        // A job that may continue in the background never needs the GPU.
+        #expect(choices.allSatisfy { $0.computeOptions(canRunInBackground: true).melCompute == .cpuAndNeuralEngine })
         #expect(choices.allSatisfy {
             $0.computeOptions.audioEncoderCompute == .cpuAndNeuralEngine
                 && $0.computeOptions.textDecoderCompute == .cpuAndNeuralEngine
