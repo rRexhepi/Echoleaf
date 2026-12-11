@@ -89,6 +89,7 @@ struct ReaderView: View {
     /// running alignment). Auto-clears; rendered in the banner slot.
     @State var seekNotice: String?
     @State private var alignmentPrompt: AlignmentConsent?
+    @State private var checkingAlignmentModel = false
     @AppStorage(AppSettings.alignmentChoiceKey) private var alignmentChoice: AlignmentChoice = .normal
 
     @State var noteAnchor: ParagraphAnchor?
@@ -2990,11 +2991,26 @@ struct ReaderView: View {
             showSeekNotice(busy)
             return
         }
-        let needsDownload = !WhisperAligner.isModelDownloaded(variant: choice.modelIdentifier)
-        if let consent = AlignmentConsent.align(choice: choice, needsDownload: needsDownload, realign: alignmentMap != nil) {
-            alignmentPrompt = consent
-        } else {
-            startAlignment(using: choice)
+        guard !checkingAlignmentModel else { return }
+        let realign = alignmentMap != nil
+        let audioURL = book.resolvedAudiobookURL
+        checkingAlignmentModel = true
+        Task { @MainActor in
+            // A cached transcript of this audio skips the model entirely.
+            let needsDownload = await WhisperAligner.needsModelDownload(
+                for: choice, audioURL: audioURL, allowOtherTranscriptModels: !realign
+            )
+            checkingAlignmentModel = false
+            guard readerIsVisible else { return }
+            if let busy = alignment.startBlockedReason(for: book.id) {
+                showSeekNotice(busy)
+            } else if let consent = AlignmentConsent.align(
+                choice: choice, needsDownload: needsDownload, realign: alignmentMap != nil
+            ) {
+                alignmentPrompt = consent
+            } else {
+                startAlignment(using: choice)
+            }
         }
     }
 
@@ -3133,11 +3149,17 @@ struct ReaderView: View {
     private func promptAlignAfterAttach() {
         guard !alignment.isRunning else { return }
         let minutes = max(1, Int((book.totalDurationSeconds / WhisperAligner.realtimeFactor / 60).rounded()))
-        alignmentPrompt = AlignmentConsent.afterAttach(
-            choice: alignmentChoice,
-            needsDownload: !WhisperAligner.isModelDownloaded(variant: alignmentChoice.modelIdentifier),
-            estimateMinutes: alignmentChoice == .normal ? minutes : nil
-        )
+        let choice = alignmentChoice
+        let audioURL = book.resolvedAudiobookURL
+        Task { @MainActor in
+            let needsDownload = await WhisperAligner.needsModelDownload(
+                for: choice, audioURL: audioURL, allowOtherTranscriptModels: true
+            )
+            guard readerIsVisible, !alignment.isRunning, alignmentPrompt == nil else { return }
+            alignmentPrompt = AlignmentConsent.afterAttach(
+                choice: choice, needsDownload: needsDownload, estimateMinutes: choice == .normal ? minutes : nil
+            )
+        }
     }
 }
 

@@ -53,3 +53,31 @@ public struct AlignmentConsent: Equatable, Sendable {
         return "Echoleaf downloads the \(choice.modelDisplayName) speech model once, about \(size)."
     }
 }
+
+extension WhisperAligner {
+    /// Whether aligning `audioURL` would download `choice`'s model. A full
+    /// cached transcript skips the model, so the audio is hashed, off the
+    /// main actor, only when the cache holds any transcript at all.
+    public static func needsModelDownload(
+        for choice: AlignmentChoice, audioURL: URL?, allowOtherTranscriptModels: Bool
+    ) async -> Bool {
+        await needsModelDownload(
+            for: choice, audioURL: audioURL, allowOtherTranscriptModels: allowOtherTranscriptModels,
+            cache: TranscriptCache(), modelIsDownloaded: isModelDownloaded(variant:)
+        )
+    }
+
+    static func needsModelDownload(
+        for choice: AlignmentChoice, audioURL: URL?, allowOtherTranscriptModels: Bool,
+        cache: TranscriptCache, modelIsDownloaded: @Sendable @escaping (String) -> Bool
+    ) async -> Bool {
+        let model = choice.modelIdentifier
+        return await Task.detached(priority: .userInitiated) {
+            if modelIsDownloaded(model) { return false }
+            guard let audioURL, cache.hasEntries, let digest = try? sha256(ofFileAt: audioURL) else { return true }
+            return cache.load(
+                forAudioSHA256: digest, preferredModel: model, allowOtherModels: allowOtherTranscriptModels
+            ) == nil
+        }.value
+    }
+}

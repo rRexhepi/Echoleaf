@@ -46,6 +46,12 @@ struct TranscriptCache: Sendable {
         return bytes.dropFirst().allSatisfy { isAlphanumeric($0) || $0 == 45 || $0 == 46 || $0 == 95 }
     }
 
+    /// Whether any transcript is stored, without hashing anything.
+    var hasEntries: Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names.contains { $0.hasSuffix(".json") }
+    }
+
     func load(key: String) -> [AudioWord]? {
         guard let data = try? Data(contentsOf: fileURL(key: key)),
               let payload = try? JSONDecoder().decode(Payload.self, from: data),
