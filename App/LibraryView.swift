@@ -116,6 +116,7 @@ struct LibraryView: View {
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 if phase == .active {
+                    audio.expirePausedSleepTimer()
                     hasBeenActive = true
                 } else if phase == .background, hasBeenActive {
                     // The initial restore task can be cancelled by a fast

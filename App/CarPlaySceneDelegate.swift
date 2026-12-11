@@ -295,6 +295,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     private func configureNowPlaying() {
+        audio.expirePausedSleepTimer()
         let template = CPNowPlayingTemplate.shared
         template.isUpNextButtonEnabled = !chapters.isEmpty
         template.upNextTitle = "Chapters"

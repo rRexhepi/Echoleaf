@@ -316,7 +316,16 @@ final class WatchOfflinePlayer {
     }
 
     private func tickTimedSleep() {
-        if sleepCountdown.tick(position: position, rate: rate) { finishSleep() }
+        if sleepCountdown.tick(position: position, rate: rate) {
+            finishSleep()
+        } else if sleepCountdown.target == nil {
+            sleepTimer?.invalidate()
+            sleepTimer = nil
+        }
+    }
+
+    func expirePausedSleepTimer() {
+        if sleepCountdown.cancelIfPausedTooLong() { cancelSleep() }
     }
 
     private func setChapterSleep(end: TimeInterval) {

@@ -15,6 +15,7 @@ public final class SleepCountdown {
     /// Seconds left at the latest tick or playback transition.
     public private(set) var remainingSeconds: TimeInterval?
     @ObservationIgnored private var lastPlaybackSample: ContinuousClock.Instant?
+    @ObservationIgnored private var pausedAt: ContinuousClock.Instant?
 
     public init() {}
 
@@ -22,30 +23,42 @@ public final class SleepCountdown {
         target = .playbackTime
         remainingSeconds = seconds
         lastPlaybackSample = isPlaying ? now : nil
+        pausedAt = isPlaying ? nil : now
     }
 
     public func arm(untilAudioTime end: TimeInterval, position: TimeInterval, rate: Float) {
         target = .audioTime(end)
         remainingSeconds = chapterSecondsLeft(end: end, position: position, rate: rate)
         lastPlaybackSample = nil
+        pausedAt = nil
     }
 
     public func cancel() {
         target = nil
         remainingSeconds = nil
         lastPlaybackSample = nil
+        pausedAt = nil
     }
 
     public func playbackChanged(isPlaying: Bool, now: ContinuousClock.Instant = .now) {
-        guard target == .playbackTime else { return }
+        guard target == .playbackTime, !cancelIfPausedTooLong(now: now) else { return }
         countPlayback(until: now)
         lastPlaybackSample = isPlaying ? now : nil
+        pausedAt = isPlaying ? nil : pausedAt ?? now
     }
 
-    /// Update the displayed budget and report whether the target was reached.
+    /// Reconcile a timed preset after suspension without advancing playback.
+    public func cancelIfPausedTooLong(now: ContinuousClock.Instant = .now) -> Bool {
+        guard let pausedAt, now - pausedAt >= .seconds(30 * 60) else { return false }
+        cancel()
+        return true
+    }
+
+    /// Update the displayed budget and report whether playback should pause.
     public func tick(position: TimeInterval, rate: Float, now: ContinuousClock.Instant = .now) -> Bool {
         switch target {
         case .playbackTime:
+            guard !cancelIfPausedTooLong(now: now) else { return false }
             countPlayback(until: now)
         case .audioTime(let end):
             remainingSeconds = chapterSecondsLeft(end: end, position: position, rate: rate)

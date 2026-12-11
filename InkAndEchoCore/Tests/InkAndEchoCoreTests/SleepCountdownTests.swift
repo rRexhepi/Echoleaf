@@ -21,7 +21,7 @@ struct SleepCountdownTests {
 
         countdown.playbackChanged(isPlaying: false, now: start + .milliseconds(750))
         #expect(countdown.remainingSeconds == 1799.25)
-        #expect(!countdown.tick(position: 1, rate: 1, now: start + .seconds(3600)))
+        #expect(!countdown.tick(position: 1, rate: 1, now: start + .seconds(1799)))
         #expect(countdown.remainingSeconds == 1799.25)
     }
 
@@ -48,12 +48,51 @@ struct SleepCountdownTests {
         #expect(countdown.remainingSeconds == 60)
 
         countdown.playbackChanged(isPlaying: false, now: start + .seconds(1))
-        #expect(!countdown.tick(position: 60, rate: 1, now: start + .seconds(100)))
+        #expect(!countdown.cancelIfPausedTooLong(now: start + .seconds(3600)))
+        #expect(!countdown.tick(position: 60, rate: 1, now: start + .seconds(3600)))
         #expect(countdown.remainingSeconds == 60)
 
-        countdown.playbackChanged(isPlaying: true, now: start + .seconds(110))
-        #expect(!countdown.tick(position: 100, rate: 2, now: start + .seconds(130)))
+        countdown.playbackChanged(isPlaying: true, now: start + .seconds(3610))
+        #expect(!countdown.tick(position: 100, rate: 2, now: start + .seconds(3630)))
         #expect(countdown.remainingSeconds == 10)
-        #expect(countdown.tick(position: 120, rate: 2, now: start + .seconds(140)))
+        #expect(countdown.tick(position: 120, rate: 2, now: start + .seconds(3640)))
+    }
+
+    @Test func timedPresetTurnsOffAfterThirtyMinutesPaused() {
+        let countdown = SleepCountdown()
+        let start = ContinuousClock.now
+        countdown.arm(seconds: 900, isPlaying: false, now: start)
+
+        #expect(!countdown.tick(position: 0, rate: 1, now: start + .seconds(1799)))
+        #expect(countdown.remainingSeconds == 900)
+        #expect(!countdown.tick(position: 0, rate: 1, now: start + .seconds(1800)))
+        #expect(countdown.target == nil)
+        #expect(countdown.remainingSeconds == nil)
+    }
+
+    @Test func resumingStartsAFreshPauseWindowOnTheNextPause() {
+        let countdown = SleepCountdown()
+        let start = ContinuousClock.now
+        countdown.arm(seconds: 900, isPlaying: false, now: start)
+        countdown.playbackChanged(isPlaying: true, now: start + .seconds(1799))
+        countdown.playbackChanged(isPlaying: false, now: start + .seconds(1801))
+
+        #expect(!countdown.cancelIfPausedTooLong(now: start + .seconds(3600)))
+        #expect(countdown.remainingSeconds == 898)
+        #expect(countdown.cancelIfPausedTooLong(now: start + .seconds(3601)))
+    }
+
+    @Test func elapsedPauseSurvivesSuspendedTicksAndLateResume() {
+        let countdown = SleepCountdown()
+        let start = ContinuousClock.now
+        countdown.arm(seconds: 900, isPlaying: false, now: start)
+
+        // Foreground reconciliation without any timer ticks in the background.
+        #expect(countdown.cancelIfPausedTooLong(now: start + .seconds(1800)))
+        #expect(countdown.remainingSeconds == nil)
+
+        countdown.arm(seconds: 900, isPlaying: false, now: start)
+        countdown.playbackChanged(isPlaying: true, now: start + .seconds(1800))
+        #expect(countdown.target == nil)
     }
 }

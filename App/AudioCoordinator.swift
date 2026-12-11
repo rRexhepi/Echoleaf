@@ -165,10 +165,14 @@ final class AudioCoordinator {
     }
 
     func tickSleep() {
-        guard sleepCountdown.tick(position: engine.currentTime, rate: engine.rate, now: sleepNow()) else { return }
-        cancelSleepTimer()
+        let shouldPause = sleepCountdown.tick(position: engine.currentTime, rate: engine.rate, now: sleepNow())
+        if shouldPause || sleepCountdown.target == nil { cancelSleepTimer() }
         // Fade rather than cut mid-word.
-        engine.pause(fadeOver: 3)
+        if shouldPause { engine.pause(fadeOver: 3) }
+    }
+
+    func expirePausedSleepTimer() {
+        if sleepCountdown.cancelIfPausedTooLong(now: sleepNow()) { cancelSleepTimer() }
     }
 
     // MARK: - Shadowing
