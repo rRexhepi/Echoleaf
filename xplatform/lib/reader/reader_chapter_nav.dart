@@ -477,7 +477,8 @@ class _ExpandedSidebar extends StatelessWidget {
                       colors: colors,
                       emptyLabel:
                           'Use the top bar’s bookmark icon. '
-                          'If the bar is hidden, ${isDesktop ? 'click' : 'tap'} the page to show it. '
+                          'If the bar is hidden, ${isDesktop ? 'click' : 'tap'} '
+                          'the middle of the page to show it. '
                           '$_paragraphMenuHint to bookmark or highlight it.',
                       onExport: onExportAnnotations,
                       onImport: onImportAnnotations,
