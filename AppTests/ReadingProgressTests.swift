@@ -712,6 +712,40 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(shown.content.version, contentVersion(2))
     }
 
+    func testSizeTransitionReleasesAProgrammaticTurnWhoseSetUIKitDropped() async {
+        var index = 1
+        var turnActivity: [Bool] = []
+        var pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))
+        pager.turnActivityChanged = { turnActivity.append($0) }
+        let coordinator = pager.makeCoordinator()
+        let controller = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal)
+        controller.setViewControllers([testPage(1)], direction: .forward, animated: false)
+        // A turn to page 2 whose animated set UIKit dropped: no completion.
+        index = 2
+        let lateCompletion = coordinator.beginProgrammaticTurn(on: controller)
+        index = 3
+        coordinator.deferUpdate(pager)
+        coordinator.sizeTransitionEnded(on: controller)
+        XCTAssertFalse(coordinator.isProgrammaticTurnInFlight, "Every later update would wait for the turn")
+        XCTAssertEqual((controller.viewControllers?.first as? IndexedHostingController)?.pageIndex, 3)
+        XCTAssertNil(coordinator.pendingParent)
+        XCTAssertEqual(turnActivity, [true, false])
+        // A completion that comes after all changes nothing.
+        lateCompletion(false)
+        await nextMainQueueTurn()
+        XCTAssertEqual(turnActivity, [true, false])
+
+        // A set UIKit applied completes on its own: the turn stays.
+        index = 4
+        controller.setViewControllers([testPage(4)], direction: .forward, animated: false)
+        let completion = coordinator.beginProgrammaticTurn(on: controller)
+        coordinator.sizeTransitionEnded(on: controller)
+        XCTAssertTrue(coordinator.isProgrammaticTurnInFlight)
+        completion(true)
+        await nextMainQueueTurn()
+        XCTAssertFalse(coordinator.isProgrammaticTurnInFlight)
+    }
+
     func testSizeTransitionEndingAfterDismantleChangesNothing() {
         var index = 3
         let pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))

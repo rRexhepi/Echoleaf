@@ -217,6 +217,9 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         /// chapter picks and progress restore still snap.
         private var pendingAnimatedFlip = false
         private var programmaticTurnIndex: Int?
+        /// Bumped by each programmatic turn and its end, so a completion
+        /// arriving after its turn was released does nothing.
+        private var programmaticTurnID = 0
         var isProgrammaticTurnInFlight: Bool { programmaticTurnIndex != nil }
         private(set) var pendingParent: PageCurlReaderContainer?
         private var hasPendingJump = false
@@ -301,15 +304,22 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         func beginProgrammaticTurn(on controller: UIPageViewController) -> (Bool) -> Void {
             // A held arrow key can repeat while UIKit still owns the curl.
             programmaticTurnIndex = parent.currentIndex
+            programmaticTurnID += 1
+            let turn = programmaticTurnID
             parent.turnActivityChanged?(true)
             return { @Sendable [weak self, weak controller] _ in
                 DispatchQueue.main.async {
-                    guard let self, self.isActive else { return }
-                    self.programmaticTurnIndex = nil
-                    if !self.isUserTransitioning { self.parent.turnActivityChanged?(false) }
-                    if let controller { self.reconcilePending(on: controller) }
+                    guard let self, self.isActive, self.programmaticTurnID == turn else { return }
+                    self.endProgrammaticTurn(on: controller)
                 }
             }
+        }
+
+        private func endProgrammaticTurn(on controller: UIPageViewController?) {
+            programmaticTurnIndex = nil
+            programmaticTurnID += 1
+            if !isUserTransitioning { parent.turnActivityChanged?(false) }
+            if let controller { reconcilePending(on: controller) }
         }
 
         /// UIKit drops `setViewControllers` while the window rotates, which
@@ -317,7 +327,16 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         /// turn. Apply the latest pages again once a size transition ends.
         func sizeTransitionEnded(on controller: UIPageViewController) {
             guard isActive else { return }
-            parent.reconcile(controller, coordinator: self)
+            guard let turn = programmaticTurnIndex else {
+                parent.reconcile(controller, coordinator: self)
+                return
+            }
+            // A dropped animated set may never call its completion, which
+            // would defer every later update. A set UIKit applied shows its
+            // pages and completes on its own.
+            guard !parent.shows(turn, in: controller) else { return }
+            if pendingParent == nil { pendingParent = parent }
+            endProgrammaticTurn(on: controller)
         }
 
         private func reconcilePending(on controller: UIPageViewController) {
