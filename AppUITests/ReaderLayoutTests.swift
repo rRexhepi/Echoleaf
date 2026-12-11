@@ -286,6 +286,9 @@ final class ReaderLayoutTests: XCTestCase {
             // stand-in draws its page below the status bar, so only the Duo,
             // whose page starts at the screen's top, checks it.
             let phone = UIDevice.current.userInterfaceIdiom == .phone
+            // C17 centres the text in its box: it starts lower than a plain
+            // page's 16-point margin.
+            if phone { XCTAssertGreaterThan(plain.firstTop - top, 16 + 3, "The text sits at the plain page margin") }
             guard !app.buttons["Attach…"].exists else {
                 // No audiobook: the footer's top is the reference.
                 if phone { XCTAssertGreaterThanOrEqual(footerGap, plain.firstTop - top - 3, "No page ends lower than a full one") }
@@ -305,7 +308,8 @@ final class ReaderLayoutTests: XCTestCase {
                 + "first lines \(lines.firstTops), \(footer.label)")
             capture("duo-spread-\(size)-capsule-shown")
             XCTAssertEqual(lines.firstTop, plain.firstTop, accuracy: 0.5, "The capsule moves nothing")
-            if phone { XCTAssertGreaterThanOrEqual(gap, lines.firstTop - top - 3, "No page ends lower than a full one") }
+            // The fullest of the spreads leaves as much space below its text as above.
+            if phone { XCTAssertEqual(gap, lines.firstTop - top, accuracy: 3, "A full page leaves the same space below as above") }
             app.terminate()
         }
     }
