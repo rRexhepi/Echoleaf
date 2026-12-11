@@ -602,7 +602,7 @@ extension ReaderView {
         // VoiceOver still stopped on the strip, hidden or not, as an
         // unlabelled "Actions available", and Switch Control reads the same
         // tree. Both turn pages by the page's scroll action instead.
-        if !strip.isEmpty && !voiceOverEnabled && !switchControlEnabled {
+        if ReaderSpreadTurnStrip.isOffered(in: strip, voiceOver: voiceOverEnabled, switchControl: switchControlEnabled) {
             // The inset sits below the rail and outside UIKit's live curl.
             ReaderSpreadTurnStrip(forward: forward) { _ = iosSpreadFlipController?($0) }
                 .readerFrame(in: strip)
@@ -1281,6 +1281,11 @@ struct ReaderPageScrollAction: ViewModifier {
 struct ReaderSpreadTurnStrip: View {
     let forward: Bool
     let turn: (_ forward: Bool) -> Void
+
+    /// VoiceOver and Switch Control turn pages by the page's scroll action.
+    static func isOffered(in strip: CGRect, voiceOver: Bool, switchControl: Bool) -> Bool {
+        !strip.isEmpty && !voiceOver && !switchControl
+    }
 
     var body: some View {
         Color.clear

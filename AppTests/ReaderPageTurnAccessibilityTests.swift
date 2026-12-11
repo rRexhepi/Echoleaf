@@ -64,8 +64,17 @@ final class ReaderPageTurnAccessibilityTests: XCTestCase {
                 .frame(width: 40, height: 300))
             host.view.frame = CGRect(x: 0, y: 0, width: 40, height: 300)
             host.view.layoutIfNeeded()
-            XCTAssertFalse(Self.nodes(in: host.view).contains { $0.isAccessibilityElement })
+            // Not even an unlabelled node, which VoiceOver stopped on.
+            XCTAssertTrue(Self.nodes(in: host.view).allSatisfy { $0 is UIView })
         }
+    }
+
+    func testTurnStripsStepAsideForVoiceOverAndSwitchControl() {
+        let strip = CGRect(x: 0, y: 0, width: 40, height: 300)
+        XCTAssertTrue(ReaderSpreadTurnStrip.isOffered(in: strip, voiceOver: false, switchControl: false))
+        XCTAssertFalse(ReaderSpreadTurnStrip.isOffered(in: strip, voiceOver: true, switchControl: false))
+        XCTAssertFalse(ReaderSpreadTurnStrip.isOffered(in: strip, voiceOver: false, switchControl: true))
+        XCTAssertFalse(ReaderSpreadTurnStrip.isOffered(in: .zero, voiceOver: false, switchControl: false))
     }
 
     /// Every accessibility node under `object`, containers included.
