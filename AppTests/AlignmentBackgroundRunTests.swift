@@ -55,16 +55,25 @@ final class AlignmentBackgroundRunTests: XCTestCase {
     }
 
     func testARunReleasedBeforeTheTaskStartsStillCompletesIt() async {
+        for success in [true, false] {
+            let scheduler = FakeAlignmentScheduler()
+            var run: AlignmentBackgroundRun? = AlignmentBackgroundRun(
+                title: "Syncing", scheduler: scheduler, holdsAssertion: false
+            ) {}
+            run?.end(success: success)
+            run = nil
+            let task = FakeAlignmentTask()
+            scheduler.start(task)
+            // The real outcome, not a blanket success.
+            XCTAssertEqual(task.finished, [success])
+            XCTAssertNil(run)
+        }
         let scheduler = FakeAlignmentScheduler()
-        var run: AlignmentBackgroundRun? = AlignmentBackgroundRun(
-            title: "Syncing", scheduler: scheduler, holdsAssertion: false
-        ) {}
-        run?.end(success: true)
-        run = nil
-        let task = FakeAlignmentTask()
-        scheduler.start(task)
-        XCTAssertEqual(task.finished, [true])
-        XCTAssertNil(run)
+        let run = AlignmentBackgroundRun(title: "Syncing", scheduler: scheduler, holdsAssertion: false) {}
+        run.end(success: false)
+        let late = FakeAlignmentTask()
+        scheduler.start(late)
+        XCTAssertEqual(late.finished, [false])
     }
 
     #if !targetEnvironment(macCatalyst)

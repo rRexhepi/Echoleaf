@@ -50,6 +50,13 @@ final class AlignmentBackgroundRun {
     private var reportedStatus = "Preparing"
     private var ended = false
     private var expired = false
+    /// How the run ended, kept apart from the run so a task the system
+    /// starts after the run is gone still reports the real outcome.
+    private let outcome = Outcome()
+
+    @MainActor private final class Outcome {
+        var succeeded = false
+    }
 
     static let progressUnits: Int64 = 100
 
@@ -66,11 +73,12 @@ final class AlignmentBackgroundRun {
                 @MainActor @Sendable [weak self] in self?.assertionExpired()
             }
         }
+        let outcome = outcome
         _ = scheduler?.submit(
             title: title, subtitle: "Preparing",
             onStart: { [weak self] task in
                 // A run already released still owes the system a completion.
-                guard let self else { return task.finish(success: true) }
+                guard let self else { return task.finish(success: outcome.succeeded) }
                 self.continuedStarted(task)
             },
             onExpire: { [weak self] in self?.continuedExpired() }
@@ -107,6 +115,7 @@ final class AlignmentBackgroundRun {
     func end(success: Bool) {
         guard !ended else { return }
         ended = true
+        outcome.succeeded = success && !expired
         UIApplication.shared.isIdleTimerDisabled = priorIdleTimer
         endAssertion()
         if let continued {
@@ -128,7 +137,7 @@ final class AlignmentBackgroundRun {
 
     private func continuedStarted(_ task: AlignmentContinuedTask) {
         guard !ended else {
-            task.finish(success: true)
+            task.finish(success: outcome.succeeded)
             return
         }
         continued = task
