@@ -1,5 +1,6 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import AVFoundation
+import CoreText
 import InkAndEchoCore
 import SwiftData
 import SwiftUI
@@ -495,52 +496,142 @@ private struct WindowProbe: UIViewRepresentable {
 }
 
 @available(iOS 27.1, *)
-private struct DuoBookCover: View {
+struct DuoBookCover: View {
     let book: Book
     private let shifts: [CGSize] = [
         .zero, CGSize(width: 3, height: 2), CGSize(width: -2, height: 3),
         CGSize(width: -3, height: -2), CGSize(width: 2, height: -3)
     ]
+    private let overscan: CGFloat = 4 // One point beyond the maximum shift on either axis.
+
+    private static let titleInk = Color(red: 250 / 255, green: 246 / 255, blue: 238 / 255)
+    private static let authorInk = Color(red: 228 / 255, green: 216 / 255, blue: 198 / 255)
+    private static let paper = Color(red: 243 / 255, green: 238 / 255, blue: 230 / 255)
+    private static let paperInk = Color(red: 42 / 255, green: 37 / 255, blue: 32 / 255)
+    private static let ruleInk = Color(red: 150 / 255, green: 110 / 255, blue: 80 / 255)
+    private static let titleBand = LinearGradient(
+        stops: (0...10).map { step in
+            let progress = Double(step) / 10
+            let shade = Color(red: 14 / 255, green: 12 / 255, blue: 10 / 255)
+            return .init(color: shade.opacity(pow(progress, 1.3) * 250 / 255), location: progress * 2 / 3)
+        },
+        startPoint: .top,
+        endPoint: .bottom
+    )
+    private enum AuthorTop: AlignmentID {
+        static func defaultValue(in dimensions: ViewDimensions) -> CGFloat { dimensions[.top] }
+    }
+    private static let authorTop = VerticalAlignment(AuthorTop.self)
 
     var body: some View {
-        GeometryReader { geometry in
+        let image = book.coverImageData.flatMap { UIImage(data: $0) }
+        return GeometryReader { geometry in
+            let size = geometry.size
+            let bleed = CGSize(width: size.width + 2 * overscan, height: size.height + 2 * overscan)
             TimelineView(.periodic(from: .now, by: 180)) { timeline in
                 let shift = shifts[Int(timeline.date.timeIntervalSinceReferenceDate / 180) % shifts.count]
-                VStack(spacing: 12) {
-                    Text("Now reading")
-                        .font(.headline)
-                        .foregroundStyle(.secondary)
-                    if let data = book.coverImageData, let image = Image(platformData: data) {
-                        image.resizable()
-                            .scaledToFit()
-                            .frame(maxHeight: geometry.size.height * 0.6)
-                            .accessibilityHidden(true)
+                Group {
+                    if let image {
+                        illustratedCover(image, size: size, bleed: bleed)
                     } else {
-                        Image(systemName: "book.closed")
-                            .font(.system(size: 56, weight: .light))
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
-                    Text(book.title)
-                        .font(.title2.weight(.semibold))
-                        .lineLimit(3)
-                    if !book.author.isEmpty {
-                        Text(book.author)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
+                        paperCover(size: size, bleed: bleed)
                     }
                 }
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 340, maxHeight: geometry.size.height * 0.86)
-                .padding(.horizontal, 20)
+                .frame(width: size.width, height: size.height)
                 .offset(shift)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
             }
         }
-        .foregroundStyle(.white)
-        .background { Color.black.ignoresSafeArea() }
-        .environment(\.colorScheme, .dark)
+        .ignoresSafeArea()
+    }
+
+    private func illustratedCover(_ image: UIImage, size: CGSize, bleed: CGSize) -> some View {
+        // Put 45% of any vertical crop above the cover and 55% below it.
+        let scale = max(bleed.width / image.size.width, bleed.height / image.size.height)
+        let verticalCrop = image.size.height * scale - bleed.height
+
+        return ZStack(alignment: Alignment(horizontal: .center, vertical: Self.authorTop)) {
+            title(size: size.height * 112 / 2034, ink: Self.titleInk)
+                .alignmentGuide(Self.authorTop) { dimensions in
+                    let singleLine = dimensions[.firstTextBaseline] == dimensions[.lastTextBaseline]
+                    // Overlap the line boxes for a single line, leaving room for wrapped descenders.
+                    let spacing = size.height * (singleLine ? -0.01 : 0.005)
+                    return dimensions[.bottom] + spacing
+                }
+            if !book.author.isEmpty {
+                author(size: size.height * 62 / 2034, ink: Self.authorInk)
+            }
+        }
+        .frame(width: size.width * 0.88)
+        .padding(.bottom, size.height * (book.author.isEmpty ? 0.095 : 0.06))
+        .frame(width: size.width, height: size.height, alignment: .bottom)
+        .background {
+            Image(uiImage: image)
+                .resizable()
+                .frame(width: image.size.width * scale, height: image.size.height * scale)
+                .offset(y: verticalCrop * 0.05)
+                .frame(width: bleed.width, height: bleed.height)
+                .clipped()
+                .background(Color.black)
+                .overlay(alignment: .bottom) {
+                    Self.titleBand.frame(height: size.height * 820 / 2034 + overscan)
+                }
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func paperCover(size: CGSize, bleed: CGSize) -> some View {
+        ZStack {
+            Rectangle()
+                .strokeBorder(Self.ruleInk, lineWidth: size.width * 5 / 1398)
+                .padding(size.width * 90 / 1398)
+                .accessibilityHidden(true)
+            Rectangle()
+                .strokeBorder(Self.ruleInk, lineWidth: size.width * 2 / 1398)
+                .padding(size.width * 112 / 1398)
+                .accessibilityHidden(true)
+            title(size: size.height * 150 / 2034, ink: Self.paperInk)
+                .lineHeight(.multiple(factor: 1.2))
+                .frame(width: size.width * 2 / 3)
+                .position(x: size.width / 2, y: size.height * 0.404)
+            Rectangle()
+                .fill(Self.ruleInk)
+                .frame(width: size.width * 240 / 1398, height: size.height * 4 / 2034)
+                .position(x: size.width / 2, y: size.height * 1040 / 2034)
+                .accessibilityHidden(true)
+            if !book.author.isEmpty {
+                author(size: size.height * 72 / 2034, ink: Self.paperInk)
+                    .frame(width: size.width * 2 / 3)
+                    .position(x: size.width / 2, y: size.height * 0.572)
+            }
+        }
+        .background { Self.paper.frame(width: bleed.width, height: bleed.height) }
+    }
+
+    private func title(size: CGFloat, ink: Color) -> some View {
+        Text(verbatim: book.title)
+            .font(coverFont(size: size, italic: false))
+            .foregroundStyle(ink)
+            .lineLimit(2)
+            .minimumScaleFactor(0.5)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func author(size: CGFloat, ink: Color) -> some View {
+        Text(verbatim: book.author)
+            .font(coverFont(size: size, italic: true))
+            .foregroundStyle(ink)
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+    }
+
+    private func coverFont(size: CGFloat, italic: Bool) -> Font {
+        let literata = ReaderFont.literata.uiFont(size: size, italic: italic)
+        let base = CTFontCreateWithName(literata.fontName as CFString, size, nil)
+        // Match the mockup's display optical size at Literata's default weight.
+        let display = CTFontDescriptorCreateCopyWithVariation(CTFontCopyFontDescriptor(base), 0x6F70737A as CFNumber, 72)
+        return Font(CTFontCreateWithFontDescriptor(display, size, nil))
     }
 }
 #endif
