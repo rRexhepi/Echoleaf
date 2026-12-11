@@ -537,6 +537,8 @@ final class ReaderLayoutTests: XCTestCase {
         let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.67))
         let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
+        // Scrolling a quarter screen hides the controls since brief 40 C1.
+        showControls()
         let options = app.buttons["Reader options"]
         XCTAssertTrue(options.isHittable)
         let bar = options.frame
