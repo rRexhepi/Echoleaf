@@ -144,6 +144,14 @@ final class ReaderSurfaceTests: XCTestCase {
         app.launch()
 
         let next = app.buttons["Continue"]
+        let installedDemo = app.buttons.containing(NSPredicate(format: "label CONTAINS[c] %@", "The Selfish Giant")).firstMatch
+        if !next.waitForExistence(timeout: 3), app.buttons["library.settings"].isHittable,
+           !installedDemo.waitForExistence(timeout: 3) {
+            // Another run removed the demo: the welcome installs it again.
+            app.terminate()
+            app.launchArguments += ["-inkandecho.hasCompletedOnboarding", "NO"]
+            app.launch()
+        }
         if next.waitForExistence(timeout: 3) {
             for _ in 0..<3 { next.tap() }
             let demo = app.buttons["Try it with a demo book"]
