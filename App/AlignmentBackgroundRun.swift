@@ -80,13 +80,28 @@ final class AlignmentBackgroundRun {
     /// The progress the alignment already shows, as whole percent units:
     /// the system's progress UI moves only on whole units.
     func report(_ stage: AlignmentStage) {
-        guard let fraction = stage.progressFraction else { return }
+        guard let fraction = Self.overallFraction(of: stage) else { return }
         let units = Int64((min(1, max(0, fraction)) * Double(Self.progressUnits)).rounded(.down))
         // A newer chunk's snippet can arrive with a smaller fraction.
         guard units > reportedUnits else { return }
         reportedUnits = units
         reportedStatus = stage.displayText
         continued?.report(completed: units, of: Self.progressUnits, subtitle: reportedStatus)
+    }
+
+    /// The whole job's share done: the model download, then transcription,
+    /// then matching. The stage's own fraction restarts at zero when
+    /// transcription begins, which would hold the system's bar at the
+    /// download's end.
+    static func overallFraction(of stage: AlignmentStage) -> Double? {
+        switch stage {
+        case .downloadingModel(let fraction): min(1, max(0, fraction)) * 0.1
+        case .loadingModel: 0.1
+        case .transcribing(_, let fraction, _): fraction.map { 0.1 + min(1, max(0, $0)) * 0.85 }
+        case .aligning: 0.95
+        case .complete: 1
+        case .lowMatchWarning: nil
+        }
     }
 
     func end(success: Bool) {

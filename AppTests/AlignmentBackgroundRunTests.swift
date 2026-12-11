@@ -16,10 +16,10 @@ final class AlignmentBackgroundRunTests: XCTestCase {
         let task = FakeAlignmentTask()
         scheduler.start(task)
         // Progress reported before the start arrives with it.
-        XCTAssertEqual(task.reports.last?.completed, 2)
+        XCTAssertEqual(task.reports.last?.completed, 10)
         run.report(.transcribing(snippet: nil, fraction: 0.42, etaSeconds: nil))
         run.report(.transcribing(snippet: "later", fraction: 0.40, etaSeconds: nil))
-        XCTAssertEqual(task.reports.map(\.completed), [2, 42])
+        XCTAssertEqual(task.reports.map(\.completed), [10, 45])
         XCTAssertEqual(task.reports.last?.total, 100)
 
         // The short assertion runs out while the continued task keeps going.
@@ -29,6 +29,29 @@ final class AlignmentBackgroundRunTests: XCTestCase {
         run.end(success: true)
         XCTAssertEqual(task.finished, [true])
         XCTAssertEqual(scheduler.cancelled, 0)
+    }
+
+    func testProgressCoversTheDownloadTranscriptionAndMatching() {
+        func percent(_ stage: AlignmentStage) -> Int? {
+            AlignmentBackgroundRun.overallFraction(of: stage).map { Int(($0 * 100).rounded()) }
+        }
+        XCTAssertEqual(percent(.downloadingModel(fraction: 0.5)), 5)
+        XCTAssertEqual(percent(.downloadingModel(fraction: 1)), 10)
+        // Transcription continues from the download's end instead of restarting at zero.
+        XCTAssertEqual(percent(.transcribing(snippet: nil, fraction: 0, etaSeconds: nil)), 10)
+        XCTAssertEqual(percent(.transcribing(snippet: nil, fraction: 0.5, etaSeconds: nil)), 53)
+        XCTAssertEqual(percent(.aligning), 95)
+        XCTAssertEqual(percent(.complete(wordsAligned: 1, sentencesAligned: 1)), 100)
+
+        let scheduler = FakeAlignmentScheduler()
+        let run = AlignmentBackgroundRun(title: "Syncing", scheduler: scheduler, holdsAssertion: false) {}
+        let task = FakeAlignmentTask()
+        scheduler.start(task)
+        run.report(.downloadingModel(fraction: 1))
+        run.report(.transcribing(snippet: nil, fraction: 0.05, etaSeconds: nil))
+        run.report(.aligning)
+        XCTAssertEqual(task.reports.map(\.completed), [10, 14, 95])
+        run.end(success: true)
     }
 
     func testARunReleasedBeforeTheTaskStartsStillCompletesIt() async {
