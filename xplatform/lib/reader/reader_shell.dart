@@ -18,6 +18,11 @@ part of 'reader_screen.dart';
 ///   bottom strip inset synchronously in the same layout pass.
 /// - Lays out the fixed-height header after the page so it reads the bookmark
 ///   state from the text the same frame will show.
+/// - Lays out [pageView] as if [header] and [audioBar] were absent and draws
+///   both over it, as the Apple reader overlays its title bar and controls,
+///   so showing or hiding the controls never moves or re-paginates the text
+///   (brief 40 C1). Where a horizontal hinge or a tabletop fold splits the
+///   window, the audio controls keep their own pane below it.
 /// - Keeps all content and chrome outside vertical fold gaps, horizontal
 ///   tabletop folds, and occluding horizontal hinges.
 class _ReaderShellMetrics extends InheritedWidget {
@@ -127,6 +132,8 @@ enum _ReaderPageSlotId {
   progressFooter,
   floatingAudio,
   floatingAudioReservation,
+  audioBar,
+  controlsHint,
 }
 
 class _ReaderHeaderConstraints extends BoxConstraints {
@@ -158,11 +165,15 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
   final Widget? header;
   final ValueListenable<int>? headerScrollRevision;
 
+  /// The tallest the overlaid audio controls may be.
+  final double maxAudioBarHeight;
+
   _ReaderPageSlotDelegate({
     required this.verticalFolds,
     required this.headerHeight,
     required this.header,
     required this.headerScrollRevision,
+    required this.maxAudioBarHeight,
   }) : super(relayout: headerScrollRevision);
 
   FoldFreeSpan? _preferredFloatingPane(double maxWidth) {
@@ -186,13 +197,20 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
   void performLayout(Size size) {
     final maxWidth = size.width;
     final maxHeight = size.height;
-    var pageTop = headerHeight;
+    // The header is drawn over the page, so it never decides where the page
+    // starts (C1).
+    var pageTop = 0.0;
     if (hasChild(_ReaderPageSlotId.alignBanner)) {
       final bannerSize = layoutChild(
         _ReaderPageSlotId.alignBanner,
         BoxConstraints.tightFor(width: maxWidth),
       );
-      positionChild(_ReaderPageSlotId.alignBanner, Offset(0, pageTop));
+      // The page keeps the banner's height at its top either way; while the
+      // header shows, the banner sits just below it.
+      positionChild(
+        _ReaderPageSlotId.alignBanner,
+        Offset(0, hasChild(_ReaderPageSlotId.header) ? headerHeight : 0.0),
+      );
       pageTop += bannerSize.height;
     }
 
@@ -301,15 +319,58 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
       );
       positionChild(_ReaderPageSlotId.header, Offset.zero);
     }
+
+    if (hasChild(_ReaderPageSlotId.controlsHint)) {
+      // Near the top of the (left) page, below the header when it shows.
+      final spans = verticalFolds.isEmpty
+          ? const <FoldFreeSpan>[]
+          : computeFoldFreeSpans(maxWidth, verticalFolds);
+      final spanStart = spans.isEmpty ? 0.0 : spans.first.start;
+      final spanWidth = spans.isEmpty ? maxWidth : spans.first.length;
+      final hintSize = layoutChild(
+        _ReaderPageSlotId.controlsHint,
+        BoxConstraints(maxWidth: math.max(0.0, spanWidth - 32.0)),
+      );
+      positionChild(
+        _ReaderPageSlotId.controlsHint,
+        Offset(
+          spanStart + math.max(0.0, (spanWidth - hintSize.width) / 2.0),
+          pageTop + (hasChild(_ReaderPageSlotId.header) ? headerHeight : 0.0) +
+              8.0,
+        ),
+      );
+    }
+
+    if (hasChild(_ReaderPageSlotId.audioBar)) {
+      // Over the bottom of the page, just above the progress footer, as the
+      // Apple reader's controls deck.
+      final barSize = layoutChild(
+        _ReaderPageSlotId.audioBar,
+        BoxConstraints(
+          minWidth: maxWidth,
+          maxWidth: maxWidth,
+          maxHeight: math.max(0.0, math.min(maxAudioBarHeight, pageAreaHeight)),
+        ),
+      );
+      positionChild(
+        _ReaderPageSlotId.audioBar,
+        Offset(0.0, pageTop + pageAreaHeight - barSize.height),
+      );
+    }
   }
 
   @override
   bool shouldRelayout(covariant _ReaderPageSlotDelegate oldDelegate) =>
       oldDelegate.headerHeight != headerHeight ||
+      oldDelegate.maxAudioBarHeight != maxAudioBarHeight ||
       oldDelegate.header != header ||
       oldDelegate.headerScrollRevision != headerScrollRevision ||
       !listEquals(oldDelegate.verticalFolds, verticalFolds);
 }
+
+/// The header's height in a reader viewport [viewportHeight] tall.
+double _readerHeaderHeight(double viewportHeight) =>
+    viewportHeight < 460 ? _kHeaderHeight : 50.0;
 
 bool _tabletopFits(FoldFeature fold, double height) =>
     height.isFinite &&
@@ -329,6 +390,7 @@ class ReaderShell extends StatelessWidget {
   static const _kFloatingReservationSlotKey = ValueKey<String>(
     'reader-shell-floating-reservation',
   );
+  static const _kAudioBarSlotKey = ValueKey<String>('reader-shell-audio-bar');
   static const _kTabletopFoldGapKey = ValueKey<String>(
     'reader-shell-tabletop-fold-gap',
   );
@@ -358,6 +420,9 @@ class ReaderShell extends StatelessWidget {
   final Widget? audioBar;
   final Widget? floatingAudio;
   final Widget? floatingAudioReservation;
+
+  /// The one-time "Tap the middle of the page…" hint (C1).
+  final Widget? controlsHint;
   final Color? dividerColor;
 
   const ReaderShell({
@@ -381,6 +446,7 @@ class ReaderShell extends StatelessWidget {
     this.audioBar,
     this.floatingAudio,
     this.floatingAudioReservation,
+    this.controlsHint,
     this.dividerColor,
   });
 
@@ -509,7 +575,7 @@ class ReaderShell extends StatelessWidget {
                   : null;
 
               final headerBudget = header != null
-                  ? (effectiveHeight < 460 ? _kHeaderHeight : 50.0)
+                  ? _readerHeaderHeight(effectiveHeight)
                   : 0.0;
               final bannerBudget = alignBanner != null ? 48.0 : 0.0;
               final minPageBudget = effectiveHeight >= 220 ? 112.0 : 48.0;
@@ -519,6 +585,10 @@ class ReaderShell extends StatelessWidget {
                       maxHeight - headerBudget - bannerBudget - minPageBudget,
                     )
                   : double.infinity;
+              // Below a horizontal hinge the controls keep their own pane;
+              // everywhere else they are drawn over the page (C1).
+              final overlaysAudio =
+                  activeTabletop == null && activeOccludingHinge == null;
 
               final Widget? constrainedAudio;
               if (activeTabletop != null) {
@@ -559,18 +629,10 @@ class ReaderShell extends StatelessWidget {
                           headerHeight: headerBudget,
                           header: header,
                           headerScrollRevision: headerScrollRevision,
+                          maxAudioBarHeight: maxAudioHeight,
                         ),
+                        // Paint order: the page first, the controls over it.
                         children: [
-                          if (header != null)
-                            LayoutId(
-                              id: _ReaderPageSlotId.header,
-                              child: header!,
-                            ),
-                          if (positionedAlignBanner != null)
-                            LayoutId(
-                              id: _ReaderPageSlotId.alignBanner,
-                              child: positionedAlignBanner,
-                            ),
                           LayoutId(
                             key: _kPageViewSlotKey,
                             id: _ReaderPageSlotId.pageView,
@@ -597,6 +659,27 @@ class ReaderShell extends StatelessWidget {
                               key: _kFloatingAudioSlotKey,
                               id: _ReaderPageSlotId.floatingAudio,
                               child: floatingAudio!,
+                            ),
+                          if (overlaysAudio && constrainedAudio != null)
+                            LayoutId(
+                              key: _kAudioBarSlotKey,
+                              id: _ReaderPageSlotId.audioBar,
+                              child: constrainedAudio,
+                            ),
+                          if (positionedAlignBanner != null)
+                            LayoutId(
+                              id: _ReaderPageSlotId.alignBanner,
+                              child: positionedAlignBanner,
+                            ),
+                          if (controlsHint != null)
+                            LayoutId(
+                              id: _ReaderPageSlotId.controlsHint,
+                              child: IgnorePointer(child: controlsHint!),
+                            ),
+                          if (header != null)
+                            LayoutId(
+                              id: _ReaderPageSlotId.header,
+                              child: header!,
                             ),
                         ],
                       ),
@@ -637,8 +720,7 @@ class ReaderShell extends StatelessWidget {
                               )
                             : const SizedBox.shrink(),
                       ),
-                    ] else
-                      ?constrainedAudio,
+                    ],
                   ],
                 ),
               );
@@ -664,6 +746,33 @@ class ReaderShell extends StatelessWidget {
         ] else if (trailingFoldGapWidth > 0)
           SizedBox(width: trailingFoldGapWidth),
       ],
+    );
+  }
+}
+
+/// "Tap the middle of the page to show or hide the controls." shown on the
+/// device's first book open, as plain text screen readers reach (C1).
+class _ReaderControlsHint extends StatelessWidget {
+  const _ReaderControlsHint({required this.palette});
+
+  final ReaderPalette palette;
+
+  @override
+  Widget build(BuildContext context) {
+    final verb = isDesktop ? 'Click' : 'Tap';
+    return Container(
+      key: const ValueKey<String>('reader-controls-hint'),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: readerSurfaceChrome(palette),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: palette.line),
+      ),
+      child: Text(
+        '$verb the middle of the page to show or hide the controls.',
+        textAlign: TextAlign.center,
+        style: TextStyle(color: palette.ink, fontSize: 13),
+      ),
     );
   }
 }
