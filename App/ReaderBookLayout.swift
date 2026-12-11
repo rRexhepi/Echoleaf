@@ -184,6 +184,7 @@ final class ReaderScrollPosition {
     @ObservationIgnored private var rowSegmentID: String?
     @ObservationIgnored private var rowFrames: [Int: CGRect] = [:]
     @ObservationIgnored var viewportHeight: CGFloat = 0
+    @ObservationIgnored var chromeTravel: CGFloat = 0
     var progressWord = 0
     private var bookmarkPage: ReaderBookmarkPage?
 
@@ -197,6 +198,20 @@ final class ReaderScrollPosition {
     func updateRows(_ frames: [Int: CGRect], segmentID: String) {
         rowSegmentID = segmentID
         rowFrames = frames
+    }
+
+    func movedQuarterScreen(to frames: [Int: CGRect], segmentID: String) -> Bool {
+        guard rowSegmentID == segmentID, viewportHeight > 0 else { return false }
+        if let index = frames.keys.first(where: { rowFrames[$0] != nil }),
+           let old = rowFrames[index], let new = frames[index] {
+            // Measure in viewport coordinates so crossing between rows does
+            // not reset the distance.
+            chromeTravel += old.minY - new.minY
+        } else if !frames.isEmpty, !rowFrames.isEmpty {
+            // A user scroll can move far enough to recycle all the old rows.
+            return true
+        }
+        return abs(chromeTravel) >= viewportHeight / 4
     }
 
     func rowFrame(paragraph: Int, segmentID: String) -> CGRect? {
@@ -223,6 +238,7 @@ final class ReaderScrollPosition {
         offset = 0
         rowSegmentID = nil
         rowFrames = [:]
+        chromeTravel = 0
         progressWord = 0
         if bookmarkPage != nil { bookmarkPage = nil }
     }

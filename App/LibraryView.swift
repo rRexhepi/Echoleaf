@@ -58,7 +58,7 @@ struct LibraryView: View {
     @AppStorage("inkandecho.lastOpenedBookID") private var lastOpenedBookID: String = ""
     private let resumeBookRouter = ResumeCurrentBookRouter.shared
     @State private var hasBeenActive = false
-    @AppStorage("inkandecho.hasCompletedOnboarding") private var hasCompletedOnboarding: Bool = false
+    @AppStorage(AppSettings.hasCompletedOnboardingKey) private var hasCompletedOnboarding: Bool = false
     /// UUID of the installed demo book — "Try it" opens the existing copy
     /// instead of installing a second one. Cleared implicitly by deletion:
     /// a stale ID just means the next "Try it" reinstalls.

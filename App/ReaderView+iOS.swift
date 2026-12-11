@@ -181,6 +181,20 @@ extension ReaderView {
                 .readerFrame(in: layout.title)
                 .accessibilitySortPriority(layout.seated ? 1 : 4)
             }
+            if showsReaderControlsHint {
+                Text(readerRunsOnMac
+                     ? "Click the middle of the page to show or hide the controls."
+                     : "Tap the middle of the page to show or hide the controls.")
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(readerPalette.ink)
+                    .padding(10)
+                    .background(readerPalette.chrome, in: RoundedRectangle(cornerRadius: 8))
+                    .padding(.horizontal, 16)
+                    .padding(.top, iosChromeHidden || layout.seated ? 8 : readerTitleBarHeight + 8)
+                    .readerFrame(in: layout.leaves?.left ?? layout.page, alignment: .top)
+                    .allowsHitTesting(false)
+            }
             readerProgressFooter
                 .readerFrame(in: layout.footer)
         }
@@ -307,7 +321,7 @@ extension ReaderView {
     }
 
     private var idlePaper: some View {
-        readerPalette.paper.onTapGesture(perform: toggleReaderChrome)
+        readerPalette.paper.onTapGesture(perform: tapReaderPage)
     }
 
     @ViewBuilder
@@ -561,6 +575,8 @@ extension ReaderView {
                     cancelDuoUnfold()
                 }
                 if mapping.segmentID != selectedSegmentID {
+                    // Across a chapter boundary both leaves can be page zero.
+                    if mapping.pageIdx == currentPageIndex { readerDidTurnPage() }
                     isRestoringProgress = true
                     selectedSegmentID = mapping.segmentID
                 }
@@ -601,7 +617,7 @@ extension ReaderView {
                     let edge = PageCurlReaderContainer.edgeTapWidth
                     if (!useSpread || isLeft) && location.x < edge { return }
                     if (!useSpread || !isLeft) && location.x > geometry.size.width - edge { return }
-                    toggleReaderChrome()
+                    tapReaderPage()
                 }
                 .overlay(alignment: isLeft ? .trailing : .leading) {
                     if useSpread {

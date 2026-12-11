@@ -16,6 +16,20 @@ final class ReadingProgressUITests: XCTestCase {
         try checkDemoPageBookmark(paginated: false)
     }
 
+    func testReaderOpensWithControlsAndHidesThemOnFirstPageTurn() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        try launchLibrary(theme: "paper", paginated: true)
+        open(b)
+        let options = app.buttons["Reader options"]
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        _ = showPageNumber()
+        _ = turnPage()
+        XCTAssertTrue(options.waitForNonExistence(timeout: 5))
+        closeBook()
+        open(b)
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+    }
+
     private func checkDemoPageBookmark(paginated: Bool) throws {
         try launchLibrary(theme: "paper", paginated: paginated)
         open(b)
@@ -28,6 +42,7 @@ final class ReadingProgressUITests: XCTestCase {
             app.buttons["Contents"].tap()
         }
         XCTAssertTrue(app.otherElements["Reading page"].textViews.firstMatch.waitForExistence(timeout: 5))
+        showControls(requireHittable: false)
 
         let bookmark = app.buttons["reader.bookmark.page"]
         XCTAssertTrue(bookmark.wait(for: \.isEnabled, toEqual: true, timeout: 5))
@@ -61,6 +76,7 @@ final class ReadingProgressUITests: XCTestCase {
             for _ in 0..<5 {
                 if !markerIsBelowBar(), bookmark.label == "Bookmark this page" { break }
                 start.press(forDuration: 0.08, thenDragTo: end)
+                showControls(requireHittable: false)
             }
             XCTAssertFalse(markerIsBelowBar())
             XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Bookmark this page", timeout: 5))

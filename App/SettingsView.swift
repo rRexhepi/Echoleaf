@@ -33,6 +33,8 @@ enum ReadAlongMode: String, CaseIterable, Identifiable {
 /// the property wrappers in any view; writes go straight to `UserDefaults`
 /// and propagate through SwiftUI automatically.
 enum AppSettings {
+    static let hasCompletedOnboardingKey = "inkandecho.hasCompletedOnboarding"
+    static let readerControlsHintShownKey = "inkandecho.readerControlsHintShown"
     static let animationsEnabledKey = "inkandecho.animationsEnabled"
     /// Color applied when the user taps / drags to highlight a word.
     static let defaultHighlightColorKey = "inkandecho.defaultHighlightColor"

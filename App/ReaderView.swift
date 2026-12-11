@@ -146,7 +146,11 @@ struct ReaderView: View {
     @State private var dismissedBedsideInTent = false
     /// iPhone ambient mode: when true, the header + audio bar slide off so
     /// the page is the only thing on screen. Tap the page to toggle.
-    @State var iosChromeHidden = true
+    @State var iosChromeHidden = false
+    @AppStorage(AppSettings.readerControlsHintShownKey) private var readerControlsHintShown = false
+    @State var showsReaderControlsHint = false
+    @State private var didAutomaticallyHideReaderChrome = false
+    @State private var openingPageIndex: Int?
     /// Keyboard and desktop controls use the active pager's own flip action.
     @State var iosFlipController: ((Bool) -> Bool)?
     @State var iosSpreadFlipController: ((Bool) -> Bool)?
@@ -365,6 +369,10 @@ struct ReaderView: View {
         }
         .onAppear {
             readerIsVisible = true
+            if !readerControlsHintShown {
+                readerControlsHintShown = true
+                showsReaderControlsHint = true
+            }
             restoreChangedTextPosition()
         }
         .onChange(of: persistedTextPosition) { _, _ in
@@ -408,6 +416,8 @@ struct ReaderView: View {
             saveReadingPosition()
         }
         .onChange(of: currentPageIndex) { _, newValue in
+            let isOpeningPage = newValue == openingPageIndex
+            openingPageIndex = nil
             if readingAnchor?.pageIndex == newValue,
                readingAnchor?.segmentID == selectedSegmentID {
                 // A resize moved the same word to a different page. Keep the
@@ -416,6 +426,7 @@ struct ReaderView: View {
                 saveReadingPosition()
                 return
             }
+            if didRestoreProgress && !isOpeningPage { readerDidTurnPage() }
             readingAnchor = nil
             if newValue == followState.drivenPage {
                 // Our own narration-follow turn arriving. Consume the token so
@@ -684,6 +695,27 @@ struct ReaderView: View {
         iosChromeHidden.toggle()
         #if targetEnvironment(macCatalyst)
         if iosChromeHidden { opensTypographyWhenAnchorIsReady = false }
+        #endif
+    }
+
+    func tapReaderPage() {
+        guard !readerPresentationActive else { return }
+        showsReaderControlsHint = false
+        toggleReaderChrome()
+    }
+
+    func readerDidTurnPage() {
+        showsReaderControlsHint = false
+        automaticallyHideReaderChrome()
+    }
+
+    private func automaticallyHideReaderChrome() {
+        guard !didAutomaticallyHideReaderChrome, !voiceOverEnabled,
+              !UIAccessibility.isSwitchControlRunning else { return }
+        didAutomaticallyHideReaderChrome = true
+        iosChromeHidden = true
+        #if targetEnvironment(macCatalyst)
+        opensTypographyWhenAnchorIsReady = false
         #endif
     }
 
@@ -1487,7 +1519,7 @@ struct ReaderView: View {
                         fittedReaderCover(cover)
                             .frame(maxWidth: geometry.columnWidth, maxHeight: geometry.area.height)
                             .frame(maxWidth: .infinity)
-                            .onTapGesture(perform: toggleReaderChrome)
+                            .onTapGesture(perform: tapReaderPage)
                     } else {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             chapterOpening(chapter, geometry: geometry)
@@ -1559,6 +1591,13 @@ struct ReaderView: View {
                 }
                 .onPreferenceChange(ReaderScrollRowsKey.self) { rows in
                     guard !paginated, currentSegment?.id == segment.id else { return }
+                    if didRestoreProgress && scrollFollowTarget == nil && scrollTargetWord == nil {
+                        if scrollPosition.movedQuarterScreen(to: rows, segmentID: segment.id) {
+                            automaticallyHideReaderChrome()
+                        }
+                    } else {
+                        scrollPosition.chromeTravel = 0
+                    }
                     scrollPosition.updateRows(rows, segmentID: segment.id)
                     scrollPosition.updateBookmarkPage(segmentID: segment.id, insets: bookmarkInsets)
                     guard let visible = rows.filter({ $0.value.maxY > 0 }).min(by: { $0.key < $1.key }) else { return }
@@ -1916,7 +1955,7 @@ struct ReaderView: View {
             menuWidth: geometry.paragraphMenuWidth,
             startsParagraph: chunkWordOffset == 0,
             isChapterFirst: paragraphIndex == chapter.firstBodyParagraph,
-            onToggleChrome: toggleReaderChrome,
+            onToggleChrome: tapReaderPage,
             onPlayFromWord: { localWordIdx in
                 seekToWord(segmentID: segmentID, wordOffset: wordOffset, localIndex: localWordIdx)
             },
@@ -2188,6 +2227,7 @@ struct ReaderView: View {
             isRestoringProgress = true
             if paginated, flatTotalPages > 0 {
                 let page = pageIndex(forWordIndex: aw.wordIndex, in: target) ?? 0
+                if page == currentPageIndex { readerDidTurnPage() }
                 followState.drivenPage = page
                 selectedSegmentID = target.id
                 currentPageIndex = page
@@ -2537,7 +2577,9 @@ struct ReaderView: View {
 
     private func restoreProgressIfReady() {
         guard readerDataLoaded, !flatPageBoundaries.isEmpty, !didRestoreProgress else { return }
+        let previousPage = currentPageIndex
         restoreProgress()
+        if previousPage != currentPageIndex { openingPageIndex = currentPageIndex }
         didRestoreProgress = true
         savedTextPosition = persistedTextPosition
         saveReadingPosition(opening: true)
