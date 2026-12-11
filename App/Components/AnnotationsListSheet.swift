@@ -145,7 +145,7 @@ struct AnnotationsListSheet: View {
         #if targetEnvironment(macCatalyst)
         "Use the bookmark button at the top of the reader to bookmark the page. Click the ⋯ beside a paragraph to bookmark it, write a note, or highlight a passage."
         #else
-        "Tap the bookmark button at the top of the reader to bookmark the page. Press and hold a paragraph to bookmark it, add a note, or highlight a passage."
+        "Tap the bookmark button in the reader’s toolbar to bookmark the page. Press and hold a paragraph to bookmark it, add a note, or highlight a passage."
         #endif
     }
 

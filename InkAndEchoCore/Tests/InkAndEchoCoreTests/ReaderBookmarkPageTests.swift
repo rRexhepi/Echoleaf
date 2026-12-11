@@ -35,6 +35,42 @@ struct ReaderBookmarkPageTests {
         #expect(page.locators == ["left#p3", "left#p4", "right#p0", "right#p1"])
     }
 
+    @Test func visibleSpreadSelectsBothLeavesFromEitherPage() {
+        for current in [2, 3] {
+            #expect(ReaderBookmarkPage.visiblePageIndices(
+                current: current, pageCount: 5, spreadPairing: ReaderPagePairing(), adaptiveSinglePage: false
+            ) == [2, 3])
+        }
+        #expect(ReaderBookmarkPage.visiblePageIndices(
+            current: 4, pageCount: 5, spreadPairing: ReaderPagePairing(), adaptiveSinglePage: false
+        ) == [4])
+    }
+
+    @Test func shiftedSpreadCountsOnlyRealPagesAroundTheBlankLeaf() {
+        let pairing = ReaderPagePairing(rightPage: 0)
+        #expect(ReaderBookmarkPage.visiblePageIndices(
+            current: 0, pageCount: 4, spreadPairing: pairing, adaptiveSinglePage: false
+        ) == [0])
+        #expect(ReaderBookmarkPage.visiblePageIndices(
+            current: 2, pageCount: 4, spreadPairing: pairing, adaptiveSinglePage: false
+        ) == [1, 2])
+        #expect(ReaderBookmarkPage.visiblePageIndices(
+            current: 3, pageCount: 4, spreadPairing: pairing, adaptiveSinglePage: false
+        ) == [3])
+    }
+
+    @Test func singlePageStaysSingleEvenWithCommittedSpreadPagination() {
+        #expect(ReaderBookmarkPage.visiblePageIndices(
+            current: 3, pageCount: 5, spreadPairing: ReaderPagePairing(), adaptiveSinglePage: true
+        ) == [3])
+        #expect(ReaderBookmarkPage.visiblePageIndices(
+            current: 3, pageCount: 5, spreadPairing: nil, adaptiveSinglePage: false
+        ) == [3])
+        #expect(ReaderBookmarkPage.visiblePageIndices(
+            current: 0, pageCount: 0, spreadPairing: nil, adaptiveSinglePage: false
+        ).isEmpty)
+    }
+
     @Test func spreadOnlyFallsBackToContinuationWhenNeitherLeafHasAStart() {
         let left = leaf([(2, 20)])
         #expect(ReaderBookmarkPage(leaves: [("chapter", left), ("chapter", leaf([(2, 40)]))])
@@ -95,7 +131,15 @@ struct ReaderBookmarkPageTests {
         let note = Annotation(cfiStart: "left#p0", cfiEnd: "left#p0", kind: .note)
         let annotations = [ordinary, unrelated, right, note] + imported
 
-        #expect(Set(page.bookmarks(in: annotations).map(\.id)) == Set(([ordinary, right] + imported).map(\.id)))
+        var deletedIDs: [UUID] = []
+        let removed = page.removeBookmarks(in: annotations) { deletedIDs.append($0.id) }
+        #expect(removed)
+        #expect(deletedIDs == ([ordinary, right] + imported).map(\.id))
+
+        let removedUnrelated = page.removeBookmarks(in: [unrelated, note]) { _ in
+            Issue.record("Removing page bookmarks must leave other annotations alone.")
+        }
+        #expect(!removedUnrelated)
     }
 
     private func leaf(_ chunks: [(paragraph: Int, offset: Int)]) -> PageContent {

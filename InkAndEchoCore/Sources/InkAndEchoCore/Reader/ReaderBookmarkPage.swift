@@ -5,6 +5,17 @@ public struct ReaderBookmarkPage: Equatable, Sendable {
     public let locators: [String]
     public var firstLocator: String? { locators.first }
 
+    /// Visible text pages in reading order. During adaptive reflow the single
+    /// pager can be visible before the committed spread pagination changes.
+    public static func visiblePageIndices(
+        current: Int, pageCount: Int, spreadPairing: ReaderPagePairing?, adaptiveSinglePage: Bool
+    ) -> [Int] {
+        guard current >= 0, current < pageCount else { return [] }
+        guard let spreadPairing, !adaptiveSinglePage else { return [current] }
+        let left = spreadPairing.firstPage(in: spreadPairing.spread(containing: current))
+        return [left, left + 1].filter { (0..<pageCount).contains($0) }
+    }
+
     /// Pass the visible leaves from left to right. A spread's continuation
     /// counts only if neither leaf starts a paragraph.
     public init(leaves: [(segmentID: String, page: PageContent)]) {
@@ -32,5 +43,12 @@ public struct ReaderBookmarkPage: Equatable, Sendable {
     public func bookmarks(in annotations: [Annotation]) -> [Annotation] {
         let locations = Set(locators)
         return annotations.filter { $0.kind == .bookmark && locations.contains($0.cfiStart) }
+    }
+
+    /// Send every bookmark on the page to the caller's deletion action.
+    public func removeBookmarks(in annotations: [Annotation], delete: (Annotation) -> Void) -> Bool {
+        let bookmarks = bookmarks(in: annotations)
+        bookmarks.forEach(delete)
+        return !bookmarks.isEmpty
     }
 }

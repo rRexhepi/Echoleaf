@@ -871,21 +871,17 @@ struct ReaderView: View {
         annotationRevision &+= 1
     }
 
-    func bookmarkPage(spread: ReaderPagePairing?) -> ReaderBookmarkPage? {
+    func bookmarkPage(adaptiveSinglePage: Bool) -> ReaderBookmarkPage? {
         guard !loadingSegments, loadError == nil, let segmentID = currentSegment?.id else { return nil }
         if !paginated { return scrollPosition.bookmarkPage(for: segmentID) }
 
         let current = flatGlobalIndex(segmentID: segmentID, pageIdx: currentPageIndex)
-        let indices: [Int]
-        if let spread {
-            let left = spread.firstPage(in: spread.spread(containing: current))
-            indices = [left, left + 1]
-        } else {
-            indices = [current]
-        }
-        let total = flatTotalPages
+        let indices = ReaderBookmarkPage.visiblePageIndices(
+            current: current, pageCount: flatTotalPages,
+            spreadPairing: flatBoundariesUseSpread ? readerPagePairing : nil, adaptiveSinglePage: adaptiveSinglePage
+        )
         let leaves = indices.compactMap { index -> (segmentID: String, page: PageContent)? in
-            guard (0..<total).contains(index), let location = flatSegmentAndPage(forGlobalIndex: index),
+            guard let location = flatSegmentAndPage(forGlobalIndex: index),
                   let pages = readerPages[location.segmentID], pages.indices.contains(location.pageIdx) else { return nil }
             return (location.segmentID, pages[location.pageIdx])
         }
@@ -894,11 +890,9 @@ struct ReaderView: View {
 
     func togglePageBookmark(on page: ReaderBookmarkPage) {
         guard !followState.isTurningLeaf, let locator = page.firstLocator else { return }
-        let bookmarks = page.bookmarks(in: book.annotations)
-        if bookmarks.isEmpty {
+        let removed = page.removeBookmarks(in: book.annotations) { modelContext.delete($0) }
+        if !removed {
             insertAnnotation(Annotation(book: book, cfiStart: locator, cfiEnd: locator, kind: .bookmark))
-        } else {
-            for bookmark in bookmarks { modelContext.delete(bookmark) }
         }
         saveOrReport()
         annotationRevision &+= 1
@@ -1242,24 +1236,39 @@ struct ReaderView: View {
     }
 
     func bookmarksTab(onNavigate: (() -> Void)?) -> some View {
-        annotationListTab(
+        #if targetEnvironment(macCatalyst)
+        let hint: LocalizedStringKey = "Use the bookmark button in the toolbar or click the ⋯ beside a paragraph."
+        #else
+        let hint: LocalizedStringKey = "Tap the bookmark button in the toolbar or press and hold a paragraph."
+        #endif
+        return annotationListTab(
             kind: .bookmark,
             emptyIcon: "bookmark",
             emptyText: "No bookmarks yet",
+            emptyHint: hint,
             onNavigate: onNavigate
         )
     }
 
     func notesTab(onNavigate: (() -> Void)?) -> some View {
-        annotationListTab(
+        #if targetEnvironment(macCatalyst)
+        let hint: LocalizedStringKey = "Click the ⋯ beside a paragraph, then choose Add Note."
+        #else
+        let hint: LocalizedStringKey = "Press and hold a paragraph, then choose Add Note."
+        #endif
+        return annotationListTab(
             kind: .note,
             emptyIcon: "text.bubble",
             emptyText: "No notes yet",
+            emptyHint: hint,
             onNavigate: onNavigate
         )
     }
 
-    func annotationListTab(kind: AnnotationKind, emptyIcon: String, emptyText: String, onNavigate: (() -> Void)? = nil) -> some View {
+    func annotationListTab(
+        kind: AnnotationKind, emptyIcon: String, emptyText: String, emptyHint: LocalizedStringKey? = nil,
+        onNavigate: (() -> Void)? = nil
+    ) -> some View {
         _ = annotationRevision
         let items = sortedAnnotationsForSidebar(kind: kind)
         let byChapter = Dictionary(grouping: items) { $0.paragraphLocation?.segmentID }
@@ -1271,7 +1280,7 @@ struct ReaderView: View {
             }
         return Group {
             if items.isEmpty {
-                emptySidebarState(icon: emptyIcon, text: emptyText)
+                emptySidebarState(icon: emptyIcon, text: emptyText, hint: emptyHint)
             } else {
                 ReaderFollowingSidebar(
                     bookID: book.id, tracker: activeWordTracker, selection: nil as UUID?,
@@ -1299,7 +1308,7 @@ struct ReaderView: View {
         }
     }
 
-    func emptySidebarState(icon: String, text: String) -> some View {
+    func emptySidebarState(icon: String, text: String, hint: LocalizedStringKey?) -> some View {
         VStack(spacing: 8) {
             Image(systemName: icon)
                 .font(.system(size: 22))
@@ -1307,6 +1316,13 @@ struct ReaderView: View {
             Text(text)
                 .font(.system(size: 12, design: .serif))
                 .foregroundStyle(readerPalette.muted)
+            if let hint {
+                Text(hint)
+                    .font(.footnote)
+                    .foregroundStyle(readerPalette.muted)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.vertical, 60)
