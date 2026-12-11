@@ -2,6 +2,7 @@
 // paragraph Bookmark as a toggle.
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
@@ -429,6 +430,53 @@ void main() {
     _expectCardOnScreen(tester, screen);
   });
 
+  testWidgets('a selection menu decides its side again when its anchor '
+      'moves', (tester) async {
+    tester.view.physicalSize = const Size(400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final words = [for (var i = 0; i < 44; i++) 'word$i'];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 40, 24, 0),
+            child: SizedBox(
+              width: 340,
+              child: ReaderParagraphRowTestHarness(
+                text: words.join(' '),
+                wordCount: words.length,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final paragraph = tester.getRect(find.byType(SelectableText));
+    expect(paragraph.bottom, greaterThan(500));
+    await tester.longPressAt(Offset(paragraph.center.dx, paragraph.bottom - 8));
+    await tester.pumpAndSettle();
+    EditableTextState editable() =>
+        tester.state<EditableTextState>(find.byType(EditableText));
+    final opened = editable().contextMenuAnchors;
+    expect(tester.getRect(_card).bottom, closeTo(opened.primaryAnchor.dy, 1));
+
+    // Shift+Up carries the selection's start up until the card no longer
+    // fits above it: the card goes below the selection instead of being
+    // clamped down over it.
+    for (var line = 0; line < 30; line++) {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+    }
+    final moved = editable().contextMenuAnchors;
+    final card = tester.getRect(_card);
+    expect(moved.primaryAnchor.dy, lessThan(card.height + 16));
+    expect(card.top, greaterThanOrEqualTo(moved.secondaryAnchor!.dy - 1));
+    _expectCardOnScreen(tester, const Size(400, 900));
+  });
+
   for (final opening in ['press and hold', 'right-click']) {
     testWidgets('a menu that grows near the screen bottom stays on screen '
         '($opening)', (tester) async {
@@ -600,7 +648,23 @@ Future<void> _openMenuAt(
   tester.view.physicalSize = screen;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(
+  await tester.pumpWidget(_menuScreen(top: top, marks: marks));
+  if (opening == 'press and hold') {
+    await _openMenu(tester);
+  } else {
+    final click = await tester.startGesture(
+      tester.getCenter(find.byType(SelectableText)),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await click.up();
+    await tester.pumpAndSettle();
+  }
+  expect(find.text('Copy Paragraph'), findsOneWidget);
+}
+
+/// A paragraph [top] px down the screen, carrying [marks].
+Widget _menuScreen({required double top, required List<Annotation> marks}) =>
     MaterialApp(
       home: Scaffold(
         body: Column(
@@ -621,18 +685,4 @@ Future<void> _openMenuAt(
           ],
         ),
       ),
-    ),
-  );
-  if (opening == 'press and hold') {
-    await _openMenu(tester);
-  } else {
-    final click = await tester.startGesture(
-      tester.getCenter(find.byType(SelectableText)),
-      kind: PointerDeviceKind.mouse,
-      buttons: kSecondaryMouseButton,
     );
-    await click.up();
-    await tester.pumpAndSettle();
-  }
-  expect(find.text('Copy Paragraph'), findsOneWidget);
-}

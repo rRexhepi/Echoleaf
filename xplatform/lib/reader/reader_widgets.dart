@@ -4388,9 +4388,10 @@ class _ParagraphMenuPlacement extends SingleChildLayoutDelegate {
   final double? left;
   final double? width;
 
-  /// Where a flipping menu keeps the side it first took, so opening a
-  /// submenu grows it on that side (scrolling within the screen) instead of
-  /// jumping across its anchor.
+  /// Where a flipping menu keeps the side it took for its anchor, so
+  /// opening a submenu grows it on that side (scrolling within the screen)
+  /// instead of jumping across the anchor. When the anchor moves (a scroll,
+  /// a selection extended by keys) the side is decided again.
   final _MenuSide? side;
 
   static const _margin = 16.0;
@@ -4407,14 +4408,19 @@ class _ParagraphMenuPlacement extends SingleChildLayoutDelegate {
   Offset getPositionForChild(Size size, Size childSize) {
     final fitsAbove = anchorAbove.dy - childSize.height >= _margin;
     final fitsBelow = anchorBelow.dy + childSize.height <= size.height - _margin;
+    final kept = side != null && side!.anchor == (anchorAbove, anchorBelow)
+        ? side!.above
+        : null;
     final above =
-        side?.above ??
+        kept ??
         (!flips
             ? preferAbove
             : (preferAbove
                   ? fitsAbove || !fitsBelow
                   : !fitsBelow && fitsAbove));
-    side?.above = above;
+    side
+      ?..above = above
+      ..anchor = (anchorAbove, anchorBelow);
     final wanted = above ? anchorAbove.dy - childSize.height : anchorBelow.dy;
     final top = wanted
         .clamp(
@@ -4444,9 +4450,11 @@ class _ParagraphMenuPlacement extends SingleChildLayoutDelegate {
       side != oldDelegate.side;
 }
 
-/// The side an open menu took over its anchor, null until first laid out.
+/// The side an open menu took over its anchor, and that anchor, null until
+/// first laid out.
 class _MenuSide {
   bool? above;
+  (Offset, Offset)? anchor;
 }
 
 class _SelectionMenu extends StatelessWidget {
