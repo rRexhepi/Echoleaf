@@ -116,9 +116,6 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
         let order = stops.enumerated().map { "\($0.offset): \($0.element)" }.joined(separator: "\n")
         print("VoiceOver \(player), \(readerWindow.frame)\n\(order)")
         XCTAssertFalse(stops.contains(where: \.isEmpty), "Silent VoiceOver stop:\n\(order)")
-        if player != .floating {
-            XCTAssertTrue(stops.contains { $0.hasPrefix("Reader options") }, order)
-        }
 
         func index(of prefix: String) throws -> Int {
             let matches = stops.indices.filter { stops[$0].hasPrefix(prefix) }
@@ -138,12 +135,21 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
             XCTAssertLessThan(forward, scrubber, order)
         }
         let textStops = stops.indices.filter { index in pageText.contains { stops[index].hasPrefix($0) } }
+        let firstText = try XCTUnwrap(textStops.first, order)
         let lastText = try XCTUnwrap(textStops.last, order)
+        let pageStart = min(firstText, stops.firstIndex { $0.hasPrefix("Reading page") } ?? firstText)
         XCTAssertLessThan(lastText, min(back, scrubber), "The audio controls follow the page content:\n\(order)")
+        if player != .floating {
+            let library = try index(of: "Library Button")
+            let readerOptions = try index(of: "Reader options")
+            if player == .seated {
+                XCTAssertLessThan(lastText, min(library, readerOptions), "The seated header follows the page:\n\(order)")
+            } else {
+                XCTAssertLessThan(max(library, readerOptions), pageStart, "The header precedes the page:\n\(order)")
+            }
+        }
         if expectSidebar {
-            let firstText = try XCTUnwrap(textStops.first, order)
-            let pageGroup = stops.firstIndex { $0.hasPrefix("Reading page") } ?? firstText
-            XCTAssertLessThan(try index(of: "Notes Button"), min(firstText, pageGroup),
+            XCTAssertLessThan(try index(of: "Notes Button"), pageStart,
                               "The left sidebar precedes the right page:\n\(order)")
         }
         if player == .floating {
