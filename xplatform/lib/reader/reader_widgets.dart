@@ -1283,6 +1283,7 @@ class _ChapterOpeningHeader extends StatelessWidget {
 /// coordinates stay identical across both reading modes.
 Widget _buildReaderParagraphRow({
   required PagedParagraph item,
+  Key? textKey,
   required String segmentId,
   required ChapterOpeningData opening,
   required _ReaderPageMetrics metrics,
@@ -1345,6 +1346,7 @@ Widget _buildReaderParagraphRow({
       item.paragraphIndex,
       item.chunkWordOffset,
     )),
+    textKey: textKey,
     text: item.text,
     segmentId: segmentId,
     startWordIndex: item.startWordIndex,
@@ -1526,6 +1528,7 @@ class _OpenParagraphMenuIntent extends Intent {
 }
 
 class _ParagraphRow extends StatefulWidget {
+  final Key? textKey;
   final String text;
   final String segmentId;
   final int startWordIndex;
@@ -1564,6 +1567,7 @@ class _ParagraphRow extends StatefulWidget {
 
   const _ParagraphRow({
     super.key,
+    this.textKey,
     required this.text,
     required this.segmentId,
     required this.startWordIndex,
@@ -1794,6 +1798,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
     );
 
     Widget paragraphText = _ReadAlongParagraphText(
+      key: widget.textKey,
       text: widget.text,
       segmentId: widget.segmentId,
       startWordIndex: widget.startWordIndex,
@@ -3214,6 +3219,7 @@ class _ReadAlongParagraphText extends StatefulWidget {
   ) contextMenuBuilder;
 
   const _ReadAlongParagraphText({
+    super.key,
     required this.text,
     required this.segmentId,
     required this.startWordIndex,
@@ -4565,7 +4571,8 @@ class _AnnotationsSheetState extends State<_AnnotationsSheet> {
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                'Long-press a paragraph to highlight, bookmark, or note it.',
+                                'Use the bookmark icon in the reader’s top bar. '
+                                '$_paragraphMenuHint to bookmark, highlight, or add a note.',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   color: colors.inkMuted,

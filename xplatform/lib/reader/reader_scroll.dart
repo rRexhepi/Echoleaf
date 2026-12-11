@@ -290,26 +290,29 @@ int _scrollWordIndexAtCharOffset(String text, int charOffset) {
   return math.max(0, wordIdx - 1);
 }
 
-/// Tracks only currently mounted body paragraph `BuildContext`s in the scroll
+/// Tracks only currently mounted body paragraphs in the scroll
 /// view so visibility queries and smooth follow never retain off-screen rows.
 class _ScrollParagraphRegistry {
-  final Map<int, BuildContext> _contexts = {};
+  final Map<int, _ScrollParagraphSlotState> _slots = {};
 
-  void attach(int bodyIdx, BuildContext context) {
-    _contexts[bodyIdx] = context;
+  void attach(int bodyIdx, _ScrollParagraphSlotState slot) {
+    _slots[bodyIdx] = slot;
   }
 
-  void detach(int bodyIdx, BuildContext context) {
-    if (identical(_contexts[bodyIdx], context)) {
-      _contexts.remove(bodyIdx);
+  void detach(int bodyIdx, _ScrollParagraphSlotState slot) {
+    if (identical(_slots[bodyIdx], slot)) {
+      _slots.remove(bodyIdx);
     }
   }
 
-  BuildContext? contextFor(int bodyIdx) => _contexts[bodyIdx];
+  BuildContext? contextFor(int bodyIdx, {required bool textOnly}) {
+    final slot = _slots[bodyIdx];
+    return textOnly ? slot?.textKey.currentContext : slot?.context;
+  }
 
-  Iterable<MapEntry<int, BuildContext>> get entries => _contexts.entries;
+  Iterable<int> get bodyIndices => _slots.keys;
 
-  void clear() => _contexts.clear();
+  void clear() => _slots.clear();
 }
 
 /// Self-contained scroll controller & bookkeeping owned by `_ReaderScreenState`.
@@ -439,13 +442,13 @@ class _ReaderScrollState {
 class _ScrollParagraphSlot extends StatefulWidget {
   final int bodyIdx;
   final _ScrollParagraphRegistry registry;
-  final Widget child;
+  final Widget Function(Key textKey) buildRow;
 
   const _ScrollParagraphSlot({
     super.key,
     required this.bodyIdx,
     required this.registry,
-    required this.child,
+    required this.buildRow,
   });
 
   @override
@@ -453,10 +456,12 @@ class _ScrollParagraphSlot extends StatefulWidget {
 }
 
 class _ScrollParagraphSlotState extends State<_ScrollParagraphSlot> {
+  final textKey = GlobalKey();
+
   @override
   void initState() {
     super.initState();
-    widget.registry.attach(widget.bodyIdx, context);
+    widget.registry.attach(widget.bodyIdx, this);
   }
 
   @override
@@ -464,19 +469,19 @@ class _ScrollParagraphSlotState extends State<_ScrollParagraphSlot> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.registry != widget.registry ||
         oldWidget.bodyIdx != widget.bodyIdx) {
-      oldWidget.registry.detach(oldWidget.bodyIdx, context);
-      widget.registry.attach(widget.bodyIdx, context);
+      oldWidget.registry.detach(oldWidget.bodyIdx, this);
+      widget.registry.attach(widget.bodyIdx, this);
     }
   }
 
   @override
   void dispose() {
-    widget.registry.detach(widget.bodyIdx, context);
+    widget.registry.detach(widget.bodyIdx, this);
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) => widget.buildRow(textKey);
 }
 
 /// Scroll-mode methods isolated in `reader_scroll.dart` so `reader_screen.dart`
@@ -983,8 +988,9 @@ extension _ReaderScreenScroll on _ReaderScreenState {
       }
       final entry = segData.bodyParagraphs[bodyIdx];
       final item = entry.toPagedParagraph();
-      Widget row = _buildReaderParagraphRow(
+      Widget buildRow(Key textKey) => _buildReaderParagraphRow(
         item: item,
+        textKey: textKey,
         segmentId: seg.id,
         opening: segData.opening,
         metrics: metrics,
@@ -1016,7 +1022,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         key: ValueKey((segData.segmentId, 'slot', entry.paragraphIndex)),
         bodyIdx: bodyIdx,
         registry: _scrollState.paragraphRegistry,
-        child: row,
+        buildRow: buildRow,
       );
       if (linearIdx == 0 && openingLayout == null) {
         // Place `topPadding` outside `_ScrollParagraphSlot` so mounted bounds
@@ -1202,6 +1208,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     }
 
     if (notification is ScrollUpdateNotification) {
+      _schedulePageBookmarkRefresh();
       if (notification.dragDetails != null) {
         _scrollState.isUserDragging = true;
         _scrollState.userScrollPendingPersist = true;
@@ -1238,9 +1245,13 @@ extension _ReaderScreenScroll on _ReaderScreenState {
 
   ({double top, double bottom, double width})? _mountedParagraphBounds(
     int bodyIdx,
-    RenderBox viewportBox,
-  ) {
-    final ctx = _scrollState.paragraphRegistry.contextFor(bodyIdx);
+    RenderBox viewportBox, {
+    bool textOnly = false,
+  }) {
+    final ctx = _scrollState.paragraphRegistry.contextFor(
+      bodyIdx,
+      textOnly: textOnly,
+    );
     if (ctx == null) return null;
     final obj = ctx.findRenderObject();
     if (obj is! RenderBox || !obj.attached || !obj.hasSize) return null;
@@ -1268,8 +1279,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     int? firstVisibleBodyIdx;
     double firstVisibleTop = 0.0;
 
-    for (final entry in _scrollState.paragraphRegistry.entries) {
-      final bodyIdx = entry.key;
+    for (final bodyIdx in _scrollState.paragraphRegistry.bodyIndices) {
       final bounds = _mountedParagraphBounds(bodyIdx, viewportBox);
       if (bounds == null) continue;
       if (bounds.bottom <= 4.0) continue;

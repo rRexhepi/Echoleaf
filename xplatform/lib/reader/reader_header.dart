@@ -3,7 +3,7 @@ part of 'reader_screen.dart';
 /// Immersive top chrome strip shown when reader bars are visible.
 ///
 /// Unified across mobile and desktop per Brief 21: Back, book/chapter title,
-/// `Aa` reading settings, Contents, and overflow menu preserving existing
+/// `Aa` reading settings, Contents, bookmark, and overflow menu preserving existing
 /// annotations/audio/sync actions. Uses the system UI font (never the reading
 /// typeface) and explicit [ReaderPalette] tokens.
 class ReaderHeader extends StatelessWidget {
@@ -14,6 +14,8 @@ class ReaderHeader extends StatelessWidget {
   final FocusNode? readerSettingsFocusNode;
   final VoidCallback onChapters;
   final VoidCallback onOverflow;
+  final bool? pageBookmarked;
+  final VoidCallback? onPageBookmark;
   final List<FoldFeature> verticalFolds;
 
   const ReaderHeader({
@@ -25,6 +27,8 @@ class ReaderHeader extends StatelessWidget {
     this.readerSettingsFocusNode,
     required this.onChapters,
     required this.onOverflow,
+    this.pageBookmarked,
+    this.onPageBookmark,
     this.verticalFolds = const [],
   });
 
@@ -39,17 +43,30 @@ class ReaderHeader extends StatelessWidget {
       height: height,
       decoration: BoxDecoration(
         color: readerSurfaceChrome(palette),
-        border: Border(
-          bottom: BorderSide(color: palette.line, width: 0.5),
-        ),
+        border: Border(bottom: BorderSide(color: palette.line, width: 0.5)),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final maxWidth = constraints.maxWidth;
           final tight = maxWidth < 240;
-          final btnSize = tight ? 30.0 : 36.0;
+          final regularButtonSize = tight ? 30.0 : 36.0;
           final hPad = tight ? 4.0 : 10.0;
           final gap = tight ? 0.0 : 2.0;
+          final spans = computeFoldFreeSpans(maxWidth, verticalFolds);
+          final actionCount = pageBookmarked == null ? 3 : 4;
+          final actionsPadding = (actionCount - 1) * gap + 2 * hPad;
+          final split =
+              spans.length >= 2 &&
+              spans.first.length >= regularButtonSize + 48.0 &&
+              spans.last.length >=
+                  actionCount * regularButtonSize + actionsPadding;
+          final fallbackPane = spans.length >= 2 && !split
+              ? spans.reduce((a, b) => a.length >= b.length ? a : b)
+              : null;
+          final btnSize = fallbackPane == null
+              ? regularButtonSize
+              : ((fallbackPane.length - actionsPadding) / (actionCount + 1))
+                    .clamp(0.0, regularButtonSize);
 
           final backBtn = _HeaderActionBtn(
             tooltip: 'Back to library',
@@ -88,114 +105,117 @@ class ReaderHeader extends StatelessWidget {
             onTap: onOverflow,
             child: const Icon(Icons.more_horiz, size: 20),
           );
+          final actions = [
+            aaBtn,
+            SizedBox(width: gap),
+            contentsBtn,
+            SizedBox(width: gap),
+            if (pageBookmarked case final bool filled) ...[
+              _HeaderActionBtn(
+                tooltip: filled ? 'Remove bookmark' : 'Bookmark this page',
+                size: btnSize,
+                palette: palette,
+                onTap: onPageBookmark,
+                child: Icon(
+                  filled ? Icons.bookmark : Icons.bookmark_border,
+                  size: 20,
+                  color: onPageBookmark == null ? palette.muted : null,
+                ),
+              ),
+              SizedBox(width: gap),
+            ],
+            moreBtn,
+          ];
 
-          if (verticalFolds.isNotEmpty) {
-            final spans = computeFoldFreeSpans(maxWidth, verticalFolds);
-            if (spans.length >= 2) {
-              final leftSpan = spans.first;
-              final rightSpan = spans.last;
-              final actionsNeeded = 3 * btnSize + 2 * gap + 2 * hPad;
-              if (leftSpan.length >= btnSize + 48.0 &&
-                  rightSpan.length >= actionsNeeded) {
-                return Row(
-                  children: [
-                    if (leftSpan.start > 0) SizedBox(width: leftSpan.start),
-                    SizedBox(
-                      width: leftSpan.length,
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(horizontal: hPad),
-                        child: Row(
-                          children: [
-                            backBtn,
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                title,
-                                textAlign: TextAlign.start,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: palette.ink,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    SizedBox(
-                      width: math.max(0.0, rightSpan.start - leftSpan.end),
-                    ),
-                    SizedBox(
-                      width: rightSpan.length,
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(horizontal: hPad),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            aaBtn,
-                            SizedBox(width: gap),
-                            contentsBtn,
-                            SizedBox(width: gap),
-                            moreBtn,
-                          ],
-                        ),
-                      ),
-                    ),
-                    if (maxWidth - rightSpan.end > 0)
-                      SizedBox(width: maxWidth - rightSpan.end),
-                  ],
-                );
-              }
-              // Extreme off-center fold: place full header in the widest pane.
-              var best = spans.first;
-              for (final s in spans.skip(1)) {
-                if (s.length > best.length) best = s;
-              }
+          if (spans.length >= 2) {
+            final leftSpan = spans.first;
+            final rightSpan = spans.last;
+            if (split) {
               return Row(
                 children: [
-                  if (best.start > 0) SizedBox(width: best.start),
+                  if (leftSpan.start > 0) SizedBox(width: leftSpan.start),
                   SizedBox(
-                    width: best.length,
+                    width: leftSpan.length,
                     child: Padding(
                       padding: EdgeInsets.symmetric(horizontal: hPad),
                       child: Row(
                         children: [
                           backBtn,
+                          const SizedBox(width: 6),
                           Expanded(
-                            child: Padding(
-                              padding: EdgeInsets.symmetric(
-                                horizontal: tight ? 4 : 8,
-                              ),
-                              child: Text(
-                                title,
-                                textAlign: TextAlign.center,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: palette.ink,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w500,
-                                ),
+                            child: Text(
+                              title,
+                              textAlign: TextAlign.start,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: palette.ink,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w500,
                               ),
                             ),
                           ),
-                          aaBtn,
-                          SizedBox(width: gap),
-                          contentsBtn,
-                          SizedBox(width: gap),
-                          moreBtn,
                         ],
                       ),
                     ),
                   ),
-                  if (maxWidth - best.end > 0)
-                    SizedBox(width: maxWidth - best.end),
+                  SizedBox(
+                    width: math.max(0.0, rightSpan.start - leftSpan.end),
+                  ),
+                  SizedBox(
+                    width: rightSpan.length,
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: hPad),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: actions,
+                      ),
+                    ),
+                  ),
+                  if (maxWidth - rightSpan.end > 0)
+                    SizedBox(width: maxWidth - rightSpan.end),
                 ],
               );
             }
+            // Extreme off-center fold: place full header in the widest pane.
+            final best = fallbackPane!;
+            return Row(
+              children: [
+                if (best.start > 0) SizedBox(width: best.start),
+                SizedBox(
+                  width: best.length,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: hPad),
+                    child: Row(
+                      children: [
+                        backBtn,
+                        Expanded(
+                          child: Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: tight ? 4 : 8,
+                            ),
+                            child: Text(
+                              title,
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: palette.ink,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ),
+                        ...actions,
+                      ],
+                    ),
+                  ),
+                ),
+                if (maxWidth - best.end > 0)
+                  SizedBox(width: maxWidth - best.end),
+              ],
+            );
           }
 
           return Padding(
@@ -219,11 +239,7 @@ class ReaderHeader extends StatelessWidget {
                     ),
                   ),
                 ),
-                aaBtn,
-                SizedBox(width: gap),
-                contentsBtn,
-                SizedBox(width: gap),
-                moreBtn,
+                ...actions,
               ],
             ),
           );
@@ -239,7 +255,7 @@ class _HeaderActionBtn extends StatelessWidget {
   final double size;
   final ReaderPalette palette;
   final FocusNode? focusNode;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   const _HeaderActionBtn({
     required this.child,
@@ -255,6 +271,8 @@ class _HeaderActionBtn extends StatelessWidget {
     return Semantics(
       button: true,
       label: tooltip,
+      enabled: onTap != null,
+      onTap: onTap,
       excludeSemantics: true,
       child: Tooltip(
         message: tooltip,
