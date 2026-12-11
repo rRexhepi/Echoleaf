@@ -92,6 +92,17 @@ class ReaderScreen extends StatefulWidget {
   final bool swipeToFlipEnabled;
   final ReadAlongMode readAlongMode;
   final ValueChanged<String?>? onOpened;
+
+  /// Brief 40 C7: the book was just imported without its audiobook, so the
+  /// reader asks once whether to add it.
+  final bool justImportedWithoutAudio;
+
+  /// Brief 40 C7: the library card's Add Audiobook… opened this reader to
+  /// pick the audio file.
+  final bool openAudioPickerOnStart;
+
+  /// Brief 40 C11: opens the app's Settings from the reader.
+  final VoidCallback? onOpenSettings;
   @visibleForTesting
   final InkAndEchoAudioPlayer? player;
   @visibleForTesting
@@ -133,6 +144,9 @@ class ReaderScreen extends StatefulWidget {
     this.swipeToFlipEnabled = true,
     this.readAlongMode = ReadAlongMode.sentence,
     this.onOpened,
+    this.justImportedWithoutAudio = false,
+    this.openAudioPickerOnStart = false,
+    this.onOpenSettings,
     this.player,
     this.initialAlignment,
     this.annotationStore,
@@ -405,6 +419,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     _progressTimer =
         Timer.periodic(const Duration(seconds: 2), (_) => _persistProgress());
+    if (widget.openAudioPickerOnStart && _book.audioPath == null) {
+      // The library card's Add Audiobook… (brief 40 C7).
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _book.audioPath == null) unawaited(_attachAudio());
+      });
+    }
     // Flutter synthesizes `hidden` before `paused` on mobile and desktop, so
     // `onHide` covers backgrounding with a single write while `onExitRequested`
     // awaits `LibraryStore`'s serialized write queue before desktop exit.
