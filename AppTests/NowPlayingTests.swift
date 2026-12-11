@@ -186,11 +186,13 @@ final class AudioCoordinatorSleepTimerTests: XCTestCase {
         // hook must reconcile the paused preset as soon as the scene is active,
         // so keep the real 1 Hz tick from firing while the run loop spins.
         ticks.fireDate = .distantFuture
-        let window = try hostLibrary(phase: ScenePhaseBox(.active))
+        let phase = ScenePhaseBox(.active)
+        let window = try hostLibrary(phase: phase)
         defer { window.isHidden = true }
-        spin(window) { audio.sleepTarget == nil }
+        waitUntilLibrarySees(.active, phase, window)
 
         assertSleepIsOff(ticks)
+        XCTAssertEqual(phase.delivered, [.active])
     }
 
     func testThirtyMinutesPausedTurnsTheTimerOffWhenTheLibraryReturnsToTheForeground() throws {
@@ -199,18 +201,17 @@ final class AudioCoordinatorSleepTimerTests: XCTestCase {
         let phase = ScenePhaseBox(.active)
         let window = try hostLibrary(phase: phase)
         defer { window.isHidden = true }
-        spin(window) { false }
+        waitUntilLibrarySees(.active, phase, window)
         XCTAssertEqual(audio.sleepRemainingSeconds, 895, "the first activation must not expire a fresh pause")
 
-        phase.value = .background
-        spin(window) { false }
+        waitUntilLibrarySees(.background, phase, window)
         clock += .seconds(30 * 60)
         XCTAssertEqual(audio.sleepTarget, .playbackTime)
 
-        phase.value = .active
-        spin(window) { audio.sleepTarget == nil }
+        waitUntilLibrarySees(.active, phase, window)
 
         assertSleepIsOff(ticks)
+        XCTAssertEqual(phase.delivered, [.active, .background, .active], "a phase was coalesced or repeated")
     }
 
     func testResumingAtTwentyNineMinutesFiftyNineKeepsTheTimeLeft() throws {
@@ -264,13 +265,23 @@ final class AudioCoordinatorSleepTimerTests: XCTestCase {
         return window
     }
 
-    /// Lets SwiftUI lay out and deliver `onChange` for about a second, or
-    /// until `done` holds.
-    private func spin(_ window: UIWindow, until done: () -> Bool) {
-        for _ in 0..<50 where !done() {
+    /// Sets `expected` as the scene phase (the first call only waits for the
+    /// mount) and waits, for at most two seconds, until a probe beside the
+    /// library has seen SwiftUI deliver it. One more run-loop turn then lets
+    /// the library's own `onChange` callbacks from the same update finish.
+    private func waitUntilLibrarySees(
+        _ expected: ScenePhase, _ phase: ScenePhaseBox, _ window: UIWindow, line: UInt = #line
+    ) {
+        let seen = phase.delivered.count
+        if seen > 0 { phase.value = expected }
+        let deadline = Date.now + 2
+        while Date.now < deadline, phase.delivered.count == seen {
             window.layoutIfNeeded()
-            RunLoop.main.run(until: .now + 0.02)
+            RunLoop.main.run(until: .now + 0.01)
         }
+        RunLoop.main.run(until: .now + 0.02)
+        XCTAssertEqual(phase.delivered.count, seen + 1, "SwiftUI did not deliver \(expected)", line: line)
+        XCTAssertEqual(phase.delivered.last, expected, line: line)
     }
 
     /// Off means no target and no time left (the audio bar's "Sleep · off"),
@@ -295,6 +306,8 @@ final class AudioCoordinatorSleepTimerTests: XCTestCase {
 @Observable
 private final class ScenePhaseBox {
     var value: ScenePhase
+    /// Every phase the hosted views were handed, in order.
+    @ObservationIgnored var delivered: [ScenePhase] = []
     init(_ value: ScenePhase) { self.value = value }
 }
 
@@ -303,7 +316,22 @@ private struct ScenePhaseHost<Content: View>: View {
     let content: Content
 
     var body: some View {
-        content.environment(\.scenePhase, phase.value)
+        content
+            .background(ScenePhaseProbe(phase: phase))
+            .environment(\.scenePhase, phase.value)
+    }
+}
+
+/// Reads the scene phase from the same environment as the library and
+/// records each delivery the way the library's own hook receives it.
+private struct ScenePhaseProbe: View {
+    let phase: ScenePhaseBox
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        Color.clear.onChange(of: scenePhase, initial: true) { _, new in
+            phase.delivered.append(new)
+        }
     }
 }
 
