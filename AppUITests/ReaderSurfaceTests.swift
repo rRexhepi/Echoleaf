@@ -167,8 +167,13 @@ final class ReaderSurfaceTests: XCTestCase {
 
     private func showControls() {
         let options = app.buttons["Reader options"]
-        for _ in 0..<4 {
-            if options.isHittable { break }
+        let hittable = NSPredicate { _, _ in options.isHittable }
+        func waitForOptions() -> Bool {
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: hittable, object: nil)], timeout: 2) == .completed
+        }
+        // The controls show on open. Each tap toggles them, so wait after
+        // each one instead of tapping them away again.
+        for _ in 0..<3 where !waitForOptions() {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.74)).tap()
         }
         XCTAssertTrue(options.isHittable)
