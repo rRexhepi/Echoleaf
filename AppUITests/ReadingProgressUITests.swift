@@ -127,12 +127,13 @@ final class ReadingProgressUITests: XCTestCase {
 
     private func paragraphMenuAction(_ label: String, in paragraph: XCUIElement, x: CGFloat) -> XCUIElement {
         paragraph.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.2)).press(forDuration: 0.9)
-        let action = app.descendants(matching: .any)[label].firstMatch
-        let forward = app.buttons["Forward"]
+        let action = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", label)).firstMatch
+        let nextPage = app.buttons.matching(NSPredicate(format: "label IN %@", ["Next Page", "Forward"])).firstMatch
         for _ in 0..<3 {
             if action.waitForExistence(timeout: 2) { break }
-            guard forward.exists else { break }
-            forward.tap()
+            guard nextPage.exists else { break }
+            nextPage.tap()
         }
         return action
     }
