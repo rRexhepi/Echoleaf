@@ -155,6 +155,19 @@ final class BackupPlaceRestoreTests: XCTestCase {
         XCTAssertEqual(try savedPlaceOnDisk().bookWord, 4_200)
     }
 
+    func testReaderGoneNoticeShowsOnlyForAPlaceOrAnnotations() throws {
+        // Rows 38 and 39: a background KEEP says nothing, as before, even
+        // when the transcript could not be cached.
+        var restored = AlignmentService.BackupRestoreResult(transcriptCacheFailed: true, annotations: nil)
+        XCTAssertFalse(restored.hasDetails)
+        restored.progress = .applied(try makePlace(), audioSeconds: 5_400)
+        XCTAssertTrue(restored.hasDetails)
+        XCTAssertEqual(
+            restored.notice,
+            "Sync restored. The transcript could not be cached.\nRestored your place: Chapter Two, 42%."
+        )
+    }
+
     func testNoAudioInBackupKeepsPlaybackAndTimerAndImportedFlag() throws {
         // Row 35: use the real player and timer over the bundled audiobook.
         let book = try makeBook()

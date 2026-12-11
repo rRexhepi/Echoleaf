@@ -54,7 +54,7 @@ struct AlignmentService {
         }
 
         /// Whether there is something to say beyond "restored".
-        var hasDetails: Bool { progress.notice != nil || annotations != nil || syncError != nil || transcriptCacheFailed }
+        var hasDetails: Bool { progress.notice != nil || annotations != nil }
 
         /// Every line that applies. None replaces another.
         var notice: String {
