@@ -74,6 +74,7 @@ Future<HostedReader> openHostedReader(
   InkAndEchoAudioPlayer? player,
   String? audioPath,
   AlignmentMap? alignment,
+  VoidCallback? onOpenSettings,
   Widget Function(Widget reader)? wrap,
 }) async {
   tester.view.devicePixelRatio = 1;
@@ -119,6 +120,7 @@ Future<HostedReader> openHostedReader(
     player: effectivePlayer,
     annotationStore: annotations,
     initialAlignment: alignment,
+    onOpenSettings: onOpenSettings,
     wordsPerPageOverride: wordsPerPage,
     pageTurnMode: turnMode,
   );

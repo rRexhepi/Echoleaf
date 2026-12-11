@@ -313,9 +313,11 @@ class _CollapsedRail extends StatelessWidget {
               ),
             ),
           const Spacer(),
+          // The reader's actions, as Apple's reader ⋯ menu; app Settings is
+          // one of its items (C11).
           _RailButton(
-            icon: Icons.settings_outlined,
-            label: 'Settings',
+            icon: Icons.more_horiz,
+            label: 'Reader options',
             colors: colors,
             onTap: onSettings,
           ),
@@ -343,28 +345,33 @@ class _RailButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final selected = isSelected == true;
-    return Semantics(
-      label: label,
-      button: true,
-      selected: isSelected,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(10),
-          child: Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
-              color: selected
-                  ? colors.accent.withValues(alpha: 0.14)
-                  : Colors.transparent,
-            ),
-            child: Icon(
-              icon,
-              size: 18,
-              color: selected ? colors.accent : colors.inkMuted,
+    // A collapsed rail shows icons only, so each names itself on hover (C6).
+    return Tooltip(
+      message: label,
+      excludeFromSemantics: true,
+      child: Semantics(
+        label: label,
+        button: true,
+        selected: isSelected,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(10),
+            child: Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                color: selected
+                    ? colors.accent.withValues(alpha: 0.14)
+                    : Colors.transparent,
+              ),
+              child: Icon(
+                icon,
+                size: 18,
+                color: selected ? colors.accent : colors.inkMuted,
+              ),
             ),
           ),
         ),
@@ -1715,6 +1722,33 @@ class _AnnotationListState extends State<_AnnotationList> {
                       color: isActive ? colors.accent : Colors.transparent,
                     ),
                     const SizedBox(width: 8),
+                    // The entry's kind: bookmark, highlight (its color) or
+                    // note (C6).
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2, right: 8),
+                      child: Semantics(
+                        label: switch (a.kind) {
+                          AnnotationKind.bookmark => 'Bookmark',
+                          AnnotationKind.highlight => 'Highlight',
+                          AnnotationKind.note => 'Note',
+                        },
+                        child: ExcludeSemantics(
+                          child: SizedBox.square(
+                            dimension: 16,
+                            child: Center(
+                              child: _IconForKind(
+                                key: ValueKey<String>(
+                                  'annotation-kind-${a.id}',
+                                ),
+                                a: a,
+                                colors: colors,
+                                size: 14,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,

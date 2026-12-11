@@ -92,6 +92,9 @@ class ReaderScreen extends StatefulWidget {
   final bool swipeToFlipEnabled;
   final ReadAlongMode readAlongMode;
   final ValueChanged<String?>? onOpened;
+
+  /// Opens the app's Settings, from the rail's ⋯ (C11). Null hides the item.
+  final VoidCallback? onOpenSettings;
   @visibleForTesting
   final InkAndEchoAudioPlayer? player;
   @visibleForTesting
@@ -133,6 +136,7 @@ class ReaderScreen extends StatefulWidget {
     this.swipeToFlipEnabled = true,
     this.readAlongMode = ReadAlongMode.sentence,
     this.onOpened,
+    this.onOpenSettings,
     this.player,
     this.initialAlignment,
     this.annotationStore,
@@ -4108,6 +4112,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   accent: accent,
                   muted: muted,
                 ),
+                if (widget.onOpenSettings case final openSettings?)
+                  ListTile(
+                    leading: Icon(Icons.settings_outlined, color: inkSoft),
+                    title: Text('Settings', style: TextStyle(color: ink)),
+                    onTap: () {
+                      Navigator.of(sheet).pop();
+                      openSettings();
+                    },
+                  ),
               ],
             ),
           ),

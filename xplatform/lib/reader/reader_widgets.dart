@@ -4885,24 +4885,34 @@ class _AnnotationsSheetState extends State<_AnnotationsSheet> {
 class _IconForKind extends StatelessWidget {
   final Annotation a;
   final InkAndEchoColors colors;
-  const _IconForKind({required this.a, required this.colors});
+  final double size;
+  const _IconForKind({
+    super.key,
+    required this.a,
+    required this.colors,
+    this.size = 24,
+  });
 
   @override
   Widget build(BuildContext context) {
     switch (a.kind) {
       case AnnotationKind.highlight:
         return Container(
-          width: 24,
-          height: 24,
+          width: size,
+          height: size,
           decoration: BoxDecoration(
             color: a.color.swatch,
             shape: BoxShape.circle,
           ),
         );
       case AnnotationKind.bookmark:
-        return Icon(Icons.bookmark, color: colors.accent);
+        return Icon(Icons.bookmark, color: colors.accent, size: size);
       case AnnotationKind.note:
-        return Icon(Icons.sticky_note_2_outlined, color: colors.inkSoft);
+        return Icon(
+          Icons.sticky_note_2_outlined,
+          color: colors.inkSoft,
+          size: size,
+        );
     }
   }
 }
