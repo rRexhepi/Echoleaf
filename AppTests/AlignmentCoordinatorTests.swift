@@ -67,6 +67,37 @@ final class AlignmentCoordinatorTests: XCTestCase {
         XCTAssertNil(UserDefaults.standard.object(forKey: key))
     }
 
+    func testCoordinatorAsksForContinuedProcessingAndPausesWhenItEnds() async throws {
+        #if targetEnvironment(macCatalyst)
+        throw XCTSkip("The Mac keeps running in the background; jobs never expire there.")
+        #endif
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let scheduler = FakeAlignmentScheduler()
+        let coordinator = AlignmentCoordinator(store: fixture.store)
+        coordinator.makeBackgroundScheduler = { scheduler }
+        var attempts = 0
+        coordinator.beforeAlignment = {
+            attempts += 1
+            try await Task.sleep(for: .seconds(60))
+        }
+        coordinator.setSceneActive(true, modelContext: fixture.context)
+        XCTAssertNil(coordinator.start(book: fixture.book, modelContext: fixture.context, choice: .fast))
+        try await waitUntil { attempts == 1 }
+        XCTAssertEqual(scheduler.titles, ["Syncing “Test book”"])
+        let task = FakeAlignmentTask()
+        scheduler.start(task)
+
+        // The system ends the time (or the person cancels it): the job
+        // pauses and its checkpoints wait for the next activation.
+        coordinator.setSceneActive(false, modelContext: fixture.context)
+        scheduler.expire()
+        XCTAssertTrue(coordinator.isPaused)
+        try await waitUntil { task.finished == [false] }
+        XCTAssertNotNil(fixture.store.load())
+        coordinator.cancel()
+    }
+
     func testExpiredJobUnwindsAndResumesOnActivation() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }

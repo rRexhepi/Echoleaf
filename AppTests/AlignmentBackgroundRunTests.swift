@@ -1,0 +1,91 @@
+import Foundation
+import InkAndEchoCore
+import XCTest
+@testable import InkAndEcho
+
+@MainActor
+final class AlignmentBackgroundRunTests: XCTestCase {
+    func testContinuedTaskCarriesProgressAndOutlastsTheAssertion() {
+        let scheduler = FakeAlignmentScheduler()
+        var expiries = 0
+        let run = AlignmentBackgroundRun(title: "Syncing “Book”", scheduler: scheduler, holdsAssertion: false) {
+            expiries += 1
+        }
+        XCTAssertEqual(scheduler.titles, ["Syncing “Book”"])
+        run.report(.loadingModel(model: "base"))
+        let task = FakeAlignmentTask()
+        scheduler.start(task)
+        // Progress reported before the start arrives with it.
+        XCTAssertEqual(task.reports.last?.completed, 2)
+        run.report(.transcribing(snippet: nil, fraction: 0.42, etaSeconds: nil))
+        run.report(.transcribing(snippet: "later", fraction: 0.40, etaSeconds: nil))
+        XCTAssertEqual(task.reports.map(\.completed), [2, 42])
+        XCTAssertEqual(task.reports.last?.total, 100)
+
+        // The short assertion runs out while the continued task keeps going.
+        run.assertionExpired()
+        XCTAssertEqual(expiries, 0)
+
+        run.end(success: true)
+        XCTAssertEqual(task.finished, [true])
+        XCTAssertEqual(scheduler.cancelled, 0)
+    }
+
+    func testWithoutAContinuedTaskTheAssertionPausesTheJob() {
+        let scheduler = FakeAlignmentScheduler()
+        var expiries = 0
+        let run = AlignmentBackgroundRun(title: "Syncing", scheduler: scheduler, holdsAssertion: false) { expiries += 1 }
+        run.assertionExpired()
+        run.assertionExpired()
+        XCTAssertEqual(expiries, 1)
+        run.end(success: false)
+        XCTAssertEqual(scheduler.cancelled, 1, "A request that never started is withdrawn")
+    }
+
+    func testSystemExpiryOrCancelPausesAndFinishesUnsuccessfully() {
+        let scheduler = FakeAlignmentScheduler()
+        var expiries = 0
+        let run = AlignmentBackgroundRun(title: "Syncing", scheduler: scheduler, holdsAssertion: false) { expiries += 1 }
+        let task = FakeAlignmentTask()
+        scheduler.start(task)
+        scheduler.expire()
+        XCTAssertEqual(expiries, 1)
+        run.end(success: true)
+        XCTAssertEqual(task.finished, [false])
+    }
+}
+
+@MainActor
+final class FakeAlignmentScheduler: AlignmentContinuedScheduling {
+    var titles: [String] = []
+    var cancelled = 0
+    private var onStart: ((AlignmentContinuedTask) -> Void)?
+    private var onExpire: (() -> Void)?
+
+    func submit(
+        title: String, subtitle: String,
+        onStart: @escaping @MainActor (AlignmentContinuedTask) -> Void,
+        onExpire: @escaping @MainActor () -> Void
+    ) -> Bool {
+        titles.append(title)
+        self.onStart = onStart
+        self.onExpire = onExpire
+        return true
+    }
+
+    func cancelPending() { cancelled += 1 }
+    func start(_ task: FakeAlignmentTask) { onStart?(task) }
+    func expire() { onExpire?() }
+}
+
+@MainActor
+final class FakeAlignmentTask: AlignmentContinuedTask {
+    var reports: [(completed: Int64, total: Int64)] = []
+    var finished: [Bool] = []
+
+    func report(completed: Int64, of total: Int64, subtitle: String) {
+        reports.append((completed, total))
+    }
+
+    func finish(success: Bool) { finished.append(success) }
+}

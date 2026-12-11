@@ -52,6 +52,10 @@ final class AlignmentCoordinator {
     @ObservationIgnored private var sceneActive = false
     @ObservationIgnored private var cleanedOrphans = false
     private let store: AlignmentJobStore?
+    /// Continued processing on iOS 26 and later; tests pass their own.
+    @ObservationIgnored var makeBackgroundScheduler: @MainActor () -> AlignmentContinuedScheduling? = {
+        AlignmentBackgroundRun.systemScheduler()
+    }
     #if DEBUG
     var beforeAlignment: (@MainActor () async throws -> Void)?
     #endif
@@ -228,13 +232,16 @@ final class AlignmentCoordinator {
             await predecessor?.value
             guard self.generation == attempt else { return }
 
-            let lease = AlignmentBackgroundLease { @MainActor @Sendable [weak self] in
+            let background = AlignmentBackgroundRun(
+                title: "Syncing “\(book.title)”", scheduler: self.makeBackgroundScheduler()
+            ) { [weak self] in
                 #if !targetEnvironment(macCatalyst)
                 guard let self, self.generation == attempt else { return }
                 self.backgroundTimeExpired()
                 #endif
             }
-            defer { lease.end() }
+            var succeeded = false
+            defer { background.end(success: succeeded) }
 
             let service = AlignmentService(modelContext: modelContext)
             let result: AlignmentNotice
@@ -255,7 +262,9 @@ final class AlignmentCoordinator {
                 } progress: { [weak self] stage in
                     guard let self, self.generation == attempt, !self.isPaused else { return }
                     self.updateStage(stage)
+                    background.report(stage)
                 }
+                succeeded = true
                 result = AlignmentNotice(bookTitle: book.title, message: Self.completionToast(for: map), failed: false)
             } catch {
                 guard self.generation == attempt else { return }
@@ -513,30 +522,3 @@ struct AlignmentJobStore {
     }
 }
 
-@MainActor
-private final class AlignmentBackgroundLease {
-    private var id: UIBackgroundTaskIdentifier = .invalid
-    private let priorIdleTimer = UIApplication.shared.isIdleTimerDisabled
-    private var ended = false
-
-    init(onExpiry: @escaping @MainActor @Sendable () -> Void) {
-        UIApplication.shared.isIdleTimerDisabled = true
-        id = UIApplication.shared.beginBackgroundTask(withName: "InkAndEcho.alignment") { @MainActor @Sendable [weak self] in
-            onExpiry()
-            self?.endAssertion()
-        }
-    }
-
-    func end() {
-        guard !ended else { return }
-        ended = true
-        UIApplication.shared.isIdleTimerDisabled = priorIdleTimer
-        endAssertion()
-    }
-
-    private func endAssertion() {
-        guard id != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(id)
-        id = .invalid
-    }
-}
