@@ -4641,7 +4641,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   },
                 ),
               );
-        final ribbonGeometry = _activeMetrics?.curlSpreadGeometry;
+        final ribbonMetrics = _activeMetrics;
+        final ribbonGeometry = ribbonMetrics?.curlSpreadGeometry;
         final showsRibbon =
             activeSpread &&
             !settings.scroll &&
@@ -4657,6 +4658,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
               body,
               _SpineBookmarkRibbon(
                 geometry: ribbonGeometry,
+                leftTextEnd:
+                    ribbonGeometry.leftEnd -
+                    ribbonMetrics!.horizontalPaddingForSide(LeafSide.left).right,
+                rightTextStart:
+                    ribbonGeometry.rightStart +
+                    ribbonMetrics.horizontalPaddingForSide(LeafSide.right).left,
                 height: constraints.maxHeight,
                 top: _chromeShown && viewportHeight != null
                     ? _readerHeaderHeight(viewportHeight)

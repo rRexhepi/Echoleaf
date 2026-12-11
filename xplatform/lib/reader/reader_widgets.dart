@@ -1122,6 +1122,8 @@ class _SpreadSpineGutter extends StatelessWidget {
 class _SpineBookmarkRibbon extends StatefulWidget {
   const _SpineBookmarkRibbon({
     required this.geometry,
+    required this.leftTextEnd,
+    required this.rightTextStart,
     required this.height,
     required this.top,
     required this.bookmarked,
@@ -1130,6 +1132,11 @@ class _SpineBookmarkRibbon extends StatefulWidget {
   });
 
   final CurlSpreadGeometry geometry;
+
+  /// Where the left leaf's text ends and the right leaf's begins, in the
+  /// spread's coordinates: the ribbon keeps clear of both.
+  final double leftTextEnd;
+  final double rightTextStart;
 
   /// The spread's height.
   final double height;
@@ -1176,10 +1183,13 @@ class _SpineBookmarkRibbonState extends State<_SpineBookmarkRibbon>
   @override
   Widget build(BuildContext context) {
     final geometry = widget.geometry;
-    final gutter = geometry.rightStart - geometry.leftEnd;
-    final width = math.min(18.0, math.max(8.0, gutter));
-    final height = math.min(176.0, widget.height * 0.40);
     final spine = (geometry.leftEnd + geometry.rightStart) / 2;
+    final width = readerSpineRibbonWidth(
+      spine: spine,
+      leftTextEnd: widget.leftTextEnd,
+      rightTextStart: widget.rightTextStart,
+    );
+    final height = math.min(176.0, widget.height * 0.40);
     return Positioned(
       left: spine - width / 2,
       top: widget.top,

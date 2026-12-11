@@ -1,5 +1,6 @@
 // Brief 40 C15: on an Android two-page spread the ribbon at the spine is the
 // spread's bookmark, by the top-bar button's rule.
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -101,6 +102,28 @@ void main() {
     expect(tester.getCenter(_ribbon).dx, closeTo(_fold, 10));
   });
 
+  testWidgets('C18: 18 dp wide on a zero-width fold, at least 8 dp clear of '
+      'the text on both leaves', (tester) async {
+    await _open(tester, marks: [_bookmark(1)]);
+    final ribbon = tester.getRect(_ribbon);
+    expect(ribbon.width, 18);
+    expect(ribbon.center.dx, closeTo(_fold, 0.5));
+    var leftText = double.negativeInfinity;
+    var rightText = double.infinity;
+    for (final element in find.byType(SelectableText).evaluate()) {
+      final rect = tester.getRect(find.byWidget(element.widget));
+      if (rect.left < _fold) {
+        leftText = math.max(leftText, rect.right);
+      } else {
+        rightText = math.min(rightText, rect.left);
+      }
+    }
+    expect(leftText.isFinite, isTrue);
+    expect(rightText.isFinite, isTrue);
+    expect(ribbon.left - leftText, greaterThanOrEqualTo(8));
+    expect(rightText - ribbon.right, greaterThanOrEqualTo(8));
+  });
+
   testWidgets('a bookmark on the right leaf shows it too', (tester) async {
     await _open(tester);
     final right = _leaves(tester).right;
@@ -169,7 +192,13 @@ void main() {
     }
 
     visit(
-      tester.binding.renderViews.first.owner!.semanticsOwner!.rootSemanticsNode!,
+      tester
+          .binding
+          .renderViews
+          .first
+          .owner!
+          .semanticsOwner!
+          .rootSemanticsNode!,
     );
     expect(nodes, isEmpty);
     expect(

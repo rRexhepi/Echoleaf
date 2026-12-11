@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import 'reader_settings.dart';
@@ -298,6 +300,32 @@ ReaderBookmarkStyle resolveReaderBookmarkStyle(
   brightness,
   customColors: customColors,
 ).bookmark;
+
+/// The spine ribbon's width bounds and its clearance from the text
+/// (brief 40 C18, owner-approved): Apple's 18 dp, never below 8 dp, and at
+/// least 8 dp clear of the text on each side when the margins allow.
+const double kReaderSpineRibbonMaxWidth = 18;
+const double kReaderSpineRibbonMinWidth = 8;
+const double kReaderSpineRibbonClearance = 8;
+
+/// The width of the ribbon centred on [spine] between a spread's text
+/// columns: 18 dp where the inner margins leave 8 dp clear of the text on
+/// each side, otherwise the widest that does, never below 8 dp. Coordinates
+/// are horizontal positions in one space: [leftTextEnd] is where the left
+/// leaf's text ends, [rightTextStart] where the right leaf's text begins.
+double readerSpineRibbonWidth({
+  required double spine,
+  required double leftTextEnd,
+  required double rightTextStart,
+}) {
+  final halfRoom =
+      math.min(spine - leftTextEnd, rightTextStart - spine) -
+      kReaderSpineRibbonClearance;
+  return (2 * halfRoom).clamp(
+    kReaderSpineRibbonMinWidth,
+    kReaderSpineRibbonMaxWidth,
+  );
+}
 
 /// A bookmark ribbon in a theme's style, at any size: the spine ribbon on a
 /// spread, a paragraph's margin mark, a row's icon. Display only: hidden from

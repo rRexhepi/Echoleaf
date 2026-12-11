@@ -145,6 +145,52 @@ void main() {
     });
   });
 
+  group('spine ribbon width', () {
+    // A zero-width fold at 420 with the text 24 dp either side of it.
+    double width(double leftMargin, double rightMargin) =>
+        readerSpineRibbonWidth(
+          spine: 420,
+          leftTextEnd: 420 - leftMargin,
+          rightTextStart: 420 + rightMargin,
+        );
+
+    test('Apple\'s 18 dp on a zero-width fold with normal margins', () {
+      expect(width(24, 24), 18);
+      expect(width(17, 40), 18, reason: '17 - 9 = 8 dp clear on the left');
+      expect(width(60, 60), 18, reason: 'never wider than 18');
+    });
+
+    test('narrower when the margins are tight', () {
+      expect(width(14, 30), 12);
+      expect(width(30, 13), 10);
+      expect(width(16.5, 16.5), 17);
+    });
+
+    test('never below 8 dp', () {
+      expect(width(12, 12), 8);
+      expect(width(10, 10), 8);
+      expect(width(0, 0), 8);
+    });
+
+    test('never closer than 8 dp to the text on either side', () {
+      for (var left = 12.0; left <= 40; left += 0.5) {
+        for (var right = 12.0; right <= 40; right += 0.5) {
+          final w = width(left, right);
+          expect(
+            left - w / 2,
+            greaterThanOrEqualTo(8),
+            reason: 'left margin $left, right $right, width $w',
+          );
+          expect(
+            right - w / 2,
+            greaterThanOrEqualTo(8),
+            reason: 'left margin $left, right $right, width $w',
+          );
+        }
+      }
+    });
+  });
+
   group('contrast', () {
     test('every table colour and every finish stop keeps 3:1 on its paper', () {
       for (final theme in ReaderTheme.values) {
