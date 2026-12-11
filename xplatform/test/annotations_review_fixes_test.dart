@@ -372,7 +372,6 @@ void main() {
         expect(
           formatSyncBackupRestoreNotice(
             transcriptCacheFailed: false,
-            progressOutcome: SyncProgressOutcome.none,
             annotationError: 'Disk full',
           ),
           'Sync backup restored.\n'
@@ -381,11 +380,9 @@ void main() {
         expect(
           formatSyncBackupRestoreNotice(
             transcriptCacheFailed: true,
-            progressOutcome: SyncProgressOutcome.keptLocalNewer,
             annotationError: 'Unreadable file',
           ),
           'Sync restored. The transcript could not be cached.\n'
-          'Kept your place on this device, it was newer\n'
           'Highlights and notes could not be saved. Unreadable file',
         );
       },

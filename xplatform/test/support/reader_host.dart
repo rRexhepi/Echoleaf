@@ -18,15 +18,35 @@ import 'temp_dir.dart';
 
 /// Keeps a test book's files in one temp folder and never writes `book.json`.
 class HostStorage extends LibraryStorage {
-  HostStorage(this.directory);
+  HostStorage(this.directory, {this.books = const []});
 
   final Directory directory;
+
+  /// What [loadAll] finds, so a store can hold the reader's book.
+  final List<StoredBook> books;
+
+  /// Makes every later save throw it, when set.
+  Object? failSaves;
+
+  /// Makes a save of a book it matches throw.
+  bool Function(StoredBook book)? failSaveOf;
 
   @override
   Future<Directory> bookDir(String id) async => directory;
 
   @override
-  Future<void> save(StoredBook book) async {}
+  Future<List<StoredBook>> loadAll() async => books;
+
+  /// The temp folder goes in the test's tear-down.
+  @override
+  Future<void> delete(String id) async {}
+
+  @override
+  Future<void> save(StoredBook book) async {
+    final failure = failSaves;
+    if (failure != null) throw failure;
+    if (failSaveOf?.call(book) ?? false) throw const FileSystemException('Disk full');
+  }
 }
 
 /// A player that never loads anything.
@@ -76,6 +96,8 @@ Future<HostedReader> openHostedReader(
   AlignmentMap? alignment,
   VoidCallback? onOpenSettings,
   bool justImportedWithoutAudio = false,
+  bool storeHoldsBook = false,
+  StoredBook Function(StoredBook book)? editBook,
   LibraryStore Function(LibraryStorage storage)? makeStore,
   Future<File?> Function({
     required String dialogTitle,
@@ -92,15 +114,7 @@ Future<HostedReader> openHostedReader(
   addTearDown(() => activeReaderSettings.value = const ReaderSettings());
 
   final directory = Directory.systemTemp.createTempSync('echoleaf-host-');
-  final storage = HostStorage(directory);
-  final store = makeStore?.call(storage) ?? LibraryStore(storage: storage);
-  final effectivePlayer = player ?? IdleHostPlayer();
-  addTearDown(() async {
-    if (player == null) await effectivePlayer.dispose();
-    store.dispose();
-    await deleteTempDirBestEffort(directory);
-  });
-  final book = StoredBook(
+  final plain = StoredBook(
     id: 'host-book',
     title: 'A Hosted Book',
     author: 'Test Author',
@@ -108,6 +122,20 @@ Future<HostedReader> openHostedReader(
     audioPath: audioPath,
     addedAt: DateTime.utc(2026),
   );
+  final seeded = editBook?.call(plain) ?? plain;
+  final storage = HostStorage(
+    directory,
+    books: storeHoldsBook ? [seeded] : const [],
+  );
+  final store = makeStore?.call(storage) ?? LibraryStore(storage: storage);
+  final effectivePlayer = player ?? IdleHostPlayer();
+  addTearDown(() async {
+    if (player == null) await effectivePlayer.dispose();
+    store.dispose();
+    await deleteTempDirBestEffort(directory);
+  });
+  if (storeHoldsBook) await tester.runAsync(store.load);
+  final book = storeHoldsBook ? store.bookById(seeded.id)! : seeded;
   final annotations = AnnotationStore(
     storage: storage,
     book: book,

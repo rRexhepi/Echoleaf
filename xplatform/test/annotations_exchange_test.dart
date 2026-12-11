@@ -881,24 +881,20 @@ void main() {
         _backupAnnotationsFixture,
         annotationStore: annStore,
       );
-      // Local progress is newer, yet annotations STILL merge!
-      expect(restored.progressOutcome, SyncProgressOutcome.keptLocalNewer);
+      // The fresh book is at its start, so the place is taken (brief 40
+      // C9: stamps no longer decide), and the annotations STILL merge!
+      expect(restored.decision, BackupPlaceDecision.take);
       expect(
         restored.annotationSummary,
         const AnnotationImportSummary(added: 4, alreadyHere: 0, unplaced: 0),
       );
       expect(annStore.items, hasLength(4));
 
-      // Notice shows restore + kept-local + annotation counts line (none replaces another).
-      final notice = formatSyncBackupRestoreNotice(
-        transcriptCacheFailed: restored.transcriptCacheFailed,
-        progressOutcome: restored.progressOutcome,
-        annotationSummary: restored.annotationSummary,
-      );
+      // Notice shows restore + place + annotation counts line (none replaces another).
       expect(
-        notice,
+        restored.notice,
         'Sync backup restored.\n'
-        'Kept your place on this device, it was newer\n'
+        '${backupTakeLine(restored.place!)}\n'
         'Added 4 highlights and notes',
       );
 
@@ -970,7 +966,6 @@ void main() {
       expect(
         formatSyncBackupRestoreNotice(
           transcriptCacheFailed: false,
-          progressOutcome: SyncProgressOutcome.none,
           alignmentError: caught.alignmentError,
           annotationSummary: caught.annotationSummary,
         ),

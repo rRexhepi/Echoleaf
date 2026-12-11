@@ -5,13 +5,16 @@ import 'package:just_audio/just_audio.dart' as ja;
 /// A reader player with no audio behind it. [durationKnown] decides whether
 /// the loaded file reports its duration; transport calls are recorded.
 class FakeReaderPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
-  FakeReaderPlayer({this.durationKnown = true});
+  FakeReaderPlayer({
+    this.durationKnown = true,
+    Duration duration = const Duration(minutes: 14),
+  }) : _duration = duration;
 
   bool durationKnown;
   bool _playing = false;
   bool _ready = false;
   Duration _position = Duration.zero;
-  final Duration _duration = const Duration(minutes: 14);
+  final Duration _duration;
   String? _currentPath;
   int toggles = 0;
   final List<double> seeks = [];

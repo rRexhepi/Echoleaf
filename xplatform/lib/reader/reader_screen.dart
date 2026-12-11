@@ -274,6 +274,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // (brief 40 C1, Apple's `ReaderChromeAutoHide`).
   bool _chromeShown = !ReaderScreen.debugOpenImmersive;
   bool _chromeAutoHidden = ReaderScreen.debugOpenImmersive;
+
+  // Brief 40 C9: while a sync restore decides the place, nothing turns the
+  // page to the narrated word (`restore-place.md` 4.4).
+  bool _restoreFollowHold = false;
   bool _controlsHintShowing = false;
   String get _chromeTapHint => _chromeShown ? 'hide controls' : 'show controls';
   ReadAlongMode? _readAlongModeOverride;
@@ -1341,6 +1345,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _rebuildTracker({required bool allowFollow}) {
+    // A sync restore holds follow until its place is decided (C9 4.4).
+    allowFollow = allowFollow && !_restoreFollowHold;
     final map = _alignment;
     _tracker =
         map == null ? null : ReadAlongTracker(map, segments: _book.segments);
@@ -1485,6 +1491,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           : (globalPage == anchor);
 
   void _maybeFollowHighlight(ReadAlongHighlight highlight) {
+    if (_restoreFollowHold) return;
     if (_scrollMode) {
       _maybeFollowHighlightInScroll(highlight);
       return;
@@ -1771,6 +1778,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   void _syncAnchorToSpokenWord({required bool collapsingSpread}) {
     final tracker = _tracker;
+    // While a sync restore decides, a reflow keeps the reading anchor.
+    if (_restoreFollowHold) return;
     if (!_isActiveAudioBook ||
         tracker == null ||
         _effectiveReadAlongMode == ReadAlongMode.off) {
@@ -2420,54 +2429,69 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }, retry: () => unawaited(_exportSyncBackup()));
   }
 
-  /// Imports a sync backup the user picks, or [file] again on Retry.
-  Future<void> _importSyncBackup([File? file]) {
+  /// Imports a sync backup the user picks, or [file] again on Retry, and
+  /// decides its reading place by brief 40 C9 (`restore-place.md`): take it
+  /// when this device shows the book's start, ask Go There or Stay Here when
+  /// it is on another page, otherwise keep this place.
+  Future<void> _importSyncBackup([File? file]) async {
     var picked = file;
-    return _performAudioAction('Could not import sync backup', () async {
+    var holdTaken = false;
+    ({SyncBackupPlace place, int revision})? question;
+    try {
+      await _performAudioAction('Could not import sync backup', () async {
         final picker = widget.pickFileOverride ?? pickAppFile;
         final file = picked ??= await picker(
           dialogTitle: 'Import sync backup',
           allowedExtensions: const ['json'],
         );
         if (file == null || !mounted) return;
+        // Preflight: hold follow, let the page settle, save this place, and
+        // note whether it is the start (section 2, step 1).
+        _restoreFollowHold = true;
+        holdTaken = true;
+        await _settleBeforeRestore();
+        if (!mounted) return;
+        await _persistProgress();
+        if (!mounted) return;
+        final snapshot = BackupPlaceSnapshot.of(
+          widget.store.latestBook(_book),
+          isStart: _readerShowsBookStart(),
+        );
         try {
           final restored = await widget.store.importSyncBackup(
             _book,
             file,
             attachedDurationSeconds: _readyAudioDurationSeconds,
             annotationStore: _annotations,
+            decidePlace: _decideBackupPlace,
+            startSnapshot: snapshot,
+            expectedProgressEpoch: _progressEpoch,
           );
           if (!mounted) return;
-          final progressApplied =
-              restored.progressOutcome == SyncProgressOutcome.applied ||
-              restored.progressOutcome == SyncProgressOutcome.appliedEarlier;
           setState(() {
             _book = restored.book;
             _alignment = restored.map;
           });
-          if (progressApplied) {
+          if (restored.placeCommit == BackupPlaceCommit.committed) {
             _applyRestoredProgress(restored.book);
             if (restored.restoredAudioSeconds != null) {
               await _syncRestoredAudioPosition(restored.book);
               if (!mounted) return;
             }
           }
-          _rebuildTracker(allowFollow: true);
-          _showAudioMessage(
-            formatSyncBackupRestoreNotice(
-              transcriptCacheFailed: restored.transcriptCacheFailed,
-              progressOutcome: restored.progressOutcome,
-              progressError: restored.progressError,
-              annotationSummary: restored.annotationSummary,
-              annotationError: restored.annotationError,
-            ),
-          );
+          _rebuildTracker(allowFollow: false);
+          _showAudioMessage(restored.notice);
+          if (restored.decision == BackupPlaceDecision.ask) {
+            question = (
+              place: restored.place!,
+              revision: restored.syncRevision,
+            );
+          }
         } on SyncBackupPartialImportException catch (partial) {
           if (!mounted) return;
           _showAudioMessage(
             formatSyncBackupRestoreNotice(
               transcriptCacheFailed: false,
-              progressOutcome: SyncProgressOutcome.none,
               alignmentError: partial.alignmentError,
               annotationSummary: partial.annotationSummary,
               annotationError: partial.annotationError,
@@ -2475,6 +2499,208 @@ class _ReaderScreenState extends State<ReaderScreen> {
           );
         }
       }, retry: () => unawaited(_importSyncBackup(picked)));
+      final ask = question;
+      if (ask != null && mounted) {
+        await _askBackupPlaceQuestion(ask.place, ask.revision);
+      }
+    } finally {
+      // Released after the decision, the question and any navigation; never
+      // turns a page by itself (section 4.4).
+      if (holdTaken && mounted) {
+        _restoreFollowHold = false;
+        _suspendFollow();
+      }
+    }
+  }
+
+  /// Whether a reader shows this book on screen: not unmounted, and not
+  /// under another route.
+  bool get _readerOnScreen =>
+      mounted && (ModalRoute.of(context)?.isCurrent ?? true);
+
+  /// Lets a page turn in flight land and pending pagination settle before a
+  /// restore measures the page (section 2, steps 1.2 and 4).
+  Future<void> _settleBeforeRestore() async {
+    for (var frame = 0; frame < 120 && mounted; frame++) {
+      final turning =
+          !_scrollMode &&
+          _pageController.hasClients &&
+          (_pageController.isTurning || _pageController.isUserInteracting);
+      final pending =
+          _pendingFollowTurn != null ||
+          (_useMeasuredPagination && _activeMetrics == null);
+      if (!turning && !pending) return;
+      await WidgetsBinding.instance.endOfFrame;
+    }
+  }
+
+  /// Section 4.1: the reader shows the book's first page, spread or screen,
+  /// and the audio is at its start (absent or exactly 0, saved and loaded).
+  bool _readerShowsBookStart() {
+    final text = _scrollMode
+        ? _scrollShowsBookStart()
+        : _totalPages == 0 ||
+              _alignSpreadPage(_globalIndex(_segmentIndex, _pageInChapter)) ==
+                  0;
+    if (!text) return false;
+    final saved = widget.store.latestBook(_book).currentAudioSeconds;
+    if (saved != null && saved != 0) return false;
+    final loaded =
+        _book.audioPath != null &&
+        _isActiveAudioBook &&
+        _player.isReady &&
+        _player.currentPath == _book.audioPath;
+    return !loaded || _player.position == Duration.zero;
+  }
+
+  /// Decides the backup's place from the reader as it is now (section 4),
+  /// or null when the reader no longer shows the book (section 4.3).
+  Future<BackupPlaceDecision?> _decideBackupPlace(SyncBackupPlace place) async {
+    if (!_readerOnScreen) return null;
+    // The published map can reload the page: settle again first.
+    await _settleBeforeRestore();
+    if (!_readerOnScreen) return null;
+    if (_readerShowsBookStart()) return BackupPlaceDecision.take;
+    return _backupPlaceShowing(place)
+        ? BackupPlaceDecision.keep
+        : BackupPlaceDecision.ask;
+  }
+
+  /// Section 4.2: whether the backup's word is on the page, spread or
+  /// screen showing here, in the current layout.
+  bool _backupPlaceShowing(SyncBackupPlace place) {
+    if (_scrollMode) return _scrollShowsBackupWord(place);
+    if (_totalPages == 0) return true;
+    // Capture the leaves before measuring: measuring can move global pages.
+    final anchor = _displayedPageAnchor();
+    final leaves = <({int seg, int page})>{
+      for (final global in [anchor, if (_spreadMode) anchor + 1])
+        if (global >= 0 &&
+            global < _totalPages &&
+            _isGlobalPageVisible(global, anchor: anchor))
+          _locationForGlobalPage(global),
+    };
+    final shown = _locationForGlobalPage(anchor);
+    final pages = _ensureSegmentMeasured(place.segmentIndex);
+    final target = (
+      seg: place.segmentIndex,
+      page: pageIndexForWord(pages, place.wordInSegment),
+    );
+    // Keep the same page on screen if measuring moved global indexes.
+    final nowAnchor = _alignSpreadPage(_globalIndex(shown.seg, shown.page));
+    if (nowAnchor != anchor) {
+      setState(() => _pageController.resetToPageSilently(nowAnchor));
+    }
+    return leaves.contains(target);
+  }
+
+  /// The question for a backup on another page. Escape, Back or a tap
+  /// outside answer Stay Here; a removed book or a changed sync dismisses
+  /// it as Stay Here (sections 6.1 and 7).
+  Future<void> _askBackupPlaceQuestion(SyncBackupPlace place, int revision) async {
+    if (!_readerOnScreen) return;
+    final palette = resolveCurrentReaderPalette(context);
+    final colors = readerColorsFromPalette(palette);
+    final question = backupAskQuestion(
+      place,
+      percentOfWord(_anchorGlobalWordIndex(), place.totalWords),
+    );
+    BuildContext? dialogContext;
+    var dismissed = false;
+    void dismissIfStale() {
+      final stale =
+          widget.store.bookById(place.bookId) == null ||
+          widget.store.syncRevisionFor(place.bookId) != revision;
+      final open = dialogContext;
+      if (!stale || dismissed || open == null || !open.mounted) return;
+      dismissed = true;
+      Navigator.of(open).pop(false);
+    }
+
+    widget.store.addListener(dismissIfStale);
+    final bool? goThere;
+    try {
+      goThere = await showAppDialog<bool>(
+        context: context,
+        maxWidth: kAppActionSheetMaxWidth,
+        builder: (dialog) {
+          dialogContext = dialog;
+          return Theme(
+            data: buildReaderThemeData(
+              palette,
+              platform: Theme.of(context).platform,
+            ),
+            child: AlertDialog(
+              key: const ValueKey<String>('reader_backup_place_question'),
+              backgroundColor: colors.canvas,
+              surfaceTintColor: Colors.transparent,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(color: colors.hairline),
+              ),
+              content: Text(
+                question,
+                style: TextStyle(color: colors.ink, fontSize: 16),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialog).pop(false),
+                  child: Text(
+                    'Stay Here',
+                    style: TextStyle(color: colors.inkSoft),
+                  ),
+                ),
+                TextButton(
+                  autofocus: true,
+                  onPressed: () => Navigator.of(dialog).pop(true),
+                  child: Text(
+                    'Go There',
+                    style: TextStyle(color: colors.accent),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+    } finally {
+      widget.store.removeListener(dismissIfStale);
+    }
+    if (goThere != true || !mounted) return;
+    await _goToBackupPlace(place, revision);
+  }
+
+  /// Go There: commits the backup's place as it was in the backup, then
+  /// moves the reader and a loaded player (section 6).
+  Future<void> _goToBackupPlace(SyncBackupPlace place, int revision) async {
+    if (!mounted || _book.id != place.bookId) return;
+    setState(() => _audioOperationInProgress = true);
+    try {
+      final result = await widget.store.applyBackupPlace(
+        _book,
+        place,
+        syncRevision: revision,
+        expectedProgressEpoch: _progressEpoch,
+        stillValid: (_) => mounted && _book.id == place.bookId,
+      );
+      if (!mounted) return;
+      switch (result.commit) {
+        case BackupPlaceCommit.committed:
+          _applyRestoredProgress(result.book!);
+          if (place.audioSeconds != null) {
+            await _syncRestoredAudioPosition(result.book!);
+          }
+        case BackupPlaceCommit.failed:
+          _showAudioMessage(syncPlaceFailureLine(result.error ?? ''));
+        case BackupPlaceCommit.stale:
+        case BackupPlaceCommit.notRun:
+          break;
+      }
+    } on FormatException catch (busy) {
+      if (mounted) _showAudioMessage(busy.message);
+    } finally {
+      if (mounted) setState(() => _audioOperationInProgress = false);
+    }
   }
 
   Future<String?> _exportAnnotations() async {

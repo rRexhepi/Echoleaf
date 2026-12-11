@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_service.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
-import 'package:ink_and_echo/annotations/annotation_exchange.dart';
 import 'package:ink_and_echo/annotations/annotation_store.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/curl_page_view.dart';
@@ -49,23 +48,14 @@ class _NoDurationStore extends LibraryStore {
   final List<String> importedPaths = [];
 
   @override
-  Future<
-    ({
-      StoredBook book,
-      AlignmentMap map,
-      bool transcriptCacheFailed,
-      SyncProgressOutcome progressOutcome,
-      double? restoredAudioSeconds,
-      String? progressError,
-      AnnotationImportSummary? annotationSummary,
-      String? annotationError,
-    })
-  >
-  importSyncBackup(
+  Future<SyncBackupImport> importSyncBackup(
     StoredBook book,
     File source, {
     double? attachedDurationSeconds,
     AnnotationStore? annotationStore,
+    BackupPlaceDecider? decidePlace,
+    BackupPlaceSnapshot? startSnapshot,
+    int? expectedProgressEpoch,
   }) async {
     importedPaths.add(source.path);
     throw const AudioDurationUnavailableException();

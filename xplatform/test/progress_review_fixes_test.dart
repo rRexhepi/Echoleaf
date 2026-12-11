@@ -641,11 +641,14 @@ void main() {
         player.seekCalls.clear();
 
         // Apple progress fixture has audioSeconds: null, wordIndex: 2, updatedAt: 13:15:00.123Z (newer than 12:00).
+        // The place is taken (as a reader at the start would) to check that a
+        // backup without an audio place leaves the playhead alone.
         final restored = await store.importSyncBackup(
           store.latestBook(book),
           _appleProgressFixture,
+          decidePlace: (_) async => BackupPlaceDecision.take,
         );
-        expect(restored.progressOutcome, SyncProgressOutcome.applied);
+        expect(restored.placeCommit, BackupPlaceCommit.committed);
         expect(restored.book.currentGlobalWordIndex, 2);
         // Local audio place MUST remain 2.5s, NOT wiped to null!
         expect(restored.book.currentAudioSeconds, closeTo(2.5, 0.01));
@@ -779,7 +782,8 @@ void main() {
           store.bookById('mtime')!,
           _androidProgressFixture,
         );
-        expect(olderImport.progressOutcome, SyncProgressOutcome.keptLocalNewer);
+        // Brief 40 C9: no reader and not at the start keeps this place.
+        expect(olderImport.decision, BackupPlaceDecision.keep);
         expect(olderImport.book.currentSegmentIndex, 1);
         expect(olderImport.book.currentWordIndex, 2);
 
@@ -884,8 +888,9 @@ void main() {
         final restored = await store.importSyncBackup(
           store.latestBook(book),
           _androidProgressFixture,
+          decidePlace: (_) async => BackupPlaceDecision.take,
         );
-        expect(restored.progressOutcome, SyncProgressOutcome.applied);
+        expect(restored.placeCommit, BackupPlaceCommit.committed);
 
         // While the player is still sitting at 1.0s (seek not yet finished), a timer/hide persist fires!
         await coordinator.persistLoadedBookPosition(touchLastPlayedAt: true);
@@ -899,9 +904,10 @@ void main() {
         expect(player.position.inMilliseconds, 2250);
         final onDisk = (await storage.find('mid'))!;
         expect(onDisk.currentAudioSeconds, closeTo(2.25, 0.01));
+        // Stamped with the restore's own time (brief 40 C9, section 6.3).
         expect(
-          onDisk.progressUpdatedAt,
-          DateTime.utc(2026, 12, 7, 13, 15, 1, 456),
+          onDisk.progressUpdatedAt!.isAfter(DateTime.utc(2026, 12, 7, 13, 16)),
+          isTrue,
         );
       },
     );
@@ -1065,33 +1071,27 @@ void main() {
 
     test('sync backup restore notices match Apple exact strings and multiline format', () {
       expect(
-        formatSyncBackupRestoreNotice(
-          transcriptCacheFailed: false,
-          progressOutcome: SyncProgressOutcome.applied,
-        ),
+        formatSyncBackupRestoreNotice(transcriptCacheFailed: false),
         'Sync backup restored.',
       );
       expect(
-        formatSyncBackupRestoreNotice(
-          transcriptCacheFailed: true,
-          progressOutcome: SyncProgressOutcome.none,
-        ),
+        formatSyncBackupRestoreNotice(transcriptCacheFailed: true),
         'Sync restored. The transcript could not be cached.',
       );
       expect(
         formatSyncBackupRestoreNotice(
           transcriptCacheFailed: false,
-          progressOutcome: SyncProgressOutcome.keptLocalNewer,
+          takeLine: 'Restored your place: Chapter One, 15%.',
         ),
-        'Sync backup restored.\nKept your place on this device, it was newer',
+        'Sync backup restored.\nRestored your place: Chapter One, 15%.',
       );
       expect(
         formatSyncBackupRestoreNotice(
           transcriptCacheFailed: true,
-          progressOutcome: SyncProgressOutcome.appliedEarlier,
+          progressError: 'Disk full',
+          takeLine: 'Restored your place: 42%.',
         ),
-        'Sync restored. The transcript could not be cached.\n'
-        'A newer backup restored an earlier place',
+        'Sync restored. Reading progress could not be saved. Disk full',
       );
     });
   });
@@ -1180,6 +1180,7 @@ void main() {
         await store.importSyncBackup(
           store.latestBook(bookA),
           _androidProgressFixture,
+          decidePlace: (_) async => BackupPlaceDecision.take,
         );
 
         // Fail the switch to B and restore readiness on A, then syncRestoredPosition must still work!
@@ -1255,6 +1256,7 @@ void main() {
         await store.importSyncBackup(
           store.latestBook(book),
           _androidProgressFixture,
+          decidePlace: (_) async => BackupPlaceDecision.take,
         );
 
         loadGate.complete();
@@ -1349,9 +1351,12 @@ void main() {
           () => store.importSyncBackup(
             store.latestBook(book),
             _androidProgressFixture,
+            decidePlace: (_) async => BackupPlaceDecision.take,
           ),
         );
         await tester.pump();
+        // The restore stamps its own time (brief 40 C9, section 6.3).
+        final restoredStamp = store.latestBook(book).progressUpdatedAt;
 
         // Advance FakeAsync by 2s so ReaderScreen's periodic _persistProgress fires mid-seek!
         expect(coordinator.isRestoringPositionFor('l3'), isTrue);
@@ -1363,10 +1368,7 @@ void main() {
 
         // Restored audio 2.25s and its timestamp must NOT have been overwritten by 0.5s!
         expect(store.latestBook(book).currentAudioSeconds, closeTo(2.25, 0.01));
-        expect(
-          store.latestBook(book).progressUpdatedAt,
-          DateTime.utc(2026, 12, 7, 13, 15, 1, 456),
-        );
+        expect(store.latestBook(book).progressUpdatedAt, restoredStamp);
 
         seekGate.complete();
         await tester.runAsync(

@@ -666,22 +666,23 @@ void main() {
           opened,
           _appleProgressFixture,
         );
-        expect(restore.progressOutcome, SyncProgressOutcome.applied);
+        // Brief 40 C9: the book shows its start, so the place is taken and
+        // stamped with the commit time; a backup without an audio place
+        // leaves the saved audio alone.
+        expect(restore.decision, BackupPlaceDecision.take);
+        expect(restore.placeCommit, BackupPlaceCommit.committed);
         expect(restore.book.currentSegmentIndex, 0);
         expect(restore.book.currentWordIndex, 2);
         expect(restore.book.currentGlobalWordIndex, 2);
         expect(restore.book.totalWordCount, 6);
         expect(restore.book.displayPercent, 33);
-        expect(restore.book.currentAudioSeconds, isNull);
-        expect(
-          restore.book.progressUpdatedAt,
-          DateTime.utc(2026, 12, 7, 13, 15, 0, 123),
-        );
+        expect(restore.book.currentAudioSeconds, opened.currentAudioSeconds);
+        expect(restore.book.progressUpdatedAt, now);
 
         // Persisted to disk and survives reload.
         final reloaded = (await storage.find(book.id))!;
         expect(reloaded.currentGlobalWordIndex, 2);
-        expect(reloaded.currentAudioSeconds, isNull);
+        expect(reloaded.currentAudioSeconds, opened.currentAudioSeconds);
         expect(reloaded.displayPercent, 33);
 
         // Export and verify exact 4-key progress shape including explicit null audioSeconds.
@@ -700,28 +701,28 @@ void main() {
           {'wordIndex', 'audioSeconds', 'percent', 'updatedAt'},
         );
         expect(progressMap['wordIndex'], 2);
-        expect(progressMap['audioSeconds'], isNull);
         expect(progressMap['percent'], 33);
-        expect(progressMap['updatedAt'], '2026-12-07T13:15:00.123Z');
+        expect(progressMap['updatedAt'], '2026-12-07T18:00:00.000Z');
 
-        // Re-importing the exact same backup is idempotent (unchanged, not keptLocalNewer).
+        // Re-importing the same backup away from the start keeps the place.
         final second = await store.importSyncBackup(
           restore.book,
           _appleProgressFixture,
         );
-        expect(second.progressOutcome, SyncProgressOutcome.unchanged);
+        expect(second.decision, BackupPlaceDecision.keep);
+        expect(second.book.currentGlobalWordIndex, 2);
       },
     );
 
     test(
-      'newer Android fixture advances over Apple fixture even after later reopen/no-change saves, and older backup keeps newer local place',
+      'a backup elsewhere moves the place only by Go There, and an older one away from the start keeps it',
       () async {
         final book = await addBook();
         final appleRestore = await store.importSyncBackup(
           book,
           _appleProgressFixture,
         );
-        expect(appleRestore.progressOutcome, SyncProgressOutcome.applied);
+        expect(appleRestore.decision, BackupPlaceDecision.take);
 
         // Reopen much later and run a no-change save: must NOT bump progressUpdatedAt.
         await store.markBookOpened(
@@ -735,17 +736,24 @@ void main() {
           wordIndex: 2,
           now: DateTime.utc(2026, 12, 8, 9, 0, 2),
         );
-        expect(
-          store.latestBook(book).progressUpdatedAt,
-          DateTime.utc(2026, 12, 7, 13, 15, 0, 123),
-        );
+        expect(store.latestBook(book).progressUpdatedAt, now);
 
-        // Android fixture (13:15:01.456Z) is newer than 13:15:00.123Z -> applies word 4 & audio 2.25s.
-        final androidRestore = await store.importSyncBackup(
+        // The Android fixture's place is on another page: the reader asks,
+        // and Go There applies word 4 and audio 2.25 s.
+        final asked = await store.importSyncBackup(
           store.latestBook(book),
           _androidProgressFixture,
+          decidePlace: (_) async => BackupPlaceDecision.ask,
         );
-        expect(androidRestore.progressOutcome, SyncProgressOutcome.applied);
+        expect(asked.decision, BackupPlaceDecision.ask);
+        expect(asked.book.currentGlobalWordIndex, 2);
+        final goThere = await store.applyBackupPlace(
+          asked.book,
+          asked.place!,
+          syncRevision: asked.syncRevision,
+        );
+        expect(goThere.commit, BackupPlaceCommit.committed);
+        final androidRestore = (book: goThere.book!);
         expect(androidRestore.book.currentSegmentIndex, 1);
         expect(androidRestore.book.currentWordIndex, 1);
         expect(androidRestore.book.currentGlobalWordIndex, 4);
@@ -766,24 +774,21 @@ void main() {
         expect(decoded.progress!.wordIndex, 4);
         expect(decoded.progress!.audioSeconds, 2.25);
         expect(decoded.progress!.percent, 66);
-        expect(
-          decoded.progress!.updatedAt,
-          DateTime.utc(2026, 12, 7, 13, 15, 1, 456),
-        );
+        expect(decoded.progress!.updatedAt, now);
 
-        // Importing the older Apple fixture keeps local place and flags keptLocalNewer.
+        // Importing the Apple fixture away from the start keeps this place.
         final older = await store.importSyncBackup(
           androidRestore.book,
           _appleProgressFixture,
         );
-        expect(older.progressOutcome, SyncProgressOutcome.keptLocalNewer);
+        expect(older.decision, BackupPlaceDecision.keep);
         expect(older.book.currentGlobalWordIndex, 4);
         expect(older.book.currentAudioSeconds, 2.25);
       },
     );
 
     test(
-      'newer backup moving backwards applies and reports appliedEarlier so UI never moves silently',
+      'without a reader, a newer backup at an earlier place keeps this place: stamps do not decide',
       () async {
         final book = await addBook();
         await store.importSyncBackup(book, _androidProgressFixture);
@@ -807,11 +812,9 @@ void main() {
           store.latestBook(book),
           newerEarlierFile,
         );
-        expect(restored.progressOutcome, SyncProgressOutcome.appliedEarlier);
-        expect(restored.book.currentSegmentIndex, 0);
-        expect(restored.book.currentWordIndex, 1);
-        expect(restored.book.currentGlobalWordIndex, 1);
-        expect(restored.book.currentAudioSeconds, 0.5);
+        expect(restored.decision, BackupPlaceDecision.keep);
+        expect(restored.book.currentGlobalWordIndex, 4);
+        expect(restored.book.currentAudioSeconds, 2.25);
       },
     );
 
@@ -830,10 +833,7 @@ void main() {
           store.latestBook(book),
           _androidProgressFixture,
         );
-        expect(
-          restored.progressOutcome,
-          SyncProgressOutcome.skippedBookMismatch,
-        );
+        expect(restored.decision, BackupPlaceDecision.none);
         expect(
           restored.map.words.map((w) => w.segmentId),
           contains('new-chapter-1'),
@@ -858,7 +858,7 @@ void main() {
         store.latestBook(book),
         _legacyFixture,
       );
-      expect(restored.progressOutcome, SyncProgressOutcome.none);
+      expect(restored.decision, BackupPlaceDecision.none);
       expect(restored.book.currentSegmentIndex, 1);
       expect(restored.book.currentWordIndex, 1);
       expect(restored.book.currentAudioSeconds, 2.0);
@@ -874,7 +874,7 @@ void main() {
           book,
           _androidProgressFixture,
         );
-        expect(restored.progressOutcome, SyncProgressOutcome.applied);
+        expect(restored.placeCommit, BackupPlaceCommit.committed);
         expect(store.progressEpochFor(book.id), greaterThan(staleEpoch));
 
         // Stale reader save & stale audio playhead save must both be dropped.
@@ -899,10 +899,8 @@ void main() {
         expect(current.currentWordIndex, 1);
         expect(current.currentGlobalWordIndex, 4);
         expect(current.currentAudioSeconds, 2.25);
-        expect(
-          current.progressUpdatedAt,
-          DateTime.utc(2026, 12, 7, 13, 15, 1, 456),
-        );
+        // Stamped with the restore's own time (brief 40 C9, section 6.3).
+        expect(current.progressUpdatedAt, now);
       },
     );
 
@@ -1003,9 +1001,10 @@ void main() {
           () => store.importSyncBackup(
             store.latestBook(book),
             _androidProgressFixture,
+            decidePlace: (_) async => BackupPlaceDecision.take,
           ),
         );
-        expect(restored!.progressOutcome, SyncProgressOutcome.applied);
+        expect(restored!.placeCommit, BackupPlaceCommit.committed);
         await tester.pump();
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 50)),
