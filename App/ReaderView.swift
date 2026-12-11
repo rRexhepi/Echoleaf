@@ -682,6 +682,9 @@ struct ReaderView: View {
     func toggleReaderChrome() {
         guard !readerPresentationActive else { return }
         iosChromeHidden.toggle()
+        #if targetEnvironment(macCatalyst)
+        if iosChromeHidden { opensTypographyWhenAnchorIsReady = false }
+        #endif
     }
 
     private func switchPageTurnMode() {
