@@ -253,6 +253,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _readAlongModeOverride ?? widget.readAlongMode;
 
   void _toggleReaderChrome() {
+    if (!_chromeShown) _refreshPageBookmarkLocators();
     setState(() => _chromeShown = !_chromeShown);
   }
 

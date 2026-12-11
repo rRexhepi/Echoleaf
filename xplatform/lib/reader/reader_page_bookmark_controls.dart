@@ -11,11 +11,15 @@ extension _ReaderPageBookmarks on _ReaderScreenState {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _pageBookmarkRefreshScheduled = false;
       if (!mounted || !_chromeShown) return;
-      final locators = _visibleBookmarkLocators();
-      if (!listEquals(locators, _pageBookmarkLocators.value)) {
-        _pageBookmarkLocators.value = locators;
-      }
+      _refreshPageBookmarkLocators();
     });
+  }
+
+  void _refreshPageBookmarkLocators() {
+    final locators = _visibleBookmarkLocators();
+    if (!listEquals(locators, _pageBookmarkLocators.value)) {
+      _pageBookmarkLocators.value = locators;
+    }
   }
 
   List<ReaderBookmarkLocator> _visibleBookmarkLocators() {

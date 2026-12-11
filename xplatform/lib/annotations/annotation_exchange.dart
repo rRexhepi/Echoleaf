@@ -430,7 +430,7 @@ class SharedAnnotationFile {
     final rawAnnotations = decoded['annotations'];
     if (rawAnnotations is! List<dynamic>) {
       throw const FormatException(
-        'The selected file has no annotation list.',
+        'The selected file has no bookmarks, highlights or notes.',
       );
     }
     String? wordListSha256;

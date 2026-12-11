@@ -310,6 +310,33 @@ void main() {
   });
 
   testWidgets(
+    'reopening the bar shows the new page bookmark on the first frame',
+    (tester) async {
+      await _openReader(
+        tester,
+        segments: _chapters,
+        initialAnnotations: [_annotation('marked', 'second')],
+      );
+      final pager = find.byType(CurlPageView);
+      await _showChrome(tester, pager);
+      expect(find.byTooltip('Bookmark this page'), findsOneWidget);
+      final rect = tester.getRect(pager);
+      await tester.tapAt(Offset(rect.center.dx, rect.top + 2));
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderHeader), findsNothing);
+
+      final controller = tester.widget<CurlPageView>(pager).controller;
+      await controller.animateToPage(1, fromUser: true);
+      await tester.pumpAndSettle();
+      final hiddenRect = tester.getRect(pager);
+      await tester.tapAt(Offset(hiddenRect.center.dx, hiddenRect.top + 2));
+      await tester.pump();
+      expect(find.byTooltip('Remove bookmark'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
     'spread bar removes every counted bookmark, including duplicates',
     (tester) async {
       final annotations = await _openReader(
@@ -394,4 +421,59 @@ void main() {
     expect(annotations.items.map((mark) => mark.paragraphIndex), [0, 1]);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+    'a note crossing the viewport top does not count as its paragraph',
+    (tester) async {
+      final note = List.filled(
+        105,
+        'A long note about this passage.',
+      ).join(' ');
+      await _openReader(
+        tester,
+        segments: [_chapters.first],
+        initialAnnotations: [
+          _annotation('marked', 'first'),
+          Annotation(
+            id: 'long-note',
+            segmentId: 'first',
+            paragraphIndex: 0,
+            kind: AnnotationKind.note,
+            note: note,
+            quote: _firstParagraph,
+            createdAt: DateTime.utc(2026),
+          ),
+        ],
+        settings: const ReaderSettings(scroll: true),
+      );
+      final viewport = find.byType(CustomScrollView);
+      await _showChrome(tester, viewport);
+      expect(find.byTooltip('Remove bookmark'), findsOneWidget);
+
+      final scrollable = find
+          .descendant(of: viewport, matching: find.byType(Scrollable))
+          .first;
+      final position = tester.state<ScrollableState>(scrollable).position;
+      final noteText = find.text(note);
+      final viewportTop = tester.getTopLeft(viewport).dy;
+      position.jumpTo(
+        position.pixels + tester.getTopLeft(noteText).dy - viewportTop + 40,
+      );
+      await tester.pumpAndSettle();
+
+      final paragraph = find.descendant(
+        of: viewport,
+        matching: find.byType(SelectableText),
+      );
+      expect(tester.getBottomLeft(paragraph).dy, lessThan(viewportTop));
+      expect(tester.getTopLeft(noteText).dy, lessThan(viewportTop));
+      expect(tester.getBottomLeft(noteText).dy, greaterThan(viewportTop));
+      expect(find.byTooltip('Bookmark this page'), findsOneWidget);
+      expect(
+        tester.widget<ReaderHeader>(find.byType(ReaderHeader)).onPageBookmark,
+        isNull,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

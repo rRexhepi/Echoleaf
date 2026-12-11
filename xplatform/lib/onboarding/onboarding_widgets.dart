@@ -46,7 +46,8 @@ const List<OnboardingSlide> kOnboardingSlides = [
     kicker: 'Local first',
     title: 'Your library stays on this device',
     body:
-        'Echoleaf processes your books and transcribes audiobooks on this device.',
+        'Echoleaf processes your books and transcribes audiobooks on this device. '
+        'Nothing leaves this device unless you share it.',
     icon: Icons.shield_outlined,
   ),
   OnboardingSlide(

@@ -216,7 +216,7 @@ void main() {
           isA<FormatException>().having(
             (e) => e.message,
             'message',
-            'The selected file has no annotation list.',
+            'The selected file has no bookmarks, highlights or notes.',
           ),
         ),
       );
