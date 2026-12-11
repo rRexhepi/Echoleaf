@@ -183,7 +183,7 @@ struct ParagraphRow: View {
         #endif
     }
 
-    private func paragraphMenu() -> UIMenu {
+    func paragraphMenu() -> UIMenu {
         var items: [UIMenuElement] = []
         if hasAudio {
             items.append(UIAction(
@@ -226,7 +226,7 @@ struct ParagraphRow: View {
 
     /// The paragraph menu's items in its order, then the reader-level
     /// toggle, which is not a menu item.
-    private func accessibilityActions() -> [UIAccessibilityCustomAction] {
+    func accessibilityActions() -> [UIAccessibilityCustomAction] {
         var actions: [UIAccessibilityCustomAction] = []
         if hasAudio && seekEnabled {
             actions.append(UIAccessibilityCustomAction(name: "Play from Here") { _ in
