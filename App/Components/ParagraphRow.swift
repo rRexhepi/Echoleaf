@@ -222,8 +222,13 @@ struct ParagraphRow: View {
         return UIMenu(children: items)
     }
 
+    /// The paragraph menu's items in its order, Copy Paragraph last. The
+    /// reader-level toggle is not a menu item, so it leads instead.
     private func accessibilityActions() -> [UIAccessibilityCustomAction] {
-        var actions: [UIAccessibilityCustomAction] = []
+        var actions = [UIAccessibilityCustomAction(name: "Show or Hide Reader Controls") { _ in
+            onToggleChrome()
+            return true
+        }]
         if hasAudio && seekEnabled {
             actions.append(UIAccessibilityCustomAction(name: "Play from Here") { _ in
                 onPlayFromWord(0)
@@ -267,10 +272,6 @@ struct ParagraphRow: View {
                 return true
             })
         }
-        actions.append(UIAccessibilityCustomAction(name: "Show or Hide Reader Controls") { _ in
-            onToggleChrome()
-            return true
-        })
         actions.append(UIAccessibilityCustomAction(name: "Copy Paragraph") { _ in
             UIPasteboard.general.string = text
             return true
