@@ -192,6 +192,12 @@ final class ReaderLayoutTests: XCTestCase {
     func testDuoCurlsInBothDirections() throws {
         defer { app.terminate() }
         let readingPage = try launchDuoSpread()
+        // The controls show on open and the first turn hides them. Hide them
+        // first: the open player leaves the text it covers out of VoiceOver.
+        if app.buttons["Reader options"].exists {
+            readingPage.textViews.allElementsBoundByIndex.first(where: \.isHittable)?.tap()
+            XCTAssertTrue(app.buttons["Reader options"].waitForNonExistence(timeout: 5))
+        }
 
         func visibleText() -> [String] {
             readingPage.textViews.allElementsBoundByIndex.compactMap { $0.value as? String }
