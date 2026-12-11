@@ -175,12 +175,7 @@ final class SystemAlignmentContinuedScheduling: AlignmentContinuedScheduling {
         guard let bundleID = Bundle.main.bundleIdentifier else { return false }
         let identifier = "\(bundleID).alignment.\(UUID().uuidString)"
         let handler = Self.launchHandler(onStart: onStart, onExpire: onExpire)
-        // `@Sendable` keeps this closure off the main actor: the system runs
-        // it on its own queue.
-        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) {
-            @Sendable task in handler(task)
-        }
-        guard registered else { return false }
+        guard Self.register(identifier, handler: handler) else { return false }
         let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: title, subtitle: subtitle)
         // Queue rather than fail: the assertion covers the wait.
         request.strategy = .queue
@@ -200,6 +195,15 @@ final class SystemAlignmentContinuedScheduling: AlignmentContinuedScheduling {
             }
         }
         return true
+    }
+
+    /// Registered from a nonisolated context, so the closure handed to the
+    /// system cannot inherit the main actor: the system runs it on its own
+    /// queue, where a main-actor closure traps on a device.
+    nonisolated static func register(
+        _ identifier: String, handler: @escaping @Sendable (any AlignmentContinuedTaskHandle) -> Void
+    ) -> Bool {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in handler(task) }
     }
 
     /// The system calls this on a background queue, so it must not be
