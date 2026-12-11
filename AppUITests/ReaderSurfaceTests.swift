@@ -45,6 +45,23 @@ final class ReaderSurfaceTests: XCTestCase {
         XCTAssertFalse(result.firstMatch.exists)
     }
 
+    /// While an alignment runs, the read-along menu keeps its Align entry,
+    /// dimmed like the reader options' one.
+    func testAlignStaysInTheReadAlongMenuDimmedWhileAligning() throws {
+        try launchReader(theme: "paper", seconds: 30)
+        try startAlignment()
+        app.buttons["alignment.background"].tap()
+        XCTAssertTrue(app.buttons["alignment.readerPill"].waitForExistence(timeout: 5))
+        showControls()
+        let readAlong = app.buttons["Read-along"]
+        XCTAssertTrue(readAlong.waitForExistence(timeout: 5))
+        readAlong.tap()
+        let align = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Re-align' OR label == 'Align audio'")).firstMatch
+        XCTAssertTrue(align.waitForExistence(timeout: 5))
+        XCTAssertFalse(align.isEnabled)
+        capture("read-along-align-dimmed")
+    }
+
     func testBookSurfacesUseMidnightSageAndCustomPaper() throws {
         for (theme, paper) in [("midnight", 0x14243E), ("sage", 0xE0EADB), ("custom", 0xD9D2F0)] {
             try launchReader(theme: theme, seconds: 60)
