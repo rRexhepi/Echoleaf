@@ -13,6 +13,51 @@ final class ReaderPageTurnAccessibilityTests: XCTestCase {
         #endif
     }
 
+    /// VoiceOver's three-finger swipes on the page turn it through the
+    /// pager's own flip, as an edge tap does, and then announce the page.
+    func testScrollingThePageTurnsItLikeAnEdgeTap() async throws {
+        var index = 2
+        var announcements = 0
+        let pager = PageCurlReaderContainer(
+            totalPages: 5, currentIndex: Binding(get: { index }, set: { index = $0 }), useSpread: false,
+            paperColor: .white, pageBuilder: { _ in AnyView(Color.white) }, fillerBuilder: { _ in AnyView(Color.white) },
+            flipController: .constant(nil), animationsEnabled: false
+        )
+        let coordinator = pager.makeCoordinator()
+        func readingPage(turns: Bool) throws -> NSObject {
+            let host = UIHostingController(rootView: Text("Every afternoon").frame(width: 200, height: 200)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Reading page")
+                .modifier(ReaderPageScrollAction(
+                    turn: turns ? { coordinator.flipPage(forward: $0) } : nil,
+                    announcement: {
+                        announcements += 1
+                        return "Page \(index + 1) of 5"
+                    }
+                )))
+            host.view.frame = CGRect(x: 0, y: 0, width: 200, height: 200)
+            host.view.layoutIfNeeded()
+            hosts.append(host)
+            return try XCTUnwrap(Self.nodes(in: host.view).first { $0.accessibilityLabel == "Reading page" })
+        }
+        let page = try readingPage(turns: true)
+        for (direction, expected) in [(UIAccessibilityScrollDirection.left, 3), (.right, 2), (.up, 3), (.down, 2), (.next, 3)] {
+            XCTAssertTrue(page.accessibilityScroll(direction))
+            XCTAssertEqual(index, expected, "after scrolling \(direction.rawValue)")
+        }
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(announcements, 5)
+
+        // Scrolling mode has no page turn: nothing moves or is said.
+        XCTAssertTrue(try readingPage(turns: false).accessibilityScroll(.left))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(index, 3)
+        XCTAssertEqual(announcements, 5)
+    }
+
+    private var hosts: [UIViewController] = []
+
     /// Switch Control and Voice Control reach the spread's turn strips as
     /// labelled buttons that turn the page.
     func testTurnStripsAreLabelledButtons() throws {

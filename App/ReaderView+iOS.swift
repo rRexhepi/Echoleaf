@@ -320,6 +320,25 @@ extension ReaderView {
         .accessibilityAction(.magicTap) {
             if !readerPresentationActive && canToggleReaderPlayback { audio.toggleReaderPlayback() }
         }
+        .modifier(ReaderPageScrollAction(
+            turn: paginated && !readerPresentationActive ? readerPageFlip(layout) : nil,
+            announcement: { readerPageAnnouncement }
+        ))
+    }
+
+    /// The turn an edge tap or a key makes: the spread's own controller
+    /// while the adaptive spread shows.
+    private func readerPageFlip(_ layout: ReaderViewport) -> ((Bool) -> Bool)? {
+        readerUsesAdaptivePager && flatBoundariesUseSpread && layout.leaves != nil
+            ? iosSpreadFlipController
+            : iosFlipController
+    }
+
+    /// What VoiceOver says once its scroll has turned the page.
+    private var readerPageAnnouncement: String {
+        let segmentID = selectedSegmentID ?? currentSegment?.id ?? ""
+        let page = flatGlobalIndex(segmentID: segmentID, pageIdx: currentPageIndex) + 1
+        return "Page \(page) of \(max(flatTotalPages, 1))"
     }
 
     @ViewBuilder
@@ -577,7 +596,7 @@ extension ReaderView {
     @ViewBuilder
     private func spreadTurnStrip(_ strip: CGRect, forward: Bool) -> some View {
         // VoiceOver still stopped on the strip, hidden or not, as an
-        // unlabelled "Actions available"; it turns pages its own way.
+        // unlabelled "Actions available"; it turns pages by its scroll action.
         if !strip.isEmpty && !voiceOverEnabled {
             // The inset sits below the rail and outside UIKit's live curl.
             ReaderSpreadTurnStrip(forward: forward) { _ = iosSpreadFlipController?($0) }
@@ -703,9 +722,7 @@ extension ReaderView {
     /// which scrolls the page in scrolling mode.
     private func readerKeyboardShortcuts(_ layout: ReaderViewport) -> some View {
         let commands = commandLayout(for: layout)
-        let flip = readerUsesAdaptivePager && flatBoundariesUseSpread && layout.leaves != nil
-            ? iosSpreadFlipController
-            : iosFlipController
+        let flip = readerPageFlip(layout)
         return Group {
             ForEach(
                 [KeyEquivalent.leftArrow, .rightArrow, .upArrow, .downArrow, .pageUp, .pageDown], id: \.character
@@ -1195,6 +1212,30 @@ struct ReaderCurlContentVersion: Equatable {
     let leaves: ReaderLeaves?
     let singleLeaf: CGRect?
     let pairing: ReaderPagePairing
+}
+
+/// VoiceOver's three-finger swipes turn the page the way an edge tap does,
+/// then say which page shows: left or up for the next page, right or down
+/// for the previous one. Without a turn (scrolling mode) it does nothing.
+/// Hosted tests call the scroll; a real three-finger swipe is a device check.
+struct ReaderPageScrollAction: ViewModifier {
+    let turn: ((_ forward: Bool) -> Bool)?
+    let announcement: () -> String
+
+    func body(content: Content) -> some View {
+        content.accessibilityScrollAction { edge in
+            guard let turn, turn(Self.turnsForward(edge)) else { return }
+            // Read the place once the turn has moved it.
+            DispatchQueue.main.async {
+                UIAccessibility.post(notification: .pageScrolled, argument: announcement())
+            }
+        }
+    }
+
+    /// UIKit's left and next scrolls arrive as the leading edge, up as the top.
+    static func turnsForward(_ edge: Edge) -> Bool {
+        edge == .leading || edge == .top
+    }
 }
 
 /// A margin beside a clipped spread that turns the page on a tap or a
