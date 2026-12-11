@@ -1,0 +1,336 @@
+// Brief 40 C2 and C3: the paragraph menu's order and labels, and the
+// paragraph Bookmark as a toggle.
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ink_and_echo/alignment/alignment_types.dart';
+import 'package:ink_and_echo/annotations/annotation_types.dart';
+import 'package:ink_and_echo/reader/reader_screen.dart';
+
+import 'reader_test_support.dart';
+import 'support/reader_host.dart';
+
+const _text = 'Every afternoon the children played in the garden.';
+
+Annotation _mark(
+  String id,
+  AnnotationKind kind, {
+  String? note,
+  int paragraphIndex = 0,
+  String segmentId = 'seg-1',
+  String quote = _text,
+}) => Annotation(
+  id: id,
+  segmentId: segmentId,
+  paragraphIndex: paragraphIndex,
+  kind: kind,
+  quote: quote,
+  note: note,
+  createdAt: DateTime.utc(2026),
+);
+
+Widget _harness(ReaderParagraphRowTestHarness child) => MaterialApp(
+  home: Scaffold(
+    body: Align(
+      alignment: Alignment.topLeft,
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: SizedBox(width: 340, child: child),
+      ),
+    ),
+  ),
+);
+
+Future<void> _openMenu(WidgetTester tester) async {
+  await tester.longPress(find.byType(SelectableText));
+  await tester.pumpAndSettle();
+}
+
+/// The menu rows' labels from top to bottom.
+List<String> _menuLabels(WidgetTester tester, List<String> candidates) {
+  final shown = [
+    for (final label in candidates)
+      if (find.text(label).evaluate().isNotEmpty) label,
+  ];
+  shown.sort(
+    (a, b) => tester
+        .getTopLeft(find.text(a))
+        .dy
+        .compareTo(tester.getTopLeft(find.text(b)).dy),
+  );
+  return shown;
+}
+
+const _allLabels = [
+  'Play from Here',
+  'Play from Here (Align Audio First)',
+  'Highlight',
+  'Remove Highlight',
+  'Add Note…',
+  'Bookmark',
+  'Remove Bookmark',
+  'Note: A thought',
+  'View',
+  'Delete',
+  'Copy Paragraph',
+];
+
+void main() {
+  group('C2 paragraph menu order', () {
+    testWidgets('with an aligned audiobook: Play, Highlight, Add Note…, '
+        'Bookmark, Copy Paragraph', (tester) async {
+      final actions = <String>[];
+      await tester.pumpWidget(
+        _harness(
+          ReaderParagraphRowTestHarness(
+            text: _text,
+            wordCount: 8,
+            onAction: (type, {color, id}) => actions.add(type),
+          ),
+        ),
+      );
+      await _openMenu(tester);
+      expect(_menuLabels(tester, _allLabels), [
+        'Play from Here',
+        'Highlight',
+        'Add Note…',
+        'Bookmark',
+        'Copy Paragraph',
+      ]);
+      // The colors live inside the one Highlight entry.
+      expect(find.bySemanticsLabel('Highlight sage'), findsNothing);
+      await tester.tap(find.text('Highlight'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel('Highlight sage'));
+      await tester.pumpAndSettle();
+      expect(actions, ['highlight']);
+    });
+
+    testWidgets('no Play from Here without an audiobook', (tester) async {
+      await tester.pumpWidget(
+        _harness(
+          const ReaderParagraphRowTestHarness(
+            text: _text,
+            wordCount: 8,
+            hasAudio: false,
+            hasAlignment: false,
+          ),
+        ),
+      );
+      await _openMenu(tester);
+      expect(_menuLabels(tester, _allLabels), [
+        'Highlight',
+        'Add Note…',
+        'Bookmark',
+        'Copy Paragraph',
+      ]);
+    });
+
+    testWidgets('with an audiobook but no sync, Play shows disabled', (
+      tester,
+    ) async {
+      final handle = tester.ensureSemantics();
+      final actions = <String>[];
+      await tester.pumpWidget(
+        _harness(
+          ReaderParagraphRowTestHarness(
+            text: _text,
+            wordCount: 8,
+            hasAlignment: false,
+            onAction: (type, {color, id}) => actions.add(type),
+          ),
+        ),
+      );
+      await _openMenu(tester);
+      const label = 'Play from Here (Align Audio First)';
+      expect(_menuLabels(tester, _allLabels).first, label);
+      expect(
+        tester.getSemantics(find.bySemanticsLabel(label)),
+        isNot(matchesSemantics(isEnabled: true, hasEnabledState: true)),
+      );
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      expect(actions, ['playNeedsAlign']);
+      handle.dispose();
+    });
+
+    testWidgets('a highlighted, bookmarked, annotated paragraph keeps one '
+        'Highlight slot, then notes, Copy Paragraph last', (tester) async {
+      final actions = <String>[];
+      await tester.pumpWidget(
+        _harness(
+          ReaderParagraphRowTestHarness(
+            text: _text,
+            wordCount: 8,
+            existingAnnotations: [
+              _mark('hl', AnnotationKind.highlight),
+              _mark('bm', AnnotationKind.bookmark),
+              _mark('nt', AnnotationKind.note, note: 'A thought'),
+            ],
+            onAction: (type, {color, id}) =>
+                actions.add(id == null ? type : '$type:$id'),
+          ),
+        ),
+      );
+      await _openMenu(tester);
+      expect(_menuLabels(tester, _allLabels), [
+        'Play from Here',
+        'Highlight',
+        'Add Note…',
+        'Remove Bookmark',
+        'Note: A thought',
+        'Copy Paragraph',
+      ]);
+
+      await tester.tap(find.text('Highlight'));
+      await tester.pumpAndSettle();
+      expect(_menuLabels(tester, _allLabels), [
+        'Play from Here',
+        'Highlight',
+        'Remove Highlight',
+        'Add Note…',
+        'Remove Bookmark',
+        'Note: A thought',
+        'Copy Paragraph',
+      ]);
+
+      await tester.tap(find.text('Note: A thought'));
+      await tester.pumpAndSettle();
+      expect(
+        _menuLabels(tester, _allLabels).sublist(3),
+        ['Remove Bookmark', 'Note: A thought', 'View', 'Delete', 'Copy Paragraph'],
+      );
+      await tester.tap(find.text('View'));
+      await tester.pumpAndSettle();
+      expect(actions, ['viewNote:nt']);
+    });
+
+    testWidgets('screen-reader actions follow the menu order', (tester) async {
+      final handle = tester.ensureSemantics();
+      await tester.pumpWidget(
+        _harness(
+          ReaderParagraphRowTestHarness(
+            text: _text,
+            wordCount: 8,
+            wholeHighlight: _mark('hl', AnnotationKind.highlight),
+            existingAnnotations: [
+              _mark('hl', AnnotationKind.highlight),
+              _mark('bm', AnnotationKind.bookmark),
+              _mark('nt', AnnotationKind.note, note: 'A thought'),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      SemanticsNode? row;
+      void visit(SemanticsNode node) {
+        final ids = node.getSemanticsData().customSemanticsActionIds;
+        if (ids != null && ids.isNotEmpty) row ??= node;
+        node.visitChildren((child) {
+          visit(child);
+          return true;
+        });
+      }
+
+      visit(
+        tester.binding.renderViews.first.owner!.semanticsOwner!
+            .rootSemanticsNode!,
+      );
+      final labels = [
+        for (final id in row!.getSemanticsData().customSemanticsActionIds!)
+          CustomSemanticsAction.getAction(id)!.label,
+      ];
+      expect(labels, [
+        'Paragraph actions',
+        'Select text',
+        'Play from Here',
+        'Highlight Sage',
+        'Highlight Rose',
+        'Highlight Slate',
+        'Highlight Plum',
+        'Remove Highlight',
+        'Add Note…',
+        'Remove Bookmark',
+        'View Note: A thought',
+        'Delete Note: A thought',
+        'Copy Paragraph',
+      ]);
+      handle.dispose();
+    });
+  });
+
+  group('C3 paragraph Bookmark toggle', () {
+    setUpAll(loadReaderTestFonts);
+
+    const segments = [
+      TextSegment(
+        id: 'seg-1',
+        title: 'Chapter 1',
+        text: '$_text\n\nThe second paragraph stays.',
+      ),
+    ];
+
+    testWidgets('Remove Bookmark drops every bookmark on the paragraph, '
+        'duplicates included, and nothing else', (tester) async {
+      final hosted = await openHostedReader(
+        tester,
+        segments: segments,
+        initialAnnotations: [
+          _mark('bm-a', AnnotationKind.bookmark),
+          _mark('bm-b', AnnotationKind.bookmark),
+          _mark(
+            'bm-other',
+            AnnotationKind.bookmark,
+            paragraphIndex: 1,
+            quote: 'The second paragraph stays.',
+          ),
+          _mark('nt', AnnotationKind.note, note: 'Keep me'),
+        ],
+      );
+      await tester.longPress(find.byType(SelectableText).first);
+      await tester.pumpAndSettle();
+      expect(find.text('Remove Bookmark'), findsOneWidget);
+      expect(find.text('Bookmark'), findsNothing);
+
+      await tester.tap(find.text('Remove Bookmark'));
+      await tester.pumpAndSettle();
+      expect(
+        hosted.annotations.items.map((a) => a.id),
+        unorderedEquals(['bm-other', 'nt']),
+      );
+
+      await tester.longPress(find.byType(SelectableText).first);
+      await tester.pumpAndSettle();
+      expect(find.text('Bookmark'), findsOneWidget);
+      expect(find.text('Remove Bookmark'), findsNothing);
+      await tester.tap(find.text('Bookmark'));
+      await tester.pumpAndSettle();
+      expect(
+        hosted.annotations.items
+            .where((a) => a.kind == AnnotationKind.bookmark)
+            .map((a) => a.paragraphIndex),
+        unorderedEquals([0, 1]),
+      );
+    });
+
+    testWidgets('a highlight color picked on a highlighted paragraph changes '
+        'its color instead of adding a second highlight', (tester) async {
+      final hosted = await openHostedReader(
+        tester,
+        segments: segments,
+        initialAnnotations: [_mark('hl', AnnotationKind.highlight)],
+      );
+      await tester.longPress(find.byType(SelectableText).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Highlight'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel('Highlight plum'));
+      await tester.pumpAndSettle();
+      final highlights = hosted.annotations.items
+          .where((a) => a.kind == AnnotationKind.highlight)
+          .toList();
+      expect(highlights.single.id, 'hl');
+      expect(highlights.single.color, HighlightColor.plum);
+    });
+  });
+}

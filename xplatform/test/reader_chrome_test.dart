@@ -988,10 +988,10 @@ void main() {
       final paragraphs = _makeBook().segments.first.text.split('\n\n');
       final actionIds = {
         for (final label in [
-          'Play from here',
+          'Play from Here (Align Audio First)',
           'Highlight',
-          'Add note',
-          'Copy',
+          'Add Note…',
+          'Copy Paragraph',
           'Bookmark',
           'Paragraph actions',
           'Select text',

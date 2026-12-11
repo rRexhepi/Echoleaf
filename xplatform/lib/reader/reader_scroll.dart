@@ -1021,6 +1021,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         segmentParagraphs: rawParagraphs,
         readAlongController: _readAlongController,
         onSelectionActiveChanged: _onSelectionActiveChanged,
+        hasAudio: _book.audioPath != null,
         hasAlignment: _alignment != null,
         defaultHighlightColor: widget.defaultHighlightColor,
         isContinuationStart: false,

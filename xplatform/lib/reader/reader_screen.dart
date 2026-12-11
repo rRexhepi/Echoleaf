@@ -2790,6 +2790,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       action = await _showSelectionMenu(
         context: context,
         anchor: globalPos,
+        hasAudio: _book.audioPath != null,
         hasAlignment: _alignment != null,
         defaultHighlightColor: widget.defaultHighlightColor,
         palette: palette,
@@ -2827,8 +2828,30 @@ class _ReaderScreenState extends State<ReaderScreen> {
             : item.text;
 
     final id = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+    // The paragraph's annotations as its menu resolved them, legacy
+    // paragraph-index recovery included.
+    List<Annotation> onParagraph() => _annotationsForChunkMenu(
+          _annotations,
+          segId,
+          sourceParagraphIndex,
+          item.chunkCharOffset,
+          item.text.length,
+          paragraphs,
+        );
     switch (action.type) {
       case _ParaActionType.highlight:
+        // Picking a color in the Highlight submenu of a highlighted paragraph
+        // changes its color, as Apple's menu does.
+        final whole = onParagraph().where(
+          (a) => a.kind == AnnotationKind.highlight && !a.isRange,
+        );
+        if (whole.isNotEmpty) {
+          await _annotations.updateColor(
+            whole.first.id,
+            action.color ?? widget.defaultHighlightColor,
+          );
+          break;
+        }
         await _annotations.add(Annotation(
           id: id,
           segmentId: segId,
@@ -2883,6 +2906,31 @@ class _ReaderScreenState extends State<ReaderScreen> {
         if (action.annotationId != null) {
           await _annotations.remove(action.annotationId!);
         }
+      case _ParaActionType.removeBookmarks:
+        // Every bookmark on the paragraph, duplicates included (C3).
+        final ids = {
+          for (final a in onParagraph())
+            if (a.kind == AnnotationKind.bookmark) a.id,
+        };
+        await _annotations.removeWhere((a) => ids.contains(a.id));
+      case _ParaActionType.viewNote:
+        final noteId = action.annotationId;
+        final existing = _annotations.items
+            .where((a) => a.id == noteId && a.kind == AnnotationKind.note);
+        if (noteId == null || existing.isEmpty || !mounted) return;
+        String? edited;
+        _paragraphMenuOpen = true;
+        try {
+          edited = await _promptForNote(initial: existing.first.note);
+        } finally {
+          _paragraphMenuOpen = false;
+        }
+        if (edited == null ||
+            edited.isEmpty ||
+            edited == existing.first.note) {
+          return;
+        }
+        await _annotations.updateNote(noteId, edited);
     }
     if (!mounted) return;
     setState(() {});
@@ -2956,6 +3004,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       case _ParaActionType.play:
       case _ParaActionType.playNeedsAlign:
       case _ParaActionType.remove:
+      case _ParaActionType.removeBookmarks:
+      case _ParaActionType.viewNote:
         break;
     }
     if (!mounted) return;
@@ -4203,6 +4253,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
             segmentParagraphs: _paragraphsForSegment(seg),
             readAlongController: _readAlongController,
             onSelectionActiveChanged: _onSelectionActiveChanged,
+            hasAudio: _book.audioPath != null,
             hasAlignment: _alignment != null,
             defaultHighlightColor: widget.defaultHighlightColor,
             onParagraphLongPress: (item, globalPos) =>

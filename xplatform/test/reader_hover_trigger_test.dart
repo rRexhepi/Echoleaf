@@ -448,8 +448,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Highlight'), findsOneWidget);
-      expect(find.text('Add note'), findsOneWidget);
-      expect(find.text('Copy'), findsOneWidget);
+      expect(find.text('Add Note…'), findsOneWidget);
+      expect(find.text('Copy Paragraph'), findsOneWidget);
       expect(find.text('Bookmark'), findsOneWidget);
 
       // Dismiss menu and move pointer away -> ⋯ hides cleanly.

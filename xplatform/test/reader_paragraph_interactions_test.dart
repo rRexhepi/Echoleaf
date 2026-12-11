@@ -733,13 +733,13 @@ void main() {
         await tester.tap(find.byIcon(Icons.more_horiz));
         await tester.pumpAndSettle();
 
-        expect(find.text('Play from here'), findsOneWidget);
+        expect(find.text('Play from Here'), findsOneWidget);
         expect(find.text('Highlight'), findsOneWidget);
-        expect(find.text('Add note'), findsOneWidget);
-        expect(find.text('Copy'), findsOneWidget);
+        expect(find.text('Add Note…'), findsOneWidget);
+        expect(find.text('Copy Paragraph'), findsOneWidget);
         expect(find.text('Bookmark'), findsOneWidget);
 
-        await tester.tap(find.text('Play from here'));
+        await tester.tap(find.text('Play from Here'));
         await tester.pumpAndSettle();
         expect(actions, ['play']);
 
@@ -805,11 +805,12 @@ void main() {
         await mouse.up();
         await tester.pumpAndSettle();
 
-        expect(find.text('Play from here'), findsOneWidget);
-        expect(find.text('Remove bookmark'), findsOneWidget);
+        expect(find.text('Play from Here'), findsOneWidget);
+        expect(find.text('Remove Bookmark'), findsOneWidget);
+        expect(find.text('Bookmark'), findsNothing);
 
         // Copy strips soft hyphens and synthetic indent.
-        await tester.tap(find.text('Copy'));
+        await tester.tap(find.text('Copy Paragraph'));
         await tester.pumpAndSettle();
         expect(copied, source);
         expect(copied!.contains(kSoftHyphenChar), isFalse);
@@ -820,9 +821,9 @@ void main() {
         await mouse.down(center);
         await mouse.up();
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Remove bookmark'));
+        await tester.tap(find.text('Remove Bookmark'));
         await tester.pumpAndSettle();
-        expect(actions, ['copy', 'remove:bm-1']);
+        expect(actions, ['copy', 'removeBookmarks']);
       },
     );
 
@@ -879,18 +880,23 @@ void main() {
               extentOffset: dSpan.end,
             ),
           ),
-          SelectionChangedCause.longPress,
+          SelectionChangedCause.drag,
         );
         editableState.showToolbar();
         await tester.pumpAndSettle();
 
-        // Selection menu shows swatches + Play from here + Highlight + Add note + Copy + Bookmark.
-        expect(find.text('Play from here'), findsOneWidget);
+        // A dragged selection gets the range menu: Highlight, Add Note…, Copy.
+        expect(find.text('Play from Here'), findsNothing);
         expect(find.text('Highlight'), findsOneWidget);
-        expect(find.text('Add note'), findsOneWidget);
+        expect(find.text('Add Note…'), findsOneWidget);
         expect(find.text('Copy'), findsOneWidget);
+        expect(find.text('Copy Paragraph'), findsNothing);
+        expect(find.text('Bookmark'), findsNothing);
 
-        // Tap the sage swatch -> highlights exact clean source range [4, 16)!
+        // Open Highlight, tap the sage swatch -> highlights exact clean
+        // source range [4, 16)!
+        await tester.tap(find.text('Highlight'));
+        await tester.pumpAndSettle();
         await tester.tap(find.bySemanticsLabel('Highlight sage'));
         await tester.pumpAndSettle();
 
@@ -922,19 +928,20 @@ void main() {
           await tester.pump();
 
           // Long-press on the text on Android -> SelectableText selects the word
-          // and opens our Echoleaf menu with Play from here / Highlight / Add note / Copy.
+          // and opens our Echoleaf paragraph menu: Play from Here / Highlight /
+          // Add Note… / Bookmark / Copy Paragraph.
           await tester.longPress(find.byType(SelectableText));
           await tester.pumpAndSettle();
 
           final editable =
               tester.state<EditableTextState>(find.byType(EditableText));
           expect(editable.textEditingValue.selection.isCollapsed, isFalse);
-          expect(find.text('Play from here'), findsOneWidget);
+          expect(find.text('Play from Here'), findsOneWidget);
           expect(find.text('Highlight'), findsOneWidget);
-          expect(find.text('Add note'), findsOneWidget);
-          expect(find.text('Copy'), findsOneWidget);
+          expect(find.text('Add Note…'), findsOneWidget);
+          expect(find.text('Copy Paragraph'), findsOneWidget);
 
-          await tester.tap(find.text('Play from here'));
+          await tester.tap(find.text('Play from Here'));
           await tester.pumpAndSettle();
           expect(actions, ['play']);
         } finally {
@@ -1094,23 +1101,22 @@ void main() {
               byLabel[action!.label!] = id;
             }
           }
-          expect(
-            byLabel.keys,
-            containsAll([
-              'Play from here',
-              'Highlight',
-              'Add note',
-              'Copy',
-              'Bookmark',
-              'Paragraph actions',
-            ]),
-          );
+          // The paragraph menu's order, Copy Paragraph last (C2).
+          expect(byLabel.keys.toList(), [
+            'Paragraph actions',
+            'Select text',
+            'Play from Here',
+            'Highlight',
+            'Add Note…',
+            'Bookmark',
+            'Copy Paragraph',
+          ]);
 
           final owner = semanticsOwner;
           owner.performAction(
             rowNode!.id,
             SemanticsAction.customAction,
-            byLabel['Play from here'],
+            byLabel['Play from Here'],
           );
           owner.performAction(
             rowNode!.id,
@@ -1120,12 +1126,12 @@ void main() {
           owner.performAction(
             rowNode!.id,
             SemanticsAction.customAction,
-            byLabel['Add note'],
+            byLabel['Add Note…'],
           );
           owner.performAction(
             rowNode!.id,
             SemanticsAction.customAction,
-            byLabel['Copy'],
+            byLabel['Copy Paragraph'],
           );
           await tester.pump();
 
@@ -1139,12 +1145,12 @@ void main() {
             byLabel['Paragraph actions'],
           );
           await tester.pumpAndSettle();
-          expect(find.text('Play from here'), findsOneWidget);
-          expect(find.bySemanticsLabel('Play from here'), findsOneWidget);
+          expect(find.text('Play from Here'), findsOneWidget);
+          expect(find.bySemanticsLabel('Play from Here'), findsOneWidget);
 
           await tester.sendKeyEvent(LogicalKeyboardKey.escape);
           await tester.pumpAndSettle();
-          expect(find.text('Play from here'), findsNothing);
+          expect(find.text('Play from Here'), findsNothing);
         } finally {
           semanticsHandle.dispose();
         }
@@ -1196,14 +1202,14 @@ void main() {
         // collapsed selection, yet selection card mounts and MUST hold follow).
         await tester.longPress(find.byType(SelectableText));
         await tester.pumpAndSettle();
-        expect(find.text('Play from here'), findsOneWidget);
+        expect(find.text('Play from Here'), findsOneWidget);
         expect(activeTokens, isNotEmpty);
 
         // Outside tap at (5, 5) dismisses the card, clears all hold tokens,
         // and consumes the tap so the underlying body never sees it.
         await tester.tapAt(const Offset(5, 5));
         await tester.pumpAndSettle();
-        expect(find.text('Play from here'), findsNothing);
+        expect(find.text('Play from Here'), findsNothing);
         expect(activeTokens, isEmpty);
         expect(bodyTaps, 0);
         expect(paragraphTaps, 0);
@@ -1224,13 +1230,13 @@ void main() {
 
         editable.showToolbar();
         await tester.pumpAndSettle();
-        expect(find.text('Play from here'), findsOneWidget);
+        expect(find.text('Play from Here'), findsOneWidget);
         expect(activeTokens.length, 2);
 
         // Escape dismisses the overlay card and releases hold tokens.
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
-        expect(find.text('Play from here'), findsNothing);
+        expect(find.text('Play from Here'), findsNothing);
         expect(activeTokens, isEmpty);
 
         // Subsequent normal tap on the paragraph fires onTap as expected.
@@ -1299,8 +1305,8 @@ void main() {
         await tester.longPress(find.byType(SelectableText));
         await tester.pumpAndSettle();
 
-        final playText = tester.widget<Text>(find.text('Play from here'));
-        final copyText = tester.widget<Text>(find.text('Copy'));
+        final playText = tester.widget<Text>(find.text('Play from Here'));
+        final copyText = tester.widget<Text>(find.text('Copy Paragraph'));
         expect(playText.style?.fontFamily, isNot(''));
         expect(playText.style?.fontFamily, isNot('Literata'));
         expect(playText.style?.fontSize, 15);

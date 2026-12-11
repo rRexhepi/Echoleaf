@@ -1857,7 +1857,7 @@ void main() {
         await tester.tap(actionsBtn);
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text('Add note'));
+        await tester.tap(find.text('Add Note…'));
         await tester.pumpAndSettle();
 
         final noteRect = tester.getRect(
@@ -2672,7 +2672,7 @@ void main() {
 
         await tester.tap(find.byTooltip('Paragraph actions'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Add note'));
+        await tester.tap(find.text('Add Note…'));
         await tester.pumpAndSettle();
 
         final noteDialogFinder = find.byKey(

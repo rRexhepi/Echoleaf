@@ -549,7 +549,7 @@ void main() {
         // The action menu for paragraph 0 still finds the bookmark.
         await tester.longPress(find.byType(SelectableText).first);
         await tester.pumpAndSettle();
-        expect(find.text('Remove bookmark'), findsOneWidget);
+        expect(find.text('Remove Bookmark'), findsOneWidget);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
 
@@ -1368,7 +1368,7 @@ void main() {
         // source paragraph's bookmark for removal!
         await tester.longPress(find.byType(SelectableText).first);
         await tester.pumpAndSettle();
-        expect(find.text('Remove bookmark'), findsOneWidget);
+        expect(find.text('Remove Bookmark'), findsOneWidget);
         await tester.tapAt(const Offset(5, 5));
         await tester.pumpAndSettle();
 
