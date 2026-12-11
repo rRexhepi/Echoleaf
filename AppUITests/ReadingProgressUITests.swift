@@ -50,17 +50,22 @@ final class ReadingProgressUITests: XCTestCase {
         XCTAssertTrue(controlsHint.waitForExistence(timeout: 5))
         openFirstChapter()
         XCTAssertTrue(app.otherElements["Reading page"].textViews.firstMatch.waitForExistence(timeout: 5))
+        // Let the jump's own scroll settle; it does not count as reading on.
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertTrue(options.exists)
         // Hold at the end of each drag so the scroll does not coast on.
         func drag(from start: CGFloat, to end: CGFloat) {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: start)).press(
                 forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: end)),
-                withVelocity: .slow, thenHoldForDuration: 0.4
+                withVelocity: .default, thenHoldForDuration: 0.4
             )
         }
-        drag(from: 0.62, to: 0.54)
+        // A drag scrolls further than the finger travels: keep this one short.
+        drag(from: 0.52, to: 0.50)
         XCTAssertTrue(options.exists)
         XCTAssertTrue(controlsHint.exists)
-        drag(from: 0.72, to: 0.36)
+        // Stay above the expanded player, whose scrubber takes drags.
+        drag(from: 0.58, to: 0.16)
         XCTAssertTrue(options.waitForNonExistence(timeout: 5))
         XCTAssertFalse(controlsHint.exists)
     }
