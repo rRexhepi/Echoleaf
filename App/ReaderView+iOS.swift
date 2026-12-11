@@ -157,11 +157,18 @@ extension ReaderView {
             iosPageContent(layout)
                 .readerFrame(in: layout.page)
             if let leaves = layout.leaves, layout.spine != nil, flatBoundariesUseSpread {
-                ReaderHingeRibbon(
-                    leaves: leaves,
-                    palette: readerPalette,
-                    revealTop: iosChromeHidden ? 0 : max(0, layout.title.maxY - layout.page.minY)
-                )
+                let adaptiveSinglePage = commandLayout(for: layout).adaptiveSinglePage
+                ReaderBookmarkState(
+                    annotationRevision: annotationRevision,
+                    resolvePage: { bookmarkPage(adaptiveSinglePage: adaptiveSinglePage) }
+                ) { page in
+                    ReaderHingeRibbon(
+                        leaves: leaves,
+                        palette: readerPalette,
+                        revealTop: iosChromeHidden ? 0 : max(0, layout.title.maxY - layout.page.minY),
+                        mark: ReaderHingeRibbon.mark(for: page, in: book.annotations)
+                    )
+                }
                 .readerFrame(in: layout.page)
             }
             if layout.usesRail && (!iosChromeHidden || (layout.expanded && layout.spine != nil)) {
@@ -792,7 +799,7 @@ extension ReaderView {
     /// The page rule: filled when any paragraph that starts on the visible
     /// page or spread is bookmarked.
     func isBookmarked(_ page: ReaderBookmarkPage?) -> Bool {
-        page.map { !$0.bookmarks(in: book.annotations).isEmpty } ?? false
+        ReaderHingeRibbon.mark(for: page, in: book.annotations).bookmarked
     }
 
     private func readerBookmarkButton(_ page: ReaderBookmarkPage?) -> some View {
