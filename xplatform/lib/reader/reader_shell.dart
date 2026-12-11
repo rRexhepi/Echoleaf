@@ -197,6 +197,9 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
   /// Receives what the header and audio controls cover.
   final ReaderOverlayInsets? overlayInsets;
 
+  /// The left leaf of a spread, where the hint goes.
+  final Rect? controlsHintLeaf;
+
   _ReaderPageSlotDelegate({
     required this.verticalFolds,
     required this.headerHeight,
@@ -204,6 +207,7 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
     required this.headerScrollRevision,
     required this.maxAudioBarHeight,
     this.overlayInsets,
+    this.controlsHintLeaf,
   }) : super(relayout: headerScrollRevision);
 
   FoldFreeSpan? _preferredFloatingPane(double maxWidth) {
@@ -381,8 +385,10 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
       final spans = verticalFolds.isEmpty
           ? const <FoldFreeSpan>[]
           : computeFoldFreeSpans(maxWidth, verticalFolds);
-      final spanStart = spans.isEmpty ? 0.0 : spans.first.start;
-      final spanWidth = spans.isEmpty ? maxWidth : spans.first.length;
+      final leaf = controlsHintLeaf;
+      final spanStart = leaf?.left ?? (spans.isEmpty ? 0.0 : spans.first.start);
+      final spanWidth =
+          leaf?.width ?? (spans.isEmpty ? maxWidth : spans.first.length);
       final hintSize = layoutChild(
         _ReaderPageSlotId.controlsHint,
         BoxConstraints(maxWidth: math.max(0.0, spanWidth - 32.0)),
@@ -403,6 +409,7 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
   bool shouldRelayout(covariant _ReaderPageSlotDelegate oldDelegate) =>
       oldDelegate.headerHeight != headerHeight ||
       oldDelegate.maxAudioBarHeight != maxAudioBarHeight ||
+      oldDelegate.controlsHintLeaf != controlsHintLeaf ||
       oldDelegate.header != header ||
       oldDelegate.headerScrollRevision != headerScrollRevision ||
       !listEquals(oldDelegate.verticalFolds, verticalFolds);
@@ -464,6 +471,10 @@ class ReaderShell extends StatelessWidget {
   /// The one-time "Tap the middle of the page…" hint (C1).
   final Widget? controlsHint;
 
+  /// The left leaf of a spread, in page coordinates: the hint sits on it,
+  /// as Apple's does.
+  final Rect? controlsHintLeaf;
+
   /// Receives what the overlaid header and audio controls cover.
   final ReaderOverlayInsets? overlayInsets;
   final Color? dividerColor;
@@ -490,6 +501,7 @@ class ReaderShell extends StatelessWidget {
     this.floatingAudio,
     this.floatingAudioReservation,
     this.controlsHint,
+    this.controlsHintLeaf,
     this.overlayInsets,
     this.dividerColor,
   });
@@ -675,6 +687,7 @@ class ReaderShell extends StatelessWidget {
                           headerScrollRevision: headerScrollRevision,
                           maxAudioBarHeight: maxAudioHeight,
                           overlayInsets: overlayInsets,
+                          controlsHintLeaf: controlsHintLeaf,
                         ),
                         // Paint order: the page first, the controls over it.
                         children: [
@@ -804,7 +817,9 @@ class _ReaderControlsHint extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final verb = isDesktop ? 'Click' : 'Tap';
+    final verb = isMobileTargetPlatform(Theme.of(context).platform)
+        ? 'Tap'
+        : 'Click';
     return Container(
       key: const ValueKey<String>('reader-controls-hint'),
       padding: const EdgeInsets.all(10),

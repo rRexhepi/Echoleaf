@@ -371,8 +371,78 @@ void main() {
     });
 
     testWidgets('opening on a saved page is not a turn', (tester) async {
-      await openHostedReader(tester, segments: _book(), wordsPerPage: 30);
+      await openHostedReader(
+        tester,
+        segments: _book(),
+        wordsPerPage: 30,
+        editBook: (book) => book.copyWith(
+          currentPageInChapter: 3,
+          currentWordIndex: 95,
+        ),
+      );
       await tester.pumpAndSettle();
+      expect(
+        tester.widget<CurlPageView>(find.byType(CurlPageView)).controller.page,
+        3,
+      );
+      expect(_controlsShow(), isTrue);
+    });
+
+    testWidgets('a follow scroll the reader makes does not count toward the '
+        'quarter screen', (tester) async {
+      final player = await _audioPlayer(tester);
+      final segments = _book(paragraphs: 80);
+      await openHostedReader(
+        tester,
+        segments: segments,
+        settings: const ReaderSettings(
+          twoPages: ReaderTwoPagesMode.never,
+          scroll: true,
+        ),
+        player: player,
+        audioPath: '/books/host/audiobook.m4a',
+        alignment: AlignmentMap(
+          createdAt: DateTime.utc(2026),
+          modelIdentifier: 'base.en',
+          words: const [
+            WordAnchor(
+              segmentId: 'one',
+              wordIndex: 200,
+              startSeconds: 100,
+              endSeconds: 102,
+              confidence: 1,
+            ),
+          ],
+          sentences: const [
+            SentenceAnchor(
+              segmentId: 'one',
+              sentenceIndex: 0,
+              startSeconds: 100,
+              endSeconds: 102,
+            ),
+          ],
+        ),
+      );
+      final target = find.byWidgetPredicate(
+        (widget) =>
+            widget is SelectableText &&
+            RegExp(r'Paragraph 10 holds').hasMatch(
+              widget.textSpan?.toPlainText() ?? '',
+            ),
+      );
+      final viewport = tester.getRect(find.byType(CustomScrollView));
+      expect(
+        target.evaluate().isEmpty ||
+            tester.getRect(target).top > viewport.bottom,
+        isTrue,
+        reason: 'the narrated paragraph starts below the screen',
+      );
+      await player.play();
+      player.tick(const Duration(milliseconds: 100500));
+      await tester.pumpAndSettle();
+      // Read-along scrolled the narrated paragraph into view: more than a
+      // quarter screen of the reader's own scrolling.
+      expect(tester.getRect(target).top, lessThan(viewport.bottom));
       expect(_controlsShow(), isTrue);
     });
 
@@ -449,10 +519,42 @@ void main() {
   });
 
   group('the one-time hint', () {
+    testWidgets('says Tap on a touch platform', (tester) async {
+      await openHostedReader(
+        tester,
+        segments: _book(),
+        wordsPerPage: 30,
+        platform: TargetPlatform.android,
+      );
+      expect(
+        find.text('Tap the middle of the page to show or hide the controls.'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('sits on the left leaf of a desktop spread', (tester) async {
+      await openHostedReader(
+        tester,
+        segments: _book(paragraphs: 40),
+        size: const Size(1400, 900),
+        settings: const ReaderSettings(twoPages: ReaderTwoPagesMode.always),
+        platform: TargetPlatform.linux,
+      );
+      final pager = find.byType(CurlPageView);
+      expect(tester.widget<CurlPageView>(pager).spread, isTrue);
+      final hint = tester.getRect(find.text(_hint));
+      expect(hint.right, lessThanOrEqualTo(tester.getRect(pager).center.dx));
+    });
+
     testWidgets('shows on the first open, as text a screen reader reads, and '
         'goes on the middle tap, never to return', (tester) async {
       final handle = tester.ensureSemantics();
-      await openHostedReader(tester, segments: _book(), wordsPerPage: 30);
+      await openHostedReader(
+        tester,
+        segments: _book(),
+        wordsPerPage: 30,
+        platform: TargetPlatform.linux,
+      );
       expect(find.text(_hint), findsOneWidget);
       expect(find.bySemanticsLabel(_hint), findsOneWidget);
       final prefs = await SharedPreferences.getInstance();
@@ -468,7 +570,12 @@ void main() {
     });
 
     testWidgets('goes on a page turn', (tester) async {
-      await openHostedReader(tester, segments: _book(), wordsPerPage: 30);
+      await openHostedReader(
+        tester,
+        segments: _book(),
+        wordsPerPage: 30,
+        platform: TargetPlatform.linux,
+      );
       expect(find.text(_hint), findsOneWidget);
       await tester
           .widget<CurlPageView>(find.byType(CurlPageView))

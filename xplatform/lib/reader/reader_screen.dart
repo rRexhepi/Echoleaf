@@ -4221,6 +4221,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
                             controlsHint: _controlsHintShowing
                                 ? _ReaderControlsHint(palette: palette)
                                 : null,
+                            controlsHintLeaf: _spreadMode
+                                ? _activeMetrics?.curlSpreadGeometry
+                                      ?.rectForSide(LeafSide.left, 0)
+                                : null,
                             floatingAudioReservation: reservesFloatingAudio
                                 ? _ReaderFloatingAudioReservation(
                                     includeSwitchBar: _coordinator != null,
