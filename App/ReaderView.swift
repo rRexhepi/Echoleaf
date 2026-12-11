@@ -88,8 +88,10 @@ struct ReaderView: View {
     /// Transient reader notice (e.g. tapping a not-yet-synced word during a
     /// running alignment). Auto-clears; rendered in the banner slot.
     @State var seekNotice: String?
-    @State private var alignmentPrompt: AlignmentConsent?
-    @State private var checkingAlignmentModel = false
+    @State var alignmentPrompt: AlignmentConsent?
+    /// Set while the audio is checked against cached transcripts before the
+    /// align question; the Align entries wait for it.
+    @State var checkingAlignmentModel = false
     @AppStorage(AppSettings.alignmentChoiceKey) private var alignmentChoice: AlignmentChoice = .normal
 
     @State var noteAnchor: ParagraphAnchor?
@@ -3027,7 +3029,8 @@ struct ReaderView: View {
             showSeekNotice(busy)
             return
         }
-        guard !checkingAlignmentModel else { return }
+        // One question at a time.
+        guard !checkingAlignmentModel, alignmentPrompt == nil else { return }
         let realign = alignmentMap != nil
         let audioURL = book.resolvedAudiobookURL
         checkingAlignmentModel = true
@@ -3187,10 +3190,13 @@ struct ReaderView: View {
         let minutes = max(1, Int((book.totalDurationSeconds / WhisperAligner.realtimeFactor / 60).rounded()))
         let choice = alignmentChoice
         let audioURL = book.resolvedAudiobookURL
+        guard !checkingAlignmentModel else { return }
+        checkingAlignmentModel = true
         Task { @MainActor in
             let needsDownload = await WhisperAligner.needsModelDownload(
                 for: choice, audioURL: audioURL, allowOtherTranscriptModels: true
             )
+            checkingAlignmentModel = false
             guard readerIsVisible, !alignment.isRunning, alignmentPrompt == nil else { return }
             alignmentPrompt = AlignmentConsent.afterAttach(
                 choice: choice, needsDownload: needsDownload, estimateMinutes: choice == .normal ? minutes : nil
@@ -3229,6 +3235,7 @@ extension ReaderView {
         }
         #endif
         let fileActionsDisabled = !alignment.canBeginBookFileOperation(for: book.id)
+        let alignDisabled = fileActionsDisabled || checkingAlignmentModel || alignmentPrompt != nil
         let backupDisabled = fileActionsDisabled || loadingSegments || loadError != nil
         let offersNormal = alignmentMap.map {
             AlignmentChoice.isFastModel(alignmentChoice.modelIdentifier) || AlignmentChoice.isFastModel($0.modelIdentifier)
@@ -3243,12 +3250,12 @@ extension ReaderView {
             }
             Label(title, systemImage: "waveform.path")
         }
-        .disabled(fileActionsDisabled)
+        .disabled(alignDisabled)
         if offersNormal && alignmentChoice != .normal {
             Button("Re-align with Normal", systemImage: "waveform.path") {
                 closeReaderOptions { requestAlignment(using: .normal) }
             }
-            .disabled(fileActionsDisabled)
+            .disabled(alignDisabled)
         }
         Button {
             closeReaderOptions { showAudioImporter = true }
