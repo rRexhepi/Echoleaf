@@ -746,6 +746,32 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertFalse(coordinator.isProgrammaticTurnInFlight)
     }
 
+    func testACurlPastTheLastSpreadLandsOnItsLeftPage() async {
+        var index = 4
+        let pager = PageCurlReaderContainer(
+            totalPages: 6, currentIndex: Binding(get: { index }, set: { index = $0 }), useSpread: true,
+            paperColor: .white, pageBuilder: { _ in AnyView(Color.white) }, fillerBuilder: { _ in AnyView(Color.white) },
+            flipController: .constant(nil)
+        )
+        let coordinator = pager.makeCoordinator()
+        let controller = UIPageViewController(
+            transitionStyle: .pageCurl, navigationOrientation: .horizontal,
+            options: [.spineLocation: NSNumber(value: UIPageViewController.SpineLocation.mid.rawValue)]
+        )
+        controller.isDoubleSided = true
+        let last = [testPage(4), testPage(5)]
+        controller.setViewControllers(last, direction: .forward, animated: false)
+        // A forward curl from the last spread lands on the fillers past the end.
+        coordinator.pageViewController(controller, willTransitionTo: [testPage(6), testPage(7)])
+        controller.setViewControllers([testPage(6), testPage(7)], direction: .forward, animated: false)
+        coordinator.pageViewController(
+            controller, didFinishAnimating: true, previousViewControllers: last, transitionCompleted: true
+        )
+        await nextMainQueueTurn()
+        XCTAssertEqual(index, 4, "The place stays on the last spread's left page")
+        XCTAssertEqual((controller.viewControllers?.first as? IndexedHostingController)?.pageIndex, 4)
+    }
+
     func testSizeTransitionReleasesADroppedTurnWithNoUpdateWaiting() {
         var index = 1
         let pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))
