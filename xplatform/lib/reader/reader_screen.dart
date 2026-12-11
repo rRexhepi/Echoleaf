@@ -3461,10 +3461,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (key == LogicalKeyboardKey.space &&
         !keyboard.isShiftPressed &&
         _book.audioPath != null) {
-      if (!repeat && _isActiveAudioBook && _player.isReady) {
-        unawaited(_player.togglePlay());
+      // Space does what the reader's play control does now: play this book's
+      // audiobook in place of another book's, or play and pause it. When
+      // that control is unavailable, Space turns the page.
+      if (_showSwitchToAudioBar) {
+        if (!repeat) unawaited(_activateThisBookAudio());
+        return KeyEventResult.handled;
       }
-      return KeyEventResult.handled;
+      if (_isActiveAudioBook && _player.isReady) {
+        if (!repeat) unawaited(_player.togglePlay());
+        return KeyEventResult.handled;
+      }
     }
     return null;
   }

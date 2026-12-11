@@ -1,10 +1,15 @@
 // Brief 40 C5: the Windows and Linux reader shortcuts.
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
+import 'package:ink_and_echo/audio/audio_coordinator.dart';
+import 'package:ink_and_echo/persistence/library_storage.dart';
+import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart';
 
@@ -131,6 +136,80 @@ void main() {
     expect(_onFirstPage(), isTrue);
   });
 
+  // Space does what the reader's play control does in that state, and turns
+  // the page where that control is unavailable.
+  testWidgets('Space turns the page while the audiobook is not ready', (
+    tester,
+  ) async {
+    final player = _StalledPlayer();
+    addTearDown(player.dispose);
+    await openHostedReader(
+      tester,
+      segments: _segments,
+      platform: TargetPlatform.linux,
+      wordsPerPage: 4,
+      player: player,
+      audioPath: '/books/host/audiobook.m4a',
+    );
+    expect(_onFirstPage(), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    expect(_onFirstPage(), isFalse);
+    expect(player.toggles, 0);
+  });
+
+  testWidgets("Space plays this book's audiobook in place of another book's", (
+    tester,
+  ) async {
+    // The coordinator disposes the player.
+    final player = FakeReaderPlayer();
+    late AudioCoordinator coordinator;
+    final hosted = await openHostedReader(
+      tester,
+      segments: _segments,
+      platform: TargetPlatform.linux,
+      wordsPerPage: 4,
+      player: player,
+      audioPath: '/books/host/audiobook.m4a',
+      storeHoldsBook: true,
+      makeStore: (storage) {
+        (storage as HostStorage).books.add(
+          StoredBook(
+            id: 'other-book',
+            title: 'Another Book',
+            author: 'Test Author',
+            segments: _segments,
+            audioPath: '/books/other/audiobook.m4a',
+            addedAt: DateTime.utc(2026),
+          ),
+        );
+        return LibraryStore(storage: storage);
+      },
+      makeCoordinator: (store, player) => coordinator = AudioCoordinator(
+        store: store,
+        player: player,
+        fileExists: (_) => true,
+      ),
+    );
+    await tester.runAsync(
+      () => coordinator.switchToBook(hosted.store.bookById('other-book')!),
+    );
+    await tester.pumpAndSettle();
+    expect(coordinator.isLoaded('other-book'), isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pumpAndSettle();
+    expect(coordinator.isLoaded(hosted.book.id), isTrue);
+    expect(player.currentPath, '/books/host/audiobook.m4a');
+    expect(player.isPlaying, isTrue);
+    expect(_onFirstPage(), isTrue);
+    // Stop the coordinator's timers before the test ends.
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    expect(player.isPlaying, isFalse);
+  });
+
   testWidgets('Space turns the page in a book without an audiobook', (
     tester,
   ) async {
@@ -205,4 +284,15 @@ void _afterSelectionTests() {
     await _ctrl(tester, LogicalKeyboardKey.keyB);
     expect(hosted.annotations.items.single.kind, AnnotationKind.bookmark);
   }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+}
+
+/// Its audiobook never finishes loading, so the play control stays off.
+class _StalledPlayer extends FakeReaderPlayer {
+  @override
+  Future<void> loadFile(
+    String path, {
+    String? bookId,
+    String? title,
+    String? author,
+  }) => Completer<void>().future;
 }

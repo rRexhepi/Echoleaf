@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/annotations/annotation_store.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
+import 'package:ink_and_echo/audio/audio_coordinator.dart';
 import 'package:ink_and_echo/audio/audio_player.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/page_turn_mode.dart';
@@ -113,6 +114,11 @@ Future<HostedReader> openHostedReader(
   })?
   pickFile,
   Widget Function(Widget reader)? wrap,
+  AudioCoordinator Function(
+    LibraryStore store,
+    InkAndEchoAudioPlayer player,
+  )?
+  makeCoordinator,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -143,6 +149,8 @@ Future<HostedReader> openHostedReader(
     await deleteTempDirBestEffort(directory);
   });
   if (storeHoldsBook) await tester.runAsync(store.load);
+  final coordinator = makeCoordinator?.call(store, effectivePlayer);
+  if (coordinator != null) addTearDown(coordinator.dispose);
   final book = storeHoldsBook ? store.bookById(seeded.id)! : seeded;
   final annotations = AnnotationStore(
     storage: storage,
@@ -168,6 +176,7 @@ Future<HostedReader> openHostedReader(
     pickFileOverride: pickFile,
     wordsPerPageOverride: wordsPerPage,
     pageTurnMode: turnMode,
+    audioCoordinator: coordinator,
   );
   await tester.pumpWidget(
     MaterialApp(
