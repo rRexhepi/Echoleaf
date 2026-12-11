@@ -320,22 +320,30 @@ extension ReaderView {
         .accessibilityAction(.magicTap) {
             if !readerPresentationActive && canToggleReaderPlayback { audio.toggleReaderPlayback() }
         }
-        .modifier(ReaderPageScrollAction(scroll: readerPageScroll(readerPageFlip(layout))))
+        .modifier(ReaderPageScrollAction(scroll: readerPageScroll(spread: readerTurnsBySpread(layout))))
     }
 
     /// The page turn an assistive technology's scroll makes, none while
-    /// scrolling or while a presentation covers the page.
-    private func readerPageScroll(_ flip: ((Bool) -> Bool)?) -> ReaderPageScroll? {
-        guard paginated, !readerPresentationActive, let flip else { return nil }
-        return ReaderPageScroll(turn: flip, announcement: { readerPageAnnouncement })
+    /// scrolling or while a presentation covers the page. The pager's turn
+    /// is looked up at swipe time: a page is built before its pager
+    /// publishes the turn, and outlives a pager that is built again.
+    private func readerPageScroll(spread: Bool) -> ReaderPageScroll? {
+        guard paginated else { return nil }
+        return .turning(
+            by: { readerPresentationActive ? nil : (spread ? iosSpreadFlipController : iosFlipController) },
+            announcement: { readerPageAnnouncement }
+        )
     }
 
-    /// The turn an edge tap or a key makes: the spread's own controller
-    /// while the adaptive spread shows.
-    private func readerPageFlip(_ layout: ReaderViewport) -> ((Bool) -> Bool)? {
+    /// Whether the spread's own controller turns the page: while the
+    /// adaptive spread shows.
+    private func readerTurnsBySpread(_ layout: ReaderViewport) -> Bool {
         readerUsesAdaptivePager && flatBoundariesUseSpread && layout.leaves != nil
-            ? iosSpreadFlipController
-            : iosFlipController
+    }
+
+    /// The turn an edge tap or a key makes.
+    private func readerPageFlip(_ layout: ReaderViewport) -> ((Bool) -> Bool)? {
+        readerTurnsBySpread(layout) ? iosSpreadFlipController : iosFlipController
     }
 
     /// What VoiceOver says once its scroll has turned the page.
@@ -663,15 +671,14 @@ extension ReaderView {
         let content = pageSurface(
             segment: segment, page: pages[mapping.pageIdx], pageIndex: mapping.pageIdx, playerCover: playerCover
         )
-        // A paragraph forwards a three-finger swipe to its own pager's turn.
-        let flip = paperSide == nil ? iosFlipController : iosSpreadFlipController
         return AnyView(
             Group {
                 if let contentFrame { content.clippedReaderFrame(in: contentFrame) }
                 else { content }
             }
             .background { paper }
-            .environment(\.readerPageScroll, readerPageScroll(flip))
+            // A paragraph forwards a three-finger swipe to its own pager's turn.
+            .environment(\.readerPageScroll, readerPageScroll(spread: paperSide != nil))
         )
     }
 
@@ -1231,6 +1238,13 @@ struct ReaderPageScroll {
     let turn: (_ forward: Bool) -> Bool
     let announcement: () -> String
     var announce: (String) -> Void = { UIAccessibility.post(notification: .pageScrolled, argument: $0) }
+
+    /// Looks up the turn when the scroll comes, not when the page is built.
+    static func turning(
+        by currentTurn: @escaping () -> ((Bool) -> Bool)?, announcement: @escaping () -> String
+    ) -> ReaderPageScroll {
+        ReaderPageScroll(turn: { currentTurn()?($0) ?? false }, announcement: announcement)
+    }
 
     func scroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
         guard let forward = Self.turnsForward(direction) else { return false }

@@ -129,6 +129,37 @@ final class ReaderParagraphScrollTests: XCTestCase {
         }
     }
 
+    /// The page shown on opening is built before its pager publishes the
+    /// turn, and a pager can be built again under the same page.
+    func testAParagraphFindsItsPagersTurnWhenTheScrollComes() {
+        func makePager(_ index: Binding<Int>) -> PageCurlReaderContainer.Coordinator {
+            PageCurlReaderContainer(
+                totalPages: 8, currentIndex: index, useSpread: false, paperColor: .white,
+                pageBuilder: { _ in AnyView(Color.white) }, fillerBuilder: { _ in AnyView(Color.white) },
+                flipController: .constant(nil), animationsEnabled: false
+            ).makeCoordinator()
+        }
+        var flip: ((Bool) -> Bool)?
+        let view = HighlightableTextView.InnerTextView()
+        var scroll = ReaderPageScroll.turning(by: { flip }, announcement: { "" })
+        scroll.announce = { _ in }
+        view.pageScroll = scroll
+        XCTAssertFalse(view.accessibilityScroll(.left), "No pager yet")
+
+        var first = 2
+        let pager = makePager(Binding(get: { first }, set: { first = $0 }))
+        flip = { pager.flipPage(forward: $0) }
+        XCTAssertTrue(view.accessibilityScroll(.left))
+        XCTAssertEqual(first, 3)
+
+        var second = 5
+        let rebuilt = makePager(Binding(get: { second }, set: { second = $0 }))
+        flip = { rebuilt.flipPage(forward: $0) }
+        XCTAssertTrue(view.accessibilityScroll(.right))
+        XCTAssertEqual(second, 4)
+        XCTAssertEqual(first, 3, "The old pager does not turn")
+    }
+
     func testAParagraphOutsideThePagerLeavesTheScrollToItsScrollView() {
         let view = HighlightableTextView.InnerTextView()
         view.isScrollEnabled = false
