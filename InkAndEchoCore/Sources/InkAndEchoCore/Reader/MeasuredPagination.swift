@@ -29,10 +29,14 @@ public struct MeasuredPageGeometry {
     /// that takes at most this much per gap (`PageContent.gapStretch`).
     /// `availableHeight` is then the level line every full page ends on.
     public let maxGapStretch: CGFloat
+    /// The room between two paragraphs on a page, by their indexes, when it
+    /// is not `paragraphSpacing` for every gap.
+    public let spacingBetween: ((_ previous: Int, _ next: Int) -> CGFloat)?
 
     public init(
         availableHeight: CGFloat, openingHeight: CGFloat = 0, paragraphSpacing: CGFloat,
-        oneLineHeads: Bool = false, keepLastLines: Bool = false, maxGapStretch: CGFloat = 0
+        oneLineHeads: Bool = false, keepLastLines: Bool = false, maxGapStretch: CGFloat = 0,
+        spacingBetween: ((_ previous: Int, _ next: Int) -> CGFloat)? = nil
     ) {
         self.availableHeight = availableHeight
         self.openingHeight = openingHeight
@@ -40,6 +44,7 @@ public struct MeasuredPageGeometry {
         self.oneLineHeads = oneLineHeads
         self.keepLastLines = keepLastLines
         self.maxGapStretch = maxGapStretch
+        self.spacingBetween = spacingBetween
     }
 }
 
@@ -120,7 +125,9 @@ public func paginateByMeasuredHeight(
         var start = 0
         while start < words.count {
             guard !shouldCancel() else { return [] }
-            let spacing = current.isEmpty ? 0 : geometry.paragraphSpacing
+            let spacing = current.last.map {
+                geometry.spacingBetween?($0.originalIndex, index) ?? geometry.paragraphSpacing
+            } ?? 0
             let opening = pages.isEmpty ? geometry.openingHeight : 0
             let available = geometry.availableHeight - opening - used - spacing
             let remaining = words.count - start
