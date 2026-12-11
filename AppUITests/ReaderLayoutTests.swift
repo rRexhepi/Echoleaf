@@ -7,8 +7,8 @@ final class ReaderLayoutTests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = false
-        // Never rotate under a running reader: its native page controller
-        // asserts when rotated mid-transition.
+        // Never rotate under a reader a failed test left open: a page
+        // controller holding no view controllers aborts when rotated.
         app.terminate()
         XCUIDevice.shared.orientation = .portrait
     }
