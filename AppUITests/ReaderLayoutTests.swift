@@ -246,6 +246,16 @@ final class ReaderLayoutTests: XCTestCase {
             let readingPage = try launchDuoSpread(size: size, openLastChapter: true)
             let footer = app.buttons["reader.progress"]
             XCTAssertTrue(footer.waitForExistence(timeout: 5))
+            // A spread needs 32 characters a line (`canUseReaderSpread`), so
+            // at 32 points the Duo shows one page; DuoSpreadTextBoxTests
+            // measures that size's spread.
+            let viewport = readingPage.frame
+            if readingPage.textViews.allElementsBoundByIndex.contains(where: { $0.frame.width > viewport.width / 2 }) {
+                print("C17 size \(size): one page, too narrow a line for a spread")
+                XCTAssertEqual(size, 32, "Only the largest size leaves too narrow a line for a spread")
+                app.terminate()
+                continue
+            }
             // With the controls showing, a backward edge tap lands on the rail.
             hideControls(readingPage)
             turnDuoSpread(toPercent: 90)
@@ -257,7 +267,7 @@ final class ReaderLayoutTests: XCTestCase {
                 + "smallest gap to the footer \(footerGap) pt, "
                 + "first lines \(plain.firstTops), \(footer.label)")
             capture("duo-spread-\(size)-capsule-hidden")
-            XCTAssertEqual(plain.bodyTops.max()! - plain.bodyTops.min()!, 0, accuracy: 0.5, "First lines stay level")
+            XCTAssertEqual((plain.bodyTops.max() ?? 0) - (plain.bodyTops.min() ?? 0), 0, accuracy: 0.5, "First lines stay level")
             // No page ends lower than a full one, whose last line leaves the
             // same space below as above (DuoSpreadTextBoxTests measures that
             // page); a page's own shortfall only adds space below. The iPad
