@@ -82,6 +82,7 @@ extension ReaderView {
         var page = seated ? crease?.first ?? pageBounds : pageBounds
         var leaves: ReaderLeaves?
         var rail = page
+        var railOnRight = false
         var expandedSidebar = expanded
         var singleLeaf: CGRect?
 
@@ -93,17 +94,21 @@ extension ReaderView {
             let wantSpread = readerWantsSpread(
                 automatic: bounds.width > bounds.height, leafWidth: candidate.narrowestWidth, hasSpine: true
             )
+            railOnRight = wantSpread && candidate.railOnRight
+            let panes = ReaderRailLayout.duoPanes(
+                left: left, right: right, railOnRight: railOnRight, creaseIsActive: division?.isActive == true
+            )
             if expanded || (!wantSpread && division?.isActive == true) {
-                page = right
-                rail = left
+                page = panes.reading
+                rail = panes.sidebar
                 expandedSidebar = true
             } else if wantSpread {
                 leaves = candidate
-                rail = candidate.railOnRight
+                rail = railOnRight
                     ? CGRect(x: pageBounds.maxX - readerRailWidth, y: left.minY,
                              width: readerRailWidth, height: left.height)
                     : left
-                if division?.isActive == true { singleLeaf = right }
+                singleLeaf = panes.pendingSpread
             }
         } else if !seated {
             let sidebar = expanded ? readerRailWidth + 1 + readerSidebarWidth : 0
@@ -122,12 +127,12 @@ extension ReaderView {
             }
         }
 
-        let rightLeaf = spine.map { leaves?.right ?? $0.right }
-        let rightX = rightLeaf?.minX ?? 0
-        let rightWidth = rightLeaf?.width ?? bounds.width
-        let footer = CGRect(x: rightX, y: pageBounds.maxY, width: max(1, rightWidth), height: 44)
+        let controlsLeaf = railOnRight && expandedSidebar ? page : spine.map { leaves?.right ?? $0.right }
+        let controlsX = controlsLeaf?.minX ?? 0
+        let controlsWidth = controlsLeaf?.width ?? bounds.width
+        let footer = CGRect(x: controlsX, y: pageBounds.maxY, width: max(1, controlsWidth), height: 44)
         let deckTop = dedicatedDeck?.minY ?? page.minY
-        let deck = CGRect(x: rightX, y: deckTop, width: rightWidth, height: max(1, footer.minY - deckTop))
+        let deck = CGRect(x: controlsX, y: deckTop, width: controlsWidth, height: max(1, footer.minY - deckTop))
         let titleY = dedicatedDeck?.minY ?? page.minY
         let title = CGRect(x: 0, y: titleY, width: bounds.width, height: readerTitleBarHeight)
         let display = ReaderDisplayArea(division: division, window: window, pageSize: page.size)
@@ -140,7 +145,7 @@ extension ReaderView {
         return ReaderViewport(
             page: page, rail: rail, title: title, deck: deck, footer: footer,
             leaves: leaves, spine: spine, singleLeaf: singleLeaf, display: display,
-            seated: seated, usesRail: railLayout.usesRail, canExpandRail: railLayout.canExpand,
+            seated: seated, usesRail: railLayout.usesRail, railOnRight: railOnRight, canExpandRail: railLayout.canExpand,
             expanded: expandedSidebar, sidebarExpanded: expanded,
             compactPanel: compactPanel && spine == nil, outerLandscape: outerLandscape || debugTent
         )
@@ -161,13 +166,13 @@ extension ReaderView {
             if layout.usesRail && (!iosChromeHidden || (layout.expanded && layout.spine != nil)) {
                 let top = iosChromeHidden ? 0 : readerTitleBarHeight
                 readerRail(canExpand: layout.canExpandRail, expanded: layout.expanded,
-                           onRight: layout.leaves?.railOnRight == true,
+                           onRight: layout.railOnRight,
                            sidebarWidth: layout.spine == nil ? readerSidebarWidth : layout.rail.width - readerRailWidth - 1)
                     .readerFrame(in: CGRect(
                         x: layout.rail.minX, y: layout.rail.minY + top,
                         width: layout.expanded ? layout.rail.width : readerRailWidth, height: max(1, layout.rail.height - top)
                     ))
-                    .accessibilitySortPriority(3)
+                    .accessibilitySortPriority(layout.railOnRight ? 1 : 3)
             }
             readerBottomOverlay(
                 canExpandRail: layout.canExpandRail, compactPanel: layout.compactPanel, seated: layout.seated,
@@ -282,7 +287,7 @@ extension ReaderView {
         #endif
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Reading page")
-        // Read the page after the left rail and before the controls below it.
+        // Read the page between the left and right rail priorities.
         .accessibilitySortPriority(2)
         .accessibilityAction(named: Text(iosChromeHidden ? "Show reader controls" : "Hide reader controls")) {
             toggleReaderChrome()
@@ -821,6 +826,11 @@ extension ReaderView {
 
     private func readerRail(canExpand: Bool, expanded: Bool, onRight: Bool, sidebarWidth: CGFloat) -> some View {
         HStack(spacing: 0) {
+            if expanded && onRight {
+                sidebarTabContent()
+                    .frame(width: max(1, sidebarWidth))
+                readerChromeRule.frame(width: 1)
+            }
             VStack(spacing: 4) {
                 ForEach(SidebarTab.allCases, id: \.self) { tab in
                     readerIconButton(readerRailIcon(for: tab), label: tab.rawValue.capitalized) {
@@ -835,7 +845,7 @@ extension ReaderView {
             }
             .frame(width: readerRailWidth)
             .padding(.top, 12)
-            if expanded {
+            if expanded && !onRight {
                 readerChromeRule.frame(width: 1)
                 sidebarTabContent()
                     .frame(width: max(1, sidebarWidth))
@@ -1069,6 +1079,7 @@ private struct ReaderViewport {
     let display: ReaderDisplayArea
     let seated: Bool
     let usesRail: Bool
+    let railOnRight: Bool
     let canExpandRail: Bool
     let expanded: Bool
     // The spine can also temporarily reserve a leaf for a rail while a spread settles.

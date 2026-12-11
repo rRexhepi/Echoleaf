@@ -271,6 +271,28 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(position?.placesPageOnRight, true)
     }
 
+    func testDuoUnfoldKeepsThePageOnTheRightWhenTheRailIsOnTheRight() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 871, height: 591)
+        let crease = ReaderDivision(frame: CGRect(x: 375, y: 0, width: 39, height: bounds.height))
+        let leaves = try XCTUnwrap(crease.split(bounds))
+        let spread = try XCTUnwrap(crease.spread(in: bounds, minimumGutter: 18, railWidth: 52))
+        XCTAssertTrue(spread.railOnRight)
+        let panes = ReaderRailLayout.duoPanes(
+            left: leaves.first, right: leaves.second, railOnRight: spread.railOnRight, creaseIsActive: crease.isActive
+        )
+        XCTAssertEqual(panes.reading, leaves.first)
+        let pendingPage = try XCTUnwrap(panes.pendingSpread)
+
+        var continuity = ReaderDuoContinuity()
+        let outer = duoSlot(window: CGSize(width: 466, height: 678), adaptiveSelected: true)
+        _ = continuity.observe(outer, spread: false, didRestoreProgress: true)
+        let inner = duoSlot(window: CGSize(width: 951, height: 669), size: bounds.size, division: crease, spread: true)
+        let unfold = try XCTUnwrap(continuity.observe(inner, spread: true, didRestoreProgress: true))
+        let position = try XCTUnwrap(resolve(unfold, in: &continuity))
+        XCTAssertTrue(position.placesPageOnRight)
+        XCTAssertEqual(pendingPage.minX, spread.right.minX)
+    }
+
     func testDuoRapidSlotsInvalidateOldPaginationAndPlaceTheUnfoldedAnchor() throws {
         var continuity = ReaderDuoContinuity()
         _ = try observe(.inner, in: &continuity, spread: true)

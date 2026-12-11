@@ -34,6 +34,27 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
         try runSweep(orientation: .landscapeLeft, player: .stacked, duoPose: "book", twoPages: "Never")
     }
 
+    func testDuoRightRailAndSidebarFollowThePage() throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("XCUIVoiceOverService needs iOS 27") }
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Uses an iPad to inject a Duo book posture")
+        try launchReader(orientation: .landscapeLeft, duoPose: "book")
+
+        let notes = app.buttons["Notes"]
+        XCTAssertTrue(notes.waitForExistence(timeout: 5))
+        let railCenter = notes.frame.midX
+        XCTAssertGreaterThan(railCenter, readerWindow.frame.midX)
+        try sweep(player: .stacked, sidebar: .right)
+
+        notes.tap()
+        let emptyNotes = app.staticTexts["No notes yet"]
+        XCTAssertTrue(emptyNotes.waitForExistence(timeout: 5))
+        XCTAssertEqual(notes.frame.midX, railCenter, accuracy: 1, "Expanding should keep the rail at the right edge")
+        XCTAssertGreaterThan(emptyNotes.frame.midX, readerWindow.frame.midX, "The sidebar should open on the right")
+        let readingPage = app.otherElements["Reading page"]
+        XCTAssertLessThanOrEqual(readingPage.frame.maxX, emptyNotes.frame.minX, "The page should stay beside the sidebar")
+        try sweep(player: .stacked, sidebar: .right)
+    }
+
     func testReadingSettingsPopoverRemainsAccessible() throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("XCUIVoiceOverService needs iOS 27") }
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Uses the anchored iPad popover")
@@ -58,6 +79,7 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
     }
 
     private enum Player { case stacked, compact, seated, floating }
+    private enum SidebarSide { case left, right }
 
     private func runSweep(
         orientation: UIDeviceOrientation, player: Player? = nil, duoPose: String? = nil, twoPages: String = "Auto"
@@ -67,7 +89,8 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
         if player == .floating { startAndPauseAudio() }
         // In landscape, ordinary phones use compact controls, while iPad
         // and the Duo's inner display can fit the stacked panel.
-        try sweep(player: player ?? (readerWindow.frame.height < 520 ? .compact : .stacked), expectSidebar: duoPose == "book")
+        try sweep(player: player ?? (readerWindow.frame.height < 520 ? .compact : .stacked),
+                  sidebar: duoPose == "book" ? .left : nil)
     }
 
     private func startAndPauseAudio() {
@@ -81,7 +104,7 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
     }
 
     @available(iOS 27.0, *)
-    private func sweep(player: Player, expectSidebar: Bool) throws {
+    private func sweep(player: Player, sidebar: SidebarSide?) throws {
         let voiceOver = XCUIDevice.shared.voiceOverService
         try voiceOver.enable()
         defer { try? voiceOver.disable() }
@@ -148,9 +171,13 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
                 XCTAssertLessThan(max(library, readerOptions), pageStart, "The header precedes the page:\n\(order)")
             }
         }
-        if expectSidebar {
+        if sidebar == .left {
             XCTAssertLessThan(try index(of: "Notes Button"), pageStart,
                               "The left sidebar precedes the right page:\n\(order)")
+        }
+        if sidebar == .right {
+            XCTAssertLessThan(lastText, try index(of: "Bookmarks Button"),
+                              "Page text precedes the right rail:\n\(order)")
         }
         if player == .floating {
             XCTAssertLessThan(scrubber, try index(of: "Show audio controls"), order)
