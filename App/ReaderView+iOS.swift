@@ -192,7 +192,7 @@ extension ReaderView {
                 .readerFrame(in: layout.title)
                 .accessibilitySortPriority(layout.seated ? 1 : 4)
             }
-            if showsReaderControlsHint {
+            if chromeAutoHide.showsHint {
                 Text(readerRunsOnMac
                      ? "Click the middle of the page to show or hide the controls."
                      : "Tap the middle of the page to show or hide the controls.")

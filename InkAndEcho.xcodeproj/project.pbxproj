@@ -27,6 +27,7 @@
 		36061CC08D76F4EAF210B6E8 /* ReaderCustomThemeSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40AE811C56F6735842903C0A /* ReaderCustomThemeSheet.swift */; };
 		37D32D2A1B0F8D0752DD265F /* SleepCountdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 190D30238D13A274AE403ABC /* SleepCountdown.swift */; };
 		3819950BC9147A812B831006 /* HighlightableTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA3F84C246400BD4A5B153EE /* HighlightableTextView.swift */; };
+		38960A68EF32D9B208E0BA6F /* ReaderChromeAutoHideTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9368ADC7217511D3846B8B93 /* ReaderChromeAutoHideTests.swift */; };
 		3A1FF30C8AD38E3CAB35D3A4 /* CarPlayPlaybackRateControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53B17BB5A284FAC2C8463628 /* CarPlayPlaybackRateControl.swift */; };
 		3C5EB4F99563550BDED0C703 /* ReaderCustomTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F3160E684FE4CAB9E5395B8 /* ReaderCustomTheme.swift */; };
 		3C91E5F913894EF92F3E3CD6 /* DuoCoverPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBB3338674C7C704BC2F1C2B /* DuoCoverPolicy.swift */; };
@@ -68,6 +69,7 @@
 		92397F78C3543D47FD8E186A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F7928B5D999DB81270C9E98F /* Assets.xcassets */; };
 		92EBF80FE468BD4FD05B72AA /* BackupPlaceRestoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C0ABA8D53A96676B81D7DE8 /* BackupPlaceRestoreTests.swift */; };
 		93573C47248F26682938C2A8 /* sync-backup.inkecho-sync.json in Resources */ = {isa = PBXBuildFile; fileRef = EA9BFEF133C2DD0E68812846 /* sync-backup.inkecho-sync.json */; };
+		948F6D3A545534EC71C04D7A /* ReaderChromeAutoHide.swift in Sources */ = {isa = PBXBuildFile; fileRef = B315DD3E3FE12B0954570B2C /* ReaderChromeAutoHide.swift */; };
 		954A57AE4AC0E954E4031ACE /* AppAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DEBB5B13DA14CC1BD5E17FC /* AppAppearance.swift */; };
 		9B4722EF46335CE8C0313329 /* WatchRemoteConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6ABD175DE7EF03A98AB0C1C6 /* WatchRemoteConnection.swift */; };
 		9C54CC672A25631C8516E2CC /* Literata-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 67FC28A768C35F3E4B857563 /* Literata-Variable.ttf */; };
@@ -231,6 +233,7 @@
 		8B4FA18638A22170DAB8053E /* WatchListeningLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchListeningLedger.swift; sourceTree = "<group>"; };
 		8E6925859658E8BE748F59C5 /* ReadingProgressUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingProgressUITests.swift; sourceTree = "<group>"; };
 		92C483244FFA8A3AF439FA53 /* ReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderView.swift; sourceTree = "<group>"; };
+		9368ADC7217511D3846B8B93 /* ReaderChromeAutoHideTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderChromeAutoHideTests.swift; sourceTree = "<group>"; };
 		9402BA1F7677CF7925C21474 /* ImportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportService.swift; sourceTree = "<group>"; };
 		95A10DF31AA7C60EC62E8BF7 /* DuoBookCoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DuoBookCoverTests.swift; sourceTree = "<group>"; };
 		960F12460DDE45E81E667EE6 /* WatchRemoteState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRemoteState.swift; sourceTree = "<group>"; };
@@ -245,6 +248,7 @@
 		B0A419AE1CDBC22DC316CFC8 /* ReaderBookLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderBookLayout.swift; sourceTree = "<group>"; };
 		B0E2DB8A049B04A59D26C49A /* PhoneWatchTransferView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneWatchTransferView.swift; sourceTree = "<group>"; };
 		B27F5A67C21DCC397551DB0A /* PhoneWatchListeningSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneWatchListeningSync.swift; sourceTree = "<group>"; };
+		B315DD3E3FE12B0954570B2C /* ReaderChromeAutoHide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderChromeAutoHide.swift; sourceTree = "<group>"; };
 		B6BE5C9FEE77D2B0DB5005DD /* ReaderLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderLayoutTests.swift; sourceTree = "<group>"; };
 		B776F48DDEE372AAF31ED85D /* SyncBackupExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncBackupExporter.swift; sourceTree = "<group>"; };
 		B8143B48A4CAEA6FFC962F84 /* DuoCoverSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DuoCoverSettings.swift; sourceTree = "<group>"; };
@@ -477,6 +481,7 @@
 				ED1F87893402DF7AC4110A5B /* ReaderAudioControls.swift */,
 				2EE564E3A098C27CAEA30AEE /* ReaderBedsideFace.swift */,
 				B0A419AE1CDBC22DC316CFC8 /* ReaderBookLayout.swift */,
+				B315DD3E3FE12B0954570B2C /* ReaderChromeAutoHide.swift */,
 				35FC692A12D252F1CAAC7F14 /* ReaderCommands.swift */,
 				0F3160E684FE4CAB9E5395B8 /* ReaderCustomTheme.swift */,
 				40AE811C56F6735842903C0A /* ReaderCustomThemeSheet.swift */,
@@ -555,6 +560,7 @@
 				C1D440FDC8B77A2F0D5421E2 /* DuoCoverPolicyTests.swift */,
 				1BF7526586EFD7CE83AA35CA /* EcholeafHelpTests.swift */,
 				BC1F4C219DED4AF5F38EEE33 /* NowPlayingTests.swift */,
+				9368ADC7217511D3846B8B93 /* ReaderChromeAutoHideTests.swift */,
 				CC4E80F062FFD48D39557548 /* ReaderCurlTests.swift */,
 				66E4ADD33CEDEB1F128ABA8D /* ReaderThemeTests.swift */,
 				115835C5E3F51F92C3DBA6F2 /* ReadingProgressTests.swift */,
@@ -801,6 +807,7 @@
 				550137C863EEAF2C6CC076C6 /* DuoCoverPolicyTests.swift in Sources */,
 				B8373BFEEEDED419D8776931 /* EcholeafHelpTests.swift in Sources */,
 				B974F7419D997DA0A8D97E86 /* NowPlayingTests.swift in Sources */,
+				38960A68EF32D9B208E0BA6F /* ReaderChromeAutoHideTests.swift in Sources */,
 				DB2AC4BD8BF536728A1A6BE2 /* ReaderCurlTests.swift in Sources */,
 				A1048FECDBAF1E7D04AFF801 /* ReaderThemeTests.swift in Sources */,
 				C53EE8080C157E2F2C7D06B0 /* ReadingProgressTests.swift in Sources */,
@@ -855,6 +862,7 @@
 				83493AB04F81741E3B677C28 /* ReaderAudioControls.swift in Sources */,
 				7AFCCE1C7D303196D1DD1C63 /* ReaderBedsideFace.swift in Sources */,
 				A5CB97442BE2C18B90C57766 /* ReaderBookLayout.swift in Sources */,
+				948F6D3A545534EC71C04D7A /* ReaderChromeAutoHide.swift in Sources */,
 				29A2989DCF0631009090AB1A /* ReaderCommands.swift in Sources */,
 				3C5EB4F99563550BDED0C703 /* ReaderCustomTheme.swift in Sources */,
 				36061CC08D76F4EAF210B6E8 /* ReaderCustomThemeSheet.swift in Sources */,

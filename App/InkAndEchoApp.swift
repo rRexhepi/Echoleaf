@@ -23,6 +23,11 @@ struct InkAndEchoApp: App {
     #endif
 
     init() {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["ECHOLEAF_TEST_RESET_READER_HINT"] != nil {
+            UserDefaults.standard.removeObject(forKey: AppSettings.readerControlsHintShownKey)
+        }
+        #endif
         ReaderPreferences.migrateIfNeeded()
         AppAppearancePreference.migrate(in: .standard)
         let alignment = AlignmentCoordinator()

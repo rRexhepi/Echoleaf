@@ -18,16 +18,51 @@ final class ReadingProgressUITests: XCTestCase {
 
     func testReaderOpensWithControlsAndHidesThemOnFirstPageTurn() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        app.launchEnvironment["ECHOLEAF_TEST_RESET_READER_HINT"] = "1"
         try launchLibrary(theme: "paper", paginated: true)
         open(b)
         let options = app.buttons["Reader options"]
         XCTAssertTrue(options.waitForExistence(timeout: 5))
+        XCTAssertTrue(controlsHint.waitForExistence(timeout: 5))
+        // Jump into the first chapter so the first turn stays inside it.
+        // Choosing a chapter is not a page turn.
+        openFirstChapter()
+        XCTAssertTrue(options.exists)
+        XCTAssertTrue(controlsHint.exists)
         _ = showPageNumber()
         _ = turnPage()
         XCTAssertTrue(options.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(controlsHint.exists)
         closeBook()
         open(b)
         XCTAssertTrue(options.waitForExistence(timeout: 5))
+        // The hint shows once per device.
+        XCTAssertFalse(controlsHint.exists)
+    }
+
+    func testScrollingAQuarterScreenHidesTheControlsAndTheHint() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        app.launchEnvironment["ECHOLEAF_TEST_RESET_READER_HINT"] = "1"
+        try launchLibrary(theme: "paper", paginated: false)
+        open(b)
+        let options = app.buttons["Reader options"]
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        XCTAssertTrue(controlsHint.waitForExistence(timeout: 5))
+        openFirstChapter()
+        XCTAssertTrue(app.otherElements["Reading page"].textViews.firstMatch.waitForExistence(timeout: 5))
+        // Hold at the end of each drag so the scroll does not coast on.
+        func drag(from start: CGFloat, to end: CGFloat) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: start)).press(
+                forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: end)),
+                withVelocity: .slow, thenHoldForDuration: 0.4
+            )
+        }
+        drag(from: 0.62, to: 0.54)
+        XCTAssertTrue(options.exists)
+        XCTAssertTrue(controlsHint.exists)
+        drag(from: 0.72, to: 0.36)
+        XCTAssertTrue(options.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(controlsHint.exists)
     }
 
     private func checkDemoPageBookmark(paginated: Bool) throws {
@@ -360,6 +395,18 @@ final class ReadingProgressUITests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom == .pad, laterChapter.exists {
             app.buttons["Contents"].tap()
         }
+    }
+
+    private var controlsHint: XCUIElement {
+        app.staticTexts["Tap the middle of the page to show or hide the controls."]
+    }
+
+    private func openFirstChapter() {
+        app.buttons["Contents"].tap()
+        let chapter = app.buttons["reader.chapter.0"]
+        XCTAssertTrue(chapter.waitForExistence(timeout: 5))
+        chapter.tap()
+        XCTAssertTrue(chapter.waitForNonExistence(timeout: 5))
     }
 
     private func book(named title: String) -> XCUIElement {

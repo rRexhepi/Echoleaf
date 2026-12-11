@@ -148,8 +148,7 @@ struct ReaderView: View {
     /// the page is the only thing on screen. Tap the page to toggle.
     @State var iosChromeHidden = false
     @AppStorage(AppSettings.readerControlsHintShownKey) private var readerControlsHintShown = false
-    @State var showsReaderControlsHint = false
-    @State private var didAutomaticallyHideReaderChrome = false
+    @State var chromeAutoHide = ReaderChromeAutoHide()
     @State private var openingPageIndex: Int?
     /// Keyboard and desktop controls use the active pager's own flip action.
     @State var iosFlipController: ((Bool) -> Bool)?
@@ -373,9 +372,8 @@ struct ReaderView: View {
         }
         .onAppear {
             readerIsVisible = true
-            if !readerControlsHintShown {
+            if chromeAutoHide.open(hintAlreadyShown: readerControlsHintShown) {
                 readerControlsHintShown = true
-                showsReaderControlsHint = true
             }
             restoreChangedTextPosition()
         }
@@ -425,15 +423,20 @@ struct ReaderView: View {
         .onChange(of: currentPageIndex) { _, newValue in
             let isOpeningPage = newValue == openingPageIndex
             openingPageIndex = nil
-            if readingAnchor?.pageIndex == newValue,
-               readingAnchor?.segmentID == selectedSegmentID {
+            let isReflow = readingAnchor?.pageIndex == newValue && readingAnchor?.segmentID == selectedSegmentID
+            if ReaderChromeAutoHide.isTurn(
+                didRestoreProgress: didRestoreProgress, isOpeningPage: isOpeningPage, isReflow: isReflow,
+                drivenByNarration: newValue == followState.drivenPage
+            ) {
+                readerDidTurnPage()
+            }
+            if isReflow {
                 // A resize moved the same word to a different page. Keep the
                 // saved anchor without treating this as a manual page turn.
                 followState.drivenPage = nil
                 saveReadingPosition()
                 return
             }
-            if didRestoreProgress && !isOpeningPage { readerDidTurnPage() }
             readingAnchor = nil
             if newValue == followState.drivenPage {
                 // Our own narration-follow turn arriving. Consume the token so
@@ -735,19 +738,17 @@ struct ReaderView: View {
 
     func tapReaderPage() {
         guard !readerPresentationActive else { return }
-        showsReaderControlsHint = false
+        if chromeAutoHide.showsHint { chromeAutoHide.tappedMiddle() }
         toggleReaderChrome()
     }
 
+    /// A page turn of any kind, or a quarter screen of scrolling.
     func readerDidTurnPage() {
-        showsReaderControlsHint = false
-        automaticallyHideReaderChrome()
-    }
-
-    private func automaticallyHideReaderChrome() {
-        guard !didAutomaticallyHideReaderChrome, !voiceOverEnabled,
-              !UIAccessibility.isSwitchControlRunning else { return }
-        didAutomaticallyHideReaderChrome = true
+        var next = chromeAutoHide
+        let hides = next.moved(assistiveTechnology: voiceOverEnabled || UIAccessibility.isSwitchControlRunning)
+        // Scrolling calls this per frame once past a quarter screen.
+        if next != chromeAutoHide { chromeAutoHide = next }
+        guard hides else { return }
         iosChromeHidden = true
         #if targetEnvironment(macCatalyst)
         opensTypographyWhenAnchorIsReady = false
@@ -1650,7 +1651,7 @@ struct ReaderView: View {
                     guard !paginated, currentSegment?.id == segment.id else { return }
                     if didRestoreProgress && scrollFollowTarget == nil && scrollTargetWord == nil {
                         if scrollPosition.movedQuarterScreen(to: rows, segmentID: segment.id) {
-                            automaticallyHideReaderChrome()
+                            readerDidTurnPage()
                         }
                     } else {
                         scrollPosition.chromeTravel = 0
