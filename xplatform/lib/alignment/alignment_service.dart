@@ -323,8 +323,13 @@ class AlignmentService {
     SyncBackupProgress? progress,
     bool includeBookProgress = true,
     List<SharedAnnotation>? annotations,
+    // Only the library export, which has no loaded player, may write 0 (the
+    // format's "unknown"). The reader exports a measured duration.
+    bool allowUnknownDuration = false,
   }) async {
-    if (!durationSeconds.isFinite || durationSeconds <= 0) {
+    final unknownAllowed = allowUnknownDuration && durationSeconds == 0;
+    if (!unknownAllowed &&
+        (!durationSeconds.isFinite || durationSeconds <= 0)) {
       throw const FormatException(
         'Audiobook duration is not available yet. Try again in a moment.',
       );

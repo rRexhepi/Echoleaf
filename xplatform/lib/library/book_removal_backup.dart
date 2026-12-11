@@ -64,7 +64,8 @@ Future<String> _defaultAppVersion() async {
 }
 
 /// Exports [book]'s [backup] from the library, without an open reader. A sync
-/// backup reads the audiobook's length without a player loaded. Throws a
+/// backup reads the audiobook's length without a player loaded, and writes 0
+/// (unknown) when nothing can read it. Throws a
 /// [FormatException] with a message for the user when it cannot export.
 Future<AppFileExportOutcome> exportRemovalBackup({
   required BuildContext context,
@@ -94,6 +95,7 @@ Future<AppFileExportOutcome> exportRemovalBackup({
           destination,
           appVersion: version,
           durationSeconds: durationSeconds,
+          allowUnknownDuration: true,
         ),
       );
     case RemovalBackup.annotations:

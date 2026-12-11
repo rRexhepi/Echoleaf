@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
@@ -1221,9 +1220,10 @@ class LibraryStore extends ChangeNotifier {
 
   /// The attached audiobook's length in seconds for a sync backup exported
   /// from the library, where no player has loaded the audio (brief 40 C10).
-  /// Tries the attach probe, ffprobe (not shipped on Windows or Linux), the
-  /// bundled player, then the sync's last word end. Throws a
-  /// [FormatException] naming the cause only when every source fails.
+  /// Tries the attach probe, ffprobe (not shipped on Windows or Linux) and
+  /// the bundled player; when none can read it, returns 0, the sync backup
+  /// format's "unknown". Throws a [FormatException] only when the audio file
+  /// or the sync is missing.
   Future<double> audioDurationSecondsForExport(StoredBook book) async {
     final current = latestBook(book);
     final path = current.audioPath;
@@ -1260,17 +1260,14 @@ class LibraryStore extends ChangeNotifier {
     if (fromFfprobe != null) return fromFfprobe;
     final fromPlayer = await attempt(() => _playerDuration(path));
     if (fromPlayer != null) return fromPlayer;
-    final fromSync = await attempt(() async {
-      final map = await storage.loadAlignment(current);
-      if (map == null || map.words.isEmpty) return null;
-      return map.words.map((w) => w.endSeconds).reduce(math.max);
-    });
-    if (fromSync != null) return fromSync;
-    throw const FormatException(
-      'Echoleaf could not read the audiobook’s duration: ffprobe is not '
-      'installed or could not read it, the audio player could not open the '
-      'file, and the sync has no word timings.',
-    );
+    // Nothing could measure it: write the format's "unknown" (0). Both
+    // importers match the audio by its sha256 and skip the duration check
+    // for 0, while a last-word end can be short enough to be refused.
+    final alignmentPath = current.alignmentPath;
+    if (alignmentPath == null || !await File(alignmentPath).exists()) {
+      throw const FormatException('Sync this book before exporting a backup.');
+    }
+    return 0;
   }
 
   static Future<double?> _defaultFfprobeDuration(String path) async =>
@@ -1285,6 +1282,7 @@ class LibraryStore extends ChangeNotifier {
     required String appVersion,
     required double durationSeconds,
     AnnotationStore? annotationStore,
+    bool allowUnknownDuration = false,
   }) => _withAudioOperation(book, (current) async {
     final pendingWrite = _bookWrites[current.id];
     if (pendingWrite != null) await pendingWrite;
@@ -1310,6 +1308,7 @@ class LibraryStore extends ChangeNotifier {
       progress: progress,
       includeBookProgress: false,
       annotations: annotations,
+      allowUnknownDuration: allowUnknownDuration,
     );
   });
 

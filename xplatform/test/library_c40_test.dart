@@ -517,17 +517,13 @@ void main() {
       expect(carried.map((a) => a.note), contains('Remember this'));
     });
 
-    testWidgets('without ffprobe or a player duration the export uses the sync timings', (
+    testWidgets('when nothing can read the duration the export writes 0 and imports back', (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(1100, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final h = await _harness(tester, withSyncService: true, probedSeconds: 0);
-      final book = (await tester.runAsync(() => syncedBook(h, 'a')))!;
-      final map = (await tester.runAsync(() => h.store.loadAlignment(book)))!;
-      final lastEnd = map.words
-          .map((w) => w.endSeconds)
-          .reduce((a, b) => a > b ? a : b);
+      await tester.runAsync(() => syncedBook(h, 'a'));
       final saved = File('${h.temp.path}/backup.inkecho-sync.json');
       h.picker.saveTo = saved.path;
       await tester.pumpWidget(_library(h));
@@ -539,7 +535,58 @@ void main() {
       }
       expect(find.text('Export saved.'), findsOneWidget);
       final json = jsonDecode(saved.readAsStringSync()) as Map<String, dynamic>;
-      expect((json['audio'] as Map<String, dynamic>)['durationSeconds'], lastEnd);
+      expect((json['audio'] as Map<String, dynamic>)['durationSeconds'], 0);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel').last);
+      await tester.pumpAndSettle();
+
+      // The same audio file in a fresh copy accepts it, even with a measured
+      // duration on this side.
+      final restored = (await tester.runAsync(() async {
+        final dir = await h.store.storage.bookDir('b');
+        final audio = await File('${dir.path}/audiobook.m4b')
+            .writeAsString('fixture audio');
+        final copy = StoredBook(
+          id: 'b',
+          title: 'Book b',
+          author: 'Author',
+          segments: fixtureSegments,
+          audioPath: audio.path,
+          addedAt: DateTime.utc(2026, 12, 3),
+        );
+        await h.store.storage.save(copy);
+        await h.store.load();
+        return h.store.importSyncBackup(
+          h.store.latestBook(copy),
+          saved,
+          attachedDurationSeconds: 3.5,
+        );
+      }))!;
+      expect(restored.map.words, isNotEmpty);
+      expect(restored.book.alignmentPath, isNotNull);
+    });
+
+    testWidgets('the reader export still refuses an unknown duration', (
+      tester,
+    ) async {
+      final h = await _harness(tester, withSyncService: true);
+      final book = (await tester.runAsync(() => syncedBook(h, 'a')))!;
+      final out = File('${h.temp.path}/reader.inkecho-sync.json');
+      final error = await tester.runAsync(() async {
+        try {
+          // What the reader calls: no allowUnknownDuration.
+          await h.store.exportSyncBackup(
+            book,
+            out,
+            appVersion: '0.2.5',
+            durationSeconds: 0,
+          );
+          return null;
+        } on FormatException catch (e) {
+          return e;
+        }
+      });
+      expect(error?.message, contains('Audiobook duration is not available'));
+      expect(out.existsSync(), isFalse);
     });
 
     AppFileExporter shareSheet(AppFileExportOutcome outcome, List<String> titles) =>
@@ -710,21 +757,16 @@ void main() {
       expect(calls, ['probe', 'ffprobe', 'player']);
     });
 
-    test('then the sync map’s last word end', () async {
+    test('then 0, the format’s unknown, rather than the sync’s last word', () async {
       final store = storeWith(player: () async => 0);
       addTearDown(store.dispose);
       final book = await addBook(store);
-      final map = (await store.loadAlignment(book))!;
-      final lastEnd = map.words
-          .map((w) => w.endSeconds)
-          .reduce((a, b) => a > b ? a : b);
-      expect(lastEnd, greaterThan(0));
       calls.clear();
-      expect(await store.audioDurationSecondsForExport(book), lastEnd);
+      expect(await store.audioDurationSecondsForExport(book), 0);
       expect(calls, ['probe', 'ffprobe', 'player']);
     });
 
-    test('only when every source fails it names the cause', () async {
+    test('without a sync it fails before guessing', () async {
       final store = storeWith();
       addTearDown(store.dispose);
       final book = await addBook(store, synced: false);
@@ -734,7 +776,7 @@ void main() {
           isA<FormatException>().having(
             (e) => e.message,
             'message',
-            allOf(contains('ffprobe'), contains('audio player'), contains('sync')),
+            contains('Sync this book'),
           ),
         ),
       );
