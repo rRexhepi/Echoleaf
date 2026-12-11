@@ -8,6 +8,12 @@ extension ReaderView {
         GeometryReader { geometry in
             let layout = readerViewport(in: geometry)
             readerViewportContent(layout)
+                #if targetEnvironment(macCatalyst)
+                .onChange(of: commandLayout(for: layout), initial: true) { _, value in
+                    macReaderCommandLayout = value
+                }
+                .background { macBookmarkCommand(commandLayout(for: layout)) }
+                #endif
                 .background {
                     ReaderTentObserver(outerLandscape: layout.outerLandscape) { duoTentCandidate = $0 }
                 }
@@ -151,11 +157,18 @@ extension ReaderView {
             iosPageContent(layout)
                 .readerFrame(in: layout.page)
             if let leaves = layout.leaves, layout.spine != nil, flatBoundariesUseSpread {
-                ReaderHingeRibbon(
-                    leaves: leaves,
-                    palette: readerPalette,
-                    revealTop: iosChromeHidden ? 0 : max(0, layout.title.maxY - layout.page.minY)
-                )
+                let adaptiveSinglePage = commandLayout(for: layout).adaptiveSinglePage
+                ReaderBookmarkState(
+                    annotationRevision: annotationRevision,
+                    resolvePage: { bookmarkPage(adaptiveSinglePage: adaptiveSinglePage) }
+                ) { page in
+                    ReaderHingeRibbon(
+                        leaves: leaves,
+                        palette: readerPalette,
+                        revealTop: iosChromeHidden ? 0 : max(0, layout.title.maxY - layout.page.minY),
+                        mark: ReaderHingeRibbon.mark(for: page, in: book.annotations)
+                    )
+                }
                 .readerFrame(in: layout.page)
             }
             if layout.usesRail && (!iosChromeHidden || (layout.expanded && layout.spine != nil)) {
@@ -167,11 +180,15 @@ extension ReaderView {
                         x: layout.rail.minX, y: layout.rail.minY + top,
                         width: layout.expanded ? layout.rail.width : readerRailWidth, height: max(1, layout.rail.height - top)
                     ))
-                    .accessibilitySortPriority(layout.railOnRight ? 1 : 3)
+                    // Visual order: a left rail before the page. On the right,
+                    // the rail follows the page; an open sidebar there also
+                    // follows the player and footer, which sit under the left page.
+                    .accessibilitySortPriority(layout.railOnRight ? (layout.expanded ? -1 : 1) : 3)
             }
             readerBottomOverlay(
                 canExpandRail: layout.canExpandRail, compactPanel: layout.compactPanel, seated: layout.seated,
-                reservesExpandedDeck: reservesExpandedDeck(in: layout)
+                reservesExpandedDeck: reservesExpandedDeck(in: layout),
+                overlaysSpread: layout.spine != nil && layout.leaves != nil
             )
             .frame(maxWidth: .infinity)
             .padding(.top, layout.seated && !iosChromeHidden ? readerTitleBarHeight : 0)
@@ -180,11 +197,25 @@ extension ReaderView {
                 readerTitleBar(
                     canExpandRail: layout.canExpandRail,
                     spine: layout.spine,
-                    adaptiveSinglePage: readerUsesAdaptivePager && layout.leaves == nil,
+                    adaptiveSinglePage: commandLayout(for: layout).adaptiveSinglePage,
                     popoverMaxHeight: layout.seated ? max(44, layout.deck.height - readerTitleBarHeight - 28) : nil
                 )
                 .readerFrame(in: layout.title)
                 .accessibilitySortPriority(layout.seated ? 1 : 4)
+            }
+            if chromeAutoHide.showsHint {
+                Text(readerRunsOnMac
+                     ? "Click the middle of the page to show or hide the controls."
+                     : "Tap the middle of the page to show or hide the controls.")
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(readerPalette.ink)
+                    .padding(10)
+                    .background(readerPalette.chrome, in: RoundedRectangle(cornerRadius: 8))
+                    .padding(.horizontal, 16)
+                    .padding(.top, iosChromeHidden || layout.seated ? 8 : readerTitleBarHeight + 8)
+                    .readerFrame(in: layout.leaves?.left ?? layout.page, alignment: .top)
+                    .allowsHitTesting(false)
             }
             readerProgressFooter
                 .readerFrame(in: layout.footer)
@@ -198,8 +229,18 @@ extension ReaderView {
         layout.spine != nil && layout.leaves == nil && book.audiobookFileURL != nil
     }
 
+    private func commandLayout(for layout: ReaderViewport) -> ReaderCommandLayout {
+        ReaderCommandLayout(
+            adaptiveSinglePage: readerUsesAdaptivePager && layout.leaves == nil,
+            canExpandRail: layout.canExpandRail
+        )
+    }
+
     /// The root viewport measures the slot independently of UIKit curl children.
     private func iosPageContent(_ layout: ReaderViewport) -> some View {
+        // Brief 40 C17: only the Duo spread balances the text. It travels
+        // with the slot, so the first measured pages already draw balanced.
+        let balancesText = layout.spine != nil && layout.leaves != nil && paginated
         let slot = ReaderSlot(
             size: CGSize(width: layout.page.width.rounded(.down), height: layout.page.height.rounded(.down)),
             leafWidth: layout.leaves?.narrowestWidth.rounded(.down),
@@ -212,11 +253,18 @@ extension ReaderView {
                 adaptiveSelected: readerUsesAdaptivePager, display: layout.display,
                 candidateContinuity: duoContinuityEnabled
             ) ? duoLayoutPreferences : nil,
-            sidebarExpanded: layout.sidebarExpanded
+            sidebarExpanded: layout.sidebarExpanded,
+            balancesText: balancesText
         )
+        // Where the expanded player begins on the right leaf, when it shows there.
+        let coveredFrom = balancesText && !iosChromeHidden && readerExpandedDeckHeight > 0
+            ? layout.page.height - readerExpandedDeckHeight : nil
         return pageSlot(layout)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+            .onChange(of: coveredFrom, initial: true) { _, top in
+                if playerCover.coveredFrom != top { playerCover.coveredFrom = top }
+            }
             .onChange(of: slot, initial: true) { _, observed in
                 // Record each continuity slot synchronously, before a new
                 // slot can supersede it or the cancellable task below can
@@ -272,6 +320,37 @@ extension ReaderView {
         .accessibilityAction(.magicTap) {
             if !readerPresentationActive && canToggleReaderPlayback { audio.toggleReaderPlayback() }
         }
+        .modifier(ReaderPageScrollAction(scroll: readerPageScroll(spread: readerTurnsBySpread(layout))))
+    }
+
+    /// The page turn an assistive technology's scroll makes, none while
+    /// scrolling or while a presentation covers the page. The pager's turn
+    /// is looked up at swipe time: a page is built before its pager
+    /// publishes the turn, and outlives a pager that is built again.
+    private func readerPageScroll(spread: Bool) -> ReaderPageScroll? {
+        guard paginated else { return nil }
+        return .turning(
+            by: { readerPresentationActive ? nil : (spread ? iosSpreadFlipController : iosFlipController) },
+            announcement: { readerPageAnnouncement }
+        )
+    }
+
+    /// Whether the spread's own controller turns the page: while the
+    /// adaptive spread shows.
+    private func readerTurnsBySpread(_ layout: ReaderViewport) -> Bool {
+        readerUsesAdaptivePager && flatBoundariesUseSpread && layout.leaves != nil
+    }
+
+    /// The turn an edge tap or a key makes.
+    private func readerPageFlip(_ layout: ReaderViewport) -> ((Bool) -> Bool)? {
+        readerTurnsBySpread(layout) ? iosSpreadFlipController : iosFlipController
+    }
+
+    /// What VoiceOver says once its scroll has turned the page.
+    private var readerPageAnnouncement: String {
+        let segmentID = selectedSegmentID ?? currentSegment?.id ?? ""
+        let page = flatGlobalIndex(segmentID: segmentID, pageIdx: currentPageIndex) + 1
+        return "Page \(page) of \(max(flatTotalPages, 1))"
     }
 
     @ViewBuilder
@@ -312,7 +391,7 @@ extension ReaderView {
     }
 
     private var idlePaper: some View {
-        readerPalette.paper.onTapGesture(perform: toggleReaderChrome)
+        readerPalette.paper.onTapGesture(perform: tapReaderPage)
     }
 
     @ViewBuilder
@@ -480,7 +559,13 @@ extension ReaderView {
             }
             let left = slot.isMultiple(of: 2)
             let inset = left && leaves.leftRailMargin > 0 ? leaves.leftContent : nil
-            let page = iosBuildPage(at: index, identity: version.identity, paperSide: slot, contentFrame: inset)
+            // The expanded player overlays the lower right leaf without
+            // repaginating: what it covers leaves the VoiceOver order. Built
+            // pages are kept, so their rows read the cover as it changes.
+            let page = iosBuildPage(
+                at: index, identity: version.identity, paperSide: slot, contentFrame: inset,
+                playerCover: left || layout.spine == nil ? nil : playerCover
+            )
             return AnyView(GeometryReader { _ in
                 page.clippedReaderFrame(in: left ? canvas.leftPage : canvas.rightPage)
             }
@@ -522,18 +607,12 @@ extension ReaderView {
 
     @ViewBuilder
     private func spreadTurnStrip(_ strip: CGRect, forward: Bool) -> some View {
-        if !strip.isEmpty {
+        // VoiceOver still stopped on the strip, hidden or not, as an
+        // unlabelled "Actions available", and Switch Control reads the same
+        // tree. Both turn pages by the page's scroll action instead.
+        if ReaderSpreadTurnStrip.isOffered(in: strip, voiceOver: voiceOverEnabled, switchControl: switchControlEnabled) {
             // The inset sits below the rail and outside UIKit's live curl.
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture { _ = iosSpreadFlipController?(forward) }
-                .simultaneousGesture(DragGesture().onEnded { drag in
-                    let translation = drag.translation
-                    if abs(translation.width) > max(PageCurlReaderContainer.dragTurnDistance, abs(translation.height)) {
-                        _ = iosSpreadFlipController?(translation.width < 0)
-                    }
-                })
-                .accessibilityHidden(true)
+            ReaderSpreadTurnStrip(forward: forward) { _ = iosSpreadFlipController?($0) }
                 .readerFrame(in: strip)
         }
     }
@@ -566,6 +645,8 @@ extension ReaderView {
                     cancelDuoUnfold()
                 }
                 if mapping.segmentID != selectedSegmentID {
+                    // Across a chapter boundary both leaves can be page zero.
+                    if mapping.pageIdx == currentPageIndex { readerDidTurnPage() }
                     isRestoringProgress = true
                     selectedSegmentID = mapping.segmentID
                 }
@@ -575,7 +656,8 @@ extension ReaderView {
     }
 
     private func iosBuildPage(
-        at globalIndex: Int, identity: ReaderCurlIdentity, paperSide: Int? = nil, contentFrame: CGRect? = nil
+        at globalIndex: Int, identity: ReaderCurlIdentity, paperSide: Int? = nil, contentFrame: CGRect? = nil,
+        playerCover: ReaderPlayerCover? = nil
     ) -> AnyView {
         let paper = readerPaper(at: paperSide ?? globalIndex, useSpread: paperSide != nil || identity.useSpread)
         guard identity == curlIdentity,
@@ -586,13 +668,17 @@ extension ReaderView {
         let pages = paginatedPages(for: segment)
         guard pages.indices.contains(mapping.pageIdx) else { return AnyView(paper) }
 
-        let content = pageSurface(segment: segment, page: pages[mapping.pageIdx], pageIndex: mapping.pageIdx)
+        let content = pageSurface(
+            segment: segment, page: pages[mapping.pageIdx], pageIndex: mapping.pageIdx, playerCover: playerCover
+        )
         return AnyView(
             Group {
                 if let contentFrame { content.clippedReaderFrame(in: contentFrame) }
                 else { content }
             }
             .background { paper }
+            // A paragraph forwards a three-finger swipe to its own pager's turn.
+            .environment(\.readerPageScroll, readerPageScroll(spread: paperSide != nil))
         )
     }
 
@@ -606,7 +692,7 @@ extension ReaderView {
                     let edge = PageCurlReaderContainer.edgeTapWidth
                     if (!useSpread || isLeft) && location.x < edge { return }
                     if (!useSpread || !isLeft) && location.x > geometry.size.width - edge { return }
-                    toggleReaderChrome()
+                    tapReaderPage()
                 }
                 .overlay(alignment: isLeft ? .trailing : .leading) {
                     if useSpread {
@@ -650,9 +736,8 @@ extension ReaderView {
     /// menu opens over it. A disabled shortcut leaves the key to the system,
     /// which scrolls the page in scrolling mode.
     private func readerKeyboardShortcuts(_ layout: ReaderViewport) -> some View {
-        let flip = readerUsesAdaptivePager && flatBoundariesUseSpread && layout.leaves != nil
-            ? iosSpreadFlipController
-            : iosFlipController
+        let commands = commandLayout(for: layout)
+        let flip = readerPageFlip(layout)
         return Group {
             ForEach(
                 [KeyEquivalent.leftArrow, .rightArrow, .upArrow, .downArrow, .pageUp, .pageDown], id: \.character
@@ -673,6 +758,22 @@ extension ReaderView {
             .keyboardShortcut(.space, modifiers: [])
             .buttonRepeatBehavior(.disabled)
             .disabled(readerPresentationActive || (!canToggleReaderPlayback && !paginated))
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                // Its own view, so only this shortcut observes the visible page.
+                ReaderBookmarkState(
+                    annotationRevision: annotationRevision,
+                    resolvePage: { bookmarkPage(adaptiveSinglePage: commands.adaptiveSinglePage) }
+                ) { page in
+                    Button(isBookmarked(page) ? "Remove Bookmark" : "Bookmark This Page") {
+                        bookmarkCurrentPage(adaptiveSinglePage: commands.adaptiveSinglePage)
+                    }
+                    .keyboardShortcut("d", modifiers: .command)
+                    .disabled(readerPresentationActive || page?.firstLocator == nil)
+                }
+                Button("Show Bookmarks & Notes") { showBookmarks(canExpandRail: commands.canExpandRail) }
+                    .keyboardShortcut("b", modifiers: [.option, .command])
+                    .disabled(readerPresentationActive || loadingSegments || currentSegment == nil)
+            }
         }
         .opacity(0)
         .accessibilityHidden(true)
@@ -680,6 +781,19 @@ extension ReaderView {
     #endif
 
     #if targetEnvironment(macCatalyst)
+    private func macBookmarkCommand(_ commands: ReaderCommandLayout) -> some View {
+        ReaderBookmarkState(
+            annotationRevision: annotationRevision,
+            resolvePage: { bookmarkPage(adaptiveSinglePage: commands.adaptiveSinglePage) }
+        ) { page in
+            let enabled = !readerPresentationActive && page?.firstLocator != nil
+            Color.clear.focusedSceneValue(\.readerBookmarkCommand, ReaderBookmarkCommand(
+                title: isBookmarked(page) ? "Remove Bookmark" : "Bookmark This Page",
+                action: enabled ? { bookmarkCurrentPage(adaptiveSinglePage: commands.adaptiveSinglePage) } : nil
+            ))
+        }
+    }
+
     private func desktopPageButton(forward: Bool, identity: ReaderCurlIdentity) -> some View {
         let current = iosCurlBinding(identity: identity).wrappedValue
         let next = identity.useSpread ? (current / 2) * 2 + 2 : current + 1
@@ -710,7 +824,7 @@ extension ReaderView {
             .padding(.leading, readerTitleBarInset)
             .frame(width: spine?.left.width)
             HStack(spacing: 0) {
-                ReaderBookmarkButton(
+                ReaderBookmarkState(
                     annotationRevision: annotationRevision,
                     resolvePage: { bookmarkPage(adaptiveSinglePage: adaptiveSinglePage) }
                 ) { page in
@@ -730,8 +844,14 @@ extension ReaderView {
         .overlay(alignment: .bottom) { readerChromeRule.frame(height: 1) }
     }
 
+    /// The page rule: filled when any paragraph that starts on the visible
+    /// page or spread is bookmarked.
+    func isBookmarked(_ page: ReaderBookmarkPage?) -> Bool {
+        ReaderHingeRibbon.mark(for: page, in: book.annotations).bookmarked
+    }
+
     private func readerBookmarkButton(_ page: ReaderBookmarkPage?) -> some View {
-        let bookmarked = page.map { !$0.bookmarks(in: book.annotations).isEmpty } ?? false
+        let bookmarked = isBookmarked(page)
         return readerIconButton(
             bookmarked ? "bookmark.fill" : "bookmark",
             label: bookmarked ? "Remove bookmark" : "Bookmark this page",
@@ -862,7 +982,7 @@ extension ReaderView {
     private var readerChromeRule: some View { readerPalette.line.allowsHitTesting(false) }
 
     private func readerBottomOverlay(
-        canExpandRail: Bool, compactPanel: Bool, seated: Bool, reservesExpandedDeck: Bool
+        canExpandRail: Bool, compactPanel: Bool, seated: Bool, reservesExpandedDeck: Bool, overlaysSpread: Bool
     ) -> some View {
         let showSwitch = !seated && iosChromeHidden && attachProgress == nil && showSwitchToAudioBar
         let committedClearance = committedAudioClearance
@@ -870,12 +990,14 @@ extension ReaderView {
             || (readerExpandedDeckHeight > 0 && readerExpandedDeckHeight <= committedClearance)
         let hideReservedDeck = reservesExpandedDeck && iosChromeHidden
             && attachProgress == nil && audioLoadErrorMessage == nil
-        let measuresDeckHeight = reservesExpandedDeck || !paginated
+        // On the Duo spread the deck overlays the right leaf; its height
+        // tells which of that leaf's rows it covers.
+        let measuresDeckHeight = reservesExpandedDeck || !paginated || overlaysSpread
         return ReaderBottomOverlay(
             bookID: book.id, palette: readerPalette, hasAttachedAudio: book.audiobookFileURL != nil,
             reservesExpandedDeck: reservesExpandedDeck,
             canShowFloating: !seated && iosChromeHidden && attachProgress == nil && audioIsThisBook,
-            showSwitch: showSwitch, audioClearance: $readerAudioClearance,
+            showSwitch: showSwitch, audioClearance: $readerAudioClearance, capsuleHeight: $readerCapsuleHeight,
             onExpand: toggleReaderChrome, onSwitch: activateThisBookAudio
         ) {
             if seated {
@@ -949,7 +1071,9 @@ extension ReaderView {
                         if canExpandRail { iosSidebarVisible = true }
                         else { iosShowChapterSheet = true }
                     },
-                    onAlign: alignment.canBeginBookFileOperation(for: book.id) ? { runAlignment() } : nil,
+                    canAlign: alignment.canBeginBookFileOperation(for: book.id) && !checkingAlignmentModel
+                        && alignmentPrompt == nil,
+                    onAlign: { runAlignment() },
                     onSentenceStep: denseWords.isEmpty ? nil : { seekToSentence(offset: $0) },
                     onBedside: audioIsThisBook && !readerRunsOnMac ? { bedsidePresentation = .manual } : nil
                 )
@@ -967,7 +1091,14 @@ extension ReaderView {
     }
 }
 
-private struct ReaderBookmarkButton<Content: View>: View {
+struct ReaderCommandLayout: Equatable {
+    let adaptiveSinglePage: Bool
+    let canExpandRail: Bool
+}
+
+/// Resolves the visible page's bookmark state inside its own body, so in
+/// scroll mode only this view observes the visible paragraphs.
+private struct ReaderBookmarkState<Content: View>: View {
     // A changed revision invalidates this view even in scroll mode.
     let annotationRevision: Int
     let resolvePage: () -> ReaderBookmarkPage?
@@ -989,6 +1120,7 @@ private struct ReaderBottomOverlay<Chrome: View>: View {
     let canShowFloating: Bool
     let showSwitch: Bool
     @Binding var audioClearance: CGFloat?
+    @Binding var capsuleHeight: CGFloat?
     let onExpand: () -> Void
     let onSwitch: () -> Void
     @ViewBuilder let chrome: () -> Chrome
@@ -1003,6 +1135,11 @@ private struct ReaderBottomOverlay<Chrome: View>: View {
                     ReaderFloatingAudioControls(
                         bookID: bookID, palette: palette, isVisible: showFloating, onExpand: onExpand
                     )
+                    .onGeometryChange(for: CGFloat.self) { geometry in
+                        geometry.size.height.rounded(.up)
+                    } action: { height in
+                        capsuleHeight = height
+                    }
                     ReaderSwitchToAudiobookBar(
                         palette: palette, loadedTitle: audio.loadedTitle, immersive: true, onSwitch: onSwitch
                     )
@@ -1090,6 +1227,93 @@ struct ReaderCurlContentVersion: Equatable {
     let leaves: ReaderLeaves?
     let singleLeaf: CGRect?
     let pairing: ReaderPagePairing
+}
+
+/// An assistive technology's scroll turns the page the way an edge tap
+/// does, then says which page shows: left, up or next for the next page,
+/// right, down or previous for the one before. Hosted tests call the
+/// scroll; a real three-finger swipe is a device check.
+@MainActor
+struct ReaderPageScroll {
+    let turn: (_ forward: Bool) -> Bool
+    let announcement: () -> String
+    var announce: (String) -> Void = { UIAccessibility.post(notification: .pageScrolled, argument: $0) }
+
+    /// Looks up the turn when the scroll comes, not when the page is built.
+    static func turning(
+        by currentTurn: @escaping () -> ((Bool) -> Bool)?, announcement: @escaping () -> String
+    ) -> ReaderPageScroll {
+        ReaderPageScroll(turn: { currentTurn()?($0) ?? false }, announcement: announcement)
+    }
+
+    func scroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+        guard let forward = Self.turnsForward(direction) else { return false }
+        return scroll(forward: forward)
+    }
+
+    func scroll(forward: Bool) -> Bool {
+        guard turn(forward) else { return false }
+        // Read the place once the turn has moved it.
+        DispatchQueue.main.async { announce(announcement()) }
+        return true
+    }
+
+    nonisolated static func turnsForward(_ direction: UIAccessibilityScrollDirection) -> Bool? {
+        switch direction {
+        case .left, .up, .next: true
+        case .right, .down, .previous: false
+        @unknown default: nil
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// The page's turn, for a paragraph that receives a page scroll.
+    @Entry var readerPageScroll: ReaderPageScroll? = nil
+}
+
+/// The page container's scroll: without a turn (scrolling mode) it does nothing.
+struct ReaderPageScrollAction: ViewModifier {
+    let scroll: ReaderPageScroll?
+
+    func body(content: Content) -> some View {
+        content.accessibilityScrollAction { edge in
+            _ = scroll?.scroll(forward: Self.turnsForward(edge))
+        }
+    }
+
+    /// UIKit's left and next scrolls arrive as the leading edge, up as the top.
+    static func turnsForward(_ edge: Edge) -> Bool {
+        edge == .leading || edge == .top
+    }
+}
+
+/// A margin beside a clipped spread that turns the page on a tap or a
+/// sideways drag. It carries no accessibility modifier, which leaves no
+/// element at all: hidden, SwiftUI still exposed an unlabelled element
+/// there, and as a labelled button its frame stayed the whole page after a
+/// rotation (its layout did not). Assistive technologies turn pages by the
+/// page's scroll action.
+struct ReaderSpreadTurnStrip: View {
+    let forward: Bool
+    let turn: (_ forward: Bool) -> Void
+
+    /// VoiceOver and Switch Control turn pages by the page's scroll action.
+    static func isOffered(in strip: CGRect, voiceOver: Bool, switchControl: Bool) -> Bool {
+        !strip.isEmpty && !voiceOver && !switchControl
+    }
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture { turn(forward) }
+            .simultaneousGesture(DragGesture().onEnded { drag in
+                let translation = drag.translation
+                if abs(translation.width) > max(PageCurlReaderContainer.dragTurnDistance, abs(translation.height)) {
+                    turn(translation.width < 0)
+                }
+            })
+    }
 }
 
 extension View {

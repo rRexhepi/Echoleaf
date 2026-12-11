@@ -16,6 +16,60 @@ final class ReadingProgressUITests: XCTestCase {
         try checkDemoPageBookmark(paginated: false)
     }
 
+    func testReaderOpensWithControlsAndHidesThemOnFirstPageTurn() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        app.launchEnvironment["ECHOLEAF_TEST_RESET_READER_HINT"] = "1"
+        try launchLibrary(theme: "paper", paginated: true)
+        open(b)
+        let options = app.buttons["Reader options"]
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        XCTAssertTrue(controlsHint.waitForExistence(timeout: 5))
+        // Jump into the first chapter so the first turn stays inside it.
+        // Choosing a chapter is not a page turn.
+        openFirstChapter()
+        XCTAssertTrue(options.exists)
+        XCTAssertTrue(controlsHint.exists)
+        _ = showPageNumber()
+        _ = turnPage()
+        XCTAssertTrue(options.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(controlsHint.exists)
+        closeBook()
+        open(b)
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        // The hint shows once per device.
+        XCTAssertFalse(controlsHint.exists)
+    }
+
+    func testScrollingAQuarterScreenHidesTheControlsAndTheHint() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        app.launchEnvironment["ECHOLEAF_TEST_RESET_READER_HINT"] = "1"
+        try launchLibrary(theme: "paper", paginated: false)
+        open(b)
+        let options = app.buttons["Reader options"]
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        XCTAssertTrue(controlsHint.waitForExistence(timeout: 5))
+        openFirstChapter()
+        XCTAssertTrue(app.otherElements["Reading page"].textViews.firstMatch.waitForExistence(timeout: 5))
+        // Let the jump's own scroll settle; it does not count as reading on.
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertTrue(options.exists)
+        // Hold at the end of each drag so the scroll does not coast on.
+        func drag(from start: CGFloat, to end: CGFloat) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: start)).press(
+                forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: end)),
+                withVelocity: .default, thenHoldForDuration: 0.4
+            )
+        }
+        // A drag scrolls further than the finger travels: keep this one short.
+        drag(from: 0.52, to: 0.50)
+        XCTAssertTrue(options.exists)
+        XCTAssertTrue(controlsHint.exists)
+        // Stay above the expanded player, whose scrubber takes drags.
+        drag(from: 0.58, to: 0.16)
+        XCTAssertTrue(options.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(controlsHint.exists)
+    }
+
     private func checkDemoPageBookmark(paginated: Bool) throws {
         try launchLibrary(theme: "paper", paginated: paginated)
         open(b)
@@ -28,6 +82,7 @@ final class ReadingProgressUITests: XCTestCase {
             app.buttons["Contents"].tap()
         }
         XCTAssertTrue(app.otherElements["Reading page"].textViews.firstMatch.waitForExistence(timeout: 5))
+        showControls(requireHittable: false)
 
         let bookmark = app.buttons["reader.bookmark.page"]
         XCTAssertTrue(bookmark.wait(for: \.isEnabled, toEqual: true, timeout: 5))
@@ -61,6 +116,7 @@ final class ReadingProgressUITests: XCTestCase {
             for _ in 0..<5 {
                 if !markerIsBelowBar(), bookmark.label == "Bookmark this page" { break }
                 start.press(forDuration: 0.08, thenDragTo: end)
+                showControls(requireHittable: false)
             }
             XCTAssertFalse(markerIsBelowBar())
             XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Bookmark this page", timeout: 5))
@@ -344,6 +400,18 @@ final class ReadingProgressUITests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom == .pad, laterChapter.exists {
             app.buttons["Contents"].tap()
         }
+    }
+
+    private var controlsHint: XCUIElement {
+        app.staticTexts["Tap the middle of the page to show or hide the controls."]
+    }
+
+    private func openFirstChapter() {
+        app.buttons["Contents"].tap()
+        let chapter = app.buttons["reader.chapter.0"]
+        XCTAssertTrue(chapter.waitForExistence(timeout: 5))
+        chapter.tap()
+        XCTAssertTrue(chapter.waitForNonExistence(timeout: 5))
     }
 
     private func book(named title: String) -> XCUIElement {

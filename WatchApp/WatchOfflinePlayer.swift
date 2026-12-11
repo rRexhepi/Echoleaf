@@ -11,22 +11,22 @@ final class WatchOfflinePlayer {
         let startedAt = Date.now
     }
 
-    private enum SleepTarget {
-        case clock(ContinuousClock.Instant)
-        case audioTime(TimeInterval)
-    }
-
     private let player = AVPlayer()
     private(set) var download: WatchInstalledDownload?
     private(set) var position: TimeInterval = 0
     private(set) var wantsPlayback = false
-    private(set) var isPlaying = false
+    private(set) var isPlaying = false {
+        didSet {
+            if isPlaying != oldValue { sleepCountdown.playbackChanged(isPlaying: isPlaying) }
+        }
+    }
     private(set) var choosingAudioOutput = false
     var errorMessage: String?
     var sentenceMode: Bool?
 
     private var rate: Float
-    private var sleepTarget: SleepTarget?
+    private let sleepCountdown = SleepCountdown()
+    private var chapterSleepEnd: TimeInterval?
     private var sleepRevision = UUID()
     private var session: ListeningSession?
     private var lastListenedAt: Date?
@@ -38,7 +38,7 @@ final class WatchOfflinePlayer {
     private var audioSessionNeedsConfiguration = true
 
     @ObservationIgnored private var activation: Task<Void, Never>?
-    @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private var sleepTimer: Timer?
     @ObservationIgnored private var chapterBoundary: Any?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var itemStatus: NSKeyValueObservation?
@@ -64,6 +64,10 @@ final class WatchOfflinePlayer {
         }
         configureRemoteCommands()
         observeAudioSession()
+    }
+
+    deinit {
+        MainActor.assumeIsolated { sleepTimer?.invalidate() }
     }
 
     var playback: WatchPlayback? {
@@ -125,11 +129,10 @@ final class WatchOfflinePlayer {
             updateNowPlaying()
         case .sleepMinutes(let minutes):
             guard AudiobookControls.sleepMinutes.contains(minutes) else { return }
-            let deadline = ContinuousClock.now + .seconds(minutes * 60)
-            setSleep(.clock(deadline))
+            startTimedSleep(minutes: minutes)
         case .sleepEndOfChapter:
             guard let manifest = download?.manifest, !manifest.chapters.isEmpty, position < manifest.duration else { return }
-            setSleep(.audioTime(manifest.nextChapter(after: position)?.start ?? manifest.duration))
+            setChapterSleep(end: manifest.nextChapter(after: position)?.start ?? manifest.duration)
         case .cancelSleep: cancelSleep()
         }
     }
@@ -254,7 +257,7 @@ final class WatchOfflinePlayer {
             if !wantsPlayback || session == nil { session = ListeningSession() }
             lastListenedAt = .now
             checkpoint()
-            if case .audioTime(let end) = sleepTarget, target >= end { finishSleep() }
+            if let chapterSleepEnd, target >= chapterSleepEnd { finishSleep() }
         } else {
             savedPosition = target
             lastListenedAt = nil
@@ -283,7 +286,7 @@ final class WatchOfflinePlayer {
 
     private func tick() {
         samplePosition()
-        if let remaining = sleepRemaining, remaining <= 0 { finishSleep() }
+        if let chapterSleepEnd, position >= chapterSleepEnd { finishSleep() }
         if ContinuousClock.now - lastCheckpoint >= .seconds(5) { checkpoint() }
         if wantsPlayback, let duration = download?.manifest.duration, position >= duration {
             pause()
@@ -295,49 +298,56 @@ final class WatchOfflinePlayer {
         updateNowPlaying()
     }
 
-    private var sleepAtChapterEnd: Bool {
-        if case .audioTime = sleepTarget { return true }
-        return false
-    }
+    private var sleepAtChapterEnd: Bool { chapterSleepEnd != nil }
 
     private var sleepRemaining: TimeInterval? {
-        switch sleepTarget {
-        case .clock(let end):
-            let components = (end - ContinuousClock.now).components
-            return Double(components.seconds) + Double(components.attoseconds) / 1e18
-        case .audioTime(let end): return end - position
-        case nil: return nil
+        if let chapterSleepEnd { return chapterSleepEnd - position }
+        return sleepCountdown.remainingSeconds
+    }
+
+    private func startTimedSleep(minutes: Int) {
+        cancelSleep()
+        sleepCountdown.arm(seconds: TimeInterval(minutes) * 60, isPlaying: isPlaying)
+        let timer = Timer(timeInterval: 1, repeats: true) { @Sendable [weak self] _ in
+            Task { @MainActor [weak self] in self?.tickTimedSleep() }
+        }
+        sleepTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func tickTimedSleep() {
+        if sleepCountdown.tick(position: position, rate: rate) {
+            finishSleep()
+        } else if sleepCountdown.target == nil {
+            sleepTimer?.invalidate()
+            sleepTimer = nil
         }
     }
 
-    private func setSleep(_ target: SleepTarget) {
+    func expirePausedSleepTimer() {
+        if sleepCountdown.cancelIfPausedTooLong() { cancelSleep() }
+    }
+
+    private func setChapterSleep(end: TimeInterval) {
         cancelSleep()
-        sleepTarget = target
+        chapterSleepEnd = end
         let revision = sleepRevision
-        switch target {
-        case .clock(let deadline):
-            timer = Task { [weak self] in
-                try? await ContinuousClock().sleep(until: deadline)
-                guard let self, !Task.isCancelled, self.sleepRevision == revision else { return }
+        let time = CMTime(seconds: end, preferredTimescale: 600)
+        chapterBoundary = player.addBoundaryTimeObserver(forTimes: [NSValue(time: time)], queue: .main) {
+            @Sendable [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.sleepRevision == revision else { return }
                 self.finishSleep()
-            }
-        case .audioTime(let end):
-            let time = CMTime(seconds: end, preferredTimescale: 600)
-            chapterBoundary = player.addBoundaryTimeObserver(forTimes: [NSValue(time: time)], queue: .main) {
-                @Sendable [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, self.sleepRevision == revision else { return }
-                    self.finishSleep()
-                }
             }
         }
     }
 
     private func cancelSleep() {
         sleepRevision = UUID()
-        sleepTarget = nil
-        timer?.cancel()
-        timer = nil
+        chapterSleepEnd = nil
+        sleepCountdown.cancel()
+        sleepTimer?.invalidate()
+        sleepTimer = nil
         if let chapterBoundary { player.removeTimeObserver(chapterBoundary) }
         chapterBoundary = nil
     }

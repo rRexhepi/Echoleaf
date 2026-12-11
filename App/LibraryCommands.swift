@@ -4,6 +4,9 @@ import SwiftUI
 struct LibraryCommands {
     var importBook: (() -> Void)?
     var showSettings: (() -> Void)?
+    #if targetEnvironment(macCatalyst)
+    var showHelp: (() -> Void)?
+    #endif
     var togglePlayback: (() -> Void)?
     let isPlaying: Bool
 }

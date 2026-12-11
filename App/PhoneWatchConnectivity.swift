@@ -269,6 +269,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
     }
 
     private func playbackState() -> WatchPlayback? {
+        audio.expirePausedSleepTimer()
         let book = audio.loadedBookID.flatMap(context.book(withID:))
         refreshTimeline(for: book)
         refreshCover(from: audio.loadedCoverData)

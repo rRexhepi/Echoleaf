@@ -92,6 +92,11 @@ targets:
         UIRequiresFullScreen: true
         UIBackgroundModes:
           - audio
+          # Continued processing keeps a started alignment running in the
+          # background (iOS 26 and later, AlignmentBackgroundRun.swift).
+          - processing
+        BGTaskSchedulerPermittedIdentifiers:
+          - $(PRODUCT_BUNDLE_IDENTIFIER).alignment.*
         # Unmodified variable fonts from google/fonts at 4662aa00aa3cbe69de11428b65ead922c2ab9683.
         UIAppFonts:
           - Literata-Variable.ttf
@@ -267,6 +272,7 @@ targets:
     sources:
       - path: WatchApp
       - path: InkAndEchoCore/Sources/InkAndEchoCore/Watch
+      - path: InkAndEchoCore/Sources/InkAndEchoCore/Audio/SleepCountdown.swift
     info:
       path: WatchApp/Info.plist
       properties:

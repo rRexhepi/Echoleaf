@@ -165,10 +165,14 @@ final class AudioCoordinator {
     }
 
     func tickSleep() {
-        guard sleepCountdown.tick(position: engine.currentTime, rate: engine.rate, now: sleepNow()) else { return }
-        cancelSleepTimer()
+        let shouldPause = sleepCountdown.tick(position: engine.currentTime, rate: engine.rate, now: sleepNow())
+        if shouldPause || sleepCountdown.target == nil { cancelSleepTimer() }
         // Fade rather than cut mid-word.
-        engine.pause(fadeOver: 3)
+        if shouldPause { engine.pause(fadeOver: 3) }
+    }
+
+    func expirePausedSleepTimer() {
+        if sleepCountdown.cancelIfPausedTooLong(now: sleepNow()) { cancelSleepTimer() }
     }
 
     // MARK: - Shadowing
@@ -388,7 +392,7 @@ final class AudioCoordinator {
 
     /// Move the loaded engine with the database, without treating the restore
     /// as a new transport action (or publishing it to Watch as local playback).
-    func applyBackupPlayhead(_ seconds: TimeInterval?, for book: Book) {
+    func applyBackupPlayhead(_ seconds: TimeInterval, for book: Book) {
         guard isLoaded(book) else { return }
         recordPlayingBook(nil)
         let context = progressContext
@@ -397,7 +401,7 @@ final class AudioCoordinator {
         cancelSleepTimer()
         disarmShadowing()
         if engine.state == .playing { engine.pause() }
-        if let seconds { engine.seek(to: seconds) }
+        engine.seek(to: seconds)
     }
 
     #if os(iOS) && !targetEnvironment(macCatalyst)

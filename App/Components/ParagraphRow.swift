@@ -19,12 +19,15 @@ enum HighlightMode {
 /// One selectable paragraph. Annotations and pointer controls use the page
 /// margins, so the text always wraps at the width used for pagination.
 struct ParagraphRow: View {
+    @Environment(\.readerAccessibleHeight) private var accessibleHeight
+    @Environment(\.readerPageScroll) private var pageScroll
     let text: String
     let paragraphIndex: Int
     let wordOffset: Int
     /// A displayed chunk can start partway through its original paragraph.
     /// Annotation locators remain relative to that original paragraph.
     let chunkWordOffset: Int
+    let hasAudio: Bool
     let seekEnabled: Bool
     let segmentID: String
     let activeWordTracker: ActiveWordTracker
@@ -84,7 +87,9 @@ struct ParagraphRow: View {
             onPaintWord: onPaintWord,
             onPaintEnded: onPaintEnded,
             onToggleChrome: onToggleChrome,
-            onOpenParagraphMenu: openParagraphMenu
+            onOpenParagraphMenu: openParagraphMenu,
+            accessibleHeight: accessibleHeight,
+            pageScroll: pageScroll
         )
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
@@ -172,7 +177,7 @@ struct ParagraphRow: View {
         UIColor(color.swatch).withAlphaComponent(0.30)
     }
 
-    private var bookmarkTitle: String { bookmark == nil ? "Add Bookmark" : "Remove Bookmark" }
+    private var bookmarkTitle: String { bookmark == nil ? "Bookmark" : "Remove Bookmark" }
 
     private func openParagraphMenu(selection: UIAction?) {
         #if targetEnvironment(macCatalyst)
@@ -180,13 +185,16 @@ struct ParagraphRow: View {
         #endif
     }
 
-    private func paragraphMenu() -> UIMenu {
-        let play = UIAction(
-            title: seekEnabled ? "Play from Here" : "Play from Here (Align Audio First)",
-            image: UIImage(systemName: "play.fill"),
-            attributes: seekEnabled ? [] : .disabled
-        ) { _ in onPlayFromWord(0) }
-        let swatches = AnnotationColor.allCases.map { color in
+    func paragraphMenu() -> UIMenu {
+        var items: [UIMenuElement] = []
+        if hasAudio {
+            items.append(UIAction(
+                title: seekEnabled ? "Play from Here" : "Play from Here (Align Audio First)",
+                image: UIImage(systemName: "play.fill"),
+                attributes: seekEnabled ? [] : .disabled
+            ) { _ in onPlayFromWord(0) })
+        }
+        var swatches = AnnotationColor.allCases.map { color in
             let image = UIImage(systemName: "circle.fill")?.withTintColor(
                 UIColor(color.swatch), renderingMode: .alwaysOriginal
             )
@@ -194,68 +202,80 @@ struct ParagraphRow: View {
                 onHighlight(color)
             }
         }
-        let highlightColors = UIMenu(
-            title: highlight == nil ? "Highlight" : "Change Highlight Color",
-            image: UIImage(systemName: "highlighter"), children: swatches
-        )
-        var items: [UIMenuElement] = [play, highlightColors]
         if let highlight {
-            items.append(UIAction(title: "Remove Highlight", image: UIImage(systemName: "eraser")) { _ in
+            swatches.append(UIAction(title: "Remove Highlight", image: UIImage(systemName: "eraser")) { _ in
                 onDelete(highlight)
             })
         }
+        items.append(UIMenu(title: "Highlight", image: UIImage(systemName: "highlighter"), children: swatches))
         items.append(UIAction(title: "Add Note…", image: UIImage(systemName: "text.bubble")) { _ in
             onAddNote()
         })
-        items.append(UIAction(title: "Copy Paragraph", image: UIImage(systemName: "doc.on.doc")) { _ in
-            UIPasteboard.general.string = text
-        })
-        let bookmarkItem = UIAction(title: bookmarkTitle, image: UIImage(systemName: "bookmark")) { _ in
+        items.append(UIAction(title: bookmarkTitle, image: UIImage(systemName: "bookmark")) { _ in
             onBookmark()
-        }
-        let noteItems = notes.map { note in
+        })
+        items.append(contentsOf: notes.map { note in
             UIMenu(title: notePreview(note), children: [
                 UIAction(title: "View") { _ in onTapNote(note) },
                 UIAction(title: "Delete", attributes: .destructive) { _ in onDelete(note) },
             ])
-        }
-        items.append(UIMenu(options: .displayInline, children: [bookmarkItem] + noteItems))
+        })
+        items.append(UIAction(title: "Copy Paragraph", image: UIImage(systemName: "doc.on.doc")) { _ in
+            UIPasteboard.general.string = text
+        })
         return UIMenu(children: items)
     }
 
-    private func accessibilityActions() -> [UIAccessibilityCustomAction] {
+    /// The paragraph menu's items in its order, then the reader-level
+    /// toggle, which is not a menu item.
+    func accessibilityActions() -> [UIAccessibilityCustomAction] {
         var actions: [UIAccessibilityCustomAction] = []
-        if seekEnabled {
+        if hasAudio && seekEnabled {
             actions.append(UIAccessibilityCustomAction(name: "Play from Here") { _ in
                 onPlayFromWord(0)
                 return true
             })
         }
-        actions.append(UIAccessibilityCustomAction(name: highlight == nil ? "Highlight Paragraph" : "Remove Highlight") { _ in
-            if let highlight {
+        if let highlight {
+            // Custom actions are flat. Keep the colors and removal together
+            // in the same position as the Highlight submenu.
+            actions.append(contentsOf: AnnotationColor.allCases.filter { $0 != highlight.color }.map { color in
+                UIAccessibilityCustomAction(name: "Highlight \(color.rawValue.capitalized)") { _ in
+                    onHighlight(color)
+                    return true
+                }
+            })
+            actions.append(UIAccessibilityCustomAction(name: "Remove Highlight") { _ in
                 onDelete(highlight)
-            } else {
+                return true
+            })
+        } else {
+            actions.append(UIAccessibilityCustomAction(name: "Highlight") { _ in
                 onHighlight(AppSettings.defaultHighlightColor())
-            }
-            return true
-        })
-        actions.append(UIAccessibilityCustomAction(name: "Add Note") { _ in
+                return true
+            })
+        }
+        actions.append(UIAccessibilityCustomAction(name: "Add Note…") { _ in
             onAddNote()
-            return true
-        })
-        actions.append(UIAccessibilityCustomAction(name: "Copy Paragraph") { _ in
-            UIPasteboard.general.string = text
             return true
         })
         actions.append(UIAccessibilityCustomAction(name: bookmarkTitle) { _ in
             onBookmark()
             return true
         })
-        actions.append(contentsOf: notes.map { note in
-            UIAccessibilityCustomAction(name: notePreview(note)) { _ in
+        for note in notes {
+            actions.append(UIAccessibilityCustomAction(name: "View \(notePreview(note))") { _ in
                 onTapNote(note)
                 return true
-            }
+            })
+            actions.append(UIAccessibilityCustomAction(name: "Delete \(notePreview(note))") { _ in
+                onDelete(note)
+                return true
+            })
+        }
+        actions.append(UIAccessibilityCustomAction(name: "Copy Paragraph") { _ in
+            UIPasteboard.general.string = text
+            return true
         })
         actions.append(UIAccessibilityCustomAction(name: "Show or Hide Reader Controls") { _ in
             onToggleChrome()

@@ -36,6 +36,7 @@ private struct WatchRemoteView: View {
         .tint(watchAccent)
         .task(id: scenePhase == .active ? page : nil) {
             guard scenePhase == .active else { return }
+            remote.player.expirePausedSleepTimer()
             let libraryVisible = page == .library
             while !Task.isCancelled {
                 remote.refresh(includeLibrary: libraryVisible)

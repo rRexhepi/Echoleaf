@@ -461,63 +461,59 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(placeholder.readingPercent, 0)
         try context.save()
 
-        let appleExpected = try XCTUnwrap(SyncBackup.decode(Data(contentsOf: apple)).progress)
-        let first = try await service.importSyncBackup(from: apple, for: book, input: input)
-        XCTAssertEqual(first.progress, .applied(audioSeconds: nil, movedBackward: false))
+        let alignment = AlignmentCoordinator(store: nil)
+        let first = try await service.importSyncBackup(from: apple, for: book, input: input, alignment: alignment)
+        let applePlace = try XCTUnwrap(first.publishedSync?.place)
+        XCTAssertEqual(first.progress, .unchanged)
+        XCTAssertEqual(placeholder.firstWordIndex, 0)
+        let firstCommit = Date(timeIntervalSince1970: 1_900_000_001.125)
+        XCTAssertEqual(
+            service.commitBackupPlace(applePlace, to: book, now: firstCommit), .applied(applePlace, audioSeconds: nil)
+        )
         XCTAssertNil(book.progress?.savedAudioSeconds)
         XCTAssertEqual(book.progress?.currentCFI, "chapter-1")
         XCTAssertEqual(book.progress?.firstWordIndex, 2)
         XCTAssertEqual(book.progress?.readingPercent, 33)
-        let firstExport = try await service.exportSyncBackup(for: book, input: input)
-        XCTAssertEqual(try SyncBackup.decode(firstExport).progress, appleExpected)
+        let firstExport = try await SyncBackupExporter.data(for: book, input: input)
+        XCTAssertEqual(try SyncBackup.decode(firstExport).progress, SyncBackup.Progress(
+            wordIndex: 2, audioSeconds: nil, percent: 33, updatedAt: firstCommit
+        ))
 
-        let androidExpected = try XCTUnwrap(SyncBackup.decode(Data(contentsOf: android)).progress)
-        let second = try await service.importSyncBackup(from: android, for: book, input: input)
-        XCTAssertEqual(second.progress, .applied(audioSeconds: 2.25, movedBackward: false))
+        let second = try await service.importSyncBackup(from: android, for: book, input: input, alignment: alignment)
+        let androidPlace = try XCTUnwrap(second.publishedSync?.place)
+        XCTAssertNotEqual(first.publishedSync?.revision, second.publishedSync?.revision)
+        XCTAssertEqual(second.publishedSync?.revision, alignment.fileChangeRevision(for: book.id))
+        XCTAssertEqual(placeholder.firstWordIndex, 2)
+        let secondCommit = Date(timeIntervalSince1970: 1_900_000_002.250)
+        XCTAssertEqual(
+            service.commitBackupPlace(androidPlace, to: book, now: secondCommit), .applied(androidPlace, audioSeconds: 2.25)
+        )
         XCTAssertEqual(book.progress?.savedAudioSeconds, 2.25)
         XCTAssertEqual(book.progress?.currentCFI, "appendix-🌿")
         XCTAssertEqual(book.progress?.firstWordIndex, 1)
         XCTAssertEqual(book.progress?.bookWordIndex, 4)
         XCTAssertEqual(book.progress?.readingPercent, 66)
-        XCTAssertEqual(book.progress?.positionUpdatedAt, androidExpected.updatedAt)
+        XCTAssertEqual(book.progress?.positionUpdatedAt, secondCommit)
 
-        let duplicate = try await service.importSyncBackup(from: android, for: book, input: input)
-        XCTAssertEqual(duplicate.progress, .unchanged)
-        XCTAssertNil(duplicate.progress.notice)
-        let older = try await service.importSyncBackup(from: apple, for: book, input: input)
-        XCTAssertEqual(older.progress, .keptLocal)
-        XCTAssertEqual(older.progress.notice, "Kept your place on this device, it was newer")
-        let withoutProgress = try await service.importSyncBackup(from: old, for: book, input: input)
-        XCTAssertEqual(withoutProgress.progress, .unchanged)
+        let withoutProgress = try await service.importSyncBackup(from: old, for: book, input: input, alignment: alignment)
+        XCTAssertNil(withoutProgress.publishedSync?.place)
         let remapped = AlignmentInput(segments: [TextSegment(id: "different", text: "Call me Ishmael."), input.segments[1]])
-        let mismatched = try await service.importSyncBackup(from: android, for: book, input: remapped)
-        XCTAssertEqual(mismatched.progress, .unchanged)
-        let secondExport = try await service.exportSyncBackup(for: book, input: input)
-        XCTAssertEqual(try SyncBackup.decode(secondExport).progress, androidExpected)
+        let mismatched = try await service.importSyncBackup(from: android, for: book, input: remapped, alignment: alignment)
+        XCTAssertNotNil(mismatched.publishedSync)
+        XCTAssertNil(mismatched.publishedSync?.place)
 
         // A reflow puts the same local word on a page starting one word earlier.
         placeholder.recordReadingPosition(
             segmentID: "appendix-🌿", page: 0, word: 1, visibleBookWord: 3, wordCount: 6, opening: false
         )
         try context.save()
-        let reflowed = try await service.exportSyncBackup(for: book, input: input)
+        let reflowed = try await SyncBackupExporter.data(for: book, input: input)
         let reflowedPlace = try XCTUnwrap(SyncBackup.decode(reflowed).progress)
         XCTAssertEqual(reflowedPlace.wordIndex, 3)
         XCTAssertEqual(reflowedPlace.percent, 50)
-        XCTAssertEqual(reflowedPlace.updatedAt, androidExpected.updatedAt)
+        XCTAssertEqual(reflowedPlace.updatedAt, secondCommit)
         XCTAssertEqual(placeholder.firstWordIndex, 1)
 
-        placeholder.recordReadingPosition(
-            segmentID: "appendix-🌿", page: 1, word: 2, visibleBookWord: 5, wordCount: 6,
-            opening: false, at: androidExpected.updatedAt.addingTimeInterval(-0.5)
-        )
-        placeholder.currentAudioSeconds = 3
-        try context.save()
-        let backward = try await service.importSyncBackup(from: android, for: book, input: input)
-        XCTAssertEqual(backward.progress, .applied(audioSeconds: 2.25, movedBackward: true))
-        XCTAssertEqual(backward.progress.notice, "A newer backup restored an earlier place")
-        XCTAssertEqual(placeholder.firstWordIndex, 1)
-        XCTAssertEqual(placeholder.currentAudioSeconds, 2.25)
         XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<ReadingProgress>()).count, 1)
     }
 
@@ -693,6 +689,146 @@ final class ReadingProgressTests: XCTestCase {
             XCTAssertNil(coordinator.pendingParent)
             XCTAssertEqual(turnActivity, [true, false])
         }
+    }
+
+    func testSizeTransitionAppliesNewContentADroppedSetCarriedAtTheSameIndex() throws {
+        var index = 2
+        var pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))
+        pager.contentVersion = contentVersion(1)
+        let coordinator = pager.makeCoordinator()
+        let controller = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal)
+        coordinator.sizeTransitionEnded(on: controller)
+        let old = try XCTUnwrap(controller.viewControllers?.first as? IndexedHostingController)
+        XCTAssertEqual(old.pageIndex, 2)
+        // Mid-rotation, UIKit drops the set that carried a new pagination at
+        // the same index. Its reconcile has already taken the new snapshot.
+        var reflowed = pager
+        reflowed.contentVersion = contentVersion(2)
+        coordinator.parent = reflowed
+        coordinator.sizeTransitionEnded(on: controller)
+        let shown = try XCTUnwrap(controller.viewControllers?.first as? IndexedHostingController)
+        XCTAssertFalse(shown === old, "The page built for the old layout stays")
+        XCTAssertEqual(shown.pageIndex, 2)
+        XCTAssertEqual(shown.content.version, contentVersion(2))
+    }
+
+    func testSizeTransitionReleasesAProgrammaticTurnWhoseSetUIKitDropped() async {
+        var index = 1
+        var turnActivity: [Bool] = []
+        var pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))
+        pager.turnActivityChanged = { turnActivity.append($0) }
+        let coordinator = pager.makeCoordinator()
+        let controller = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal)
+        controller.setViewControllers([testPage(1)], direction: .forward, animated: false)
+        // A turn to page 2 whose animated set UIKit dropped: no completion.
+        index = 2
+        let lateCompletion = coordinator.beginProgrammaticTurn(on: controller)
+        index = 3
+        coordinator.deferUpdate(pager)
+        coordinator.sizeTransitionEnded(on: controller)
+        XCTAssertFalse(coordinator.isProgrammaticTurnInFlight, "Every later update would wait for the turn")
+        XCTAssertEqual((controller.viewControllers?.first as? IndexedHostingController)?.pageIndex, 3)
+        XCTAssertNil(coordinator.pendingParent)
+        XCTAssertEqual(turnActivity, [true, false])
+        // A completion that comes after all changes nothing.
+        lateCompletion(false)
+        await nextMainQueueTurn()
+        XCTAssertEqual(turnActivity, [true, false])
+
+        // A set UIKit applied completes on its own: the turn stays.
+        index = 4
+        controller.setViewControllers([testPage(4)], direction: .forward, animated: false)
+        let completion = coordinator.beginProgrammaticTurn(on: controller)
+        coordinator.sizeTransitionEnded(on: controller)
+        XCTAssertTrue(coordinator.isProgrammaticTurnInFlight)
+        completion(true)
+        await nextMainQueueTurn()
+        XCTAssertFalse(coordinator.isProgrammaticTurnInFlight)
+    }
+
+    /// A curl past either end bounces off the fillers and leaves the place
+    /// on whichever page of the spread it was: the left page, the right page
+    /// (an unfold or a restore can put it there), or the first spread's.
+    func testACurlPastAnEndKeepsThePlace() async {
+        for (start, curl) in [(4, [6, 7]), (5, [6, 7]), (1, [-2, -1]), (0, [-2, -1])] {
+            var index = start
+            let pager = PageCurlReaderContainer(
+                totalPages: 6, currentIndex: Binding(get: { index }, set: { index = $0 }), useSpread: true,
+                paperColor: .white, pageBuilder: { _ in AnyView(Color.white) },
+                fillerBuilder: { _ in AnyView(Color.white) }, flipController: .constant(nil)
+            )
+            let coordinator = pager.makeCoordinator()
+            let controller = UIPageViewController(
+                transitionStyle: .pageCurl, navigationOrientation: .horizontal,
+                options: [.spineLocation: NSNumber(value: UIPageViewController.SpineLocation.mid.rawValue)]
+            )
+            controller.isDoubleSided = true
+            let left = (start / 2) * 2
+            let shown = [testPage(left), testPage(left + 1)]
+            controller.setViewControllers(shown, direction: .forward, animated: false)
+            let fillers = curl.map(testPage)
+            coordinator.pageViewController(controller, willTransitionTo: fillers)
+            controller.setViewControllers(fillers, direction: .forward, animated: false)
+            coordinator.pageViewController(
+                controller, didFinishAnimating: true, previousViewControllers: shown, transitionCompleted: true
+            )
+            await nextMainQueueTurn()
+            XCTAssertEqual(index, start, "place on page \(start), curl onto \(curl)")
+            XCTAssertEqual((controller.viewControllers?.first as? IndexedHostingController)?.pageIndex, left)
+        }
+    }
+
+    func testSizeTransitionReleasesADroppedTurnWithNoUpdateWaiting() {
+        var index = 1
+        let pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))
+        let coordinator = pager.makeCoordinator()
+        let controller = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal)
+        controller.setViewControllers([testPage(1)], direction: .forward, animated: false)
+        // A turn to page 2 whose set UIKit dropped, with nothing deferred.
+        index = 2
+        _ = coordinator.beginProgrammaticTurn(on: controller)
+        coordinator.sizeTransitionEnded(on: controller)
+        XCTAssertFalse(coordinator.isProgrammaticTurnInFlight)
+        XCTAssertEqual((controller.viewControllers?.first as? IndexedHostingController)?.pageIndex, 2)
+        XCTAssertNil(coordinator.pendingParent)
+    }
+
+    func testSizeTransitionDuringAUserTurnKeepsTheNewerPendingUpdate() {
+        var index = 2
+        var pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))
+        pager.contentVersion = contentVersion(1)
+        let coordinator = pager.makeCoordinator()
+        let controller = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal)
+        controller.setViewControllers([testPage(2)], direction: .forward, animated: false)
+        // A finger holds a half-turned page while the rotated layout arrives.
+        coordinator.pageViewController(controller, willTransitionTo: [testPage(3)])
+        var rotated = pager
+        rotated.contentVersion = contentVersion(2)
+        coordinator.deferUpdate(rotated)
+        coordinator.sizeTransitionEnded(on: controller)
+        XCTAssertEqual(coordinator.pendingParent?.contentVersion, contentVersion(2))
+    }
+
+    func testSizeTransitionEndingAfterDismantleChangesNothing() {
+        var index = 3
+        let pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))
+        let coordinator = pager.makeCoordinator()
+        let controller = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal)
+        let page = testPage(1)
+        controller.setViewControllers([page], direction: .forward, animated: false)
+        PageCurlReaderContainer.dismantleUIViewController(controller, coordinator: coordinator)
+        coordinator.sizeTransitionEnded(on: controller)
+        XCTAssertTrue(controller.viewControllers?.first === page)
+    }
+
+    private func contentVersion(_ revision: Int) -> ReaderCurlContentVersion {
+        ReaderCurlContentVersion(
+            identity: ReaderCurlIdentity(
+                revision: revision, useSpread: false, totalPages: 5, annotationRevision: 0, readAlongMode: "off",
+                hasAlignment: false, alignmentFileRevision: 0, paletteKey: "paper"
+            ),
+            leaves: nil, singleLeaf: nil, pairing: ReaderPagePairing()
+        )
     }
 
     private func makeTestPager(index: Binding<Int>) -> PageCurlReaderContainer {

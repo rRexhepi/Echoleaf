@@ -1,0 +1,196 @@
+import Foundation
+@testable import InkAndEchoCore
+import XCTest
+@testable import InkAndEcho
+
+@MainActor
+final class AlignmentBackgroundRunTests: XCTestCase {
+    func testContinuedTaskCarriesProgressAndOutlastsTheAssertion() {
+        let scheduler = FakeAlignmentScheduler()
+        var expiries = 0
+        let run = AlignmentBackgroundRun(title: "Syncing “Book”", scheduler: scheduler, holdsAssertion: false) {
+            expiries += 1
+        }
+        XCTAssertEqual(scheduler.titles, ["Syncing “Book”"])
+        run.report(.loadingModel(model: "base"))
+        let task = FakeAlignmentTask()
+        scheduler.start(task)
+        // Progress reported before the start arrives with it.
+        XCTAssertEqual(task.reports.last?.completed, 10)
+        run.report(.transcribing(snippet: nil, fraction: 0.42, etaSeconds: nil))
+        run.report(.transcribing(snippet: "later", fraction: 0.40, etaSeconds: nil))
+        XCTAssertEqual(task.reports.map(\.completed), [10, 45])
+        XCTAssertEqual(task.reports.last?.total, 100)
+
+        // The short assertion runs out while the continued task keeps going.
+        run.assertionExpired()
+        XCTAssertEqual(expiries, 0)
+
+        run.end(success: true)
+        XCTAssertEqual(task.finished, [true])
+        XCTAssertEqual(scheduler.cancelled, 0)
+    }
+
+    func testProgressCoversTheDownloadTranscriptionAndMatching() {
+        func percent(_ stage: AlignmentStage) -> Int? {
+            AlignmentBackgroundRun.overallFraction(of: stage).map { Int(($0 * 100).rounded()) }
+        }
+        XCTAssertEqual(percent(.downloadingModel(fraction: 0.5)), 5)
+        XCTAssertEqual(percent(.downloadingModel(fraction: 1)), 10)
+        // Transcription continues from the download's end instead of restarting at zero.
+        XCTAssertEqual(percent(.transcribing(snippet: nil, fraction: 0, etaSeconds: nil)), 10)
+        XCTAssertEqual(percent(.transcribing(snippet: nil, fraction: 0.5, etaSeconds: nil)), 53)
+        XCTAssertEqual(percent(.aligning), 95)
+        XCTAssertEqual(percent(.complete(wordsAligned: 1, sentencesAligned: 1)), 100)
+
+        let scheduler = FakeAlignmentScheduler()
+        let run = AlignmentBackgroundRun(title: "Syncing", scheduler: scheduler, holdsAssertion: false) {}
+        let task = FakeAlignmentTask()
+        scheduler.start(task)
+        run.report(.downloadingModel(fraction: 1))
+        run.report(.transcribing(snippet: nil, fraction: 0.05, etaSeconds: nil))
+        run.report(.aligning)
+        XCTAssertEqual(task.reports.map(\.completed), [10, 14, 95])
+        run.end(success: true)
+    }
+
+    func testARunReleasedBeforeTheTaskStartsStillCompletesIt() async {
+        for success in [true, false] {
+            let scheduler = FakeAlignmentScheduler()
+            var run: AlignmentBackgroundRun? = AlignmentBackgroundRun(
+                title: "Syncing", scheduler: scheduler, holdsAssertion: false
+            ) {}
+            run?.end(success: success)
+            run = nil
+            let task = FakeAlignmentTask()
+            scheduler.start(task)
+            // The real outcome, not a blanket success.
+            XCTAssertEqual(task.finished, [success])
+            XCTAssertNil(run)
+        }
+        let scheduler = FakeAlignmentScheduler()
+        let run = AlignmentBackgroundRun(title: "Syncing", scheduler: scheduler, holdsAssertion: false) {}
+        run.end(success: false)
+        let late = FakeAlignmentTask()
+        scheduler.start(late)
+        XCTAssertEqual(late.finished, [false])
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    /// The system calls the launch handler on its own queue. A handler that
+    /// inherits the main actor traps there on a device.
+    func testLaunchHandlerRunsOffTheMainThreadAndHopsToTheMainActor() async throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Continued processing needs iOS 26") }
+        let started = expectation(description: "started on the main actor")
+        let expired = expectation(description: "expired on the main actor")
+        let handler = SystemAlignmentContinuedScheduling.launchHandler(
+            onStart: { _ in
+                XCTAssertTrue(Thread.isMainThread)
+                started.fulfill()
+            },
+            onExpire: {
+                XCTAssertTrue(Thread.isMainThread)
+                expired.fulfill()
+            }
+        )
+        let task = FakeHandle(continued: true)
+        let other = FakeHandle(continued: false)
+        DispatchQueue.global().async {
+            handler(task)
+            handler(other)
+            task.expirationHandler?()
+        }
+        await fulfillment(of: [started, expired], timeout: 5)
+        XCTAssertEqual(other.completed, [false])
+    }
+
+    /// Called synchronously from a nonisolated function: this stops
+    /// compiling if `register` gains the main actor, whose closure would
+    /// trap when the system runs it on its own queue.
+    nonisolated func testRegisterBuildsTheSystemsHandlerOffTheMainActor() throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Continued processing needs iOS 26") }
+        let identifier = "\(Bundle.main.bundleIdentifier ?? "").alignment.\(UUID().uuidString)"
+        _ = SystemAlignmentContinuedScheduling.register(identifier) { task in task.setTaskCompleted(success: false) }
+    }
+    #endif
+
+    /// The app on iPhone and iPad keeps the mel step off the GPU; the Mac,
+    /// which keeps running in the background, keeps it.
+    func testOnlyIPhoneAndIPadCountAsRunningInTheBackground() {
+        #if targetEnvironment(macCatalyst)
+        XCTAssertFalse(AlignmentChoice.canRunInBackground)
+        #else
+        XCTAssertTrue(AlignmentChoice.canRunInBackground)
+        #endif
+    }
+
+    func testWithoutAContinuedTaskTheAssertionPausesTheJob() {
+        let scheduler = FakeAlignmentScheduler()
+        var expiries = 0
+        let run = AlignmentBackgroundRun(title: "Syncing", scheduler: scheduler, holdsAssertion: false) { expiries += 1 }
+        run.assertionExpired()
+        run.assertionExpired()
+        XCTAssertEqual(expiries, 1)
+        run.end(success: false)
+        XCTAssertEqual(scheduler.cancelled, 1, "A request that never started is withdrawn")
+    }
+
+    func testSystemExpiryOrCancelPausesAndFinishesUnsuccessfully() {
+        let scheduler = FakeAlignmentScheduler()
+        var expiries = 0
+        let run = AlignmentBackgroundRun(title: "Syncing", scheduler: scheduler, holdsAssertion: false) { expiries += 1 }
+        let task = FakeAlignmentTask()
+        scheduler.start(task)
+        scheduler.expire()
+        XCTAssertEqual(expiries, 1)
+        run.end(success: true)
+        XCTAssertEqual(task.finished, [false])
+    }
+}
+
+@MainActor
+final class FakeAlignmentScheduler: AlignmentContinuedScheduling {
+    var titles: [String] = []
+    var cancelled = 0
+    private var onStart: ((AlignmentContinuedTask) -> Void)?
+    private var onExpire: (() -> Void)?
+
+    func submit(
+        title: String, subtitle: String,
+        onStart: @escaping @MainActor @Sendable (AlignmentContinuedTask) -> Void,
+        onExpire: @escaping @MainActor @Sendable () -> Void
+    ) -> Bool {
+        titles.append(title)
+        self.onStart = onStart
+        self.onExpire = onExpire
+        return true
+    }
+
+    func cancelPending() { cancelled += 1 }
+    func start(_ task: FakeAlignmentTask) { onStart?(task) }
+    func expire() { onExpire?() }
+}
+
+@MainActor
+final class FakeAlignmentTask: AlignmentContinuedTask {
+    var reports: [(completed: Int64, total: Int64)] = []
+    var finished: [Bool] = []
+
+    func report(completed: Int64, of total: Int64, subtitle: String) {
+        reports.append((completed, total))
+    }
+
+    func finish(success: Bool) { finished.append(success) }
+}
+
+#if !targetEnvironment(macCatalyst)
+private final class FakeHandle: AlignmentContinuedTaskHandle, @unchecked Sendable {
+    let isContinuedProcessing: Bool
+    var expirationHandler: (() -> Void)?
+    var completed: [Bool] = []
+
+    init(continued: Bool) { isContinuedProcessing = continued }
+    func setTaskCompleted(success: Bool) { completed.append(success) }
+    func report(completed: Int64, of total: Int64, subtitle: String) {}
+}
+#endif

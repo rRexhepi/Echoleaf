@@ -1,15 +1,36 @@
 #if os(iOS)
 import SwiftUI
 
-/// First-launch onboarding for iOS. Four screens: welcome (logomark +
-/// tagline), how-it-works (3 numbered steps), local-first privacy, and
-/// you're-set CTA. Persisted via `inkandecho.hasCompletedOnboarding` in
-/// `LibraryView`. `onFinish` triggers the import picker; `onTryDemo`
-/// installs the bundled demo pair (read-along live immediately).
+/// The welcome tour shown on first launch and replayed from Settings.
 struct OnboardingView: View {
+    enum Mode {
+        case firstRun(onImport: () -> Void, onTryDemo: () -> Void)
+        case replay(onDone: () -> Void)
+
+        var finish: () -> Void {
+            switch self {
+            case let .firstRun(onImport, _): onImport
+            case let .replay(onDone): onDone
+            }
+        }
+
+        var tryDemo: (() -> Void)? {
+            if case let .firstRun(_, action) = self { return action }
+            return nil
+        }
+
+        var closeReplay: (() -> Void)? {
+            if case let .replay(onDone) = self { return onDone }
+            return nil
+        }
+
+        var finishTitle: LocalizedStringKey {
+            closeReplay == nil ? "Import a book" : "Done"
+        }
+    }
+
     @Environment(\.appTheme) private var theme
-    let onFinish: () -> Void
-    let onTryDemo: () -> Void
+    let mode: Mode
     @State private var page: Int = 0
 
     private let totalPages = 4
@@ -140,29 +161,29 @@ struct OnboardingView: View {
                 .font(.system(size: 32, design: .serif))
                 .fontWeight(.semibold)
                 .foregroundStyle(theme.ink)
-            Text("Start with an ebook, or try the demo to see how a synced audiobook follows the text.")
-                .font(.system(size: 15, design: .serif))
-                .foregroundStyle(theme.inkSoft)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-            // Primary CTA: the bundled demo pair is already aligned, so
-            // this is the zero-wait path to seeing read-along work.
-            Button(action: onTryDemo) {
-                Text("Try it with a demo book")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(theme.onAccent)
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 12)
-                    .background(theme.accent)
-                    .clipShape(Capsule())
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+            if let tryDemo = mode.tryDemo {
+                Text("Start with an ebook, or try the demo to see how a synced audiobook follows the text.")
+                    .font(.system(size: 15, design: .serif))
+                    .foregroundStyle(theme.inkSoft)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
+                Button(action: tryDemo) {
+                    Text("Try it with a demo book")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(theme.onAccent)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 12)
+                        .background(theme.accent)
+                        .clipShape(Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 12)
+                Text("a ten-minute story, narration already synced")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(theme.inkMuted)
             }
-            .buttonStyle(.plain)
-            .padding(.top, 12)
-            Text("a ten-minute story, narration already synced")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(theme.inkMuted)
             Spacer()
         }
     }
@@ -256,31 +277,23 @@ struct OnboardingView: View {
 
     private var footerButtons: some View {
         HStack(spacing: 8) {
+            if page < totalPages - 1, let close = mode.closeReplay {
+                secondaryFooterButton("Close", action: close)
+                    .keyboardShortcut(.cancelAction)
+            }
             if page > 0 {
-                Button {
+                secondaryFooterButton("Back") {
                     withAnimation { page -= 1 }
-                } label: {
-                    Text("Back")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(theme.inkSoft)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(theme.canvasCool)
-                        .overlay(Capsule().stroke(theme.hairline, lineWidth: 1))
-                        .clipShape(Capsule())
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
             }
             Button {
                 if page < totalPages - 1 {
                     withAnimation { page += 1 }
                 } else {
-                    onFinish()
+                    mode.finish()
                 }
             } label: {
-                Text(page < totalPages - 1 ? "Continue" : "Import a book")
+                Text(page < totalPages - 1 ? "Continue" : mode.finishTitle)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(theme.onAccent)
                     .padding(.horizontal, 16)
@@ -291,7 +304,24 @@ struct OnboardingView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .keyboardShortcut(page == totalPages - 1 && mode.closeReplay != nil ? .cancelAction : nil)
         }
+    }
+
+    private func secondaryFooterButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(theme.inkSoft)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(theme.canvasCool)
+                .overlay(Capsule().stroke(theme.hairline, lineWidth: 1))
+                .clipShape(Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 #endif

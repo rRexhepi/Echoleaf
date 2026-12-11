@@ -347,6 +347,7 @@ struct ImportService {
         let bookID = book.id
         modelContext.delete(book)
         try modelContext.save()
+        UserDefaults.standard.removeObject(forKey: ReaderAudioRequest.offeredKey(for: bookID))
         let dir = try appStorageURL()
             .appendingPathComponent("Books", isDirectory: true)
             .appendingPathComponent(bookID.uuidString, isDirectory: true)

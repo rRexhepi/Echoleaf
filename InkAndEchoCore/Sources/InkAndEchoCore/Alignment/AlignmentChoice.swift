@@ -42,6 +42,14 @@ public enum AlignmentChoice: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// The speech model's name in the download question and Settings.
+    public var modelDisplayName: String {
+        switch self {
+        case .normal, .light: "Whisper Base"
+        case .fast, .lightFast: "Whisper Tiny"
+        }
+    }
+
     public static func isFastModel(_ modelIdentifier: String) -> Bool {
         modelIdentifier == WhisperAligner.fastModel || modelIdentifier == sherpaTinyModel
     }
@@ -71,13 +79,27 @@ public enum AlignmentChoice: String, CaseIterable, Identifiable, Sendable {
 
     var prewarmsModels: Bool { usesLightResources }
 
-    var computeOptions: ModelComputeOptions {
-        // Keep the encoder and decoder on the Neural Engine when it can
-        // run them. The light profile also gives up GPU access for mel.
-        if usesLightResources {
+    var computeOptions: ModelComputeOptions { computeOptions(canRunInBackground: Self.canRunInBackground) }
+
+    /// Keep the encoder and decoder on the Neural Engine when it can run
+    /// them. The light profile gives up GPU access for mel, and so does any
+    /// job that may continue in the background on iPhone and iPad: background
+    /// GPU work needs the continued-processing GPU entitlement, which the app
+    /// does not hold, and fails without it.
+    func computeOptions(canRunInBackground: Bool) -> ModelComputeOptions {
+        if usesLightResources || canRunInBackground {
             return ModelComputeOptions(melCompute: .cpuAndNeuralEngine)
         }
         return ModelComputeOptions()
+    }
+
+    /// The Mac keeps running in the background; iPhone and iPad suspend.
+    static var canRunInBackground: Bool {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        true
+        #else
+        false
+        #endif
     }
 
     var maxReadFrames: AVAudioFrameCount? {

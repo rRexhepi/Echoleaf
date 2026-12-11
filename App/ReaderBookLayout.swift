@@ -109,6 +109,8 @@ struct ReaderGeometry: Sendable {
     let typography: ReaderBodyStyle
     let scroll: Bool
     let configuration: String
+    /// The Duo spread (brief 40 C17): see `textTop(capsuleHeight:)`.
+    var balancesText = false
 
     var horizontalMargin: CGFloat { ReaderTextMeasure.horizontalMargin(in: area.width, fraction: marginFraction) }
     var verticalPadding: CGFloat { area.height < 400 ? 8 : 16 }
@@ -116,7 +118,31 @@ struct ReaderGeometry: Sendable {
         max(1, min(area.width - 2 * horizontalMargin, Self.averageCharacterWidth(in: typography.font) * 65))
     }
     var paragraphMenuWidth: CGFloat { min(44, max(0, (area.width - columnWidth) / 2)) }
-    var availableHeight: CGFloat { max(1, area.height - audioClearance - 2 * verticalPadding - 4) }
+    /// The height pages are measured to. On the Duo spread only whole lines
+    /// of body text: the remainder goes above and below the text, so a page
+    /// whose paragraph spacing used it cannot end lower than a full page.
+    var availableHeight: CGFloat {
+        let box = max(1, area.height - audioClearance - 2 * verticalPadding - 4)
+        guard balancesText else { return box }
+        return max(typography.lineUnit, (box / typography.lineUnit).rounded(.down) * typography.lineUnit)
+    }
+
+    /// Where every page's first line sits, in page points. Elsewhere the
+    /// page-mode margin. On the Duo spread the whole lines of body text that
+    /// fit the box sit midway between the page top and the collapsed player
+    /// capsule (the footer's top without an audiobook), so the space above
+    /// the first line equals the space below a full page's last line, the
+    /// same on every page and both leaves. Only a page's own shortfall (its
+    /// paragraph spacing, a heading) stays at the bottom.
+    /// `capsuleHeight` is the capsule's strip with its 6 points of padding.
+    func textTop(capsuleHeight: CGFloat?) -> CGFloat {
+        guard balancesText else { return verticalPadding }
+        let capsuleRise = audioClearance > 0 ? max(0, (capsuleHeight ?? audioClearance) - 6) : 0
+        let reference = area.height - capsuleRise
+        // Pages hold whole lines here (`availableHeight`), so no page ends
+        // lower than a full one. Never above the page-mode margin.
+        return max(verticalPadding, ((reference - availableHeight) / 2).rounded())
+    }
 
     static func averageCharacterWidth(in font: UIFont) -> CGFloat {
         let sample = ReaderTextMeasure.characterWidthSample
@@ -184,6 +210,9 @@ final class ReaderScrollPosition {
     @ObservationIgnored private var rowSegmentID: String?
     @ObservationIgnored private var rowFrames: [Int: CGRect] = [:]
     @ObservationIgnored var viewportHeight: CGFloat = 0
+    @ObservationIgnored private var topSegmentID: String?
+    @ObservationIgnored private var top: CGFloat?
+    @ObservationIgnored var chromeTravel: CGFloat = 0
     var progressWord = 0
     private var bookmarkPage: ReaderBookmarkPage?
 
@@ -199,9 +228,41 @@ final class ReaderScrollPosition {
         rowFrames = frames
     }
 
+    func movedQuarterScreen(to frames: [Int: CGRect], segmentID: String) -> Bool {
+        guard rowSegmentID == segmentID, viewportHeight > 0 else { return false }
+        if let index = frames.keys.first(where: { rowFrames[$0] != nil }),
+           let old = rowFrames[index], let new = frames[index] {
+            // Measure in viewport coordinates so crossing between rows does
+            // not reset the distance.
+            chromeTravel += old.minY - new.minY
+        } else if !frames.isEmpty, !rowFrames.isEmpty {
+            // A user scroll can move far enough to recycle all the old rows.
+            return true
+        }
+        return abs(chromeTravel) >= viewportHeight / 4
+    }
+
     func rowFrame(paragraph: Int, segmentID: String) -> CGRect? {
         guard rowSegmentID == segmentID else { return nil }
         return rowFrames[paragraph]
+    }
+
+    func updateSegmentTop(_ top: CGFloat?, segmentID: String) {
+        topSegmentID = segmentID
+        self.top = top
+    }
+
+    func segmentTop(for segmentID: String) -> CGFloat? {
+        topSegmentID == segmentID ? top : nil
+    }
+
+    func hasGeometry(for segmentID: String) -> Bool {
+        viewportHeight > 0 && (segmentTop(for: segmentID) != nil || rowSegmentID == segmentID)
+    }
+
+    func visibleRows(for segmentID: String) -> [(Int, CGRect)] {
+        guard rowSegmentID == segmentID else { return [] }
+        return rowFrames.filter { $0.value.maxY > 0 && $0.value.minY < viewportHeight }.sorted { $0.key < $1.key }
     }
 
     func updateBookmarkPage(segmentID: String, insets: EdgeInsets) {
@@ -223,6 +284,9 @@ final class ReaderScrollPosition {
         offset = 0
         rowSegmentID = nil
         rowFrames = [:]
+        topSegmentID = nil
+        top = nil
+        chromeTravel = 0
         progressWord = 0
         if bookmarkPage != nil { bookmarkPage = nil }
     }

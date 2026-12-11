@@ -45,6 +45,29 @@ final class ReaderSurfaceTests: XCTestCase {
         XCTAssertFalse(result.firstMatch.exists)
     }
 
+    /// While an alignment runs, the read-along menu keeps its Align entry,
+    /// dimmed like the reader options' one.
+    func testAlignStaysInTheReadAlongMenuDimmedWhileAligning() throws {
+        try launchReader(theme: "paper", seconds: 30)
+        try startAlignment()
+        defer {
+            // Close the menu, then stop the run: left running, it is paused
+            // on the next launch, which disables aligning in later tests.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+            cancelAlignment()
+        }
+        app.buttons["alignment.background"].tap()
+        XCTAssertTrue(app.buttons["alignment.readerPill"].waitForExistence(timeout: 5))
+        showControls()
+        let readAlong = app.buttons["Read-along"]
+        XCTAssertTrue(readAlong.waitForExistence(timeout: 5))
+        readAlong.tap()
+        let align = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Re-align' OR label == 'Align audio'")).firstMatch
+        XCTAssertTrue(align.waitForExistence(timeout: 5))
+        XCTAssertFalse(align.isEnabled)
+        capture("read-along-align-dimmed")
+    }
+
     func testBookSurfacesUseMidnightSageAndCustomPaper() throws {
         for (theme, paper) in [("midnight", 0x14243E), ("sage", 0xE0EADB), ("custom", 0xD9D2F0)] {
             try launchReader(theme: theme, seconds: 60)
@@ -69,11 +92,12 @@ final class ReaderSurfaceTests: XCTestCase {
             XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 5))
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.38)).press(forDuration: 0.85)
             let addNote = app.descendants(matching: .any)["Add Note…"].firstMatch
-            // UIKit puts the note action on a later page on narrow phones.
-            if !addNote.waitForExistence(timeout: 2) {
-                let forward = app.buttons["Forward"]
-                XCTAssertTrue(forward.waitForExistence(timeout: 5))
-                forward.tap()
+            // UIKit can put the note action on a later page on narrow phones.
+            // iOS 27 labels the pager "Next Page", earlier releases "Forward".
+            let next = app.buttons.matching(NSPredicate(format: "label IN {'Forward', 'Next Page'}")).firstMatch
+            for _ in 0..<3 where !addNote.waitForExistence(timeout: 2) {
+                XCTAssertTrue(next.waitForExistence(timeout: 5))
+                next.tap()
             }
             XCTAssertTrue(addNote.waitForExistence(timeout: 5))
             addNote.tap()
@@ -143,6 +167,14 @@ final class ReaderSurfaceTests: XCTestCase {
         app.launch()
 
         let next = app.buttons["Continue"]
+        let installedDemo = app.buttons.containing(NSPredicate(format: "label CONTAINS[c] %@", "The Selfish Giant")).firstMatch
+        if !next.waitForExistence(timeout: 3), app.buttons["library.settings"].isHittable,
+           !installedDemo.waitForExistence(timeout: 3) {
+            // Another run removed the demo: the welcome installs it again.
+            app.terminate()
+            app.launchArguments += ["-inkandecho.hasCompletedOnboarding", "NO"]
+            app.launch()
+        }
         if next.waitForExistence(timeout: 3) {
             for _ in 0..<3 { next.tap() }
             let demo = app.buttons["Try it with a demo book"]
@@ -154,12 +186,30 @@ final class ReaderSurfaceTests: XCTestCase {
             demo.tap()
         }
         showControls()
+        // An earlier run may have left an alignment paused on the demo.
+        cancelAlignment()
+    }
+
+    /// Cancels a running or paused alignment from the reader's pill.
+    private func cancelAlignment() {
+        let pill = app.buttons["alignment.readerPill"]
+        guard pill.waitForExistence(timeout: 2) else { return }
+        pill.tap()
+        let cancel = app.buttons["alignment.cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 5), "The alignment should stop")
     }
 
     private func showControls() {
         let options = app.buttons["Reader options"]
-        for _ in 0..<4 {
-            if options.isHittable { break }
+        let hittable = NSPredicate { _, _ in options.isHittable }
+        func waitForOptions() -> Bool {
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: hittable, object: nil)], timeout: 2) == .completed
+        }
+        // The controls show on open. Each tap toggles them, so wait after
+        // each one instead of tapping them away again.
+        for _ in 0..<3 where !waitForOptions() {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.74)).tap()
         }
         XCTAssertTrue(options.isHittable)
@@ -171,7 +221,12 @@ final class ReaderSurfaceTests: XCTestCase {
         let align = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Re-align' OR label == 'Align audio'")).firstMatch
         XCTAssertTrue(align.waitForExistence(timeout: 5))
         align.tap()
-        let confirmation = app.staticTexts["Re-align audio?"]
+        // The fixture simulator never has the Whisper model, so a first
+        // align or re-align asks to download it. A cached model asks only
+        // before re-aligning.
+        let confirmation = app.staticTexts.matching(NSPredicate(
+            format: "label == 'Re-align audio?' OR label ENDSWITH 'Download now?'"
+        )).firstMatch
         if confirmation.waitForExistence(timeout: 2) {
             if let expectedPaper { try assertBackground(expectedPaper, on: confirmation) }
             app.buttons["reader.dialog.confirm"].tap()

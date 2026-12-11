@@ -39,8 +39,10 @@ struct ReaderDialog: View {
                     .font(.system(.title3, design: .serif).weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityFocused($titleFocused)
-                Text(message)
-                    .foregroundStyle(palette.muted)
+                if !message.isEmpty {
+                    Text(message)
+                        .foregroundStyle(palette.muted)
+                }
                 palette.line.frame(height: 1).accessibilityHidden(true)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) { buttons }

@@ -33,6 +33,8 @@ enum ReadAlongMode: String, CaseIterable, Identifiable {
 /// the property wrappers in any view; writes go straight to `UserDefaults`
 /// and propagate through SwiftUI automatically.
 enum AppSettings {
+    static let hasCompletedOnboardingKey = "inkandecho.hasCompletedOnboarding"
+    static let readerControlsHintShownKey = "inkandecho.readerControlsHintShown"
     static let animationsEnabledKey = "inkandecho.animationsEnabled"
     /// Color applied when the user taps / drags to highlight a word.
     static let defaultHighlightColorKey = "inkandecho.defaultHighlightColor"
@@ -110,6 +112,8 @@ struct SettingsView: View {
     @AppStorage(AppSettings.alignmentChoiceKey) private var alignmentChoice: AlignmentChoice = .normal
     @State private var path: [SettingsFolder] = []
     @State private var wideSelection: SettingsFolder? = .appearance
+    @State private var showHelp = false
+    @State private var showWelcome = false
     @State private var showSourceGuide = false
     @State private var showTipJar = false
     @State private var showLicences = false
@@ -156,6 +160,12 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $showSourceGuide) {
             SourceGuideView()
+        }
+        .sheet(isPresented: $showHelp) {
+            EcholeafHelpView()
+        }
+        .fullScreenCover(isPresented: $showWelcome) {
+            OnboardingView(mode: .replay(onDone: { showWelcome = false }))
         }
         .sheet(isPresented: $showTipJar) {
             TipJarSheet(tipJar: tipJar)
@@ -390,6 +400,16 @@ struct SettingsView: View {
 
     private var support: some View {
         Section {
+            Button {
+                showHelp = true
+            } label: {
+                Label(EcholeafHelpContent.title, systemImage: "questionmark.circle")
+            }
+            Button {
+                showWelcome = true
+            } label: {
+                Label("Show Welcome Again", systemImage: "arrow.counterclockwise")
+            }
             Button {
                 showSourceGuide = true
             } label: {

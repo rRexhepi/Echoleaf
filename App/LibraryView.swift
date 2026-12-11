@@ -45,21 +45,28 @@ struct LibraryView: View {
     @Query private var books: [Book]
     @AppStorage("inkandecho.librarySort") private var librarySortRaw: String = LibrarySort.lastRead.rawValue
     @State private var selectedBook: Book?
+    @State private var readerAudioRequest: ReaderAudioRequest?
     @State private var showingImporter = false
     @State private var importing = false
     @State private var importError: String?
+    @State private var removalConfirmation: LibraryBookRemoval?
+    @State private var removalExportBookID: UUID?
+    @State private var removalDocument: LibraryBackupDocument?
+    @State private var showRemovalExporter = false
+    @State private var removalExportError: String?
     @State private var showSettings = false
     @State private var showSourceGuide = false
     @AppStorage("inkandecho.lastOpenedBookID") private var lastOpenedBookID: String = ""
     private let resumeBookRouter = ResumeCurrentBookRouter.shared
     @State private var hasBeenActive = false
-    @AppStorage("inkandecho.hasCompletedOnboarding") private var hasCompletedOnboarding: Bool = false
+    @AppStorage(AppSettings.hasCompletedOnboardingKey) private var hasCompletedOnboarding: Bool = false
     /// UUID of the installed demo book — "Try it" opens the existing copy
     /// instead of installing a second one. Cleared implicitly by deletion:
     /// a stale ID just means the next "Try it" reinstalls.
     @AppStorage("inkandecho.demoBookID") private var demoBookID: String = ""
     #if targetEnvironment(macCatalyst)
     @Environment(MacFileOpenRouter.self) private var fileOpenRouter: MacFileOpenRouter?
+    @State private var showHelp = false
     @State private var dropIsTargeted = false
     @State private var processingFileOpen = false
     @State private var audiobookHandoff = MacAudiobookHandoff()
@@ -91,7 +98,7 @@ struct LibraryView: View {
 
     private var libraryPresentations: some View {
         let restoreTrigger = bookRestoreTrigger
-        return libraryContent
+        return withRemovalPresentation(libraryContent)
             .background(theme.canvas.ignoresSafeArea())
             .focusedSceneValue(\.libraryCommands, libraryCommands)
             .task(id: restoreTrigger) {
@@ -115,6 +122,7 @@ struct LibraryView: View {
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 if phase == .active {
+                    audio.expirePausedSleepTimer()
                     hasBeenActive = true
                 } else if phase == .background, hasBeenActive {
                     // The initial restore task can be cancelled by a fast
@@ -126,6 +134,7 @@ struct LibraryView: View {
                 }
             }
             .onChange(of: selectedBook) { _, newValue in
+                if readerAudioRequest?.bookID != newValue?.id { readerAudioRequest = nil }
                 if let id = newValue?.id.uuidString, id != lastOpenedBookID {
                     lastOpenedBookID = id
                 }
@@ -162,7 +171,7 @@ struct LibraryView: View {
                 set: { _ in }
             )) {
                 OnboardingView(
-                    onFinish: {
+                    mode: .firstRun(onImport: {
                         hasCompletedOnboarding = true
                         #if targetEnvironment(macCatalyst)
                         showingImporter = fileOpenRouter?.hasPendingRequests != true
@@ -173,11 +182,14 @@ struct LibraryView: View {
                     onTryDemo: {
                         hasCompletedOnboarding = true
                         openDemoBook()
-                    }
+                    })
                 )
             }
             .modifier(SettingsPresentation(isPresented: $showSettings))
             #if targetEnvironment(macCatalyst)
+            .sheet(isPresented: $showHelp) {
+                EcholeafHelpView()
+            }
             .alert(
                 "Attach Audiobook?",
                 isPresented: $showingAudiobookConfirmation,
@@ -238,9 +250,10 @@ struct LibraryView: View {
 
     private var canUseLibraryCommands: Bool {
         #if targetEnvironment(macCatalyst)
-        if showingAudiobookConfirmation { return false }
+        if showingAudiobookConfirmation || showHelp { return false }
         #endif
-        return !alignment.showsProgress && hasCompletedOnboarding && !showingImporter && !showSettings && !showSourceGuide && importError == nil
+        return !alignment.showsProgress && hasCompletedOnboarding && !showingImporter && !showSettings && !showSourceGuide
+            && importError == nil && removalConfirmation == nil && removalExportBookID == nil && removalExportError == nil
     }
 
     private var libraryCommands: LibraryCommands {
@@ -255,6 +268,9 @@ struct LibraryView: View {
         if canPresent {
             commands.importBook = presentBookImporter
             commands.showSettings = presentSettings
+            #if targetEnvironment(macCatalyst)
+            commands.showHelp = { showHelp = true }
+            #endif
         }
         if canPlay {
             switch audio.engine.state {
@@ -285,7 +301,7 @@ struct LibraryView: View {
                 .appNavigationBar(theme, backgroundVisibility: libraryNavigationBarBackgroundVisibility)
                 .navigationBarTitleDisplayMode(libraryTitleDisplayMode)
                 .navigationDestination(item: $selectedBook) { book in
-                    ReaderView(book: book, audio: audio, alignment: alignment)
+                    ReaderView(book: book, audio: audio, libraryAudioRequest: $readerAudioRequest, alignment: alignment)
                         .environment(audio)
                         .environment(\.modelContext, modelContext)
                         .id(book.id)
@@ -638,8 +654,17 @@ struct LibraryView: View {
             Label("Open Book", systemImage: "book")
         }
         #endif
+        // Hidden while the book's files are busy, like the reader's Attach.
+        if book.audiobookFileURL == nil && alignment.canBeginBookFileOperation(for: book.id) {
+            Button {
+                readerAudioRequest = ReaderAudioRequest(bookID: book.id, action: .chooseFile)
+                selectedBook = book
+            } label: {
+                Label("Add Audiobook…", systemImage: "headphones")
+            }
+        }
         Button(role: .destructive) {
-            deleteBook(book)
+            removalConfirmation = LibraryBookRemoval(book: book)
         } label: {
             Label("Remove from Library", systemImage: "trash")
         }
@@ -660,7 +685,7 @@ struct LibraryView: View {
         Task { @MainActor in
             defer { importing = false }
             do {
-                selectedBook = try await importEbook(from: url)
+                openAfterEbookImport(try await importEbook(from: url))
             } catch {
                 importError = error.localizedDescription
             }
@@ -669,6 +694,13 @@ struct LibraryView: View {
 
     private func importEbook(from url: URL) async throws -> Book {
         try await ImportService(modelContext: modelContext).importBook(from: url)
+    }
+
+    private func openAfterEbookImport(_ book: Book) {
+        if book.audiobookFileURL == nil, book.id.uuidString != demoBookID {
+            readerAudioRequest = ReaderAudioRequest(bookID: book.id, action: .offer)
+        }
+        selectedBook = book
     }
 
     #if targetEnvironment(macCatalyst)
@@ -708,7 +740,7 @@ struct LibraryView: View {
             importing = false
 
             if audioFiles.isEmpty {
-                if let importedBook { selectedBook = importedBook }
+                if let importedBook { openAfterEbookImport(importedBook) }
             } else {
                 let urls = await ImportService.resolvedPartOrder(audioFiles.map(\.url))
                 // A dropped ebook and its audio can go straight into the
@@ -812,6 +844,90 @@ struct LibraryView: View {
         }
     }
     #endif
+
+    private func withRemovalPresentation<Content: View>(_ content: Content) -> some View {
+        let preparing = removalExportBookID != nil && removalDocument == nil
+        return content
+            .allowsHitTesting(!preparing)
+            .overlay {
+                if preparing {
+                    ProgressView("Preparing export…")
+                        .padding(24)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                }
+            }
+            .alert("Remove from Library?", isPresented: Binding(
+                get: { removalConfirmation != nil },
+                set: { if !$0 { removalConfirmation = nil } }
+            ), presenting: removalConfirmation) { request in
+                Button("Remove", role: .destructive) {
+                    if let book = modelContext.book(withID: request.bookID) { deleteBook(book) }
+                }
+                if let backup = request.backup {
+                    Button(backup.buttonTitle) { exportBeforeRemoving(request.bookID, backup: backup) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { request in
+                if request.didExport {
+                    Text("Export saved. Remove “\(request.title)” from your library?")
+                } else {
+                    Text("“\(request.title)” will be removed from this device.")
+                }
+            }
+            .fileExporter(
+                isPresented: $showRemovalExporter,
+                document: removalDocument,
+                contentTypes: [.json],
+                defaultFilename: removalDocument?.fileName
+            ) { @Sendable result in
+                Task { @MainActor in finishRemovalExport(result) }
+            } onCancellation: { @Sendable in
+                Task { @MainActor in finishRemovalExport(nil) }
+            }
+            .alert("Export failed", isPresented: Binding(
+                get: { removalExportError != nil },
+                set: { if !$0 { removalExportError = nil } }
+            )) {
+                Button("OK", role: .cancel) { removalExportError = nil }
+            } message: {
+                Text(removalExportError ?? "")
+            }
+    }
+
+    private func exportBeforeRemoving(_ bookID: UUID, backup: LibraryBookRemoval.Backup) {
+        guard removalExportBookID == nil, let book = modelContext.book(withID: bookID) else { return }
+        guard alignment.beginBookFileOperation(for: bookID) else {
+            removalExportError = "Wait for this book’s current audio or sync operation to finish."
+            return
+        }
+        removalExportBookID = bookID
+        if audio.loadedBookID == bookID { audio.checkpointPlayingProgress() }
+        Task { @MainActor in
+            defer { alignment.endBookFileOperation(for: bookID) }
+            do {
+                removalDocument = try await backup.document(for: book)
+                showRemovalExporter = true
+            } catch {
+                finishRemovalExport(.failure(error))
+            }
+        }
+    }
+
+    private func finishRemovalExport(_ result: Result<URL, any Error>?) {
+        let bookID = removalExportBookID
+        removalExportBookID = nil
+        removalDocument = nil
+        switch result {
+        case .success:
+            if let bookID, let book = modelContext.book(withID: bookID) {
+                removalConfirmation = LibraryBookRemoval(book: book, didExport: true)
+            }
+        case .failure(let error):
+            removalExportError = error.localizedDescription
+        case nil:
+            break
+        }
+    }
 
     private func deleteBook(_ book: Book) {
         let bookID = book.id

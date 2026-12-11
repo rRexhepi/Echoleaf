@@ -52,6 +52,10 @@ final class AlignmentCoordinator {
     @ObservationIgnored private var sceneActive = false
     @ObservationIgnored private var cleanedOrphans = false
     private let store: AlignmentJobStore?
+    /// Continued processing on iOS 26 and later; tests pass their own.
+    @ObservationIgnored var makeBackgroundScheduler: @MainActor () -> AlignmentContinuedScheduling? = {
+        AlignmentBackgroundRun.systemScheduler()
+    }
     #if DEBUG
     var beforeAlignment: (@MainActor () async throws -> Void)?
     #endif
@@ -81,9 +85,22 @@ final class AlignmentCoordinator {
 
     func fileChangeRevision(for bookID: UUID) -> Int { fileChangeRevisions[bookID, default: 0] }
 
-    func alignmentFileChanged(for bookID: UUID) {
+    @discardableResult
+    func alignmentFileChanged(for bookID: UUID) -> Int {
         fileChangeRevisions[bookID, default: 0] += 1
         store?.discardFailedCheckpoints(for: bookID)
+        return fileChangeRevision(for: bookID)
+    }
+
+    /// Book-local feedback when a job cannot start now. Checked before any
+    /// question, so consent is never asked for a job that cannot run.
+    func startBlockedReason(for bookID: UUID) -> String? {
+        if hasBookFileOperation(for: bookID) {
+            return "An audiobook or sync backup operation is in progress for this book."
+        }
+        guard isRunning else { return nil }
+        let running = currentBookTitle.map { "“\($0)”" } ?? "another book"
+        return "Still aligning \(running). Open its progress to cancel it."
     }
 
     // Each attempt fences its progress callbacks and map publication.
@@ -97,13 +114,7 @@ final class AlignmentCoordinator {
         choice: AlignmentChoice,
         allowOtherTranscriptModels: Bool = true
     ) -> String? {
-        guard !hasBookFileOperation(for: book.id) else {
-            return "An audiobook or sync backup operation is in progress for this book."
-        }
-        guard !isRunning else {
-            let running = currentBookTitle.map { "“\($0)”" } ?? "another book"
-            return "Still aligning \(running). Open its progress to cancel it."
-        }
+        if let busy = startBlockedReason(for: book.id) { return busy }
         let job = store?.retry(for: book.id, choice: choice, allowOtherModels: allowOtherTranscriptModels) ?? AlignmentRequest(
             bookID: book.id, choiceRaw: choice.rawValue, allowOtherTranscriptModels: allowOtherTranscriptModels
         )
@@ -221,13 +232,16 @@ final class AlignmentCoordinator {
             await predecessor?.value
             guard self.generation == attempt else { return }
 
-            let lease = AlignmentBackgroundLease { @MainActor @Sendable [weak self] in
+            let background = AlignmentBackgroundRun(
+                title: "Syncing “\(book.title)”", scheduler: self.makeBackgroundScheduler()
+            ) { [weak self] in
                 #if !targetEnvironment(macCatalyst)
                 guard let self, self.generation == attempt else { return }
                 self.backgroundTimeExpired()
                 #endif
             }
-            defer { lease.end() }
+            var succeeded = false
+            defer { background.end(success: succeeded) }
 
             let service = AlignmentService(modelContext: modelContext)
             let result: AlignmentNotice
@@ -248,7 +262,9 @@ final class AlignmentCoordinator {
                 } progress: { [weak self] stage in
                     guard let self, self.generation == attempt, !self.isPaused else { return }
                     self.updateStage(stage)
+                    background.report(stage)
                 }
+                succeeded = true
                 result = AlignmentNotice(bookTitle: book.title, message: Self.completionToast(for: map), failed: false)
             } catch {
                 guard self.generation == attempt else { return }
@@ -506,30 +522,3 @@ struct AlignmentJobStore {
     }
 }
 
-@MainActor
-private final class AlignmentBackgroundLease {
-    private var id: UIBackgroundTaskIdentifier = .invalid
-    private let priorIdleTimer = UIApplication.shared.isIdleTimerDisabled
-    private var ended = false
-
-    init(onExpiry: @escaping @MainActor @Sendable () -> Void) {
-        UIApplication.shared.isIdleTimerDisabled = true
-        id = UIApplication.shared.beginBackgroundTask(withName: "InkAndEcho.alignment") { @MainActor @Sendable [weak self] in
-            onExpiry()
-            self?.endAssertion()
-        }
-    }
-
-    func end() {
-        guard !ended else { return }
-        ended = true
-        UIApplication.shared.isIdleTimerDisabled = priorIdleTimer
-        endAssertion()
-    }
-
-    private func endAssertion() {
-        guard id != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(id)
-        id = .invalid
-    }
-}

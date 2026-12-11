@@ -203,6 +203,8 @@ struct ReaderSlot: Equatable {
     let display: ReaderDisplayArea
     let duoPreferences: ReaderDuoContinuity.Preferences?
     let sidebarExpanded: Bool
+    /// The Duo spread centres its text between the page top and the player.
+    var balancesText = false
 
     static func isUsable(_ size: CGSize) -> Bool {
         size.width.isFinite && size.height.isFinite && size.width >= 2 && size.height >= 2
@@ -379,12 +381,36 @@ struct ReaderTentObserver: View {
     #endif
 }
 
+/// The spread's bookmark: a ribbon hanging from the top of the spine while
+/// either leaf holds a bookmark, by the same page rule as the top-bar
+/// button. Display only. The edge shading still follows the hinge angle.
 struct ReaderHingeRibbon: View {
+    struct Mark: Equatable {
+        /// The spread's paragraphs, so a page turn is not read as an add.
+        let page: [String]
+        let bookmarked: Bool
+    }
+
     let leaves: ReaderLeaves
     let palette: ReaderPalette
     let revealTop: CGFloat
+    let mark: Mark
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var amount: CGFloat = 0
+    @State private var drop: CGFloat
+
+    init(leaves: ReaderLeaves, palette: ReaderPalette, revealTop: CGFloat, mark: Mark) {
+        self.leaves = leaves
+        self.palette = palette
+        self.revealTop = revealTop
+        self.mark = mark
+        _drop = State(initialValue: mark.bookmarked ? 1 : 0)
+    }
+
+    /// The top-bar button's rule: any paragraph starting on either leaf.
+    static func mark(for page: ReaderBookmarkPage?, in annotations: [Annotation]) -> Mark {
+        Mark(page: page?.locators ?? [], bookmarked: page.map { !$0.bookmarks(in: annotations).isEmpty } ?? false)
+    }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -394,6 +420,8 @@ struct ReaderHingeRibbon: View {
 
             let width = min(18, max(8, leaves.right.minX - leaves.left.maxX))
             let height = min(176, leaves.left.height * 0.40)
+            // Kept in place while hidden so the lift-out can animate. The
+            // fade keeps its shadow from showing below the title bar.
             ReaderRibbonShape()
                 .fill(LinearGradient(
                     colors: [palette.accent, palette.accent.opacity(0.82), palette.accent, palette.ink.opacity(0.82)],
@@ -402,13 +430,23 @@ struct ReaderHingeRibbon: View {
                 .frame(width: width, height: height)
                 .shadow(color: .black.opacity(0.30), radius: 3, x: 2, y: 2)
                 .position(x: leaves.spine, y: revealTop + height / 2)
-                .offset(y: reduceMotion ? 0 : -(1 - amount) * height)
+                .offset(y: -(1 - drop) * height)
                 .mask { Rectangle().padding(.top, revealTop) }
-                .opacity(amount)
+                .opacity(min(1, drop * 4))
         }
         .clipped()
         .allowsHitTesting(false)
         .accessibilityRepresentation { EmptyView() }
+        .onChange(of: mark) { old, new in
+            let target: CGFloat = new.bookmarked ? 1 : 0
+            // Added or removed on the same spread: drop in or lift out.
+            // Turning to another spread, or Reduce Motion, just shows it.
+            if old.page == new.page && !reduceMotion {
+                withAnimation(.easeOut(duration: 0.28)) { drop = target }
+            } else {
+                drop = target
+            }
+        }
     }
 
     private func edgeShade(_ leaf: CGRect, leading: Bool) -> some View {

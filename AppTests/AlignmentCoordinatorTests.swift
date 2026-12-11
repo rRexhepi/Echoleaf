@@ -29,6 +29,102 @@ final class AlignmentCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.notice)
     }
 
+    func testAnotherJobOrFileOperationBlocksBeforeAnyQuestion() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let coordinator = AlignmentCoordinator(store: fixture.store)
+        let other = UUID()
+        XCTAssertNil(coordinator.startBlockedReason(for: other))
+
+        XCTAssertTrue(coordinator.beginBookFileOperation(for: other))
+        XCTAssertEqual(
+            coordinator.startBlockedReason(for: other),
+            "An audiobook or sync backup operation is in progress for this book."
+        )
+        coordinator.endBookFileOperation(for: other)
+
+        XCTAssertNil(coordinator.start(book: fixture.book, modelContext: fixture.context, choice: .lightFast))
+        // The reader shows this before the download question, not after it.
+        XCTAssertEqual(
+            coordinator.startBlockedReason(for: other),
+            "Still aligning “Test book”. Open its progress to cancel it."
+        )
+        XCTAssertEqual(
+            coordinator.start(book: fixture.book, modelContext: fixture.context, choice: .lightFast),
+            coordinator.startBlockedReason(for: fixture.book.id)
+        )
+        coordinator.cancel()
+        XCTAssertNil(coordinator.startBlockedReason(for: other))
+    }
+
+    func testRemovingABookForgetsItsAudiobookOffer() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let key = ReaderAudioRequest.offeredKey(for: fixture.book.id)
+        UserDefaults.standard.set(true, forKey: key)
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        try ImportService(modelContext: fixture.context).deleteBook(fixture.book)
+        XCTAssertNil(UserDefaults.standard.object(forKey: key))
+    }
+
+    func testCoordinatorAsksForContinuedProcessingAndPausesWhenItEnds() async throws {
+        #if targetEnvironment(macCatalyst)
+        throw XCTSkip("The Mac keeps running in the background; jobs never expire there.")
+        #endif
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let scheduler = FakeAlignmentScheduler()
+        let coordinator = AlignmentCoordinator(store: fixture.store)
+        coordinator.makeBackgroundScheduler = { scheduler }
+        var attempts = 0
+        coordinator.beforeAlignment = {
+            attempts += 1
+            try await Task.sleep(for: .seconds(60))
+        }
+        coordinator.setSceneActive(true, modelContext: fixture.context)
+        XCTAssertNil(coordinator.start(book: fixture.book, modelContext: fixture.context, choice: .fast))
+        try await waitUntil { attempts == 1 }
+        XCTAssertEqual(scheduler.titles, ["Syncing “Test book”"])
+        let task = FakeAlignmentTask()
+        scheduler.start(task)
+
+        // The system ends the time (or the person cancels it): the job
+        // pauses and its checkpoints wait for the next activation.
+        coordinator.setSceneActive(false, modelContext: fixture.context)
+        scheduler.expire()
+        XCTAssertTrue(coordinator.isPaused)
+        try await waitUntil { task.finished == [false] }
+        XCTAssertNotNil(fixture.store.load())
+        coordinator.cancel()
+    }
+
+    func testCancelInTheProgressViewStopsTheBackgroundSyncForGood() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let scheduler = FakeAlignmentScheduler()
+        let coordinator = AlignmentCoordinator(store: fixture.store)
+        coordinator.makeBackgroundScheduler = { scheduler }
+        var attempts = 0
+        coordinator.beforeAlignment = {
+            attempts += 1
+            try await Task.sleep(for: .seconds(60))
+        }
+        coordinator.setSceneActive(true, modelContext: fixture.context)
+        XCTAssertNil(coordinator.start(book: fixture.book, modelContext: fixture.context, choice: .fast))
+        try await waitUntil { attempts == 1 }
+        let task = FakeAlignmentTask()
+        scheduler.start(task)
+
+        coordinator.cancel()
+        try await waitUntil { task.finished == [false] }
+        XCTAssertNil(fixture.store.load())
+        // Coming back does not start it again.
+        coordinator.setSceneActive(false, modelContext: fixture.context)
+        coordinator.setSceneActive(true, modelContext: fixture.context)
+        XCTAssertFalse(coordinator.isRunning)
+        XCTAssertEqual(attempts, 1)
+    }
+
     func testExpiredJobUnwindsAndResumesOnActivation() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }

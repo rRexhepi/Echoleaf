@@ -8,14 +8,14 @@ struct AlignmentService {
 
     enum ProgressRestoreResult: Equatable {
         case unchanged
-        case keptLocal
-        case applied(audioSeconds: Double?, movedBackward: Bool)
+        case applied(SyncBackupPlace, audioSeconds: Double?)
+        case busy
         case saveFailed(String)
 
         var notice: String? {
             switch self {
-            case .keptLocal: "Kept your place on this device, it was newer"
-            case .applied(_, true): "A newer backup restored an earlier place"
+            case .applied(let place, _): place.restoredNotice
+            case .busy: "Wait for this book’s current audio or sync operation to finish."
             case .saveFailed(let message): "Sync restored. Reading progress could not be saved. \(message)"
             default: nil
             }
@@ -41,11 +41,12 @@ struct AlignmentService {
 
     struct BackupRestoreResult {
         let transcriptCacheFailed: Bool
-        let progress: ProgressRestoreResult
+        var progress: ProgressRestoreResult = .unchanged
         /// Nil when the backup carried no highlights or notes.
         let annotations: AnnotationRestoreResult?
         /// Why the sync itself was not restored, when only annotations were.
         var syncError: String? = nil
+        var publishedSync: PublishedSync? = nil
 
         var failed: Bool {
             if case .saveFailed = annotations { return true }
@@ -66,19 +67,10 @@ struct AlignmentService {
         }
     }
 
-    private struct ReadingPlace: Sendable {
-        let segmentID: String
-        let segmentWord: Int
-        let bookWord: Int
-        let wordCount: Int
-    }
-
-    private struct SavedPlace: Sendable {
-        let segmentID: String
-        let segmentWord: Int
-        let visibleBookWord: Int?
-        let audioSeconds: Double?
-        let updatedAt: Date
+    struct PublishedSync {
+        let map: AlignmentMap
+        let revision: Int
+        let place: SyncBackupPlace?
     }
 
     /// Runs the full alignment pipeline for a book that already has both an ebook
@@ -168,67 +160,14 @@ struct AlignmentService {
         return map
     }
 
-    func exportSyncBackup(for book: Book, input: AlignmentInput) async throws -> Data {
-        guard let audioURL = book.resolvedAudiobookURL else { throw AlignmentServiceError.missingFiles }
-        guard let mapURL = book.resolvedAlignmentMapURL else { throw AlignmentServiceError.missingAlignment }
-        let annotations = Annotation.shared(book.annotations, segments: input.segments)
-        let savedPlace: SavedPlace? = book.consolidatedProgress().flatMap {
-            guard let updatedAt = $0.savedPositionDate else { return nil }
-            return SavedPlace(
-                segmentID: $0.currentCFI, segmentWord: $0.firstWordIndex, visibleBookWord: $0.bookWordIndex,
-                audioSeconds: $0.savedAudioSeconds, updatedAt: updatedAt
-            )
-        }
-        return try await Self.encodeBackup(
-            app: .current, audioURL: audioURL,
-            duration: book.totalDurationSeconds, mapURL: mapURL, title: book.title, author: book.author,
-            input: input, savedPlace: savedPlace, annotations: annotations
-        )
-    }
-
-    nonisolated private static func encodeBackup(
-        app: SyncBackup.App, audioURL: URL, duration: Double, mapURL: URL,
-        title: String, author: String, input: AlignmentInput, savedPlace: SavedPlace?,
-        annotations: [SharedAnnotation]
-    ) async throws -> Data {
-        let map = try decodeAlignmentMap(at: mapURL)
-        let chaptersURL = AudiobookChapters.sidecar(in: audioURL.deletingLastPathComponent())
-        let chapters = try? AudiobookChapters.load(from: chaptersURL)
-        let progress = savedPlace.flatMap { place -> SyncBackup.Progress? in
-            var total = 0
-            var anchor: Int?
-            for segment in input.segments {
-                let count = tokenizeWords(segment.text).count
-                if segment.id == place.segmentID, place.segmentWord >= 0 {
-                    anchor = total + min(place.segmentWord, count)
-                }
-                total += count
-            }
-            guard let word = place.visibleBookWord ?? anchor,
-                  let percent = ReadingProgress.percent(position: word, total: total) else { return nil }
-            return SyncBackup.Progress(
-                wordIndex: min(word, total), audioSeconds: place.audioSeconds, percent: percent, updatedAt: place.updatedAt
-            )
-        }
-        let backup = try SyncBackup.make(
-            app: app, audioURL: audioURL, durationSeconds: duration,
-            originalFileName: AudiobookSourceName.read(beside: audioURL),
-            partsSha256: chapters?.validatedPartsSha256,
-            alignment: map, title: title, author: author, input: input, progress: progress,
-            annotations: annotations
-        )
-        return try backup.encoded()
-    }
-
     func importSyncBackup(
-        from source: URL, for book: Book, input: AlignmentInput,
-        onPlayheadRestored: (TimeInterval?) -> Void = { _ in }
+        from source: URL, for book: Book, input: AlignmentInput, alignment: AlignmentCoordinator
     ) async throws -> BackupRestoreResult {
         guard let ebookURL = book.resolvedEbookURL, let audioURL = book.resolvedAudiobookURL else {
             throw AlignmentServiceError.missingFiles
         }
         let restored: SyncBackup.Restoration
-        let place: ReadingPlace?
+        let place: SyncBackupPlace?
         switch try await Self.restoreBackup(at: source, audioURL: audioURL, input: input) {
         case .synced(let restoration, let restoredPlace):
             (restored, place) = (restoration, restoredPlace)
@@ -243,19 +182,14 @@ struct AlignmentService {
         let data = try await Self.encodeAlignmentMap(restored.alignment)
         try Task.checkCancellation()
         try publish(data, for: book, beside: ebookURL)
-        let progress: ProgressRestoreResult
-        do {
-            progress = try applyBackupProgress(restored.progress, at: place, to: book)
-            if case .applied(let seconds, _) = progress { onPlayheadRestored(seconds) }
-        } catch {
-            progress = .saveFailed(error.localizedDescription)
-        }
-        // Independent of the reading place: a kept or failed one never stops this.
+        let revision = alignment.alignmentFileChanged(for: book.id)
+        // Annotation merge finishes before the reader decides on the place.
         let annotations = restored.annotations.map {
             mergeAnnotations($0, sameBook: restored.sameBook, into: book, input: input)
         }
         return BackupRestoreResult(
-            transcriptCacheFailed: restored.transcriptCacheFailed, progress: progress, annotations: annotations
+            transcriptCacheFailed: restored.transcriptCacheFailed, annotations: annotations,
+            publishedSync: PublishedSync(map: restored.alignment, revision: revision, place: place)
         )
     }
 
@@ -271,7 +205,7 @@ struct AlignmentService {
     }
 
     private enum RestoredBackup: Sendable {
-        case synced(SyncBackup.Restoration, ReadingPlace?)
+        case synced(SyncBackup.Restoration, SyncBackupPlace?)
         case annotationsOnly(SharedAnnotationList, sameBook: Bool, reason: SyncBackupError)
     }
 
@@ -289,82 +223,14 @@ struct AlignmentService {
         }
         do {
             let restored = try backup.restore(forAudioAt: audioURL, input: input)
-            return .synced(restored, restored.progress.flatMap { restoredPlace(at: $0.wordIndex, in: input) })
+            let place = SyncBackupPlace(
+                progress: restored.progress, segments: input.segments, backupDuration: backup.audio.durationSeconds
+            )
+            return .synced(restored, place)
         } catch let error as SyncBackupError where error.leavesAnnotationsImportable {
             guard let annotations = backup.annotations, !annotations.isEmpty else { throw error }
             return .annotationsOnly(annotations, sameBook: backup.matchesBook(input.segments), reason: error)
         }
-    }
-
-    nonisolated private static func restoredPlace(at word: Int, in input: AlignmentInput) -> ReadingPlace? {
-        var total = 0
-        var anchor: (segmentID: String, word: Int)?
-        var lastText: (segmentID: String, count: Int)?
-        for segment in input.segments {
-            let count = tokenizeWords(segment.text).count
-            if word >= total, word - total < count { anchor = (segment.id, word - total) }
-            if count > 0 { lastText = (segment.id, count) }
-            total += count
-        }
-        if word == total, let lastText { anchor = (lastText.segmentID, lastText.count) }
-        guard let anchor else { return nil }
-        return ReadingPlace(segmentID: anchor.segmentID, segmentWord: anchor.word, bookWord: word, wordCount: total)
-    }
-
-    private func applyBackupProgress(
-        _ incoming: SyncBackup.Progress?, at place: ReadingPlace?, to book: Book
-    ) throws -> ProgressRestoreResult {
-        guard let incoming, let place else { return .unchanged }
-        let existing = book.consolidatedProgress()
-        if let localDate = existing?.savedPositionDate {
-            switch incoming.compareUpdatedAt(to: localDate) {
-            case .orderedAscending: return .keptLocal
-            case .orderedSame: return .unchanged
-            case .orderedDescending: break
-            }
-        }
-
-        let progress = existing ?? ReadingProgress(book: book)
-        let previousText = (progress.currentCFI, progress.currentPageIndex, progress.firstWordIndex,
-                            progress.bookWordIndex, progress.bookWordCount)
-        let previousAudio = (progress.currentAudioSeconds, progress.audioPositionRecorded, progress.audioPositionIsImported)
-        let previousDates = (progress.lastReadAt, progress.positionUpdatedAt)
-        if existing == nil {
-            modelContext.insert(progress)
-            book.progress = progress
-        }
-        progress.currentCFI = place.segmentID
-        progress.currentPageIndex = 0
-        progress.firstWordIndex = place.segmentWord
-        progress.bookWordIndex = place.bookWord
-        progress.bookWordCount = place.wordCount
-        progress.lastReadAt = max(progress.lastReadAt, incoming.updatedAt)
-        progress.positionUpdatedAt = incoming.updatedAt
-        let restoredSeconds = incoming.audioSeconds.map { seconds in
-            book.totalDurationSeconds > 0 ? min(seconds, book.totalDurationSeconds) : seconds
-        }
-        let movedBackward = (previousText.3 ?? 0) > place.bookWord
-            || restoredSeconds.map { $0 < previousAudio.0 } == true
-        if let restoredSeconds {
-            progress.currentAudioSeconds = restoredSeconds
-            progress.audioPositionRecorded = true
-            progress.audioPositionIsImported = true
-        }
-        do {
-            try modelContext.save()
-        } catch {
-            if existing == nil {
-                book.progress = nil
-                modelContext.delete(progress)
-            } else {
-                (progress.currentCFI, progress.currentPageIndex, progress.firstWordIndex,
-                 progress.bookWordIndex, progress.bookWordCount) = previousText
-                (progress.currentAudioSeconds, progress.audioPositionRecorded, progress.audioPositionIsImported) = previousAudio
-                (progress.lastReadAt, progress.positionUpdatedAt) = previousDates
-            }
-            throw error
-        }
-        return .applied(audioSeconds: restoredSeconds, movedBackward: movedBackward)
     }
 
     private func publish(_ data: Data, for book: Book, beside ebookURL: URL) throws {
