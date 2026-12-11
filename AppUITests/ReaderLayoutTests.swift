@@ -7,6 +7,15 @@ final class ReaderLayoutTests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = false
+        // Never rotate under a running reader: its native page controller
+        // asserts when rotated mid-transition.
+        app.terminate()
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    override func tearDown() {
+        // A failure stops the test before its own `defer` runs.
+        app.terminate()
         XCUIDevice.shared.orientation = .portrait
     }
 
