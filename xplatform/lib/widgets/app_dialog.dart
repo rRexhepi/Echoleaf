@@ -269,6 +269,14 @@ Future<T?> showAppGeneralDialog<T extends Object?>({
 /// What the user chose in [showAppConfirmChoiceDialog].
 enum AppConfirmChoice { cancel, confirm, alternate }
 
+/// The route result as a choice. Callers that pop the dialog themselves may
+/// still pop `true` or `false`, as before the third button.
+AppConfirmChoice _confirmChoiceOf(Object? result) => switch (result) {
+  AppConfirmChoice choice => choice,
+  true => AppConfirmChoice.confirm,
+  _ => AppConfirmChoice.cancel,
+};
+
 /// Adaptive confirmation prompt. Returns `true` if the user accepted,
 /// `false` (or `null`) on cancel/dismiss.
 ///
@@ -332,7 +340,7 @@ Future<AppConfirmChoice> showAppConfirmChoiceDialog({
   );
 
   if (isMobile) {
-    final result = await showAppModalBottomSheet<AppConfirmChoice>(
+    final result = await showAppModalBottomSheet<Object>(
       context: context,
       backgroundColor: colors.canvas,
       isScrollControlled: true,
@@ -407,10 +415,10 @@ Future<AppConfirmChoice> showAppConfirmChoiceDialog({
         ),
       ),
     );
-    return result ?? AppConfirmChoice.cancel;
+    return _confirmChoiceOf(result);
   }
 
-  final result = await showAppDialog<AppConfirmChoice>(
+  final result = await showAppDialog<Object>(
     context: context,
     anchorPoint: anchorPoint,
     maxWidth: kAppActionSheetMaxWidth,
@@ -438,7 +446,7 @@ Future<AppConfirmChoice> showAppConfirmChoiceDialog({
       ),
     ),
   );
-  return result ?? AppConfirmChoice.cancel;
+  return _confirmChoiceOf(result);
 }
 
 class _FoldSafeModalBottomSheetRoute<T> extends ModalBottomSheetRoute<T> {

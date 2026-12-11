@@ -42,12 +42,17 @@ Future<RemovalBackup?> removalBackupFor(
   if (current.alignmentPath != null && current.audioPath != null) {
     return RemovalBackup.sync;
   }
-  await AnnotationStore.flushQueueFor(store.storage, current.id);
-  final items = await AnnotationStore.readForBookBestEffort(
-    store.storage,
-    current.id,
-  );
-  return items.isEmpty ? null : RemovalBackup.annotations;
+  try {
+    await AnnotationStore.flushQueueFor(store.storage, current.id);
+    final items = await AnnotationStore.readForBookBestEffort(
+      store.storage,
+      current.id,
+    );
+    return items.isEmpty ? null : RemovalBackup.annotations;
+  } catch (_) {
+    // Unreadable annotations: nothing to export, and removal still works.
+    return null;
+  }
 }
 
 Future<String> _defaultAppVersion() async {
