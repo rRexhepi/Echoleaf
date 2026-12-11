@@ -2936,7 +2936,10 @@ struct ReaderView: View {
     // MARK: - Alignment
 
     func runAlignment() {
-        let choice = alignmentChoice
+        requestAlignment(using: alignmentChoice)
+    }
+
+    private func requestAlignment(using choice: AlignmentChoice) {
         let realign = alignmentMap != nil
         offerAlignment(using: choice, prompt: realign ? AlignmentPrompt(
             choice: choice, allowOtherTranscriptModels: false,
@@ -3156,7 +3159,7 @@ extension ReaderView {
         .disabled(fileActionsDisabled)
         if offersNormal && alignmentChoice != .normal {
             Button("Re-align with Normal", systemImage: "waveform.path") {
-                closeReaderOptions { realignmentChoice = .normal }
+                closeReaderOptions { requestAlignment(using: .normal) }
             }
             .disabled(fileActionsDisabled)
         }
