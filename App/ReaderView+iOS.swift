@@ -580,16 +580,7 @@ extension ReaderView {
         // unlabelled "Actions available"; it turns pages its own way.
         if !strip.isEmpty && !voiceOverEnabled {
             // The inset sits below the rail and outside UIKit's live curl.
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture { _ = iosSpreadFlipController?(forward) }
-                .simultaneousGesture(DragGesture().onEnded { drag in
-                    let translation = drag.translation
-                    if abs(translation.width) > max(PageCurlReaderContainer.dragTurnDistance, abs(translation.height)) {
-                        _ = iosSpreadFlipController?(translation.width < 0)
-                    }
-                })
-                .accessibilityHidden(true)
+            ReaderSpreadTurnStrip(forward: forward) { _ = iosSpreadFlipController?($0) }
                 .readerFrame(in: strip)
         }
     }
@@ -1204,6 +1195,29 @@ struct ReaderCurlContentVersion: Equatable {
     let leaves: ReaderLeaves?
     let singleLeaf: CGRect?
     let pairing: ReaderPagePairing
+}
+
+/// A margin beside a clipped spread that turns the page on a tap or a
+/// sideways drag. Switch Control and Voice Control reach it as a button.
+struct ReaderSpreadTurnStrip: View {
+    let forward: Bool
+    let turn: (_ forward: Bool) -> Void
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture { turn(forward) }
+            .simultaneousGesture(DragGesture().onEnded { drag in
+                let translation = drag.translation
+                if abs(translation.width) > max(PageCurlReaderContainer.dragTurnDistance, abs(translation.height)) {
+                    turn(translation.width < 0)
+                }
+            })
+            .accessibilityElement()
+            .accessibilityLabel(forward ? "Next Page" : "Previous Page")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { turn(forward) }
+    }
 }
 
 extension View {
