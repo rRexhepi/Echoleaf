@@ -43,11 +43,12 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         // of the controller background. The front and fillers use the theme.
         applyPaper(to: pvc)
         context.coordinator.pageView = pvc.view
-        if totalPages > 0 || useSpread {
-            // The retained spread controller can start hidden. Its midpoint
-            // still needs two controllers, so start it with paper fillers.
-            setControllers(on: pvc, animated: false, direction: .forward)
-        }
+        // A retained controller can start hidden with no pages: the spread
+        // one while the Duo shows a single page, the single one while it
+        // shows the spread. Rotating a page view controller that holds no
+        // view controllers aborts in UIKit, so both start with paper fillers.
+        setControllers(on: pvc, animated: false, direction: .forward)
+        context.coordinator.showsOnlyFillers = totalPages == 0
         // UITextView (HighlightableTextView) inside each page has greedy
         // selection recognizers that otherwise starve the curl pan; this
         // delegate makes the curl recognize alongside them.
@@ -132,10 +133,12 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         guard totalPages > 0 else { return }
         let safe = max(0, min(currentIndex, totalPages - 1))
         let visible = pvc.viewControllers?.compactMap { ($0 as? IndexedHostingController)?.pageIndex } ?? []
-        let animated = coordinator.consumeAnimatedFlip() && !contentChanged
+        let firstPages = coordinator.showsOnlyFillers
+        coordinator.showsOnlyFillers = false
+        let animated = coordinator.consumeAnimatedFlip() && !contentChanged && !firstPages
         let target = useSpread ? (safe / 2) * 2 : safe
         let firstShown = visible.first ?? target
-        guard contentChanged || firstShown != target else { return }
+        guard contentChanged || firstPages || firstShown != target else { return }
         let direction: UIPageViewController.NavigationDirection = target > firstShown ? .forward : .reverse
         let completion = animated ? coordinator.beginProgrammaticTurn(on: pvc) : nil
         setControllers(on: pvc, animated: animated, direction: direction, override: target, completion: completion)
@@ -190,6 +193,9 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
         var parent: PageCurlReaderContainer
+        /// Set while the controller holds the paper fillers it started with,
+        /// so its first real pages replace them even at the same index.
+        var showsOnlyFillers = false
         weak var pageView: UIView?
         weak var instantPan: UIPanGestureRecognizer?
         weak var edgeTap: UITapGestureRecognizer?
