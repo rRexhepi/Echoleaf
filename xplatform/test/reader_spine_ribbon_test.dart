@@ -1,5 +1,6 @@
 // Brief 40 C15: on an Android two-page spread the ribbon at the spine is the
 // spread's bookmark, by the top-bar button's rule.
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -104,6 +105,153 @@ void main() {
     expect(tester.getCenter(_ribbon).dx, closeTo(_fold, 10));
   });
 
+  testWidgets('C18: 18 dp wide on a zero-width fold, at least 8 dp clear of '
+      'the text on both leaves', (tester) async {
+    await _open(tester, marks: [_bookmark(1)]);
+    final ribbon = tester.getRect(_ribbon);
+    expect(ribbon.width, 18);
+    expect(ribbon.center.dx, closeTo(_fold, 0.5));
+    var leftText = double.negativeInfinity;
+    var rightText = double.infinity;
+    for (final element in find.byType(SelectableText).evaluate()) {
+      final rect = tester.getRect(find.byWidget(element.widget));
+      if (rect.left < _fold) {
+        leftText = math.max(leftText, rect.right);
+      } else {
+        rightText = math.min(rightText, rect.left);
+      }
+    }
+    expect(leftText.isFinite, isTrue);
+    expect(rightText.isFinite, isTrue);
+    expect(ribbon.left - leftText, greaterThanOrEqualTo(8));
+    expect(rightText - ribbon.right, greaterThanOrEqualTo(8));
+  });
+
+  group('C18: clear of the margin marks', () {
+    const narrowFold = 350.0;
+    final mark = find.byKey(const ValueKey<String>('paragraph-bookmark-mark'));
+
+    Future<void> openNarrow(
+      WidgetTester tester, {
+      List<Annotation> marks = const [],
+      TextDirection direction = TextDirection.ltr,
+      double fold = narrowFold,
+      ReaderMargins margins = ReaderMargins.narrow,
+    }) => openHostedReader(
+      tester,
+      segments: _segments,
+      size: Size(fold * 2, 900),
+      settings: ReaderSettings(margins: margins),
+      initialAnnotations: marks,
+      wrap: (reader) => Builder(
+        builder: (context) => Directionality(
+          textDirection: direction,
+          child: MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              displayFeatures: [
+                ui.DisplayFeature(
+                  bounds: Rect.fromLTWH(fold, 0, 0, 900),
+                  type: ui.DisplayFeatureType.fold,
+                  state: ui.DisplayFeatureState.postureFlat,
+                ),
+              ],
+            ),
+            child: reader,
+          ),
+        ),
+      ),
+    );
+
+    /// Every paragraph that starts on [side] of the fold, by its index.
+    List<int> startsOn(
+      WidgetTester tester, {
+      required bool right,
+      double fold = narrowFold,
+    }) => [
+      for (final element in find.byType(SelectableText).evaluate())
+        if (RegExp(r'^\D*Paragraph (\d+) holds').firstMatch(
+              (element.widget as SelectableText).textSpan!.toPlainText(),
+            )
+            case final match?)
+          if ((tester.getRect(find.byWidget(element.widget)).left >= fold) ==
+              right)
+            int.parse(match.group(1)!),
+    ];
+
+    /// The ribbon never covers a mark, and keeps 8 dp clear of it unless
+    /// it is already at its 8 dp floor.
+    void expectClear(WidgetTester tester, {required double width}) {
+      final ribbon = tester.getRect(_ribbon);
+      expect(ribbon.width, width);
+      for (final element in mark.evaluate()) {
+        final markRect = tester.getRect(find.byWidget(element.widget));
+        final gap = markRect.left >= ribbon.right
+            ? markRect.left - ribbon.right
+            : ribbon.left - markRect.right;
+        final reason = 'ribbon $ribbon, mark $markRect';
+        expect(gap, greaterThan(0), reason: reason);
+        if (ribbon.width > 8) {
+          expect(gap, greaterThanOrEqualTo(8), reason: reason);
+        }
+      }
+    }
+
+    testWidgets('default margins on the Duo spread: still 18 dp, 8 dp clear '
+        'of the right leaf\'s marks', (tester) async {
+      await openNarrow(tester, fold: _fold, margins: ReaderMargins.normal);
+      final right = startsOn(tester, right: true, fold: _fold);
+      expect(right, isNotEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await openNarrow(
+        tester,
+        fold: _fold,
+        margins: ReaderMargins.normal,
+        marks: [for (final p in right) _bookmark(p, id: 'bm-r$p')],
+      );
+      expect(mark, findsWidgets);
+      expectClear(tester, width: 18);
+    });
+
+    testWidgets('a 700 wide spread with Narrow margins keeps the ribbon off '
+        'the right leaf\'s marks', (tester) async {
+      await openNarrow(tester);
+      final right = startsOn(tester, right: true);
+      expect(right, isNotEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await openNarrow(
+        tester,
+        marks: [for (final p in right) _bookmark(p, id: 'bm-r$p')],
+      );
+      expect(mark, findsWidgets);
+      expect(_ribbon, findsOneWidget);
+      // The marks start 5 dp past the spine, so the ribbon is at its floor.
+      expectClear(tester, width: 8);
+    });
+
+    testWidgets('right to left, it keeps off the left leaf\'s marks', (
+      tester,
+    ) async {
+      await openNarrow(tester, direction: TextDirection.rtl);
+      final left = startsOn(tester, right: false);
+      expect(left, isNotEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await openNarrow(
+        tester,
+        direction: TextDirection.rtl,
+        marks: [for (final p in left) _bookmark(p, id: 'bm-l$p')],
+      );
+      expect(mark, findsWidgets);
+      expect(
+        mark.evaluate().any(
+          (e) => tester.getRect(find.byWidget(e.widget)).right <= narrowFold,
+        ),
+        isTrue,
+        reason: 'a mark sits on the left leaf',
+      );
+      expectClear(tester, width: 8);
+    });
+  });
+
   testWidgets('a bookmark on the right leaf shows it too', (tester) async {
     await _open(tester);
     final right = _leaves(tester).right;
@@ -172,7 +320,13 @@ void main() {
     }
 
     visit(
-      tester.binding.renderViews.first.owner!.semanticsOwner!.rootSemanticsNode!,
+      tester
+          .binding
+          .renderViews
+          .first
+          .owner!
+          .semanticsOwner!
+          .rootSemanticsNode!,
     );
     expect(nodes, isEmpty);
     expect(

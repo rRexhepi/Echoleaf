@@ -393,7 +393,7 @@ void main() {
         unawaited(
           showMaterialRgbColorDialog(
             hostContext,
-            title: 'Page colour',
+            title: 'Page color',
             initialColor: const Color(0xFFF6F1E6),
             sheetPalette: const ReaderSettings().resolvePalette(Brightness.light),
           ),
@@ -1892,7 +1892,7 @@ void main() {
         unawaited(
           showMaterialRgbColorDialog(
             hostContext,
-            title: 'Page colour',
+            title: 'Page color',
             initialColor: const Color(0xFFF6F1E6),
             sheetPalette: const ReaderSettings().resolvePalette(Brightness.light),
           ),
@@ -2791,7 +2791,7 @@ void main() {
         unawaited(
           showMaterialRgbColorDialog(
             hostContext,
-            title: 'Page colour',
+            title: 'Page color',
             initialColor: const Color(0xFFF6F1E6),
             sheetPalette: const ReaderSettings().resolvePalette(Brightness.light),
           ),

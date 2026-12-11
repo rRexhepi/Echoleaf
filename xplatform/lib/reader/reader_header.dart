@@ -115,7 +115,13 @@ class ReaderHeader extends StatelessWidget {
                 child: Icon(
                   filled ? Icons.bookmark : Icons.bookmark_border,
                   size: 20,
-                  color: onPageBookmark == null ? palette.muted : null,
+                  // Filled, the system glyph takes the theme's bookmark
+                  // colour (brief 40 C18).
+                  color: onPageBookmark == null
+                      ? palette.muted
+                      : filled
+                      ? palette.bookmark.color
+                      : null,
                 ),
               ),
               SizedBox(width: gap),

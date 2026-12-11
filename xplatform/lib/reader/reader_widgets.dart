@@ -1127,6 +1127,8 @@ class _SpreadSpineGutter extends StatelessWidget {
 class _SpineBookmarkRibbon extends StatefulWidget {
   const _SpineBookmarkRibbon({
     required this.geometry,
+    required this.leftContentEnd,
+    required this.rightContentStart,
     required this.height,
     required this.top,
     required this.bookmarked,
@@ -1135,6 +1137,12 @@ class _SpineBookmarkRibbon extends StatefulWidget {
   });
 
   final CurlSpreadGeometry geometry;
+
+  /// Where the left leaf's content ends and the right leaf's begins on the
+  /// spine side, margin marks included, in the spread's coordinates: the
+  /// ribbon keeps clear of both.
+  final double leftContentEnd;
+  final double rightContentStart;
 
   /// The spread's height.
   final double height;
@@ -1181,10 +1189,13 @@ class _SpineBookmarkRibbonState extends State<_SpineBookmarkRibbon>
   @override
   Widget build(BuildContext context) {
     final geometry = widget.geometry;
-    final gutter = geometry.rightStart - geometry.leftEnd;
-    final width = math.min(18.0, math.max(8.0, gutter));
-    final height = math.min(176.0, widget.height * 0.40);
     final spine = (geometry.leftEnd + geometry.rightStart) / 2;
+    final width = readerSpineRibbonWidth(
+      spine: spine,
+      leftContentEnd: widget.leftContentEnd,
+      rightContentStart: widget.rightContentStart,
+    );
+    final height = math.min(176.0, widget.height * 0.40);
     return Positioned(
       left: spine - width / 2,
       top: widget.top,
@@ -1201,10 +1212,11 @@ class _SpineBookmarkRibbonState extends State<_SpineBookmarkRibbon>
                       translation: Offset(0, _drop.value - 1),
                       child: child,
                     ),
-              child: CustomPaint(
+              child: ReaderBookmarkRibbon(
                 key: const ValueKey<String>('reader-spine-ribbon'),
+                style: widget.palette.bookmark,
                 size: Size(width, height),
-                painter: _RibbonPainter(widget.palette),
+                shadow: true,
               ),
             ),
           ),
@@ -1212,40 +1224,6 @@ class _SpineBookmarkRibbonState extends State<_SpineBookmarkRibbon>
       ),
     );
   }
-}
-
-class _RibbonPainter extends CustomPainter {
-  const _RibbonPainter(this.palette);
-
-  final ReaderPalette palette;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final path = Path()
-      ..moveTo(0, 0)
-      ..lineTo(size.width, 0)
-      ..lineTo(size.width, size.height)
-      ..lineTo(size.width / 2, size.height - size.width * 0.60)
-      ..lineTo(0, size.height)
-      ..close();
-    canvas.drawShadow(path, Colors.black, 3, false);
-    canvas.drawPath(
-      path,
-      Paint()
-        ..shader = LinearGradient(
-          colors: [
-            palette.accent,
-            palette.accent.withValues(alpha: 0.82),
-            palette.accent,
-            palette.ink.withValues(alpha: 0.82),
-          ],
-        ).createShader(Offset.zero & size),
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _RibbonPainter oldDelegate) =>
-      oldDelegate.palette != palette;
 }
 
 /// Reusable cover page surface for both paginated `_PageView` and scroll mode.
@@ -2183,18 +2161,25 @@ class _ParagraphRowState extends State<_ParagraphRow> {
         horizontalMargin: effectiveRightMargin,
         lineHeight: lineHeight,
       );
-      final bookmarkStart = effectiveLeftMargin > 0
-          ? math.max(2.0, effectiveLeftMargin - 18.0)
-          : -18.0;
+      final bookmarkStart = _paragraphMarkStartInset(effectiveLeftMargin);
       rowContent = Stack(
         clipBehavior: Clip.none,
         children: [
           if (hasBookmark)
             PositionedDirectional(
               start: bookmarkStart,
-              top: 5,
+              top: 4,
               child: IgnorePointer(
-                child: Icon(Icons.bookmark, size: 12, color: palette.accent),
+                // The theme's ribbon in small (brief 40 C18), named as the
+                // system glyph was on Apple.
+                child: Semantics(
+                  label: 'Bookmarked',
+                  child: ReaderBookmarkRibbon(
+                    key: const ValueKey<String>('paragraph-bookmark-mark'),
+                    style: palette.bookmark,
+                    size: _kParagraphBookmarkMarkSize,
+                  ),
+                ),
               ),
             ),
           rowContent,
@@ -5128,7 +5113,11 @@ class _AnnotationsSheetState extends State<_AnnotationsSheet> {
                                   .title ??
                               'Section';
                           return ListTile(
-                            leading: _IconForKind(a: a, colors: colors),
+                            leading: _IconForKind(
+                              a: a,
+                              colors: colors,
+                              bookmark: widget.palette.bookmark,
+                            ),
                             title: Text(
                               a.quote,
                               maxLines: 2,
@@ -5166,15 +5155,28 @@ class _AnnotationsSheetState extends State<_AnnotationsSheet> {
   }
 }
 
+/// The paragraph margin mark: a small version of the theme's ribbon.
+const Size _kParagraphBookmarkMarkSize = Size(8, 13);
+
+/// How far in from a paragraph row's start edge its bookmark mark begins,
+/// for a row with [startMargin] before its text: the mark ends 8 dp before
+/// the text, or hangs outside a row without a margin.
+double _paragraphMarkStartInset(double startMargin) =>
+    (startMargin > 0 ? math.max(2.0, startMargin - 18.0) : -18.0) + 2.0;
+
 class _IconForKind extends StatelessWidget {
   final Annotation a;
   final InkAndEchoColors colors;
   final double size;
+
+  /// The theme's bookmark, drawn for a bookmark entry.
+  final ReaderBookmarkStyle bookmark;
   const _IconForKind({
     super.key,
     required this.a,
     required this.colors,
     this.size = 24,
+    required this.bookmark,
   });
 
   @override
@@ -5190,7 +5192,15 @@ class _IconForKind extends StatelessWidget {
           ),
         );
       case AnnotationKind.bookmark:
-        return Icon(Icons.bookmark, color: colors.accent, size: size);
+        return SizedBox.square(
+          dimension: size,
+          child: Center(
+            child: ReaderBookmarkRibbon(
+              style: bookmark,
+              size: Size(size * 0.5, size * 0.8),
+            ),
+          ),
+        );
       case AnnotationKind.note:
         return Icon(
           Icons.sticky_note_2_outlined,

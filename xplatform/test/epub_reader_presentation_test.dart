@@ -662,7 +662,10 @@ void main() {
       );
       expect(selectableList[1].textAlign, TextAlign.center);
       expect(selectableList[1].style!.fontStyle, FontStyle.italic);
-      expect(find.byIcon(Icons.bookmark), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('paragraph-bookmark-mark')),
+        findsOneWidget,
+      );
 
       // Verify the range highlight painted on the exact word "rainy".
       final highlightedRuns = <String>[];

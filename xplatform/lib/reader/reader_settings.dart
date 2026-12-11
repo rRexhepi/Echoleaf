@@ -6,6 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'en_us_hyphenation_patterns.dart';
+import 'reader_bookmark_style.dart';
+
+export 'reader_bookmark_style.dart';
 
 /// Legacy app-wide appearance preference key (`system | light | dark`).
 ///
@@ -280,6 +283,7 @@ class ReaderPalette {
   final Color line;
   final bool isDark;
   final Color? _wordInk;
+  final ReaderBookmarkStyle? _bookmark;
 
   const ReaderPalette({
     required this.background,
@@ -292,7 +296,22 @@ class ReaderPalette {
     required this.line,
     required this.isDark,
     Color? wordInk,
-  }) : _wordInk = wordInk;
+    ReaderBookmarkStyle? bookmark,
+  }) : _wordInk = wordInk,
+       _bookmark = bookmark;
+
+  /// The theme's bookmark (brief 40 C18): the spine ribbon, margin marks,
+  /// bookmark rows and the filled top-bar button. A palette without its own
+  /// draws a Forked, Silk ribbon in its accent.
+  ReaderBookmarkStyle get bookmark =>
+      _bookmark ??
+      ReaderBookmarkStyle(
+        tip: ReaderBookmarkTip.forked,
+        chosenColor: accent,
+        colorName: 'Accent',
+        finish: ReaderBookmarkFinish.silk,
+        paper: background,
+      );
 
   /// Ink colour over an active word-tint pill. Equals [ink] on all built-in
   /// themes and standard custom palettes; rare custom palettes (such as
@@ -317,6 +336,7 @@ class ReaderPalette {
     chrome: Color.fromARGB(240, 244, 239, 230),
     line: Color.fromARGB(31, 31, 26, 20),
     isDark: false,
+    bookmark: ReaderBookmarkStyle.parchment,
   );
 
   /// Crisp white (`--bg:#FFFFFF`).
@@ -330,6 +350,7 @@ class ReaderPalette {
     chrome: Color.fromARGB(240, 255, 255, 255),
     line: Color.fromARGB(26, 0, 0, 0),
     isDark: false,
+    bookmark: ReaderBookmarkStyle.freshSnow,
   );
 
   /// Deeper warm sepia (`--bg:#EADCC8`).
@@ -343,6 +364,7 @@ class ReaderPalette {
     chrome: Color.fromARGB(242, 234, 220, 200),
     line: Color.fromARGB(36, 43, 33, 24),
     isDark: false,
+    bookmark: ReaderBookmarkStyle.deepSepia,
   );
 
   /// Soft pale sage (`#E0EADB`).
@@ -356,6 +378,7 @@ class ReaderPalette {
     chrome: Color.fromARGB(242, 218, 230, 212),
     line: Color(0xFFBCCDB7),
     isDark: false,
+    bookmark: ReaderBookmarkStyle.paleSage,
   );
 
   /// Cool silver mist (`#E2E7EC`).
@@ -369,6 +392,7 @@ class ReaderPalette {
     chrome: Color.fromARGB(242, 220, 226, 232),
     line: Color(0xFFBFC8D1),
     isDark: false,
+    bookmark: ReaderBookmarkStyle.silverMist,
   );
 
   /// Soft dusty rose (`#F1E2E6`).
@@ -382,6 +406,7 @@ class ReaderPalette {
     chrome: Color.fromARGB(242, 236, 221, 225),
     line: Color(0xFFD8BBC4),
     isDark: false,
+    bookmark: ReaderBookmarkStyle.dustyRose,
   );
 
   /// Mid-dark blue slate (`#363E49`).
@@ -395,6 +420,7 @@ class ReaderPalette {
     chrome: Color.fromARGB(242, 63, 72, 84),
     line: Color(0xFF58616D),
     isDark: true,
+    bookmark: ReaderBookmarkStyle.blueSlate,
   );
 
   /// Deep midnight blue (`#14243E`).
@@ -408,6 +434,7 @@ class ReaderPalette {
     chrome: Color.fromARGB(242, 29, 46, 73),
     line: Color(0xFF3A4D6D),
     isDark: true,
+    bookmark: ReaderBookmarkStyle.midnightBlue,
   );
 
   /// Low-blue amber night (`#2A170B`).
@@ -421,6 +448,7 @@ class ReaderPalette {
     chrome: Color.fromARGB(242, 52, 32, 17),
     line: Color(0xFF563C26),
     isDark: true,
+    bookmark: ReaderBookmarkStyle.amberNight,
   );
 
   /// Warm near-black (`--bg:#141210`).
@@ -434,6 +462,7 @@ class ReaderPalette {
     chrome: Color.fromARGB(242, 28, 25, 22),
     line: Color.fromARGB(36, 230, 223, 213),
     isDark: true,
+    bookmark: ReaderBookmarkStyle.warmCharcoal,
   );
 
   /// Pure OLED black (`--bg:#000000`).
@@ -447,6 +476,7 @@ class ReaderPalette {
     chrome: Color.fromARGB(245, 18, 16, 14),
     line: Color.fromARGB(36, 220, 213, 202),
     isDark: true,
+    bookmark: ReaderBookmarkStyle.pitchBlack,
   );
 
   @override
@@ -462,7 +492,8 @@ class ReaderPalette {
           underline == other.underline &&
           chrome == other.chrome &&
           line == other.line &&
-          isDark == other.isDark;
+          isDark == other.isDark &&
+          bookmark == other.bookmark;
 
   @override
   int get hashCode => Object.hash(
@@ -476,6 +507,7 @@ class ReaderPalette {
         chrome,
         line,
         isDark,
+        bookmark,
       );
 }
 
@@ -566,12 +598,23 @@ Color readerReadableColor(Color candidate, Color other, double minimum) {
 /// `accent` override).
 ///
 /// Persisted under [kReaderCustomColorsPref] as `RRGGBB:RRGGBB` or
-/// `RRGGBB:RRGGBB:RRGGBB` (uppercase ASCII hex, no alpha).
+/// `RRGGBB:RRGGBB:RRGGBB` (uppercase ASCII hex, no alpha), then
+/// `/tip/color/finish` when the bookmark is not the default (brief 40 C18,
+/// the same format as Apple's `ReaderCustomTheme.hex`).
 @immutable
 class CustomReaderThemeColors {
   final Color page;
   final Color text;
   final Color? accent;
+
+  /// The bookmark ribbon's end (default Forked).
+  final ReaderBookmarkTip bookmarkTip;
+
+  /// The bookmark's colour; null matches the accent (the default).
+  final Color? bookmarkColor;
+
+  /// The bookmark's finish (default Silk).
+  final ReaderBookmarkFinish bookmarkFinish;
 
   /// Default custom theme colours (`F4EFE6:1F1A14`, automatic accent).
   static const defaultColors = CustomReaderThemeColors(
@@ -583,6 +626,9 @@ class CustomReaderThemeColors {
     required this.page,
     required this.text,
     this.accent,
+    this.bookmarkTip = ReaderBookmarkTip.forked,
+    this.bookmarkColor,
+    this.bookmarkFinish = ReaderBookmarkFinish.silk,
   });
 
   /// Creates normalized opaque RGB custom colours (alpha forced to `0xFF`).
@@ -590,11 +636,47 @@ class CustomReaderThemeColors {
     required Color page,
     required Color text,
     Color? accent,
+    ReaderBookmarkTip bookmarkTip = ReaderBookmarkTip.forked,
+    Color? bookmarkColor,
+    ReaderBookmarkFinish bookmarkFinish = ReaderBookmarkFinish.silk,
   }) {
     return CustomReaderThemeColors(
       page: _opaqueRgb(page),
       text: _opaqueRgb(text),
       accent: accent == null ? null : _opaqueRgb(accent),
+      bookmarkTip: bookmarkTip,
+      bookmarkColor: bookmarkColor == null ? null : _opaqueRgb(bookmarkColor),
+      bookmarkFinish: bookmarkFinish,
+    );
+  }
+
+  /// Whether the bookmark is the default: Forked, the accent, Silk.
+  bool get hasDefaultBookmark =>
+      bookmarkTip == ReaderBookmarkTip.forked &&
+      bookmarkColor == null &&
+      bookmarkFinish == ReaderBookmarkFinish.silk;
+
+  /// The bookmark as drawn on this theme's page, given the accent the
+  /// palette shows (Match accent uses it).
+  ReaderBookmarkStyle bookmarkStyle(Color shownAccent) {
+    final chosen = bookmarkColor == null ? null : _opaqueRgb(bookmarkColor!);
+    final String name;
+    if (chosen == null) {
+      name = 'Accent';
+    } else {
+      name =
+          ReaderBookmarkSwatch.customChoices
+              .where((s) => _opaqueRgb(s.color) == chosen)
+              .firstOrNull
+              ?.name ??
+          'Custom color';
+    }
+    return ReaderBookmarkStyle(
+      tip: bookmarkTip,
+      chosenColor: chosen ?? shownAccent,
+      colorName: name,
+      finish: bookmarkFinish,
+      paper: _opaqueRgb(page),
     );
   }
 
@@ -635,9 +717,14 @@ class CustomReaderThemeColors {
 
   /// Parses `RRGGBB:RRGGBB` or `RRGGBB:RRGGBB:RRGGBB` (either ASCII hex case,
   /// exact widths and count) without rejecting low-contrast drafts.
+  ///
+  /// A `/tip/color/finish` suffix carries the bookmark. Themes saved before
+  /// the bookmark existed have none and get the default bookmark; an
+  /// unreadable bookmark part falls back to its default alone.
   static CustomReaderThemeColors? tryParseRaw(String? raw) {
     if (raw == null || raw.isEmpty) return null;
-    final parts = raw.split(':');
+    final sections = raw.split('/');
+    final parts = sections[0].split(':');
     if (parts.length != 2 && parts.length != 3) return null;
     final page = _parseStrictHex6(parts[0]);
     final text = _parseStrictHex6(parts[1]);
@@ -647,7 +734,20 @@ class CustomReaderThemeColors {
       accent = _parseStrictHex6(parts[2]);
       if (accent == null) return null;
     }
-    return CustomReaderThemeColors(page: page, text: text, accent: accent);
+    if (sections.length != 4) {
+      return CustomReaderThemeColors(page: page, text: text, accent: accent);
+    }
+    return CustomReaderThemeColors(
+      page: page,
+      text: text,
+      accent: accent,
+      bookmarkTip:
+          ReaderBookmarkTip.tryParse(sections[1]) ?? ReaderBookmarkTip.forked,
+      bookmarkColor: _parseStrictHex6(sections[2]),
+      bookmarkFinish:
+          ReaderBookmarkFinish.tryParse(sections[3]) ??
+          ReaderBookmarkFinish.silk,
+    );
   }
 
   /// Parses a stored custom colour set, rejecting malformed strings and sets
@@ -662,8 +762,12 @@ class CustomReaderThemeColors {
   String toStorageString() {
     final p = formatRgbHex(page);
     final t = formatRgbHex(text);
-    if (accent == null) return '$p:$t';
-    return '$p:$t:${formatRgbHex(accent!)}';
+    final colors = accent == null ? '$p:$t' : '$p:$t:${formatRgbHex(accent!)}';
+    if (hasDefaultBookmark) return colors;
+    final color = bookmarkColor == null
+        ? 'accent'
+        : formatRgbHex(bookmarkColor!);
+    return '$colors/${bookmarkTip.name}/$color/${bookmarkFinish.name}';
   }
 
   /// Unrounded contrast ratio of the raw [text] against [page].
@@ -773,6 +877,7 @@ class CustomReaderThemeColors {
       chrome: chrome,
       line: line,
       isDark: isDark,
+      bookmark: bookmarkStyle(effectiveAccent),
     );
   }
 
@@ -781,11 +886,20 @@ class CustomReaderThemeColors {
     Color? text,
     Color? accent,
     bool clearAccent = false,
+    ReaderBookmarkTip? bookmarkTip,
+    Color? bookmarkColor,
+    bool matchAccentBookmark = false,
+    ReaderBookmarkFinish? bookmarkFinish,
   }) {
     return CustomReaderThemeColors.normalized(
       page: page ?? this.page,
       text: text ?? this.text,
       accent: clearAccent ? null : (accent ?? this.accent),
+      bookmarkTip: bookmarkTip ?? this.bookmarkTip,
+      bookmarkColor: matchAccentBookmark
+          ? null
+          : (bookmarkColor ?? this.bookmarkColor),
+      bookmarkFinish: bookmarkFinish ?? this.bookmarkFinish,
     );
   }
 
@@ -795,13 +909,23 @@ class CustomReaderThemeColors {
       other is CustomReaderThemeColors &&
           _opaqueRgb(page) == _opaqueRgb(other.page) &&
           _opaqueRgb(text) == _opaqueRgb(other.text) &&
-          (accent == null ? other.accent == null : other.accent != null && _opaqueRgb(accent!) == _opaqueRgb(other.accent!));
+          (accent == null ? other.accent == null : other.accent != null && _opaqueRgb(accent!) == _opaqueRgb(other.accent!)) &&
+          bookmarkTip == other.bookmarkTip &&
+          (bookmarkColor == null
+              ? other.bookmarkColor == null
+              : other.bookmarkColor != null &&
+                    _opaqueRgb(bookmarkColor!) ==
+                        _opaqueRgb(other.bookmarkColor!)) &&
+          bookmarkFinish == other.bookmarkFinish;
 
   @override
   int get hashCode => Object.hash(
         _opaqueRgb(page),
         _opaqueRgb(text),
         accent == null ? null : _opaqueRgb(accent!),
+        bookmarkTip,
+        bookmarkColor == null ? null : _opaqueRgb(bookmarkColor!),
+        bookmarkFinish,
       );
 
   @override

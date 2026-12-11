@@ -540,7 +540,10 @@ void main() {
           ),
         );
         await tester.pump();
-        expect(find.byIcon(Icons.bookmark), findsOneWidget);
+        expect(
+        find.byKey(const ValueKey<String>('paragraph-bookmark-mark')),
+        findsOneWidget,
+      );
         expect(find.textContaining('Long multi-line reader note'), findsOneWidget);
 
         // Page 0 with bookmark + whole-highlight + range-highlight + multi-line

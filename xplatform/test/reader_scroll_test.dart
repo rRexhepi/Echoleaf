@@ -463,7 +463,9 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(CustomScrollView),
-          matching: find.byIcon(Icons.bookmark),
+          matching: find.byKey(
+            const ValueKey<String>('paragraph-bookmark-mark'),
+          ),
         ),
         findsOneWidget,
       );
