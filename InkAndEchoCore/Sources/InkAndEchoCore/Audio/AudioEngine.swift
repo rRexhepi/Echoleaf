@@ -70,7 +70,7 @@ public final class AudioEngine {
     // `var`, not `let`: a media-services reset (mediaserverd crash) leaves the
     // whole graph dead and the only recovery is to discard and recreate every
     // audio object. `rebuildAudioGraph()` reassigns these.
-    private var engine = AVAudioEngine()
+    private var engine: AVAudioEngine
     private var player = AVAudioPlayerNode()
     private var timePitch = AVAudioUnitTimePitch()
     private var audioFile: AVAudioFile?
@@ -121,7 +121,12 @@ public final class AudioEngine {
     /// playback fields are merged in by `updateNowPlayingPlayback`.
     private var nowPlayingBase: [String: Any] = [:]
 
-    public init() {
+    public convenience init() {
+        self.init(engine: AVAudioEngine())
+    }
+
+    init(engine: AVAudioEngine) {
+        self.engine = engine
         buildGraph()
         Self.configureAudioSessionIfNeeded()
         registerSystemObservers()
@@ -347,6 +352,25 @@ public final class AudioEngine {
 
     // MARK: - Now Playing / remote commands
 
+    enum RemotePlaybackCommand: Sendable {
+        case play, pause, toggle
+    }
+
+    @discardableResult
+    nonisolated func performRemotePlaybackCommand(_ command: RemotePlaybackCommand) -> Task<Void, Never> {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            switch command {
+            case .play:
+                try? play()
+            case .pause:
+                pause()
+            case .toggle:
+                if state == .playing { pause() } else { try? play() }
+            }
+        }
+    }
+
     /// Lock-screen + Control Center + AirPods-stem transport. Without these,
     /// `UIBackgroundModes=audio` kept playing in the background with no way
     /// to control it short of reopening the app.
@@ -360,18 +384,15 @@ public final class AudioEngine {
         // need the isolation — each only spawns a `Task { @MainActor }` and
         // returns — so strip it and the off-main hazard goes with it.
         commandTokens.append((center.playCommand, center.playCommand.addTarget { @Sendable [weak self] _ in
-            Task { @MainActor [weak self] in try? self?.play() }
+            self?.performRemotePlaybackCommand(.play)
             return .success
         }))
         commandTokens.append((center.pauseCommand, center.pauseCommand.addTarget { @Sendable [weak self] _ in
-            Task { @MainActor [weak self] in self?.pause() }
+            self?.performRemotePlaybackCommand(.pause)
             return .success
         }))
         commandTokens.append((center.togglePlayPauseCommand, center.togglePlayPauseCommand.addTarget { @Sendable [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if self.state == .playing { self.pause() } else { try? self.play() }
-            }
+            self?.performRemotePlaybackCommand(.toggle)
             return .success
         }))
         center.skipForwardCommand.preferredIntervals = [NSNumber(value: Self.skipInterval)]
@@ -489,6 +510,7 @@ public final class AudioEngine {
         baselineSampleTime = 0
         pauseWallClock = nil
         scheduleFromStart()
+        engine.pause()
         state = .ready
         updateNowPlayingPlayback()
     }
@@ -533,8 +555,11 @@ public final class AudioEngine {
         cancelFade()
         guard state == .playing else { return }
         snapshotPosition()
-        currentTime = seekOffsetSeconds
         player.pause()
+        // Pausing the node alone leaves the hardware rendering silence. iOS
+        // uses the audio session to determine the system play/pause state.
+        // Restarting this graph preserves the player's queued audio.
+        engine.pause()
         // Restore AFTER the player is paused, so a fade's final quiet level
         // never pops back to full volume audibly.
         engine.mainMixerNode.outputVolume = 1
@@ -586,6 +611,7 @@ public final class AudioEngine {
         engine.mainMixerNode.outputVolume = 1
         player.stop()
         scheduleGeneration += 1   // invalidate the handler the flush above fires
+        engine.stop()
         stopDisplayTimer()
         audioFile = nil
         audioURL = nil
@@ -610,6 +636,7 @@ public final class AudioEngine {
         guard scheduled else {
             // `time` landed at/past EOF — no frames to play. Keep the clamped
             // position (scheduleSegment set it) and drop to paused.
+            engine.pause()
             state = wasPlaying ? .paused : state
             stopDisplayTimer()
             updateNowPlayingPlayback()
@@ -655,7 +682,7 @@ public final class AudioEngine {
     public func setRate(_ newRate: Float) {
         let clamped = max(Self.minRate, min(newRate, Self.maxRate))
         guard clamped != rate else { return }
-        snapshotPosition()
+        if state == .playing { snapshotPosition() }
         rate = clamped
         timePitch.rate = clamped
         updateNowPlayingPlayback()
@@ -684,6 +711,7 @@ public final class AudioEngine {
         let elapsed = Double(playerTime.sampleTime - baselineSampleTime) / playerTime.sampleRate
         seekOffsetSeconds = min(duration, seekOffsetSeconds + elapsed)
         baselineSampleTime = playerTime.sampleTime
+        currentTime = seekOffsetSeconds
     }
 
     /// Fires at genuine EOF *and* on every `player.stop()` flush (seek, unload,
@@ -694,6 +722,7 @@ public final class AudioEngine {
     /// completion is always a true EOF — the old position heuristic is gone.
     private func handlePlaybackEnded(generation: Int) {
         guard generation == scheduleGeneration else { return }
+        engine.pause()
         currentTime = duration
         state = .paused
         stopDisplayTimer()

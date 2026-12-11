@@ -29,6 +29,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var interface: CPInterfaceController?
     private var observedAudioFileRevision = 0
     private var observedPlayingBookID: UUID?
+    private var displayedPlaybackRate: Float?
     private var sleepButton: CPNowPlayingImageButton?
     private var chapterSource: CarPlayChapters?
     private var chapterTask: Task<Void, Never>?
@@ -99,6 +100,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         withObservationTracking {
             _ = audio.audioFileRevision
             _ = audio.engine.state
+            _ = audio.engine.rate
             _ = audio.sleepTarget
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
@@ -107,6 +109,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 if self.observedAudioFileRevision != self.audio.audioFileRevision {
                     self.observedAudioFileRevision = self.audio.audioFileRevision
                     self.refreshChapters()
+                    self.configureNowPlaying()
+                } else if self.audio.hasAudio, self.displayedPlaybackRate != self.audio.engine.rate {
                     self.configureNowPlaying()
                 }
                 let playingID = self.playingBookID
@@ -294,18 +298,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         template.isUpNextButtonEnabled = !chapters.isEmpty
         template.upNextTitle = "Chapters"
         guard audio.hasAudio else {
+            displayedPlaybackRate = nil
             sleepButton = nil
             template.updateNowPlayingButtons([])
             return
         }
-        let speed = CPNowPlayingPlaybackRateButton { @Sendable [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let rates = AudioCoordinator.playbackRates
-                self.audio.setPlaybackRate(rates.first { $0 > self.audio.engine.rate } ?? rates[0])
-            }
-        }
-        var buttons: [CPNowPlayingButton] = [speed]
+        let rate = audio.engine.rate
+        displayedPlaybackRate = rate
+        var buttons: [CPNowPlayingButton] = [playbackRateButton(rate: rate)]
         if !chapters.isEmpty {
             buttons.append(imageButton("backward.end.fill", label: "Previous chapter") { [weak self] in self?.skipChapter(forward: false) })
             buttons.append(imageButton("forward.end.fill", label: "Next chapter") { [weak self] in self?.skipChapter(forward: true) })
@@ -315,6 +315,30 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         sleepButton = sleep
         buttons.append(sleep)
         template.updateNowPlayingButtons(buttons)
+    }
+
+    private func playbackRateButton(rate: Float) -> CPNowPlayingImageButton {
+        // The system rate button displays 0× when the playback clock is
+        // paused. This button shows the rate the audiobook will resume at.
+        let multiplier = rate.formatted(.number.precision(.fractionLength(0...2)))
+        let label = "\(multiplier)×" as NSString
+        let size = CPNowPlayingButtonMaximumImageSize
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(1, interface?.carTraitCollection.displayScale ?? 1)
+        let font = UIFont.systemFont(ofSize: 12, weight: .semibold, width: .condensed)
+        let labelWidth = label.size(withAttributes: [.font: font]).width
+        let fittedFont = font.withSize(font.pointSize * min(1, (size.width - 1) / labelWidth))
+        let attributes: [NSAttributedString.Key: Any] = [.font: fittedFont, .foregroundColor: UIColor.black]
+        let labelSize = label.size(withAttributes: attributes)
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            label.draw(at: CGPoint(x: (size.width - labelSize.width) / 2, y: (size.height - labelSize.height) / 2),
+                       withAttributes: attributes)
+        }.withRenderingMode(.alwaysTemplate)
+        return imageButton(image, label: "Playback speed \(label)") { [weak self] in
+            guard let self else { return }
+            let rates = AudioCoordinator.playbackRates
+            self.audio.setPlaybackRate(rates.first { $0 > self.audio.engine.rate } ?? rates[0])
+        }
     }
 
     nonisolated func nowPlayingTemplateUpNextButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
@@ -372,7 +396,12 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private func imageButton(
         _ symbol: String, label: String, action: @escaping @MainActor @Sendable () -> Void
     ) -> CPNowPlayingImageButton {
-        let image = UIImage(systemName: symbol) ?? UIImage()
+        imageButton(UIImage(systemName: symbol) ?? UIImage(), label: label, action: action)
+    }
+
+    private func imageButton(
+        _ image: UIImage, label: String, action: @escaping @MainActor @Sendable () -> Void
+    ) -> CPNowPlayingImageButton {
         image.accessibilityLabel = label
         return CPNowPlayingImageButton(image: image) { @Sendable _ in
             Task { @MainActor in action() }
