@@ -1303,7 +1303,6 @@ void main() {
         await coord.pause();
         await coord.play();
         await coord.flushPendingPersistence();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
         expect(loader.calls, 1);
 
         // Rewriting alignment.json in place and reloading bumps alignmentRevision
