@@ -987,7 +987,7 @@ void main() {
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
             store: store,
-            book: fixture.book,
+            book: fixture.book.copyWith(audioPath: '/tmp/scroll-book.m4a'),
             pageTurnMode: PageTurnMode.slide,
             readAlongMode: ReadAlongMode.sentence,
             player: player,
@@ -1014,7 +1014,7 @@ void main() {
       final visiblePara = _richTextContaining('ParaOne_3');
       expect(visiblePara, findsOneWidget);
       await _openParagraphMenuAt(tester, visiblePara);
-      await tester.tap(find.text('Play from here'));
+      await tester.tap(find.text('Play from Here'));
       await tester.pumpAndSettle();
 
       expect(player.seekCalls, isNotEmpty);

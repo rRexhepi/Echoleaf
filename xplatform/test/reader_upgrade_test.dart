@@ -318,8 +318,8 @@ void main() {
     );
     await rightClick.up();
     await tester.pumpAndSettle();
-    expect(find.text('Add note'), findsOneWidget);
-    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Add Note…'), findsOneWidget);
+    expect(find.text('Copy Paragraph'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

@@ -1075,7 +1075,7 @@ void main() {
         // Tap center of page to show reader chrome, then open overflow -> All annotations.
         await tester.tapAt(const Offset(206, 430));
         await tester.pumpAndSettle();
-        await tester.tap(find.byIcon(Icons.more_horiz));
+        await tester.tap(find.byTooltip('More options'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('All annotations'));
         await tester.pumpAndSettle();

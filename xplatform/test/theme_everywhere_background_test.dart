@@ -687,13 +687,13 @@ void main() {
           expect(paraFinder, findsOneWidget);
           await tester.longPress(paraFinder);
           await tester.pumpAndSettle();
-          expect(find.text('Add note'), findsOneWidget);
+          expect(find.text('Add Note…'), findsOneWidget);
           final playFromHereText = tester.widget<Text>(
-            find.text('Play from here'),
+            find.text('Play from Here'),
           );
           expect(playFromHereText.style?.color, expected.accent);
 
-          await tester.tap(find.text('Add note'));
+          await tester.tap(find.text('Add Note…'));
           await tester.pumpAndSettle();
           final noteDialog = tester.widget<AlertDialog>(
             find.byKey(const ValueKey<String>('reader_note_dialog')),
