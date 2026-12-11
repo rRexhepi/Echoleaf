@@ -23,6 +23,7 @@ import 'package:ink_and_echo/import/ebook_importer.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/curl_page_view.dart';
 import 'package:ink_and_echo/reader/paginator.dart';
+import 'package:ink_and_echo/reader/reader_layout.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart';
 
@@ -49,6 +50,10 @@ typedef _Row = ({
   bool continued,
   int lines,
   Rect text,
+  // The drawn space under the row (0 under a leaf's last row) and where the
+  // row's own content ends above it (below its note, when it has one).
+  double spacing,
+  double end,
   Rect? mark,
   Rect? readAlong,
 });
@@ -61,7 +66,11 @@ class _Leaf {
   final double top;
   final String side;
 
-  double get bottom => rows.last.text.bottom;
+  double get bottom => rows.last.end;
+
+  /// What each paragraph gap adds over [base], the plain paragraph spacing.
+  Iterable<double> stretches(double base) =>
+      [for (final row in rows.take(rows.length - 1)) row.spacing - base];
   int get gaps => rows.length - 1;
   String get key => '${rows.first.start}+${rows.first.words}';
   int get firstWord => rows.first.start;
@@ -102,6 +111,7 @@ Future<int> _openGiant(
   bool fold = true,
   ReaderTwoPagesMode twoPages = ReaderTwoPagesMode.always,
   List<Annotation> annotations = const [],
+  bool indent = true,
 }) async {
   final player = FakeReaderPlayer();
   addTearDown(player.dispose);
@@ -110,7 +120,7 @@ Future<int> _openGiant(
     segments: _giant,
     initialAnnotations: annotations,
     size: viewport,
-    settings: ReaderSettings(twoPages: twoPages, size: size),
+    settings: ReaderSettings(twoPages: twoPages, size: size, indent: indent),
     platform: platform,
     player: player,
     audioPath: '/books/host/audiobook.m4a',
@@ -203,6 +213,10 @@ List<_Leaf> _leaves(WidgetTester tester) {
             widget is CustomPaint && widget.painter is ReadAlongLayerPainter,
       ),
     );
+    final spacing = (row.isLastOnPage as bool)
+        ? 0.0
+        : row.paragraphSpacing as double;
+    final box = tester.getRect(find.byElementPredicate((e) => identical(e, element)));
     rows[text.left < _foldX ? 'left' : 'right']!.add((
       paragraph: ((row.key as ValueKey).value as (String, int, int)).$2,
       start: row.startWordIndex as int,
@@ -211,6 +225,8 @@ List<_Leaf> _leaves(WidgetTester tester) {
       continued: row.isContinuationStart as bool,
       lines: (text.height / editable.preferredLineHeight).round(),
       text: text,
+      spacing: spacing,
+      end: box.bottom - spacing,
       mark: mark.evaluate().isEmpty ? null : tester.getRect(mark),
       readAlong: readAlong.evaluate().isEmpty
           ? null
@@ -303,11 +319,46 @@ void main() {
     )).segments;
   });
 
-  for (final size in [null, 32.0]) {
-    final label = size == null ? 'the default size' : '${size.toInt()} pt';
+  // Size, indents, notes, and the page count after C17b (before it: 11, 30,
+  // 12, 31, 13).
+  for (final (size, indent, notes, pages) in [
+    (null, true, false, 12),
+    (32.0, true, false, 30),
+    (null, false, false, 12),
+    (32.0, false, false, 31),
+    (null, false, true, 13),
+  ]) {
+    final label = [
+      size == null ? 'the default size' : '${size.toInt()} pt',
+      if (!indent) 'indents off',
+      if (notes) 'notes',
+    ].join(', ');
     testWidgets('every full leaf of the sample book ends level with equal '
         'gaps at $label', (tester) async {
-      final pageCount = await _openGiant(tester, size: size);
+      final paragraphs = splitSegmentParagraphsWithOffsets(_giant.single.text);
+      final pageCount = await _openGiant(
+        tester,
+        size: size,
+        indent: indent,
+        annotations: [
+          if (notes)
+            for (var p = 3; p < paragraphs.length; p += 4)
+              Annotation(
+                id: 'note-$p',
+                segmentId: _giant.single.id,
+                paragraphIndex: p,
+                kind: AnnotationKind.note,
+                note: 'A note on paragraph $p, long enough to wrap onto a '
+                    'second line of the note box.',
+                quote: paragraphs[p].text,
+                createdAt: DateTime.utc(2026),
+              ),
+        ],
+      );
+      final base = readerParagraphSpacing(
+        fontSize: size ?? ReaderSettings.defaultRegularFontSize,
+        indent: indent,
+      );
       final spreads = await _sweep(tester, pageCount);
       final top = tester.getRect(find.byType(CurlPageView)).top;
       final bottom = tester
@@ -335,12 +386,14 @@ void main() {
             isFalse,
             reason: "$where opens with a paragraph's last line alone",
           );
-          // Indents on: paragraphs sit flush (within a pixel), so any gap is
-          // the stretch.
-          for (final gap in leaf.gapHeights) {
-            expect(gap, lessThanOrEqualTo(_maxStretch + 1), reason: where);
+          final stretches = leaf.stretches(base);
+          for (final stretch in stretches) {
+            expect(stretch, inInclusiveRange(-0.01, _maxStretch + 0.01),
+                reason: where);
           }
-          if (leaf.gapHeights.any((gap) => gap > 1)) stretched++;
+          if (stretches.any((stretch) => stretch > 0.01)) stretched++;
+          // No leaf ends below the level line.
+          expect(below, greaterThanOrEqualTo(above - 3), reason: where);
           if (reason == null) {
             full++;
             fullLeaves.add(leaf);
@@ -354,10 +407,8 @@ void main() {
               '$where: $reason (${above.toStringAsFixed(1)} above, '
               '${below.toStringAsFixed(1)} below)',
             );
-            // An exempt leaf keeps its leftover at the bottom: it never ends
-            // lower than a full leaf, and gets no stretch.
-            expect(below, greaterThanOrEqualTo(above - 3), reason: where);
-            expect(leaf.gapHeights.every((gap) => gap <= 1), isTrue,
+            // An exempt leaf keeps its leftover at the bottom.
+            expect(stretches.every((stretch) => stretch <= 0.01), isTrue,
                 reason: where);
           }
         }
@@ -375,16 +426,11 @@ void main() {
         '($stretched stretched), $oneLineHeads end on a paragraph\'s first '
         'line, exempt:\n  ${exempt.join('\n  ')}',
       );
-      // The sample book meets each rule at least once at this size.
-      expect(oneLineHeads, greaterThan(0));
-      expect(full, greaterThan(exempt.length));
-      if (size == null) {
-        expect(stretched, greaterThan(0));
-        // Pages per size, before C17b: 11 and 30.
-        expect(pageCount, 12);
-      } else {
-        expect(pageCount, 30);
-      }
+      expect(full, greaterThan(0));
+      expect(pageCount, pages);
+      // The sample book meets each rule at least once with indents.
+      if (indent) expect(oneLineHeads, greaterThan(0));
+      if (indent && size == null) expect(stretched, greaterThan(0));
     });
   }
 

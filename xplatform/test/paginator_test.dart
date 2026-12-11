@@ -562,6 +562,21 @@ void main() {
         );
       });
 
+      test('with stretching on, a page packs only down to its last whole '
+          'line', () {
+        // 110 px holds five whole lines and 10 px over. One-line paragraphs
+        // 7.5 px apart: the fourth would end at 102.5 px, below the fifth
+        // line's end, so it moves on.
+        final paragraphs = [
+          for (final letter in ['a', 'b', 'c', 'd', 'e']) lines(1, letter),
+        ];
+        final spread = paginate(paragraphs, available: 110, spacing: 7.5,
+            oneLineHeads: true, keepLastLines: true, maxGapStretch: 8);
+        expect(spread[0].paragraphs, hasLength(3));
+        final single = paginate(paragraphs, available: 110, spacing: 7.5);
+        expect(single[0].paragraphs, hasLength(4));
+      });
+
       test('a page that would need more than the most per gap, or has no '
           'gap, keeps its room below', () {
         // Three one-line paragraphs; the three-line one would leave its

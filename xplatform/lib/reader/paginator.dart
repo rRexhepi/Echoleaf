@@ -443,10 +443,11 @@ class MeasuredPageGeometry {
   /// alone; the split moves one line back, or the whole paragraph moves on.
   final bool keepLastLines;
 
-  /// [maxGapStretch]: when above 0, a page that does not end its chapter and
-  /// has at least one paragraph gap spreads the room between its text and
-  /// the last whole line its box holds into those gaps, when that takes at
-  /// most this much per gap ([ReaderPage.gapStretch]).
+  /// [maxGapStretch]: when above 0, pages pack only down to the last whole
+  /// line their box holds, and a page that does not end its chapter and has
+  /// at least one paragraph gap spreads the room left above that line into
+  /// those gaps, when that takes at most this much per gap
+  /// ([ReaderPage.gapStretch]).
   final double maxGapStretch;
 
   const MeasuredPageGeometry({
@@ -578,14 +579,25 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
   // How far the box's last whole line sits above its bottom; on page 0 the
   // chapter opening takes its room from the top, so the same line ends the
   // same distance above the bottom there.
-  final wholeLineSlack = lineUnit > 0
+  // With [MeasuredPageGeometry.maxGapStretch] pages pack only to that line,
+  // so a full page never ends below it and every stretched page ends on it.
+  final levelSlack = geometry.maxGapStretch > 0 &&
+          lineUnit > 0 &&
+          geometry.availableHeight >= lineUnit
       ? geometry.availableHeight -
           (geometry.availableHeight / lineUnit).floor() * lineUnit
       : 0.0;
 
-  double gapStretchFor({required double pageHeight}) {
+  /// The height the current page packs its rows into.
+  double pageLimit() =>
+      (pages.isEmpty
+          ? geometry.firstPageAvailableHeight
+          : geometry.availableHeight) -
+      levelSlack;
+
+  double gapStretchFor() {
     if (geometry.maxGapStretch <= 0 || current.length < 2) return 0.0;
-    final leftover = pageHeight - wholeLineSlack - used;
+    final leftover = pageLimit() - used;
     if (leftover <= 0) return 0.0;
     final perGap = leftover / (current.length - 1);
     return perGap <= geometry.maxGapStretch ? perGap : 0.0;
@@ -593,14 +605,11 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
 
   void flush({required bool endsContinuation, bool endsChapter = false}) {
     if (current.isEmpty) return;
-    final pageHeight = pages.isEmpty
-        ? geometry.firstPageAvailableHeight
-        : geometry.availableHeight;
     pages.add(ReaderPage(
       items: List<PagedParagraph>.unmodifiable(current),
       startsContinuation: startsContinuation,
       endsContinuation: endsContinuation,
-      gapStretch: endsChapter ? 0.0 : gapStretchFor(pageHeight: pageHeight),
+      gapStretch: endsChapter ? 0.0 : gapStretchFor(),
     ));
     current.clear();
     used = 0.0;
@@ -664,9 +673,7 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
           ? 0.0
           : (geometry.spacingAfterParagraph?.call(current.last.paragraphIndex) ??
               geometry.paragraphSpacing);
-      final pageHeight = pages.isEmpty
-          ? geometry.firstPageAvailableHeight
-          : geometry.availableHeight;
+      final pageHeight = pageLimit();
       var h = measureItem(rawText, pIdx, 0, width);
       if (!firstOnPage && used + spacing + h > pageHeight) {
         flush(endsContinuation: false);
@@ -698,9 +705,7 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
           ? 0.0
           : (geometry.spacingAfterParagraph?.call(current.last.paragraphIndex) ??
               geometry.paragraphSpacing);
-      final pageHeight = pages.isEmpty
-          ? geometry.firstPageAvailableHeight
-          : geometry.availableHeight;
+      final pageHeight = pageLimit();
       final available = pageHeight - used - spacing;
       final remaining = totalTok - startTok;
       final chunkCharOffset = startTok == 0 ? 0 : spans[startTok].start;
