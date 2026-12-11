@@ -81,6 +81,14 @@ final class ReaderBookmarkStyleTests: XCTestCase {
         }
         XCTAssertNil(ReaderCustomTheme(hex: "F4EFE6"))
         XCTAssertNil(ReaderCustomTheme(hex: "F4EFE6:XYZ123/leaf/accent/gilt"))
+        // A suffix with the wrong number of parts is ignored whole; the colours still load.
+        for stored in ["F4EFE6:1F1A14/leaf/42603C", "F4EFE6:1F1A14/leaf/42603C/gilt/extra", "F4EFE6:1F1A14/leaf"] {
+            let theme = try XCTUnwrap(ReaderCustomTheme(hex: stored), stored)
+            XCTAssertEqual(theme.page, 0xF4EFE6, stored)
+            XCTAssertEqual(theme.bookmarkTip, .forked, stored)
+            XCTAssertNil(theme.bookmarkColor, stored)
+            XCTAssertEqual(theme.bookmarkFinish, .silk, stored)
+        }
         // An unreadable bookmark part falls back to its own default only.
         let partial = try XCTUnwrap(ReaderCustomTheme(hex: "F4EFE6:1F1A14/ribbon/42603C/velvet"))
         XCTAssertEqual(partial.bookmarkTip, .forked)

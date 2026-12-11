@@ -9,8 +9,13 @@ struct ReaderBookmarkRibbon: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    /// Increase Contrast and Reduce Transparency draw Silk and Gilt as Flat.
+    static func drawsFlat(contrast: ColorSchemeContrast, reduceTransparency: Bool) -> Bool {
+        contrast == .increased || reduceTransparency
+    }
+
     var body: some View {
-        let stops = style.stops(plain: forcePlain || contrast == .increased || reduceTransparency)
+        let stops = style.stops(plain: forcePlain || Self.drawsFlat(contrast: contrast, reduceTransparency: reduceTransparency))
         let shape = ReaderBookmarkShape(tip: style.tip)
         Group {
             if stops.count == 1 {
@@ -52,19 +57,19 @@ struct ReaderBookmarkShape: Shape {
                 path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
                 path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
             case .leaf:
-                // An Echoleaf tip: the sides swell out a little, then curve to a point.
+                // An Echoleaf tip: the sides run full width, then curve to a point.
                 let base = rect.maxY - w * 1.25
                 let tipPoint = CGPoint(x: rect.midX + w * 0.06, y: rect.maxY)
                 path.addLine(to: CGPoint(x: rect.maxX, y: base))
                 path.addCurve(
                     to: tipPoint,
-                    control1: CGPoint(x: rect.maxX + w * 0.10, y: base + w * 0.55),
+                    control1: CGPoint(x: rect.maxX, y: base + w * 0.60),
                     control2: CGPoint(x: rect.midX + w * 0.30, y: rect.maxY - w * 0.18)
                 )
                 path.addCurve(
                     to: CGPoint(x: rect.minX, y: base),
                     control1: CGPoint(x: rect.midX - w * 0.32, y: rect.maxY - w * 0.26),
-                    control2: CGPoint(x: rect.minX - w * 0.10, y: base + w * 0.50)
+                    control2: CGPoint(x: rect.minX, y: base + w * 0.55)
                 )
             }
             path.closeSubpath()
