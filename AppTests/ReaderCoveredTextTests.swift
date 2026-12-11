@@ -49,4 +49,18 @@ final class ReaderCoveredTextTests: XCTestCase {
         view.accessibleHeight = nil
         XCTAssertEqual(view.isAccessibilityElement, textElement)
     }
+
+    func testRowsUnderThePlayerAreHiddenAndCrossingRowsAreTrimmed() {
+        XCTAssertEqual(ReaderCoveredRow.coverage(of: CGRect(x: 0, y: 0, width: 300, height: 200), coveredFrom: nil), .open)
+        XCTAssertEqual(ReaderCoveredRow.coverage(of: nil, coveredFrom: 500), .open)
+        // Wholly above the player.
+        XCTAssertEqual(ReaderCoveredRow.coverage(of: CGRect(x: 0, y: 100, width: 300, height: 200), coveredFrom: 500), .open)
+        // Running under it: only the part above is read.
+        XCTAssertEqual(ReaderCoveredRow.coverage(of: CGRect(x: 0, y: 400, width: 300, height: 200), coveredFrom: 500),
+                       .partial(100))
+        // Starting at or under it: hidden, never a zero or negative height.
+        XCTAssertEqual(ReaderCoveredRow.coverage(of: CGRect(x: 0, y: 500, width: 300, height: 80), coveredFrom: 500), .hidden)
+        XCTAssertEqual(ReaderCoveredRow.coverage(of: CGRect(x: 0, y: 560, width: 300, height: 80), coveredFrom: 500), .hidden)
+        XCTAssertNil(ReaderCoveredRow.coverage(of: CGRect(x: 0, y: 560, width: 300, height: 80), coveredFrom: 500).partialHeight)
+    }
 }

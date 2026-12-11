@@ -3779,19 +3779,35 @@ struct ReaderCoveredRow: ViewModifier {
     @State private var frame: CGRect?
 
     func body(content: Content) -> some View {
-        let visible = visibleHeight(below: cover?.coveredFrom)
+        let coverage = Self.coverage(of: frame, coveredFrom: cover?.coveredFrom)
         content
-            .environment(\.readerAccessibleHeight, visible)
+            .environment(\.readerAccessibleHeight, coverage.partialHeight)
             .onGeometryChange(for: CGRect?.self) { proxy in
                 cover == nil ? nil : proxy.frame(in: .named(Self.leafSpace))
             } action: { frame = $0 }
-            .accessibilityHidden((visible ?? 1) <= 0)
+            .accessibilityHidden(coverage == .hidden)
     }
 
-    /// The row's height above the player, or nil when none of it is covered.
-    private func visibleHeight(below top: CGFloat?) -> CGFloat? {
-        guard let top, let frame, frame.maxY > top else { return nil }
-        return (top - frame.minY).rounded()
+    enum Coverage: Equatable {
+        case open
+        /// The row's height above the player.
+        case partial(CGFloat)
+        /// The row starts under the player.
+        case hidden
+
+        var partialHeight: CGFloat? {
+            if case .partial(let height) = self { return height }
+            return nil
+        }
+    }
+
+    /// A row wholly under the player is hidden by SwiftUI; passing the text
+    /// view a height of zero or less would make it an accessibility
+    /// container of its own and bring the row back.
+    static func coverage(of frame: CGRect?, coveredFrom top: CGFloat?) -> Coverage {
+        guard let top, let frame, frame.maxY > top else { return .open }
+        let visible = (top - frame.minY).rounded()
+        return visible > 0 ? .partial(visible) : .hidden
     }
 }
 
