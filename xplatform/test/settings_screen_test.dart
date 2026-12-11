@@ -475,8 +475,15 @@ void main() {
         find.text(SettingsScreen.themeNote(AppThemeChoice.reading)),
         findsOneWidget,
       );
+      // Brief 40 C12: the App theme footer, as on Apple.
       final aaMenuNote = find.text(
-        'Fonts, text size, and reading themes are in the reader’s Aa menu.',
+        'Page colors and fonts are in Aa in the reader.',
+      );
+      expect(
+        find.text(
+          'Fonts, text size, and reading themes are in the reader’s Aa menu.',
+        ),
+        findsNothing,
       );
       final readerThemesNote = find.text(
         'Try Pale Sage or Midnight Blue. Use Match Device to follow your '
@@ -493,6 +500,16 @@ void main() {
       expect(
         tester.getTopLeft(readerThemesNote).dy,
         greaterThan(tester.getBottomLeft(aaMenuNote).dy),
+      );
+      expect(
+        tester.getTopLeft(aaMenuNote).dy,
+        greaterThan(
+          tester
+              .getBottomLeft(
+                find.text(SettingsScreen.themeNote(AppThemeChoice.reading)),
+              )
+              .dy,
+        ),
       );
 
       await tester.tap(find.byType(AppChoicePicker<AppThemeChoice>));

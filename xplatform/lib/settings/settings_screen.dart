@@ -149,6 +149,9 @@ class SettingsScreen extends StatefulWidget {
     }
   }
 
+  /// The App theme footer, word for word as Apple's Settings › Appearance.
+  static const appThemeFooter = 'Page colors and fonts are in Aa in the reader.';
+
   static String get readerThemesNote =>
       'Try ${ReaderTheme.sage.label} or ${ReaderTheme.midnight.label}. '
       'Use ${ReaderTheme.system.label} to follow your device’s appearance, '
@@ -552,23 +555,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           style: TextStyle(color: colors.inkMuted, fontSize: 12),
         ),
       ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: Text(SettingsScreen.appThemeFooter, style: noteStyle),
+      ),
       Divider(height: 24, indent: 16, endIndent: 16, color: colors.hairline),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Fonts, text size, and reading themes are in the reader’s Aa menu.',
-              style: noteStyle,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              SettingsScreen.readerThemesNote,
-              style: noteStyle,
-            ),
-          ],
-        ),
+        child: Text(SettingsScreen.readerThemesNote, style: noteStyle),
       ),
     ];
   }
