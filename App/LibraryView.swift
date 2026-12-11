@@ -60,6 +60,7 @@ struct LibraryView: View {
     @AppStorage("inkandecho.demoBookID") private var demoBookID: String = ""
     #if targetEnvironment(macCatalyst)
     @Environment(MacFileOpenRouter.self) private var fileOpenRouter: MacFileOpenRouter?
+    @State private var showHelp = false
     @State private var dropIsTargeted = false
     @State private var processingFileOpen = false
     @State private var audiobookHandoff = MacAudiobookHandoff()
@@ -162,7 +163,7 @@ struct LibraryView: View {
                 set: { _ in }
             )) {
                 OnboardingView(
-                    onFinish: {
+                    mode: .firstRun(onImport: {
                         hasCompletedOnboarding = true
                         #if targetEnvironment(macCatalyst)
                         showingImporter = fileOpenRouter?.hasPendingRequests != true
@@ -173,11 +174,14 @@ struct LibraryView: View {
                     onTryDemo: {
                         hasCompletedOnboarding = true
                         openDemoBook()
-                    }
+                    })
                 )
             }
             .modifier(SettingsPresentation(isPresented: $showSettings))
             #if targetEnvironment(macCatalyst)
+            .sheet(isPresented: $showHelp) {
+                EcholeafHelpView()
+            }
             .alert(
                 "Attach Audiobook?",
                 isPresented: $showingAudiobookConfirmation,
@@ -238,7 +242,7 @@ struct LibraryView: View {
 
     private var canUseLibraryCommands: Bool {
         #if targetEnvironment(macCatalyst)
-        if showingAudiobookConfirmation { return false }
+        if showingAudiobookConfirmation || showHelp { return false }
         #endif
         return !alignment.showsProgress && hasCompletedOnboarding && !showingImporter && !showSettings && !showSourceGuide && importError == nil
     }
@@ -255,6 +259,9 @@ struct LibraryView: View {
         if canPresent {
             commands.importBook = presentBookImporter
             commands.showSettings = presentSettings
+            #if targetEnvironment(macCatalyst)
+            commands.showHelp = { showHelp = true }
+            #endif
         }
         if canPlay {
             switch audio.engine.state {

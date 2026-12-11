@@ -51,6 +51,7 @@ struct MacCommands: Commands {
         }
 
         CommandGroup(replacing: .help) {
+            command(LocalizedStringKey(EcholeafHelpContent.title), action: readerModalActive == true ? nil : library?.showHelp)
             supportLink("Report a Problem", url: SupportLinks.report)
             supportLink("Email the Developer", url: SupportLinks.email)
             supportLink("Privacy Policy", url: SupportLinks.privacy)
