@@ -1879,6 +1879,7 @@ struct ReaderView: View {
                     .foregroundStyle(readerPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: geometry.headingHeight(byline, role: .byline), alignment: .topLeading)
+                    .modifier(ReaderCoveredByline())
             }
         }
     }
@@ -3808,6 +3809,16 @@ struct ReaderCoveredRow: ViewModifier {
         guard let top, let frame, frame.maxY > top else { return .open }
         let visible = (top - frame.minY).rounded()
         return visible > 0 ? .partial(visible) : .hidden
+    }
+}
+
+/// A byline closes its paragraph, so when the player covers part of the
+/// paragraph it covers the byline too.
+struct ReaderCoveredByline: ViewModifier {
+    @Environment(\.readerAccessibleHeight) private var accessibleHeight
+
+    func body(content: Content) -> some View {
+        content.accessibilityHidden(accessibleHeight != nil)
     }
 }
 
