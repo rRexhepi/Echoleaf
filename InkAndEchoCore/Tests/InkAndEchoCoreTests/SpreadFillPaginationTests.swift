@@ -52,3 +52,11 @@ private func shape(_ pages: [PageContent]) -> [[String]] {
     // Elsewhere nothing stretches.
     #expect(paginate([10, 10, 20], spread: false).allSatisfy { $0.gapStretch == 0 })
 }
+
+@Test func aChaptersLastLeafKeepsItsLeftoverAtTheBottom() {
+    // Three paragraphs end the chapter with 6 points to spare over two
+    // gaps, under the cap, and still nothing stretches.
+    let pages = paginate([10, 10, 5], spread: true)
+    #expect(shape(pages) == [["0+0:10", "1+0:10", "2+0:5"]])
+    #expect(pages[0].gapStretch == 0)
+}
