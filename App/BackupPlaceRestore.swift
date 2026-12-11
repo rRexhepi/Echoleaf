@@ -74,8 +74,8 @@ extension AlignmentService {
     ) -> ProgressRestoreResult {
         guard alignment.beginBookFileOperation(for: question.bookID) else { return .busy }
         defer { alignment.endBookFileOperation(for: question.bookID) }
-        guard isCurrentReader(), alignment.fileChangeRevision(for: question.bookID) == question.revision,
-              let book = modelContext.book(withID: question.bookID) else { return .unchanged }
+        guard alignment.fileChangeRevision(for: question.bookID) == question.revision,
+              let book = modelContext.book(withID: question.bookID), isCurrentReader() else { return .unchanged }
         return commitBackupPlace(question.place, to: book, save: save)
     }
 
@@ -83,12 +83,12 @@ extension AlignmentService {
         _ place: SyncBackupPlace, to book: Book, snapshot: BackupStartSnapshot? = nil,
         now: Date = .now, save: (() throws -> Void)? = nil
     ) -> ProgressRestoreResult {
-        guard book.modelContext != nil, !book.isDeleted else { return .unchanged }
+        guard snapshot?.isAtStart != false, book.modelContext != nil, !book.isDeleted else { return .unchanged }
         do {
             let existing = try latestProgress(for: book)
             let previous = existing.map(BackupSavedProgress.init)
             if let snapshot {
-                guard snapshot.isAtStart, snapshot.saved == previous,
+                guard snapshot.saved == previous,
                       SyncBackupPlace.audioIsAtStart(savedAudio: existing?.savedAudioSeconds) else { return .unchanged }
             }
 
