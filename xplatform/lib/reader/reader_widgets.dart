@@ -586,19 +586,6 @@ class _ReaderPageMetrics {
       isTabletop: inputs.isTabletop,
     );
 
-    final column = computePageColumnGeometry(
-      viewportWidth: vw,
-      viewportHeight: vh,
-      spread: spread,
-      marginFraction: inputs.margins.fraction,
-      avgCharWidth: avgCharWidth,
-      caretMargin: _CachedParagraphLayout._kRenderEditableCaretMargin,
-      bottomReservedInset: bottomReservedInset,
-      verticalFolds: inputs.verticalFolds,
-      equalSpreadInsets: inputs.isMobilePlatform,
-      capsuleTopGap: _kFloatingAudioTopGap,
-    );
-
     final lineTp = _CachedParagraphLayout.createTextPainter(
       text: 'Ag',
       style: effectiveBodyStyle,
@@ -610,6 +597,24 @@ class _ReaderPageMetrics {
     );
     final lineUnit = lineTp.height;
     lineTp.dispose();
+
+    final column = computePageColumnGeometry(
+      viewportWidth: vw,
+      viewportHeight: vh,
+      spread: spread,
+      marginFraction: inputs.margins.fraction,
+      avgCharWidth: avgCharWidth,
+      caretMargin: _CachedParagraphLayout._kRenderEditableCaretMargin,
+      bottomReservedInset: bottomReservedInset,
+      verticalFolds: inputs.verticalFolds,
+      // Only an Android spread with a hinge or fold, as the Duo's (C17).
+      equalSpreadInsets:
+          inputs.isMobilePlatform && inputs.verticalFolds.isNotEmpty,
+      capsuleTopGap: _kFloatingAudioTopGap,
+      bodyLineHeight: lineUnit,
+      layoutRoundingGuard: _kLayoutRoundingGuard,
+    );
+
 
     // Global progress footer sits outside pageView (already subtracted by
     // ReaderShell), and `bottomReservedInset` reserves the measured floating
