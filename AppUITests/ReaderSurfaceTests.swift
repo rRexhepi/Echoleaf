@@ -171,7 +171,12 @@ final class ReaderSurfaceTests: XCTestCase {
         let align = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Re-align' OR label == 'Align audio'")).firstMatch
         XCTAssertTrue(align.waitForExistence(timeout: 5))
         align.tap()
-        let confirmation = app.staticTexts["Re-align audio?"]
+        // The fixture simulator never has the Whisper model, so a first
+        // align or re-align asks to download it. A cached model asks only
+        // before re-aligning.
+        let confirmation = app.staticTexts.matching(NSPredicate(
+            format: "label == 'Re-align audio?' OR label ENDSWITH 'Download now?'"
+        )).firstMatch
         if confirmation.waitForExistence(timeout: 2) {
             if let expectedPaper { try assertBackground(expectedPaper, on: confirmation) }
             app.buttons["reader.dialog.confirm"].tap()
