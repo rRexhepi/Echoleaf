@@ -94,7 +94,15 @@ class ReaderScreen extends StatefulWidget {
   final ReadAlongMode readAlongMode;
   final ValueChanged<String?>? onOpened;
 
-  /// Opens the app's Settings, from the rail's ⋯ (C11). Null hides the item.
+  /// Brief 40 C7: the book was just imported without its audiobook, so the
+  /// reader asks once whether to add it.
+  final bool justImportedWithoutAudio;
+
+  /// Brief 40 C7: the library card's Add Audiobook… opened this reader to
+  /// pick the audio file.
+  final bool openAudioPickerOnStart;
+
+  /// Brief 40 C11: opens the app's Settings from the reader.
   final VoidCallback? onOpenSettings;
   @visibleForTesting
   final InkAndEchoAudioPlayer? player;
@@ -137,6 +145,8 @@ class ReaderScreen extends StatefulWidget {
     this.swipeToFlipEnabled = true,
     this.readAlongMode = ReadAlongMode.sentence,
     this.onOpened,
+    this.justImportedWithoutAudio = false,
+    this.openAudioPickerOnStart = false,
     this.onOpenSettings,
     this.player,
     this.initialAlignment,
@@ -380,7 +390,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       widget.store.markBookOpened(
         _book,
         wordIndex: _anchorWordIndex,
-        globalWordIndex: _visibleFirstGlobalWordIndex(),
+        globalWordIndex: _anchorGlobalWordIndex(),
         totalWordCount: _totalWordCount,
         openedAt: _openedAt,
         expectedProgressEpoch: _progressEpoch,
@@ -410,6 +420,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     _progressTimer =
         Timer.periodic(const Duration(seconds: 2), (_) => _persistProgress());
+    if (widget.openAudioPickerOnStart && _book.audioPath == null) {
+      // The library card's Add Audiobook… (brief 40 C7).
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _book.audioPath == null) unawaited(_attachAudio());
+      });
+    }
     // Flutter synthesizes `hidden` before `paused` on mobile and desktop, so
     // `onHide` covers backgrounding with a single write while `onExitRequested`
     // awaits `LibraryStore`'s serialized write queue before desktop exit.
@@ -569,25 +585,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _totalWordCount = _wordOffsets.last;
   }
 
-  /// First word of the currently visible page (for progress percent and sync
-  /// backup export), while `_anchorWordIndex` stays pinned as the exact local
-  /// resume anchor across reflows.
-  int _visibleFirstLocalWordIndex() {
-    if (_book.segments.isEmpty) return 0;
-    if (_scrollMode) return _anchorWordIndex;
-    final segIdx = _segmentIndex.clamp(0, _book.segments.length - 1);
-    final pages = segIdx < _activeSegmentPages.length
-        ? _activeSegmentPages[segIdx]
-        : null;
-    if (pages == null || pages.isEmpty) return _anchorWordIndex;
-    final pageIdx = _pageInChapter.clamp(0, pages.length - 1);
-    return pages[pageIdx].firstWordIndex ?? _anchorWordIndex;
-  }
-
-  int _visibleFirstGlobalWordIndex() => globalWordIndexFor(
+  /// The reader's anchor as a book-wide word index. The library card, the
+  /// Continue card and the progress footer all show the percent of this one
+  /// word, so it is also what progress saves.
+  int _anchorGlobalWordIndex() => globalWordIndexFor(
     _book.segments,
     segmentIndex: _segmentIndex,
-    wordIndex: _visibleFirstLocalWordIndex(),
+    wordIndex: _anchorWordIndex,
     wordOffsets: _wordOffsets,
   );
 
@@ -642,7 +646,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       saveSegmentIndex = _segmentIndex;
       savePageInChapter = _pageInChapter;
       saveWordIndex = _anchorWordIndex;
-      saveGlobalWordIndex = _visibleFirstGlobalWordIndex();
+      saveGlobalWordIndex = _anchorGlobalWordIndex();
     }
     try {
       await widget.store.updateProgress(

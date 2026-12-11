@@ -34,12 +34,17 @@ class AppContextMenu<T> extends StatelessWidget {
   final ValueChanged<T> onSelected;
   final VoidCallback? onPrimaryTap;
 
+  /// Desktop only: a visible ⋯ button in the top-right corner that opens the
+  /// same menu as a right-click, labelled [menuButtonLabel] for screen readers.
+  final String? menuButtonLabel;
+
   const AppContextMenu({
     super.key,
     required this.child,
     required this.items,
     required this.onSelected,
     this.onPrimaryTap,
+    this.menuButtonLabel,
   });
 
   @override
@@ -52,11 +57,26 @@ class AppContextMenu<T> extends StatelessWidget {
         child: child,
       );
     }
-    return InkWell(
+    final tile = InkWell(
       onTap: onPrimaryTap,
       onLongPress: () => _openMobileSheet(context),
       onSecondaryTapDown: (d) => _openDesktopPopup(context, d.globalPosition),
       child: child,
+    );
+    final label = menuButtonLabel;
+    if (label == null) return tile;
+    return Stack(
+      children: [
+        tile,
+        Positioned(
+          top: 6,
+          right: 6,
+          child: _MenuButton(
+            label: label,
+            onPressed: (anchor) => _openDesktopPopup(context, anchor),
+          ),
+        ),
+      ],
     );
   }
 
@@ -126,13 +146,57 @@ class AppContextMenu<T> extends StatelessWidget {
                 Icon(it.icon,
                     size: 18, color: it.color ?? colors.inkSoft),
                 const SizedBox(width: 10),
-                Text(it.label,
-                    style: TextStyle(color: it.color ?? colors.ink)),
+                Flexible(
+                  child: Text(it.label,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: it.color ?? colors.ink)),
+                ),
               ],
             ),
           ),
       ],
     );
     if (picked != null) onSelected(picked);
+  }
+}
+
+class _MenuButton extends StatelessWidget {
+  final String label;
+  final ValueChanged<Offset> onPressed;
+
+  const _MenuButton({required this.label, required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Tooltip(
+      message: 'More',
+      excludeFromSemantics: true,
+      child: Semantics(
+        container: true,
+        button: true,
+        label: label,
+        excludeSemantics: true,
+        child: Material(
+          key: const ValueKey<String>('app_context_menu_button'),
+          color: colors.canvas.withValues(alpha: 0.88),
+          shape: CircleBorder(side: BorderSide(color: colors.hairline)),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () {
+              final box = context.findRenderObject() as RenderBox?;
+              final anchor = box != null && box.hasSize
+                  ? box.localToGlobal(box.size.bottomLeft(Offset.zero))
+                  : Offset.zero;
+              onPressed(anchor);
+            },
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Icon(Icons.more_horiz, size: 20, color: colors.ink),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

@@ -33,6 +33,9 @@ import '../whisper/alignment_choice.dart';
 import '../widgets/app_header.dart';
 import '../widgets/app_primary_action.dart';
 import '../widgets/app_scaffold.dart';
+import '../widgets/app_file_io.dart';
+import 'audiobook_offer.dart';
+import 'book_removal_backup.dart';
 import 'library_widgets.dart';
 
 class LibraryScreen extends StatefulWidget {
@@ -74,6 +77,43 @@ class LibraryScreen extends StatefulWidget {
     this.onAlignmentChoiceChanged,
     required this.onOpenBook,
   });
+
+  /// Pushes the app's Settings. The reader opens it too (brief 40 C11).
+  void openSettings(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ListenableBuilder(
+          listenable: Listenable.merge([
+            store,
+            activeAppThemeChoice,
+            activeDefaultHighlightColor,
+            activeSwipeToFlipEnabled,
+            activeAlignmentChoice,
+            activePageTurnMode,
+            activeReadAlongMode,
+          ]),
+          builder: (_, _) => SettingsScreen(
+            currentTheme: activeAppThemeChoice.value,
+            onThemeChanged: onThemeChanged,
+            pageTurnMode: activePageTurnMode.value,
+            onPageTurnModeChanged: onPageTurnModeChanged,
+            defaultHighlightColor: activeDefaultHighlightColor.value,
+            onDefaultHighlightColorChanged:
+                onDefaultHighlightColorChanged,
+            swipeToFlipEnabled: activeSwipeToFlipEnabled.value,
+            onSwipeToFlipChanged: onSwipeToFlipChanged,
+            supportsSwipeToFlip: isDesktop,
+            readAlongMode: activeReadAlongMode.value,
+            onReadAlongModeChanged: onReadAlongModeChanged,
+            alignmentChoice: store.alignmentChoice,
+            onAlignmentChoiceChanged: onAlignmentChoiceChanged,
+            updateController: updateController,
+            urlLauncher: updateUrlLauncher,
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
@@ -117,11 +157,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
         context,
       ).showSnackBar(SnackBar(content: Text(widget.store.lastError!)));
     } else if (book != null) {
-      _openReader(book);
+      _openReader(book, justImported: true);
     }
   }
 
-  void _openReader(StoredBook book) {
+  void _openReader(
+    StoredBook book, {
+    bool justImported = false,
+    bool openAudioPicker = false,
+  }) {
     widget.onOpenBook(book.id);
     Navigator.of(context).push(
       MaterialPageRoute(
@@ -134,6 +178,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
           swipeToFlipEnabled: widget.swipeToFlipEnabled,
           readAlongMode: widget.readAlongMode,
           onOpened: widget.onOpenBook,
+          justImportedWithoutAudio: justImported && book.audioPath == null,
+          openAudioPickerOnStart: openAudioPicker,
+          onOpenSettings: _openSettings,
         ),
       ),
     );
@@ -171,19 +218,40 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  Future<void> _confirmDelete(StoredBook book) async {
-    final confirmed = await showAppConfirmDialog(
+  /// Asks before removing [book], first offering the export that keeps its
+  /// work (brief 40 C10). After a successful export it asks Remove / Cancel
+  /// again, without the extra button, as Apple does.
+  Future<void> _confirmDelete(StoredBook book, {bool exported = false}) async {
+    final backup = exported
+        ? null
+        : await removalBackupFor(widget.store, book);
+    if (!mounted) return;
+    final choice = await showAppConfirmChoiceDialog(
       context: context,
       title: 'Remove "${book.title}"?',
-      message:
-          'Removes the EPUB, audio, alignment, and annotations '
-          'for this book from this device.',
+      message: exported
+          ? 'Export saved. Remove “${book.title}” from your library?'
+          : 'Removes the EPUB, audio, alignment, and annotations '
+                'for this book from this device.',
       confirmLabel: 'Remove',
+      alternateLabel: backup?.buttonLabel,
       destructive: true,
     );
-    if (!confirmed || !mounted) return;
+    if (!mounted) return;
+    switch (choice) {
+      case AppConfirmChoice.cancel:
+        return;
+      case AppConfirmChoice.alternate:
+        if (await _exportBeforeRemoving(book, backup!) && mounted) {
+          await _confirmDelete(book, exported: true);
+        }
+        return;
+      case AppConfirmChoice.confirm:
+        break;
+    }
     try {
       await widget.store.delete(book);
+      await forgetAudiobookOffer(book.id);
     } on FormatException catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(
@@ -192,41 +260,37 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  void _openSettings() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => ListenableBuilder(
-          listenable: Listenable.merge([
-            widget.store,
-            activeAppThemeChoice,
-            activeDefaultHighlightColor,
-            activeSwipeToFlipEnabled,
-            activeAlignmentChoice,
-            activePageTurnMode,
-            activeReadAlongMode,
-          ]),
-          builder: (_, _) => SettingsScreen(
-            currentTheme: activeAppThemeChoice.value,
-            onThemeChanged: widget.onThemeChanged,
-            pageTurnMode: activePageTurnMode.value,
-            onPageTurnModeChanged: widget.onPageTurnModeChanged,
-            defaultHighlightColor: activeDefaultHighlightColor.value,
-            onDefaultHighlightColorChanged:
-                widget.onDefaultHighlightColorChanged,
-            swipeToFlipEnabled: activeSwipeToFlipEnabled.value,
-            onSwipeToFlipChanged: widget.onSwipeToFlipChanged,
-            supportsSwipeToFlip: isDesktop,
-            readAlongMode: activeReadAlongMode.value,
-            onReadAlongModeChanged: widget.onReadAlongModeChanged,
-            alignmentChoice: widget.store.alignmentChoice,
-            onAlignmentChoiceChanged: widget.onAlignmentChoiceChanged,
-            updateController: widget.updateController,
-            urlLauncher: widget.updateUrlLauncher,
-          ),
-        ),
-      ),
-    );
+  /// True when the export was saved or shared.
+  Future<bool> _exportBeforeRemoving(
+    StoredBook book,
+    RemovalBackup backup,
+  ) async {
+    final failure = backup == RemovalBackup.sync
+        ? 'Could not export sync backup'
+        : 'Could not export annotations';
+    String? message;
+    try {
+      final outcome = await exportRemovalBackup(
+        context: context,
+        store: widget.store,
+        book: book,
+        backup: backup,
+      );
+      return outcome != AppFileExportOutcome.cancelled;
+    } on FormatException catch (error) {
+      message = '$failure. ${error.message}';
+    } catch (error) {
+      message = '$failure. $error';
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    }
+    return false;
   }
+
+  void _openSettings() => widget.openSettings(context);
 
   String get _importLabel => 'Import book';
 
@@ -260,6 +324,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
       onRemove: () => _confirmDelete(book),
       onShowInFolder: () => _showInFolder(book),
       onReimport: () => _reimportBook(book),
+      // Hidden while an alignment holds the book's files, like the reader's
+      // Attach.
+      onAddAudiobook: job == null || job.isCompleted
+          ? () => _openReader(book, openAudioPicker: true)
+          : null,
     );
   }
 

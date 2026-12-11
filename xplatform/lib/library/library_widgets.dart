@@ -484,7 +484,7 @@ class _ContinueCoverThumb extends StatelessWidget {
   }
 }
 
-enum _BookAction { showInFolder, reimport, remove }
+enum _BookAction { addAudiobook, showInFolder, reimport, remove }
 
 class BookTile extends StatelessWidget {
   final StoredBook book;
@@ -495,6 +495,9 @@ class BookTile extends StatelessWidget {
   final VoidCallback onRemove;
   final VoidCallback? onShowInFolder;
   final VoidCallback? onReimport;
+
+  /// Opens the reader's attach flow. Offered while the book has no audio.
+  final VoidCallback? onAddAudiobook;
   const BookTile({
     super.key,
     required this.book,
@@ -505,11 +508,18 @@ class BookTile extends StatelessWidget {
     required this.onRemove,
     this.onShowInFolder,
     this.onReimport,
+    this.onAddAudiobook,
   });
 
   @override
   Widget build(BuildContext context) {
     final items = <AppContextMenuItem<_BookAction>>[
+      if (book.audioPath == null && onAddAudiobook != null)
+        const AppContextMenuItem(
+          value: _BookAction.addAudiobook,
+          icon: Icons.headphones_outlined,
+          label: 'Add Audiobook…',
+        ),
       if (isDesktop && onShowInFolder != null)
         const AppContextMenuItem(
           value: _BookAction.showInFolder,
@@ -536,6 +546,8 @@ class BookTile extends StatelessWidget {
       onPrimaryTap: onTap,
       onSelected: (a) {
         switch (a) {
+          case _BookAction.addAudiobook:
+            onAddAudiobook?.call();
           case _BookAction.showInFolder:
             onShowInFolder?.call();
           case _BookAction.reimport:
@@ -545,6 +557,7 @@ class BookTile extends StatelessWidget {
         }
       },
       items: items,
+      menuButtonLabel: isDesktop ? 'Actions for ${book.title}' : null,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,

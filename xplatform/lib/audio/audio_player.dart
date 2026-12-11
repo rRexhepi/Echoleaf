@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart' as ja;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'sleep_countdown.dart';
+
 /// Same key as the Apple build's `AppSettings.playbackRateKey`.
 const _kRatePref = 'inkandecho.playbackRate';
 
@@ -78,14 +80,22 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
   bool _sessionInitialized = false;
   int _loadGeneration = 0;
   double _rate = 1.0;
-  Timer? _sleepTimer;
-  Duration? _sleepRemaining;
+  late final SleepTimerDriver _sleep = SleepTimerDriver(
+    isPlaying: () =>
+        _player.playing &&
+        _player.processingState == ja.ProcessingState.ready,
+    pause: pause,
+    onChanged: () {
+      if (!_disposed) notifyListeners();
+    },
+  );
   StreamSubscription<Duration>? _positionSub;
   StreamSubscription<Duration?>? _durationSub;
   StreamSubscription<ja.PlayerState>? _stateSub;
 
   InkAndEchoAudioPlayer() {
     _stateSub = _player.playerStateStream.listen((_) {
+      _sleep.playbackChanged();
       if (!_disposed) notifyListeners();
     });
     _positionSub = _player.positionStream.listen((_) {
@@ -107,8 +117,8 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
   Duration? get duration => _player.duration;
   double get rate => _rate;
   String? get currentPath => _currentPath;
-  Duration? get sleepRemaining => _sleepRemaining;
-  bool get hasSleepTimer => _sleepTimer != null;
+  Duration? get sleepRemaining => _sleep.remaining;
+  bool get hasSleepTimer => _sleep.isActive;
 
   /// High-cadence position stream for read-along highlighting (~25 Hz / 40 ms),
   /// independent of the audio bar's 5 Hz `ChangeNotifier` updates so long
@@ -208,9 +218,7 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
 
   Future<void> stop() async {
     _loadGeneration++;
-    _sleepTimer?.cancel();
-    _sleepTimer = null;
-    _sleepRemaining = null;
+    _sleep.set(null);
     _ready = false;
     _currentPath = null;
     await _player.stop();
@@ -254,37 +262,15 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
     }
   }
 
-  /// Start a sleep timer that pauses playback after `duration`. Pass null
-  /// to cancel any active timer.
-  void setSleepTimer(Duration? duration) {
-    _sleepTimer?.cancel();
-    if (duration == null || duration <= Duration.zero) {
-      _sleepTimer = null;
-      _sleepRemaining = null;
-      if (!_disposed) notifyListeners();
-      return;
-    }
-    final endsAt = DateTime.now().add(duration);
-    _sleepRemaining = duration;
-    _sleepTimer = Timer.periodic(const Duration(seconds: 1), (t) {
-      final left = endsAt.difference(DateTime.now());
-      if (left <= Duration.zero) {
-        t.cancel();
-        _sleepTimer = null;
-        _sleepRemaining = null;
-        pause();
-      } else {
-        _sleepRemaining = left;
-      }
-      if (!_disposed) notifyListeners();
-    });
-    if (!_disposed) notifyListeners();
-  }
+  /// Starts a sleep timer that pauses playback after `duration` of
+  /// playing time: the minutes count only while audio plays, and a timer left
+  /// paused for 30 minutes turns off. Pass null to cancel any active timer.
+  void setSleepTimer(Duration? duration) => _sleep.set(duration);
 
   @override
   Future<void> dispose() async {
     _disposed = true;
-    _sleepTimer?.cancel();
+    _sleep.dispose();
     await _positionSub?.cancel();
     await _durationSub?.cancel();
     await _stateSub?.cancel();
