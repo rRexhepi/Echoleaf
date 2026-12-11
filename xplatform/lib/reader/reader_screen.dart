@@ -4232,6 +4232,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                         showChrome)
                                     ? _buildAudioBar(themedCtx, palette)
                                     : null,
+                            audioBarKind:
+                                (!isActiveTabletop && !companionHostsAudio)
+                                ? _audioBarKind
+                                : null,
                           ),
                         ),
                       ),
@@ -4291,6 +4295,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
       },
     );
   }
+
+  /// What the audio bar shows, whether the controls show or not.
+  ({bool audio, bool switchBar, bool aligned}) get _audioBarKind => (
+    audio: _book.audioPath != null,
+    switchBar: _showSwitchToAudioBar,
+    aligned: _alignment != null,
+  );
 
   Widget _buildAudioBar(BuildContext themedCtx, ReaderPalette palette) =>
       ReaderAudioBar(

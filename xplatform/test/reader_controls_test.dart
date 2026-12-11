@@ -9,9 +9,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
+import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/curl_page_view.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart';
+import 'package:ink_and_echo/state/library_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'reader_test_support.dart';
@@ -363,6 +365,78 @@ void main() {
     await _tapMiddle(tester);
     expect(_controlsShow(), isTrue);
     expect(tester.getRect(next).top, shown);
+  });
+
+  testWidgets('in scroll mode the end room follows the audio bar when the '
+      'audiobook goes while the reader is open', (tester) async {
+    late HostStorage storage;
+    final hosted = await openHostedReader(
+      tester,
+      segments: [
+        ..._book(paragraphs: 30),
+        const TextSegment(id: 'two', title: 'Chapter 2', text: 'Next words.'),
+      ],
+      size: const Size(412, 560),
+      settings: const ReaderSettings(
+        twoPages: ReaderTwoPagesMode.never,
+        scroll: true,
+      ),
+      player: await _audioPlayer(tester),
+      audioPath: '/books/host/audiobook.m4a',
+      storeHoldsBook: true,
+      makeStore: (host) {
+        storage = host as HostStorage;
+        return LibraryStore(storage: host);
+      },
+    );
+    // Read fresh: the scroll view is rebuilt as the chrome and book change.
+    ScrollController controller() => tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    final next = find.byKey(const ValueKey('scroll-next-chapter'));
+    final bar = find.byType(ReaderAudioBar);
+    /// The room under the chapter's end footer, with the controls showing.
+    Future<double> endRoom() async {
+      for (var step = 0; step < 60; step++) {
+        controller().jumpTo(controller().position.maxScrollExtent);
+        await tester.pumpAndSettle();
+        if (next.evaluate().isNotEmpty &&
+            controller().offset >= controller().position.maxScrollExtent) {
+          break;
+        }
+      }
+      if (!_controlsShow()) await _tapMiddle(tester);
+      expect(_controlsShow(), isTrue);
+      final footer = tester
+          .widgetList<Column>(
+            find.ancestor(of: next, matching: find.byType(Column)),
+          )
+          .firstWhere(
+            (column) =>
+                column.children.length == 2 &&
+                column.children.last is ValueListenableBuilder<double>,
+          );
+      return tester.getSize(find.byWidget(footer.children.last)).height;
+    }
+
+    expect(await endRoom(), tester.getRect(bar).height);
+    final audioBarHeight = tester.getRect(bar).height;
+
+    // The audiobook goes (a reload finds the book without it): the bar
+    // turns into the shorter attach bar and the end room with it.
+    final index = storage.books.indexWhere((b) => b.id == hosted.book.id);
+    final book = storage.books[index];
+    storage.books[index] = StoredBook(
+      id: book.id,
+      title: book.title,
+      author: book.author,
+      segments: book.segments,
+      addedAt: book.addedAt,
+    );
+    await tester.runAsync(hosted.store.load);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(bar).height, lessThan(audioBarHeight));
+    expect(await endRoom(), tester.getRect(bar).height);
   });
 
   group('the one automatic hide', () {

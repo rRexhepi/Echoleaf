@@ -144,16 +144,23 @@ class ReaderOverlayInsets {
   final ValueNotifier<double> endRoom = ValueNotifier<double>(0.0);
   double _endRoom = 0.0;
   double? _endRoomWidth;
+  Object? _endRoomBarKind;
 
+  /// [barKind] says what audio controls the page offers, null for none: a
+  /// change of width or kind (an audiobook attached or gone, another book's
+  /// switch bar) measures the room anew; their hiding does not.
   void report({
     required double top,
     required double bottom,
     required double width,
+    required Object? barKind,
   }) {
     this.top = top;
     this.bottom = bottom;
-    final room = width == _endRoomWidth ? math.max(_endRoom, bottom) : bottom;
+    final same = width == _endRoomWidth && barKind == _endRoomBarKind;
+    final room = same ? math.max(_endRoom, bottom) : bottom;
     _endRoomWidth = width;
+    _endRoomBarKind = barKind;
     if (room == _endRoom) return;
     _endRoom = room;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -210,6 +217,9 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
   /// Receives what the header and audio controls cover.
   final ReaderOverlayInsets? overlayInsets;
 
+  /// What audio controls the page offers, as [ReaderShell.audioBarKind].
+  final Object? audioBarKind;
+
   /// The left leaf of a spread, where the hint goes.
   final Rect? controlsHintLeaf;
 
@@ -220,6 +230,7 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
     required this.headerScrollRevision,
     required this.maxAudioBarHeight,
     this.overlayInsets,
+    this.audioBarKind,
     this.controlsHintLeaf,
   }) : super(relayout: headerScrollRevision);
 
@@ -377,6 +388,7 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
           : 0.0,
       bottom: overlayBottom,
       width: maxWidth,
+      barKind: audioBarKind,
     );
 
     if (hasChild(_ReaderPageSlotId.header)) {
@@ -424,6 +436,7 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
       oldDelegate.headerHeight != headerHeight ||
       oldDelegate.maxAudioBarHeight != maxAudioBarHeight ||
       oldDelegate.controlsHintLeaf != controlsHintLeaf ||
+      oldDelegate.audioBarKind != audioBarKind ||
       oldDelegate.header != header ||
       oldDelegate.headerScrollRevision != headerScrollRevision ||
       !listEquals(oldDelegate.verticalFolds, verticalFolds);
@@ -491,6 +504,11 @@ class ReaderShell extends StatelessWidget {
 
   /// Receives what the overlaid header and audio controls cover.
   final ReaderOverlayInsets? overlayInsets;
+
+  /// What [audioBar] is when it shows, equal across its showing and hiding
+  /// and null where the page offers none, so the scroll end room is measured
+  /// anew only when it changes.
+  final Object? audioBarKind;
   final Color? dividerColor;
 
   const ReaderShell({
@@ -517,6 +535,7 @@ class ReaderShell extends StatelessWidget {
     this.controlsHint,
     this.controlsHintLeaf,
     this.overlayInsets,
+    this.audioBarKind,
     this.dividerColor,
   });
 
@@ -701,6 +720,7 @@ class ReaderShell extends StatelessWidget {
                           headerScrollRevision: headerScrollRevision,
                           maxAudioBarHeight: maxAudioHeight,
                           overlayInsets: overlayInsets,
+                          audioBarKind: audioBarKind,
                           controlsHintLeaf: controlsHintLeaf,
                         ),
                         // Paint order: the page first, the controls over it.
