@@ -219,6 +219,13 @@ struct ReaderRailLayout {
         canExpand = usesRail && (hasSpine || width >= 700)
         expanded = canExpand && sidebarRequested
     }
+
+    static func duoPanes(
+        left: CGRect, right: CGRect, railOnRight: Bool, creaseIsActive: Bool
+    ) -> (reading: CGRect, sidebar: CGRect, pendingSpread: CGRect?) {
+        // Unfold restores the cover-screen page to the right side of the spread.
+        (railOnRight ? left : right, railOnRight ? right : left, creaseIsActive ? right : nil)
+    }
 }
 
 struct ReaderBedsideOverlay: View {
