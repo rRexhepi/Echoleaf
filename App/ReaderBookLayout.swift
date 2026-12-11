@@ -111,6 +111,34 @@ struct ReaderGeometry: Sendable {
     let configuration: String
     /// The Duo spread (brief 40 C17): see `textTop(capsuleHeight:)`.
     var balancesText = false
+    /// The most a full spread leaf adds to each paragraph gap (C17b).
+    static let maxGapStretch: CGFloat = 8
+
+    /// The room above paragraph `next` when it follows `previous` on a page.
+    /// On the Duo spread the indent alone sets two body paragraphs apart
+    /// (C17b decision D, as on Flutter), so its leaves fill to the last line
+    /// and only the gap stretch opens them; the title, byline, front matter
+    /// and the chapter's first paragraph have no indent and keep the
+    /// spacing. The spacing comes from the indent setting; the reader has
+    /// no paragraph spacing of their own to keep.
+    func spacing(between previous: Int, and next: Int, in chapter: ReaderChapter) -> CGFloat {
+        guard balancesText, typography.indent, next != chapter.firstBodyParagraph,
+              chapter.style(for: previous, using: typography).role == .body,
+              chapter.style(for: next, using: typography).role == .body
+        else { return typography.paragraphSpacing }
+        return 0
+    }
+
+    /// The room above each of a page's rows, as the page draws them and
+    /// pagination measured them: none above the first, and a full spread
+    /// leaf's gap stretch on top of every other.
+    func rowSpacings(for page: PageContent, in chapter: ReaderChapter) -> [CGFloat] {
+        page.paragraphs.indices.map { index in
+            index == 0 ? 0 : spacing(
+                between: page.paragraphs[index - 1].originalIndex, and: page.paragraphs[index].originalIndex, in: chapter
+            ) + page.gapStretch
+        }
+    }
 
     var horizontalMargin: CGFloat { ReaderTextMeasure.horizontalMargin(in: area.width, fraction: marginFraction) }
     var verticalPadding: CGFloat { area.height < 400 ? 8 : 16 }
@@ -185,21 +213,80 @@ struct ReaderGeometry: Sendable {
         let openingHeight = chapter.opening.map { openingMetrics(for: $0).height } ?? 0
         return paginateByMeasuredHeight(
             paragraphs: chapter.paragraphs,
+            // Brief 40 C17b, on the Duo spread only: a whole first line may
+            // end a leaf, a last line never starts one, and a full leaf
+            // spreads what is left under its last line into its paragraph
+            // gaps (at most 8 points each), so it ends as low as the others.
             geometry: MeasuredPageGeometry(
                 availableHeight: availableHeight, openingHeight: openingHeight,
-                paragraphSpacing: typography.paragraphSpacing
+                paragraphSpacing: typography.paragraphSpacing,
+                oneLineHeads: balancesText, keepLastLines: balancesText,
+                maxGapStretch: balancesText ? Self.maxGapStretch : 0,
+                spacingBetween: { spacing(between: $0, and: $1, in: chapter) }
             ),
             lineUnit: typography.lineUnit,
             shouldCancel: { Task.isCancelled }
         ) { text, index, startsParagraph in
-            let bodyHeight = chapter.style(for: index, using: typography).measuredHeight(
-                text, width: width, startsParagraph: startsParagraph, isChapterFirst: index == chapter.firstBodyParagraph
-            )
-            let bylineHeight = chapter.byline(after: index, fragment: text)
-                .map { headingHeight($0, role: .byline) } ?? 0
-            return bodyHeight + bylineHeight
+            fragmentHeight(text, paragraph: index, startsParagraph: startsParagraph, in: chapter, width: width)
         }
     }
+
+    /// A paragraph fragment's height as a page draws it, with a heading's byline.
+    func fragmentHeight(
+        _ text: String, paragraph index: Int, startsParagraph: Bool, in chapter: ReaderChapter, width: CGFloat? = nil
+    ) -> CGFloat {
+        let bodyHeight = chapter.style(for: index, using: typography).measuredHeight(
+            text, width: width ?? columnWidth, startsParagraph: startsParagraph,
+            isChapterFirst: index == chapter.firstBodyParagraph
+        )
+        let bylineHeight = chapter.byline(after: index, fragment: text)
+            .map { headingHeight($0, role: .byline) } ?? 0
+        return bodyHeight + bylineHeight
+    }
+
+    /// The height a page's text takes from its first line down, the chapter
+    /// opening included.
+    func textHeight(of page: PageContent, at pageIndex: Int, in chapter: ReaderChapter) -> CGFloat {
+        let opening = pageIndex == 0 ? chapter.opening.map { openingMetrics(for: $0).height } ?? 0 : 0
+        let rows = page.paragraphs.map {
+            fragmentHeight($0.text, paragraph: $0.originalIndex, startsParagraph: $0.wordOffsetWithinParagraph == 0, in: chapter)
+        }
+        return opening + rows.reduce(0, +) + rowSpacings(for: page, in: chapter).reduce(0, +)
+    }
+}
+
+/// A page's rows, each set below the one before by the room pagination
+/// measured for that gap (`ReaderGeometry.rowSpacings`), including a full
+/// Duo spread leaf's gap stretch (C17b).
+struct ReaderPageRows<Row: View>: View {
+    let geometry: ReaderGeometry
+    let chapter: ReaderChapter
+    let page: PageContent
+    @ViewBuilder let row: (PagedParagraph) -> Row
+
+    var body: some View {
+        let spacings = geometry.rowSpacings(for: page, in: chapter)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(page.paragraphs.enumerated()), id: \.element.id) { index, paragraph in
+                row(paragraph)
+                    .environment(\.readerRowSpacing, ReaderRowSpacing(
+                        above: index == 0 ? nil : spacings[index],
+                        below: spacings.indices.contains(index + 1) ? spacings[index + 1] : nil
+                    ))
+                    .padding(.top, spacings[index])
+            }
+        }
+    }
+}
+
+/// The room between a page row and its neighbours, nil where it has none.
+struct ReaderRowSpacing: Equatable, Sendable {
+    var above: CGFloat?
+    var below: CGFloat?
+}
+
+extension EnvironmentValues {
+    @Entry var readerRowSpacing = ReaderRowSpacing()
 }
 
 @Observable

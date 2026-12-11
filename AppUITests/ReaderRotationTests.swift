@@ -96,6 +96,9 @@ final class ReaderRotationTests: XCTestCase {
         let forward = before < 50
         XCUIDevice.shared.orientation = other
         XCUIDevice.shared.orientation = launch
+        // A curl that finishes inside the size transition is dropped: let
+        // the rotation settle as the loop above does.
+        Thread.sleep(forTimeInterval: 1.5)
         let start = readingPage.coordinate(withNormalizedOffset: CGVector(dx: forward ? 0.9 : 0.1, dy: 0.5))
         start.press(forDuration: 0.1, thenDragTo: readingPage.coordinate(withNormalizedOffset: CGVector(dx: forward ? 0.3 : 0.7, dy: 0.5)))
         Thread.sleep(forTimeInterval: 1.5)

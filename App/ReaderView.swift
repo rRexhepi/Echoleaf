@@ -1801,15 +1801,13 @@ struct ReaderView: View {
                         if pageIndex == 0 {
                             chapterOpening(chapter, geometry: geometry)
                         }
-                        VStack(alignment: .leading, spacing: geometry.typography.paragraphSpacing) {
-                            ForEach(page.paragraphs) { paragraph in
-                                readerParagraph(
-                                    paragraph.text, index: paragraph.originalIndex,
-                                    offset: paragraph.wordOffsetWithinParagraph, segment: segment,
-                                    chapter: chapter, geometry: geometry
-                                )
-                                .modifier(ReaderCoveredRow(cover: playerCover))
-                            }
+                        ReaderPageRows(geometry: geometry, chapter: chapter, page: page) { paragraph in
+                            readerParagraph(
+                                paragraph.text, index: paragraph.originalIndex,
+                                offset: paragraph.wordOffsetWithinParagraph, segment: segment,
+                                chapter: chapter, geometry: geometry
+                            )
+                            .modifier(ReaderCoveredRow(cover: playerCover))
                         }
                     }
                     .frame(width: geometry.columnWidth, alignment: .leading)

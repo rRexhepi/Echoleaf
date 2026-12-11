@@ -21,6 +21,7 @@ enum HighlightMode {
 struct ParagraphRow: View {
     @Environment(\.readerAccessibleHeight) private var accessibleHeight
     @Environment(\.readerPageScroll) private var pageScroll
+    @Environment(\.readerRowSpacing) private var rowSpacing
     let text: String
     let paragraphIndex: Int
     let wordOffset: Int
@@ -97,6 +98,10 @@ struct ParagraphRow: View {
                 RoundedRectangle(cornerRadius: 4)
                     .fill(highlight.color.swatch.opacity(0.22))
                     .padding(.horizontal, -3)
+                    // Where rows touch (indented text on the Duo spread), two
+                    // highlighted paragraphs keep a hairline apart.
+                    .padding(.top, rowSpacing.above == 0 ? 1 : 0)
+                    .padding(.bottom, rowSpacing.below == 0 ? 1 : 0)
             }
         }
         .overlay(alignment: .topLeading) {
