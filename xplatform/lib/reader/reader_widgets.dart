@@ -2002,6 +2002,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
           ),
         },
         child: Semantics(
+          label: 'Paragraph actions',
           customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
             const CustomSemanticsAction(label: 'Play from here'): () =>
                 _triggerDirectAction(

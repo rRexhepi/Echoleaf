@@ -53,7 +53,6 @@ class ReaderHeader extends StatelessWidget {
 
           final backBtn = _HeaderActionBtn(
             tooltip: 'Back to library',
-            sortKey: const OrdinalSortKey(0),
             size: btnSize,
             palette: palette,
             onTap: onBack,
@@ -61,7 +60,6 @@ class ReaderHeader extends StatelessWidget {
           );
           final aaBtn = _HeaderActionBtn(
             tooltip: 'Reading settings',
-            sortKey: const OrdinalSortKey(1),
             size: btnSize,
             palette: palette,
             focusNode: readerSettingsFocusNode,
@@ -78,7 +76,6 @@ class ReaderHeader extends StatelessWidget {
           );
           final contentsBtn = _HeaderActionBtn(
             tooltip: 'Contents',
-            sortKey: const OrdinalSortKey(2),
             size: btnSize,
             palette: palette,
             onTap: onChapters,
@@ -86,7 +83,6 @@ class ReaderHeader extends StatelessWidget {
           );
           final moreBtn = _HeaderActionBtn(
             tooltip: 'More options',
-            sortKey: const OrdinalSortKey(3),
             size: btnSize,
             palette: palette,
             onTap: onOverflow,
@@ -242,7 +238,6 @@ class ReaderHeader extends StatelessWidget {
 class _HeaderActionBtn extends StatelessWidget {
   final Widget child;
   final String tooltip;
-  final OrdinalSortKey sortKey;
   final double size;
   final ReaderPalette palette;
   final FocusNode? focusNode;
@@ -251,7 +246,6 @@ class _HeaderActionBtn extends StatelessWidget {
   const _HeaderActionBtn({
     required this.child,
     required this.tooltip,
-    required this.sortKey,
     required this.size,
     required this.palette,
     this.focusNode,
@@ -263,7 +257,6 @@ class _HeaderActionBtn extends StatelessWidget {
     return Semantics(
       button: true,
       label: tooltip,
-      sortKey: sortKey,
       excludeSemantics: true,
       child: Tooltip(
         message: tooltip,

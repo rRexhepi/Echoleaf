@@ -317,7 +317,6 @@ class _CollapsedRail extends StatelessWidget {
             icon: Icons.settings_outlined,
             label: 'Settings',
             colors: colors,
-            isSelected: false,
             onTap: onSettings,
           ),
           const SizedBox(height: 12),
@@ -330,38 +329,43 @@ class _CollapsedRail extends StatelessWidget {
 class _RailButton extends StatelessWidget {
   final IconData icon;
   final String label;
-  final bool isSelected;
+  final bool? isSelected;
   final VoidCallback onTap;
   final InkAndEchoColors colors;
   const _RailButton({
     required this.icon,
     required this.label,
-    required this.isSelected,
+    this.isSelected,
     required this.onTap,
     required this.colors,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            color: isSelected
-                ? colors.accent.withValues(alpha: 0.14)
-                : Colors.transparent,
-          ),
-          child: Icon(
-            icon,
-            semanticLabel: label,
-            size: 18,
-            color: isSelected ? colors.accent : colors.inkMuted,
+    final selected = isSelected == true;
+    return Semantics(
+      label: label,
+      button: true,
+      selected: isSelected,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              color: selected
+                  ? colors.accent.withValues(alpha: 0.14)
+                  : Colors.transparent,
+            ),
+            child: Icon(
+              icon,
+              size: 18,
+              color: selected ? colors.accent : colors.inkMuted,
+            ),
           ),
         ),
       ),

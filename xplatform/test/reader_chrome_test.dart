@@ -853,15 +853,28 @@ void main() {
     });
 
     for (final size in [const Size(412, 915), const Size(1000, 800)]) {
-      testWidgets('Aa has no silent stop next to it at ${size.width} dp', (
+      testWidgets('reader traversal has no silent stops at ${size.width} dp', (
         tester,
       ) async {
-        await _pumpAudioReader(tester, player, size: size);
-        await _tapPageSurface(tester);
+        List<SemanticsNode> expectSpokenStops() {
+          final traversal = tester.semantics
+              .simulatedAccessibilityTraversal()
+              .toList();
+          expect(
+            traversal.where(
+              (node) => node.label.trim().isEmpty && node.value.trim().isEmpty,
+            ),
+            isEmpty,
+            reason: 'Every stop in the reader should have spoken content.',
+          );
+          return traversal;
+        }
 
-        final traversal = tester.semantics
-            .simulatedAccessibilityTraversal()
-            .toList();
+        await _pumpAudioReader(tester, player, size: size);
+        expectSpokenStops();
+        tester.semantics.tap(find.semantics.byLabel('Reading area'));
+        await tester.pump();
+        final traversal = expectSpokenStops();
         final aaIndex = traversal.indexWhere(
           (node) => node.label == 'Reading settings',
         );
@@ -869,19 +882,6 @@ void main() {
         expect(aaIndex, lessThan(traversal.length - 1));
         expect(traversal[aaIndex - 1].label, 'The Selfish Giant');
         expect(traversal[aaIndex + 1].label, 'Contents');
-
-        final header = tester.getRect(find.byType(ReaderHeader));
-        final silentStops = traversal.where((node) {
-          final rect = _logicalRect(node, tester.view.devicePixelRatio);
-          return header.contains(rect.center) &&
-              node.label.trim().isEmpty &&
-              node.value.trim().isEmpty;
-        });
-        expect(
-          silentStops,
-          isEmpty,
-          reason: 'Every accessibility stop within the header has content.',
-        );
       });
     }
 
@@ -909,8 +909,14 @@ void main() {
         containsAllInOrder(nodes),
       );
       expect(nodes.map((node) => node.label), orderedEquals(controls.values));
+      expect(
+        nodes.map((node) => node.getSemanticsData().flagsCollection.isSelected),
+        [Tristate.isTrue, Tristate.isFalse, Tristate.isFalse, Tristate.none],
+      );
       for (final node in nodes) {
-        expect(node.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+        final data = node.getSemanticsData();
+        expect(data.flagsCollection.isButton, isTrue, reason: node.label);
+        expect(data.hasAction(SemanticsAction.tap), isTrue, reason: node.label);
       }
     });
 
@@ -1031,7 +1037,7 @@ void main() {
   );
 
   testWidgets(
-    'Enter activates a focused floating button and Space turns the focused reader page',
+    'Enter activates floating audio and Space and arrows turn reader pages',
     (tester) async {
       final player = _FakePlayer();
       addTearDown(player.dispose);
@@ -1057,6 +1063,12 @@ void main() {
           .controller;
       final page = controller.effectivePage;
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(controller.effectivePage, page + 1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pumpAndSettle();
+      expect(controller.effectivePage, page);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pumpAndSettle();
       expect(controller.effectivePage, page + 1);
       expect(player.isPlaying, isFalse);

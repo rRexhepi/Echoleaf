@@ -3654,6 +3654,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
                   return Focus(
                     autofocus: true,
+                    includeSemantics: false,
                     onKeyEvent: _handleReaderKey,
                     child: Scaffold(
                       backgroundColor: palette.background,
@@ -4132,9 +4133,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   },
                 ),
               );
-        return ColoredBox(
-          color: palette.background,
-          child: readingBody,
+        return Semantics(
+          label: 'Reading area',
+          child: ColoredBox(
+            color: palette.background,
+            child: readingBody,
+          ),
         );
       },
     );
