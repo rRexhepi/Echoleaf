@@ -189,10 +189,9 @@ final class AudioCoordinatorSleepTimerTests: XCTestCase {
         let phase = ScenePhaseBox(.active)
         let window = try hostLibrary(phase: phase)
         defer { window.isHidden = true }
-        waitUntilLibrarySees(.active, phase, window)
+        waitForPhaseHistory([.active], phase, window)
 
-        assertSleepIsOff(ticks)
-        XCTAssertEqual(phase.delivered, [.active])
+        waitUntilSleepIsOff(ticks, window)
     }
 
     func testThirtyMinutesPausedTurnsTheTimerOffWhenTheLibraryReturnsToTheForeground() throws {
@@ -201,17 +200,16 @@ final class AudioCoordinatorSleepTimerTests: XCTestCase {
         let phase = ScenePhaseBox(.active)
         let window = try hostLibrary(phase: phase)
         defer { window.isHidden = true }
-        waitUntilLibrarySees(.active, phase, window)
+        waitForPhaseHistory([.active], phase, window)
         XCTAssertEqual(audio.sleepRemainingSeconds, 895, "the first activation must not expire a fresh pause")
 
-        waitUntilLibrarySees(.background, phase, window)
+        waitForPhaseHistory([.active, .background], phase, window)
         clock += .seconds(30 * 60)
         XCTAssertEqual(audio.sleepTarget, .playbackTime)
 
-        waitUntilLibrarySees(.active, phase, window)
+        waitForPhaseHistory([.active, .background, .active], phase, window)
 
-        assertSleepIsOff(ticks)
-        XCTAssertEqual(phase.delivered, [.active, .background, .active], "a phase was coalesced or repeated")
+        waitUntilSleepIsOff(ticks, window)
     }
 
     func testResumingAtTwentyNineMinutesFiftyNineKeepsTheTimeLeft() throws {
@@ -265,23 +263,32 @@ final class AudioCoordinatorSleepTimerTests: XCTestCase {
         return window
     }
 
-    /// Sets `expected` as the scene phase (the first call only waits for the
-    /// mount) and waits, for at most two seconds, until a probe beside the
-    /// library has seen SwiftUI deliver it. One more run-loop turn then lets
-    /// the library's own `onChange` callbacks from the same update finish.
-    private func waitUntilLibrarySees(
-        _ expected: ScenePhase, _ phase: ScenePhaseBox, _ window: UIWindow, line: UInt = #line
+    /// Sets the last phase of `expected` and waits until the probe beside
+    /// the library has seen SwiftUI deliver exactly that history. A phase
+    /// already delivered (the mount's initial one) satisfies the wait as is.
+    private func waitForPhaseHistory(
+        _ expected: [ScenePhase], _ phase: ScenePhaseBox, _ window: UIWindow, line: UInt = #line
     ) {
-        let seen = phase.delivered.count
-        if seen > 0 { phase.value = expected }
+        if let next = expected.last, phase.value != next { phase.value = next }
+        spin(window) { phase.delivered == expected }
+        XCTAssertEqual(phase.delivered, expected, "SwiftUI did not deliver this phase history", line: line)
+    }
+
+    /// Waits until the library's hook has turned the timer off, then checks
+    /// that Off is complete.
+    private func waitUntilSleepIsOff(_ ticks: Timer, _ window: UIWindow, line: UInt = #line) {
+        spin(window) { audio.sleepTarget == nil }
+        assertSleepIsOff(ticks, line: line)
+    }
+
+    /// Lets SwiftUI lay out and deliver updates for at most two seconds, or
+    /// until `done` holds.
+    private func spin(_ window: UIWindow, until done: () -> Bool) {
         let deadline = Date.now + 2
-        while Date.now < deadline, phase.delivered.count == seen {
+        while Date.now < deadline, !done() {
             window.layoutIfNeeded()
             RunLoop.main.run(until: .now + 0.01)
         }
-        RunLoop.main.run(until: .now + 0.02)
-        XCTAssertEqual(phase.delivered.count, seen + 1, "SwiftUI did not deliver \(expected)", line: line)
-        XCTAssertEqual(phase.delivered.last, expected, line: line)
     }
 
     /// Off means no target and no time left (the audio bar's "Sleep · off"),
