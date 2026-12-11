@@ -290,7 +290,7 @@ int _scrollWordIndexAtCharOffset(String text, int charOffset) {
   return math.max(0, wordIdx - 1);
 }
 
-/// Tracks only currently mounted body paragraphs in the scroll
+/// Tracks only currently active body paragraphs in the scroll
 /// view so visibility queries and smooth follow never retain off-screen rows.
 class _ScrollParagraphRegistry {
   final Map<int, _ScrollParagraphSlotState> _slots = {};
@@ -317,7 +317,8 @@ class _ScrollParagraphRegistry {
 
 /// Self-contained scroll controller & bookkeeping owned by `_ReaderScreenState`.
 class _ReaderScrollState {
-  ScrollController controller = ScrollController();
+  final offsetChanges = ValueNotifier<int>(0);
+  late ScrollController controller = _createController(0);
   final GlobalKey viewportKey = GlobalKey(debugLabel: 'reader-scroll-viewport');
   final _ScrollParagraphRegistry paragraphRegistry = _ScrollParagraphRegistry();
   final _ScrollLineMeasurer lineMeasurer = _ScrollLineMeasurer();
@@ -357,6 +358,12 @@ class _ReaderScrollState {
 
   bool get isProgrammaticScroll => activeProgrammaticGen != null;
 
+  ScrollController _createController(double offset) =>
+      ScrollController(initialScrollOffset: offset)
+        ..addListener(_advanceOffsetRevision);
+
+  void _advanceOffsetRevision() => offsetChanges.value++;
+
   void cancelFollow() {
     followGen++;
     activeProgrammaticGen = null;
@@ -393,7 +400,8 @@ class _ReaderScrollState {
     centerSliverKey = ValueKey<int>(sessionId);
     centerItemIndex = nextCenterItemIndex;
     paragraphRegistry.clear();
-    controller = ScrollController(initialScrollOffset: initialScrollOffset);
+    old.removeListener(_advanceOffsetRevision);
+    controller = _createController(initialScrollOffset);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       old.dispose();
     });
@@ -434,6 +442,7 @@ class _ReaderScrollState {
     pageProgressCache.invalidateAll();
     progressRevision.dispose();
     controller.dispose();
+    offsetChanges.dispose();
   }
 }
 
@@ -475,9 +484,15 @@ class _ScrollParagraphSlotState extends State<_ScrollParagraphSlot> {
   }
 
   @override
-  void dispose() {
+  void activate() {
+    super.activate();
+    widget.registry.attach(widget.bodyIdx, this);
+  }
+
+  @override
+  void deactivate() {
     widget.registry.detach(widget.bodyIdx, this);
-    super.dispose();
+    super.deactivate();
   }
 
   @override
@@ -1209,7 +1224,6 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     }
 
     if (notification is ScrollUpdateNotification) {
-      _schedulePageBookmarkRefresh();
       if (notification.dragDetails != null) {
         _scrollState.isUserDragging = true;
         _scrollState.userScrollPendingPersist = true;

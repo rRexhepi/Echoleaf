@@ -7,8 +7,8 @@ part of 'reader_screen.dart';
 /// Layout invariants:
 /// - Always mounts a single outer [Row] with a keyed [Expanded] body slot and
 ///   a single keyed [Expanded] page slot inside the body [Column] (with a
-///   persistent [CustomMultiChildLayout] around [pageView] for
-///   [progressFooter], [floatingAudio], and [floatingAudioReservation]).
+///   persistent [CustomMultiChildLayout] for the header, [pageView], progress,
+///   and floating audio).
 ///   Mounting or unmounting [rail], [trailingPane], [header], [alignBanner],
 ///   [audioBar], [tabletopBottomPane], [progressFooter], [floatingAudio], or
 ///   [floatingAudioReservation] therefore never remounts [pageView] or resets
@@ -16,6 +16,8 @@ part of 'reader_screen.dart';
 /// - Measures [progressFooter] and [floatingAudioReservation] before laying out
 ///   [pageView], delivering [ReaderPageSlotConstraints] with the real scaled
 ///   bottom strip inset synchronously in the same layout pass.
+/// - Lays out the fixed-height header after the page so it reads the bookmark
+///   state from the text the same frame will show.
 /// - Keeps all content and chrome outside vertical fold gaps, horizontal
 ///   tabletop folds, and occluding horizontal hinges.
 class _ReaderShellMetrics extends InheritedWidget {
@@ -44,6 +46,7 @@ class _ReaderShellMetrics extends InheritedWidget {
 /// re-paginates immediately whenever the scaled strip height changes.
 class ReaderPageSlotConstraints extends BoxConstraints {
   final double bottomReservedInset;
+  final int? _scrollRevision;
 
   const ReaderPageSlotConstraints({
     super.minWidth,
@@ -51,13 +54,16 @@ class ReaderPageSlotConstraints extends BoxConstraints {
     super.minHeight,
     super.maxHeight,
     this.bottomReservedInset = 0.0,
-  });
+    int? scrollRevision,
+  }) : _scrollRevision = scrollRevision;
 
   const ReaderPageSlotConstraints.tightFor({
     super.width,
     super.height,
     this.bottomReservedInset = 0.0,
-  }) : super.tightFor();
+    int? scrollRevision,
+  }) : _scrollRevision = scrollRevision,
+       super.tightFor();
 
   @override
   bool operator ==(Object other) =>
@@ -67,7 +73,8 @@ class ReaderPageSlotConstraints extends BoxConstraints {
           other.maxWidth == maxWidth &&
           other.minHeight == minHeight &&
           other.maxHeight == maxHeight &&
-          other.bottomReservedInset == bottomReservedInset);
+          other.bottomReservedInset == bottomReservedInset &&
+          other._scrollRevision == _scrollRevision);
 
   @override
   int get hashCode => Object.hash(
@@ -76,20 +83,87 @@ class ReaderPageSlotConstraints extends BoxConstraints {
     minHeight,
     maxHeight,
     bottomReservedInset,
+    _scrollRevision,
   );
 }
 
+class _ReaderPageLayout
+    extends ConstrainedLayoutBuilder<ReaderPageSlotConstraints> {
+  const _ReaderPageLayout({required super.builder});
+
+  @override
+  _RenderReaderPageLayout createRenderObject(BuildContext context) =>
+      _RenderReaderPageLayout();
+}
+
+class _RenderReaderPageLayout extends RenderProxyBox
+    with
+        RenderObjectWithLayoutCallbackMixin,
+        RenderAbstractLayoutBuilderMixin<ReaderPageSlotConstraints, RenderBox> {
+  // A scroll offset change must lay out the viewport before the header, but
+  // the page widget only needs to rebuild when its actual geometry changes.
+  @override
+  ReaderPageSlotConstraints get layoutInfo {
+    final input = constraints as ReaderPageSlotConstraints;
+    if (input._scrollRevision == null) return input;
+    return ReaderPageSlotConstraints.tightFor(
+      width: input.maxWidth,
+      height: input.maxHeight,
+      bottomReservedInset: input.bottomReservedInset,
+    );
+  }
+
+  @override
+  void performLayout() {
+    runLayoutCallback();
+    super.performLayout();
+  }
+}
+
 enum _ReaderPageSlotId {
+  header,
+  alignBanner,
   pageView,
   progressFooter,
   floatingAudio,
   floatingAudioReservation,
 }
 
+class _ReaderHeaderConstraints extends BoxConstraints {
+  const _ReaderHeaderConstraints.tightFor({
+    required super.width,
+    required super.height,
+    required this.pageSize,
+    required this.scrollRevision,
+  }) : super.tightFor();
+
+  final Size pageSize;
+  final int? scrollRevision;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is _ReaderHeaderConstraints &&
+          other.biggest == biggest &&
+          other.pageSize == pageSize &&
+          other.scrollRevision == scrollRevision);
+
+  @override
+  int get hashCode => Object.hash(biggest, pageSize, scrollRevision);
+}
+
 class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
   final List<FoldFeature> verticalFolds;
+  final double headerHeight;
+  final Widget? header;
+  final ValueListenable<int>? headerScrollRevision;
 
-  _ReaderPageSlotDelegate({this.verticalFolds = const []});
+  _ReaderPageSlotDelegate({
+    required this.verticalFolds,
+    required this.headerHeight,
+    required this.header,
+    required this.headerScrollRevision,
+  }) : super(relayout: headerScrollRevision);
 
   FoldFreeSpan? _preferredFloatingPane(double maxWidth) {
     if (verticalFolds.isEmpty) return null;
@@ -112,6 +186,15 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
   void performLayout(Size size) {
     final maxWidth = size.width;
     final maxHeight = size.height;
+    var pageTop = headerHeight;
+    if (hasChild(_ReaderPageSlotId.alignBanner)) {
+      final bannerSize = layoutChild(
+        _ReaderPageSlotId.alignBanner,
+        BoxConstraints.tightFor(width: maxWidth),
+      );
+      positionChild(_ReaderPageSlotId.alignBanner, Offset(0, pageTop));
+      pageTop += bannerSize.height;
+    }
 
     var footerHeight = 0.0;
     if (hasChild(_ReaderPageSlotId.progressFooter)) {
@@ -121,13 +204,13 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
           minWidth: maxWidth,
           maxWidth: maxWidth,
           minHeight: 0.0,
-          maxHeight: maxHeight,
+          maxHeight: math.max(0.0, maxHeight - pageTop),
         ),
       );
       footerHeight = footerSize.height.clamp(0.0, maxHeight);
     }
 
-    final pageAreaHeight = math.max(0.0, maxHeight - footerHeight);
+    final pageAreaHeight = math.max(0.0, maxHeight - pageTop - footerHeight);
     final maxStripHeight = pageAreaHeight >= _kFloatingAudioMinViewportHeight
         ? math.min(
             pageAreaHeight,
@@ -152,7 +235,10 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
         stripConstraints,
       );
       stripHeight = reservedSize.height.clamp(0.0, maxStripHeight);
-      positionChild(_ReaderPageSlotId.floatingAudioReservation, Offset.zero);
+      positionChild(
+        _ReaderPageSlotId.floatingAudioReservation,
+        Offset(0, pageTop),
+      );
     }
 
     if (hasChild(_ReaderPageSlotId.floatingAudio)) {
@@ -178,11 +264,14 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
             floatingPaneWidth,
           );
       final dy = math.max(0.0, pageAreaHeight - floatingSize.height);
-      positionChild(_ReaderPageSlotId.floatingAudio, Offset(dx, dy));
+      positionChild(_ReaderPageSlotId.floatingAudio, Offset(dx, pageTop + dy));
     }
 
     if (hasChild(_ReaderPageSlotId.progressFooter)) {
-      positionChild(_ReaderPageSlotId.progressFooter, Offset(0.0, pageAreaHeight));
+      positionChild(
+        _ReaderPageSlotId.progressFooter,
+        Offset(0.0, pageTop + pageAreaHeight),
+      );
     }
 
     if (hasChild(_ReaderPageSlotId.pageView)) {
@@ -192,14 +281,33 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
           width: maxWidth,
           height: pageAreaHeight,
           bottomReservedInset: stripHeight,
+          scrollRevision: headerScrollRevision?.value,
         ),
       );
-      positionChild(_ReaderPageSlotId.pageView, Offset.zero);
+      positionChild(_ReaderPageSlotId.pageView, Offset(0, pageTop));
+    }
+
+    if (hasChild(_ReaderPageSlotId.header)) {
+      // The header has a fixed height, so the page can lay out first and
+      // supply the bookmark state for the same frame as the page text.
+      layoutChild(
+        _ReaderPageSlotId.header,
+        _ReaderHeaderConstraints.tightFor(
+          width: maxWidth,
+          height: headerHeight,
+          pageSize: Size(maxWidth, pageAreaHeight - stripHeight),
+          scrollRevision: headerScrollRevision?.value,
+        ),
+      );
+      positionChild(_ReaderPageSlotId.header, Offset.zero);
     }
   }
 
   @override
   bool shouldRelayout(covariant _ReaderPageSlotDelegate oldDelegate) =>
+      oldDelegate.headerHeight != headerHeight ||
+      oldDelegate.header != header ||
+      oldDelegate.headerScrollRevision != headerScrollRevision ||
       !listEquals(oldDelegate.verticalFolds, verticalFolds);
 }
 
@@ -243,6 +351,7 @@ class ReaderShell extends StatelessWidget {
   final FoldFeature? occludingHorizontalHinge;
   final Widget? bottomBarLeftCompanion;
   final Widget? header;
+  final ValueListenable<int>? headerScrollRevision;
   final Widget? alignBanner;
   final Widget pageView;
   final Widget? progressFooter;
@@ -266,6 +375,7 @@ class ReaderShell extends StatelessWidget {
     this.occludingHorizontalHinge,
     this.bottomBarLeftCompanion,
     this.header,
+    this.headerScrollRevision,
     this.alignBanner,
     this.progressFooter,
     this.audioBar,
@@ -441,15 +551,26 @@ class ReaderShell extends StatelessWidget {
                 viewportHeight: effectiveHeight,
                 child: Column(
                   children: [
-                    ?header,
-                    ?positionedAlignBanner,
                     Expanded(
                       key: _kPageSlotKey,
                       child: CustomMultiChildLayout(
                         delegate: _ReaderPageSlotDelegate(
                           verticalFolds: bodyVerticalFolds,
+                          headerHeight: headerBudget,
+                          header: header,
+                          headerScrollRevision: headerScrollRevision,
                         ),
                         children: [
+                          if (header != null)
+                            LayoutId(
+                              id: _ReaderPageSlotId.header,
+                              child: header!,
+                            ),
+                          if (positionedAlignBanner != null)
+                            LayoutId(
+                              id: _ReaderPageSlotId.alignBanner,
+                              child: positionedAlignBanner,
+                            ),
                           LayoutId(
                             key: _kPageViewSlotKey,
                             id: _ReaderPageSlotId.pageView,
