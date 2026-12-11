@@ -1009,6 +1009,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
             _toggleReaderChrome();
           }
         },
+        onTapHint: _chromeTapHint,
         onSelectionAction: (type, start, end, quote, color) =>
             _onSelectionAction(segIdx, item, start, end, type, color: color),
       );

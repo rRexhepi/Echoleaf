@@ -241,6 +241,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Timer? _progressTimer;
   late final AppLifecycleListener _lifecycleListener;
   bool _chromeShown = false;
+  String get _chromeTapHint => _chromeShown ? 'hide controls' : 'show controls';
   ReadAlongMode? _readAlongModeOverride;
 
   ReadAlongMode get _effectiveReadAlongMode =>
@@ -4135,7 +4136,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               );
         return Semantics(
           label: 'Reading area',
-          onTapHint: _chromeShown ? 'hide controls' : 'show controls',
+          onTapHint: _chromeTapHint,
           child: ColoredBox(
             color: palette.background,
             child: readingBody,
@@ -4193,6 +4194,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
             onParagraphAction: (item, action) =>
                 _applyParagraphAction(m.seg, item, action),
             onBodyTap: _handleBodyTap,
+            onBodyTapHint: _chromeTapHint,
             onSelectionAction: (item, start, end, type, color) =>
                 _onSelectionAction(m.seg, item, start, end, type, color: color),
           ),

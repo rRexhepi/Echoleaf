@@ -874,14 +874,23 @@ void main() {
         await _pumpAudioReader(tester, player, size: size);
         expectSpokenStops();
         final readingArea = find.semantics.byLabel('Reading area');
+        final paragraph = find.semantics.byLabel(RegExp('^Every afternoon'));
         expect(
           readingArea.evaluate().single.hintOverrides?.onTapHint,
+          'show controls',
+        );
+        expect(
+          paragraph.evaluate().single.hintOverrides?.onTapHint,
           'show controls',
         );
         tester.semantics.tap(readingArea);
         await tester.pump();
         expect(
           readingArea.evaluate().single.hintOverrides?.onTapHint,
+          'hide controls',
+        );
+        expect(
+          paragraph.evaluate().single.hintOverrides?.onTapHint,
           'hide controls',
         );
         final traversal = expectSpokenStops();
@@ -892,6 +901,10 @@ void main() {
         expect(aaIndex, lessThan(traversal.length - 1));
         expect(traversal[aaIndex - 1].label, 'The Selfish Giant');
         expect(traversal[aaIndex + 1].label, 'Contents');
+
+        tester.semantics.tap(paragraph);
+        await tester.pump();
+        expect(find.byType(ReaderHeader), findsNothing);
       });
     }
 
@@ -968,6 +981,7 @@ void main() {
           'Copy',
           'Bookmark',
           'Paragraph actions',
+          'Select text',
         ])
           CustomSemanticsAction.getIdentifier(
             CustomSemanticsAction(label: label),
@@ -985,8 +999,11 @@ void main() {
       expect(paragraphStops.map((node) => node.label), orderedEquals(paragraphs));
       for (final node in paragraphStops) {
         expect(node.value, isEmpty, reason: 'Avoid speaking the text twice.');
+        final customActions = node.getSemanticsData().customSemanticsActionIds;
         expect(
-          node.getSemanticsData().customSemanticsActionIds,
+          customActions?.where(
+            (id) => CustomSemanticsAction.getAction(id)?.action == null,
+          ),
           unorderedEquals(actionIds),
         );
       }

@@ -943,6 +943,94 @@ void main() {
       },
     );
 
+    testWidgets('Select text exposes native range actions until focus leaves', (
+      tester,
+    ) async {
+      const source = 'One day the Giant came back from his conversation.';
+      await tester.pumpWidget(
+        _wrapHarness(
+          const ReaderParagraphRowTestHarness(text: source, wordCount: 9),
+        ),
+      );
+
+      String? copied;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String?;
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      Iterable<SemanticsNode> paragraphStops() =>
+          tester.semantics.simulatedAccessibilityTraversal().where(
+            (node) => node.label == source || node.value == source,
+          );
+
+      final readingStop = paragraphStops().single;
+      expect(readingStop.label, source);
+      final selectId = CustomSemanticsAction.getIdentifier(
+        const CustomSemanticsAction(label: 'Select text'),
+      );
+      expect(
+        readingStop.getSemanticsData().customSemanticsActionIds,
+        contains(selectId),
+      );
+      readingStop.owner!.performAction(
+        readingStop.id,
+        SemanticsAction.customAction,
+        selectId,
+      );
+      await tester.pumpAndSettle();
+
+      final selectingStop = paragraphStops().single;
+      final selectingData = selectingStop.getSemanticsData();
+      expect(selectingData.flagsCollection.isTextField, isTrue);
+      expect(selectingData.flagsCollection.isReadOnly, isTrue);
+      expect(selectingData.flagsCollection.isFocused, ui.Tristate.isTrue);
+      expect(selectingData.hasAction(SemanticsAction.setSelection), isTrue);
+      selectingStop.owner!.performAction(
+        selectingStop.id,
+        SemanticsAction.setSelection,
+        {'base': 0, 'extent': 7},
+      );
+      await tester.pumpAndSettle();
+
+      final selectedStop = paragraphStops().single;
+      final selectedData = selectedStop.getSemanticsData();
+      expect(
+        selectedData.textSelection,
+        const TextSelection(baseOffset: 0, extentOffset: 7),
+      );
+      expect(
+        selectedData.hasAction(SemanticsAction.moveCursorForwardByCharacter),
+        isTrue,
+      );
+      expect(
+        selectedData.hasAction(SemanticsAction.moveCursorForwardByWord),
+        isTrue,
+      );
+      expect(selectedData.hasAction(SemanticsAction.copy), isTrue);
+      selectedStop.owner!.performAction(selectedStop.id, SemanticsAction.copy);
+      await tester.pumpAndSettle();
+      expect(copied, 'One day');
+
+      FocusManager.instance.primaryFocus!.unfocus();
+      await tester.pumpAndSettle();
+
+      final restoredStop = paragraphStops().single;
+      expect(restoredStop.label, source);
+      expect(restoredStop.value, isEmpty);
+      expect(
+        restoredStop.getSemanticsData().customSemanticsActionIds,
+        contains(selectId),
+      );
+    });
+
     testWidgets(
       'keyboard shortcut and screen-reader custom semantic actions trigger Play from here, Highlight, Add note, Copy, and menu',
       (tester) async {
