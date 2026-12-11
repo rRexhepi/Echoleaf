@@ -404,6 +404,31 @@ void main() {
     _expectCardOnScreen(tester, shortScreen);
   });
 
+  testWidgets('a menu placed above its paragraph stays above as a submenu '
+      'opens', (tester) async {
+    const screen = Size(400, 900);
+    await _openMenuAt(
+      tester,
+      opening: 'press and hold',
+      top: 300,
+      screen: screen,
+      marks: [_mark('hl', AnnotationKind.highlight)],
+    );
+    final paragraph = tester.getRect(find.byType(SelectableText));
+    final closed = tester.getRect(_card);
+    // Above: it ends on the pressed line, its anchor.
+    expect(closed.top, lessThan(paragraph.top));
+    expect(closed.bottom, lessThan(paragraph.bottom));
+    // Open, it no longer fits above its anchor but would below: it grows
+    // upward against the screen top instead of jumping below the paragraph.
+    await tester.tap(find.text('Highlight'));
+    await tester.pumpAndSettle();
+    final grown = tester.getRect(_card);
+    expect(grown.height, greaterThan(closed.bottom - 16));
+    expect(grown.top, lessThanOrEqualTo(closed.top));
+    _expectCardOnScreen(tester, screen);
+  });
+
   for (final opening in ['press and hold', 'right-click']) {
     testWidgets('a menu that grows near the screen bottom stays on screen '
         '($opening)', (tester) async {

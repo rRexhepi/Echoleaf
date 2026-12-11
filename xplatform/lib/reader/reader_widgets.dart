@@ -2360,12 +2360,13 @@ class _ParagraphRowState extends State<_ParagraphRow> {
     return _SelectionMenuOverlayHost(
       onMountedChanged: _handleSelectionOverlayMountedChanged,
       onDismiss: dismiss,
-      child: CustomSingleChildLayout(
+      builder: (side) => CustomSingleChildLayout(
         delegate: _ParagraphMenuPlacement(
           anchorAbove: anchors.primaryAnchor,
           anchorBelow: anchors.secondaryAnchor ?? anchors.primaryAnchor,
           preferAbove: true,
           flips: true,
+          side: side,
         ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(minWidth: 220, maxWidth: 300),
@@ -2415,12 +2416,14 @@ class _ConditionalDismissParagraphMenuAction
 class _SelectionMenuOverlayHost extends StatefulWidget {
   final void Function(bool mounted, VoidCallback? dismiss) onMountedChanged;
   final VoidCallback onDismiss;
-  final Widget child;
+
+  /// Builds the menu, placed on the [_MenuSide] it keeps while open.
+  final Widget Function(_MenuSide side) builder;
 
   const _SelectionMenuOverlayHost({
     required this.onMountedChanged,
     required this.onDismiss,
-    required this.child,
+    required this.builder,
   });
 
   @override
@@ -2429,6 +2432,8 @@ class _SelectionMenuOverlayHost extends StatefulWidget {
 }
 
 class _SelectionMenuOverlayHostState extends State<_SelectionMenuOverlayHost> {
+  final _side = _MenuSide();
+
   @override
   void initState() {
     super.initState();
@@ -2454,7 +2459,7 @@ class _SelectionMenuOverlayHostState extends State<_SelectionMenuOverlayHost> {
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) => widget.builder(_side);
 }
 
 ({double top, double end, double width, double height, double iconSize})
@@ -4369,6 +4374,7 @@ class _ParagraphMenuPlacement extends SingleChildLayoutDelegate {
     this.flips = false,
     this.left,
     this.width,
+    this.side,
   });
 
   final Offset anchorAbove;
@@ -4381,6 +4387,11 @@ class _ParagraphMenuPlacement extends SingleChildLayoutDelegate {
   /// A fixed left edge and width, or centred on the anchor.
   final double? left;
   final double? width;
+
+  /// Where a flipping menu keeps the side it first took, so opening a
+  /// submenu grows it on that side (scrolling within the screen) instead of
+  /// jumping across its anchor.
+  final _MenuSide? side;
 
   static const _margin = 16.0;
 
@@ -4396,9 +4407,14 @@ class _ParagraphMenuPlacement extends SingleChildLayoutDelegate {
   Offset getPositionForChild(Size size, Size childSize) {
     final fitsAbove = anchorAbove.dy - childSize.height >= _margin;
     final fitsBelow = anchorBelow.dy + childSize.height <= size.height - _margin;
-    final above = !flips
-        ? preferAbove
-        : (preferAbove ? fitsAbove || !fitsBelow : !fitsBelow && fitsAbove);
+    final above =
+        side?.above ??
+        (!flips
+            ? preferAbove
+            : (preferAbove
+                  ? fitsAbove || !fitsBelow
+                  : !fitsBelow && fitsAbove));
+    side?.above = above;
     final wanted = above ? anchorAbove.dy - childSize.height : anchorBelow.dy;
     final top = wanted
         .clamp(
@@ -4424,7 +4440,13 @@ class _ParagraphMenuPlacement extends SingleChildLayoutDelegate {
       preferAbove != oldDelegate.preferAbove ||
       flips != oldDelegate.flips ||
       left != oldDelegate.left ||
-      width != oldDelegate.width;
+      width != oldDelegate.width ||
+      side != oldDelegate.side;
+}
+
+/// The side an open menu took over its anchor, null until first laid out.
+class _MenuSide {
+  bool? above;
 }
 
 class _SelectionMenu extends StatelessWidget {
