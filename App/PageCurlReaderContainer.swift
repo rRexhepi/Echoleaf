@@ -5,6 +5,7 @@ import UIKit
 
 struct PageCurlReaderContainer: UIViewControllerRepresentable {
     static let edgeTapWidth: CGFloat = 24
+    static let dragTurnDistance: CGFloat = 50
 
     let totalPages: Int
     @Binding var currentIndex: Int
@@ -99,8 +100,7 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
             g.isEnabled = animationsEnabled && (curlCanvas == nil || !(g is UITapGestureRecognizer))
         }
         coordinator.instantPan?.isEnabled = !animationsEnabled
-        // UIKit's taps look for the edges of its entire canvas. On a clipped
-        // spread the visible edge can be well inside one native half.
+        // Use the same visible-edge handling for animated and instant spreads.
         coordinator.edgeTap?.isEnabled = !animationsEnabled || curlCanvas != nil
     }
 
@@ -177,12 +177,9 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         let content = index >= 0 && index < totalPages ? pageBuilder(index) : fillerBuilder(index)
         let page = IndexedHostingController(pageIndex: index, rootView: content, paperColor: paperColor)
         if curlCanvas != nil {
-            // The SwiftUI page colors only its measured frame. The native
-            // half's extra area is clear, including the gutter and overflow.
+            // Fill the entire native half, including its part of the crease.
+            // UIKit can expose the whole controller on the back of a turn.
             page.safeAreaRegions = []
-            page.view.backgroundColor = .clear
-            page.view.isOpaque = false
-            page.view.layer.isOpaque = false
         }
         return page
     }
@@ -217,7 +214,7 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         @objc func handleInstantPan(_ g: UIPanGestureRecognizer) {
             guard g.state == .ended, let view = g.view else { return }
             let dx = g.translation(in: view).x
-            let threshold: CGFloat = 50
+            let threshold = PageCurlReaderContainer.dragTurnDistance
             if dx < -threshold {
                 flipPage(forward: true)
             } else if dx > threshold {

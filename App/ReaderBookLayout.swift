@@ -110,7 +110,7 @@ struct ReaderGeometry: Sendable {
     let scroll: Bool
     let configuration: String
 
-    var horizontalMargin: CGFloat { Self.horizontalMargin(in: area.width, fraction: marginFraction) }
+    var horizontalMargin: CGFloat { ReaderTextMeasure.horizontalMargin(in: area.width, fraction: marginFraction) }
     var verticalPadding: CGFloat { area.height < 400 ? 8 : 16 }
     var columnWidth: CGFloat {
         max(1, min(area.width - 2 * horizontalMargin, Self.averageCharacterWidth(in: typography.font) * 65))
@@ -118,13 +118,8 @@ struct ReaderGeometry: Sendable {
     var paragraphMenuWidth: CGFloat { min(44, max(0, (area.width - columnWidth) / 2)) }
     var availableHeight: CGFloat { max(1, area.height - audioClearance - 2 * verticalPadding - 4) }
 
-    static func horizontalMargin(in width: CGFloat, fraction: CGFloat) -> CGFloat {
-        // A bookmark and note can share the margin beside the same paragraph.
-        max(24, width * fraction)
-    }
-
     static func averageCharacterWidth(in font: UIFont) -> CGFloat {
-        let sample = "It was a large lovely garden, with soft green grass and flowers."
+        let sample = ReaderTextMeasure.characterWidthSample
         return (sample as NSString).size(withAttributes: [.font: font]).width / CGFloat(sample.count)
     }
 
@@ -303,6 +298,7 @@ struct ReaderProgressFooter: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 31)
+        .accessibilityIdentifier("reader.progress")
         .accessibilityHint("Shows or hides the page count")
     }
 }

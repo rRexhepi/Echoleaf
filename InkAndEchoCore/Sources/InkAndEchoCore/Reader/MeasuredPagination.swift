@@ -1,5 +1,18 @@
 import Foundation
 
+public enum ReaderTextMeasure {
+    public static let characterWidthSample = "It was a large lovely garden, with soft green grass and flowers."
+
+    public static func horizontalMargin(in width: CGFloat, fraction: CGFloat) -> CGFloat {
+        // A bookmark and note can share the margin beside the same paragraph.
+        max(24, width * fraction)
+    }
+
+    public static func columnWidth(in width: CGFloat, marginFraction: CGFloat) -> CGFloat {
+        width - 2 * horizontalMargin(in: width, fraction: marginFraction)
+    }
+}
+
 public struct MeasuredPageGeometry {
     public let availableHeight: CGFloat
     public let openingHeight: CGFloat

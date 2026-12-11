@@ -221,18 +221,6 @@ struct ReaderRailLayout {
     }
 }
 
-struct ReaderLeaves: Equatable {
-    let left: CGRect
-    let right: CGRect
-
-    var narrowestWidth: CGFloat { min(left.width, right.width) }
-
-    /// The collapsed rail's margin remains part of the paper and its tap area.
-    var leftPaper: CGRect { CGRect(x: 0, y: left.minY, width: left.maxX, height: left.height) }
-
-    var spine: CGFloat { (left.maxX + right.minX) / 2 }
-}
-
 struct ReaderBedsideOverlay: View {
     let book: Book
     let palette: ReaderPalette
@@ -351,7 +339,8 @@ struct ReaderTentObserver: View {
                 onChange(candidate)
             }
             .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            // Hinge observation creates a host that VoiceOver can focus.
+            .accessibilityRepresentation { EmptyView() }
     }
 
     @ViewBuilder
@@ -393,7 +382,7 @@ struct ReaderHingeRibbon: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             hingeObservation
-            edgeShade(leaves.leftPaper, leading: true)
+            edgeShade(leaves.left, leading: true)
             edgeShade(leaves.right, leading: false)
 
             let width = min(18, max(8, leaves.right.minX - leaves.left.maxX))
@@ -412,7 +401,7 @@ struct ReaderHingeRibbon: View {
         }
         .clipped()
         .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        .accessibilityRepresentation { EmptyView() }
     }
 
     private func edgeShade(_ leaf: CGRect, leading: Bool) -> some View {
