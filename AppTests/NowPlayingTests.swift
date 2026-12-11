@@ -178,7 +178,7 @@ final class AudioCoordinatorSleepTimerTests: XCTestCase {
         assertSleepIsOff(ticks)
     }
 
-    func testThirtyMinutesPausedTurnsTheTimerOffWhenTheLibraryBecomesActive() throws {
+    func testThirtyMinutesPausedTurnsTheTimerOffWhenTheLibraryMountsActive() throws {
         let ticks = try armAndPauseAfterFiveSeconds()
         clock += .seconds(30 * 60)
 
@@ -186,26 +186,29 @@ final class AudioCoordinatorSleepTimerTests: XCTestCase {
         // hook must reconcile the paused preset as soon as the scene is active,
         // so keep the real 1 Hz tick from firing while the run loop spins.
         ticks.fireDate = .distantFuture
-        let container = try ModelContainer(
-            for: Schema(versionedSchema: InkAndEchoSchemaV3.self),
-            configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]
-        )
-        let alignment = AlignmentCoordinator(store: nil)
-        let library = LibraryView(alignment: alignment, audio: audio)
-            .environment(alignment as AlignmentCoordinator?)
-            .environment(audio)
-            .environment(TipJar())
-            .environment(\.scenePhase, .active)
-            .modelContainer(container)
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: library)
-        window.isHidden = false
+        let window = try hostLibrary(phase: ScenePhaseBox(.active))
         defer { window.isHidden = true }
-        for _ in 0..<50 where audio.sleepTarget != nil {
-            window.layoutIfNeeded()
-            RunLoop.main.run(until: .now + 0.02)
-        }
+        spin(window) { audio.sleepTarget == nil }
+
+        assertSleepIsOff(ticks)
+    }
+
+    func testThirtyMinutesPausedTurnsTheTimerOffWhenTheLibraryReturnsToTheForeground() throws {
+        let ticks = try armAndPauseAfterFiveSeconds()
+        ticks.fireDate = .distantFuture
+        let phase = ScenePhaseBox(.active)
+        let window = try hostLibrary(phase: phase)
+        defer { window.isHidden = true }
+        spin(window) { false }
+        XCTAssertEqual(audio.sleepRemainingSeconds, 895, "the first activation must not expire a fresh pause")
+
+        phase.value = .background
+        spin(window) { false }
+        clock += .seconds(30 * 60)
+        XCTAssertEqual(audio.sleepTarget, .playbackTime)
+
+        phase.value = .active
+        spin(window) { audio.sleepTarget == nil }
 
         assertSleepIsOff(ticks)
     }
@@ -241,6 +244,35 @@ final class AudioCoordinatorSleepTimerTests: XCTestCase {
         return ticks
     }
 
+    /// Hosts the real library in a window of the test app's scene, with
+    /// `phase` standing in for the scene phase SwiftUI would report.
+    private func hostLibrary(phase: ScenePhaseBox) throws -> UIWindow {
+        let container = try ModelContainer(
+            for: Schema(versionedSchema: InkAndEchoSchemaV3.self),
+            configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]
+        )
+        let alignment = AlignmentCoordinator(store: nil)
+        let library = LibraryView(alignment: alignment, audio: audio)
+            .environment(alignment as AlignmentCoordinator?)
+            .environment(audio)
+            .environment(TipJar())
+        let root = ScenePhaseHost(phase: phase, content: library).modelContainer(container)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: root)
+        window.isHidden = false
+        return window
+    }
+
+    /// Lets SwiftUI lay out and deliver `onChange` for about a second, or
+    /// until `done` holds.
+    private func spin(_ window: UIWindow, until done: () -> Bool) {
+        for _ in 0..<50 where !done() {
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: .now + 0.02)
+        }
+    }
+
     /// Off means no target and no time left (the audio bar's "Sleep · off"),
     /// and the 1 Hz tick timer is stopped rather than left running.
     private func assertSleepIsOff(_ ticks: Timer, line: UInt = #line) {
@@ -256,6 +288,22 @@ final class AudioCoordinatorSleepTimerTests: XCTestCase {
         let child = Mirror(reflecting: audio!).children.first { $0.label == "_sleepTimer" }
         XCTAssertNotNil(child, "AudioCoordinator no longer stores _sleepTimer")
         return child?.value as? Timer
+    }
+}
+
+@MainActor
+@Observable
+private final class ScenePhaseBox {
+    var value: ScenePhase
+    init(_ value: ScenePhase) { self.value = value }
+}
+
+private struct ScenePhaseHost<Content: View>: View {
+    let phase: ScenePhaseBox
+    let content: Content
+
+    var body: some View {
+        content.environment(\.scenePhase, phase.value)
     }
 }
 
