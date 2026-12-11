@@ -90,10 +90,12 @@ extension ReaderView {
                 automatic: bounds.width > bounds.height, leafWidth: candidate.narrowestWidth, hasSpine: true
             )
             railOnRight = wantSpread && candidate.railOnRight
-            let readingLeaf = railOnRight ? left : right
+            let panes = ReaderRailLayout.duoPanes(
+                left: left, right: right, railOnRight: railOnRight, creaseIsActive: division?.isActive == true
+            )
             if expanded || (!wantSpread && division?.isActive == true) {
-                page = readingLeaf
-                rail = railOnRight ? right : left
+                page = panes.reading
+                rail = panes.sidebar
                 expandedSidebar = true
             } else if wantSpread {
                 leaves = candidate
@@ -101,7 +103,7 @@ extension ReaderView {
                     ? CGRect(x: pageBounds.maxX - readerRailWidth, y: left.minY,
                              width: readerRailWidth, height: left.height)
                     : left
-                if division?.isActive == true { singleLeaf = readingLeaf }
+                singleLeaf = panes.pendingSpread
             }
         } else if !seated {
             let sidebar = expanded ? readerRailWidth + 1 + readerSidebarWidth : 0
