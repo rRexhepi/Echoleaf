@@ -328,7 +328,10 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         func sizeTransitionEnded(on controller: UIPageViewController) {
             guard isActive else { return }
             guard let turn = programmaticTurnIndex else {
-                parent.reconcile(controller, coordinator: self)
+                // A finger holding a half-turned page: reconciling now would
+                // defer the older parent over a newer pending update. The
+                // gesture's end applies the pending one.
+                if !isUserTransitioning { parent.reconcile(controller, coordinator: self) }
                 return
             }
             // A dropped animated set may never call its completion, which

@@ -746,6 +746,22 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertFalse(coordinator.isProgrammaticTurnInFlight)
     }
 
+    func testSizeTransitionDuringAUserTurnKeepsTheNewerPendingUpdate() {
+        var index = 2
+        var pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))
+        pager.contentVersion = contentVersion(1)
+        let coordinator = pager.makeCoordinator()
+        let controller = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal)
+        controller.setViewControllers([testPage(2)], direction: .forward, animated: false)
+        // A finger holds a half-turned page while the rotated layout arrives.
+        coordinator.pageViewController(controller, willTransitionTo: [testPage(3)])
+        var rotated = pager
+        rotated.contentVersion = contentVersion(2)
+        coordinator.deferUpdate(rotated)
+        coordinator.sizeTransitionEnded(on: controller)
+        XCTAssertEqual(coordinator.pendingParent?.contentVersion, contentVersion(2))
+    }
+
     func testSizeTransitionEndingAfterDismantleChangesNothing() {
         var index = 3
         let pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))
