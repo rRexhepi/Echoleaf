@@ -30,6 +30,49 @@ const _fixtureSegments = [
   ),
 ];
 
+/// Holds a sync import after its isolate parse and before it returns to
+/// [LibraryStore.importSyncBackup], which then merges the annotations.
+class _GatedImportAlignmentService extends AlignmentService {
+  _GatedImportAlignmentService({
+    required super.storage,
+    required super.transcriptCache,
+    required super.transcriberFactory,
+    required this.reached,
+    required this.release,
+  });
+
+  final Completer<void> reached;
+  final Completer<void> release;
+
+  @override
+  Future<
+    ({
+      AlignmentMap? map,
+      String? path,
+      bool transcriptCacheFailed,
+      SyncBackupProgress? progress,
+      bool matchesBook,
+      double audioDurationSeconds,
+      SharedAnnotationList? annotations,
+      String? alignmentError,
+    })
+  >
+  importSyncBackup(
+    StoredBook book,
+    File source, {
+    double? attachedDurationSeconds,
+  }) async {
+    final result = await super.importSyncBackup(
+      book,
+      source,
+      attachedDurationSeconds: attachedDurationSeconds,
+    );
+    reached.complete();
+    await release.future;
+    return result;
+  }
+}
+
 void main() {
   group('Part D review findings 1-5', () {
     test(
@@ -42,11 +85,18 @@ void main() {
         final cache = TranscriptCache(
           directory: Directory('${temp.path}/transcript_cache'),
         );
-        final alignment = AlignmentService(
+        // The import parses in an isolate and then merges annotations. Hold
+        // it between the two so Reader 2's edits always land mid-import,
+        // before the merge, whatever the machine's load.
+        final importReachedMerge = Completer<void>();
+        final releaseImport = Completer<void>();
+        final alignment = _GatedImportAlignmentService(
           storage: storage,
           transcriptCache: cache,
           transcriberFactory: () =>
               throw StateError('Whisper must not be opened'),
+          reached: importReachedMerge,
+          release: releaseImport,
         );
         final store = LibraryStore(
           alignment: alignment,
@@ -129,7 +179,9 @@ void main() {
         );
         final notificationsBeforeImportDone = reader2Notifications;
 
-        // Wait for the sync import to finish.
+        // Let the parsed import go on to its merge, then wait for it.
+        await importReachedMerge.future;
+        releaseImport.complete();
         final restored = await importFuture;
         expect(restored.annotationSummary?.added, 4);
 

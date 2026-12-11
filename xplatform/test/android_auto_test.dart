@@ -209,6 +209,51 @@ class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   }
 }
 
+/// Runs [body] in a zone that holds back every timer of exactly [duration]
+/// instead of scheduling it, so a test can fire it at a moment it chooses.
+/// Timers of any other duration run as usual.
+Future<T> _withHeldTimers<T>(
+  Duration duration,
+  Future<T> Function(List<_HeldTimer> held) body,
+) {
+  final held = <_HeldTimer>[];
+  return runZoned(
+    () => body(held),
+    zoneSpecification: ZoneSpecification(
+      createTimer: (self, parent, zone, timerDuration, callback) {
+        if (timerDuration != duration) {
+          return parent.createTimer(zone, timerDuration, callback);
+        }
+        final timer = _HeldTimer(callback);
+        held.add(timer);
+        return timer;
+      },
+    ),
+  );
+}
+
+class _HeldTimer implements Timer {
+  _HeldTimer(this._callback);
+
+  final void Function() _callback;
+  bool _active = true;
+
+  @override
+  bool get isActive => _active;
+
+  @override
+  int get tick => _active ? 0 : 1;
+
+  @override
+  void cancel() => _active = false;
+
+  void fire() {
+    expect(_active, isTrue, reason: 'held timer was cancelled or fired');
+    _active = false;
+    _callback();
+  }
+}
+
 Future<StoredBook> _seedBook(
   LibraryStorage storage, {
   required String id,
@@ -1044,59 +1089,74 @@ void main() {
     test(
       'non-catalog store updates skip browse refresh and catalog bursts coalesce',
       () async {
-        var now = DateTime.utc(2026, 12, 6, 12, 0, 0);
-        final notifications = <String>[];
-        final throttledHandler = EcholeafAudioHandler(
-          coordinator: coordinator,
-          isAndroid: true,
-          browseRefreshThrottle: const Duration(milliseconds: 50),
-          clock: () => now,
-          onNotifyChildrenChanged: (id) async => notifications.add(id),
-        );
-        addTearDown(throttledHandler.dispose);
+        // The trailing refresh runs on a real Timer. A distinctive throttle
+        // lets the zone below hold exactly that timer, so the test fires it
+        // when it chooses instead of racing real time against file I/O.
+        const throttle = Duration(seconds: 7);
+        await _withHeldTimers(throttle, (held) async {
+          var now = DateTime.utc(2026, 12, 6, 12, 0, 0);
+          final notifications = <String>[];
+          final throttledHandler = EcholeafAudioHandler(
+            coordinator: coordinator,
+            isAndroid: true,
+            browseRefreshThrottle: throttle,
+            clock: () => now,
+            onNotifyChildrenChanged: (id) async => notifications.add(id),
+          );
+          addTearDown(throttledHandler.dispose);
 
-        // Non-catalog LibraryStore notifications (e.g. transcription model changes)
-        // must not trigger browse recomputation or notifications.
-        store.setTranscriptionModel(TranscriptionModel.fast);
-        store.setTranscriptionModel(TranscriptionModel.standard);
-        await Future<void>.delayed(Duration.zero);
-        expect(notifications, isEmpty);
+          // Non-catalog LibraryStore notifications (e.g. transcription model
+          // changes) must not trigger browse recomputation or notifications.
+          store.setTranscriptionModel(TranscriptionModel.fast);
+          store.setTranscriptionModel(TranscriptionModel.standard);
+          await Future<void>.delayed(Duration.zero);
+          expect(notifications, isEmpty);
+          expect(held, isEmpty);
 
-        // First real catalog change refreshes immediately (leading edge).
-        await _seedBook(
-          storage,
-          id: 'burst_1',
-          title: 'Burst One',
-          author: 'Author',
-        );
-        await store.load();
-        await Future<void>.delayed(Duration.zero);
-        expect(notifications, contains(kBrowseLibraryId));
-        notifications.clear();
+          // First real catalog change refreshes immediately (leading edge).
+          await _seedBook(
+            storage,
+            id: 'burst_1',
+            title: 'Burst One',
+            author: 'Author',
+          );
+          await store.load();
+          await Future<void>.delayed(Duration.zero);
+          expect(notifications, contains(kBrowseLibraryId));
+          expect(held, isEmpty);
+          notifications.clear();
 
-        // Two rapid catalog changes inside the 50ms window coalesce into one trailing refresh.
-        await _seedBook(
-          storage,
-          id: 'burst_2',
-          title: 'Burst Two',
-          author: 'Author',
-        );
-        await store.load();
-        await _seedBook(
-          storage,
-          id: 'burst_3',
-          title: 'Burst Three',
-          author: 'Author',
-        );
-        await store.load();
-        expect(notifications, isEmpty);
+          // Two rapid catalog changes inside the throttle window coalesce into
+          // one pending trailing refresh.
+          await _seedBook(
+            storage,
+            id: 'burst_2',
+            title: 'Burst Two',
+            author: 'Author',
+          );
+          await store.load();
+          await _seedBook(
+            storage,
+            id: 'burst_3',
+            title: 'Burst Three',
+            author: 'Author',
+          );
+          await store.load();
+          await Future<void>.delayed(Duration.zero);
+          expect(notifications, isEmpty);
+          expect(held, hasLength(1));
 
-        now = now.add(const Duration(milliseconds: 60));
-        await Future<void>.delayed(const Duration(milliseconds: 80));
-        expect(
-          notifications.where((id) => id == kBrowseLibraryId).length,
-          1,
-        );
+          // Once the window has passed, the one trailing refresh notifies once
+          // and schedules nothing further.
+          now = now.add(throttle + const Duration(milliseconds: 10));
+          held.single.fire();
+          await Future<void>.delayed(Duration.zero);
+          expect(
+            notifications.where((id) => id == kBrowseLibraryId).length,
+            1,
+          );
+          expect(held, hasLength(1));
+        });
       },
     );
 
@@ -1220,11 +1280,7 @@ void main() {
         );
         await store.load();
 
-        var loaderCalls = 0;
-        final loader = _CountingChapterLoader(
-          storage: storage,
-          onLoad: () => loaderCalls++,
-        );
+        final loader = _CountingChapterLoader(storage: storage);
         final coord = AudioCoordinator(
           store: store,
           player: _FakePlayer(),
@@ -1236,9 +1292,9 @@ void main() {
         });
 
         await coord.switchToBook(alignedBook, autoPlay: true);
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await loader.settled(1);
         expect(coord.chapters.map((c) => c.startSeconds).toList(), [5.0, 120.0]);
-        expect(loaderCalls, 1);
+        expect(loader.calls, 1);
 
         // Pausing and resuming (which triggers notifyStore: true progress writes)
         // must NOT reparse untouched alignment chapters.
@@ -1246,8 +1302,8 @@ void main() {
         await coord.play();
         await coord.pause();
         await coord.play();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        expect(loaderCalls, 1);
+        await coord.flushPendingPersistence();
+        expect(loader.calls, 1);
 
         // Rewriting alignment.json in place and reloading bumps alignmentRevision
         // and refreshes chapters cleanly.
@@ -1276,8 +1332,8 @@ void main() {
           updatedMap.toJsonString(),
         );
         await store.load();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        expect(loaderCalls, 2);
+        await loader.settled(2);
+        expect(loader.calls, 2);
         expect(coord.chapters.map((c) => c.startSeconds).toList(), [
           10.0,
           150.0,
@@ -1612,19 +1668,31 @@ class _InMemoryLibraryStorage extends LibraryStorage {
 }
 
 class _CountingChapterLoader extends AudiobookChapterLoader {
-  final VoidCallback onLoad;
+  _CountingChapterLoader({required super.storage}) : super(readEmbedded: null);
 
-  const _CountingChapterLoader({
-    required super.storage,
-    required this.onLoad,
-  }) : super(readEmbedded: null);
+  final List<Future<List<AudiobookChapter>>> _loads = [];
+  final _started = StreamController<void>.broadcast(sync: true);
+
+  int get calls => _loads.length;
+
+  /// Completes once load number [count] has started and finished, and the
+  /// coordinator has had a turn to apply its result.
+  Future<void> settled(int count) async {
+    while (_loads.length < count) {
+      await _started.stream.first;
+    }
+    await _loads[count - 1];
+    await Future<void>.delayed(Duration.zero);
+  }
 
   @override
   Future<List<AudiobookChapter>> loadFor(
     StoredBook book, {
     double? durationSeconds,
   }) {
-    onLoad();
-    return super.loadFor(book, durationSeconds: durationSeconds);
+    final load = super.loadFor(book, durationSeconds: durationSeconds);
+    _loads.add(load);
+    _started.add(null);
+    return load;
   }
 }
