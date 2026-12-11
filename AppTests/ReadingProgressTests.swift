@@ -691,6 +691,37 @@ final class ReadingProgressTests: XCTestCase {
         }
     }
 
+    func testSizeTransitionAppliesNewContentADroppedSetCarriedAtTheSameIndex() throws {
+        var index = 2
+        var pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))
+        pager.contentVersion = contentVersion(1)
+        let coordinator = pager.makeCoordinator()
+        let controller = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal)
+        coordinator.sizeTransitionEnded(on: controller)
+        let old = try XCTUnwrap(controller.viewControllers?.first as? IndexedHostingController)
+        XCTAssertEqual(old.pageIndex, 2)
+        // Mid-rotation, UIKit drops the set that carried a new pagination at
+        // the same index. Its reconcile has already taken the new snapshot.
+        var reflowed = pager
+        reflowed.contentVersion = contentVersion(2)
+        coordinator.parent = reflowed
+        coordinator.sizeTransitionEnded(on: controller)
+        let shown = try XCTUnwrap(controller.viewControllers?.first as? IndexedHostingController)
+        XCTAssertFalse(shown === old, "The page built for the old layout stays")
+        XCTAssertEqual(shown.pageIndex, 2)
+        XCTAssertEqual(shown.content.version, contentVersion(2))
+    }
+
+    private func contentVersion(_ revision: Int) -> ReaderCurlContentVersion {
+        ReaderCurlContentVersion(
+            identity: ReaderCurlIdentity(
+                revision: revision, useSpread: false, totalPages: 5, annotationRevision: 0, readAlongMode: "off",
+                hasAlignment: false, alignmentFileRevision: 0, paletteKey: "paper"
+            ),
+            leaves: nil, singleLeaf: nil, pairing: ReaderPagePairing()
+        )
+    }
+
     private func makeTestPager(index: Binding<Int>) -> PageCurlReaderContainer {
         PageCurlReaderContainer(
             totalPages: 5, currentIndex: index, useSpread: false, paperColor: .white,

@@ -36,12 +36,9 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
             navigationOrientation: .horizontal,
             options: options
         )
-        // UIKit drops `setViewControllers` while the window rotates, which
-        // left the page blank until the next turn. Apply the latest pages
-        // again once a size transition ends.
         pvc.transitionEnded = { [weak coordinator = context.coordinator, weak pvc] in
             guard let coordinator, let pvc else { return }
-            coordinator.parent.reconcile(pvc, coordinator: coordinator)
+            coordinator.sizeTransitionEnded(on: pvc)
         }
         if useSpread { pvc.isDoubleSided = true }
         pvc.dataSource = context.coordinator
@@ -129,8 +126,6 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         }
         // Coordinator's `parent` is captured at init — refresh so toggles
         // (animationsEnabled, page count, content) reflect the latest snapshot.
-        let contentChanged = coordinator.parent.contentVersion != contentVersion
-            || coordinator.parent.curlCanvas != curlCanvas
         if coordinator.parent.paperColor != paperColor || (coordinator.parent.curlCanvas == nil) != (curlCanvas == nil) {
             applyPaper(to: pvc)
         }
@@ -140,15 +135,26 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         let safe = max(0, min(currentIndex, totalPages - 1))
         let shown = pvc.viewControllers?.first as? IndexedHostingController
         let target = useSpread ? (safe / 2) * 2 : safe
-        // Paper fillers at the target's index (a controller that started
-        // empty) still need the real page.
-        let showsTarget = shown.map { !$0.isFiller && $0.pageIndex == target } ?? false
-        let animated = coordinator.consumeAnimatedFlip() && !contentChanged && shown?.isFiller == false
+        // Curl only between pages of the same content: a reflow snaps.
+        let animated = coordinator.consumeAnimatedFlip() && shown.map { !$0.isFiller && $0.content == pageContent } == true
         let firstShown = shown?.pageIndex ?? target
-        guard contentChanged || !showsTarget else { return }
+        guard !shows(safe, in: pvc) else { return }
         let direction: UIPageViewController.NavigationDirection = target > firstShown ? .forward : .reverse
         let completion = animated ? coordinator.beginProgrammaticTurn(on: pvc) : nil
         setControllers(on: pvc, animated: animated, direction: direction, override: target, completion: completion)
+    }
+
+    /// What this snapshot's pages are built from.
+    fileprivate var pageContent: IndexedHostingController.Content {
+        IndexedHostingController.Content(version: contentVersion, canvas: curlCanvas)
+    }
+
+    /// Whether the controller shows this snapshot's real pages at `index`.
+    /// A paper filler there (a controller that started empty) or pages built
+    /// for older content (a set UIKit dropped) still need replacing.
+    fileprivate func shows(_ index: Int, in pvc: UIPageViewController) -> Bool {
+        guard let shown = pvc.viewControllers?.first as? IndexedHostingController else { return false }
+        return !shown.isFiller && shown.pageIndex == (useSpread ? (index / 2) * 2 : index) && shown.content == pageContent
     }
 
     private func setControllers(
@@ -186,7 +192,9 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         // onto a real page, so the curl simply bounces at the ends.
         let isFiller = index < 0 || index >= totalPages
         let content = isFiller ? fillerBuilder(index) : pageBuilder(index)
-        let page = IndexedHostingController(pageIndex: index, isFiller: isFiller, rootView: content, paperColor: paperColor)
+        let page = IndexedHostingController(
+            pageIndex: index, isFiller: isFiller, content: pageContent, rootView: content, paperColor: paperColor
+        )
         if curlCanvas != nil {
             // Fill the entire native half, including its part of the crease.
             // UIKit can expose the whole controller on the back of a turn.
@@ -302,6 +310,13 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
                     if let controller { self.reconcilePending(on: controller) }
                 }
             }
+        }
+
+        /// UIKit drops `setViewControllers` while the window rotates, which
+        /// left the page blank (or built for the old layout) until the next
+        /// turn. Apply the latest pages again once a size transition ends.
+        func sizeTransitionEnded(on controller: UIPageViewController) {
+            parent.reconcile(controller, coordinator: self)
         }
 
         private func reconcilePending(on controller: UIPageViewController) {
@@ -456,13 +471,24 @@ final class ReaderPageViewController: UIPageViewController {
 }
 
 final class IndexedHostingController: UIHostingController<AnyView> {
+    struct Content: Equatable {
+        let version: ReaderCurlContentVersion?
+        let canvas: ReaderCurlCanvas?
+    }
+
     let pageIndex: Int
     /// Blank paper standing in outside the real pages.
     let isFiller: Bool
+    /// The content and leaf geometry the page was built for.
+    let content: Content
 
-    init(pageIndex: Int, isFiller: Bool = false, rootView: AnyView, paperColor: UIColor) {
+    init(
+        pageIndex: Int, isFiller: Bool = false, content: Content = Content(version: nil, canvas: nil),
+        rootView: AnyView, paperColor: UIColor
+    ) {
         self.pageIndex = pageIndex
         self.isFiller = isFiller
+        self.content = content
         super.init(rootView: rootView)
         view.backgroundColor = paperColor
         view.isOpaque = true
