@@ -1280,11 +1280,7 @@ void main() {
         );
         await store.load();
 
-        var loaderCalls = 0;
-        final loader = _CountingChapterLoader(
-          storage: storage,
-          onLoad: () => loaderCalls++,
-        );
+        final loader = _CountingChapterLoader(storage: storage);
         final coord = AudioCoordinator(
           store: store,
           player: _FakePlayer(),
@@ -1296,9 +1292,9 @@ void main() {
         });
 
         await coord.switchToBook(alignedBook, autoPlay: true);
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await loader.settled(1);
         expect(coord.chapters.map((c) => c.startSeconds).toList(), [5.0, 120.0]);
-        expect(loaderCalls, 1);
+        expect(loader.calls, 1);
 
         // Pausing and resuming (which triggers notifyStore: true progress writes)
         // must NOT reparse untouched alignment chapters.
@@ -1306,8 +1302,9 @@ void main() {
         await coord.play();
         await coord.pause();
         await coord.play();
+        await coord.flushPendingPersistence();
         await Future<void>.delayed(const Duration(milliseconds: 20));
-        expect(loaderCalls, 1);
+        expect(loader.calls, 1);
 
         // Rewriting alignment.json in place and reloading bumps alignmentRevision
         // and refreshes chapters cleanly.
@@ -1336,8 +1333,8 @@ void main() {
           updatedMap.toJsonString(),
         );
         await store.load();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        expect(loaderCalls, 2);
+        await loader.settled(2);
+        expect(loader.calls, 2);
         expect(coord.chapters.map((c) => c.startSeconds).toList(), [
           10.0,
           150.0,
@@ -1672,19 +1669,31 @@ class _InMemoryLibraryStorage extends LibraryStorage {
 }
 
 class _CountingChapterLoader extends AudiobookChapterLoader {
-  final VoidCallback onLoad;
+  _CountingChapterLoader({required super.storage}) : super(readEmbedded: null);
 
-  const _CountingChapterLoader({
-    required super.storage,
-    required this.onLoad,
-  }) : super(readEmbedded: null);
+  final List<Future<List<AudiobookChapter>>> _loads = [];
+  final _started = StreamController<void>.broadcast(sync: true);
+
+  int get calls => _loads.length;
+
+  /// Completes once load number [count] has started and finished, and the
+  /// coordinator has had a turn to apply its result.
+  Future<void> settled(int count) async {
+    while (_loads.length < count) {
+      await _started.stream.first;
+    }
+    await _loads[count - 1];
+    await Future<void>.delayed(Duration.zero);
+  }
 
   @override
   Future<List<AudiobookChapter>> loadFor(
     StoredBook book, {
     double? durationSeconds,
   }) {
-    onLoad();
-    return super.loadFor(book, durationSeconds: durationSeconds);
+    final load = super.loadFor(book, durationSeconds: durationSeconds);
+    _loads.add(load);
+    _started.add(null);
+    return load;
   }
 }
