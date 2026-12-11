@@ -94,7 +94,7 @@ public enum AlignmentChoice: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// The Mac keeps running in the background; iPhone and iPad suspend.
-    static var canRunInBackground: Bool {
+    public static var canRunInBackground: Bool {
         #if os(iOS) && !targetEnvironment(macCatalyst)
         true
         #else

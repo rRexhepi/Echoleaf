@@ -105,6 +105,16 @@ final class AlignmentBackgroundRunTests: XCTestCase {
     }
     #endif
 
+    /// The app on iPhone and iPad keeps the mel step off the GPU; the Mac,
+    /// which keeps running in the background, keeps it.
+    func testOnlyIPhoneAndIPadCountAsRunningInTheBackground() {
+        #if targetEnvironment(macCatalyst)
+        XCTAssertFalse(AlignmentChoice.canRunInBackground)
+        #else
+        XCTAssertTrue(AlignmentChoice.canRunInBackground)
+        #endif
+    }
+
     func testWithoutAContinuedTaskTheAssertionPausesTheJob() {
         let scheduler = FakeAlignmentScheduler()
         var expiries = 0
