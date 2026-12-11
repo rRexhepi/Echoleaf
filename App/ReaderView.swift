@@ -2995,12 +2995,10 @@ struct ReaderView: View {
     }
 
     private func offerAlignment(using choice: AlignmentChoice, prompt: AlignmentPrompt?) {
-        if !WhisperAligner.isModelDownloaded(variant: choice.modelIdentifier) {
-            let model = AlignmentChoice.isFastModel(choice.modelIdentifier) ? "Whisper Tiny" : "Whisper Base"
-            let size = choice.modelDownloadSize.trimmingCharacters(in: CharacterSet(charactersIn: "~"))
+        if let download = modelDownloadDetails(for: choice) {
             alignmentPrompt = AlignmentPrompt(
                 choice: choice, allowOtherTranscriptModels: prompt?.allowOtherTranscriptModels ?? true,
-                title: "Echoleaf downloads the \(model) speech model once, about \(size). Download now?",
+                title: "\(download) Download now?",
                 message: prompt?.message ?? "", confirmTitle: "Download", cancelTitle: "Cancel"
             )
         } else if let prompt {
@@ -3008,6 +3006,13 @@ struct ReaderView: View {
         } else {
             startAlignment(using: choice)
         }
+    }
+
+    private func modelDownloadDetails(for choice: AlignmentChoice) -> String? {
+        guard !WhisperAligner.isModelDownloaded(variant: choice.modelIdentifier) else { return nil }
+        let model = AlignmentChoice.isFastModel(choice.modelIdentifier) ? "Whisper Tiny" : "Whisper Base"
+        let size = choice.modelDownloadSize.trimmingCharacters(in: CharacterSet(charactersIn: "~"))
+        return "Echoleaf downloads the \(model) speech model once, about \(size)."
     }
 
     private func startAlignment(using choice: AlignmentChoice, allowOtherTranscriptModels: Bool = true) {
@@ -3146,12 +3151,15 @@ struct ReaderView: View {
         guard !alignment.isRunning else { return }
         let minutes = max(1, Int((book.totalDurationSeconds / WhisperAligner.realtimeFactor / 60).rounded()))
         let estimate = alignmentChoice == .normal ? " Allow about \(minutes) min for this audiobook." : ""
-        offerAlignment(using: alignmentChoice, prompt: AlignmentPrompt(
+        // This prompt already asks for consent immediately after attachment.
+        // Include the download here so Start syncing needs only one decision.
+        let download = modelDownloadDetails(for: alignmentChoice).map { " \($0)" } ?? ""
+        alignmentPrompt = AlignmentPrompt(
             choice: alignmentChoice, allowOtherTranscriptModels: true,
             title: "Sync the narration to the text?",
-            message: "Read-along needs a one-time sync.\(estimate) Keep the app open while it runs.",
+            message: "Read-along needs a one-time sync.\(estimate) Keep the app open while it runs.\(download)",
             confirmTitle: "Start syncing", cancelTitle: "Later"
-        ))
+        )
     }
 }
 
