@@ -8,6 +8,11 @@ extension ReaderView {
         GeometryReader { geometry in
             let layout = readerViewport(in: geometry)
             readerViewportContent(layout)
+                #if targetEnvironment(macCatalyst)
+                .onChange(of: commandLayout(for: layout), initial: true) { _, value in
+                    macReaderCommandLayout = value
+                }
+                #endif
                 .background {
                     ReaderTentObserver(outerLandscape: layout.outerLandscape) { duoTentCandidate = $0 }
                 }
@@ -175,7 +180,7 @@ extension ReaderView {
                 readerTitleBar(
                     canExpandRail: layout.canExpandRail,
                     spine: layout.spine,
-                    adaptiveSinglePage: readerUsesAdaptivePager && layout.leaves == nil,
+                    adaptiveSinglePage: commandLayout(for: layout).adaptiveSinglePage,
                     popoverMaxHeight: layout.seated ? max(44, layout.deck.height - readerTitleBarHeight - 28) : nil
                 )
                 .readerFrame(in: layout.title)
@@ -205,6 +210,13 @@ extension ReaderView {
         // In a spread, the expanded deck overlays the right leaf. Keep its
         // height out of the slot so expanding it preserves both pages.
         layout.spine != nil && layout.leaves == nil && book.audiobookFileURL != nil
+    }
+
+    private func commandLayout(for layout: ReaderViewport) -> ReaderCommandLayout {
+        ReaderCommandLayout(
+            adaptiveSinglePage: readerUsesAdaptivePager && layout.leaves == nil,
+            canExpandRail: layout.canExpandRail
+        )
     }
 
     /// The root viewport measures the slot independently of UIKit curl children.
@@ -661,6 +673,7 @@ extension ReaderView {
     /// menu opens over it. A disabled shortcut leaves the key to the system,
     /// which scrolls the page in scrolling mode.
     private func readerKeyboardShortcuts(_ layout: ReaderViewport) -> some View {
+        let commands = commandLayout(for: layout)
         let flip = readerUsesAdaptivePager && flatBoundariesUseSpread && layout.leaves != nil
             ? iosSpreadFlipController
             : iosFlipController
@@ -684,6 +697,14 @@ extension ReaderView {
             .keyboardShortcut(.space, modifiers: [])
             .buttonRepeatBehavior(.disabled)
             .disabled(readerPresentationActive || (!canToggleReaderPlayback && !paginated))
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                Button("Bookmark This Page") { bookmarkCurrentPage(adaptiveSinglePage: commands.adaptiveSinglePage) }
+                    .keyboardShortcut("d", modifiers: .command)
+                    .disabled(readerPresentationActive || bookmarkPage(adaptiveSinglePage: commands.adaptiveSinglePage)?.firstLocator == nil)
+                Button("Show Bookmarks & Notes") { showBookmarks(canExpandRail: commands.canExpandRail) }
+                    .keyboardShortcut("b", modifiers: [.option, .command])
+                    .disabled(readerPresentationActive || loadingSegments || currentSegment == nil)
+            }
         }
         .opacity(0)
         .accessibilityHidden(true)
@@ -971,6 +992,11 @@ extension ReaderView {
             onSwitch: activateThisBookAudio
         )
     }
+}
+
+struct ReaderCommandLayout: Equatable {
+    let adaptiveSinglePage: Bool
+    let canExpandRail: Bool
 }
 
 private struct ReaderBookmarkButton<Content: View>: View {

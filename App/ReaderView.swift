@@ -24,6 +24,7 @@ struct ReaderView: View {
     @Environment(MacAudiobookHandoff.self) private var audiobookHandoff: MacAudiobookHandoff?
     @State private var finishedLoadingBookID: UUID?
     @State private var opensTypographyWhenAnchorIsReady = false
+    @State var macReaderCommandLayout = ReaderCommandLayout(adaptiveSinglePage: false, canExpandRail: false)
     #endif
 
     @State var segments: [TextSegment] = []
@@ -753,6 +754,10 @@ struct ReaderView: View {
             commands.cyclePageTurn = switchPageTurnMode
             commands.openTypography = openTypographyFromMenu
             commands.toggleControls = toggleReaderChrome
+            if bookmarkPage(adaptiveSinglePage: macReaderCommandLayout.adaptiveSinglePage)?.firstLocator != nil {
+                commands.bookmarkPage = { bookmarkCurrentPage(adaptiveSinglePage: macReaderCommandLayout.adaptiveSinglePage) }
+            }
+            commands.showBookmarks = { showBookmarks(canExpandRail: macReaderCommandLayout.canExpandRail) }
             if readerPreferences.size < 32 {
                 commands.increaseTextSize = { readerPreferences.size += 1 }
             }
@@ -948,6 +953,20 @@ struct ReaderView: View {
         }
         saveOrReport()
         annotationRevision &+= 1
+    }
+
+    func bookmarkCurrentPage(adaptiveSinglePage: Bool) {
+        if let page = bookmarkPage(adaptiveSinglePage: adaptiveSinglePage) { togglePageBookmark(on: page) }
+    }
+
+    func showBookmarks(canExpandRail: Bool) {
+        sidebarTab = .bookmarks
+        if canExpandRail {
+            iosChromeHidden = false
+            iosSidebarVisible = true
+        } else {
+            iosShowChapterSheet = true
+        }
     }
 
     /// Insert an annotation and make sure it's reflected in

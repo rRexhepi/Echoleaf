@@ -15,6 +15,8 @@ struct ReaderCommands {
     var sleepTimer: (() -> Void)?
     var goToChapter: (() -> Void)?
     var toggleControls: (() -> Void)?
+    var bookmarkPage: (() -> Void)?
+    var showBookmarks: (() -> Void)?
     var openTypography: (() -> Void)?
     var increaseTextSize: (() -> Void)?
     var decreaseTextSize: (() -> Void)?
