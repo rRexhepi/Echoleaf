@@ -120,10 +120,7 @@ final class ReaderLayoutTests: XCTestCase {
 
         // The controls show when a book opens; the compact player needs
         // them hidden.
-        if app.buttons["Reader options"].exists {
-            readingPage.textViews.allElementsBoundByIndex.first(where: \.isHittable)?.tap()
-            XCTAssertTrue(app.buttons["Reader options"].waitForNonExistence(timeout: 5))
-        }
+        hideControls(readingPage)
         // Find a spread whose right-leaf text runs under the open player:
         // a chapter's short last page leaves room above it.
         var compactRows: [ParagraphFrame] = []
@@ -208,10 +205,7 @@ final class ReaderLayoutTests: XCTestCase {
         let readingPage = try launchDuoSpread()
         // The controls show on open and the first turn hides them. Hide them
         // first: the open player leaves the text it covers out of VoiceOver.
-        if app.buttons["Reader options"].exists {
-            readingPage.textViews.allElementsBoundByIndex.first(where: \.isHittable)?.tap()
-            XCTAssertTrue(app.buttons["Reader options"].waitForNonExistence(timeout: 5))
-        }
+        hideControls(readingPage)
 
         func visibleText() -> [String] {
             readingPage.textViews.allElementsBoundByIndex.compactMap { $0.value as? String }
@@ -252,6 +246,8 @@ final class ReaderLayoutTests: XCTestCase {
             let readingPage = try launchDuoSpread(size: size, openLastChapter: true)
             let footer = app.buttons["reader.progress"]
             XCTAssertTrue(footer.waitForExistence(timeout: 5))
+            // With the controls showing, a backward edge tap lands on the rail.
+            hideControls(readingPage)
             turnDuoSpread(toPercent: 90)
             // The page's top: the screen's top on the Duo, below the status bar on iPad.
             let top = readingPage.frame.minY
@@ -262,14 +258,15 @@ final class ReaderLayoutTests: XCTestCase {
                 + "first lines \(plain.firstTops), \(footer.label)")
             capture("duo-spread-\(size)-capsule-hidden")
             XCTAssertEqual(plain.bodyTops.max()! - plain.bodyTops.min()!, 0, accuracy: 0.5, "First lines stay level")
-            // The lowest line over the spreads ends a full plain page: the
-            // space below it equals the space above the first line, within
-            // 3 pt. The iPad stand-in draws its page below the status bar, so
-            // only the Duo, whose page starts at the screen's top, checks it.
+            // No page ends lower than a full one, whose last line leaves the
+            // same space below as above (DuoSpreadTextBoxTests measures that
+            // page); a page's own shortfall only adds space below. The iPad
+            // stand-in draws its page below the status bar, so only the Duo,
+            // whose page starts at the screen's top, checks it.
             let phone = UIDevice.current.userInterfaceIdiom == .phone
             guard !app.buttons["Attach…"].exists else {
                 // No audiobook: the footer's top is the reference.
-                if phone { XCTAssertEqual(footerGap, plain.firstTop - top, accuracy: 3, "Equal space above and below the text") }
+                if phone { XCTAssertGreaterThanOrEqual(footerGap, plain.firstTop - top - 3, "No page ends lower than a full one") }
                 app.terminate()
                 continue
             }
@@ -286,7 +283,7 @@ final class ReaderLayoutTests: XCTestCase {
                 + "first lines \(lines.firstTops), \(footer.label)")
             capture("duo-spread-\(size)-capsule-shown")
             XCTAssertEqual(lines.firstTop, plain.firstTop, accuracy: 0.5, "The capsule moves nothing")
-            if phone { XCTAssertEqual(gap, lines.firstTop - top, accuracy: 3, "Equal space above and below the text") }
+            if phone { XCTAssertGreaterThanOrEqual(gap, lines.firstTop - top - 3, "No page ends lower than a full one") }
             app.terminate()
         }
     }
@@ -303,11 +300,7 @@ final class ReaderLayoutTests: XCTestCase {
         }
         let bookmark = app.buttons["reader.bookmark.page"]
         func ribbonShows() -> Bool {
-            let options = app.buttons["Reader options"]
-            if options.exists {
-                app.textViews.allElementsBoundByIndex.first(where: \.isHittable)?.tap()
-                XCTAssertTrue(options.waitForNonExistence(timeout: 5))
-            }
+            hideControls(readingPage)
             Thread.sleep(forTimeInterval: 1)
             let shot = appScreenshot()
             let frame = readingPage.frame
@@ -439,8 +432,16 @@ final class ReaderLayoutTests: XCTestCase {
         XCTAssertTrue(pause.waitForExistence(timeout: 5))
         pause.tap()
         XCTAssertTrue(play.waitForExistence(timeout: 5))
-        app.textViews.allElementsBoundByIndex.first(where: \.isHittable)?.tap()
-        XCTAssertTrue(app.buttons["Reader options"].waitForNonExistence(timeout: 5))
+        hideControls(app.otherElements["Reading page"])
+    }
+
+    /// A tap in the left leaf's middle, as a person taps. On the open Duo an
+    /// element tap on a text row does not reliably reach the page.
+    private func hideControls(_ readingPage: XCUIElement) {
+        let options = app.buttons["Reader options"]
+        guard options.exists else { return }
+        readingPage.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5)).tap()
+        XCTAssertTrue(options.waitForNonExistence(timeout: 5), "The middle tap should hide the controls")
     }
 
     private func launchDuoSpread(size: Int? = nil, openLastChapter: Bool = false) throws -> XCUIElement {
