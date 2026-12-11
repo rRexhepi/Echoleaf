@@ -518,6 +518,10 @@ struct DuoBookCover: View {
         startPoint: .top,
         endPoint: .bottom
     )
+    private enum AuthorTop: AlignmentID {
+        static func defaultValue(in dimensions: ViewDimensions) -> CGFloat { dimensions[.top] }
+    }
+    private static let authorTop = VerticalAlignment(AuthorTop.self)
 
     var body: some View {
         let image = book.coverImageData.flatMap { UIImage(data: $0) }
@@ -547,8 +551,14 @@ struct DuoBookCover: View {
         let scale = max(bleed.width / image.size.width, bleed.height / image.size.height)
         let verticalCrop = image.size.height * scale - bleed.height
 
-        return VStack(spacing: size.height * 0.005) {
+        return ZStack(alignment: Alignment(horizontal: .center, vertical: Self.authorTop)) {
             title(size: size.height * 112 / 2034, ink: Self.titleInk)
+                .alignmentGuide(Self.authorTop) { dimensions in
+                    let singleLine = dimensions[.firstTextBaseline] == dimensions[.lastTextBaseline]
+                    // Overlap the line boxes for a single line, leaving room for wrapped descenders.
+                    let spacing = size.height * (singleLine ? -0.01 : 0.005)
+                    return dimensions[.bottom] + spacing
+                }
             if !book.author.isEmpty {
                 author(size: size.height * 62 / 2034, ink: Self.authorInk)
             }
