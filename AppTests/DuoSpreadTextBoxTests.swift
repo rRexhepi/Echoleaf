@@ -1,3 +1,4 @@
+import InkAndEchoCore
 import XCTest
 @testable import InkAndEcho
 
@@ -59,5 +60,34 @@ final class DuoSpreadTextBoxTests: XCTestCase {
     func testEveryOtherLayoutKeepsThePageModeMargin() {
         let page = geometry(height: 625, clearance: 62, balances: false)
         XCTAssertEqual(page.textTop(capsuleHeight: 62), page.verticalPadding)
+    }
+
+    /// A full plain page, measured as the reader draws it: one long
+    /// paragraph's second page fills the box with whole lines, so the space
+    /// below its last line equals the space above its first, within 1 pt.
+    func testAFullPlainPageHasEqualSpaceAboveAndBelow() throws {
+        let text = Array(repeating: "The children came back and played in the Giant's garden every afternoon.",
+                         count: 120).joined(separator: " ")
+        let chapter = ReaderChapter(
+            segment: TextSegment(id: "one", title: "The Selfish Giant", text: text), number: 1,
+            author: "Oscar Wilde", bookStartWord: 0, hasCover: false
+        )
+        for size: CGFloat in [14, 18, 32] {
+            for (clearance, capsule) in [(CGFloat(62), CGFloat(62)), (0, 0)] {
+                let page = geometry(height: 625, clearance: clearance, size: size)
+                let pages = page.pages(for: chapter)
+                XCTAssertGreaterThan(pages.count, 2, "size \(size)")
+                let plain = pages[1]
+                let content = plain.paragraphs.enumerated().map { offset, paragraph in
+                    chapter.style(for: paragraph.originalIndex, using: page.typography).measuredHeight(
+                        paragraph.text, width: page.columnWidth, startsParagraph: paragraph.wordOffsetWithinParagraph == 0,
+                        isChapterFirst: paragraph.originalIndex == chapter.firstBodyParagraph
+                    ) + (offset > 0 ? page.typography.paragraphSpacing : 0)
+                }.reduce(0, +)
+                let top = page.textTop(capsuleHeight: capsule)
+                let reference = clearance > 0 ? 625 - (capsule - 6) : 625
+                XCTAssertEqual(reference - (top + content), top, accuracy: 1, "size \(size), clearance \(clearance)")
+            }
+        }
     }
 }
