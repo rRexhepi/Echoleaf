@@ -29,6 +29,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var interface: CPInterfaceController?
     private var observedAudioFileRevision = 0
     private var observedPlayingBookID: UUID?
+    private var playbackRateControl: CarPlayPlaybackRateControl?
     private var sleepButton: CPNowPlayingImageButton?
     private var chapterSource: CarPlayChapters?
     private var chapterTask: Task<Void, Never>?
@@ -41,6 +42,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let connection = UUID()
         connectionID = connection
         interface = interfaceController
+        playbackRateControl = CarPlayPlaybackRateControl(
+            audio: audio, scale: interfaceController.carTraitCollection.displayScale
+        ) { [weak self] in self?.configureNowPlaying() }
         audio.isCarPlayConnected = true
         observedAudioFileRevision = audio.audioFileRevision
         observedPlayingBookID = playingBookID
@@ -78,6 +82,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         chapterSource = nil
         chapters = []
         nowPlayingChapters = nil
+        playbackRateControl = nil
         sleepButton = nil
         covers.removeAllObjects()
         books = [:]
@@ -293,19 +298,12 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let template = CPNowPlayingTemplate.shared
         template.isUpNextButtonEnabled = !chapters.isEmpty
         template.upNextTitle = "Chapters"
-        guard audio.hasAudio else {
+        guard audio.hasAudio, let playbackRateControl else {
             sleepButton = nil
             template.updateNowPlayingButtons([])
             return
         }
-        let speed = CPNowPlayingPlaybackRateButton { @Sendable [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let rates = AudioCoordinator.playbackRates
-                self.audio.setPlaybackRate(rates.first { $0 > self.audio.engine.rate } ?? rates[0])
-            }
-        }
-        var buttons: [CPNowPlayingButton] = [speed]
+        var buttons: [CPNowPlayingButton] = [playbackRateControl.button]
         if !chapters.isEmpty {
             buttons.append(imageButton("backward.end.fill", label: "Previous chapter") { [weak self] in self?.skipChapter(forward: false) })
             buttons.append(imageButton("forward.end.fill", label: "Next chapter") { [weak self] in self?.skipChapter(forward: true) })
