@@ -105,19 +105,28 @@ final class ReaderRotationTests: XCTestCase {
         XCTAssertTrue(forward ? after > before : after < before, "The page did not turn: \(before)% to \(after)%")
     }
 
-    /// The reader's controls show on open; the chapter list is in Contents.
+    /// The reader's controls show on open; the chapter list is in Contents,
+    /// or already on the other leaf of a Duo showing one page.
     private func openChapter() {
         let contents = app.buttons["Contents"]
         if !contents.waitForExistence(timeout: 3) {
             app.otherElements["Reading page"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
         XCTAssertTrue(contents.waitForExistence(timeout: 5))
-        contents.tap()
         let chapter = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reader.chapter.'"))
+        let listIsAPane = chapter.firstMatch.exists
+        if !listIsAPane { contents.tap() }
         XCTAssertTrue(chapter.firstMatch.waitForExistence(timeout: 5))
         chapter.element(boundBy: chapter.count - 1).tap()
-        // On iPad the contents are a sidebar that stays open after a jump.
-        if chapter.firstMatch.exists, contents.exists { contents.tap() }
+        if !listIsAPane {
+            // A jump closes the sheet as it animates; on iPad the sidebar
+            // stays open. Tapping Contents while it still closes opens it again.
+            if !chapter.firstMatch.waitForNonExistence(timeout: 2), contents.exists { contents.tap() }
+            // Rotate only once it is gone: rotating with the sidebar open in
+            // portrait left XCUITest waiting 60 s at a time for an animation
+            // that never reported its end.
+            XCTAssertTrue(chapter.firstMatch.waitForNonExistence(timeout: 5), "Contents should close before rotating")
+        }
         XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 5))
         Thread.sleep(forTimeInterval: 1)
     }
