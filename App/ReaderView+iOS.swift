@@ -169,11 +169,10 @@ extension ReaderView {
             .padding(.top, layout.seated && !iosChromeHidden ? readerTitleBarHeight : 0)
             .readerFrame(in: layout.deck, alignment: layout.seated ? .center : .bottom)
             if !iosChromeHidden {
-                let showsSpread = flatBoundariesUseSpread && (!readerUsesAdaptivePager || layout.leaves != nil)
                 readerTitleBar(
                     canExpandRail: layout.canExpandRail,
                     spine: layout.spine,
-                    bookmarkPage: bookmarkPage(spread: showsSpread ? readerPagePairing : nil),
+                    adaptiveSinglePage: readerUsesAdaptivePager && layout.leaves == nil,
                     optionsMaxHeight: layout.seated ? max(44, layout.deck.height - readerTitleBarHeight - 28) : 400
                 )
                 .readerFrame(in: layout.title)
@@ -671,7 +670,7 @@ extension ReaderView {
     #endif
 
     private func readerTitleBar(
-        canExpandRail: Bool, spine: ReaderLeaves?, bookmarkPage: ReaderBookmarkPage?, optionsMaxHeight: CGFloat
+        canExpandRail: Bool, spine: ReaderLeaves?, adaptiveSinglePage: Bool, optionsMaxHeight: CGFloat
     ) -> some View {
         let gap = spine.map { $0.right.minX - $0.left.maxX } ?? 0
         return HStack(spacing: gap) {
@@ -688,7 +687,9 @@ extension ReaderView {
             .padding(.leading, readerTitleBarInset)
             .frame(width: spine?.left.width)
             HStack(spacing: 0) {
-                readerBookmarkButton(bookmarkPage)
+                ReaderBookmarkButton(resolvePage: { bookmarkPage(adaptiveSinglePage: adaptiveSinglePage) }) { page in
+                    readerBookmarkButton(page)
+                }
                 readerTitleActions(
                     canExpandRail: canExpandRail, optionsMaxHeight: optionsMaxHeight,
                     optionsMaxWidth: spine.map { max(44, $0.right.width - 24) } ?? 280
@@ -930,6 +931,16 @@ extension ReaderView {
             palette: readerPalette, loadedTitle: audio.loadedTitle, immersive: immersive,
             onSwitch: activateThisBookAudio
         )
+    }
+}
+
+private struct ReaderBookmarkButton<Content: View>: View {
+    let resolvePage: () -> ReaderBookmarkPage?
+    @ViewBuilder let button: (ReaderBookmarkPage?) -> Content
+
+    var body: some View {
+        // Observe visible scroll paragraphs only while evaluating this button.
+        button(resolvePage())
     }
 }
 
