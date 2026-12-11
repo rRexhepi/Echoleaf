@@ -1046,9 +1046,9 @@ extension ReaderView {
                         if canExpandRail { iosSidebarVisible = true }
                         else { iosShowChapterSheet = true }
                     },
-                    // Disabled while the audio is checked before the align question.
-                    onAlign: alignment.canBeginBookFileOperation(for: book.id) && !checkingAlignmentModel
-                        && alignmentPrompt == nil ? { runAlignment() } : nil,
+                    canAlign: alignment.canBeginBookFileOperation(for: book.id) && !checkingAlignmentModel
+                        && alignmentPrompt == nil,
+                    onAlign: { runAlignment() },
                     onSentenceStep: denseWords.isEmpty ? nil : { seekToSentence(offset: $0) },
                     onBedside: audioIsThisBook && !readerRunsOnMac ? { bedsidePresentation = .manual } : nil
                 )

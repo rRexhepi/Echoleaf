@@ -112,7 +112,10 @@ struct ReaderAudioPanel: View {
     @Binding var readAlongMode: String
     let hasAlignment: Bool
     let onChapters: () -> Void
-    let onAlign: (() -> Void)?
+    /// Dimmed while another file operation runs on the book or the audio
+    /// is checked before the align question.
+    let canAlign: Bool
+    let onAlign: () -> Void
     let onSentenceStep: ((Int) -> Void)?
     let onBedside: (() -> Void)?
 
@@ -250,9 +253,8 @@ struct ReaderAudioPanel: View {
                 }
                 .disabled(audio.loadedBookID != bookID)
             }
-            if let onAlign {
-                Button(hasAlignment ? "Re-align audio" : "Align audio", systemImage: "waveform.path", action: onAlign)
-            }
+            Button(hasAlignment ? "Re-align audio" : "Align audio", systemImage: "waveform.path", action: onAlign)
+                .disabled(!canAlign)
         } label: {
             chip(hasAlignment && mode != .off ? mode.label : "Read-along")
         }
