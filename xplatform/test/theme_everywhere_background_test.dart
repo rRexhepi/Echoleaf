@@ -237,9 +237,10 @@ class _ControlledAlignmentService extends AlignmentService {
 }
 
 class _CancellableFakePool implements WhisperInferencePool {
-  _CancellableFakePool({required this.gate});
+  _CancellableFakePool({required this.gate, this.onTranscribe});
 
   final Completer<List<AudioWord>> gate;
+  final void Function()? onTranscribe;
   int transcribeCalls = 0;
   bool disposed = false;
 
@@ -249,6 +250,7 @@ class _CancellableFakePool implements WhisperInferencePool {
   @override
   Future<List<AudioWord>> transcribe(Float32List samples, int sampleRate) {
     transcribeCalls++;
+    onTranscribe?.call();
     return gate.future;
   }
 
@@ -1091,6 +1093,7 @@ void main() {
 
         final pcmController = StreamController<List<int>>();
         final decodeGate = Completer<List<AudioWord>>();
+        final decodeStarted = Completer<void>();
         late _CancellableFakePool pool;
         final transcriber = _StreamingTranscriberStub(
           pcmController: pcmController,
@@ -1107,7 +1110,12 @@ void main() {
                 WhisperSessionOptions.defaults,
             List<String> providerConfigDirs = const [],
           }) async {
-            pool = _CancellableFakePool(gate: decodeGate);
+            pool = _CancellableFakePool(
+              gate: decodeGate,
+              onTranscribe: () {
+                if (!decodeStarted.isCompleted) decodeStarted.complete();
+              },
+            );
             return pool;
           },
         );
@@ -1136,7 +1144,9 @@ void main() {
         // Feed one full 1-second chunk (16000 samples * 2 bytes = 32000 bytes)
         // so the streaming worker acquires the pool and starts decoding.
         pcmController.add(Uint8List(32000));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        // Wait for the decode itself, not a fixed delay: model setup, pool
+        // spawn and chunking take a variable time on a busy machine.
+        await decodeStarted.future;
         expect(pool.transcribeCalls, 1);
 
         // Request cancel while decodeGate is still in flight.
