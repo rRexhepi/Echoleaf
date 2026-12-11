@@ -86,13 +86,21 @@ final class ReaderRotationTests: XCTestCase {
             assertShowsText(readingPage, "after rotating to \(orientation.rawValue)")
             XCTAssertEqual(readingPercent(), place, accuracy: 3, "The reading place moved after rotating to \(orientation.rawValue)")
         }
-        // A page turn right after a rotation.
-        XCUIDevice.shared.orientation = .portrait
-        app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: [])
-        XCUIDevice.shared.orientation = .landscapeLeft
+        // A page turn by a drag right after rotating away and back, read in
+        // the same orientation as before. The last spread only turns back.
+        // Not by an arrow key: XCUITest's keys do not reach the app on the
+        // simulator (neither arrows nor Escape; see ReaderThemePickerTests).
+        let before = readingPercent()
+        let forward = before < 90
+        XCUIDevice.shared.orientation = other
+        XCUIDevice.shared.orientation = launch
+        let start = readingPage.coordinate(withNormalizedOffset: CGVector(dx: forward ? 0.9 : 0.1, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: readingPage.coordinate(withNormalizedOffset: CGVector(dx: forward ? 0.3 : 0.7, dy: 0.5)))
         Thread.sleep(forTimeInterval: 1.5)
         assertRunning("after turning while rotating")
-        XCTAssertTrue(readingPage.waitForExistence(timeout: 5))
+        assertShowsText(readingPage, "after turning while rotating")
+        let after = readingPercent()
+        XCTAssertTrue(forward ? after > before : after < before, "The page did not turn: \(before)% to \(after)%")
     }
 
     /// The reader's controls show on open; the chapter list is in Contents.
