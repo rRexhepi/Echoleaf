@@ -170,7 +170,7 @@ final class AnnotationTransferTests: XCTestCase {
         XCTAssertEqual(first.progress, .applied(place, audioSeconds: nil))
         XCTAssertEqual(first.notice, "Sync backup restored.\n\(place.restoredNotice)\nAdded 4 highlights and notes")
         XCTAssertEqual(try stored(for: book).count, 4)
-        let exported = try await service.exportSyncBackup(for: book, input: input)
+        let exported = try await SyncBackupExporter.data(for: book, input: input)
         XCTAssertEqual(try items(exported), try items(Data(contentsOf: file)))
 
         // A kept place neither stops the merge nor hides the other lines.
@@ -211,7 +211,7 @@ final class AnnotationTransferTests: XCTestCase {
 
         let plain = try makeBook("c")
         _ = try await service.importSyncBackup(from: fixtureURL("sync-backup.inkecho-sync"), for: plain, input: input, alignment: alignment)
-        let without = try await service.exportSyncBackup(for: plain, input: input)
+        let without = try await SyncBackupExporter.data(for: plain, input: input)
         XCTAssertNil(try object(without)["annotations"])
     }
 

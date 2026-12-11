@@ -474,7 +474,7 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(book.progress?.currentCFI, "chapter-1")
         XCTAssertEqual(book.progress?.firstWordIndex, 2)
         XCTAssertEqual(book.progress?.readingPercent, 33)
-        let firstExport = try await service.exportSyncBackup(for: book, input: input)
+        let firstExport = try await SyncBackupExporter.data(for: book, input: input)
         XCTAssertEqual(try SyncBackup.decode(firstExport).progress, SyncBackup.Progress(
             wordIndex: 2, audioSeconds: nil, percent: 33, updatedAt: firstCommit
         ))
@@ -507,7 +507,7 @@ final class ReadingProgressTests: XCTestCase {
             segmentID: "appendix-🌿", page: 0, word: 1, visibleBookWord: 3, wordCount: 6, opening: false
         )
         try context.save()
-        let reflowed = try await service.exportSyncBackup(for: book, input: input)
+        let reflowed = try await SyncBackupExporter.data(for: book, input: input)
         let reflowedPlace = try XCTUnwrap(SyncBackup.decode(reflowed).progress)
         XCTAssertEqual(reflowedPlace.wordIndex, 3)
         XCTAssertEqual(reflowedPlace.percent, 50)

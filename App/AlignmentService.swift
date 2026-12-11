@@ -160,10 +160,6 @@ struct AlignmentService {
         return map
     }
 
-    func exportSyncBackup(for book: Book, input: AlignmentInput) async throws -> Data {
-        try await SyncBackupExporter.data(for: book, input: input)
-    }
-
     func importSyncBackup(
         from source: URL, for book: Book, input: AlignmentInput, alignment: AlignmentCoordinator
     ) async throws -> BackupRestoreResult {
