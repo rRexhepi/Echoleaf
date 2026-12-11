@@ -70,6 +70,7 @@ The speed button shows the current speed, such as 1×. Choose from 0.5× to 2×.
 [apple] The sleep timer pauses the audiobook after 15, 30, 45 or 60 minutes. It can also stop at the end of the chapter, when the end of the current chapter is known and still ahead.
 [flutter] The sleep timer pauses the audiobook after 5, 15, 30, 45 or 60 minutes.
 The minutes count down only while the audiobook plays. When you pause, the timer waits. <!-- C13 -->
+If you stay paused for 30 minutes, a timer set in minutes turns off. <!-- C13 -->
 [macOS] You can also set it with Playback › Sleep Timer….
 
 ## Back up and restore
