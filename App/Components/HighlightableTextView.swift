@@ -121,29 +121,51 @@ struct HighlightableTextView: UIViewRepresentable {
     }
 
     final class InnerTextView: UITextView {
-        /// Height of the text still visible above an overlaid player. VoiceOver
-        /// then reads only the lines that start above it.
-        var accessibleHeight: CGFloat?
+        /// Height of the text still visible above an overlaid player. While it
+        /// is set the text view stops being a text element, whose line rotor
+        /// and Read All would walk its whole text: VoiceOver gets one plain
+        /// element with the lines that end above the player instead.
+        var accessibleHeight: CGFloat? {
+            didSet { if accessibleHeight != oldValue { UIAccessibility.post(notification: .layoutChanged, argument: nil) } }
+        }
+        private lazy var visibleElement = UIAccessibilityElement(accessibilityContainer: self)
 
-        override var accessibilityValue: String? {
-            get {
-                guard let accessibleHeight, let text else { return super.accessibilityValue }
-                // Lines that end above the player; a line it partly covers is left out.
-                var visibleGlyphs = 0
-                let all = layoutManager.glyphRange(for: textContainer)
-                layoutManager.enumerateLineFragments(forGlyphRange: all) { rect, _, _, glyphs, stop in
-                    if rect.maxY <= accessibleHeight + 1 {
-                        visibleGlyphs = NSMaxRange(glyphs)
-                    } else {
-                        stop.pointee = true
-                    }
+        /// The lines that end above `accessibleHeight`, nil when it is unset.
+        var visibleAccessibleText: String? {
+            guard let accessibleHeight, let text else { return nil }
+            var visibleGlyphs = 0
+            let all = layoutManager.glyphRange(for: textContainer)
+            layoutManager.enumerateLineFragments(forGlyphRange: all) { rect, _, _, glyphs, stop in
+                if rect.maxY <= accessibleHeight + 1 {
+                    visibleGlyphs = NSMaxRange(glyphs)
+                } else {
+                    stop.pointee = true
                 }
-                let characters = layoutManager.characterRange(
-                    forGlyphRange: NSRange(location: 0, length: visibleGlyphs), actualGlyphRange: nil
-                )
-                return (text as NSString).substring(with: characters)
             }
-            set { super.accessibilityValue = newValue }
+            let characters = layoutManager.characterRange(
+                forGlyphRange: NSRange(location: 0, length: visibleGlyphs), actualGlyphRange: nil
+            )
+            return (text as NSString).substring(with: characters)
+        }
+
+        override var isAccessibilityElement: Bool {
+            get { accessibleHeight == nil && super.isAccessibilityElement }
+            set { super.isAccessibilityElement = newValue }
+        }
+
+        override var accessibilityElements: [Any]? {
+            get {
+                guard let visible = visibleAccessibleText, let accessibleHeight else { return super.accessibilityElements }
+                guard !visible.isEmpty else { return [] }
+                visibleElement.accessibilityLabel = visible
+                visibleElement.accessibilityTraits = .staticText
+                visibleElement.accessibilityFrameInContainerSpace = CGRect(
+                    x: 0, y: 0, width: bounds.width, height: min(bounds.height, max(0, accessibleHeight))
+                )
+                visibleElement.accessibilityCustomActions = accessibilityCustomActions
+                return [visibleElement]
+            }
+            set { super.accessibilityElements = newValue }
         }
 
         private let capLabel = UILabel()

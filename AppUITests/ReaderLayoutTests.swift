@@ -184,10 +184,14 @@ final class ReaderLayoutTests: XCTestCase {
         XCTAssertFalse(covered.isEmpty && crossing.isEmpty, "Some right-leaf text should run under the player")
         XCTAssertTrue(covered.allSatisfy { row in !expandedRows.contains { $0.frame == row.frame } },
                       "Rows under the player are left out of VoiceOver")
+        // A row running under the player stops being a text element, so
+        // neither the line rotor nor Read All reaches its covered lines; a
+        // plain element reads the lines above the player.
+        let plainTexts = readingPage.staticTexts.allElementsBoundByIndex.map(\.label)
         for row in crossing {
-            let read = expandedRows.first { $0.frame == row.frame }?.text
-            XCTAssertTrue(read.map { $0.count < row.text.count && row.text.hasPrefix($0) } ?? false,
-                          "A row running under the player is read only down to it: \(read ?? "nil")")
+            XCTAssertFalse(expandedRows.contains { $0.frame == row.frame }, "A covered row is no text element")
+            XCTAssertTrue(plainTexts.contains { $0.count < row.text.count && !$0.isEmpty && row.text.hasPrefix($0) },
+                          "A row running under the player is read only down to it")
         }
         XCTAssertTrue(open.allSatisfy { expandedRows.contains($0) }, "Opening the deck must preserve the visible text and frames")
         XCTAssertEqual(progress.label, readingPosition)

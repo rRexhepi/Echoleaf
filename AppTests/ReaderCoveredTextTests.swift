@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class ReaderCoveredTextTests: XCTestCase {
-    func testTextViewReadsOnlyTheLinesAboveThePlayer() {
+    func testTextViewReadsOnlyTheLinesAboveThePlayer() throws {
         let view = HighlightableTextView.InnerTextView()
         view.isScrollEnabled = false
         view.textContainerInset = .zero
@@ -15,7 +15,9 @@ final class ReaderCoveredTextTests: XCTestCase {
         view.layoutIfNeeded()
         view.layoutManager.ensureLayout(for: view.textContainer)
         let full = view.text ?? ""
-        XCTAssertEqual(view.accessibilityValue, full)
+        // UIKit's own answer, whatever accessibility support is loaded.
+        let textElement = view.isAccessibilityElement
+        XCTAssertNil(view.visibleAccessibleText)
 
         var lines: [(rect: CGRect, glyphs: NSRange)] = []
         view.layoutManager.enumerateLineFragments(
@@ -28,15 +30,23 @@ final class ReaderCoveredTextTests: XCTestCase {
             )
             return (full as NSString).substring(with: characters)
         }
-        // Two whole lines above the player, the third mostly under it.
+        // Two whole lines above the player, the third mostly under it. The
+        // text view stops being a text element, so neither the line rotor nor
+        // Read All can reach the covered lines: one element reads the rest.
         view.accessibleHeight = lines[2].rect.minY + 5
-        XCTAssertEqual(view.accessibilityValue, text(throughLine: 1))
+        XCTAssertFalse(view.isAccessibilityElement)
+        let element = try XCTUnwrap(view.accessibilityElements?.first as? UIAccessibilityElement)
+        XCTAssertEqual(view.accessibilityElements?.count, 1)
+        XCTAssertEqual(element.accessibilityLabel, text(throughLine: 1))
+        XCTAssertEqual(element.accessibilityFrameInContainerSpace.height, lines[2].rect.minY + 5)
         view.accessibleHeight = lines[2].rect.maxY
-        XCTAssertEqual(view.accessibilityValue, text(throughLine: 2))
+        XCTAssertEqual((view.accessibilityElements?.first as? UIAccessibilityElement)?.accessibilityLabel,
+                       text(throughLine: 2))
+        // Wholly covered: nothing to read.
         view.accessibleHeight = 0
-        XCTAssertEqual(view.accessibilityValue, "")
+        XCTAssertEqual(view.accessibilityElements?.count, 0)
 
         view.accessibleHeight = nil
-        XCTAssertEqual(view.accessibilityValue, full)
+        XCTAssertEqual(view.isAccessibilityElement, textElement)
     }
 }
