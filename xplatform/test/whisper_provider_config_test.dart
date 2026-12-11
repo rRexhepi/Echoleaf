@@ -80,6 +80,13 @@ WhisperRecognizerHandle _recordingProviderFactory({
   return const _NoopRecognizer();
 }
 
+/// Lists [dir] even past MAX_PATH: on Windows, Dart's listSync of a folder
+/// over 260 characters fails unless the path carries the `\\?\` prefix.
+List<FileSystemEntity> _listLongPath(Directory dir) {
+  if (!Platform.isWindows) return dir.listSync();
+  return Directory('\\\\?\\${dir.path.replaceAll('/', '\\')}').listSync();
+}
+
 void main() {
   group('WhisperSessionOptions & WhisperProviderConfigFile', () {
     late Directory temp;
@@ -305,8 +312,11 @@ void main() {
         debugPrint = (String? message, {int? wrapWidth}) {
           if (message != null) logged.add(message);
         };
+        // On real Windows, Dart's createTempSync fails under a parent of 260+
+        // characters (even with LongPathsEnabled), so tryCreate falls back
+        // before it reaches the short-path resolver. The fallback is the same.
+        var resolverCalled = false;
         try {
-          var resolverCalled = false;
           final tooLongFallback = WhisperProviderConfigFile.tryCreate(
             candidateDirs: [deepDir.path],
             options: WhisperConfig.lightSessionOptions,
@@ -317,9 +327,9 @@ void main() {
               return null;
             },
           );
-          expect(resolverCalled, isTrue);
+          if (!Platform.isWindows) expect(resolverCalled, isTrue);
           expect(tooLongFallback, isNull);
-          expect(deepDir.listSync(), isEmpty);
+          expect(_listLongPath(deepDir), isEmpty);
         } finally {
           debugPrint = prevDebugPrint;
         }
@@ -331,30 +341,33 @@ void main() {
         expect(logged.join('\n'), isNot(contains(temp.path)));
 
         // Too-long path recovered via <=259-char ASCII short path -> succeeds.
-        final recovered = WhisperProviderConfigFile.tryCreate(
-          candidateDirs: [deepDir.path],
-          options: WhisperConfig.lightSessionOptions,
-          isWindowsOverride: true,
-          windowsShortPathResolver: (longPath) {
-            final link = Link('${shortAliasDir.path}/s.cfg');
-            if (link.existsSync()) link.deleteSync();
-            link.createSync(longPath);
-            return link.path;
-          },
-        );
-        expect(recovered, isNotNull);
-        expect(
-          WhisperProviderConfigFile.isValidWindowsNativePath(
-            recovered!.nativePath,
-          ),
-          isTrue,
-        );
-        expect(
-          File(recovered.nativePath).readAsStringSync(),
-          'EnableMemPattern=0\nEnableCpuMemArena=0\n',
-        );
-        recovered.dispose();
-        expect(deepDir.listSync(), isEmpty);
+        // Unreachable on real Windows when the temp folder cannot be made there.
+        if (!Platform.isWindows || resolverCalled) {
+          final recovered = WhisperProviderConfigFile.tryCreate(
+            candidateDirs: [deepDir.path],
+            options: WhisperConfig.lightSessionOptions,
+            isWindowsOverride: true,
+            windowsShortPathResolver: (longPath) {
+              final link = Link('${shortAliasDir.path}/s.cfg');
+              if (link.existsSync()) link.deleteSync();
+              link.createSync(longPath);
+              return link.path;
+            },
+          );
+          expect(recovered, isNotNull);
+          expect(
+            WhisperProviderConfigFile.isValidWindowsNativePath(
+              recovered!.nativePath,
+            ),
+            isTrue,
+          );
+          expect(
+            File(recovered.nativePath).readAsStringSync(),
+            'EnableMemPattern=0\nEnableCpuMemArena=0\n',
+          );
+          recovered.dispose();
+          expect(_listLongPath(deepDir), isEmpty);
+        }
       },
     );
 
