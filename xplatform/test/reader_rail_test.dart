@@ -12,6 +12,8 @@ import 'package:ink_and_echo/annotations/annotation_types.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/curl_page_view.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
+import 'package:ink_and_echo/reader/reader_settings.dart';
+import 'package:ink_and_echo/reader/reader_theme.dart';
 import 'package:ink_and_echo/theme.dart';
 
 import 'reader_test_support.dart';
@@ -151,9 +153,15 @@ void main() {
     await tester.pumpAndSettle();
     final bookmarkIcon = find.byKey(const ValueKey('annotation-kind-b'));
     final highlightIcon = find.byKey(const ValueKey('annotation-kind-hh'));
+    // The theme's bookmark, drawn (brief 40 C18).
+    final ribbon = find.descendant(
+      of: bookmarkIcon,
+      matching: find.byType(ReaderBookmarkRibbon),
+    );
+    expect(ribbon, findsOneWidget);
     expect(
-      find.descendant(of: bookmarkIcon, matching: find.byIcon(Icons.bookmark)),
-      findsOneWidget,
+      tester.widget<ReaderBookmarkRibbon>(ribbon).style,
+      resolveCurrentReaderPalette(tester.element(ribbon)).bookmark,
     );
     final swatch = tester.widget<Container>(
       find.descendant(of: highlightIcon, matching: find.byType(Container)),

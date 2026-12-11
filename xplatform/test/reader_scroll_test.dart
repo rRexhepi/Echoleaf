@@ -445,7 +445,10 @@ void main() {
 
       // Bookmark icon renders on paragraph 3 and annotations.json records exact
       // segment-local source paragraphIndex == 3 (unshifted by skipped heading).
-      expect(find.byIcon(Icons.bookmark), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('paragraph-bookmark-mark')),
+        findsOneWidget,
+      );
       expect(savedJson, contains('"segmentId":"ch01_split_000"'));
       expect(savedJson, contains('"paragraphIndex":3'));
 

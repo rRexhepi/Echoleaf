@@ -777,6 +777,21 @@ class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
                     ),
                   ),
                   const SizedBox(height: 16),
+                  _EditorSectionLabel('Bookmark', palette: previewPalette),
+                  const SizedBox(height: 6),
+                  _BookmarkSection(
+                    draft: _draft,
+                    palette: previewPalette,
+                    onChanged: (next) => setState(() => _draft = next),
+                    onPickCustom: () => _pickColor(
+                      title: 'Choose Bookmark colour',
+                      initial: previewPalette.bookmark.color,
+                      sheetPalette: previewPalette,
+                      onPicked: (c) =>
+                          _draft = _draft.copyWith(bookmarkColor: c),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
                   _EditorSectionLabel('Start from', palette: previewPalette),
                   const SizedBox(height: 8),
                   Wrap(
@@ -791,8 +806,18 @@ class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
                               theme,
                               Brightness.light,
                             );
+                            // A preset sets the colours; the bookmark
+                            // choices stay.
                             final presetColors =
-                                CustomReaderThemeColors.fromBuiltIn(preset);
+                                CustomReaderThemeColors.fromBuiltIn(
+                                  preset,
+                                ).copyWith(
+                                  bookmarkTip: _draft.bookmarkTip,
+                                  bookmarkColor: _draft.bookmarkColor,
+                                  matchAccentBookmark:
+                                      _draft.bookmarkColor == null,
+                                  bookmarkFinish: _draft.bookmarkFinish,
+                                );
                             return _StartFromChip(
                               theme: theme,
                               selected: _draft == presetColors,
@@ -861,7 +886,7 @@ class _CustomThemePreviewCard extends StatelessWidget {
       color: palette.ink,
     );
 
-    return Container(
+    final card = Container(
       key: const ValueKey<String>('custom_theme_live_preview'),
       decoration: BoxDecoration(
         color: palette.background,
@@ -873,7 +898,8 @@ class _CustomThemePreviewCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            // The end inset keeps the header clear of the hanging ribbon.
+            padding: const EdgeInsetsDirectional.fromSTEB(14, 8, 44, 8),
             decoration: BoxDecoration(
               color: palette.chrome,
               border: Border(bottom: BorderSide(color: palette.line)),
@@ -914,39 +940,60 @@ class _CustomThemePreviewCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 6),
-                Text.rich(
-                  key: const ValueKey<String>('custom_theme_preview_prose'),
-                  TextSpan(
-                    style: proseStyle,
+                // The paragraph's margin mark, as the reader draws it; the
+                // end inset keeps the prose clear of the hanging ribbon.
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 30),
+                  child: Stack(
+                    clipBehavior: Clip.none,
                     children: [
-                      const TextSpan(
-                        text:
-                            'Every afternoon, as they were coming from school, the children used to go and play in the Giant’s garden. ',
-                      ),
-                      TextSpan(
-                        text: 'It was a large lovely ',
-                        style: proseStyle.copyWith(
-                          decoration: TextDecoration.underline,
-                          decorationColor: palette.underline,
-                          decorationThickness: 2.0,
+                      PositionedDirectional(
+                        start: -11,
+                        top: 4,
+                        child: ReaderBookmarkRibbon(
+                          key: const ValueKey<String>(
+                            'custom_theme_preview_bookmark_mark',
+                          ),
+                          style: palette.bookmark,
+                          size: const Size(8, 13),
                         ),
                       ),
-                      TextSpan(
-                        text: 'garden',
-                        style: proseStyle.copyWith(
-                          color: palette.wordInk,
-                          backgroundColor: palette.word,
-                          decoration: TextDecoration.underline,
-                          decorationColor: palette.underline,
-                          decorationThickness: 2.0,
-                        ),
-                      ),
-                      TextSpan(
-                        text: ', with soft green grass.',
-                        style: proseStyle.copyWith(
-                          decoration: TextDecoration.underline,
-                          decorationColor: palette.underline,
-                          decorationThickness: 2.0,
+                      Text.rich(
+                        key: const ValueKey<String>('custom_theme_preview_prose'),
+                        TextSpan(
+                          style: proseStyle,
+                          children: [
+                            const TextSpan(
+                              text:
+                                  'Every afternoon, as they were coming from school, the children used to go and play in the Giant’s garden. ',
+                            ),
+                            TextSpan(
+                              text: 'It was a large lovely ',
+                              style: proseStyle.copyWith(
+                                decoration: TextDecoration.underline,
+                                decorationColor: palette.underline,
+                                decorationThickness: 2.0,
+                              ),
+                            ),
+                            TextSpan(
+                              text: 'garden',
+                              style: proseStyle.copyWith(
+                                color: palette.wordInk,
+                                backgroundColor: palette.word,
+                                decoration: TextDecoration.underline,
+                                decorationColor: palette.underline,
+                                decorationThickness: 2.0,
+                              ),
+                            ),
+                            TextSpan(
+                              text: ', with soft green grass.',
+                              style: proseStyle.copyWith(
+                                decoration: TextDecoration.underline,
+                                decorationColor: palette.underline,
+                                decorationThickness: 2.0,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
@@ -997,6 +1044,24 @@ class _CustomThemePreviewCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+    return Stack(
+      children: [
+        card,
+        PositionedDirectional(
+          top: 0,
+          end: 18,
+          child: Semantics(
+            label: 'Bookmark: ${palette.bookmark.accessibilityDescription}',
+            child: ReaderBookmarkRibbon(
+              key: const ValueKey<String>('custom_theme_bookmark_preview'),
+              style: palette.bookmark,
+              size: const Size(14, 72),
+              shadow: true,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1291,6 +1356,320 @@ class _StartFromChip extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// The Custom theme's bookmark customizer (brief 40 C18): Shape, Colour and
+/// Finish. TalkBack names each choice and which one is selected.
+class _BookmarkSection extends StatelessWidget {
+  final CustomReaderThemeColors draft;
+  final ReaderPalette palette;
+  final ValueChanged<CustomReaderThemeColors> onChanged;
+  final VoidCallback onPickCustom;
+
+  const _BookmarkSection({
+    required this.draft,
+    required this.palette,
+    required this.onChanged,
+    required this.onPickCustom,
+  });
+
+  bool get _isCustomColor {
+    final chosen = draft.bookmarkColor;
+    if (chosen == null) return false;
+    final hex = CustomReaderThemeColors.formatRgbHex(chosen);
+    return !ReaderBookmarkSwatch.customChoices.any(
+      (s) => CustomReaderThemeColors.formatRgbHex(s.color) == hex,
+    );
+  }
+
+  Widget _label(String text) => Padding(
+    padding: const EdgeInsets.only(bottom: 6),
+    child: Text(
+      text,
+      style: TextStyle(
+        color: palette.ink,
+        fontSize: 14,
+        fontWeight: FontWeight.w500,
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final style = palette.bookmark;
+    final chosen = draft.bookmarkColor;
+    final adjusted =
+        chosen != null &&
+        CustomReaderThemeColors.formatRgbHex(chosen) !=
+            CustomReaderThemeColors.formatRgbHex(style.color);
+    return Container(
+      key: const ValueKey<String>('custom_theme_bookmark_section'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: palette.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _label('Shape'),
+          Row(
+            children: [
+              for (final tip in ReaderBookmarkTip.values) ...[
+                if (tip != ReaderBookmarkTip.values.first)
+                  const SizedBox(width: 8),
+                Expanded(
+                  child: _BookmarkChoice(
+                    key: ValueKey<String>(
+                      'custom_theme_bookmark_shape_${tip.name}',
+                    ),
+                    label: '${tip.title} shape',
+                    selected: draft.bookmarkTip == tip,
+                    palette: palette,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    onTap: () => onChanged(draft.copyWith(bookmarkTip: tip)),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Column(
+                        children: [
+                          ReaderBookmarkRibbon(
+                            style: ReaderBookmarkStyle(
+                              tip: tip,
+                              chosenColor: style.chosenColor,
+                              colorName: style.colorName,
+                              finish: style.finish,
+                              paper: style.paper,
+                            ),
+                            size: const Size(14, 40),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            tip.title,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: draft.bookmarkTip == tip
+                                  ? palette.ink
+                                  : palette.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 14),
+          _label('Colour'),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _swatch(
+                key: 'accent',
+                label: 'Match accent colour',
+                fill: palette.accent,
+                selected: chosen == null,
+                onTap: () =>
+                    onChanged(draft.copyWith(matchAccentBookmark: true)),
+                mark: Text(
+                  'A',
+                  textScaler: TextScaler.noScaling,
+                  style: TextStyle(
+                    color: palette.onAccent,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              for (final swatch in ReaderBookmarkSwatch.customChoices)
+                _swatch(
+                  key: CustomReaderThemeColors.formatRgbHex(swatch.color),
+                  label: '${swatch.name} colour',
+                  fill: swatch.color,
+                  selected:
+                      chosen != null &&
+                      CustomReaderThemeColors.formatRgbHex(chosen) ==
+                          CustomReaderThemeColors.formatRgbHex(swatch.color),
+                  onTap: () =>
+                      onChanged(draft.copyWith(bookmarkColor: swatch.color)),
+                ),
+              _BookmarkChoice(
+                key: const ValueKey<String>(
+                  'custom_theme_bookmark_color_custom',
+                ),
+                label: _isCustomColor
+                    ? 'Custom bookmark colour, '
+                          '#${CustomReaderThemeColors.formatRgbHex(chosen!)}'
+                    : 'Custom bookmark colour',
+                selected: _isCustomColor,
+                palette: palette,
+                shape: const StadiumBorder(),
+                onTap: onPickCustom,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 40),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_isCustomColor) ...[
+                          Container(
+                            width: 16,
+                            height: 16,
+                            decoration: BoxDecoration(
+                              color: chosen,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        Text(
+                          'Custom…',
+                          style: TextStyle(color: palette.ink, fontSize: 13),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (adjusted) ...[
+            const SizedBox(height: 6),
+            Text(
+              'The preview adjusts the bookmark colour so it stands out on '
+              'the page.',
+              key: const ValueKey<String>('custom_theme_bookmark_adjusted'),
+              style: TextStyle(color: palette.muted, fontSize: 12),
+            ),
+          ],
+          const SizedBox(height: 14),
+          _label('Finish'),
+          Row(
+            children: [
+              for (final finish in ReaderBookmarkFinish.values) ...[
+                if (finish != ReaderBookmarkFinish.values.first)
+                  const SizedBox(width: 8),
+                Expanded(
+                  child: _BookmarkChoice(
+                    key: ValueKey<String>(
+                      'custom_theme_bookmark_finish_${finish.name}',
+                    ),
+                    label: '${finish.title} finish',
+                    selected: draft.bookmarkFinish == finish,
+                    palette: palette,
+                    shape: const StadiumBorder(),
+                    onTap: () =>
+                        onChanged(draft.copyWith(bookmarkFinish: finish)),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 40),
+                      child: Center(
+                        child: Text(
+                          finish.title,
+                          style: TextStyle(
+                            color: palette.ink,
+                            fontSize: 13,
+                            fontWeight: draft.bookmarkFinish == finish
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _swatch({
+    required String key,
+    required String label,
+    required Color fill,
+    required bool selected,
+    required VoidCallback onTap,
+    Widget? mark,
+  }) {
+    return _BookmarkChoice(
+      key: ValueKey<String>('custom_theme_bookmark_color_$key'),
+      label: label,
+      selected: selected,
+      palette: palette,
+      shape: const CircleBorder(),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: Container(
+          width: 32,
+          height: 32,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: fill,
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: palette.isDark
+                  ? const Color.fromRGBO(255, 255, 255, 0.28)
+                  : const Color.fromRGBO(0, 0, 0, 0.18),
+            ),
+          ),
+          child: mark,
+        ),
+      ),
+    );
+  }
+}
+
+/// One selectable option in the bookmark customizer: a button with a
+/// selected outline, announced by [label] with its selected state.
+class _BookmarkChoice extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final ReaderPalette palette;
+  final OutlinedBorder shape;
+  final VoidCallback onTap;
+  final Widget child;
+
+  const _BookmarkChoice({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.palette,
+    required this.shape,
+    required this.onTap,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final border = shape.copyWith(
+      side: BorderSide(
+        color: selected ? palette.ink : palette.line,
+        width: selected ? 2 : 1,
+      ),
+    );
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      excludeSemantics: true,
+      onTap: onTap,
+      child: Material(
+        color: Colors.transparent,
+        shape: border,
+        child: InkWell(customBorder: shape, onTap: onTap, child: child),
       ),
     );
   }
