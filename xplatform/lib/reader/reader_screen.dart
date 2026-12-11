@@ -30,6 +30,7 @@ import '../audio/audio_player.dart';
 import '../audio/audiobook_chapters.dart';
 import '../formats/supported_formats.dart';
 import '../import/epub_reader_presentation.dart';
+import '../library/audiobook_offer.dart';
 import '../main.dart' show activeReadAlongMode, saveReadAlongMode;
 import '../persistence/library_storage.dart';
 import '../persistence/reading_progress.dart';
@@ -425,6 +426,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _book.audioPath == null) unawaited(_attachAudio());
       });
+    } else if (widget.justImportedWithoutAudio && _book.audioPath == null) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(_offerAudiobookAfterImport()),
+      );
     }
     // Flutter synthesizes `hidden` before `paused` on mobile and desktop, so
     // `onHide` covers backgrounding with a single write while `onExitRequested`
@@ -2213,6 +2218,35 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _showAudioMessage('$failure. $error');
     } finally {
       if (mounted) setState(() => _audioOperationInProgress = false);
+    }
+  }
+
+  /// Asks once per book, over the opened reader, for the audiobook of an
+  /// ebook imported without one (brief 40 C7). Later never asks again; the
+  /// key goes with the book.
+  Future<void> _offerAudiobookAfterImport() async {
+    final SharedPreferences prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+    } catch (_) {
+      return;
+    }
+    final key = audiobookOfferedPrefKey(_book.id);
+    if (!mounted || _book.audioPath != null || prefs.getBool(key) == true) {
+      return;
+    }
+    await prefs.setBool(key, true);
+    if (!mounted) return;
+    final chooseFile = await showAppConfirmDialog(
+      context: context,
+      title: 'Add the audiobook for this book?',
+      message: '',
+      cancelLabel: 'Later',
+      confirmLabel: 'Choose File',
+      palette: resolveCurrentReaderPalette(context),
+    );
+    if (chooseFile && mounted && _book.audioPath == null) {
+      await _attachAudio();
     }
   }
 

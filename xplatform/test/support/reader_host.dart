@@ -75,6 +75,7 @@ Future<HostedReader> openHostedReader(
   String? audioPath,
   AlignmentMap? alignment,
   VoidCallback? onOpenSettings,
+  bool justImportedWithoutAudio = false,
   LibraryStore Function(LibraryStorage storage)? makeStore,
   Future<File?> Function({
     required String dialogTitle,
@@ -127,6 +128,7 @@ Future<HostedReader> openHostedReader(
     annotationStore: annotations,
     initialAlignment: alignment,
     onOpenSettings: onOpenSettings,
+    justImportedWithoutAudio: justImportedWithoutAudio,
     pickFileOverride: pickFile,
     wordsPerPageOverride: wordsPerPage,
     pageTurnMode: turnMode,
