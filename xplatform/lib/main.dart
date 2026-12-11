@@ -637,6 +637,24 @@ class _BootState extends State<_Boot> {
     return ListenableBuilder(
       listenable: widget.store,
       builder: (context, _) {
+        final library = LibraryScreen(
+          store: widget.store,
+          audioCoordinator: widget.audioCoordinator,
+          updateController: widget.updateController,
+          currentTheme: widget.currentTheme,
+          onThemeChanged: widget.onThemeChanged,
+          pageTurnMode: widget.pageTurnMode,
+          onPageTurnModeChanged: widget.onPageTurnModeChanged,
+          defaultHighlightColor: widget.defaultHighlightColor,
+          onDefaultHighlightColorChanged: widget.onDefaultHighlightColorChanged,
+          swipeToFlipEnabled: widget.swipeToFlipEnabled,
+          onSwipeToFlipChanged: widget.onSwipeToFlipChanged,
+          readAlongMode: widget.readAlongMode,
+          onReadAlongModeChanged: widget.onReadAlongModeChanged,
+          alignmentChoice: widget.alignmentChoice,
+          onAlignmentChoiceChanged: widget.onAlignmentChoiceChanged,
+          onOpenBook: widget.onOpenBook,
+        );
         if (!_routed && widget.store.isLoaded) {
           _routed = true;
           final last = widget.lastBookId;
@@ -660,30 +678,16 @@ class _BootState extends State<_Boot> {
                     swipeToFlipEnabled: widget.swipeToFlipEnabled,
                     readAlongMode: widget.readAlongMode,
                     onOpened: widget.onOpenBook,
+                    // Reopening the last book is not an import (C7).
+                    justImportedWithoutAudio: false,
+                    onOpenSettings: () => library.openSettings(context),
                   ),
                 ),
               );
             });
           }
         }
-        return LibraryScreen(
-          store: widget.store,
-          audioCoordinator: widget.audioCoordinator,
-          updateController: widget.updateController,
-          currentTheme: widget.currentTheme,
-          onThemeChanged: widget.onThemeChanged,
-          pageTurnMode: widget.pageTurnMode,
-          onPageTurnModeChanged: widget.onPageTurnModeChanged,
-          defaultHighlightColor: widget.defaultHighlightColor,
-          onDefaultHighlightColorChanged: widget.onDefaultHighlightColorChanged,
-          swipeToFlipEnabled: widget.swipeToFlipEnabled,
-          onSwipeToFlipChanged: widget.onSwipeToFlipChanged,
-          readAlongMode: widget.readAlongMode,
-          onReadAlongModeChanged: widget.onReadAlongModeChanged,
-          alignmentChoice: widget.alignmentChoice,
-          onAlignmentChoiceChanged: widget.onAlignmentChoiceChanged,
-          onOpenBook: widget.onOpenBook,
-        );
+        return library;
       },
     );
   }

@@ -33,6 +33,7 @@ import '../whisper/alignment_choice.dart';
 import '../widgets/app_header.dart';
 import '../widgets/app_primary_action.dart';
 import '../widgets/app_scaffold.dart';
+import 'audiobook_offer.dart';
 import 'library_widgets.dart';
 
 class LibraryScreen extends StatefulWidget {
@@ -74,6 +75,43 @@ class LibraryScreen extends StatefulWidget {
     this.onAlignmentChoiceChanged,
     required this.onOpenBook,
   });
+
+  /// Pushes the app's Settings. The reader opens it too (brief 40 C11).
+  void openSettings(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ListenableBuilder(
+          listenable: Listenable.merge([
+            store,
+            activeAppThemeChoice,
+            activeDefaultHighlightColor,
+            activeSwipeToFlipEnabled,
+            activeAlignmentChoice,
+            activePageTurnMode,
+            activeReadAlongMode,
+          ]),
+          builder: (_, _) => SettingsScreen(
+            currentTheme: activeAppThemeChoice.value,
+            onThemeChanged: onThemeChanged,
+            pageTurnMode: activePageTurnMode.value,
+            onPageTurnModeChanged: onPageTurnModeChanged,
+            defaultHighlightColor: activeDefaultHighlightColor.value,
+            onDefaultHighlightColorChanged:
+                onDefaultHighlightColorChanged,
+            swipeToFlipEnabled: activeSwipeToFlipEnabled.value,
+            onSwipeToFlipChanged: onSwipeToFlipChanged,
+            supportsSwipeToFlip: isDesktop,
+            readAlongMode: activeReadAlongMode.value,
+            onReadAlongModeChanged: onReadAlongModeChanged,
+            alignmentChoice: store.alignmentChoice,
+            onAlignmentChoiceChanged: onAlignmentChoiceChanged,
+            updateController: updateController,
+            urlLauncher: updateUrlLauncher,
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
@@ -117,11 +155,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
         context,
       ).showSnackBar(SnackBar(content: Text(widget.store.lastError!)));
     } else if (book != null) {
-      _openReader(book);
+      _openReader(book, justImported: true);
     }
   }
 
-  void _openReader(StoredBook book) {
+  void _openReader(
+    StoredBook book, {
+    bool justImported = false,
+    bool openAudioPicker = false,
+  }) {
     widget.onOpenBook(book.id);
     Navigator.of(context).push(
       MaterialPageRoute(
@@ -134,6 +176,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
           swipeToFlipEnabled: widget.swipeToFlipEnabled,
           readAlongMode: widget.readAlongMode,
           onOpened: widget.onOpenBook,
+          justImportedWithoutAudio: justImported && book.audioPath == null,
+          openAudioPickerOnStart: openAudioPicker,
+          onOpenSettings: _openSettings,
         ),
       ),
     );
@@ -184,6 +229,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (!confirmed || !mounted) return;
     try {
       await widget.store.delete(book);
+      await forgetAudiobookOffer(book.id);
     } on FormatException catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(
@@ -192,41 +238,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  void _openSettings() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => ListenableBuilder(
-          listenable: Listenable.merge([
-            widget.store,
-            activeAppThemeChoice,
-            activeDefaultHighlightColor,
-            activeSwipeToFlipEnabled,
-            activeAlignmentChoice,
-            activePageTurnMode,
-            activeReadAlongMode,
-          ]),
-          builder: (_, _) => SettingsScreen(
-            currentTheme: activeAppThemeChoice.value,
-            onThemeChanged: widget.onThemeChanged,
-            pageTurnMode: activePageTurnMode.value,
-            onPageTurnModeChanged: widget.onPageTurnModeChanged,
-            defaultHighlightColor: activeDefaultHighlightColor.value,
-            onDefaultHighlightColorChanged:
-                widget.onDefaultHighlightColorChanged,
-            swipeToFlipEnabled: activeSwipeToFlipEnabled.value,
-            onSwipeToFlipChanged: widget.onSwipeToFlipChanged,
-            supportsSwipeToFlip: isDesktop,
-            readAlongMode: activeReadAlongMode.value,
-            onReadAlongModeChanged: widget.onReadAlongModeChanged,
-            alignmentChoice: widget.store.alignmentChoice,
-            onAlignmentChoiceChanged: widget.onAlignmentChoiceChanged,
-            updateController: widget.updateController,
-            urlLauncher: widget.updateUrlLauncher,
-          ),
-        ),
-      ),
-    );
-  }
+  void _openSettings() => widget.openSettings(context);
 
   String get _importLabel => 'Import book';
 
@@ -260,6 +272,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
       onRemove: () => _confirmDelete(book),
       onShowInFolder: () => _showInFolder(book),
       onReimport: () => _reimportBook(book),
+      // Hidden while an alignment holds the book's files, like the reader's
+      // Attach.
+      onAddAudiobook: job == null || job.isCompleted
+          ? () => _openReader(book, openAudioPicker: true)
+          : null,
     );
   }
 
