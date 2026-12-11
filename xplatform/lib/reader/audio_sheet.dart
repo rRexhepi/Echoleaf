@@ -146,6 +146,7 @@ class AudioSheet extends StatelessWidget {
                     children: [
                       _CircleControl(
                         icon: CupertinoIcons.gobackward_15,
+                        label: 'Back 15 seconds',
                         size: 26,
                         onTap: player.isReady
                             ? () => player.skip(-kAudiobookSkipInterval)
@@ -159,6 +160,7 @@ class AudioSheet extends StatelessWidget {
                       ),
                       _CircleControl(
                         icon: CupertinoIcons.goforward_15,
+                        label: 'Forward 15 seconds',
                         size: 26,
                         onTap: player.isReady
                             ? () => player.skip(kAudiobookSkipInterval)
@@ -230,11 +232,13 @@ class AudioSheet extends StatelessWidget {
 
 class _CircleControl extends StatelessWidget {
   final IconData icon;
+  final String label;
   final double size;
   final VoidCallback? onTap;
   final Color iconColor;
   const _CircleControl({
     required this.icon,
+    required this.label,
     required this.size,
     required this.onTap,
     required this.iconColor,
@@ -252,7 +256,7 @@ class _CircleControl extends StatelessWidget {
           width: 52,
           height: 52,
           alignment: Alignment.center,
-          child: Icon(icon, size: size, color: iconColor),
+          child: Icon(icon, size: size, color: iconColor, semanticLabel: label),
         ),
       ),
     );
@@ -284,6 +288,7 @@ class _BigPlayBtn extends StatelessWidget {
             player.isPlaying ? Icons.pause : Icons.play_arrow,
             color: onAccent,
             size: 30,
+            semanticLabel: player.isPlaying ? 'Pause' : 'Play',
           ),
         ),
       ),

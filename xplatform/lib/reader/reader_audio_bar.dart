@@ -412,88 +412,99 @@ class _ReaderFloatingAudioControlState
                 child: SizedBox(
                   width: metrics.innerWidth,
                   height: metrics.pillHeight,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: [
-                      _FloatingSkipBtn(
-                        icon: CupertinoIcons.gobackward_15,
-                        tooltip: 'Back 15 seconds',
-                        color: iconInk,
-                        buttonSize: metrics.skipButtonSize,
-                        iconSize: metrics.skipIconSize,
-                        onTap: player.isReady
-                            ? () => player.skip(-kAudiobookSkipInterval)
-                            : null,
-                      ),
-                      _CirclePlayBtn(
-                        player: player,
-                        palette: palette,
-                        diameter: metrics.playDiameter,
-                        iconSize: metrics.playIconSize,
-                        onPressed: _onTogglePlayFromPill,
-                      ),
-                      _FloatingSkipBtn(
-                        icon: CupertinoIcons.goforward_15,
-                        tooltip: 'Forward 15 seconds',
-                        color: iconInk,
-                        buttonSize: metrics.skipButtonSize,
-                        iconSize: metrics.skipIconSize,
-                        onTap: player.isReady
-                            ? () => player.skip(kAudiobookSkipInterval)
-                            : null,
-                      ),
-                      Semantics(
-                        container: true,
-                        label: 'Audio progress',
-                        value: '${(progress * 100).round()}%',
-                        child: SizedBox(
-                          width: metrics.scrubberWidth,
-                          height: metrics.scrubberHeight,
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(
-                              metrics.scrubberHeight / 2.0,
-                            ),
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                ColoredBox(color: palette.line),
-                                FractionallySizedBox(
-                                  alignment: Alignment.centerLeft,
-                                  widthFactor: progress,
-                                  child: ColoredBox(color: palette.accent),
-                                ),
-                              ],
+                  // Keep the row together and preserve its visual order
+                  // when the FittedBox scales the controls.
+                  child: Semantics(
+                    container: true,
+                    explicitChildNodes: true,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        _FloatingSkipBtn(
+                          icon: CupertinoIcons.gobackward_15,
+                          tooltip: 'Back 15 seconds',
+                          sortKey: const OrdinalSortKey(0),
+                          color: iconInk,
+                          buttonSize: metrics.skipButtonSize,
+                          iconSize: metrics.skipIconSize,
+                          onTap: player.isReady
+                              ? () => player.skip(-kAudiobookSkipInterval)
+                              : null,
+                        ),
+                        _CirclePlayBtn(
+                          player: player,
+                          palette: palette,
+                          diameter: metrics.playDiameter,
+                          iconSize: metrics.playIconSize,
+                          onPressed: _onTogglePlayFromPill,
+                          sortKey: const OrdinalSortKey(1),
+                        ),
+                        _FloatingSkipBtn(
+                          icon: CupertinoIcons.goforward_15,
+                          tooltip: 'Forward 15 seconds',
+                          sortKey: const OrdinalSortKey(2),
+                          color: iconInk,
+                          buttonSize: metrics.skipButtonSize,
+                          iconSize: metrics.skipIconSize,
+                          onTap: player.isReady
+                              ? () => player.skip(kAudiobookSkipInterval)
+                              : null,
+                        ),
+                        Semantics(
+                          container: true,
+                          sortKey: const OrdinalSortKey(3),
+                          label: 'Audio progress',
+                          value: '${(progress * 100).round()}%',
+                          child: SizedBox(
+                            width: metrics.scrubberWidth,
+                            height: metrics.scrubberHeight,
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(
+                                metrics.scrubberHeight / 2.0,
+                              ),
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  ColoredBox(color: palette.line),
+                                  FractionallySizedBox(
+                                    alignment: Alignment.centerLeft,
+                                    widthFactor: progress,
+                                    child: ColoredBox(color: palette.accent),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                      Semantics(
-                        button: true,
-                        label: 'Show audio controls',
-                        onTap: widget.onExpand,
-                        excludeSemantics: true,
-                        child: Tooltip(
-                          message: 'Show audio controls',
-                          child: Material(
-                            color: Colors.transparent,
-                            shape: const CircleBorder(),
-                            child: InkWell(
-                              customBorder: const CircleBorder(),
-                              onTap: widget.onExpand,
-                              child: SizedBox(
-                                width: metrics.expandButtonSize,
-                                height: metrics.expandButtonSize,
-                                child: Icon(
-                                  Icons.keyboard_arrow_up_rounded,
-                                  size: metrics.expandIconSize,
-                                  color: palette.muted,
+                        Semantics(
+                          button: true,
+                          sortKey: const OrdinalSortKey(4),
+                          label: 'Show audio controls',
+                          onTap: widget.onExpand,
+                          excludeSemantics: true,
+                          child: Tooltip(
+                            message: 'Show audio controls',
+                            child: Material(
+                              color: Colors.transparent,
+                              shape: const CircleBorder(),
+                              child: InkWell(
+                                customBorder: const CircleBorder(),
+                                onTap: widget.onExpand,
+                                child: SizedBox(
+                                  width: metrics.expandButtonSize,
+                                  height: metrics.expandButtonSize,
+                                  child: Icon(
+                                    Icons.keyboard_arrow_up_rounded,
+                                    size: metrics.expandIconSize,
+                                    color: palette.muted,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -508,6 +519,7 @@ class _ReaderFloatingAudioControlState
 class _FloatingSkipBtn extends StatelessWidget {
   final IconData icon;
   final String tooltip;
+  final OrdinalSortKey sortKey;
   final Color color;
   final double buttonSize;
   final double iconSize;
@@ -516,6 +528,7 @@ class _FloatingSkipBtn extends StatelessWidget {
   const _FloatingSkipBtn({
     required this.icon,
     required this.tooltip,
+    required this.sortKey,
     required this.color,
     this.buttonSize = 32,
     this.iconSize = 20,
@@ -526,6 +539,7 @@ class _FloatingSkipBtn extends StatelessWidget {
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
+      sortKey: sortKey,
       enabled: onTap != null,
       label: tooltip,
       onTap: onTap,
@@ -1230,6 +1244,7 @@ class _CirclePlayBtn extends StatelessWidget {
   final double diameter;
   final double iconSize;
   final VoidCallback? onPressed;
+  final OrdinalSortKey? sortKey;
 
   const _CirclePlayBtn({
     required this.player,
@@ -1237,6 +1252,7 @@ class _CirclePlayBtn extends StatelessWidget {
     required this.diameter,
     required this.iconSize,
     this.onPressed,
+    this.sortKey,
   });
 
   @override
@@ -1245,6 +1261,7 @@ class _CirclePlayBtn extends StatelessWidget {
     final onTap = player.isReady ? (onPressed ?? player.togglePlay) : null;
     return Semantics(
       button: true,
+      sortKey: sortKey,
       enabled: onTap != null,
       label: label,
       onTap: onTap,
