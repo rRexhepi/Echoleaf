@@ -42,29 +42,33 @@ final class ReadingProgressUITests: XCTestCase {
         annotations.tap()
         let snippet = app.staticTexts["annotations.snippet.bookmark"]
         XCTAssertTrue(snippet.waitForExistence(timeout: 5))
-        let paragraphStart = snippet.label.split(whereSeparator: \.isWhitespace).prefix(3).joined(separator: " ")
         app.buttons["Done"].tap()
 
         XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Remove bookmark", timeout: 5))
         if !paginated {
-            let paragraph = app.otherElements["Reading page"].textViews
-                .matching(NSPredicate(format: "value BEGINSWITH %@", paragraphStart)).firstMatch
-            XCTAssertTrue(paragraph.waitForExistence(timeout: 5))
-            // The 44-point bookmark button sits in the middle of the 50-point bar.
+            // The bookmark marker sits at the paragraph start. XCTest can
+            // report a zero-size TextView for the same paragraph offscreen.
+            let marker = app.otherElements["Reading page"].images["Bookmarked"]
+            XCTAssertTrue(marker.waitForExistence(timeout: 5))
             let barBottom = bookmark.frame.maxY + 3
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.57))
             let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.23))
+            func markerIsBelowBar() -> Bool {
+                guard marker.exists else { return false }
+                let frame = marker.frame
+                return !frame.isEmpty && app.frame.contains(frame) && frame.minY >= barBottom
+            }
             for _ in 0..<5 {
-                if !paragraph.exists || paragraph.frame.minY < barBottom { break }
+                if !markerIsBelowBar(), bookmark.label == "Bookmark this page" { break }
                 start.press(forDuration: 0.08, thenDragTo: end)
             }
-            XCTAssertTrue(!paragraph.exists || paragraph.frame.minY < barBottom)
+            XCTAssertFalse(markerIsBelowBar())
             XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Bookmark this page", timeout: 5))
             for _ in 0..<5 {
-                if paragraph.exists, paragraph.frame.minY >= barBottom { break }
+                if markerIsBelowBar(), bookmark.label == "Remove bookmark" { break }
                 end.press(forDuration: 0.08, thenDragTo: start)
             }
-            XCTAssertTrue(paragraph.exists && paragraph.frame.minY >= barBottom)
+            XCTAssertTrue(markerIsBelowBar())
             XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Remove bookmark", timeout: 5))
         }
         bookmark.tap()
