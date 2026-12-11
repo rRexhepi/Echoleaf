@@ -118,7 +118,14 @@ struct ReaderGeometry: Sendable {
         max(1, min(area.width - 2 * horizontalMargin, Self.averageCharacterWidth(in: typography.font) * 65))
     }
     var paragraphMenuWidth: CGFloat { min(44, max(0, (area.width - columnWidth) / 2)) }
-    var availableHeight: CGFloat { max(1, area.height - audioClearance - 2 * verticalPadding - 4) }
+    /// The height pages are measured to. On the Duo spread only whole lines
+    /// of body text: the remainder goes above and below the text, so a page
+    /// whose paragraph spacing used it cannot end lower than a full page.
+    var availableHeight: CGFloat {
+        let box = max(1, area.height - audioClearance - 2 * verticalPadding - 4)
+        guard balancesText else { return box }
+        return max(typography.lineUnit, (box / typography.lineUnit).rounded(.down) * typography.lineUnit)
+    }
 
     /// Where every page's first line sits, in page points. Elsewhere the
     /// page-mode margin. On the Duo spread the whole lines of body text that
@@ -126,18 +133,15 @@ struct ReaderGeometry: Sendable {
     /// capsule (the footer's top without an audiobook), so the space above
     /// the first line equals the space below a full page's last line, the
     /// same on every page and both leaves. Only a page's own shortfall (its
-    /// paragraph spacing, a heading) stays at the bottom. Pages are unchanged.
+    /// paragraph spacing, a heading) stays at the bottom.
     /// `capsuleHeight` is the capsule's strip with its 6 points of padding.
     func textTop(capsuleHeight: CGFloat?) -> CGFloat {
         guard balancesText else { return verticalPadding }
         let capsuleRise = audioClearance > 0 ? max(0, (capsuleHeight ?? audioClearance) - 6) : 0
         let reference = area.height - capsuleRise
-        let lines = (availableHeight / typography.lineUnit).rounded(.down) * typography.lineUnit
-        // Never above the page-mode margin. A page longer than its whole
-        // lines (paragraph spacing filling the last line's remainder) can end
-        // a few points under the capsule's edge at the largest sizes; the
-        // capsule draws over the page there.
-        return max(verticalPadding, ((reference - lines) / 2).rounded())
+        // Pages hold whole lines here (`availableHeight`), so no page ends
+        // lower than a full one. Never above the page-mode margin.
+        return max(verticalPadding, ((reference - availableHeight) / 2).rounded())
     }
 
     static func averageCharacterWidth(in font: UIFont) -> CGFloat {

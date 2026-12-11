@@ -14,10 +14,9 @@ final class DuoSpreadTextBoxTests: XCTestCase {
         )
     }
 
-    /// The space above the first line and below the last whole line.
+    /// The space above the first line and below a full page's last line.
     private func gaps(_ page: ReaderGeometry, top: CGFloat, reference: CGFloat) -> (above: CGFloat, below: CGFloat) {
-        let lines = (page.availableHeight / page.typography.lineUnit).rounded(.down) * page.typography.lineUnit
-        return (top, reference - (top + lines))
+        (top, reference - (top + page.availableHeight))
     }
 
     func testWholeLinesSitMidwayBetweenThePageTopAndTheCapsule() {
@@ -29,10 +28,12 @@ final class DuoSpreadTextBoxTests: XCTestCase {
             let (above, below) = gaps(page, top: top, reference: 625 - 56)
             XCTAssertEqual(above, below, accuracy: 1, "size \(size)")
             XCTAssertGreaterThan(top, page.verticalPadding)
-            // Even a page that fills the whole box ends at most 3 pt past the capsule's edge.
-            XCTAssertLessThanOrEqual(top + page.availableHeight, 625 - 56 + 3, "size \(size)")
-            // The pages are measured as before: only the text moves.
-            XCTAssertEqual(page.availableHeight, geometry(height: 625, clearance: 62, size: size, balances: false).availableHeight)
+            // Pages hold whole lines only, so none ends lower than a full one.
+            let lineUnit = page.typography.lineUnit
+            XCTAssertEqual(page.availableHeight.truncatingRemainder(dividingBy: lineUnit), 0, accuracy: 0.001)
+            let box = geometry(height: 625, clearance: 62, size: size, balances: false).availableHeight
+            XCTAssertLessThanOrEqual(page.availableHeight, box)
+            XCTAssertGreaterThan(page.availableHeight, box - lineUnit)
         }
     }
 
