@@ -52,7 +52,7 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
         XCTAssertGreaterThan(emptyNotes.frame.midX, readerWindow.frame.midX, "The sidebar should open on the right")
         let readingPage = app.otherElements["Reading page"]
         XCTAssertLessThanOrEqual(readingPage.frame.maxX, emptyNotes.frame.minX, "The page should stay beside the sidebar")
-        try sweep(player: .stacked, sidebar: .right)
+        try sweep(player: .stacked, sidebar: .rightOpen)
     }
 
     func testReadingSettingsPopoverRemainsAccessible() throws {
@@ -79,7 +79,7 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
     }
 
     private enum Player { case stacked, compact, seated, floating }
-    private enum SidebarSide { case left, right }
+    private enum SidebarSide { case left, right, rightOpen }
 
     private func runSweep(
         orientation: UIDeviceOrientation, player: Player? = nil, duoPose: String? = nil, twoPages: String = "Auto"
@@ -175,9 +175,15 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
             XCTAssertLessThan(try index(of: "Notes Button"), pageStart,
                               "The left sidebar precedes the right page:\n\(order)")
         }
-        if sidebar == .right {
+        if sidebar == .right || sidebar == .rightOpen {
             XCTAssertLessThan(lastText, try index(of: "Bookmarks Button"),
                               "Page text precedes the right rail:\n\(order)")
+        }
+        if sidebar == .rightOpen {
+            // The open sidebar takes the right leaf, so the player and
+            // footer sit under the left page and are read before it.
+            XCTAssertLessThan(max(back, play, forward, scrubber), try index(of: "Bookmarks Button"),
+                              "The player precedes the open right sidebar:\n\(order)")
         }
         if player == .floating {
             XCTAssertLessThan(scrubber, try index(of: "Show audio controls"), order)

@@ -180,7 +180,10 @@ extension ReaderView {
                         x: layout.rail.minX, y: layout.rail.minY + top,
                         width: layout.expanded ? layout.rail.width : readerRailWidth, height: max(1, layout.rail.height - top)
                     ))
-                    .accessibilitySortPriority(layout.railOnRight ? 1 : 3)
+                    // Visual order: a left rail before the page. On the right,
+                    // the rail follows the page; an open sidebar there also
+                    // follows the player and footer, which sit under the left page.
+                    .accessibilitySortPriority(layout.railOnRight ? (layout.expanded ? -1 : 1) : 3)
             }
             readerBottomOverlay(
                 canExpandRail: layout.canExpandRail, compactPanel: layout.compactPanel, seated: layout.seated,
