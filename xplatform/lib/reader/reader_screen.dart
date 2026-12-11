@@ -262,6 +262,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _activeSelectionTokens.isNotEmpty || _paragraphMenuOpen || _bedsideOpen;
   bool _aligning = false;
   bool _audioOperationInProgress = false;
+  bool _askingModelDownload = false;
   AlignStage? _alignStage;
   AlignmentJob? _alignJob;
   // LibraryStore owns the job; we hold the local subscription + store listener.
@@ -2084,6 +2085,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   bool get _audioActionsBusy =>
       _audioOperationInProgress ||
+      _askingModelDownload ||
       _aligning ||
       widget.store.isAudioBusy(_book.id);
 
@@ -2772,14 +2774,22 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _showAudioMessage('An audio sync operation is already in progress.');
       return;
     }
-    // Say the speech model's size before its first download (C8).
-    final proceed = await confirmSpeechModelDownload(
-      context: context,
-      store: widget.store,
-      book: _book,
-      choice: choice,
-      model: model,
-    );
+    // Say the speech model's size before its first download (C8). The Align
+    // entries stay disabled while the check and its question run, so there
+    // is one question at a time.
+    setState(() => _askingModelDownload = true);
+    final bool proceed;
+    try {
+      proceed = await confirmSpeechModelDownload(
+        context: context,
+        store: widget.store,
+        book: _book,
+        choice: choice,
+        model: model,
+      );
+    } finally {
+      if (mounted) setState(() => _askingModelDownload = false);
+    }
     if (!proceed || !mounted) return;
     if (_audioActionsBusy) {
       _showAudioMessage('An audio sync operation is already in progress.');

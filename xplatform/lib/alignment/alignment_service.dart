@@ -134,8 +134,11 @@ class AlignmentService {
         await cacheDir.exists() &&
         await cacheDir.list().any((entry) => entry.path.endsWith('.json'));
     if (!hasTranscripts) return true;
+    // Hashing a whole audiobook takes seconds: keep it off the UI isolate.
+    final path = audioFile.path;
+    final hash = await Isolate.run(() => audioSha256(File(path)));
     final cached = await transcriptCache.read(
-      await audioSha256(audioFile),
+      hash,
       modelIdentifier: model.modelIdentifier,
     );
     return cached == null;

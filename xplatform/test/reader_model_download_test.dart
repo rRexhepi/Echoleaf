@@ -37,11 +37,19 @@ class _CountingAlignmentService extends AlignmentService {
   bool download;
   final List<TranscriptionModel> started = [];
 
+  /// Holds the download check open until completed, when set.
+  Completer<void>? checking;
+  int checks = 0;
+
   @override
   Future<bool> needsModelDownload(
     StoredBook book,
     TranscriptionModel model,
-  ) async => download;
+  ) async {
+    checks++;
+    await checking?.future;
+    return download;
+  }
 
   @override
   Stream<AlignStage> alignBook(
@@ -215,6 +223,46 @@ void main() {
     expect(service.started, [TranscriptionModel.standard]);
   });
 
+  testWidgets('one question at a time: Align is disabled while it checks', (
+    tester,
+  ) async {
+    final checking = Completer<void>();
+    late _CountingAlignmentService service;
+    final player = FakeReaderPlayer();
+    addTearDown(player.dispose);
+    await openHostedReader(
+      tester,
+      segments: _segments,
+      player: player,
+      audioPath: '/books/host/audiobook.m4a',
+      makeStore: (storage) => LibraryStore(
+        storage: storage,
+        alignment: service = _CountingAlignmentService(
+          storage: storage,
+          download: true,
+        )..checking = checking,
+      ),
+    );
+    for (var tap = 0; tap < 2; tap++) {
+      await tester.tap(find.byTooltip('More options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Align audio with text'));
+      await tester.pumpAndSettle();
+      if (find.text('Align audio with text').evaluate().isNotEmpty) {
+        // The disabled tile left the sheet open.
+        await tester.tapAt(const Offset(5, 5));
+        await tester.pumpAndSettle();
+      }
+    }
+    expect(service.checks, 1);
+    checking.complete();
+    await tester.pumpAndSettle();
+    expect(find.text(_baseQuestion), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text(_baseQuestion), findsNothing);
+  });
+
   testWidgets('no question when nothing will download', (tester) async {
     final service = await _openReaderAndTapAlign(tester, download: false);
     expect(find.text(_baseQuestion), findsNothing);
@@ -245,13 +293,16 @@ Future<void> _retryAndAnswer(WidgetTester tester, String choice) async {
   final store = LibraryStore(storage: storage, alignment: service);
   addTearDown(store.dispose);
   await tester.runAsync(store.load);
+  // Mounted as main.dart mounts it: in MaterialApp.builder, above the
+  // Navigator.
   await tester.pumpWidget(
     MaterialApp(
       theme: buildTheme(Brightness.light),
-      home: AlignmentNoticeHost(
+      builder: (context, child) => AlignmentNoticeHost(
         store: store,
-        child: const Scaffold(body: SizedBox.expand()),
+        child: child ?? const SizedBox.shrink(),
       ),
+      home: const Scaffold(body: SizedBox.expand()),
     ),
   );
   final job = store.startAlignment(book);
