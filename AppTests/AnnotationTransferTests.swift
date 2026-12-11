@@ -27,6 +27,70 @@ final class AnnotationTransferTests: XCTestCase {
         try FileManager.default.removeItem(at: directory)
     }
 
+    func testLibraryRemovalOffersOnlyTheMostCompleteAvailableBackup() throws {
+        let book = try makeBook("removal-options")
+        XCTAssertNil(LibraryBookRemoval(book: book).backup)
+
+        let mark = Annotation(cfiStart: "chapter-1#p0", cfiEnd: "chapter-1#p0", kind: .note, note: "Keep this")
+        context.insert(mark)
+        book.annotations.append(mark)
+        XCTAssertEqual(LibraryBookRemoval(book: book).backup, .annotations)
+
+        let map = directory.appendingPathComponent("alignment.json")
+        try demoData("demo-alignment", extension: "json").write(to: map)
+        book.alignmentMapURL = map
+        XCTAssertEqual(LibraryBookRemoval(book: book).backup, .sync)
+        XCTAssertNil(LibraryBookRemoval(book: book, didExport: true).backup)
+    }
+
+    func testLibrarySyncBackupRestoresMapPlaceAndAnnotations() async throws {
+        let original = try makeBook("library-export")
+        let restored = try makeBook("library-restore")
+        let ebook = try demoData("demo-book", extension: "epub")
+        let audio = try demoData("demo-book", extension: "m4b")
+        for book in [original, restored] {
+            try ebook.write(to: XCTUnwrap(book.ebookFileURL))
+            try audio.write(to: XCTUnwrap(book.audiobookFileURL))
+        }
+        let mapURL = try XCTUnwrap(original.resolvedEbookURL).deletingLastPathComponent().appendingPathComponent("alignment.json")
+        try demoData("demo-alignment", extension: "json").write(to: mapURL)
+        original.alignmentMapURL = mapURL
+
+        let ebookURL = try XCTUnwrap(restored.resolvedEbookURL)
+        let importer = try XCTUnwrap(EBookImporterRegistry.importer(for: ebookURL))
+        let segments = try await importer.importBook(from: ebookURL).segments
+        let counts = segments.map { tokenizeWords($0.text).count }
+        let chapter = try XCTUnwrap(counts.firstIndex { $0 >= 3 })
+        let bookWord = counts.prefix(chapter).reduce(0, +) + 1
+        let segmentID = segments[chapter].id
+        let progress = ReadingProgress(book: original, currentAudioSeconds: 2.25)
+        progress.recordReadingPosition(
+            segmentID: segmentID, page: 0, word: 1, visibleBookWord: bookWord,
+            wordCount: counts.reduce(0, +), opening: false
+        )
+        context.insert(progress)
+        original.progress = progress
+        let locator = Annotation.locator(segmentID: segmentID, paragraphIndex: 0)
+        let mark = Annotation(cfiStart: locator, cfiEnd: locator, kind: .note, note: "Keep this")
+        context.insert(mark)
+        original.annotations.append(mark)
+        try context.save()
+
+        let backupOption = try XCTUnwrap(LibraryBookRemoval(book: original).backup)
+        let document = try await backupOption.document(for: original)
+        XCTAssertEqual(document.fileName, SyncBackup.fileName(for: original.title))
+        let exportURL = directory.appendingPathComponent(document.fileName)
+        try document.data.write(to: exportURL)
+
+        let service = AlignmentService(modelContext: context)
+        let result = try await service.importSyncBackup(from: exportURL, for: restored, input: AlignmentInput(segments: segments))
+        XCTAssertFalse(result.failed)
+        XCTAssertEqual(restored.progress?.bookWordIndex, bookWord)
+        XCTAssertEqual(restored.progress?.savedAudioSeconds, 2.25)
+        XCTAssertEqual(restored.annotations.map(\.note), ["Keep this"])
+        XCTAssertNotNil(restored.resolvedAlignmentMapURL)
+    }
+
     func testStandaloneImportPersistsExportsExactlyAndOnlyAdds() async throws {
         let book = try makeBook("a")
         let file = try fixtureURL("annotations-shared")
@@ -281,5 +345,9 @@ final class AnnotationTransferTests: XCTestCase {
 
     private func fixtureURL(_ name: String) throws -> URL {
         try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "json"))
+    }
+
+    private func demoData(_ name: String, extension fileExtension: String) throws -> Data {
+        try Data(contentsOf: XCTUnwrap(Bundle.main.url(forResource: name, withExtension: fileExtension)))
     }
 }

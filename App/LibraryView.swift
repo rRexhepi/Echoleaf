@@ -48,6 +48,11 @@ struct LibraryView: View {
     @State private var showingImporter = false
     @State private var importing = false
     @State private var importError: String?
+    @State private var removalConfirmation: LibraryBookRemoval?
+    @State private var removalExportBookID: UUID?
+    @State private var removalDocument: LibraryBackupDocument?
+    @State private var showRemovalExporter = false
+    @State private var removalExportError: String?
     @State private var showSettings = false
     @State private var showSourceGuide = false
     @AppStorage("inkandecho.lastOpenedBookID") private var lastOpenedBookID: String = ""
@@ -92,7 +97,7 @@ struct LibraryView: View {
 
     private var libraryPresentations: some View {
         let restoreTrigger = bookRestoreTrigger
-        return libraryContent
+        return withRemovalPresentation(libraryContent)
             .background(theme.canvas.ignoresSafeArea())
             .focusedSceneValue(\.libraryCommands, libraryCommands)
             .task(id: restoreTrigger) {
@@ -245,7 +250,8 @@ struct LibraryView: View {
         #if targetEnvironment(macCatalyst)
         if showingAudiobookConfirmation || showHelp { return false }
         #endif
-        return !alignment.showsProgress && hasCompletedOnboarding && !showingImporter && !showSettings && !showSourceGuide && importError == nil
+        return !alignment.showsProgress && hasCompletedOnboarding && !showingImporter && !showSettings && !showSourceGuide
+            && importError == nil && removalConfirmation == nil && removalExportBookID == nil && removalExportError == nil
     }
 
     private var libraryCommands: LibraryCommands {
@@ -647,7 +653,7 @@ struct LibraryView: View {
         }
         #endif
         Button(role: .destructive) {
-            deleteBook(book)
+            removalConfirmation = LibraryBookRemoval(book: book)
         } label: {
             Label("Remove from Library", systemImage: "trash")
         }
@@ -820,6 +826,90 @@ struct LibraryView: View {
         }
     }
     #endif
+
+    private func withRemovalPresentation<Content: View>(_ content: Content) -> some View {
+        let preparing = removalExportBookID != nil && removalDocument == nil
+        return content
+            .allowsHitTesting(!preparing)
+            .overlay {
+                if preparing {
+                    ProgressView("Preparing export…")
+                        .padding(24)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                }
+            }
+            .alert("Remove from Library?", isPresented: Binding(
+                get: { removalConfirmation != nil },
+                set: { if !$0 { removalConfirmation = nil } }
+            ), presenting: removalConfirmation) { request in
+                Button("Remove", role: .destructive) {
+                    if let book = modelContext.book(withID: request.bookID) { deleteBook(book) }
+                }
+                if let backup = request.backup {
+                    Button(backup.buttonTitle) { exportBeforeRemoving(request.bookID, backup: backup) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { request in
+                if request.didExport {
+                    Text("Export saved. Remove “\(request.title)” from your library?")
+                } else {
+                    Text("“\(request.title)” will be removed from this device.")
+                }
+            }
+            .fileExporter(
+                isPresented: $showRemovalExporter,
+                document: removalDocument,
+                contentTypes: [.json],
+                defaultFilename: removalDocument?.fileName
+            ) { @Sendable result in
+                Task { @MainActor in finishRemovalExport(result) }
+            } onCancellation: { @Sendable in
+                Task { @MainActor in finishRemovalExport(nil) }
+            }
+            .alert("Export failed", isPresented: Binding(
+                get: { removalExportError != nil },
+                set: { if !$0 { removalExportError = nil } }
+            )) {
+                Button("OK", role: .cancel) { removalExportError = nil }
+            } message: {
+                Text(removalExportError ?? "")
+            }
+    }
+
+    private func exportBeforeRemoving(_ bookID: UUID, backup: LibraryBookRemoval.Backup) {
+        guard removalExportBookID == nil, let book = modelContext.book(withID: bookID) else { return }
+        guard alignment.beginBookFileOperation(for: bookID) else {
+            removalExportError = "Wait for this book’s current audio or sync operation to finish."
+            return
+        }
+        removalExportBookID = bookID
+        if audio.loadedBookID == bookID { audio.checkpointPlayingProgress() }
+        Task { @MainActor in
+            defer { alignment.endBookFileOperation(for: bookID) }
+            do {
+                removalDocument = try await backup.document(for: book)
+                showRemovalExporter = true
+            } catch {
+                finishRemovalExport(.failure(error))
+            }
+        }
+    }
+
+    private func finishRemovalExport(_ result: Result<URL, any Error>?) {
+        let bookID = removalExportBookID
+        removalExportBookID = nil
+        removalDocument = nil
+        switch result {
+        case .success:
+            if let bookID, let book = modelContext.book(withID: bookID) {
+                removalConfirmation = LibraryBookRemoval(book: book, didExport: true)
+            }
+        case .failure(let error):
+            removalExportError = error.localizedDescription
+        case nil:
+            break
+        }
+    }
 
     private func deleteBook(_ book: Book) {
         let bookID = book.id
