@@ -1289,9 +1289,11 @@ struct ReaderPageScrollAction: ViewModifier {
 }
 
 /// A margin beside a clipped spread that turns the page on a tap or a
-/// sideways drag. Hidden from accessibility: as a labelled button its
-/// frame stayed the whole page after a rotation (its layout did not), a
-/// page-sized "Next Page" over the text for Switch Control and XCUITest.
+/// sideways drag. It carries no accessibility modifier, which leaves no
+/// element at all: hidden, SwiftUI still exposed an unlabelled element
+/// there, and as a labelled button its frame stayed the whole page after a
+/// rotation (its layout did not). Assistive technologies turn pages by the
+/// page's scroll action.
 struct ReaderSpreadTurnStrip: View {
     let forward: Bool
     let turn: (_ forward: Bool) -> Void
@@ -1311,7 +1313,6 @@ struct ReaderSpreadTurnStrip: View {
                     turn(translation.width < 0)
                 }
             })
-            .accessibilityHidden(true)
     }
 }
 

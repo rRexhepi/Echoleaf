@@ -314,6 +314,21 @@ final class ReaderLayoutTests: XCTestCase {
         }
     }
 
+    /// The turn strips beside a clipped spread leave no accessibility element
+    /// (an unlabelled stop for Voice Control): pages turn by the page's
+    /// scroll action.
+    func testDuoSpreadTurnStripsLeaveNoAccessibilityElement() throws {
+        defer { app.terminate() }
+        let readingPage = try launchDuoSpread()
+        let page = readingPage.frame
+        let strips = readingPage.descendants(matching: .any).allElementsBoundByIndex.map { ($0.label, $0.frame) }
+            .filter { label, frame in
+                label.isEmpty && frame.height >= page.height - 2 && frame.width < page.width / 6
+                    && (frame.minX <= page.minX + 1 || frame.maxX >= page.maxX - 1)
+            }
+        XCTAssertTrue(strips.isEmpty, "Unlabelled elements at the page's edge: \(strips.map(\.1))")
+    }
+
     /// C15: the spine ribbon shows exactly while the spread has a bookmark.
     func testDuoSpineRibbonMarksTheSpreadsBookmark() throws {
         defer { app.terminate() }
