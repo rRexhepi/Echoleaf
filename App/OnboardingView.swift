@@ -278,27 +278,13 @@ struct OnboardingView: View {
     private var footerButtons: some View {
         HStack(spacing: 8) {
             if page < totalPages - 1, let close = mode.closeReplay {
-                Button("Close", action: close)
+                secondaryFooterButton("Close", action: close)
                     .keyboardShortcut(.cancelAction)
-                    .tint(theme.accent)
-                    .frame(minHeight: 44)
             }
             if page > 0 {
-                Button {
+                secondaryFooterButton("Back") {
                     withAnimation { page -= 1 }
-                } label: {
-                    Text("Back")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(theme.inkSoft)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(theme.canvasCool)
-                        .overlay(Capsule().stroke(theme.hairline, lineWidth: 1))
-                        .clipShape(Capsule())
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
             }
             Button {
                 if page < totalPages - 1 {
@@ -318,7 +304,24 @@ struct OnboardingView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .keyboardShortcut(page == totalPages - 1 && mode.closeReplay != nil ? .cancelAction : nil)
         }
+    }
+
+    private func secondaryFooterButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(theme.inkSoft)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(theme.canvasCool)
+                .overlay(Capsule().stroke(theme.hairline, lineWidth: 1))
+                .clipShape(Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 #endif
