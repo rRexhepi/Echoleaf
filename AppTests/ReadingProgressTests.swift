@@ -712,6 +712,18 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(shown.content.version, contentVersion(2))
     }
 
+    func testSizeTransitionEndingAfterDismantleChangesNothing() {
+        var index = 3
+        let pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))
+        let coordinator = pager.makeCoordinator()
+        let controller = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal)
+        let page = testPage(1)
+        controller.setViewControllers([page], direction: .forward, animated: false)
+        PageCurlReaderContainer.dismantleUIViewController(controller, coordinator: coordinator)
+        coordinator.sizeTransitionEnded(on: controller)
+        XCTAssertTrue(controller.viewControllers?.first === page)
+    }
+
     private func contentVersion(_ revision: Int) -> ReaderCurlContentVersion {
         ReaderCurlContentVersion(
             identity: ReaderCurlIdentity(

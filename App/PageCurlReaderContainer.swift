@@ -316,6 +316,7 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         /// left the page blank (or built for the old layout) until the next
         /// turn. Apply the latest pages again once a size transition ends.
         func sizeTransitionEnded(on controller: UIPageViewController) {
+            guard isActive else { return }
             parent.reconcile(controller, coordinator: self)
         }
 
