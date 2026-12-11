@@ -30,14 +30,20 @@ final class ReaderRotationTests: XCTestCase {
         try rotateThroughReader(duoPose: "book")
     }
 
+    /// The same, opened in portrait and rotated into the spread.
+    func testInjectedDuoSinglePageRotatesIntoTheSpread() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        try rotateThroughReader(duoPose: "book", launch: .portrait)
+    }
+
     /// iPhone: the single-page curl, launched in landscape.
     func testPhoneCurlSurvivesRotationDuringAndAfterTheFirstLoad() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         try rotateThroughReader(duoPose: nil)
     }
 
-    private func rotateThroughReader(duoPose: String?) throws {
-        XCUIDevice.shared.orientation = .landscapeLeft
+    private func rotateThroughReader(duoPose: String?, launch: UIDeviceOrientation = .landscapeLeft) throws {
+        XCUIDevice.shared.orientation = launch
         app.launchArguments = [
             "-inkandecho.reader.theme", "paper",
             "-inkandecho.paginated", "YES",
@@ -63,16 +69,22 @@ final class ReaderRotationTests: XCTestCase {
             demo.tap()
         }
         // Rotate while the first page is still being measured.
-        XCUIDevice.shared.orientation = .portrait
-        XCUIDevice.shared.orientation = .landscapeLeft
+        let other: UIDeviceOrientation = launch == .portrait ? .landscapeLeft : .portrait
+        XCUIDevice.shared.orientation = other
+        XCUIDevice.shared.orientation = launch
         let readingPage = app.otherElements["Reading page"]
         XCTAssertTrue(readingPage.waitForExistence(timeout: 10))
         assertRunning("after rotating during the first load")
-        // Then rotate an open, settled spread both ways, twice.
-        for orientation in [UIDeviceOrientation.portrait, .landscapeRight, .portrait, .landscapeLeft] {
+        // Read from the chapter's text, not the cover, then rotate an open,
+        // settled page both ways, twice: text shows at the same place.
+        openChapter()
+        let place = readingPercent()
+        for orientation in [other, .landscapeRight, other, launch] {
             XCUIDevice.shared.orientation = orientation
             Thread.sleep(forTimeInterval: 1.5)
             assertRunning("after rotating to \(orientation.rawValue)")
+            assertShowsText(readingPage, "after rotating to \(orientation.rawValue)")
+            XCTAssertEqual(readingPercent(), place, accuracy: 3, "The reading place moved after rotating to \(orientation.rawValue)")
         }
         // A page turn right after a rotation.
         XCUIDevice.shared.orientation = .portrait
@@ -81,6 +93,37 @@ final class ReaderRotationTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5)
         assertRunning("after turning while rotating")
         XCTAssertTrue(readingPage.waitForExistence(timeout: 5))
+    }
+
+    /// The reader's controls show on open; the chapter list is in Contents.
+    private func openChapter() {
+        let contents = app.buttons["Contents"]
+        if !contents.waitForExistence(timeout: 3) {
+            app.otherElements["Reading page"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(contents.waitForExistence(timeout: 5))
+        contents.tap()
+        let chapter = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reader.chapter.'"))
+        XCTAssertTrue(chapter.firstMatch.waitForExistence(timeout: 5))
+        chapter.element(boundBy: chapter.count - 1).tap()
+        // On iPad the contents are a sidebar that stays open after a jump.
+        if chapter.firstMatch.exists, contents.exists { contents.tap() }
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+    }
+
+    /// A blank page after a rotation holds no visible text.
+    private func assertShowsText(_ readingPage: XCUIElement, _ moment: String) {
+        let visible = readingPage.textViews.allElementsBoundByIndex.contains { row in
+            row.isHittable && !((row.value as? String) ?? "").isEmpty
+        }
+        XCTAssertTrue(visible, "The page shows no text \(moment)")
+    }
+
+    private func readingPercent() -> Double {
+        let label = app.buttons["reader.progress"].label
+        let digits = label.split(separator: " ").last { $0.hasSuffix("%") }?.dropLast() ?? "0"
+        return Double(digits) ?? 0
     }
 
     private func assertRunning(_ moment: String) {
