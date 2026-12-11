@@ -820,6 +820,12 @@ extension _ReaderScreenScroll on _ReaderScreenState {
             viewportHeight: column.viewportHeight,
           );
 
+    // Keep the render boxes from _ReaderPageLayout to the scroll Viewport
+    // pass-through so ReaderPageSlotConstraints carries scrollRevision to the
+    // viewport before the header lays out in the same frame.
+    // In reader_page_bookmarks_test.dart, see "scroll updates the button when a
+    // new paragraph starts in view" and "a note crossing the viewport top does
+    // not count as its paragraph".
     return ColoredBox(
       color: palette.background,
       child: Listener(
