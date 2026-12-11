@@ -11,6 +11,7 @@ import 'dart:ui'
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show SemanticsNode;
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart' as ja;
@@ -872,8 +873,17 @@ void main() {
 
         await _pumpAudioReader(tester, player, size: size);
         expectSpokenStops();
-        tester.semantics.tap(find.semantics.byLabel('Reading area'));
+        final readingArea = find.semantics.byLabel('Reading area');
+        expect(
+          readingArea.evaluate().single.hintOverrides?.onTapHint,
+          'show controls',
+        );
+        tester.semantics.tap(readingArea);
         await tester.pump();
+        expect(
+          readingArea.evaluate().single.hintOverrides?.onTapHint,
+          'hide controls',
+        );
         final traversal = expectSpokenStops();
         final aaIndex = traversal.indexWhere(
           (node) => node.label == 'Reading settings',
@@ -932,7 +942,7 @@ void main() {
         lessThan(tester.getTopLeft(find.byType(CurlPageView)).dy),
       );
       final pageText = find.semantics
-          .byValue(RegExp('^Every afternoon'))
+          .byLabel(RegExp('^Every afternoon'))
           .evaluate()
           .single;
       expect(
@@ -943,6 +953,43 @@ void main() {
           pageText,
         ]),
       );
+    });
+
+    testWidgets('each paragraph is one traversal stop with its custom actions', (
+      tester,
+    ) async {
+      await _pumpAudioReader(tester, player);
+      final paragraphs = _makeBook().segments.first.text.split('\n\n');
+      final actionIds = {
+        for (final label in [
+          'Play from here',
+          'Highlight',
+          'Add note',
+          'Copy',
+          'Bookmark',
+          'Paragraph actions',
+        ])
+          CustomSemanticsAction.getIdentifier(
+            CustomSemanticsAction(label: label),
+          ),
+      };
+      final paragraphStops = tester.semantics
+          .simulatedAccessibilityTraversal()
+          .where((node) {
+            final ids = node.getSemanticsData().customSemanticsActionIds;
+            return (ids?.any(actionIds.contains) ?? false) ||
+                paragraphs.contains(node.label.trim()) ||
+                paragraphs.contains(node.value.trim());
+          });
+
+      expect(paragraphStops.map((node) => node.label), orderedEquals(paragraphs));
+      for (final node in paragraphStops) {
+        expect(node.value, isEmpty, reason: 'Avoid speaking the text twice.');
+        expect(
+          node.getSemanticsData().customSemanticsActionIds,
+          unorderedEquals(actionIds),
+        );
+      }
     });
   });
 

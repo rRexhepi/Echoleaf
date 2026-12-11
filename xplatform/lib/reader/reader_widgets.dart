@@ -1861,6 +1861,40 @@ class _ParagraphRowState extends State<_ParagraphRow> {
       );
     }
 
+    void openParagraphMenu() =>
+        unawaited(_openWholeParagraphMenu(_rowCenterGlobalPosition()));
+
+    // Speak the source text once, with the actions on the same stop.
+    // SelectableText still handles pointer and keyboard selection.
+    paragraphText = Semantics(
+      container: true,
+      label: widget.text,
+      excludeSemantics: true,
+      onTap: widget.onTap == null ? null : _handleParagraphTap,
+      onLongPress: openParagraphMenu,
+      customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
+        const CustomSemanticsAction(label: 'Play from here'): () =>
+            _triggerDirectAction(
+              widget.hasAlignment
+                  ? const _ParaAction.play()
+                  : const _ParaAction.playNeedsAlign(),
+            ),
+        const CustomSemanticsAction(label: 'Highlight'): () =>
+            _triggerDirectAction(
+              _ParaAction.highlight(widget.defaultHighlightColor),
+            ),
+        const CustomSemanticsAction(label: 'Add note'): () =>
+            _triggerDirectAction(const _ParaAction.note()),
+        const CustomSemanticsAction(label: 'Copy'): () =>
+            _triggerDirectAction(const _ParaAction.copy()),
+        const CustomSemanticsAction(label: 'Bookmark'): () =>
+            _triggerDirectAction(const _ParaAction.bookmark()),
+        const CustomSemanticsAction(label: 'Paragraph actions'):
+            openParagraphMenu,
+      },
+      child: paragraphText,
+    );
+
     // Full-width content column — zero reserved width for a paragraph action
     // button. On desktop (Windows/Linux/macOS), a subtle floating `⋯` button
     // sits in the trailing margin outside the text measure (gutter side on the
@@ -1902,6 +1936,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
       onPointerDown: _handlePointerDown,
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
+        excludeFromSemantics: true,
         onLongPressStart: (d) =>
             unawaited(_openWholeParagraphMenu(d.globalPosition)),
         onSecondaryTapUp: isDesktop ? _handleSecondaryTapUp : null,
@@ -1992,7 +2027,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
         actions: <Type, Action<Intent>>{
           _OpenParagraphMenuIntent: CallbackAction<_OpenParagraphMenuIntent>(
             onInvoke: (_) {
-              unawaited(_openWholeParagraphMenu(_rowCenterGlobalPosition()));
+              openParagraphMenu();
               return null;
             },
           ),
@@ -2001,30 +2036,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
             onDismiss: () => _activeOverlayDismiss?.call(),
           ),
         },
-        child: Semantics(
-          label: 'Paragraph actions',
-          customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
-            const CustomSemanticsAction(label: 'Play from here'): () =>
-                _triggerDirectAction(
-                  widget.hasAlignment
-                      ? const _ParaAction.play()
-                      : const _ParaAction.playNeedsAlign(),
-                ),
-            const CustomSemanticsAction(label: 'Highlight'): () =>
-                _triggerDirectAction(
-                  _ParaAction.highlight(widget.defaultHighlightColor),
-                ),
-            const CustomSemanticsAction(label: 'Add note'): () =>
-                _triggerDirectAction(const _ParaAction.note()),
-            const CustomSemanticsAction(label: 'Copy'): () =>
-                _triggerDirectAction(const _ParaAction.copy()),
-            const CustomSemanticsAction(label: 'Bookmark'): () =>
-                _triggerDirectAction(const _ParaAction.bookmark()),
-            const CustomSemanticsAction(label: 'Paragraph actions'): () =>
-                unawaited(_openWholeParagraphMenu(_rowCenterGlobalPosition())),
-          },
-          child: rowContent,
-        ),
+        child: rowContent,
       ),
     );
 

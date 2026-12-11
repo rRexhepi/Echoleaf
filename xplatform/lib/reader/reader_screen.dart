@@ -4135,6 +4135,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               );
         return Semantics(
           label: 'Reading area',
+          onTapHint: _chromeShown ? 'hide controls' : 'show controls',
           child: ColoredBox(
             color: palette.background,
             child: readingBody,
