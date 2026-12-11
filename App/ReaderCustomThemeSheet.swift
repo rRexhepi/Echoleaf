@@ -238,16 +238,13 @@ struct ReaderCustomThemeSheet: View {
                 Text("Finish")
                 // Buttons rather than a segmented Picker, whose segments
                 // read only their titles to VoiceOver.
-                HStack(spacing: 2) {
+                HStack(spacing: 0) {
                     ForEach(ReaderBookmarkStyle.Finish.allCases) { finish in
                         finishOption(finish)
                     }
                 }
-                .padding(.horizontal, 2)
-                // The track hugs the 32 pt segments; each button's tap area is 44 pt tall.
-                .background {
-                    RoundedRectangle(cornerRadius: 9).fill(palette.line).padding(.vertical, 4)
-                }
+                // Every segment as tall as the tallest, at any text size.
+                .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .contain)
         }
@@ -255,14 +252,26 @@ struct ReaderCustomThemeSheet: View {
 
     private func finishOption(_ finish: ReaderBookmarkStyle.Finish) -> some View {
         let selected = draft.bookmarkFinish == finish
+        let first = finish == ReaderBookmarkStyle.Finish.allCases.first
+        let last = finish == ReaderBookmarkStyle.Finish.allCases.last
         return Button {
             draft.bookmarkFinish = finish
         } label: {
+            // Each segment carries its piece of the track, 2 pt around the
+            // pill, so the track grows with the text. The tap area is at
+            // least 44 pt tall either way.
             Text(finish.title)
                 .font(.subheadline.weight(selected ? .semibold : .regular))
                 .foregroundStyle(selected ? palette.ink : palette.muted)
-                .frame(maxWidth: .infinity, minHeight: 32)
+                .frame(maxWidth: .infinity, minHeight: 32, maxHeight: .infinity)
                 .background(selected ? palette.paper : .clear, in: .rect(cornerRadius: 7))
+                .padding(.vertical, 2)
+                .padding(.leading, first ? 2 : 1)
+                .padding(.trailing, last ? 2 : 1)
+                .background(palette.line, in: UnevenRoundedRectangle(
+                    topLeadingRadius: first ? 9 : 0, bottomLeadingRadius: first ? 9 : 0,
+                    bottomTrailingRadius: last ? 9 : 0, topTrailingRadius: last ? 9 : 0
+                ))
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
