@@ -784,7 +784,7 @@ class _CustomThemeEditorSheetState extends State<CustomThemeEditorSheet> {
                     palette: previewPalette,
                     onChanged: (next) => setState(() => _draft = next),
                     onPickCustom: () => _pickColor(
-                      title: 'Choose Bookmark colour',
+                      title: 'Choose Bookmark color',
                       initial: previewPalette.bookmark.color,
                       sheetPalette: previewPalette,
                       onPicked: (c) =>
@@ -1361,7 +1361,7 @@ class _StartFromChip extends StatelessWidget {
   }
 }
 
-/// The Custom theme's bookmark customizer (brief 40 C18): Shape, Colour and
+/// The Custom theme's bookmark customizer (brief 40 C18): Shape, Color and
 /// Finish. TalkBack names each choice and which one is selected.
 class _BookmarkSection extends StatelessWidget {
   final CustomReaderThemeColors draft;
@@ -1467,7 +1467,7 @@ class _BookmarkSection extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 14),
-          _label('Colour'),
+          _label('Color'),
           Wrap(
             spacing: 6,
             runSpacing: 6,
@@ -1475,7 +1475,7 @@ class _BookmarkSection extends StatelessWidget {
             children: [
               _swatch(
                 key: 'accent',
-                label: 'Match accent colour',
+                label: 'Match accent color',
                 fill: palette.accent,
                 selected: chosen == null,
                 onTap: () =>
@@ -1493,7 +1493,7 @@ class _BookmarkSection extends StatelessWidget {
               for (final swatch in ReaderBookmarkSwatch.customChoices)
                 _swatch(
                   key: CustomReaderThemeColors.formatRgbHex(swatch.color),
-                  label: '${swatch.name} colour',
+                  label: '${swatch.name} color',
                   fill: swatch.color,
                   selected:
                       chosen != null &&
@@ -1507,9 +1507,9 @@ class _BookmarkSection extends StatelessWidget {
                   'custom_theme_bookmark_color_custom',
                 ),
                 label: _isCustomColor
-                    ? 'Custom bookmark colour, '
+                    ? 'Custom bookmark color, '
                           '#${CustomReaderThemeColors.formatRgbHex(chosen!)}'
-                    : 'Custom bookmark colour',
+                    : 'Custom bookmark color',
                 selected: _isCustomColor,
                 palette: palette,
                 shape: const StadiumBorder(),
@@ -1546,7 +1546,7 @@ class _BookmarkSection extends StatelessWidget {
           if (adjusted) ...[
             const SizedBox(height: 6),
             Text(
-              'The preview adjusts the bookmark colour so it stands out on '
+              'The preview adjusts the bookmark color so it stands out on '
               'the page.',
               key: const ValueKey<String>('custom_theme_bookmark_adjusted'),
               style: TextStyle(color: palette.muted, fontSize: 12),

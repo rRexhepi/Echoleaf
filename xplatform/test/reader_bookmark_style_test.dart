@@ -240,6 +240,31 @@ void main() {
       expect(colors.page, const Color(0xFFF4EFE6));
     });
 
+    test('a suffix with the wrong number of parts keeps the colours and the '
+        'default bookmark', () {
+      for (final raw in [
+        'F4EFE6:1F1A14/leaf',
+        'F4EFE6:1F1A14/leaf/2E4A7A',
+        'F4EFE6:1F1A14/leaf/2E4A7A/gilt/extra',
+        '14243E:DEEBFA:EBC177/leaf/2E4A7A/gilt/extra',
+      ]) {
+        final colors = CustomReaderThemeColors.tryParse(raw);
+        expect(colors, isNotNull, reason: raw);
+        expect(
+          colors!.page,
+          CustomReaderThemeColors.tryParse(raw.split('/').first)!.page,
+          reason: raw,
+        );
+        expect(colors.text, isNot(colors.page));
+        expect(colors.hasDefaultBookmark, isTrue, reason: raw);
+        expect(colors.toStorageString(), raw.split('/').first, reason: raw);
+      }
+      expect(
+        CustomReaderThemeColors.tryParse('14243E:DEEBFA:EBC177/leaf')!.accent,
+        const Color(0xFFEBC177),
+      );
+    });
+
     test('settings save and load the bookmark with the custom theme', () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -369,7 +394,14 @@ void main() {
             find.bySemanticsLabel('Bookmark: Leaf, Navy, Gilt'),
             findsOneWidget,
           );
-          for (final label in ['Leaf shape', 'Navy colour', 'Gilt finish']) {
+          // Apple's labels, in the app's spelling.
+          expect(find.text('Color'), findsOneWidget);
+          expect(find.bySemanticsLabel('Match accent color'), findsOneWidget);
+          expect(
+            find.bySemanticsLabel('Custom bookmark color'),
+            findsOneWidget,
+          );
+          for (final label in ['Leaf shape', 'Navy color', 'Gilt finish']) {
             expect(
               tester.getSemantics(find.bySemanticsLabel(label)),
               matchesSemantics(
