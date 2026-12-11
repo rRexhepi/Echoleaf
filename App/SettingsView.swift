@@ -287,7 +287,7 @@ struct SettingsView: View {
 
     private var appearance: some View {
         Section {
-            Picker("Theme", selection: $appearanceChoice) {
+            Picker("App Theme", selection: $appearanceChoice) {
                 ForEach(AppAppearancePreference.allCases) { choice in
                     Text(choice.label).tag(choice)
                 }
@@ -301,11 +301,8 @@ struct SettingsView: View {
                 settingNote(animationsEnabled ? "Animates page changes." : "Changes pages instantly.")
             }
         } footer: {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Find fonts, text size and reading themes in the reader’s Aa menu.")
-                Text("Try \(ReaderTheme.sage.title) or \(ReaderTheme.midnight.title). Use \(ReaderTheme.system.title) to follow your device’s appearance, or choose \(ReaderTheme.custom.title) to make your own theme.")
-            }
-            .foregroundStyle(appTheme.secondary)
+            Text("Page colors and fonts are in Aa in the reader.")
+                .foregroundStyle(appTheme.secondary)
         }
         .appListRows(appTheme)
     }

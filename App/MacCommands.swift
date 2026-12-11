@@ -13,8 +13,11 @@ struct MacCommands: Commands {
                 .keyboardShortcut(",", modifiers: .command)
         }
 
-        CommandGroup(before: .importExport) {
+        CommandGroup(before: .newItem) {
             command("Import Book…", action: readerModalActive == true ? nil : library?.importBook)
+        }
+
+        CommandGroup(before: .importExport) {
             command("Attach Audiobook…", action: reader?.attachAudiobook)
             Divider()
             command("Export Sync Backup…", action: reader?.exportSyncBackup)
