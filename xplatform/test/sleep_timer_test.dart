@@ -1,5 +1,49 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ink_and_echo/audio/audio_player.dart';
 import 'package:ink_and_echo/audio/sleep_countdown.dart';
+import 'package:just_audio/just_audio.dart' as ja;
+
+/// A just_audio engine that only reports the states a test sends.
+class _FakeEngine extends Fake implements ja.AudioPlayer {
+  final states = StreamController<ja.PlayerState>.broadcast();
+  final _positions = StreamController<Duration>.broadcast();
+  final _durations = StreamController<Duration?>.broadcast();
+  bool _playing = false;
+  ja.ProcessingState _processing = ja.ProcessingState.idle;
+  int pauses = 0;
+
+  void emit(bool playing, ja.ProcessingState processing) {
+    _playing = playing;
+    _processing = processing;
+    states.add(ja.PlayerState(playing, processing));
+  }
+
+  @override
+  Stream<ja.PlayerState> get playerStateStream => states.stream;
+  @override
+  Stream<Duration> get positionStream => _positions.stream;
+  @override
+  Stream<Duration?> get durationStream => _durations.stream;
+  @override
+  bool get playing => _playing;
+  @override
+  ja.ProcessingState get processingState => _processing;
+  @override
+  Future<void> pause() async {
+    pauses++;
+    emit(false, _processing);
+  }
+
+  @override
+  Future<void> dispose() async {
+    // Not awaited: a broadcast close waits for listeners that are gone.
+    unawaited(states.close());
+    unawaited(_positions.close());
+    unawaited(_durations.close());
+  }
+}
 
 void main() {
   final t0 = DateTime.utc(2026, 12, 11, 22);
@@ -145,4 +189,50 @@ void main() {
       expect(driver.isActive, isFalse);
     });
   });
+
+  testWidgets(
+    'the player counts sleep only while playing and ready (brief 40 C13)',
+    (tester) async {
+      var now = t0;
+      final engine = _FakeEngine();
+      final player = InkAndEchoAudioPlayer(
+        engine: engine,
+        sleepClock: () => now,
+      );
+      Future<void> advance(Duration d) async {
+        now = now.add(d);
+        await tester.pump(d);
+      }
+
+      // Stop the 1 s ticker even when an expectation fails. The player is
+      // not awaited in dispose: its stream cancels never settle under fake
+      // async.
+      try {
+        player.setSleepTimer(const Duration(minutes: 15));
+        await advance(const Duration(minutes: 3));
+        expect(player.sleepRemaining, const Duration(minutes: 15));
+
+        engine.emit(true, ja.ProcessingState.ready);
+        await tester.pump();
+        await advance(const Duration(minutes: 5));
+        expect(player.sleepRemaining, const Duration(minutes: 10));
+
+        // Buffering is not audible: it counts as paused.
+        engine.emit(true, ja.ProcessingState.buffering);
+        await tester.pump();
+        await advance(const Duration(minutes: 4));
+        expect(player.sleepRemaining, const Duration(minutes: 10));
+
+        engine.emit(true, ja.ProcessingState.ready);
+        await tester.pump();
+        await advance(const Duration(minutes: 10));
+        expect(engine.pauses, 1);
+        expect(player.hasSleepTimer, isFalse);
+        expect(player.sleepRemaining, isNull);
+      } finally {
+        player.setSleepTimer(null);
+        unawaited(engine.dispose());
+      }
+    },
+  );
 }

@@ -61,7 +61,7 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
   // grow into the gigabytes — the AVD killed us at 5.2 GB RSS in idle
   // last time. 20 s ahead / 8 MB byte cap is plenty for sequential
   // listening; seeking re-buffers from disk anyway.
-  final ja.AudioPlayer _player = ja.AudioPlayer(
+  static ja.AudioPlayer _newEngine() => ja.AudioPlayer(
     audioLoadConfiguration: const ja.AudioLoadConfiguration(
       androidLoadControl: ja.AndroidLoadControl(
         minBufferDuration: Duration(seconds: 15),
@@ -74,6 +74,8 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
       ),
     ),
   );
+  final ja.AudioPlayer _player;
+  final DateTime Function()? _sleepClock;
   String? _currentPath;
   bool _ready = false;
   bool _disposed = false;
@@ -88,12 +90,17 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
     onChanged: () {
       if (!_disposed) notifyListeners();
     },
+    clock: _sleepClock,
   );
   StreamSubscription<Duration>? _positionSub;
   StreamSubscription<Duration?>? _durationSub;
   StreamSubscription<ja.PlayerState>? _stateSub;
 
-  InkAndEchoAudioPlayer() {
+  InkAndEchoAudioPlayer({
+    @visibleForTesting ja.AudioPlayer? engine,
+    @visibleForTesting DateTime Function()? sleepClock,
+  }) : _player = engine ?? _newEngine(),
+       _sleepClock = sleepClock {
     _stateSub = _player.playerStateStream.listen((_) {
       _sleep.playbackChanged();
       if (!_disposed) notifyListeners();
