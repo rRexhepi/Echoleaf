@@ -267,6 +267,7 @@ targets:
     sources:
       - path: WatchApp
       - path: InkAndEchoCore/Sources/InkAndEchoCore/Watch
+      - path: InkAndEchoCore/Sources/InkAndEchoCore/Audio/SleepCountdown.swift
     info:
       path: WatchApp/Info.plist
       properties:
