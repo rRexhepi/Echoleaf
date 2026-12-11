@@ -2243,8 +2243,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       );
   }
 
-  /// Duration failures in a row for the sync backup actions (C13).
-  int _durationFailures = 0;
+  /// Duration failures in a row, per sync backup action (C13).
+  final Map<String, int> _durationFailures = {};
 
   Future<void> _performAudioAction(
     String failure,
@@ -2258,12 +2258,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
     setState(() => _audioOperationInProgress = true);
     try {
       await action();
-      if (retry != null) _durationFailures = 0;
+      if (retry != null) _durationFailures.remove(failure);
     } on AudioDurationUnavailableException catch (error) {
       // The first failure says to try again; a second says where to look.
-      _durationFailures++;
+      final failures = _durationFailures.update(
+        failure,
+        (count) => count + 1,
+        ifAbsent: () => 1,
+      );
       _showAudioMessage(
-        _durationFailures < 2
+        failures < 2
             ? error.message
             : 'Audiobook duration is still not available. Check the audio '
                   'file and the audio output.',
