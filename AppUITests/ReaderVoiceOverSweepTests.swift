@@ -138,7 +138,8 @@ final class ReaderVoiceOverSweepTests: XCTestCase {
         let stops = try swipeOrder(voiceOver) { $0.contains("min left in chapter") && $0.contains("Button") }
         let order = stops.enumerated().map { "\($0.offset): \($0.element)" }.joined(separator: "\n")
         print("VoiceOver \(player), \(readerWindow.frame)\n\(order)")
-        XCTAssertFalse(stops.contains(where: \.isEmpty), "Silent VoiceOver stop:\n\(order)")
+        // A stop that only offers actions says nothing about what it is.
+        XCTAssertFalse(stops.contains { $0.isEmpty || $0 == "Actions available" }, "Silent VoiceOver stop:\n\(order)")
 
         func index(of prefix: String) throws -> Int {
             let matches = stops.indices.filter { stops[$0].hasPrefix(prefix) }

@@ -576,7 +576,9 @@ extension ReaderView {
 
     @ViewBuilder
     private func spreadTurnStrip(_ strip: CGRect, forward: Bool) -> some View {
-        if !strip.isEmpty {
+        // VoiceOver still stopped on the strip, hidden or not, as an
+        // unlabelled "Actions available"; it turns pages its own way.
+        if !strip.isEmpty && !voiceOverEnabled {
             // The inset sits below the rail and outside UIKit's live curl.
             Color.clear
                 .contentShape(Rectangle())
