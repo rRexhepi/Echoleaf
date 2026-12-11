@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import XCTest
 @testable import InkAndEcho
@@ -63,5 +64,34 @@ final class ReaderCoveredTextTests: XCTestCase {
         XCTAssertEqual(ReaderCoveredRow.coverage(of: CGRect(x: 0, y: 500, width: 300, height: 80), coveredFrom: 500), .hidden)
         XCTAssertEqual(ReaderCoveredRow.coverage(of: CGRect(x: 0, y: 560, width: 300, height: 80), coveredFrom: 500), .hidden)
         XCTAssertNil(ReaderCoveredRow.coverage(of: CGRect(x: 0, y: 560, width: 300, height: 80), coveredFrom: 500).partialHeight)
+    }
+
+    /// A byline closes its paragraph: when the player covers part of the
+    /// paragraph, VoiceOver skips the byline too.
+    func testACoveredParagraphsBylineLeavesVoiceOver() throws {
+        #if !targetEnvironment(macCatalyst)
+        // Without a running assistive client, iOS builds none of SwiftUI's
+        // accessibility nodes for a hosted view; the Mac builds them.
+        throw XCTSkip("Runs on Mac Catalyst")
+        #endif
+        func labels(coveredAbove height: CGFloat?) -> [String] {
+            let host = UIHostingController(rootView: Text("Oscar Wilde")
+                .modifier(ReaderCoveredByline())
+                .environment(\.readerAccessibleHeight, height))
+            host.view.frame = CGRect(x: 0, y: 0, width: 320, height: 120)
+            host.view.layoutIfNeeded()
+            return Self.accessibilityLabels(in: host.view)
+        }
+        XCTAssertTrue(labels(coveredAbove: nil).contains("Oscar Wilde"))
+        XCTAssertFalse(labels(coveredAbove: 40).contains("Oscar Wilde"))
+    }
+
+    private static func accessibilityLabels(in object: NSObject) -> [String] {
+        if object.isAccessibilityElement { return [object.accessibilityLabel ?? ""] }
+        let count = object.accessibilityElementCount()
+        var children = (object.accessibilityElements as? [NSObject]) ?? (0..<(count == NSNotFound ? 0 : max(0, count)))
+            .compactMap { object.accessibilityElement(at: $0) as? NSObject }
+        if children.isEmpty, let view = object as? UIView { children = view.subviews }
+        return children.flatMap { accessibilityLabels(in: $0) }
     }
 }
