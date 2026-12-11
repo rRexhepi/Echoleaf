@@ -240,6 +240,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: "6.0"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/InkAndEcho.app/InkAndEcho"
+        "TEST_HOST[sdk=macosx*]": "$(BUILT_PRODUCTS_DIR)/Echoleaf.app/Contents/MacOS/InkAndEcho"
 
   InkAndEchoiOSUITests:
     type: bundle.ui-testing

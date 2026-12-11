@@ -312,14 +312,12 @@ public final class AudioEngine {
             audioFile = try? AVAudioFile(forReading: url)
         }
         guard audioFile != nil else {
-            // Reopen failed: drop to a clean unloaded state AND clear the
-            // lock-screen tile. `nowPlayingInfo` is only ever written, never
-            // cleared, so leaving it would keep a controllable-looking but
-            // dead tile pointing at the old book.
+            // Reopen failed: drop to a clean unloaded state and clear the
+            // lock-screen tile for the old book.
             currentTime = 0
             duration = 0
             state = .idle
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            clearNowPlayingPlayback()
             return
         }
 
@@ -475,13 +473,33 @@ public final class AudioEngine {
     /// Called on every play/pause/seek/rate/load/EOF transition — NOT per
     /// display tick; the system extrapolates elapsed time from the rate.
     private func updateNowPlayingPlayback() {
-        guard !nowPlayingBase.isEmpty else { return }
-        var info = nowPlayingBase
-        info[MPMediaItemPropertyPlaybackDuration] = duration
-        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
-        info[MPNowPlayingInfoPropertyPlaybackRate] = state == .playing ? Double(rate) : 0.0
-        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = Double(rate)
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        if !nowPlayingBase.isEmpty {
+            var info = nowPlayingBase
+            info[MPMediaItemPropertyPlaybackDuration] = duration
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+            info[MPNowPlayingInfoPropertyPlaybackRate] = state == .playing ? Double(rate) : 0.0
+            info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = Double(rate)
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        }
+        #if targetEnvironment(macCatalyst)
+        let playbackState: MPNowPlayingPlaybackState = switch state {
+        case .playing: .playing
+        case .ready, .paused: .paused
+        case .idle, .loading, .error: .stopped
+        }
+        MPNowPlayingInfoCenter.default().playbackState = playbackState
+        #endif
+    }
+
+    private func clearNowPlayingPlayback() {
+        nowPlayingBase = [:]
+        #if os(iOS) || targetEnvironment(macCatalyst)
+        let center = MPNowPlayingInfoCenter.default()
+        center.nowPlayingInfo = nil
+        #if targetEnvironment(macCatalyst)
+        center.playbackState = .stopped
+        #endif
+        #endif
     }
 
     public func load(url: URL) throws {
@@ -556,9 +574,9 @@ public final class AudioEngine {
         guard state == .playing else { return }
         snapshotPosition()
         player.pause()
-        // Pausing the node alone leaves the hardware rendering silence. iOS
-        // uses the audio session to determine the system play/pause state.
-        // Restarting this graph preserves the player's queued audio.
+        // Pausing the node alone leaves the hardware rendering silence.
+        // Pause the graph so rendering stops while the session stays active.
+        // Restarting the graph preserves the player's queued audio.
         engine.pause()
         // Restore AFTER the player is paused, so a fade's final quiet level
         // never pops back to full volume audibly.
@@ -621,10 +639,7 @@ public final class AudioEngine {
         baselineSampleTime = 0
         pauseWallClock = nil
         state = .idle
-        #if os(iOS) || targetEnvironment(macCatalyst)
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        #endif
-        nowPlayingBase = [:]
+        clearNowPlayingPlayback()
     }
 
     public func seek(to time: TimeInterval) {
