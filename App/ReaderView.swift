@@ -23,6 +23,7 @@ struct ReaderView: View {
     #if targetEnvironment(macCatalyst)
     @Environment(MacAudiobookHandoff.self) private var audiobookHandoff: MacAudiobookHandoff?
     @State private var finishedLoadingBookID: UUID?
+    @State private var opensTypographyWhenAnchorIsReady = false
     #endif
 
     @State var segments: [TextSegment] = []
@@ -650,6 +651,13 @@ struct ReaderView: View {
                     .presentationCompactAdaptation(.popover)
                     .onDisappear(perform: returnTypographyFocus)
             }
+            #if targetEnvironment(macCatalyst)
+            .onGeometryChange(for: Bool.self) { $0.size.width > 0 && $0.size.height > 0 } action: { anchorIsReady in
+                guard anchorIsReady, opensTypographyWhenAnchorIsReady else { return }
+                opensTypographyWhenAnchorIsReady = false
+                if !readerPresentationActive { openTypography() }
+            }
+            #endif
     }
 
     private func openTypography() {
@@ -681,6 +689,16 @@ struct ReaderView: View {
     }
 
     #if targetEnvironment(macCatalyst)
+    private func openTypographyFromMenu() {
+        if iosChromeHidden {
+            // In immersive mode SwiftUI needs to lay out the newly inserted popover anchor.
+            opensTypographyWhenAnchorIsReady = true
+            iosChromeHidden = false
+        } else if !opensTypographyWhenAnchorIsReady {
+            openTypography()
+        }
+    }
+
     private var readerCommands: ReaderCommands {
         var commands = ReaderCommands(title: book.title, isPlaying: audioIsThisBook && engine.state == .playing)
         guard !readerPresentationActive else { return commands }
@@ -698,7 +716,7 @@ struct ReaderView: View {
         if hasText {
             commands.goToChapter = { showChapterPicker = true }
             commands.cyclePageTurn = switchPageTurnMode
-            commands.openTypography = openTypography
+            commands.openTypography = openTypographyFromMenu
             commands.toggleControls = toggleReaderChrome
             if readerPreferences.size < 32 {
                 commands.increaseTextSize = { readerPreferences.size += 1 }
