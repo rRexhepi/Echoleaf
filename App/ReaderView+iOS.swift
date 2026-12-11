@@ -173,22 +173,10 @@ extension ReaderView {
                     canExpandRail: layout.canExpandRail,
                     spine: layout.spine,
                     adaptiveSinglePage: readerUsesAdaptivePager && layout.leaves == nil,
-                    optionsMaxHeight: layout.seated ? max(44, layout.deck.height - readerTitleBarHeight - 28) : 400
+                    popoverMaxHeight: layout.seated ? max(44, layout.deck.height - readerTitleBarHeight - 28) : nil
                 )
                 .readerFrame(in: layout.title)
                 .accessibilitySortPriority(1)
-            }
-            if readerUsesRail {
-                let side = layout.spine?.right.width ?? layout.title.width
-                typographyPopoverAnchor(
-                    maxHeight: layout.seated ? max(44, layout.deck.height - readerTitleBarHeight - 28) : nil,
-                    maxWidth: layout.spine.map { max(44, $0.right.width - 24) }
-                )
-                .frame(width: readerToolbarButtonSize, height: readerToolbarButtonSize)
-                .position(
-                    x: layout.title.maxX - min(side / 2, readerTitleBarInset + 2.5 * readerToolbarButtonSize),
-                    y: layout.title.midY
-                )
             }
             readerProgressFooter
                 .readerFrame(in: layout.footer)
@@ -263,6 +251,8 @@ extension ReaderView {
         #endif
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Reading page")
+        // In immersive mode the page precedes the player below it.
+        .accessibilitySortPriority(iosChromeHidden ? 1 : 0)
         .accessibilityAction(named: Text(iosChromeHidden ? "Show reader controls" : "Hide reader controls")) {
             toggleReaderChrome()
         }
@@ -670,7 +660,7 @@ extension ReaderView {
     #endif
 
     private func readerTitleBar(
-        canExpandRail: Bool, spine: ReaderLeaves?, adaptiveSinglePage: Bool, optionsMaxHeight: CGFloat
+        canExpandRail: Bool, spine: ReaderLeaves?, adaptiveSinglePage: Bool, popoverMaxHeight: CGFloat?
     ) -> some View {
         let gap = spine.map { $0.right.minX - $0.left.maxX } ?? 0
         return HStack(spacing: gap) {
@@ -694,8 +684,8 @@ extension ReaderView {
                     readerBookmarkButton(page)
                 }
                 readerTitleActions(
-                    canExpandRail: canExpandRail, optionsMaxHeight: optionsMaxHeight,
-                    optionsMaxWidth: spine.map { max(44, $0.right.width - 24) } ?? 280
+                    canExpandRail: canExpandRail, popoverMaxHeight: popoverMaxHeight,
+                    popoverMaxWidth: spine.map { max(44, $0.right.width - 24) }
                 )
             }
             .padding(.trailing, readerTitleBarInset)
@@ -721,9 +711,12 @@ extension ReaderView {
     }
 
     @ViewBuilder
-    private func readerTitleActions(canExpandRail: Bool, optionsMaxHeight: CGFloat, optionsMaxWidth: CGFloat) -> some View {
-            typographyButton
-                .buttonStyle(ReaderTypographyToolbarStyle(palette: readerPalette, size: readerToolbarButtonSize))
+    private func readerTitleActions(canExpandRail: Bool, popoverMaxHeight: CGFloat?, popoverMaxWidth: CGFloat?) -> some View {
+            typographyPopover(
+                on: typographyButton
+                    .buttonStyle(ReaderTypographyToolbarStyle(palette: readerPalette, size: readerToolbarButtonSize)),
+                maxHeight: popoverMaxHeight, maxWidth: popoverMaxWidth
+            )
             readerIconButton("list.bullet", label: "Contents", size: readerToolbarButtonSize) {
                 if canExpandRail { iosSidebarVisible.toggle() }
                 else { iosShowChapterSheet = true }
@@ -748,7 +741,7 @@ extension ReaderView {
                             readerOptionsHeight = $0
                         }
                     }
-                    .frame(width: min(280, optionsMaxWidth), height: min(readerOptionsHeight, optionsMaxHeight))
+                    .frame(width: min(280, popoverMaxWidth ?? 280), height: min(readerOptionsHeight, popoverMaxHeight ?? 400))
                     .background(readerPalette.paper)
                     .presentationBackground(readerPalette.paper)
                     .presentationCompactAdaptation(.popover)

@@ -628,10 +628,9 @@ struct ReaderView: View {
         .help("Reading settings")
     }
 
-    func typographyPopoverAnchor(maxHeight: CGFloat? = nil, maxWidth: CGFloat? = nil) -> some View {
-        Color.clear
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+    // A separate transparent popover anchor creates a silent VoiceOver stop.
+    func typographyPopover(on button: some View, maxHeight: CGFloat?, maxWidth: CGFloat?) -> some View {
+        button
             .popover(isPresented: typographyBinding(forPopover: true), arrowEdge: .top) {
                 let preferredHeight: CGFloat = dynamicTypeSize.isAccessibilitySize ? 580 : 374
                 let height = min(preferredHeight, maxHeight ?? preferredHeight)
