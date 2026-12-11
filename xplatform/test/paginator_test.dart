@@ -455,6 +455,157 @@ void main() {
       expect(pagesShort.single.paragraphs, [p0, shortP1]);
     });
 
+    group('fold spread leaves (brief 40 C17b)', () {
+      // Width 100 holds 10 characters: two 4-letter words a line, 20 px.
+      String lines(int n, String letter) =>
+          [for (var i = 0; i < 2 * n; i++) letter * 4].join(' ');
+
+      List<ReaderPage> paginate(
+        List<String> paragraphs, {
+        double available = 100,
+        double? firstPage,
+        double spacing = 0,
+        bool oneLineHeads = false,
+        bool keepLastLines = false,
+        double maxGapStretch = 0,
+      }) =>
+          paginateByMeasuredHeight(
+            paragraphs: paragraphs,
+            geometry: MeasuredPageGeometry(
+              firstRowWidth: 100,
+              bodyRowWidth: 100,
+              availableHeight: available,
+              firstPageAvailableHeight: firstPage,
+              paragraphSpacing: spacing,
+              oneLineHeads: oneLineHeads,
+              keepLastLines: keepLastLines,
+              maxGapStretch: maxGapStretch,
+            ),
+            lineUnit: 20,
+            measure: fakeMeasure,
+          );
+
+      test("a paragraph's first line may end a page when it fits whole", () {
+        // 20 px left under a two-line paragraph and its 10 px gap.
+        final p0 = lines(2, 'a');
+        final p1 = lines(3, 'b');
+        final spread = paginate([p0, p1], available: 70, spacing: 10,
+            oneLineHeads: true);
+        expect(spread[0].paragraphs, [p0, lines(1, 'b')]);
+        expect(spread[0].endsContinuation, isTrue);
+        expect(spread[1].paragraphs.single.split(' '), hasLength(4));
+        // Elsewhere the 1.5-line guard moves it on whole.
+        final single = paginate([p0, p1], available: 70, spacing: 10);
+        expect(single[0].paragraphs, [p0]);
+        expect(single[1].paragraphs, [p1]);
+      });
+
+      test("a paragraph's last line never starts a page alone", () {
+        // Three of four lines fit: the split moves a line back.
+        final p0 = lines(1, 'a');
+        final p1 = lines(4, 'b');
+        final spread = paginate([p0, p1], available: 80, keepLastLines: true);
+        expect(spread[0].paragraphs[1].split(' '), hasLength(4));
+        expect(spread[1].paragraphs.single.split(' '), hasLength(4));
+        final single = paginate([p0, p1], available: 80);
+        expect(single[1].paragraphs.single.split(' '), hasLength(2));
+
+        // A two-line paragraph with room for one line moves on whole.
+        final p2 = lines(4, 'c');
+        final short = lines(2, 'd');
+        final whole = paginate([p2, short], keepLastLines: true,
+            oneLineHeads: true);
+        expect(whole[0].paragraphs, [p2]);
+        expect(whole[1].paragraphs, [short]);
+
+        // A paragraph longer than a page never leaves one line behind.
+        final long = paginate([lines(11, 'e')], keepLastLines: true);
+        for (final page in long) {
+          expect(fakeMeasure(page.paragraphs.single, 100),
+              greaterThanOrEqualTo(40));
+        }
+        expect(paginate([lines(11, 'e')]).last.paragraphs.single
+            .split(' '), hasLength(2));
+      });
+
+      test('a full page spreads its room above the last whole line into '
+          'its paragraph gaps', () {
+        // 110 px holds five whole lines and 10 px over. Four one-line
+        // paragraphs, then a two-line one that moves on whole: 20 px left
+        // above the fifth line, over three gaps.
+        final paragraphs = [
+          for (final letter in ['a', 'b', 'c', 'd']) lines(1, letter),
+          lines(2, 'e'),
+        ];
+        final pages = paginate(paragraphs, available: 110,
+            oneLineHeads: true, keepLastLines: true, maxGapStretch: 8);
+        expect(pages, hasLength(2));
+        expect(pages[0].paragraphs, hasLength(4));
+        expect(pages[0].gapStretch, closeTo(20 / 3, 1e-9));
+        // The page that ends the chapter keeps its room below, even when its
+        // gaps could take it.
+        expect(pages[1].gapStretch, 0);
+        final ending = paginate([...paragraphs, lines(1, 'f'), lines(1, 'g')],
+            available: 110, oneLineHeads: true, keepLastLines: true,
+            maxGapStretch: 20);
+        expect(ending, hasLength(2));
+        expect(ending[0].gapStretch, closeTo(20 / 3, 1e-9));
+        expect(ending[1].paragraphs, hasLength(3));
+        expect(ending[1].gapStretch, 0);
+        // Off the spread nothing stretches.
+        expect(
+          paginate(paragraphs, available: 110, oneLineHeads: true,
+                  keepLastLines: true)
+              .first
+              .gapStretch,
+          0,
+        );
+      });
+
+      test('a page that would need more than the most per gap, or has no '
+          'gap, keeps its room below', () {
+        // Three one-line paragraphs; the three-line one would leave its
+        // last line alone and a one-line head is too short here, so it
+        // moves on: 40 px left above the fifth line, 20 px a gap.
+        final three = paginate(
+          [lines(1, 'a'), lines(1, 'b'), lines(1, 'c'), lines(3, 'd')],
+          available: 110, keepLastLines: true, maxGapStretch: 8);
+        expect(three[0].paragraphs, hasLength(3));
+        expect(three[0].gapStretch, 0);
+        final stretched = paginate(
+          [lines(1, 'a'), lines(1, 'b'), lines(1, 'c'), lines(3, 'd')],
+          available: 110, keepLastLines: true, maxGapStretch: 20);
+        expect(stretched[0].gapStretch, closeTo(20, 1e-9));
+        // One paragraph across pages: no gap to take it.
+        final one = paginate([lines(11, 'e')], available: 110,
+            keepLastLines: true, maxGapStretch: 8);
+        expect(one.map((page) => page.gapStretch), everyElement(0));
+      });
+
+      test('the opening page ends at the same whole line as the others', () {
+        // 110 px holds five lines and 10 px over; the opening takes 35 px, so
+        // the fifth line ends 65 px into page 0's 75 px.
+        final paragraphs = [
+          lines(1, 'a'),
+          lines(1, 'b'),
+          lines(2, 'c'),
+          lines(4, 'd'),
+        ];
+        final pages = paginate(paragraphs, available: 110, firstPage: 75,
+            oneLineHeads: true, keepLastLines: true, maxGapStretch: 8);
+        expect(pages[0].paragraphs, hasLength(2));
+        // 40 px used, 25 px to the fifth line's end, over one gap: too much.
+        expect(pages[0].gapStretch, 0);
+        final roomier = paginate(
+          [lines(1, 'a'), lines(1, 'b'), lines(1, 'c'), lines(4, 'd')],
+          available: 110, firstPage: 75, oneLineHeads: true,
+          keepLastLines: true, maxGapStretch: 8);
+        // 60 px used, 5 px over two gaps.
+        expect(roomier[0].paragraphs, hasLength(3));
+        expect(roomier[0].gapStretch, closeTo(2.5, 1e-9));
+      });
+    });
+
     test('always makes progress even when a single token exceeds page height or availableHeight <= 0', () {
       final giantToken = 'A' * 120; // 12 lines = 240 px at width 100
       final pages = paginateByMeasuredHeight(

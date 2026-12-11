@@ -11,6 +11,10 @@ const _kNotePadding = EdgeInsets.fromLTRB(10, 6, 10, 8);
 const _kNoteBorderWidth = 2.0;
 const _kLayoutRoundingGuard = 0.5;
 
+/// The most a full fold-spread leaf adds under each paragraph to end at its
+/// last whole line (brief 40 C17b).
+const double kSpreadMaxGapStretch = 8.0;
+
 /// Logical pixel thickness of the read-along sentence underline (`mockup.html`).
 const double kReadAlongSentenceUnderlineWidth = 2.0;
 
@@ -434,6 +438,10 @@ class _ReaderPageMetrics {
   final int viewportHeight;
   final double bottomReservedInset;
   final bool spread;
+
+  /// A two-page spread on an Android hinge or fold, as the Duo's: its leaves
+  /// even their insets (C17) and take the spread pagination rules (C17b).
+  final bool foldSpread;
   final bool compact;
   final double leafWidth;
   final double leafHeight;
@@ -474,6 +482,7 @@ class _ReaderPageMetrics {
     required this.viewportHeight,
     required this.bottomReservedInset,
     required this.spread,
+    required this.foldSpread,
     required this.compact,
     required this.leafWidth,
     required this.leafHeight,
@@ -598,6 +607,9 @@ class _ReaderPageMetrics {
     final lineUnit = lineTp.height;
     lineTp.dispose();
 
+    // Only an Android spread with a hinge or fold, as the Duo's (C17).
+    final foldSpread =
+        spread && inputs.isMobilePlatform && inputs.verticalFolds.isNotEmpty;
     final column = computePageColumnGeometry(
       viewportWidth: vw,
       viewportHeight: vh,
@@ -607,9 +619,7 @@ class _ReaderPageMetrics {
       caretMargin: _CachedParagraphLayout._kRenderEditableCaretMargin,
       bottomReservedInset: bottomReservedInset,
       verticalFolds: inputs.verticalFolds,
-      // Only an Android spread with a hinge or fold, as the Duo's (C17).
-      equalSpreadInsets:
-          inputs.isMobilePlatform && inputs.verticalFolds.isNotEmpty,
+      equalSpreadInsets: foldSpread,
       capsuleTopGap: _kFloatingAudioTopGap,
       bodyLineHeight: lineUnit,
       layoutRoundingGuard: _kLayoutRoundingGuard,
@@ -633,6 +643,7 @@ class _ReaderPageMetrics {
       viewportHeight: inputs.flooredHeight,
       bottomReservedInset: bottomReservedInset,
       spread: spread,
+      foldSpread: foldSpread,
       compact: inputs.compact,
       leafWidth: column.leafWidth,
       leafHeight: column.leafHeight,
@@ -733,6 +744,12 @@ class _ReaderPageMetrics {
         firstPageAvailableHeight: firstPageAvailableHeightFor(opening),
         paragraphSpacing: paragraphSpacingFor(opening),
         spacingAfterParagraph: spacingAfterParagraphFor(opening),
+        // C17b: on a fold spread a paragraph's first line may end a leaf,
+        // its last line never starts one alone, and full leaves end level
+        // at their last whole line.
+        oneLineHeads: foldSpread,
+        keepLastLines: foldSpread,
+        maxGapStretch: foldSpread ? kSpreadMaxGapStretch : 0.0,
       );
 
   /// Measures one paragraph chunk at [boxWidth] using the shared
@@ -857,6 +874,7 @@ class _ReaderPageMetrics {
       other.viewportHeight == viewportHeight &&
       other.bottomReservedInset == bottomReservedInset &&
       other.spread == spread &&
+      other.foldSpread == foldSpread &&
       other.horizontalPadding == horizontalPadding &&
       other.leftPadding == leftPadding &&
       other.rightPadding == rightPadding &&
@@ -888,6 +906,7 @@ class _ReaderPageMetrics {
         viewportHeight,
         bottomReservedInset,
         spread,
+        foldSpread,
         horizontalPadding,
         leftPadding,
         rightPadding,
@@ -1415,6 +1434,7 @@ Widget _buildReaderParagraphRow({
   required bool isContinuationStart,
   required bool isContinuationEnd,
   required bool isLast,
+  double gapStretch = 0.0,
   double horizontalMargin = 0.0,
   double? leftMargin,
   double? rightMargin,
@@ -1484,9 +1504,10 @@ Widget _buildReaderParagraphRow({
     indent: flags.indent,
     dropCap: flags.dropCap,
     paragraphSpacing: metrics.paragraphSpacingFor(
-      opening,
-      paragraphIndex: item.paragraphIndex,
-    ),
+          opening,
+          paragraphIndex: item.paragraphIndex,
+        ) +
+        gapStretch,
     palette: palette,
     presentation: presentation,
     chunkCharOffset: item.chunkCharOffset,
@@ -1623,6 +1644,7 @@ class _PageView extends StatelessWidget {
                   isContinuationEnd:
                       i == page.items.length - 1 && page.endsContinuation,
                   isLast: i == page.items.length - 1,
+                  gapStretch: page.gapStretch,
                   horizontalMargin: metrics.horizontalPadding,
                   leftMargin: hPad.left,
                   rightMargin: hPad.right,
