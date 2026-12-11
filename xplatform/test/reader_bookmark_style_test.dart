@@ -150,8 +150,8 @@ void main() {
     double width(double leftMargin, double rightMargin) =>
         readerSpineRibbonWidth(
           spine: 420,
-          leftTextEnd: 420 - leftMargin,
-          rightTextStart: 420 + rightMargin,
+          leftContentEnd: 420 - leftMargin,
+          rightContentStart: 420 + rightMargin,
         );
 
     test('Apple\'s 18 dp on a zero-width fold with normal margins', () {

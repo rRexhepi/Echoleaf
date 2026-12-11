@@ -4652,18 +4652,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
         if (showsRibbon) {
           final viewportHeight = _ReaderShellMetrics.heightOf(pageCtx);
           final bookmark = _bookmarkHeaderState();
+          final spine = _spineContentEdges(
+            ribbonMetrics!,
+            ribbonGeometry,
+            Directionality.of(pageCtx),
+          );
           body = Stack(
             fit: StackFit.expand,
             children: [
               body,
               _SpineBookmarkRibbon(
                 geometry: ribbonGeometry,
-                leftTextEnd:
-                    ribbonGeometry.leftEnd -
-                    ribbonMetrics!.horizontalPaddingForSide(LeafSide.left).right,
-                rightTextStart:
-                    ribbonGeometry.rightStart +
-                    ribbonMetrics.horizontalPaddingForSide(LeafSide.right).left,
+                leftContentEnd: spine.leftContentEnd,
+                rightContentStart: spine.rightContentStart,
                 height: constraints.maxHeight,
                 top: _chromeShown && viewportHeight != null
                     ? _readerHeaderHeight(viewportHeight)
@@ -4681,6 +4682,38 @@ class _ReaderScreenState extends State<ReaderScreen> {
           child: body,
         );
       },
+    );
+  }
+
+  /// Where each leaf's content meets the spine side, so the spine ribbon
+  /// keeps clear of it: the text edge, or the paragraph margin mark where
+  /// the mark sits between the text and the spine. Rows place the mark at
+  /// their start, so it faces the spine on the right leaf in a left-to-right
+  /// layout and on the left leaf in a right-to-left one.
+  ({double leftContentEnd, double rightContentStart}) _spineContentEdges(
+    _ReaderPageMetrics metrics,
+    CurlSpreadGeometry geometry,
+    TextDirection direction,
+  ) {
+    final left = metrics.horizontalPaddingForSide(LeafSide.left);
+    final right = metrics.horizontalPaddingForSide(LeafSide.right);
+    final leftTextEnd = geometry.leftEnd - left.right;
+    final rightTextStart = geometry.rightStart + right.left;
+    if (direction == TextDirection.rtl) {
+      return (
+        leftContentEnd: math.max(
+          leftTextEnd,
+          geometry.leftEnd - _paragraphMarkStartInset(left.left),
+        ),
+        rightContentStart: rightTextStart,
+      );
+    }
+    return (
+      leftContentEnd: leftTextEnd,
+      rightContentStart: math.min(
+        rightTextStart,
+        geometry.rightStart + _paragraphMarkStartInset(right.left),
+      ),
     );
   }
 

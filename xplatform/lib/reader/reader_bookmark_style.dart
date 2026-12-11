@@ -308,18 +308,19 @@ const double kReaderSpineRibbonMaxWidth = 18;
 const double kReaderSpineRibbonMinWidth = 8;
 const double kReaderSpineRibbonClearance = 8;
 
-/// The width of the ribbon centred on [spine] between a spread's text
-/// columns: 18 dp where the inner margins leave 8 dp clear of the text on
-/// each side, otherwise the widest that does, never below 8 dp. Coordinates
-/// are horizontal positions in one space: [leftTextEnd] is where the left
-/// leaf's text ends, [rightTextStart] where the right leaf's text begins.
+/// The width of the ribbon centred on [spine] between a spread's leaves:
+/// 18 dp where the inner margins leave 8 dp clear of the content on each
+/// side, otherwise the widest that does, never below 8 dp. Coordinates are
+/// horizontal positions in one space: [leftContentEnd] is where the left
+/// leaf's content ends on the spine side and [rightContentStart] where the
+/// right leaf's begins, each counting the paragraph margin marks.
 double readerSpineRibbonWidth({
   required double spine,
-  required double leftTextEnd,
-  required double rightTextStart,
+  required double leftContentEnd,
+  required double rightContentStart,
 }) {
   final halfRoom =
-      math.min(spine - leftTextEnd, rightTextStart - spine) -
+      math.min(spine - leftContentEnd, rightContentStart - spine) -
       kReaderSpineRibbonClearance;
   return (2 * halfRoom).clamp(
     kReaderSpineRibbonMinWidth,

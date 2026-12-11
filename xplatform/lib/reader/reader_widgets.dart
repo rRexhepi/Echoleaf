@@ -1122,8 +1122,8 @@ class _SpreadSpineGutter extends StatelessWidget {
 class _SpineBookmarkRibbon extends StatefulWidget {
   const _SpineBookmarkRibbon({
     required this.geometry,
-    required this.leftTextEnd,
-    required this.rightTextStart,
+    required this.leftContentEnd,
+    required this.rightContentStart,
     required this.height,
     required this.top,
     required this.bookmarked,
@@ -1133,10 +1133,11 @@ class _SpineBookmarkRibbon extends StatefulWidget {
 
   final CurlSpreadGeometry geometry;
 
-  /// Where the left leaf's text ends and the right leaf's begins, in the
-  /// spread's coordinates: the ribbon keeps clear of both.
-  final double leftTextEnd;
-  final double rightTextStart;
+  /// Where the left leaf's content ends and the right leaf's begins on the
+  /// spine side, margin marks included, in the spread's coordinates: the
+  /// ribbon keeps clear of both.
+  final double leftContentEnd;
+  final double rightContentStart;
 
   /// The spread's height.
   final double height;
@@ -1186,8 +1187,8 @@ class _SpineBookmarkRibbonState extends State<_SpineBookmarkRibbon>
     final spine = (geometry.leftEnd + geometry.rightStart) / 2;
     final width = readerSpineRibbonWidth(
       spine: spine,
-      leftTextEnd: widget.leftTextEnd,
-      rightTextStart: widget.rightTextStart,
+      leftContentEnd: widget.leftContentEnd,
+      rightContentStart: widget.rightContentStart,
     );
     final height = math.min(176.0, widget.height * 0.40);
     return Positioned(
@@ -2156,15 +2157,13 @@ class _ParagraphRowState extends State<_ParagraphRow> {
         horizontalMargin: effectiveRightMargin,
         lineHeight: lineHeight,
       );
-      final bookmarkStart = effectiveLeftMargin > 0
-          ? math.max(2.0, effectiveLeftMargin - 18.0)
-          : -18.0;
+      final bookmarkStart = _paragraphMarkStartInset(effectiveLeftMargin);
       rowContent = Stack(
         clipBehavior: Clip.none,
         children: [
           if (hasBookmark)
             PositionedDirectional(
-              start: bookmarkStart + 2,
+              start: bookmarkStart,
               top: 4,
               child: IgnorePointer(
                 // The theme's ribbon in small (brief 40 C18), named as the
@@ -5069,6 +5068,12 @@ class _AnnotationsSheetState extends State<_AnnotationsSheet> {
 
 /// The paragraph margin mark: a small version of the theme's ribbon.
 const Size _kParagraphBookmarkMarkSize = Size(8, 13);
+
+/// How far in from a paragraph row's start edge its bookmark mark begins,
+/// for a row with [startMargin] before its text: the mark ends 8 dp before
+/// the text, or hangs outside a row without a margin.
+double _paragraphMarkStartInset(double startMargin) =>
+    (startMargin > 0 ? math.max(2.0, startMargin - 18.0) : -18.0) + 2.0;
 
 class _IconForKind extends StatelessWidget {
   final Annotation a;
