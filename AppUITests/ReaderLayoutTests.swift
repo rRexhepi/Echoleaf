@@ -132,7 +132,14 @@ final class ReaderLayoutTests: XCTestCase {
         XCTAssertGreaterThan(scrubber.frame.minX, viewport.midX, "The player should be on the right leaf")
         XCTAssertGreaterThan(leftBottom, deckTop, "Left-leaf text should extend into the deck's vertical range")
         XCTAssertGreaterThan(rightBottom, deckTop, "The deck should overlay right-leaf text")
-        XCTAssertEqual(expandedRows, compactRows, "Opening the deck must preserve both leaves' text and frames")
+        // Rows that start under the player leave the VoiceOver order while
+        // it shows; every other row keeps its text and frame. Rows within a
+        // few points of the deck's estimated top are left out of the check.
+        let covered = compactRows.filter { $0.frame.midX > viewport.midX && $0.frame.minY >= deckTop + 12 }
+        let open = compactRows.filter { $0.frame.midX < viewport.midX || $0.frame.minY < deckTop - 12 }
+        XCTAssertFalse(covered.isEmpty, "Some right-leaf rows should start under the player")
+        XCTAssertTrue(covered.allSatisfy { !expandedRows.contains($0) }, "Covered rows are left out of VoiceOver")
+        XCTAssertTrue(open.allSatisfy { expandedRows.contains($0) }, "Opening the deck must preserve the visible text and frames")
         XCTAssertEqual(progress.label, readingPosition)
         textTap.tap()
         let restoredRows = settledSpread(expanded: false)

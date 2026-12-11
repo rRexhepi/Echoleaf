@@ -184,7 +184,8 @@ extension ReaderView {
             }
             readerBottomOverlay(
                 canExpandRail: layout.canExpandRail, compactPanel: layout.compactPanel, seated: layout.seated,
-                reservesExpandedDeck: reservesExpandedDeck(in: layout)
+                reservesExpandedDeck: reservesExpandedDeck(in: layout),
+                overlaysSpread: layout.spine != nil && layout.leaves != nil
             )
             .frame(maxWidth: .infinity)
             .padding(.top, layout.seated && !iosChromeHidden ? readerTitleBarHeight : 0)
@@ -519,7 +520,13 @@ extension ReaderView {
             }
             let left = slot.isMultiple(of: 2)
             let inset = left && leaves.leftRailMargin > 0 ? leaves.leftContent : nil
-            let page = iosBuildPage(at: index, identity: version.identity, paperSide: slot, contentFrame: inset)
+            // The expanded player overlays the lower right leaf without
+            // repaginating: rows it covers leave the VoiceOver order.
+            let coveredFrom = !left && layout.spine != nil && !iosChromeHidden && readerExpandedDeckHeight > 0
+                ? canvas.rightPage.height - readerExpandedDeckHeight : nil
+            let page = iosBuildPage(
+                at: index, identity: version.identity, paperSide: slot, contentFrame: inset, coveredFrom: coveredFrom
+            )
             return AnyView(GeometryReader { _ in
                 page.clippedReaderFrame(in: left ? canvas.leftPage : canvas.rightPage)
             }
@@ -616,7 +623,8 @@ extension ReaderView {
     }
 
     private func iosBuildPage(
-        at globalIndex: Int, identity: ReaderCurlIdentity, paperSide: Int? = nil, contentFrame: CGRect? = nil
+        at globalIndex: Int, identity: ReaderCurlIdentity, paperSide: Int? = nil, contentFrame: CGRect? = nil,
+        coveredFrom: CGFloat? = nil
     ) -> AnyView {
         let paper = readerPaper(at: paperSide ?? globalIndex, useSpread: paperSide != nil || identity.useSpread)
         guard identity == curlIdentity,
@@ -627,7 +635,9 @@ extension ReaderView {
         let pages = paginatedPages(for: segment)
         guard pages.indices.contains(mapping.pageIdx) else { return AnyView(paper) }
 
-        let content = pageSurface(segment: segment, page: pages[mapping.pageIdx], pageIndex: mapping.pageIdx)
+        let content = pageSurface(
+            segment: segment, page: pages[mapping.pageIdx], pageIndex: mapping.pageIdx, coveredFrom: coveredFrom
+        )
         return AnyView(
             Group {
                 if let contentFrame { content.clippedReaderFrame(in: contentFrame) }
@@ -939,7 +949,7 @@ extension ReaderView {
     private var readerChromeRule: some View { readerPalette.line.allowsHitTesting(false) }
 
     private func readerBottomOverlay(
-        canExpandRail: Bool, compactPanel: Bool, seated: Bool, reservesExpandedDeck: Bool
+        canExpandRail: Bool, compactPanel: Bool, seated: Bool, reservesExpandedDeck: Bool, overlaysSpread: Bool
     ) -> some View {
         let showSwitch = !seated && iosChromeHidden && attachProgress == nil && showSwitchToAudioBar
         let committedClearance = committedAudioClearance
@@ -947,7 +957,9 @@ extension ReaderView {
             || (readerExpandedDeckHeight > 0 && readerExpandedDeckHeight <= committedClearance)
         let hideReservedDeck = reservesExpandedDeck && iosChromeHidden
             && attachProgress == nil && audioLoadErrorMessage == nil
-        let measuresDeckHeight = reservesExpandedDeck || !paginated
+        // On the Duo spread the deck overlays the right leaf; its height
+        // tells which of that leaf's rows it covers.
+        let measuresDeckHeight = reservesExpandedDeck || !paginated || overlaysSpread
         return ReaderBottomOverlay(
             bookID: book.id, palette: readerPalette, hasAttachedAudio: book.audiobookFileURL != nil,
             reservesExpandedDeck: reservesExpandedDeck,

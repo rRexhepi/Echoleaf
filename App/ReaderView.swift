@@ -1775,7 +1775,9 @@ struct ReaderView: View {
     }
 
     @ViewBuilder
-    func pageSurface(segment: TextSegment, page: PageContent, pageIndex: Int) -> some View {
+    /// `coveredFrom`: the leaf's y where an overlaid player begins. Rows that
+    /// start below it are left out of VoiceOver while it shows.
+    func pageSurface(segment: TextSegment, page: PageContent, pageIndex: Int, coveredFrom: CGFloat? = nil) -> some View {
         if let chapter = readerChapters[segment.id], let geometry = readerGeometry {
             Group {
                 if chapter.isCover, let cover = readerCoverImage {
@@ -1795,6 +1797,7 @@ struct ReaderView: View {
                                     offset: paragraph.wordOffsetWithinParagraph, segment: segment,
                                     chapter: chapter, geometry: geometry
                                 )
+                                .modifier(ReaderCoveredRow(coveredFrom: coveredFrom))
                             }
                         }
                     }
@@ -1805,6 +1808,7 @@ struct ReaderView: View {
                 }
             }
             .padding(.bottom, geometry.audioClearance)
+            .coordinateSpace(.named(ReaderCoveredRow.leafSpace))
         }
     }
 
@@ -3756,4 +3760,19 @@ struct ParagraphAnchor: Identifiable, Equatable {
     let segmentID: String
     let paragraphIndex: Int
     var id: String { "\(segmentID)#p\(paragraphIndex)" }
+}
+
+/// Hides a page row from VoiceOver while an overlaid player covers its start.
+struct ReaderCoveredRow: ViewModifier {
+    nonisolated static let leafSpace = "reader-leaf"
+    let coveredFrom: CGFloat?
+    @State private var covered = false
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: Bool.self) { proxy in
+                coveredFrom.map { proxy.frame(in: .named(Self.leafSpace)).minY >= $0 } ?? false
+            } action: { covered = $0 }
+            .accessibilityHidden(coveredFrom != nil && covered)
+    }
 }
