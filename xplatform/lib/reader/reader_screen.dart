@@ -4132,9 +4132,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   final hasFloatingAudioSlot =
                       reservesFloatingAudio && !showChrome;
 
-                  return Focus(
+                  // A scope, so text that gives up focus (a closed selection
+                  // menu) hands it back here and the reader keys keep working.
+                  return FocusScope(
                     autofocus: true,
-                    includeSemantics: false,
                     onKeyEvent: _handleReaderKey,
                     child: Scaffold(
                       backgroundColor: palette.background,

@@ -1,4 +1,5 @@
 // Brief 40 C5: the Windows and Linux reader shortcuts.
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,6 +40,7 @@ bool _onFirstPage() =>
 
 void main() {
   setUpAll(loadReaderTestFonts);
+  group('after a selection', _afterSelectionTests);
 
   testWidgets('Ctrl+B bookmarks the page by the top-bar rule and removes '
       'every bookmark on it', (tester) async {
@@ -172,4 +174,35 @@ void main() {
     await _ctrl(tester, LogicalKeyboardKey.numpadSubtract);
     expect(size(), 21);
   });
+}
+
+void _afterSelectionTests() {
+  testWidgets('the shortcuts still work after a selection menu closes', (
+    tester,
+  ) async {
+    final hosted = await openHostedReader(
+      tester,
+      segments: _segments,
+      platform: TargetPlatform.linux,
+    );
+    final text = find.byType(SelectableText).first;
+    final rect = tester.getRect(text);
+    final mouse = await tester.startGesture(
+      rect.topLeft + const Offset(4, 8),
+      kind: PointerDeviceKind.mouse,
+    );
+    for (var step = 1; step <= 5; step++) {
+      await mouse.moveTo(rect.topLeft + Offset(4 + 30.0 * step, 8));
+      await tester.pump();
+    }
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(find.text('Add Note…'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Add Note…'), findsNothing);
+
+    await _ctrl(tester, LogicalKeyboardKey.keyB);
+    expect(hosted.annotations.items.single.kind, AnnotationKind.bookmark);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 }

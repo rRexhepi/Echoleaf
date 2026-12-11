@@ -1134,7 +1134,10 @@ void main() {
       final player = _FakePlayer();
       addTearDown(player.dispose);
       await _pumpAudioReader(tester, player);
-      final readerFocus = Focus.of(tester.element(find.byType(ReaderShell)));
+      // The reader's keys sit on its focus scope (brief 40 C5).
+      final readerFocus = FocusScope.of(
+        tester.element(find.byType(ReaderShell)),
+      );
       player.setPlaying(true);
       await tester.pump();
 
@@ -1147,7 +1150,8 @@ void main() {
       expect(player.isPlaying, isFalse);
       expect(find.byTooltip('Play'), findsOneWidget);
 
-      readerFocus.requestFocus();
+      // Leaving the button hands focus back to the reader's scope.
+      pauseFocus.unfocus();
       await tester.pump();
       expect(readerFocus.hasPrimaryFocus, isTrue);
       final controller = tester
