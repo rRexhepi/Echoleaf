@@ -206,7 +206,7 @@ final class BackupPlaceRestoreTests: XCTestCase {
         let question = BackupPlaceQuestion(bookID: book.id, revision: 0, place: place, title: "Restore?")
         XCTAssertEqual(service.goToBackupPlace(question, alignment: alignment, isCurrentReader: { true }), .applied(place, audioSeconds: 5_400))
         let committed = try savedPlaceOnDisk()
-        let identities = PhoneWatchAudioIdentities()
+        let identities = PhoneWatchAudioIdentities(in: directory)
         let audio = AudioCoordinator()
         let listening = PhoneWatchListeningSync(audio: audio, context: context, identities: identities, directory: directory)
         let source = try XCTUnwrap(listening.currentSource(for: book.id))

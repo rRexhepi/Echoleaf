@@ -85,6 +85,10 @@ final class AnnotationTransferTests: XCTestCase {
 
         let service = AlignmentService(modelContext: context)
         let result = try await service.importSyncBackup(from: exportURL, for: restored, input: AlignmentInput(segments: segments), alignment: alignment)
+        let place = try XCTUnwrap(result.publishedSync?.place)
+        XCTAssertTrue(alignment.beginBookFileOperation(for: restored.id))
+        defer { alignment.endBookFileOperation(for: restored.id) }
+        XCTAssertEqual(service.commitBackupPlace(place, to: restored), .applied(place, audioSeconds: 2.25))
         XCTAssertFalse(result.failed)
         XCTAssertEqual(restored.progress?.bookWordIndex, bookWord)
         XCTAssertEqual(restored.progress?.savedAudioSeconds, 2.25)
