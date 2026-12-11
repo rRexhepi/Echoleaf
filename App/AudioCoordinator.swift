@@ -50,13 +50,18 @@ final class AudioCoordinator {
     @ObservationIgnored var watchPlaybackCheckpoint: ((UUID, PhoneWatchAudioSource, TimeInterval, Date, Bool) -> Void)?
     #endif
 
-    init(playbackDefaults: UserDefaults = .standard) {
+    init(
+        playbackDefaults: UserDefaults = .standard,
+        sleepNow: @escaping () -> ContinuousClock.Instant = { .now }
+    ) {
         self.playbackDefaults = playbackDefaults
+        self.sleepNow = sleepNow
         launchPlayingBookID = playbackDefaults.string(forKey: Self.playingBookKey).flatMap(UUID.init(uuidString:))
         playbackDefaults.removeObject(forKey: Self.playingBookKey)
         engine.onPlaybackProgress = { [weak self] in self?.savePlaybackProgress() }
         engine.onPlayingChanged = { [weak self] isPlaying in
-            self?.sleepCountdown.playbackChanged(isPlaying: isPlaying)
+            guard let self else { return }
+            sleepCountdown.playbackChanged(isPlaying: isPlaying, now: self.sleepNow())
         }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         engine.configurePlaybackRateCommand(supportedRates: Self.playbackRates) { [weak self] rate in
@@ -118,6 +123,7 @@ final class AudioCoordinator {
     /// count down only during playback. Chapter targets follow the playhead.
     var sleepRemainingSeconds: TimeInterval? { sleepCountdown.remainingSeconds }
     private let sleepCountdown = SleepCountdown()
+    @ObservationIgnored private let sleepNow: () -> ContinuousClock.Instant
     private var sleepTimer: Timer?
 
     deinit {
@@ -130,7 +136,7 @@ final class AudioCoordinator {
     }
 
     func setSleepTimer(minutes: Int) {
-        sleepCountdown.arm(seconds: TimeInterval(minutes) * 60, isPlaying: engine.state == .playing)
+        sleepCountdown.arm(seconds: TimeInterval(minutes) * 60, isPlaying: engine.state == .playing, now: sleepNow())
         startSleepTicks()
     }
 
@@ -158,8 +164,8 @@ final class AudioCoordinator {
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    private func tickSleep() {
-        guard sleepCountdown.tick(position: engine.currentTime, rate: engine.rate) else { return }
+    func tickSleep() {
+        guard sleepCountdown.tick(position: engine.currentTime, rate: engine.rate, now: sleepNow()) else { return }
         cancelSleepTimer()
         // Fade rather than cut mid-word.
         engine.pause(fadeOver: 3)
