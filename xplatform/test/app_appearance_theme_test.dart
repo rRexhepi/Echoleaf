@@ -295,6 +295,14 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Remove from library'), findsOneWidget);
         await tester.tap(find.text('Remove from library'));
+        // The confirmation first checks on disk which export to offer
+        // (brief 40 C10).
+        for (var i = 0; i < 20 && find.byType(AlertDialog).evaluate().isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
         await tester.pumpAndSettle();
 
         final confirmDialog = tester.widget<AlertDialog>(
@@ -400,10 +408,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
-        final readerSize = tester.getSize(find.byType(ReaderScreen));
-        await tester.tapAt(
-          Offset(readerSize.width / 2, readerSize.height / 2),
-        );
+        // The header shows on open (brief 40 C1).
         await tester.pumpAndSettle();
 
         await tester.tap(find.byTooltip('Reading settings'));

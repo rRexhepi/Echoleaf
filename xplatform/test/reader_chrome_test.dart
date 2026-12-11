@@ -9,6 +9,7 @@ import 'dart:ui'
         Tristate;
 
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show SemanticsNode;
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
@@ -257,12 +258,37 @@ AlignmentMap _makeAlignment() => AlignmentMap(
   ],
 );
 
+/// Shows the reader's controls unless they show (they do on open since
+/// brief 40 C1).
+Future<void> _showControls(WidgetTester tester) async {
+  if (find.byType(ReaderHeader).evaluate().isEmpty) {
+    await _tapPageSurface(tester);
+  }
+}
+
+/// Hides the reader's controls if they show.
+Future<void> _hideControls(WidgetTester tester) async {
+  if (find.byType(ReaderHeader).evaluate().isNotEmpty) {
+    await _tapPageSurface(tester);
+  }
+}
+
 Future<void> _tapPageSurface(WidgetTester tester) async {
   final pageRect = tester.getRect(find.byType(CurlPageView));
-  // Tap the open top page margin inside CurlPageView's middle horizontal band
-  // (avoids the 25% left/right edge turn zones, paragraph SelectableText,
-  // floating audio pill at bottom, and bottom progress footer).
-  await tester.tapAt(Offset(pageRect.center.dx, pageRect.top + 8));
+  // Tap the middle of the page (avoids the 25% left/right edge turn zones,
+  // the header drawn over the page top, the controls and floating audio pill
+  // at the bottom, and the progress footer).
+  // With the controls hidden the top margin is open page; once they show,
+  // the header covers it, so tap lower (brief 40 C1). Space taps apart so the
+  // page text never reads two as a double tap.
+  final controlsShow = find.byType(ReaderHeader).evaluate().isNotEmpty;
+  await tester.pump(kDoubleTapTimeout);
+  await tester.tapAt(
+    Offset(
+      pageRect.center.dx,
+      controlsShow ? pageRect.top + pageRect.height * 0.4 : pageRect.top + 8,
+    ),
+  );
   await tester.pump();
 }
 
@@ -376,7 +402,7 @@ void main() {
   });
 
   testWidgets(
-    'immersive by default; middle tap toggles header, rail, and audio panel while preserving pageView state',
+    'controls show on open; middle tap toggles header, rail, and audio panel while preserving pageView state',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1100, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -408,12 +434,14 @@ void main() {
       );
       await tester.pump();
 
-      // Bars and desktop rail are hidden on open.
+      // Bars and desktop rail show on open (brief 40 C1); a middle tap hides
+      // them.
+      expect(find.byType(ReaderHeader), findsOneWidget);
+      final pageStateBefore = tester.state(find.byType(CurlPageView));
+      await _hideControls(tester);
       expect(find.byType(ReaderHeader), findsNothing);
       expect(find.byType(ReaderAudioBar), findsNothing);
       expect(find.byType(ReaderChapterRail), findsNothing);
-
-      final pageStateBefore = tester.state(find.byType(CurlPageView));
 
       // Tap middle of page to reveal bars + desktop rail.
       await _tapPageSurface(tester);
@@ -538,6 +566,7 @@ void main() {
         ),
       );
       await tester.pump();
+      await _hideControls(tester);
 
       // Paused + bars hidden -> no floating controls rendered.
       expect(find.byTooltip('Show audio controls'), findsNothing);
@@ -621,7 +650,7 @@ void main() {
       player.setPlaying(false);
       await tester.pump();
 
-      await _tapPageSurface(tester);
+      await _hideControls(tester);
       expect(find.byType(ReaderHeader), findsNothing);
       expect(find.byTooltip('Show audio controls'), findsNothing);
 
@@ -653,6 +682,7 @@ void main() {
       final player = _FakePlayer();
       addTearDown(player.dispose);
       await _pumpAudioReader(tester, player);
+      await _hideControls(tester);
       player.setPlaying(true);
       await tester.pump();
 
@@ -711,6 +741,7 @@ void main() {
       tester,
     ) async {
       await _pumpAudioReader(tester, player);
+      await _hideControls(tester);
       player.setPlaying(true);
       await tester.pump();
 
@@ -729,6 +760,7 @@ void main() {
       tester,
     ) async {
       await _pumpAudioReader(tester, player);
+      await _hideControls(tester);
       player.setPlaying(true);
       await tester.pump();
       await _tapAudioButton(tester, 'Show audio controls');
@@ -748,7 +780,7 @@ void main() {
       tester,
     ) async {
       await _pumpAudioReader(tester, player, size: const Size(915, 412));
-      await _tapPageSurface(tester);
+      await _showControls(tester);
 
       _expectTransportTraversal(
         tester,
@@ -832,7 +864,7 @@ void main() {
       tester,
     ) async {
       await _pumpAudioReader(tester, player);
-      await _tapPageSurface(tester);
+      await _showControls(tester);
       await tester.tap(find.byTooltip('More options'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Audio controls'));
@@ -872,6 +904,11 @@ void main() {
         }
 
         await _pumpAudioReader(tester, player, size: size);
+        // The controls show on open (brief 40 C1); hide them the way a
+        // screen reader does, which leaves the text unfocused.
+        tester.semantics.tap(find.semantics.byLabel('Reading area'));
+        await tester.pump();
+        expect(find.byType(ReaderHeader), findsNothing);
         expectSpokenStops();
         final readingArea = find.semantics.byLabel('Reading area');
         final paragraph = find.semantics.byLabel(RegExp('^Every afternoon'));
@@ -913,14 +950,14 @@ void main() {
       tester,
     ) async {
       await _pumpAudioReader(tester, player, size: const Size(1000, 800));
-      await _tapPageSurface(tester);
+      await _showControls(tester);
 
       final rail = find.byType(ReaderChapterRail);
       final controls = {
         Icons.list: 'Chapters',
         Icons.bookmark_outline: 'Bookmarks',
         Icons.text_snippet_outlined: 'Notes',
-        Icons.settings_outlined: 'Settings',
+        Icons.more_horiz: 'Reader options',
       };
       final nodes = [
         for (final icon in controls.keys)
@@ -948,12 +985,13 @@ void main() {
       tester,
     ) async {
       await _pumpAudioReader(tester, player, size: const Size(1000, 800));
-      await _tapPageSurface(tester);
+      await _showControls(tester);
 
       final more = find.byTooltip('More options');
+      // The header is drawn over the top of the page (brief 40 C1).
       expect(
-        tester.getBottomLeft(more).dy,
-        lessThan(tester.getTopLeft(find.byType(CurlPageView)).dy),
+        tester.getTopLeft(more).dy,
+        lessThan(tester.getTopLeft(find.textContaining('Every afternoon')).dy),
       );
       final pageText = find.semantics
           .byLabel(RegExp('^Every afternoon'))
@@ -988,10 +1026,9 @@ void main() {
       final paragraphs = _makeBook().segments.first.text.split('\n\n');
       final actionIds = {
         for (final label in [
-          'Play from here',
           'Highlight',
-          'Add note',
-          'Copy',
+          'Add Note…',
+          'Copy Paragraph',
           'Bookmark',
           'Paragraph actions',
           'Select text',
@@ -1114,12 +1151,15 @@ void main() {
   );
 
   testWidgets(
-    'Enter activates floating audio and Space and arrows turn reader pages',
+    'Enter activates floating audio, Space plays and arrows turn reader pages',
     (tester) async {
       final player = _FakePlayer();
       addTearDown(player.dispose);
       await _pumpAudioReader(tester, player);
-      final readerFocus = Focus.of(tester.element(find.byType(ReaderShell)));
+      // The reader's keys sit on its focus scope (brief 40 C5).
+      final readerFocus = FocusScope.of(
+        tester.element(find.byType(ReaderShell)),
+      );
       player.setPlaying(true);
       await tester.pump();
 
@@ -1132,22 +1172,29 @@ void main() {
       expect(player.isPlaying, isFalse);
       expect(find.byTooltip('Play'), findsOneWidget);
 
-      readerFocus.requestFocus();
+      // Leaving the button hands focus back to the reader's scope.
+      pauseFocus.unfocus();
       await tester.pump();
       expect(readerFocus.hasPrimaryFocus, isTrue);
       final controller = tester
           .widget<CurlPageView>(find.byType(CurlPageView))
           .controller;
       final page = controller.effectivePage;
+      // A book with an audiobook: Space plays and pauses on Windows and
+      // Linux (brief 40 C5) and leaves the page alone.
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(player.isPlaying, isTrue);
+      expect(controller.effectivePage, page);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(player.isPlaying, isFalse);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pumpAndSettle();
       expect(controller.effectivePage, page + 1);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
       await tester.pumpAndSettle();
       expect(controller.effectivePage, page);
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-      await tester.pumpAndSettle();
-      expect(controller.effectivePage, page + 1);
       expect(player.isPlaying, isFalse);
 
       await tester.pumpWidget(const SizedBox.shrink());
@@ -1194,7 +1241,7 @@ void main() {
       );
 
       // Reveal chrome.
-      await _tapPageSurface(tester);
+      await _showControls(tester);
 
       // Switch to Dark theme via activeReaderSettings -> Scaffold and Header update live.
       activeReaderSettings.value = activeReaderSettings.value.copyWith(
@@ -1295,7 +1342,7 @@ void main() {
       );
       await tester.pump();
 
-      await _tapPageSurface(tester);
+      await _showControls(tester);
       expect(find.text('No audiobook attached'), findsOneWidget);
       expect(find.text('Attach…'), findsOneWidget);
       expect(find.bySemanticsLabel('Attach audiobook'), findsOneWidget);
@@ -1321,7 +1368,7 @@ void main() {
         ),
       );
       await tester.pump();
-      await _tapPageSurface(tester);
+      await _showControls(tester);
       expect(find.text('Align'), findsOneWidget);
       expect(find.bySemanticsLabel('Align audio with text'), findsOneWidget);
 
@@ -1468,7 +1515,7 @@ void main() {
         );
 
         // Toggle chrome on and verify full audio panel + header do not overflow.
-        await _tapPageSurface(tester);
+        await _showControls(tester);
         expect(find.byType(ReaderHeader), findsOneWidget);
         expect(find.byType(ReaderAudioBar), findsOneWidget);
         expect(
@@ -1538,7 +1585,7 @@ void main() {
         await tester.pumpAndSettle();
 
         // Reveal reader bars (+ rail on desktop widths >= 520).
-        await _tapPageSurface(tester);
+        await _showControls(tester);
         await tester.pump();
 
         expect(find.byType(ReaderHeader), findsOneWidget);
@@ -1601,7 +1648,7 @@ void main() {
           expect(
             find.descendant(
               of: find.byType(ReaderChapterRail),
-              matching: find.byIcon(Icons.settings_outlined),
+              matching: find.byIcon(Icons.more_horiz),
             ),
             findsOneWidget,
           );
@@ -1676,6 +1723,7 @@ void main() {
         ),
       );
       await tester.pump();
+      await _hideControls(tester);
 
       for (final entry in [
         (
@@ -1722,14 +1770,14 @@ void main() {
         );
 
         // Reveal chrome -> Header and audio bar reflect the same palette.
-        await _tapPageSurface(tester);
+        await _showControls(tester);
         expect(
           tester.widget<ReaderHeader>(find.byType(ReaderHeader)).palette,
           entry.expected,
         );
 
         // Hide chrome again before next iteration.
-        await _tapPageSurface(tester);
+        await _hideControls(tester);
       }
 
       await tester.pumpWidget(const SizedBox.shrink());
@@ -1948,6 +1996,7 @@ void main() {
         ),
       );
       await tester.pump();
+      await _hideControls(tester);
       final floatingSwitch = tester.widget<DecoratedBox>(
         find.byKey(const ValueKey<String>('reader-floating-switch-bar')),
       );
@@ -2053,7 +2102,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await _tapPageSurface(tester);
+      await _showControls(tester);
       await tester.tap(find.byTooltip('More options'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Audio controls'));
@@ -2108,7 +2157,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await _tapPageSurface(tester);
+      await _showControls(tester);
 
       // Open AudioSheet via ReaderScreen overflow menu, drag to max height,
       // and scroll to the end.

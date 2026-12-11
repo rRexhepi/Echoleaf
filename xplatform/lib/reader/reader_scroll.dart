@@ -353,6 +353,13 @@ class _ReaderScrollState {
   ({String segmentId, int paragraphIndex, int lineIndex})? followTargetLine;
   bool isUserDragging = false;
   bool userScrollPendingPersist = false;
+
+  /// The reader's own scrolling since the book opened (C1).
+  double userScrolledDistance = 0.0;
+
+  /// The current segment's first list item, to measure its live distance
+  /// from the viewport top (brief 40 C9 4.1).
+  final GlobalKey firstItemKey = GlobalKey(debugLabel: 'reader-scroll-first');
   bool postFrameAnchorScheduled = false;
   int? pendingManualFlipGen;
 
@@ -914,7 +921,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         key: ValueKey(('reader-scroll-cover', _book.segments[segIdx].id)),
         controller: _scrollState.controller,
         physics: const ClampingScrollPhysics(),
-        child: ConstrainedBox(
+        child: _withRoomForOverlaidControls(ConstrainedBox(
           constraints: BoxConstraints(minHeight: viewportHeight),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -941,10 +948,25 @@ extension _ReaderScreenScroll on _ReaderScreenState {
               ),
             ],
           ),
-        ),
+        )),
       ),
     );
   }
+
+  /// [child], then the room the audio controls drawn over the page bottom
+  /// take when they show, so the reader can scroll the end of the text out
+  /// from under them. The room stays while they hide, so showing or hiding
+  /// them moves nothing (brief 40 C1).
+  Widget _withRoomForOverlaidControls(Widget child) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      child,
+      ValueListenableBuilder<double>(
+        valueListenable: _overlayInsets.endRoom,
+        builder: (_, height, _) => SizedBox(height: height),
+      ),
+    ],
+  );
 
   Widget _buildContinuousChapterScrollView(
     BuildContext context, {
@@ -993,14 +1015,16 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         );
       }
       if (linearIdx == segData.footerItemIndex) {
-        return _buildScrollChapterNavFooter(
-          ctx,
-          segIdx: segIdx,
-          palette: palette,
-          leftPadding: leftPadding,
-          rightPadding: rightPadding,
-          viewportHeight: viewportHeight,
-          bottomReservedInset: metrics.bottomReservedInset,
+        return _withRoomForOverlaidControls(
+          _buildScrollChapterNavFooter(
+            ctx,
+            segIdx: segIdx,
+            palette: palette,
+            leftPadding: leftPadding,
+            rightPadding: rightPadding,
+            viewportHeight: viewportHeight,
+            bottomReservedInset: metrics.bottomReservedInset,
+          ),
         );
       }
       final bodyIdx = linearIdx - segData.bodyBaseIndex;
@@ -1021,6 +1045,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         segmentParagraphs: rawParagraphs,
         readAlongController: _readAlongController,
         onSelectionActiveChanged: _onSelectionActiveChanged,
+        hasAudio: _book.audioPath != null,
         hasAlignment: _alignment != null,
         defaultHighlightColor: widget.defaultHighlightColor,
         isContinuationStart: false,
@@ -1058,6 +1083,13 @@ extension _ReaderScreenScroll on _ReaderScreenState {
       return slot;
     }
 
+    Widget buildMeasuredItem(BuildContext ctx, int linearIdx) {
+      final item = buildLinearItem(ctx, linearIdx);
+      return linearIdx == 0
+          ? KeyedSubtree(key: _scrollState.firstItemKey, child: item)
+          : item;
+    }
+
     final scrollView = CustomScrollView(
       key: ValueKey(('reader-scroll', segData.segmentId, _scrollState.sessionId)),
       controller: _scrollState.controller,
@@ -1068,7 +1100,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         if (leadingCount > 0)
           SliverList(
             delegate: SliverChildBuilderDelegate(
-              (ctx, i) => buildLinearItem(ctx, centerIdx - 1 - i),
+              (ctx, i) => buildMeasuredItem(ctx, centerIdx - 1 - i),
               childCount: leadingCount,
               addAutomaticKeepAlives: false,
             ),
@@ -1076,7 +1108,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
         SliverList(
           key: _scrollState.centerSliverKey,
           delegate: SliverChildBuilderDelegate(
-            (ctx, i) => buildLinearItem(ctx, centerIdx + i),
+            (ctx, i) => buildMeasuredItem(ctx, centerIdx + i),
             childCount: trailingCount,
             addAutomaticKeepAlives: false,
           ),
@@ -1230,6 +1262,10 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     }
 
     if (notification is ScrollUpdateNotification) {
+      if (notification.dragDetails != null ||
+          !_scrollState.isProgrammaticScroll) {
+        _noteUserScrollDistance(notification.scrollDelta ?? 0.0);
+      }
       if (notification.dragDetails != null) {
         _scrollState.isUserDragging = true;
         _scrollState.userScrollPendingPersist = true;
@@ -1256,6 +1292,19 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     }
 
     return false;
+  }
+
+  /// A quarter screen of the reader's own scrolling counts as a page turn
+  /// for the controls (C1). Follow and restore scrolls do not.
+  void _noteUserScrollDistance(double delta) {
+    if (_chromeAutoHidden && !_controlsHintShowing) return;
+    _scrollState.userScrolledDistance += delta.abs();
+    final height = _scrollState.usableViewportHeight > 0
+        ? _scrollState.usableViewportHeight
+        : _scrollState.viewportHeight;
+    if (height > 0 && _scrollState.userScrolledDistance >= height / 4) {
+      _readerDidMove();
+    }
   }
 
   RenderBox? _scrollViewportBox() {
@@ -1345,6 +1394,71 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     _anchorWordIndex = para.startWordIndex + localWord;
   }
 
+  /// C9 4.1 in scroll mode: the book's first segment shows and the live
+  /// distance from its first item's top to the viewport top is under one
+  /// viewport height. A first item no longer laid out is past the start.
+  bool _scrollShowsBookStart() {
+    if (_segmentIndex != 0) return false;
+    final viewport = _scrollViewportBox();
+    if (viewport == null) return false;
+    if (_scrollDataForSegment(0).isCover) {
+      final controller = _scrollState.controller;
+      return !controller.hasClients ||
+          controller.offset < viewport.size.height;
+    }
+    final item = _scrollState.firstItemKey.currentContext?.findRenderObject();
+    if (item is! RenderBox || !item.attached || !item.hasSize) return false;
+    final top = item.localToGlobal(Offset.zero, ancestor: viewport).dy;
+    return -top < viewport.size.height;
+  }
+
+  /// C9 4.2 in scroll mode: the backup's segment is on screen and its word
+  /// lies between the first and the last visible word of the viewport.
+  bool _scrollShowsBackupWord(SyncBackupPlace place) {
+    if (place.segmentIndex != _segmentIndex) return false;
+    final metrics = _scrollState.activeMetrics;
+    final viewport = _scrollViewportBox();
+    if (metrics == null || viewport == null) return false;
+    final data = _scrollDataForSegment(_segmentIndex);
+    if (data.isCover || data.bodyParagraphs.isEmpty) return false;
+    final height = _scrollState.usableViewportHeight > 0
+        ? _scrollState.usableViewportHeight
+        : viewport.size.height;
+    final boxWidth = _scrollState.columnContentWidth > 0
+        ? _scrollState.columnContentWidth
+        : metrics.contentWidth;
+    int wordAt(_ScrollParagraphEntry entry, double clipY) =>
+        entry.startWordIndex +
+        _scrollState.lineMeasurer.wordIndexAtVerticalOffset(
+          segmentId: data.segmentId,
+          paragraphIndex: entry.paragraphIndex,
+          text: entry.paragraph.text,
+          wordCount: entry.wordCount,
+          clipY: clipY,
+          opening: data.opening,
+          metrics: metrics,
+          boxWidth: boxWidth,
+        );
+    int? first;
+    int? last;
+    for (final bodyIdx in _scrollState.paragraphRegistry.bodyIndices) {
+      if (bodyIdx >= data.bodyParagraphs.length) continue;
+      final bounds = _mountedParagraphBounds(bodyIdx, viewport);
+      if (bounds == null || bounds.bottom <= 0 || bounds.top >= height) {
+        continue;
+      }
+      final entry = data.bodyParagraphs[bodyIdx];
+      final from = bounds.top >= 0 ? entry.startWordIndex : wordAt(entry, -bounds.top);
+      final to = bounds.bottom <= height
+          ? entry.startWordIndex + entry.wordCount - 1
+          : wordAt(entry, height - bounds.top);
+      if (first == null || from < first) first = from;
+      if (last == null || to > last) last = to;
+    }
+    if (first == null || last == null) return false;
+    return place.wordInSegment >= first && place.wordInSegment <= last;
+  }
+
   void _goToSegmentInScroll(int i, {bool toLastPage = false}) {
     if (i < 0 || i >= _book.segments.length) return;
     _onUserTurnInteraction();
@@ -1368,6 +1482,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
   void _flipByInScroll(int direction) {
     if (_book.segments.isEmpty || direction == 0) return;
     _onUserTurnInteraction();
+    _readerDidMove();
     final controller = _scrollState.controller;
     if (!controller.hasClients) {
       if (direction > 0 && _segmentIndex + 1 < _book.segments.length) {

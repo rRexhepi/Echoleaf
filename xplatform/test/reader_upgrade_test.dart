@@ -56,6 +56,8 @@ void main() {
         child: MaterialApp(
           theme: buildTheme(Brightness.light).copyWith(platform: platform),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book ?? _bookAt(wordIndex),
             pageTurnMode: PageTurnMode.none,
@@ -318,8 +320,8 @@ void main() {
     );
     await rightClick.up();
     await tester.pumpAndSettle();
-    expect(find.text('Add note'), findsOneWidget);
-    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Add Note…'), findsOneWidget);
+    expect(find.text('Copy Paragraph'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

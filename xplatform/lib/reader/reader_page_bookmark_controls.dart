@@ -21,10 +21,24 @@ extension _ReaderPageBookmarks on _ReaderScreenState {
       if (viewport == null) return const [];
       final data = _scrollDataForSegment(_segmentIndex);
       if (data.isCover) return const [];
+      // The header and the audio controls are drawn over the text (brief 40
+      // C1); what they cover is not on the page.
+      final covered = _overlayInsets.top;
+      final visibleBottom = math.min(
+        _scrollState.usableViewportHeight,
+        _scrollState.viewportHeight - _overlayInsets.bottom,
+      );
       return scrollBookmarkLocators(
         segmentId: data.segmentId,
-        paragraphs: _scrollBookmarkBounds(viewport, data),
-        viewportHeight: _scrollState.usableViewportHeight,
+        paragraphs: [
+          for (final row in _scrollBookmarkBounds(viewport, data))
+            (
+              paragraphIndex: row.paragraphIndex,
+              top: row.top - covered,
+              bottom: row.bottom - covered,
+            ),
+        ],
+        viewportHeight: visibleBottom - covered,
       );
     }
 

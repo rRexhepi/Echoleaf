@@ -777,6 +777,8 @@ void main() {
         _FoldableTestHost(
           mediaNotifier: media,
           child: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             player: player,
@@ -886,6 +888,8 @@ void main() {
         _FoldableTestHost(
           mediaNotifier: media,
           child: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             player: player,
@@ -985,6 +989,8 @@ void main() {
         _FoldableTestHost(
           mediaNotifier: media,
           child: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             player: player,
@@ -1057,6 +1063,8 @@ void main() {
         _FoldableTestHost(
           mediaNotifier: media,
           child: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             initialAlignment: alignment,
@@ -1110,6 +1118,8 @@ void main() {
         _FoldableTestHost(
           mediaNotifier: media,
           child: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             player: player,
@@ -1230,6 +1240,8 @@ void main() {
           _FoldableTestHost(
             mediaNotifier: media,
             child: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -1362,6 +1374,8 @@ void main() {
                       navKey.currentState!.push(
                         MaterialPageRoute<void>(
                           builder: (_) => ReaderScreen(
+                            // Written for the immersive start before brief 40 C1.
+                            openImmersive: true,
                             store: store,
                             book: book,
                             player: player,
@@ -1536,6 +1550,8 @@ void main() {
           _FoldableTestHost(
             mediaNotifier: media,
             child: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book.copyWith(
                 currentPageInChapter: 2,
@@ -1676,6 +1692,8 @@ void main() {
           _FoldableTestHost(
             mediaNotifier: media,
             child: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -1826,6 +1844,8 @@ void main() {
         _FoldableTestHost(
           mediaNotifier: media,
           child: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             pageTurnMode: PageTurnMode.none,
@@ -1972,6 +1992,8 @@ void main() {
         _FoldableTestHost(
           mediaNotifier: media,
           child: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             player: player,
@@ -2078,6 +2100,8 @@ void main() {
                       navKey.currentState!.push(
                         MaterialPageRoute<void>(
                           builder: (_) => ReaderScreen(
+                            // Written for the immersive start before brief 40 C1.
+                            openImmersive: true,
                             store: store,
                             book: book,
                             player: player,
@@ -2207,6 +2231,8 @@ void main() {
           mediaNotifier: media,
           platform: TargetPlatform.linux,
           child: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             initialAlignment: alignment,
@@ -2226,6 +2252,8 @@ void main() {
           mediaNotifier: media,
           platform: TargetPlatform.android,
           child: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             initialAlignment: alignment,
@@ -2294,6 +2322,8 @@ void main() {
           _FoldableTestHost(
             mediaNotifier: media,
             child: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -2499,6 +2529,8 @@ void main() {
             mediaNotifier: media,
             platform: TargetPlatform.linux,
             child: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               initialAlignment: alignment,
@@ -2557,6 +2589,8 @@ void main() {
             mediaNotifier: media,
             platform: TargetPlatform.linux,
             child: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               initialAlignment: alignment,
@@ -2635,6 +2669,8 @@ void main() {
             mediaNotifier: media,
             platform: TargetPlatform.android,
             child: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               initialAlignment: alignment,
@@ -2719,6 +2755,8 @@ void main() {
             mediaNotifier: media,
             platform: TargetPlatform.android,
             child: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               initialAlignment: alignment,

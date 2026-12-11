@@ -630,6 +630,8 @@ void main() {
           home: MediaQuery(
             data: const MediaQueryData(size: phoneSize),
             child: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -719,6 +721,8 @@ void main() {
           home: MediaQuery(
             data: const MediaQueryData(size: phoneSize),
             child: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book!,
               player: player,
@@ -804,6 +808,8 @@ void main() {
           home: MediaQuery(
             data: const MediaQueryData(size: phoneSize),
             child: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: legacyBook!,
               player: player,
@@ -902,6 +908,8 @@ void main() {
           home: MediaQuery(
             data: const MediaQueryData(size: phoneSize),
             child: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: gatedStore,
               book: initialBook,
               player: player,
@@ -1148,6 +1156,8 @@ void main() {
           home: MediaQuery(
             data: const MediaQueryData(size: phoneSize),
             child: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book!,
               player: player,
@@ -1241,6 +1251,8 @@ void main() {
           home: MediaQuery(
             data: const MediaQueryData(size: phoneSize),
             child: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: colophonBook!,
               player: player,

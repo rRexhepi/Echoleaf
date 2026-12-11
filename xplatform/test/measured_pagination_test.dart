@@ -320,6 +320,8 @@ void main() {
           MaterialApp(
             theme: buildTheme(Brightness.light),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -411,6 +413,8 @@ void main() {
                 boldText: true,
               ),
               child: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 store: store,
                 book: book,
                 player: player,
@@ -525,6 +529,8 @@ void main() {
           MaterialApp(
             theme: buildTheme(Brightness.light),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -549,7 +555,7 @@ void main() {
         // The action menu for paragraph 0 still finds the bookmark.
         await tester.longPress(find.byType(SelectableText).first);
         await tester.pumpAndSettle();
-        expect(find.text('Remove bookmark'), findsOneWidget);
+        expect(find.text('Remove Bookmark'), findsOneWidget);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
 
@@ -611,6 +617,8 @@ void main() {
             home: MediaQuery(
               data: const MediaQueryData(size: spreadSize),
               child: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 store: store,
                 book: book,
                 player: player,
@@ -710,6 +718,8 @@ void main() {
           MaterialApp(
             theme: buildTheme(Brightness.light),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: store.books.single,
               player: player,
@@ -780,6 +790,8 @@ void main() {
                     textScaler: TextScaler.linear(currentScale),
                   ),
                   child: ReaderScreen(
+                    // Written for the immersive start before brief 40 C1.
+                    openImmersive: true,
                     store: store,
                     book: book,
                     player: player,
@@ -930,6 +942,8 @@ void main() {
             home: MediaQuery(
               data: const MediaQueryData(size: size),
               child: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 store: store,
                 book: book,
                 player: player,
@@ -1055,6 +1069,8 @@ void main() {
             home: MediaQuery(
               data: const MediaQueryData(size: size),
               child: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 store: store,
                 book: book,
                 player: player,
@@ -1091,6 +1107,8 @@ void main() {
                 home: MediaQuery(
                   data: MediaQueryData(size: surface),
                   child: ReaderScreen(
+                    // Written for the immersive start before brief 40 C1.
+                    openImmersive: true,
                     store: store,
                     book: book,
                     player: player,
@@ -1152,6 +1170,8 @@ void main() {
             home: MediaQuery(
               data: const MediaQueryData(size: size),
               child: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 store: store,
                 book: book,
                 player: player,
@@ -1286,6 +1306,8 @@ void main() {
                     textScaler: TextScaler.linear(currentScale),
                   ),
                   child: ReaderScreen(
+                    // Written for the immersive start before brief 40 C1.
+                    openImmersive: true,
                     store: store,
                     book: book,
                     player: player,
@@ -1368,7 +1390,7 @@ void main() {
         // source paragraph's bookmark for removal!
         await tester.longPress(find.byType(SelectableText).first);
         await tester.pumpAndSettle();
-        expect(find.text('Remove bookmark'), findsOneWidget);
+        expect(find.text('Remove Bookmark'), findsOneWidget);
         await tester.tapAt(const Offset(5, 5));
         await tester.pumpAndSettle();
 
@@ -1418,6 +1440,8 @@ void main() {
             home: MediaQuery(
               data: const MediaQueryData(size: spreadSize),
               child: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 store: store,
                 book: book,
                 player: player,
@@ -1536,6 +1560,8 @@ void main() {
             home: MediaQuery(
               data: const MediaQueryData(size: spreadSize),
               child: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 key: const ValueKey('m1-even'),
                 store: store,
                 book: evenBook,
@@ -1621,6 +1647,8 @@ void main() {
                     width: currentSize.width,
                     height: currentSize.height,
                     child: ReaderScreen(
+                      // Written for the immersive start before brief 40 C1.
+                      openImmersive: true,
                       store: store,
                       book: book,
                       player: player,

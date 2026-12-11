@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 
 import '../platform/form_factor.dart';
 import '../theme.dart';
@@ -9,7 +10,12 @@ const double kOnboardingMaxButtonWidth = 420.0;
 
 class OnboardingScreen extends StatefulWidget {
   final VoidCallback onDone;
-  const OnboardingScreen({super.key, required this.onDone});
+
+  /// Settings › Show Welcome Again: the same tour, closed with "Close" or
+  /// "Done" (and Esc) instead of finishing first-run setup.
+  final bool replay;
+
+  const OnboardingScreen({super.key, required this.onDone, this.replay = false});
 
   @override
   State<OnboardingScreen> createState() => _OnboardingScreenState();
@@ -76,7 +82,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               child: SizedBox(
                 width: double.infinity,
                 child: _PrimaryPill(
-                  label: isLast ? 'Start' : 'Continue',
+                  label: isLast
+                      ? (widget.replay ? 'Done' : 'Start')
+                      : 'Continue',
                   compact: coverHeight,
                   onTap: _advance,
                 ),
@@ -96,7 +104,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 )
               : null,
-          child: Text('Skip', style: TextStyle(color: colors.inkMuted)),
+          child: Text(
+            widget.replay ? 'Close' : 'Skip',
+            style: TextStyle(color: colors.inkMuted),
+          ),
         ),
         SizedBox(height: coverHeight ? 4 : (compactHeight ? 4 : 12)),
       ],
@@ -110,7 +121,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     final mediaPadding = MediaQuery.paddingOf(context);
     final metrics = WindowMetrics.of(context);
 
-    return Scaffold(
+    final scaffold = Scaffold(
       backgroundColor: colors.canvas,
       body: SafeArea(
         child: LayoutBuilder(
@@ -278,6 +289,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           },
         ),
       ),
+    );
+    if (!widget.replay) return scaffold;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): widget.onDone,
+      },
+      child: Focus(autofocus: true, child: scaffold),
     );
   }
 }

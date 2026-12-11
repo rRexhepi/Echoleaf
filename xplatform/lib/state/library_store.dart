@@ -14,6 +14,7 @@ import '../alignment/transcript_cache.dart';
 import '../alignment/transcription_task_handler.dart';
 import '../annotations/annotation_exchange.dart';
 import '../annotations/annotation_store.dart';
+import '../audio/audio_duration.dart';
 import '../formats/audio_format_probe.dart';
 import '../formats/supported_formats.dart';
 import '../import/ebook_importer.dart';
@@ -27,39 +28,24 @@ import '../whisper/alignment_choice.dart';
 import '../whisper/ffmpeg_runner.dart';
 import '../whisper/transcription_model.dart';
 import '../whisper/whisper_config.dart';
+import 'backup_place.dart';
+
+export 'backup_place.dart';
 
 /// Terminal outcome categories for an alignment job.
 enum AlignmentOutcomeKind { completed, completedEmpty, failed, cancelled }
 
-/// Disposition of the optional `progress` block during [LibraryStore.importSyncBackup].
-enum SyncProgressOutcome {
-  /// Backup did not carry a progress object.
-  none,
-
-  /// Backup progress was applied because it was newer (or local had none).
-  applied,
-
-  /// Backup progress was newer and applied, moving existing text or audio
-  /// backwards so the UI can inform the user explicitly.
-  appliedEarlier,
-
-  /// Backup and local progress had identical wire-precision timestamps.
-  unchanged,
-
-  /// Local progress was strictly newer at wire precision and was preserved.
-  keptLocalNewer,
-
-  /// Book text identity did not match; word position was not applied.
-  skippedBookMismatch,
-}
-
 /// Formats the user-visible notice for a completed sync backup restore using
 /// the exact shared Apple/Flutter strings. Lines never replace each other.
+///
+/// Brief 40 C9: after the sync line comes [takeLine] when the backup's place
+/// was taken, or instead of the sync line the place-failure line when the
+/// place commit failed ([progressError]); then the annotation line.
 String formatSyncBackupRestoreNotice({
   required bool transcriptCacheFailed,
-  required SyncProgressOutcome progressOutcome,
   String? alignmentError,
   String? progressError,
+  String? takeLine,
   AnnotationImportSummary? annotationSummary,
   String? annotationError,
   String? annotationNotice,
@@ -77,31 +63,15 @@ String formatSyncBackupRestoreNotice({
     return lines.join('\n');
   }
 
-  final hasProgressFailure =
-      progressError != null && progressError.isNotEmpty;
-  if (!hasProgressFailure) {
+  if (progressError != null && progressError.isNotEmpty) {
+    lines.add(syncPlaceFailureLine(progressError));
+  } else {
     lines.add(
       transcriptCacheFailed
           ? 'Sync restored. The transcript could not be cached.'
           : 'Sync backup restored.',
     );
-  }
-  if (hasProgressFailure) {
-    lines.add(
-      'Sync restored. Reading progress could not be saved. $progressError',
-    );
-  } else {
-    switch (progressOutcome) {
-      case SyncProgressOutcome.keptLocalNewer:
-        lines.add('Kept your place on this device, it was newer');
-      case SyncProgressOutcome.appliedEarlier:
-        lines.add('A newer backup restored an earlier place');
-      case SyncProgressOutcome.none:
-      case SyncProgressOutcome.applied:
-      case SyncProgressOutcome.unchanged:
-      case SyncProgressOutcome.skippedBookMismatch:
-        break;
-    }
+    if (takeLine != null) lines.add(takeLine);
   }
   if (annotationError != null && annotationError.isNotEmpty) {
     lines.add('Highlights and notes could not be saved. $annotationError');
@@ -111,6 +81,63 @@ String formatSyncBackupRestoreNotice({
     lines.add(annotationNotice);
   }
   return lines.join('\n');
+}
+
+/// The place-failure line, also shown alone when Go There fails.
+String syncPlaceFailureLine(String error) =>
+    'Sync restored. Reading progress could not be saved. $error';
+
+/// Decides the backup's place with the reader's live geometry (brief 40 C9,
+/// section 4), or returns null when no reader shows the book any more, so
+/// the preflight snapshot decides (section 4.3).
+typedef BackupPlaceDecider =
+    Future<BackupPlaceDecision?> Function(SyncBackupPlace place);
+
+/// The result of [LibraryStore.importSyncBackup].
+class SyncBackupImport {
+  const SyncBackupImport({
+    required this.book,
+    required this.map,
+    required this.transcriptCacheFailed,
+    required this.syncRevision,
+    required this.place,
+    required this.decision,
+    required this.placeCommit,
+    this.progressError,
+    this.annotationSummary,
+    this.annotationError,
+  });
+
+  final StoredBook book;
+  final AlignmentMap map;
+  final bool transcriptCacheFailed;
+
+  /// The sync revision the import's own sync commit produced (section 6.1).
+  final int syncRevision;
+
+  /// The backup's place, or null when it is unusable (NONE).
+  final SyncBackupPlace? place;
+  final BackupPlaceDecision decision;
+  final BackupPlaceCommit placeCommit;
+  final String? progressError;
+  final AnnotationImportSummary? annotationSummary;
+  final String? annotationError;
+
+  /// The audio place written by a committed TAKE, if any.
+  double? get restoredAudioSeconds =>
+      placeCommit == BackupPlaceCommit.committed ? place?.audioSeconds : null;
+
+  String get notice => formatSyncBackupRestoreNotice(
+    transcriptCacheFailed: transcriptCacheFailed,
+    progressError: placeCommit == BackupPlaceCommit.failed
+        ? progressError
+        : null,
+    takeLine: placeCommit == BackupPlaceCommit.committed && place != null
+        ? backupTakeLine(place!)
+        : null,
+    annotationSummary: annotationSummary,
+    annotationError: annotationError,
+  );
 }
 
 /// Route-independent terminal result emitted by [LibraryStore.alignmentOutcomes]
@@ -380,6 +407,8 @@ class LibraryStore extends ChangeNotifier {
   final AndroidForegroundTaskClient? _foregroundTaskClient;
   final Duration _androidServicePollInterval;
   final AudioProbeCallback _audioProbe;
+  final AudioDurationReader _ffprobeDuration;
+  final AudioDurationReader _playerDuration;
   final bool? _isAndroidOverride;
   final String? _ebookConvertBinOverride;
   final Future<FfmpegResult> Function({
@@ -415,7 +444,11 @@ class LibraryStore extends ChangeNotifier {
     })? concatAudioOverride,
     @visibleForTesting void Function(Directory dir)? onPostCommitCleanup,
     @visibleForTesting DateTime Function()? clock,
-  }) : storage = storage ?? alignment?.storage ?? LibraryStorage(),
+    @visibleForTesting AudioDurationReader? ffprobeDuration,
+    @visibleForTesting AudioDurationReader? playerDuration,
+  }) : _ffprobeDuration = ffprobeDuration ?? _defaultFfprobeDuration,
+       _playerDuration = playerDuration ?? readDurationWithPlayer,
+       storage = storage ?? alignment?.storage ?? LibraryStorage(),
        _alignment = alignment,
        _alignmentChoice =
            alignmentChoice ??
@@ -482,6 +515,19 @@ class LibraryStore extends ChangeNotifier {
   /// external place (such as a newer sync backup) is applied. Stale reader or
   /// audio-coordinator saves carrying an older epoch are dropped.
   int progressEpochFor(String bookId) => _progressEpochs[bookId] ?? 0;
+
+  /// Per-book counter that changes whenever the book's sync or audio files
+  /// may have changed: every write that links or clears the alignment
+  /// (alignment jobs, re-align, sync import, audio attach and replace,
+  /// re-import) and removal (brief 40 C9, section 6.1). A pending Go There
+  /// applies only while it is unchanged.
+  int syncRevisionFor(String bookId) => _syncRevisions[bookId] ?? 0;
+
+  final Map<String, int> _syncRevisions = {};
+
+  void _bumpSyncRevision(String bookId) {
+    _syncRevisions[bookId] = (_syncRevisions[bookId] ?? 0) + 1;
+  }
 
   void _bumpProgressEpoch(String bookId) {
     _progressEpochs[bookId] = (_progressEpochs[bookId] ?? 0) + 1;
@@ -1211,6 +1257,61 @@ class LibraryStore extends ChangeNotifier {
     progressUpdatedAt: book.progressUpdatedAt,
   );
 
+  /// The attached audiobook's length in seconds for a sync backup exported
+  /// from the library, where no player has loaded the audio (brief 40 C10).
+  /// Tries the attach probe, ffprobe (not shipped on Windows or Linux) and
+  /// the bundled player; when none can read it, returns 0, the sync backup
+  /// format's "unknown". Throws a [FormatException] only when the audio file
+  /// or the sync is missing.
+  Future<double> audioDurationSecondsForExport(StoredBook book) async {
+    final current = latestBook(book);
+    final path = current.audioPath;
+    if (path == null) {
+      throw const FormatException('This book has no audiobook attached.');
+    }
+    final file = File(path);
+    if (!await file.exists()) {
+      throw const FormatException(
+        'The audiobook file is missing from this book’s folder.',
+      );
+    }
+    double? usable(double? seconds) =>
+        seconds != null && seconds.isFinite && seconds > 0 ? seconds : null;
+    Future<double?> attempt(Future<double?> Function() read) async {
+      try {
+        return usable(await read());
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final fromProbe = await attempt(() async {
+      final probe = await _audioProbe(
+        file,
+        fileName: current.audioOriginalFileName,
+      );
+      return probe.status == AudioProbeStatus.playable
+          ? probe.durationSeconds
+          : null;
+    });
+    if (fromProbe != null) return fromProbe;
+    final fromFfprobe = await attempt(() => _ffprobeDuration(path));
+    if (fromFfprobe != null) return fromFfprobe;
+    final fromPlayer = await attempt(() => _playerDuration(path));
+    if (fromPlayer != null) return fromPlayer;
+    // Nothing could measure it: write the format's "unknown" (0). Both
+    // importers match the audio by its sha256 and skip the duration check
+    // for 0, while a last-word end can be short enough to be refused.
+    final alignmentPath = current.alignmentPath;
+    if (alignmentPath == null || !await File(alignmentPath).exists()) {
+      throw const FormatException('Sync this book before exporting a backup.');
+    }
+    return 0;
+  }
+
+  static Future<double?> _defaultFfprobeDuration(String path) async =>
+      FfmpegRunner.instance.probeDurationSeconds(path);
+
   Future<AlignmentMap?> loadAlignment(StoredBook book) =>
       storage.loadAlignment(book);
 
@@ -1220,6 +1321,7 @@ class LibraryStore extends ChangeNotifier {
     required String appVersion,
     required double durationSeconds,
     AnnotationStore? annotationStore,
+    bool allowUnknownDuration = false,
   }) => _withAudioOperation(book, (current) async {
     final pendingWrite = _bookWrites[current.id];
     if (pendingWrite != null) await pendingWrite;
@@ -1245,26 +1347,25 @@ class LibraryStore extends ChangeNotifier {
       progress: progress,
       includeBookProgress: false,
       annotations: annotations,
+      allowUnknownDuration: allowUnknownDuration,
     );
   });
 
-  Future<
-    ({
-      StoredBook book,
-      AlignmentMap map,
-      bool transcriptCacheFailed,
-      SyncProgressOutcome progressOutcome,
-      double? restoredAudioSeconds,
-      String? progressError,
-      AnnotationImportSummary? annotationSummary,
-      String? annotationError,
-    })
-  >
-  importSyncBackup(
+  /// Imports a sync backup and decides its reading place by brief 40 C9
+  /// (`restore-place.md`): the sync is published and linked first without
+  /// any place, the annotations merge, then [decidePlace] measures the reader
+  /// as it is on screen. A TAKE commits inside this same operation. Without
+  /// a reader ([decidePlace] null or answering null), [startSnapshot] (or the
+  /// saved place as the import found it) decides: TAKE only when it was the
+  /// start and nothing was saved since, otherwise KEEP.
+  Future<SyncBackupImport> importSyncBackup(
     StoredBook book,
     File source, {
     double? attachedDurationSeconds,
     AnnotationStore? annotationStore,
+    BackupPlaceDecider? decidePlace,
+    BackupPlaceSnapshot? startSnapshot,
+    int? expectedProgressEpoch,
   }) => _withAudioOperation(book, (current) async {
     Future<({AnnotationImportSummary? summary, String? error})>
     mergeAnnotations(
@@ -1287,6 +1388,9 @@ class LibraryStore extends ChangeNotifier {
       }
     }
 
+    final snapshot =
+        startSnapshot ??
+        BackupPlaceSnapshot.of(current, isStart: _savedPlaceIsStart(current));
     final hadAlignment = current.alignmentPath != null;
     final restored = await alignment.importSyncBackup(
       current,
@@ -1313,110 +1417,21 @@ class LibraryStore extends ChangeNotifier {
       );
     }
 
+    // Step 2, the sync commit: link the published map, no reading place.
     final restoredPath = restored.path!;
     final restoredMap = restored.map!;
-    var outcome = SyncProgressOutcome.none;
-    var appliedProgress = false;
-    double? appliedAudioSeconds;
-    StoredBook updated = current;
-    String? progressError;
+    var syncRevision = syncRevisionFor(current.id);
+    StoredBook synced;
     try {
-      updated = await _updateBook(
+      synced = await _updateBook(
         current,
-        (latest) {
-          var next = latest.alignmentPath == restoredPath
-              ? latest
-              : latest.copyWith(alignmentPath: restoredPath);
-          final backupProgress = restored.progress;
-          if (backupProgress == null) {
-            outcome = SyncProgressOutcome.none;
-            return next;
-          }
-          if (!restored.matchesBook) {
-            outcome = SyncProgressOutcome.skippedBookMismatch;
-            return next;
-          }
-          final backupMs =
-              backupProgress.updatedAt.toUtc().millisecondsSinceEpoch;
-          final localDate =
-              latest.progressUpdatedAt ??
-              (latest.hasLegacyProgress ? latest.lastPlayedAt : null);
-          final localMs = localDate?.toUtc().millisecondsSinceEpoch;
-          if (localMs != null && backupMs == localMs) {
-            outcome = SyncProgressOutcome.unchanged;
-            return next;
-          }
-          if (localMs != null && localMs > backupMs) {
-            outcome = SyncProgressOutcome.keptLocalNewer;
-            return next;
-          }
-
-          final totalWords = countBookWords(latest.segments);
-          final clampedGlobal =
-              totalWords > 0 ? backupProgress.wordIndex.clamp(0, totalWords) : 0;
-          final mapped = segmentPositionForGlobalWord(
-            latest.segments,
-            clampedGlobal,
-          );
-          final prevGlobalWord =
-              latest.currentGlobalWordIndex ??
-              ((latest.currentSegmentIndex > 0 ||
-                      (latest.currentWordIndex ?? 0) > 0)
-                  ? globalWordIndexFor(
-                      latest.segments,
-                      segmentIndex: latest.currentSegmentIndex,
-                      wordIndex: latest.currentWordIndex ?? 0,
-                    )
-                  : 0);
-          final prevAudio = latest.currentAudioSeconds;
-          final maxDuration =
-              (attachedDurationSeconds != null &&
-                  attachedDurationSeconds.isFinite &&
-                  attachedDurationSeconds > 0)
-              ? attachedDurationSeconds
-              : (restored.audioDurationSeconds.isFinite &&
-                    restored.audioDurationSeconds > 0
-                ? restored.audioDurationSeconds
-                : null);
-          final rawRestoredAudio = backupProgress.audioSeconds;
-          final restoredAudio =
-              rawRestoredAudio == null
-                  ? null
-                  : (maxDuration != null && rawRestoredAudio > maxDuration
-                      ? maxDuration
-                      : rawRestoredAudio);
-          final textMovedBackwards = clampedGlobal < prevGlobalWord;
-          final audioMovedBackwards =
-              prevAudio != null &&
-              restoredAudio != null &&
-              restoredAudio < prevAudio - 0.001;
-          outcome = (textMovedBackwards || audioMovedBackwards)
-              ? SyncProgressOutcome.appliedEarlier
-              : SyncProgressOutcome.applied;
-
-          final appliedAt = truncateToUtcMillis(backupProgress.updatedAt);
-          appliedProgress = true;
-          appliedAudioSeconds = restoredAudio;
-          next = next.copyWith(
-            currentSegmentIndex: mapped.segmentIndex,
-            currentPageInChapter: 0,
-            currentWordIndex: mapped.wordIndex,
-            currentGlobalWordIndex: clampedGlobal,
-            totalWordCount: totalWords,
-            currentAudioSeconds: restoredAudio,
-            progressUpdatedAt: appliedAt,
-            lastOpenedAt: latest.lastOpenedAt ?? appliedAt,
-          );
-          return next;
-        },
+        (latest) => latest.alignmentPath == restoredPath
+            ? latest
+            : latest.copyWith(alignmentPath: restoredPath),
         alignmentChanged: true,
         skipSaveIfIdentical: true,
-        onCommitted: () {
-          if (appliedProgress) _bumpProgressEpoch(current.id);
-          if (appliedAudioSeconds != null) {
-            _bumpAudioProgressEpoch(current.id);
-          }
-        },
+        // Read in the same step as the bump, never after an await.
+        onCommitted: () => syncRevision = syncRevisionFor(current.id),
       );
     } catch (error) {
       if (!hadAlignment) {
@@ -1424,30 +1439,27 @@ class LibraryStore extends ChangeNotifier {
           final f = File(restoredPath);
           if (await f.exists()) await f.delete();
         } catch (_) {}
-        if (restored.annotations == null) rethrow;
-        // A progress/book save failure must not stop the annotation merge.
-        final merged = await mergeAnnotations(
-          current,
-          restored.annotations!,
-          sameBook: restored.matchesBook,
-        );
-        throw SyncBackupPartialImportException(
-          alignmentError: '$error',
-          annotationSummary: merged.summary,
-          annotationError: merged.error,
-        );
       }
       if (restored.annotations == null) rethrow;
-      outcome = SyncProgressOutcome.none;
-      appliedAudioSeconds = null;
-      progressError = '$error';
+      // A failed link must not stop the annotation merge.
+      final merged = await mergeAnnotations(
+        current,
+        restored.annotations!,
+        sameBook: restored.matchesBook,
+      );
+      throw SyncBackupPartialImportException(
+        alignmentError: '$error',
+        annotationSummary: merged.summary,
+        annotationError: merged.error,
+      );
     }
 
+    // Step 3, the annotation merge.
     AnnotationImportSummary? annotationSummary;
     String? annotationError;
     if (restored.annotations != null) {
       final merged = await mergeAnnotations(
-        updated,
+        synced,
         restored.annotations!,
         sameBook: restored.matchesBook,
       );
@@ -1455,17 +1467,148 @@ class LibraryStore extends ChangeNotifier {
       annotationError = merged.error;
     }
 
-    return (
-      book: updated,
+    // Steps 4 and 5, the decision and a TAKE's place commit.
+    final place = SyncBackupPlace.resolve(
+      bookId: current.id,
+      segments: synced.segments,
+      progress: restored.progress,
+      matchesBook: restored.matchesBook,
+      attachedDurationSeconds: attachedDurationSeconds,
+      backupDurationSeconds: restored.audioDurationSeconds,
+    );
+    var decision = BackupPlaceDecision.none;
+    var placeCommit = BackupPlaceCommit.notRun;
+    String? progressError;
+    var result = synced;
+    if (place != null) {
+      final live = decidePlace == null ? null : await decidePlace(place);
+      decision =
+          live ??
+          (snapshot.isStart
+              ? BackupPlaceDecision.take
+              : BackupPlaceDecision.keep);
+      if (decision == BackupPlaceDecision.take) {
+        final commit = await _commitBackupPlace(
+          current,
+          place,
+          syncRevision: syncRevision,
+          expectedProgressEpoch: expectedProgressEpoch,
+          stillValid: live == null ? snapshot.stillAtStartIn : null,
+        );
+        placeCommit = commit.commit;
+        progressError = commit.error;
+        result = commit.book ?? latestBook(synced);
+        // A reader-gone TAKE whose saved place moved on keeps it (row 40).
+        if (live == null && placeCommit == BackupPlaceCommit.stale) {
+          decision = BackupPlaceDecision.keep;
+        }
+      }
+    }
+
+    return SyncBackupImport(
+      book: result,
       map: restoredMap,
       transcriptCacheFailed: restored.transcriptCacheFailed,
-      progressOutcome: outcome,
-      restoredAudioSeconds: appliedAudioSeconds,
+      syncRevision: syncRevision,
+      place: place,
+      decision: decision,
+      placeCommit: placeCommit,
       progressError: progressError,
       annotationSummary: annotationSummary,
       annotationError: annotationError,
     );
   });
+
+  /// Go There (brief 40 C9, section 6): reacquires the book's audio
+  /// operation, then commits [place] only when the book still exists, its
+  /// sync is still the one [syncRevision] names and the reader's progress
+  /// epoch still matches. Throws [FormatException] when another audio or
+  /// sync operation runs.
+  Future<({BackupPlaceCommit commit, StoredBook? book, String? error})>
+  applyBackupPlace(
+    StoredBook book,
+    SyncBackupPlace place, {
+    required int syncRevision,
+    int? expectedProgressEpoch,
+    bool Function(StoredBook latest)? stillValid,
+  }) => _withAudioOperation(
+    book,
+    (current) => _commitBackupPlace(
+      current,
+      place,
+      syncRevision: syncRevision,
+      expectedProgressEpoch: expectedProgressEpoch,
+      stillValid: stillValid,
+    ),
+  );
+
+  /// The durable place commit (section 6.2): one progress-only write that
+  /// saves before it is exposed, or changes nothing.
+  Future<({BackupPlaceCommit commit, StoredBook? book, String? error})>
+  _commitBackupPlace(
+    StoredBook book,
+    SyncBackupPlace place, {
+    required int syncRevision,
+    int? expectedProgressEpoch,
+    bool Function(StoredBook latest)? stillValid,
+  }) async {
+    const stale = (commit: BackupPlaceCommit.stale, book: null, error: null);
+    if (bookById(book.id) == null) return stale;
+    final now = truncateToUtcMillis(_clock());
+    // Decided once against the book this write starts from; a re-apply on
+    // top of a live book that moved during the save keeps the decision.
+    bool? authorized;
+    var wrote = false;
+    try {
+      final updated = await _updateBook(
+        book,
+        (latest) {
+          authorized ??=
+              syncRevisionFor(latest.id) == syncRevision &&
+              (expectedProgressEpoch == null ||
+                  progressEpochFor(latest.id) == expectedProgressEpoch) &&
+              (stillValid == null || stillValid(latest));
+          if (authorized != true) return latest;
+          wrote = true;
+          return latest.copyWith(
+            currentSegmentIndex: place.segmentIndex,
+            currentPageInChapter: 0,
+            currentWordIndex: place.wordInSegment,
+            currentGlobalWordIndex: place.word,
+            totalWordCount: place.totalWords,
+            currentAudioSeconds: place.audioSeconds,
+            progressUpdatedAt: now,
+            lastOpenedAt: latest.lastOpenedAt ?? now,
+          );
+        },
+        skipSaveIfIdentical: true,
+        onCommitted: () {
+          if (!wrote) return;
+          _bumpProgressEpoch(book.id);
+          if (place.audioSeconds != null) _bumpAudioProgressEpoch(book.id);
+        },
+      );
+      if (!wrote || bookById(book.id) == null) return stale;
+      return (commit: BackupPlaceCommit.committed, book: updated, error: null);
+    } catch (error) {
+      return (commit: BackupPlaceCommit.failed, book: null, error: '$error');
+    }
+  }
+
+  /// Whether [book]'s saved place is its start: the first word, the first
+  /// page, and no audio place beyond 0.
+  static bool _savedPlaceIsStart(StoredBook book) {
+    final global =
+        book.currentGlobalWordIndex ??
+        globalWordIndexFor(
+          book.segments,
+          segmentIndex: book.currentSegmentIndex,
+          wordIndex: book.currentWordIndex ?? 0,
+        );
+    return global == 0 &&
+        book.currentPageInChapter == 0 &&
+        (book.currentAudioSeconds ?? 0) == 0;
+  }
 
   /// Returns the existing job for [book] if one is in flight, otherwise
   /// starts a new one. Detached from the caller — survives UI disposal.
@@ -1512,6 +1655,26 @@ class LibraryStore extends ChangeNotifier {
     // ignore: discarded_futures
     _runAlignmentJob(latest, job, notificationAccentColor: accentColor);
     return job;
+  }
+
+  /// The model [startAlignment] would use for [choice] and [model], when
+  /// aligning [book] would download it first; null when no download would
+  /// happen, including while a job for [book] already runs (brief 40 C8).
+  Future<TranscriptionModel?> modelDownloadNeededFor(
+    StoredBook book, {
+    AlignmentChoice? choice,
+    TranscriptionModel? model,
+  }) async {
+    if (isAligning(book.id)) return null;
+    final chosen = model ?? (choice ?? _alignmentChoice).model;
+    try {
+      return await alignment.needsModelDownload(latestBook(book), chosen)
+          ? chosen
+          : null;
+    } catch (_) {
+      // A check that cannot run must not hide the size: ask.
+      return chosen;
+    }
   }
 
   /// Requests cooperative cancellation for the active alignment job on
@@ -2443,6 +2606,7 @@ class LibraryStore extends ChangeNotifier {
     if (!skipSaveIfIdentical || !identical(updated, previous)) {
       await storage.save(updated);
     }
+    if (alignmentChanged) _bumpSyncRevision(book.id);
     onCommitted?.call();
     final currentIndex = _books.indexWhere((entry) => entry.id == book.id);
     var committed = updated;
@@ -2582,6 +2746,7 @@ class LibraryStore extends ChangeNotifier {
     (current) => _queueBookWrite(current.id, () async {
       await storage.delete(current.id);
       _books.removeWhere((entry) => entry.id == current.id);
+      _bumpSyncRevision(current.id);
       _catalogRevision++;
       if (!_disposed) notifyListeners();
     }),

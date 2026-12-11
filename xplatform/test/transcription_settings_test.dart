@@ -146,6 +146,13 @@ class _NoopPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
 class _ThrowingResetAlignmentService extends AlignmentService {
   _ThrowingResetAlignmentService({required super.storage});
 
+  // These fakes never download a speech model (brief 40 C8).
+  @override
+  Future<bool> needsModelDownload(
+    StoredBook book,
+    TranscriptionModel model,
+  ) async => false;
+
   int resetCalls = 0;
 
   @override
@@ -285,6 +292,13 @@ class _FakeForegroundTaskClient implements AndroidForegroundTaskClient {
 
 class _RecordingAlignmentService extends AlignmentService {
   _RecordingAlignmentService({required super.storage, this.gates});
+
+  // These fakes never download a speech model (brief 40 C8).
+  @override
+  Future<bool> needsModelDownload(
+    StoredBook book,
+    TranscriptionModel model,
+  ) async => false;
 
   final List<Completer<void>>? gates;
   final List<
@@ -1600,6 +1614,8 @@ void main() {
           MaterialApp(
             theme: buildTheme(Brightness.light),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -1657,6 +1673,8 @@ void main() {
           MaterialApp(
             theme: buildTheme(Brightness.light),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               key: const ValueKey('light-base'),
               store: store,
               book: baseBook,
@@ -1696,6 +1714,8 @@ void main() {
           MaterialApp(
             theme: buildTheme(Brightness.light),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               key: const ValueKey('light-fast'),
               store: store,
               book: fastMapBook,
@@ -1743,6 +1763,8 @@ void main() {
           MaterialApp(
             theme: buildTheme(Brightness.light),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               key: const ValueKey('fast-map'),
               store: store,
               book: fastMapBook,
@@ -1771,6 +1793,8 @@ void main() {
           MaterialApp(
             theme: buildTheme(Brightness.light),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               key: const ValueKey('std-map'),
               store: store,
               book: stdMapBook,

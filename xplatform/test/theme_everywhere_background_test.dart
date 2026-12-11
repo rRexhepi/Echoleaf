@@ -161,6 +161,13 @@ class _StubPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
 class _ControlledAlignmentService extends AlignmentService {
   _ControlledAlignmentService({required super.storage});
 
+  // These fakes never download a speech model (brief 40 C8).
+  @override
+  Future<bool> needsModelDownload(
+    StoredBook book,
+    TranscriptionModel model,
+  ) async => false;
+
   final List<StreamController<AlignStage>> controllers = [];
   final List<bool> cancelledFlags = [];
   int startCount = 0;
@@ -578,6 +585,8 @@ void main() {
             navState.push<void>(
               MaterialPageRoute<void>(
                 builder: (_) => ReaderScreen(
+                  // Written for the immersive start before brief 40 C1.
+                  openImmersive: true,
                   store: store,
                   book: seeded,
                   player: player,
@@ -687,13 +696,13 @@ void main() {
           expect(paraFinder, findsOneWidget);
           await tester.longPress(paraFinder);
           await tester.pumpAndSettle();
-          expect(find.text('Add note'), findsOneWidget);
+          expect(find.text('Add Note…'), findsOneWidget);
           final playFromHereText = tester.widget<Text>(
-            find.text('Play from here'),
+            find.text('Play from Here'),
           );
           expect(playFromHereText.style?.color, expected.accent);
 
-          await tester.tap(find.text('Add note'));
+          await tester.tap(find.text('Add Note…'));
           await tester.pumpAndSettle();
           final noteDialog = tester.widget<AlertDialog>(
             find.byKey(const ValueKey<String>('reader_note_dialog')),
@@ -923,6 +932,8 @@ void main() {
               child: child ?? const SizedBox.shrink(),
             ),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: seeded,
               player: player,

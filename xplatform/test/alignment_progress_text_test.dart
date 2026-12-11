@@ -665,6 +665,8 @@ void main() {
         navKey.currentState!.push(
           MaterialPageRoute<void>(
             builder: (_) => ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,

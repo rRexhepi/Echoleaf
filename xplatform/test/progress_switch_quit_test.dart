@@ -362,6 +362,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store1,
             book: store1.bookById('book-a')!,
             player: playerA1,
@@ -404,6 +406,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store1,
             book: store1.bookById('book-b')!,
             player: playerB1,
@@ -440,6 +444,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store1,
             book: store1.bookById('book-a')!,
             player: playerA2,
@@ -475,6 +481,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store2,
             book: store2.bookById('book-b')!,
             player: playerB2,
@@ -530,6 +538,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store1,
             book: store1.bookById('book-a')!,
             audioCoordinator: coordinator1,
@@ -557,6 +567,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store1,
             book: store1.bookById('book-b')!,
             audioCoordinator: coordinator1,
@@ -596,6 +608,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store1,
             book: store1.bookById('book-a')!,
             audioCoordinator: coordinator1,
@@ -647,6 +661,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store2,
             book: store2.bookById('book-b')!,
             audioCoordinator: coordinator2,
@@ -832,6 +848,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: store.bookById('book-a')!,
             player: player,
@@ -857,6 +875,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: store.bookById('book-a')!,
             player: player,
@@ -917,6 +937,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: store.bookById('book-a')!,
             player: player,

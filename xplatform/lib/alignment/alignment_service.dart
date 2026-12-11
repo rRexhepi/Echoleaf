@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import '../annotations/annotation_exchange.dart';
 import '../annotations/annotation_store.dart';
 import '../persistence/json_file.dart';
@@ -19,6 +21,26 @@ class AlignStage {
   final String label;
   final double? fraction;
   const AlignStage(this.label, {this.fraction});
+}
+
+/// Thrown when a sync backup cannot be exported or imported because the
+/// attached audiobook's duration is not known yet. The reader offers Retry
+/// (brief 40 C13).
+class AudioDurationUnavailableException implements FormatException {
+  const AudioDurationUnavailableException();
+
+  @override
+  String get message =>
+      'Audiobook duration is not available yet. Try again in a moment.';
+
+  @override
+  int? get offset => null;
+
+  @override
+  dynamic get source => null;
+
+  @override
+  String toString() => message;
 }
 
 /// Thrown when a sync backup's audio matches this book, alignment could not be
@@ -65,6 +87,7 @@ class AlignmentService {
   final TranscriptCache transcriptCache;
   WhisperTranscriber? _transcriber;
   final WhisperTranscriber Function()? _transcriberFactory;
+  final Future<Directory> Function()? _modelDirectoryProvider;
 
   AlignmentService({
     required this.storage,
@@ -72,9 +95,11 @@ class AlignmentService {
     Aligner? aligner,
     WhisperTranscriber Function()? transcriberFactory,
     this.transcriptCache = const TranscriptCache(),
+    @visibleForTesting Future<Directory> Function()? modelDirectoryProvider,
   }) : aligner = aligner ?? const Aligner(),
        _transcriber = transcriber,
-       _transcriberFactory = transcriberFactory;
+       _transcriberFactory = transcriberFactory,
+       _modelDirectoryProvider = modelDirectoryProvider;
 
   /// Lazily build the transcriber so the FFmpeg + ffi plugins don't load
   /// in tests / on screens that never trigger alignment.
@@ -84,6 +109,39 @@ class AlignmentService {
     final created = (_transcriberFactory ?? WhisperTranscriber.new)();
     _transcriber = created;
     return created;
+  }
+
+  /// Whether aligning [book] with [model] would download the model first.
+  /// False when the model is on disk, when a cached transcript of this
+  /// audiobook serves the alignment, or when the audio file is missing (the
+  /// alignment then fails before any download). The audio is hashed only
+  /// when the transcript cache holds a transcript at all (brief 40 C8).
+  Future<bool> needsModelDownload(
+    StoredBook book,
+    TranscriptionModel model,
+  ) async {
+    final modelOnDisk = await WhisperTranscriber.isModelCachedOnDisk(
+      model,
+      applicationSupportDirectoryProvider: _modelDirectoryProvider,
+    );
+    if (modelOnDisk) return false;
+    final audioPath = book.audioPath;
+    if (audioPath == null) return false;
+    final audioFile = File(audioPath);
+    if (!await audioFile.exists()) return false;
+    final cacheDir = await transcriptCache.resolveDirectory();
+    final hasTranscripts =
+        await cacheDir.exists() &&
+        await cacheDir.list().any((entry) => entry.path.endsWith('.json'));
+    if (!hasTranscripts) return true;
+    // Hashing a whole audiobook takes seconds: keep it off the UI isolate.
+    final path = audioFile.path;
+    final hash = await Isolate.run(() => audioSha256(File(path)));
+    final cached = await transcriptCache.read(
+      hash,
+      modelIdentifier: model.modelIdentifier,
+    );
+    return cached == null;
   }
 
   /// Disposes the worker pool. Next [alignBook] respawns it, picking up
@@ -323,11 +381,14 @@ class AlignmentService {
     SyncBackupProgress? progress,
     bool includeBookProgress = true,
     List<SharedAnnotation>? annotations,
+    // Only the library export, which has no loaded player, may write 0 (the
+    // format's "unknown"). The reader exports a measured duration.
+    bool allowUnknownDuration = false,
   }) async {
-    if (!durationSeconds.isFinite || durationSeconds <= 0) {
-      throw const FormatException(
-        'Audiobook duration is not available yet. Try again in a moment.',
-      );
+    final unknownAllowed = allowUnknownDuration && durationSeconds == 0;
+    if (!unknownAllowed &&
+        (!durationSeconds.isFinite || durationSeconds <= 0)) {
+      throw const AudioDurationUnavailableException();
     }
     final alignmentPath = book.alignmentPath;
     if (alignmentPath == null || !await File(alignmentPath).exists()) {
@@ -500,9 +561,7 @@ class AlignmentService {
       if (attachedDurationSeconds == null ||
           !attachedDurationSeconds.isFinite ||
           attachedDurationSeconds <= 0) {
-        throw const FormatException(
-          'Audiobook duration is not available yet. Try again in a moment.',
-        );
+        throw const AudioDurationUnavailableException();
       }
       if (!backupHasKnownDuration ||
           (attachedDurationSeconds - backup.audio.durationSeconds).abs() >=

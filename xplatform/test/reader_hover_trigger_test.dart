@@ -244,6 +244,8 @@ void main() {
                   ),
                   theme: buildTheme(Brightness.light),
                   home: ReaderScreen(
+                    // Written for the immersive start before brief 40 C1.
+                    openImmersive: true,
                     store: store,
                     book: book,
                     player: player,
@@ -406,6 +408,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             player: player,
@@ -448,8 +452,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Highlight'), findsOneWidget);
-      expect(find.text('Add note'), findsOneWidget);
-      expect(find.text('Copy'), findsOneWidget);
+      expect(find.text('Add Note…'), findsOneWidget);
+      expect(find.text('Copy Paragraph'), findsOneWidget);
       expect(find.text('Bookmark'), findsOneWidget);
 
       // Dismiss menu and move pointer away -> ⋯ hides cleanly.
@@ -538,6 +542,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             player: player,
@@ -661,6 +667,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             player: player,

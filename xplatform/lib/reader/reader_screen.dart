@@ -9,7 +9,7 @@ import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/foundation.dart'
     show ValueListenable, listEquals, visibleForTesting;
 import 'package:flutter/gestures.dart'
-    show PointerScrollEvent, kSecondaryMouseButton;
+    show PointerScrollEvent, kPrimaryMouseButton, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show RenderObjectWithLayoutCallbackMixin, RenderProxyBox;
@@ -30,6 +30,7 @@ import '../audio/audio_player.dart';
 import '../audio/audiobook_chapters.dart';
 import '../formats/supported_formats.dart';
 import '../import/epub_reader_presentation.dart';
+import '../library/audiobook_offer.dart';
 import '../main.dart' show activeReadAlongMode, saveReadAlongMode;
 import '../persistence/library_storage.dart';
 import '../persistence/reading_progress.dart';
@@ -46,6 +47,7 @@ import 'alignment_progress_screen.dart';
 import 'audio_sheet.dart';
 import 'bedside_face.dart';
 import 'curl_page_view.dart';
+import 'model_download_prompt.dart';
 import 'page_turn_mode.dart';
 import 'paginator.dart';
 import 'paragraph_typography.dart';
@@ -66,6 +68,10 @@ part 'reader_shell.dart';
 part 'reader_progress.dart';
 
 const _kHeaderHeight = 44.0;
+
+/// Set once the reader has shown "Tap the middle of the page to show or hide
+/// the controls." on this device (brief 40 C1). Apple's key.
+const kReaderControlsHintShownPref = 'inkandecho.readerControlsHintShown';
 const _kBodyFontSize = 17.0;
 const _kBodyLineHeight = 25.0 / 17.0;
 // Legacy fixed word-budget constants kept for migrating old `book.json`
@@ -92,6 +98,17 @@ class ReaderScreen extends StatefulWidget {
   final bool swipeToFlipEnabled;
   final ReadAlongMode readAlongMode;
   final ValueChanged<String?>? onOpened;
+
+  /// Brief 40 C7: the book was just imported without its audiobook, so the
+  /// reader asks once whether to add it.
+  final bool justImportedWithoutAudio;
+
+  /// Brief 40 C7: the library card's Add Audiobook… opened this reader to
+  /// pick the audio file.
+  final bool openAudioPickerOnStart;
+
+  /// Brief 40 C11: opens the app's Settings from the reader.
+  final VoidCallback? onOpenSettings;
   @visibleForTesting
   final InkAndEchoAudioPlayer? player;
   @visibleForTesting
@@ -123,6 +140,12 @@ class ReaderScreen extends StatefulWidget {
   @visibleForTesting
   final String? appVersionOverride;
 
+  /// Opens the reader the way it opened before brief 40 C1: controls
+  /// hidden, no automatic hide and no hint. Only for tests written for
+  /// that start.
+  @visibleForTesting
+  final bool openImmersive;
+
   const ReaderScreen({
     super.key,
     required this.store,
@@ -133,6 +156,9 @@ class ReaderScreen extends StatefulWidget {
     this.swipeToFlipEnabled = true,
     this.readAlongMode = ReadAlongMode.sentence,
     this.onOpened,
+    this.justImportedWithoutAudio = false,
+    this.openAudioPickerOnStart = false,
+    this.onOpenSettings,
     this.player,
     this.initialAlignment,
     this.annotationStore,
@@ -142,6 +168,7 @@ class ReaderScreen extends StatefulWidget {
     this.exportFileOverride,
     this.pickFileOverride,
     this.appVersionOverride,
+    this.openImmersive = false,
   });
 
   @override
@@ -237,6 +264,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _activeSelectionTokens.isNotEmpty || _paragraphMenuOpen || _bedsideOpen;
   bool _aligning = false;
   bool _audioOperationInProgress = false;
+  bool _askingModelDownload = false;
   AlignStage? _alignStage;
   AlignmentJob? _alignJob;
   // LibraryStore owns the job; we hold the local subscription + store listener.
@@ -244,7 +272,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
   int _lastObservedAlignmentRevision = -1;
   Timer? _progressTimer;
   late final AppLifecycleListener _lifecycleListener;
-  bool _chromeShown = false;
+  // The controls show when a book opens and hide by themselves once: on the
+  // first page turn of any kind, or after a quarter screen of scrolling
+  // (brief 40 C1, Apple's `ReaderChromeAutoHide`).
+  late bool _chromeShown = !widget.openImmersive;
+  late bool _chromeAutoHidden = widget.openImmersive;
+
+  // Brief 40 C9: while a sync restore decides the place, nothing turns the
+  // page to the narrated word (`restore-place.md` 4.4).
+  bool _restoreFollowHold = false;
+
+  final _overlayInsets = ReaderOverlayInsets();
+  bool _controlsHintShowing = false;
   String get _chromeTapHint => _chromeShown ? 'hide controls' : 'show controls';
   ReadAlongMode? _readAlongModeOverride;
 
@@ -252,7 +291,35 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _readAlongModeOverride ?? widget.readAlongMode;
 
   void _toggleReaderChrome() {
-    setState(() => _chromeShown = !_chromeShown);
+    setState(() {
+      _chromeShown = !_chromeShown;
+      _controlsHintShowing = false;
+    });
+  }
+
+  /// The device's first book open shows the middle-tap hint, once.
+  Future<void> _maybeShowControlsHint() async {
+    if (widget.openImmersive) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(kReaderControlsHintShownPref) == true) return;
+      await prefs.setBool(kReaderControlsHintShownPref, true);
+    } catch (_) {
+      return;
+    }
+    if (mounted) setState(() => _controlsHintShowing = true);
+  }
+
+  /// A page turn of any kind, or a quarter screen of scrolling. The first
+  /// one hides the controls, unless TalkBack keeps them showing.
+  void _readerDidMove() {
+    if (!mounted) return;
+    if (_controlsHintShowing) setState(() => _controlsHintShowing = false);
+    if (_chromeAutoHidden || MediaQuery.accessibleNavigationOf(context)) {
+      return;
+    }
+    _chromeAutoHidden = true;
+    if (_chromeShown) setState(() => _chromeShown = false);
   }
 
   void _setReadAlongMode(ReadAlongMode mode) {
@@ -375,7 +442,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       widget.store.markBookOpened(
         _book,
         wordIndex: _anchorWordIndex,
-        globalWordIndex: _visibleFirstGlobalWordIndex(),
+        globalWordIndex: _anchorGlobalWordIndex(),
         totalWordCount: _totalWordCount,
         openedAt: _openedAt,
         expectedProgressEpoch: _progressEpoch,
@@ -405,6 +472,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     _progressTimer =
         Timer.periodic(const Duration(seconds: 2), (_) => _persistProgress());
+    unawaited(_maybeShowControlsHint());
+    if (widget.openAudioPickerOnStart && _book.audioPath == null) {
+      // The library card's Add Audiobook… (brief 40 C7).
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _book.audioPath == null) unawaited(_attachAudio());
+      });
+    } else if (widget.justImportedWithoutAudio && _book.audioPath == null) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(_offerAudiobookAfterImport()),
+      );
+    }
     // Flutter synthesizes `hidden` before `paused` on mobile and desktop, so
     // `onHide` covers backgrounding with a single write while `onExitRequested`
     // awaits `LibraryStore`'s serialized write queue before desktop exit.
@@ -564,25 +642,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _totalWordCount = _wordOffsets.last;
   }
 
-  /// First word of the currently visible page (for progress percent and sync
-  /// backup export), while `_anchorWordIndex` stays pinned as the exact local
-  /// resume anchor across reflows.
-  int _visibleFirstLocalWordIndex() {
-    if (_book.segments.isEmpty) return 0;
-    if (_scrollMode) return _anchorWordIndex;
-    final segIdx = _segmentIndex.clamp(0, _book.segments.length - 1);
-    final pages = segIdx < _activeSegmentPages.length
-        ? _activeSegmentPages[segIdx]
-        : null;
-    if (pages == null || pages.isEmpty) return _anchorWordIndex;
-    final pageIdx = _pageInChapter.clamp(0, pages.length - 1);
-    return pages[pageIdx].firstWordIndex ?? _anchorWordIndex;
-  }
-
-  int _visibleFirstGlobalWordIndex() => globalWordIndexFor(
+  /// The reader's anchor as a book-wide word index. The library card, the
+  /// Continue card and the progress footer all show the percent of this one
+  /// word, so it is also what progress saves.
+  int _anchorGlobalWordIndex() => globalWordIndexFor(
     _book.segments,
     segmentIndex: _segmentIndex,
-    wordIndex: _visibleFirstLocalWordIndex(),
+    wordIndex: _anchorWordIndex,
     wordOffsets: _wordOffsets,
   );
 
@@ -637,7 +703,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       saveSegmentIndex = _segmentIndex;
       savePageInChapter = _pageInChapter;
       saveWordIndex = _anchorWordIndex;
-      saveGlobalWordIndex = _visibleFirstGlobalWordIndex();
+      saveGlobalWordIndex = _anchorGlobalWordIndex();
     }
     try {
       await widget.store.updateProgress(
@@ -844,6 +910,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _pageController.dispose();
     _scrollState.dispose();
     _aaButtonFocusNode.dispose();
+    _overlayInsets.dispose();
     if (_ownsPlayer) _player.dispose();
     _annotations.dispose();
     super.dispose();
@@ -1284,6 +1351,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _rebuildTracker({required bool allowFollow}) {
+    // A sync restore holds follow until its place is decided (C9 4.4).
+    allowFollow = allowFollow && !_restoreFollowHold;
     final map = _alignment;
     _tracker =
         map == null ? null : ReadAlongTracker(map, segments: _book.segments);
@@ -1428,6 +1497,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
           : (globalPage == anchor);
 
   void _maybeFollowHighlight(ReadAlongHighlight highlight) {
+    if (_restoreFollowHold) return;
     if (_scrollMode) {
       _maybeFollowHighlightInScroll(highlight);
       return;
@@ -1659,6 +1729,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   void _onPageChanged(int idx) {
     if (idx < 0 || idx >= _totalPages) return;
+    _readerDidMove();
     final wasSupersededFollow = _supersededFollowCommitPage == idx;
     final wasPendingFollow = _pendingFollowTurn?.page == idx;
     final wasFollowDriven = wasSupersededFollow || wasPendingFollow;
@@ -1713,6 +1784,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   void _syncAnchorToSpokenWord({required bool collapsingSpread}) {
     final tracker = _tracker;
+    // While a sync restore decides, a reflow keeps the reading anchor.
+    if (_restoreFollowHold) return;
     if (!_isActiveAudioBook ||
         tracker == null ||
         _effectiveReadAlongMode == ReadAlongMode.off) {
@@ -2017,6 +2090,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   bool get _audioActionsBusy =>
       _audioOperationInProgress ||
+      _askingModelDownload ||
       _aligning ||
       widget.store.isAudioBusy(_book.id);
 
@@ -2169,10 +2243,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
       );
   }
 
+  /// Duration failures in a row, per sync backup action (C13).
+  final Map<String, int> _durationFailures = {};
+
   Future<void> _performAudioAction(
     String failure,
-    Future<void> Function() action,
-  ) async {
+    Future<void> Function() action, {
+    VoidCallback? retry,
+  }) async {
     if (_audioActionsBusy) {
       _showAudioMessage('An audio sync operation is already in progress.');
       return;
@@ -2180,6 +2258,22 @@ class _ReaderScreenState extends State<ReaderScreen> {
     setState(() => _audioOperationInProgress = true);
     try {
       await action();
+      if (retry != null) _durationFailures.remove(failure);
+    } on AudioDurationUnavailableException catch (error) {
+      // The first failure says to try again; a second says where to look.
+      final failures = _durationFailures.update(
+        failure,
+        (count) => count + 1,
+        ifAbsent: () => 1,
+      );
+      _showAudioMessage(
+        failures < 2
+            ? error.message
+            : 'Audiobook duration is still not available. Check the audio '
+                  'file and the audio output.',
+        actionLabel: retry == null ? null : 'Retry',
+        onAction: retry,
+      );
     } on AudioAttachException catch (error) {
       _showAudioMessage(error.message);
     } on FormatException catch (error) {
@@ -2188,6 +2282,35 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _showAudioMessage('$failure. $error');
     } finally {
       if (mounted) setState(() => _audioOperationInProgress = false);
+    }
+  }
+
+  /// Asks once per book, over the opened reader, for the audiobook of an
+  /// ebook imported without one (brief 40 C7). Later never asks again; the
+  /// key goes with the book.
+  Future<void> _offerAudiobookAfterImport() async {
+    final SharedPreferences prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+    } catch (_) {
+      return;
+    }
+    final key = audiobookOfferedPrefKey(_book.id);
+    if (!mounted || _book.audioPath != null || prefs.getBool(key) == true) {
+      return;
+    }
+    await prefs.setBool(key, true);
+    if (!mounted) return;
+    final chooseFile = await showAppConfirmDialog(
+      context: context,
+      title: 'Add the audiobook for this book?',
+      message: '',
+      cancelLabel: 'Later',
+      confirmLabel: 'Choose File',
+      palette: resolveCurrentReaderPalette(context),
+    );
+    if (chooseFile && mounted && _book.audioPath == null) {
+      await _attachAudio();
     }
   }
 
@@ -2292,9 +2415,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     await _performAudioAction('Could not export sync backup', () async {
       final durationSeconds = _readyAudioDurationSeconds;
       if (durationSeconds == null) {
-        throw const FormatException(
-          'Audiobook duration is not available yet. Try again in a moment.',
-        );
+        throw const AudioDurationUnavailableException();
       }
       final appVersion = await _resolveAppVersion();
       if (!mounted) return;
@@ -2316,62 +2437,282 @@ class _ReaderScreenState extends State<ReaderScreen> {
       if (outcome == AppFileExportOutcome.saved && mounted) {
         _showAudioMessage('Sync backup exported.');
       }
-    });
+    }, retry: () => unawaited(_exportSyncBackup()));
   }
 
-  Future<void> _importSyncBackup() =>
-      _performAudioAction('Could not import sync backup', () async {
+  /// Imports a sync backup the user picks, or [file] again on Retry, and
+  /// decides its reading place by brief 40 C9 (`restore-place.md`): take it
+  /// when this device shows the book's start, ask Go There or Stay Here when
+  /// it is on another page, otherwise keep this place.
+  Future<void> _importSyncBackup([File? file]) async {
+    var picked = file;
+    var holdTaken = false;
+    ({SyncBackupPlace place, int revision})? question;
+    try {
+      await _performAudioAction('Could not import sync backup', () async {
         final picker = widget.pickFileOverride ?? pickAppFile;
-        final file = await picker(
+        final file = picked ??= await picker(
           dialogTitle: 'Import sync backup',
           allowedExtensions: const ['json'],
         );
         if (file == null || !mounted) return;
+        // Preflight: hold follow, let the page settle, save this place, and
+        // note whether it is the start (section 2, step 1).
+        _restoreFollowHold = true;
+        holdTaken = true;
+        await _settleBeforeRestore();
+        if (!mounted) return;
+        await _persistProgress();
+        if (!mounted) return;
+        final snapshot = BackupPlaceSnapshot.of(
+          widget.store.latestBook(_book),
+          isStart: _readerShowsBookStart(),
+        );
         try {
           final restored = await widget.store.importSyncBackup(
             _book,
             file,
             attachedDurationSeconds: _readyAudioDurationSeconds,
             annotationStore: _annotations,
+            decidePlace: _decideBackupPlace,
+            startSnapshot: snapshot,
+            expectedProgressEpoch: _progressEpoch,
           );
           if (!mounted) return;
-          final progressApplied =
-              restored.progressOutcome == SyncProgressOutcome.applied ||
-              restored.progressOutcome == SyncProgressOutcome.appliedEarlier;
           setState(() {
             _book = restored.book;
             _alignment = restored.map;
           });
-          if (progressApplied) {
+          if (restored.placeCommit == BackupPlaceCommit.committed) {
             _applyRestoredProgress(restored.book);
             if (restored.restoredAudioSeconds != null) {
               await _syncRestoredAudioPosition(restored.book);
               if (!mounted) return;
             }
           }
-          _rebuildTracker(allowFollow: true);
-          _showAudioMessage(
-            formatSyncBackupRestoreNotice(
-              transcriptCacheFailed: restored.transcriptCacheFailed,
-              progressOutcome: restored.progressOutcome,
-              progressError: restored.progressError,
-              annotationSummary: restored.annotationSummary,
-              annotationError: restored.annotationError,
-            ),
-          );
+          _rebuildTracker(allowFollow: false);
+          _showAudioMessage(restored.notice);
+          if (restored.decision == BackupPlaceDecision.ask) {
+            question = (
+              place: restored.place!,
+              revision: restored.syncRevision,
+            );
+          }
         } on SyncBackupPartialImportException catch (partial) {
           if (!mounted) return;
           _showAudioMessage(
             formatSyncBackupRestoreNotice(
               transcriptCacheFailed: false,
-              progressOutcome: SyncProgressOutcome.none,
               alignmentError: partial.alignmentError,
               annotationSummary: partial.annotationSummary,
               annotationError: partial.annotationError,
             ),
           );
         }
-      });
+      }, retry: () => unawaited(_importSyncBackup(picked)));
+      final ask = question;
+      if (ask != null && mounted) {
+        await _askBackupPlaceQuestion(ask.place, ask.revision);
+      }
+    } finally {
+      // Released after the decision, the question and any navigation; never
+      // turns a page by itself (section 4.4).
+      if (holdTaken && mounted) {
+        _restoreFollowHold = false;
+        _suspendFollow();
+      }
+    }
+  }
+
+  /// Whether a reader shows this book on screen: not unmounted, and not
+  /// under another route.
+  bool get _readerOnScreen =>
+      mounted && (ModalRoute.of(context)?.isCurrent ?? true);
+
+  /// Lets a page turn in flight land and pending pagination settle before a
+  /// restore measures the page (section 2, steps 1.2 and 4).
+  Future<void> _settleBeforeRestore() async {
+    for (var frame = 0; frame < 120 && mounted; frame++) {
+      final turning =
+          !_scrollMode &&
+          _pageController.hasClients &&
+          (_pageController.isTurning || _pageController.isUserInteracting);
+      final pending =
+          _pendingFollowTurn != null ||
+          (_useMeasuredPagination && _activeMetrics == null);
+      if (!turning && !pending) return;
+      await WidgetsBinding.instance.endOfFrame;
+    }
+  }
+
+  /// Section 4.1: the reader shows the book's first page, spread or screen,
+  /// and the audio is at its start (absent or exactly 0, saved and loaded).
+  bool _readerShowsBookStart() {
+    final text = _scrollMode
+        ? _scrollShowsBookStart()
+        : _totalPages == 0 ||
+              _alignSpreadPage(_globalIndex(_segmentIndex, _pageInChapter)) ==
+                  0;
+    if (!text) return false;
+    final saved = widget.store.latestBook(_book).currentAudioSeconds;
+    if (saved != null && saved != 0) return false;
+    final loaded =
+        _book.audioPath != null &&
+        _isActiveAudioBook &&
+        _player.isReady &&
+        _player.currentPath == _book.audioPath;
+    return !loaded || _player.position == Duration.zero;
+  }
+
+  /// Decides the backup's place from the reader as it is now (section 4),
+  /// or null when the reader no longer shows the book (section 4.3).
+  Future<BackupPlaceDecision?> _decideBackupPlace(SyncBackupPlace place) async {
+    if (!_readerOnScreen) return null;
+    // The published map can reload the page: settle again first.
+    await _settleBeforeRestore();
+    if (!_readerOnScreen) return null;
+    if (_readerShowsBookStart()) return BackupPlaceDecision.take;
+    return _backupPlaceShowing(place)
+        ? BackupPlaceDecision.keep
+        : BackupPlaceDecision.ask;
+  }
+
+  /// Section 4.2: whether the backup's word is on the page, spread or
+  /// screen showing here, in the current layout.
+  bool _backupPlaceShowing(SyncBackupPlace place) {
+    if (_scrollMode) return _scrollShowsBackupWord(place);
+    if (_totalPages == 0) return true;
+    // Capture the leaves before measuring: measuring can move global pages.
+    final anchor = _displayedPageAnchor();
+    final leaves = <({int seg, int page})>{
+      for (final global in [anchor, if (_spreadMode) anchor + 1])
+        if (global >= 0 &&
+            global < _totalPages &&
+            _isGlobalPageVisible(global, anchor: anchor))
+          _locationForGlobalPage(global),
+    };
+    final shown = _locationForGlobalPage(anchor);
+    final pages = _ensureSegmentMeasured(place.segmentIndex);
+    final target = (
+      seg: place.segmentIndex,
+      page: pageIndexForWord(pages, place.wordInSegment),
+    );
+    // Keep the same page on screen if measuring moved global indexes.
+    final nowAnchor = _alignSpreadPage(_globalIndex(shown.seg, shown.page));
+    if (nowAnchor != anchor) {
+      setState(() => _pageController.resetToPageSilently(nowAnchor));
+    }
+    return leaves.contains(target);
+  }
+
+  /// The question for a backup on another page. Escape, Back or a tap
+  /// outside answer Stay Here; a removed book or a changed sync dismisses
+  /// it as Stay Here (sections 6.1 and 7).
+  Future<void> _askBackupPlaceQuestion(SyncBackupPlace place, int revision) async {
+    if (!_readerOnScreen) return;
+    final palette = resolveCurrentReaderPalette(context);
+    final colors = readerColorsFromPalette(palette);
+    final question = backupAskQuestion(
+      place,
+      percentOfWord(_anchorGlobalWordIndex(), place.totalWords),
+    );
+    BuildContext? dialogContext;
+    var dismissed = false;
+    void dismissIfStale() {
+      final stale =
+          widget.store.bookById(place.bookId) == null ||
+          widget.store.syncRevisionFor(place.bookId) != revision;
+      final open = dialogContext;
+      if (!stale || dismissed || open == null || !open.mounted) return;
+      dismissed = true;
+      Navigator.of(open).pop(false);
+    }
+
+    widget.store.addListener(dismissIfStale);
+    final bool? goThere;
+    try {
+      goThere = await showAppDialog<bool>(
+        context: context,
+        maxWidth: kAppActionSheetMaxWidth,
+        builder: (dialog) {
+          dialogContext = dialog;
+          return Theme(
+            data: buildReaderThemeData(
+              palette,
+              platform: Theme.of(context).platform,
+            ),
+            child: AlertDialog(
+              key: const ValueKey<String>('reader_backup_place_question'),
+              backgroundColor: colors.canvas,
+              surfaceTintColor: Colors.transparent,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(color: colors.hairline),
+              ),
+              content: Text(
+                question,
+                style: TextStyle(color: colors.ink, fontSize: 16),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialog).pop(false),
+                  child: Text(
+                    'Stay Here',
+                    style: TextStyle(color: colors.inkSoft),
+                  ),
+                ),
+                TextButton(
+                  autofocus: true,
+                  onPressed: () => Navigator.of(dialog).pop(true),
+                  child: Text(
+                    'Go There',
+                    style: TextStyle(color: colors.accent),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+    } finally {
+      widget.store.removeListener(dismissIfStale);
+    }
+    if (goThere != true || !mounted) return;
+    await _goToBackupPlace(place, revision);
+  }
+
+  /// Go There: commits the backup's place as it was in the backup, then
+  /// moves the reader and a loaded player (section 6).
+  Future<void> _goToBackupPlace(SyncBackupPlace place, int revision) async {
+    if (!mounted || _book.id != place.bookId) return;
+    setState(() => _audioOperationInProgress = true);
+    try {
+      final result = await widget.store.applyBackupPlace(
+        _book,
+        place,
+        syncRevision: revision,
+        expectedProgressEpoch: _progressEpoch,
+        stillValid: (_) => mounted && _book.id == place.bookId,
+      );
+      if (!mounted) return;
+      switch (result.commit) {
+        case BackupPlaceCommit.committed:
+          _applyRestoredProgress(result.book!);
+          if (place.audioSeconds != null) {
+            await _syncRestoredAudioPosition(result.book!);
+          }
+        case BackupPlaceCommit.failed:
+          _showAudioMessage(syncPlaceFailureLine(result.error ?? ''));
+        case BackupPlaceCommit.stale:
+        case BackupPlaceCommit.notRun:
+          break;
+      }
+    } on FormatException catch (busy) {
+      if (mounted) _showAudioMessage(busy.message);
+    } finally {
+      if (mounted) setState(() => _audioOperationInProgress = false);
+    }
+  }
 
   Future<String?> _exportAnnotations() async {
     try {
@@ -2438,6 +2779,27 @@ class _ReaderScreenState extends State<ReaderScreen> {
     TranscriptionModel? model,
     TranscriptionPerformance? performance,
   }) async {
+    if (_audioActionsBusy) {
+      _showAudioMessage('An audio sync operation is already in progress.');
+      return;
+    }
+    // Say the speech model's size before its first download (C8). The Align
+    // entries stay disabled while the check and its question run, so there
+    // is one question at a time.
+    setState(() => _askingModelDownload = true);
+    final bool proceed;
+    try {
+      proceed = await confirmSpeechModelDownload(
+        context: context,
+        store: widget.store,
+        book: _book,
+        choice: choice,
+        model: model,
+      );
+    } finally {
+      if (mounted) setState(() => _askingModelDownload = false);
+    }
+    if (!proceed || !mounted) return;
     if (_audioActionsBusy) {
       _showAudioMessage('An audio sync operation is already in progress.');
       return;
@@ -2584,10 +2946,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return metrics.supportsSideBySide;
   }
 
-  void _openContents(BuildContext themedCtx, [ReaderPalette? palette]) {
+  /// Opens Contents: the side rail on Chapters, or the chapter sheet. The
+  /// header's Contents button [toggles] an open rail closed; the audio bar's
+  /// Chapters chip always opens it (C13).
+  void _openContents(
+    BuildContext themedCtx, [
+    ReaderPalette? palette,
+    bool toggles = true,
+  ]) {
     final metrics = WindowMetrics.of(themedCtx);
     if (_usesSideRail(themedCtx, metrics)) {
-      if (_railExpanded && _railTab == ReaderSidebarTab.chapters) {
+      if (toggles &&
+          _railExpanded &&
+          _railTab == ReaderSidebarTab.chapters) {
         _setRailExpanded(false);
       } else {
         _setRailTabAndExpand(ReaderSidebarTab.chapters);
@@ -2790,6 +3161,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       action = await _showSelectionMenu(
         context: context,
         anchor: globalPos,
+        hasAudio: _book.audioPath != null,
         hasAlignment: _alignment != null,
         defaultHighlightColor: widget.defaultHighlightColor,
         palette: palette,
@@ -2827,8 +3199,30 @@ class _ReaderScreenState extends State<ReaderScreen> {
             : item.text;
 
     final id = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+    // The paragraph's annotations as its menu resolved them, legacy
+    // paragraph-index recovery included.
+    List<Annotation> onParagraph() => _annotationsForChunkMenu(
+          _annotations,
+          segId,
+          sourceParagraphIndex,
+          item.chunkCharOffset,
+          item.text.length,
+          paragraphs,
+        );
     switch (action.type) {
       case _ParaActionType.highlight:
+        // Picking a color in the Highlight submenu of a highlighted paragraph
+        // changes its color, as Apple's menu does.
+        final whole = onParagraph().where(
+          (a) => a.kind == AnnotationKind.highlight && !a.isRange,
+        );
+        if (whole.isNotEmpty) {
+          await _annotations.updateColor(
+            whole.first.id,
+            action.color ?? widget.defaultHighlightColor,
+          );
+          break;
+        }
         await _annotations.add(Annotation(
           id: id,
           segmentId: segId,
@@ -2871,18 +3265,35 @@ class _ReaderScreenState extends State<ReaderScreen> {
       case _ParaActionType.play:
         await _seekToParagraph(segment, item.startWordIndex);
         return;
-      case _ParaActionType.playNeedsAlign:
-        if (!mounted) return;
-        _showAudioMessage(
-          'Run audio alignment first to play from a specific paragraph.',
-          actionLabel: _book.audioPath == null ? null : 'Align now',
-          onAction: _book.audioPath == null ? null : _runAlign,
-        );
-        return;
       case _ParaActionType.remove:
         if (action.annotationId != null) {
           await _annotations.remove(action.annotationId!);
         }
+      case _ParaActionType.removeBookmarks:
+        // Every bookmark on the paragraph, duplicates included (C3).
+        final ids = {
+          for (final a in onParagraph())
+            if (a.kind == AnnotationKind.bookmark) a.id,
+        };
+        await _annotations.removeWhere((a) => ids.contains(a.id));
+      case _ParaActionType.viewNote:
+        final noteId = action.annotationId;
+        final existing = _annotations.items
+            .where((a) => a.id == noteId && a.kind == AnnotationKind.note);
+        if (noteId == null || existing.isEmpty || !mounted) return;
+        String? edited;
+        _paragraphMenuOpen = true;
+        try {
+          edited = await _promptForNote(initial: existing.first.note);
+        } finally {
+          _paragraphMenuOpen = false;
+        }
+        if (edited == null ||
+            edited.isEmpty ||
+            edited == existing.first.note) {
+          return;
+        }
+        await _annotations.updateNote(noteId, edited);
     }
     if (!mounted) return;
     setState(() {});
@@ -2954,8 +3365,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
         return;
       case _ParaActionType.bookmark:
       case _ParaActionType.play:
-      case _ParaActionType.playNeedsAlign:
       case _ParaActionType.remove:
+      case _ParaActionType.removeBookmarks:
+      case _ParaActionType.viewNote:
         break;
     }
     if (!mounted) return;
@@ -3000,6 +3412,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
+    final desktopShortcut = _handleDesktopShortcut(event);
+    if (desktopShortcut != null) return desktopShortcut;
     if (event.logicalKey == LogicalKeyboardKey.arrowRight ||
         event.logicalKey == LogicalKeyboardKey.pageDown ||
         event.logicalKey == LogicalKeyboardKey.space) {
@@ -3012,6 +3426,79 @@ class _ReaderScreenState extends State<ReaderScreen> {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  /// Windows and Linux reader shortcuts (C5): Ctrl+B bookmarks the page as
+  /// the top-bar button does, Ctrl+Shift+B shows bookmarks and notes, Space
+  /// plays or pauses a book with an audiobook, Ctrl+= and Ctrl+− change the
+  /// text size. Null leaves the key to the page-turn keys.
+  KeyEventResult? _handleDesktopShortcut(KeyEvent event) {
+    if (!isDesktop) return null;
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isAltPressed || keyboard.isMetaPressed) return null;
+    final key = event.logicalKey;
+    final repeat = event is KeyRepeatEvent;
+    if (keyboard.isControlPressed) {
+      if (key == LogicalKeyboardKey.keyB) {
+        if (!repeat) {
+          if (keyboard.isShiftPressed) {
+            _showBookmarksAndNotes();
+          } else {
+            unawaited(_togglePageBookmark());
+          }
+        }
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.equal ||
+          key == LogicalKeyboardKey.add ||
+          key == LogicalKeyboardKey.numpadAdd) {
+        _stepTextSize(1);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.minus ||
+          key == LogicalKeyboardKey.numpadSubtract) {
+        _stepTextSize(-1);
+        return KeyEventResult.handled;
+      }
+      return null;
+    }
+    if (key == LogicalKeyboardKey.space &&
+        !keyboard.isShiftPressed &&
+        _book.audioPath != null) {
+      // As Apple's canToggleReaderPlayback: Space plays and pauses only this
+      // book's loaded, ready audiobook, and never switches books. Otherwise
+      // it turns the page.
+      if (_isActiveAudioBook && _player.isReady) {
+        if (!repeat) unawaited(_player.togglePlay());
+        return KeyEventResult.handled;
+      }
+    }
+    return null;
+  }
+
+  /// Opens the side rail on Bookmarks, or the annotations sheet where the
+  /// reader has no rail.
+  void _showBookmarksAndNotes() {
+    if (_usesSideRail(context, WindowMetrics.of(context))) {
+      setState(() {
+        _chromeShown = true;
+        _railTab = ReaderSidebarTab.bookmarks;
+        _railExpanded = true;
+      });
+      return;
+    }
+    _showAnnotations();
+  }
+
+  /// One point larger or smaller, as the Aa stepper does.
+  void _stepTextSize(int direction) {
+    final settings = activeReaderSettings.value;
+    final current = settings.fontSize(compact: isCompactReaderContext(context));
+    final next = (current + direction)
+        .clamp(ReaderSettings.minFontSize, ReaderSettings.maxFontSize)
+        .toDouble();
+    if (next == current) return;
+    unawaited(updateReaderSettings(settings.copyWith(size: next)));
   }
 
   ThemeData _buildReaderTheme(ReaderPalette palette) => buildReaderThemeData(
@@ -3648,15 +4135,20 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   }
 
                   final isActiveTabletop = activeTabletopFold != null;
-                  final hasFloatingAudioSlot =
+                  // The floating control's strip stays reserved whether or
+                  // not the controls show, so toggling them never
+                  // re-paginates (C1).
+                  final reservesFloatingAudio =
                       !isActiveTabletop &&
                       !companionHostsAudio &&
-                      !showChrome &&
                       _book.audioPath != null;
+                  final hasFloatingAudioSlot =
+                      reservesFloatingAudio && !showChrome;
 
-                  return Focus(
+                  // A scope, so text that gives up focus (a closed selection
+                  // menu) hands it back here and the reader keys keep working.
+                  return FocusScope(
                     autofocus: true,
-                    includeSemantics: false,
                     onKeyEvent: _handleReaderKey,
                     child: Scaffold(
                       backgroundColor: palette.background,
@@ -3721,7 +4213,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                       ? _buildFloatingSwitchAudio(palette)
                                       : _buildFloatingAudio(palette))
                                 : null,
-                            floatingAudioReservation: hasFloatingAudioSlot
+                            overlayInsets: _overlayInsets,
+                            controlsHint: _controlsHintShowing
+                                ? _ReaderControlsHint(palette: palette)
+                                : null,
+                            controlsHintLeaf: _spreadMode
+                                ? _activeMetrics?.curlSpreadGeometry
+                                      ?.rectForSide(LeafSide.left, 0)
+                                : null,
+                            floatingAudioReservation: reservesFloatingAudio
                                 ? _ReaderFloatingAudioReservation(
                                     includeSwitchBar: _coordinator != null,
                                   )
@@ -3732,6 +4232,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                         showChrome)
                                     ? _buildAudioBar(themedCtx, palette)
                                     : null,
+                            audioBarKind:
+                                (!isActiveTabletop && !companionHostsAudio)
+                                ? _audioBarKind
+                                : null,
                           ),
                         ),
                       ),
@@ -3792,6 +4296,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
+  /// What the audio bar shows, whether the controls show or not.
+  ({bool audio, bool switchBar, bool aligned}) get _audioBarKind => (
+    audio: _book.audioPath != null,
+    switchBar: _showSwitchToAudioBar,
+    aligned: _alignment != null,
+  );
+
   Widget _buildAudioBar(BuildContext themedCtx, ReaderPalette palette) =>
       ReaderAudioBar(
         player: _player,
@@ -3810,7 +4321,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         onSwitchToThisBook: () => unawaited(_activateThisBookAudio()),
         onAttach: _attachAudio,
         onAlign: _runAlign,
-        onChapters: () => _openContents(themedCtx, palette),
+        onChapters: () => _openContents(themedCtx, palette, false),
         onBedside: () => unawaited(_openBedsideFace(themedCtx)),
       );
 
@@ -4058,6 +4569,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   accent: accent,
                   muted: muted,
                 ),
+                if (widget.onOpenSettings case final openSettings?)
+                  ListTile(
+                    leading: Icon(Icons.settings_outlined, color: inkSoft),
+                    title: Text('Settings', style: TextStyle(color: ink)),
+                    onTap: () {
+                      Navigator.of(sheet).pop();
+                      openSettings();
+                    },
+                  ),
               ],
             ),
           ),
@@ -4150,13 +4670,40 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   },
                 ),
               );
+        final ribbonGeometry = _activeMetrics?.curlSpreadGeometry;
+        // Only a spread with a gutter, an open Fold's vertical fold or hinge,
+        // as the C17 insets test (C15): a horizontal fold has no spine.
+        final showsRibbon =
+            activeSpread &&
+            !settings.scroll &&
+            verticalFolds.isNotEmpty &&
+            ribbonGeometry != null &&
+            Theme.of(pageCtx).platform == TargetPlatform.android;
+        Widget body = ColoredBox(color: palette.background, child: readingBody);
+        if (showsRibbon) {
+          final viewportHeight = _ReaderShellMetrics.heightOf(pageCtx);
+          final bookmark = _bookmarkHeaderState();
+          body = Stack(
+            fit: StackFit.expand,
+            children: [
+              body,
+              _SpineBookmarkRibbon(
+                geometry: ribbonGeometry,
+                height: constraints.maxHeight,
+                top: _chromeShown && viewportHeight != null
+                    ? _readerHeaderHeight(viewportHeight)
+                    : 0.0,
+                bookmarked: bookmark.filled,
+                page: _visibleBookmarkLocators(),
+                palette: palette,
+              ),
+            ],
+          );
+        }
         return Semantics(
           label: 'Reading area',
           onTapHint: _chromeTapHint,
-          child: ColoredBox(
-            color: palette.background,
-            child: readingBody,
-          ),
+          child: body,
         );
       },
     );
@@ -4203,6 +4750,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
             segmentParagraphs: _paragraphsForSegment(seg),
             readAlongController: _readAlongController,
             onSelectionActiveChanged: _onSelectionActiveChanged,
+            hasAudio: _book.audioPath != null,
             hasAlignment: _alignment != null,
             defaultHighlightColor: widget.defaultHighlightColor,
             onParagraphLongPress: (item, globalPos) =>

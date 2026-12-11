@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../state/library_store.dart';
+import 'model_download_prompt.dart';
 import 'reader_theme.dart';
 
 /// Listens to [LibraryStore.alignmentOutcomes] and presents reading-themed
@@ -124,7 +125,7 @@ class _AlignmentNoticeHostState extends State<AlignmentNoticeHost> {
         message =
             'Alignment finished for $bookTitle, but no anchors landed. The audiobook may not match this EPUB.';
         actionLabel = 'Retry';
-        onAction = () => _retry(outcome);
+        onAction = () => unawaited(_retry(outcome));
         duration = const Duration(seconds: 6);
       case AlignmentOutcomeKind.failed:
         final detail = (outcome.errorMessage ?? '').trim();
@@ -132,7 +133,7 @@ class _AlignmentNoticeHostState extends State<AlignmentNoticeHost> {
             ? 'Alignment failed for $bookTitle.'
             : 'Alignment failed for $bookTitle: $detail';
         actionLabel = 'Retry';
-        onAction = () => _retry(outcome);
+        onAction = () => unawaited(_retry(outcome));
         duration = const Duration(seconds: 6);
       case AlignmentOutcomeKind.cancelled:
         return;
@@ -152,9 +153,46 @@ class _AlignmentNoticeHostState extends State<AlignmentNoticeHost> {
       );
   }
 
-  void _retry(AlignmentOutcome outcome) {
+  /// A context under the app's Navigator. The root host is mounted in
+  /// `MaterialApp.builder`, above the Navigator, so a dialog shown from its
+  /// own context would find no Navigator.
+  BuildContext? _dialogContext() {
+    if (Navigator.maybeOf(context) != null) return context;
+    NavigatorState? navigator;
+    void visit(Element element) {
+      if (navigator != null) return;
+      if (element is StatefulElement && element.state is NavigatorState) {
+        navigator = element.state as NavigatorState;
+        return;
+      }
+      element.visitChildElements(visit);
+    }
+
+    context.visitChildElements(visit);
+    return navigator?.overlay?.context;
+  }
+
+  bool _retryAsking = false;
+
+  Future<void> _retry(AlignmentOutcome outcome) async {
     final book = widget.store.bookById(outcome.bookId);
-    if (book == null) return;
+    final dialogContext = _dialogContext();
+    if (book == null || dialogContext == null || _retryAsking) return;
+    // A retry asks before downloading the speech model, as Align does (C8),
+    // one question at a time.
+    _retryAsking = true;
+    final bool proceed;
+    try {
+      proceed = await confirmSpeechModelDownload(
+        context: dialogContext,
+        store: widget.store,
+        book: book,
+        model: outcome.model,
+      );
+    } finally {
+      _retryAsking = false;
+    }
+    if (!proceed || !mounted) return;
     try {
       widget.store.startAlignment(
         book,

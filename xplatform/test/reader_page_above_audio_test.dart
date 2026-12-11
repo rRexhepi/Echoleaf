@@ -355,6 +355,8 @@ void main() {
                   child: child!,
                 ),
                 home: ReaderScreen(
+                  // Written for the immersive start before brief 40 C1.
+                  openImmersive: true,
                   store: store,
                   book: book,
                   player: player,
@@ -462,6 +464,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             key: const ValueKey('with-audio'),
             store: store,
             book: withAudio,
@@ -494,6 +498,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             key: const ValueKey('no-audio'),
             store: store,
             book: noAudio,
@@ -554,6 +560,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             player: player,
@@ -674,6 +682,8 @@ void main() {
               child: child!,
             ),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: bookB,
               audioCoordinator: coordinator,
@@ -784,6 +794,8 @@ void main() {
               child: child!,
             ),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -843,8 +855,14 @@ void main() {
       expect(_allVisibleText(tester), contains('anchorMarker$savedWord'));
 
       final curlRectShown = tester.getRect(find.byType(CurlPageView));
+      // The controls do not move the page (brief 40 C1), and the header
+      // covers its top, so hide them from lower on the page.
+      expect(curlRectShown, curlRectHidden);
       await tester.tapAt(
-        Offset(curlRectShown.center.dx, curlRectShown.top + 8),
+        Offset(
+          curlRectShown.center.dx,
+          curlRectShown.top + curlRectShown.height * 0.4,
+        ),
       );
       await tester.pumpAndSettle();
       expect(find.byType(ReaderHeader), findsNothing);
@@ -943,6 +961,8 @@ void main() {
               child: child!,
             ),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -1098,6 +1118,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             player: player,
@@ -1221,6 +1243,8 @@ void main() {
               child: child!,
             ),
             home: ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               store: store,
               book: book,
               player: player,
@@ -1300,6 +1324,8 @@ void main() {
         await tester.pumpWidget(
           wrap(
             ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               key: ValueKey('no-audio-$scale'),
               store: store,
               book: noAudio,
@@ -1320,6 +1346,8 @@ void main() {
         await tester.pumpWidget(
           wrap(
             ReaderScreen(
+              // Written for the immersive start before brief 40 C1.
+              openImmersive: true,
               key: ValueKey('with-audio-$scale'),
               store: store,
               book: withAudio,
@@ -1378,6 +1406,8 @@ void main() {
                 child: child!,
               ),
               home: ReaderScreen(
+                // Written for the immersive start before brief 40 C1.
+                openImmersive: true,
                 store: store,
                 book: book,
                 player: player,
@@ -1453,6 +1483,8 @@ void main() {
             child: child!,
           ),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: book,
             player: player,
@@ -1486,7 +1518,12 @@ void main() {
       expect(_allVisibleText(tester), contains('anchorMarker$savedWord'));
 
       final curlRectShown = tester.getRect(curlFinder);
-      await tester.tapAt(Offset(curlRectShown.center.dx, curlRectShown.top + 8));
+      await tester.tapAt(
+        Offset(
+          curlRectShown.center.dx,
+          curlRectShown.top + curlRectShown.height * 0.4,
+        ),
+      );
       await tester.pumpAndSettle();
       expect(find.byType(ReaderHeader), findsNothing);
       expect(_allVisibleText(tester), contains('anchorMarker$savedWord'));
@@ -1540,6 +1577,8 @@ void main() {
         MaterialApp(
           theme: buildTheme(Brightness.light),
           home: ReaderScreen(
+            // Written for the immersive start before brief 40 C1.
+            openImmersive: true,
             store: store,
             book: bookB,
             audioCoordinator: coordinator,
