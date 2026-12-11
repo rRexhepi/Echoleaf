@@ -59,6 +59,7 @@ struct ReaderBookmarkPageTests {
         let atTop = ReaderBookmarkPage(segmentID: "chapter", rows: [
             3: row(top: 20, bottom: 50),
             4: row(top: 50, bottom: 80),
+            5: row(top: 90, bottom: 120),
         ], visibleText: 50..<100)
         #expect(atTop.firstLocator == "chapter#p4")
 

@@ -89,9 +89,9 @@ struct OnboardingView: View {
 
     private var readAlongHint: String {
         #if targetEnvironment(macCatalyst)
-        "Turn on Read-along in the player to follow the narrator. Choose Play from Here in a paragraph’s ⋯ menu."
+        "With Read-along on in the player, the page follows the narrator. Choose Play from Here in a paragraph’s ⋯ menu."
         #else
-        "Turn on Read-along in the player to follow the narrator. Press and hold a paragraph, then choose Play from Here."
+        "With Read-along on in the player, the page follows the narrator. Press and hold a paragraph, then choose Play from Here."
         #endif
     }
 
@@ -103,7 +103,7 @@ struct OnboardingView: View {
                 .tracking(1.5)
                 .textCase(.uppercase)
                 .foregroundStyle(theme.accent)
-            Text("Sync happens on this device.")
+            Text("Audio syncing happens on this device.")
                 .font(.system(size: 24, design: .serif))
                 .fontWeight(.semibold)
                 .foregroundStyle(theme.ink)
