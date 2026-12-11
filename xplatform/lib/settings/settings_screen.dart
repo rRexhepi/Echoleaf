@@ -5,7 +5,9 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../annotations/annotation_types.dart';
+import '../help/help_page.dart';
 import '../main.dart' show AppThemeChoice;
+import '../onboarding/onboarding_screen.dart';
 import '../reader/page_turn_mode.dart';
 import '../reader/read_along_tracker.dart';
 import '../reader/reader_settings.dart';
@@ -699,8 +701,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ];
   }
 
+  void _openHelp(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const HowToUseEcholeafScreen()),
+    );
+  }
+
+  /// Replays the welcome tour. It never runs first-run setup again and never
+  /// opens the import picker: Close or Done just leave it.
+  void _showWelcomeAgain(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (route) => OnboardingScreen(
+          replay: true,
+          onDone: () => Navigator.of(route).maybePop(),
+        ),
+      ),
+    );
+  }
+
   List<Widget> _buildSupportFolder(BuildContext context) {
     return [
+      _SupportLinkTile(
+        icon: Icons.help_outline,
+        label: kHowToUseEcholeafTitle,
+        link: false,
+        onTap: () => _openHelp(context),
+      ),
+      _SupportLinkTile(
+        icon: Icons.replay,
+        label: 'Show Welcome Again',
+        link: false,
+        onTap: () => _showWelcomeAgain(context),
+      ),
       _SupportLinkTile(
         icon: Icons.favorite_border,
         label: 'Donate',
@@ -873,17 +907,22 @@ class _SupportLinkTile extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
 
+  /// Opens a web page or mail (a link), or a page inside the app (a button).
+  final bool link;
+
   const _SupportLinkTile({
     required this.icon,
     required this.label,
     required this.onTap,
+    this.link = true,
   });
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
     return Semantics(
-      link: true,
+      link: link,
+      button: !link,
       child: AppListTile(
         leading: Icon(icon, size: 20, color: colors.accent),
         title: Text(

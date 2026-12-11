@@ -135,6 +135,7 @@ flutter:
     - assets/fonts/source_serif_4/OFL.txt
     - assets/fonts/atkinson_hyperlegible_next/OFL.txt
     - assets/licenses/hyph-en-us-NOTICE.txt
+    - assets/help/how-to-use-echoleaf.md
 
   fonts:
     - family: Literata
