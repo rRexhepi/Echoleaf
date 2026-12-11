@@ -12,7 +12,12 @@ final class ReadingProgressUITests: XCTestCase {
     }
 
     func testDemoPageBookmarkAppearsInAnnotationsAndCanBeRemoved() throws {
-        try launchLibrary(theme: "paper", paginated: true)
+        try checkDemoPageBookmark(paginated: true)
+        try checkDemoPageBookmark(paginated: false)
+    }
+
+    private func checkDemoPageBookmark(paginated: Bool) throws {
+        try launchLibrary(theme: "paper", paginated: paginated)
         open(b)
         showControls(requireHittable: false)
         app.buttons["Contents"].tap()
@@ -40,6 +45,14 @@ final class ReadingProgressUITests: XCTestCase {
         app.buttons["Done"].tap()
 
         XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Remove bookmark", timeout: 5))
+        if !paginated {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.57))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.23))
+            start.press(forDuration: 0.08, thenDragTo: end)
+            XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Bookmark this page", timeout: 5))
+            end.press(forDuration: 0.08, thenDragTo: start)
+            XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Remove bookmark", timeout: 5))
+        }
         bookmark.tap()
         XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Bookmark this page", timeout: 5))
 

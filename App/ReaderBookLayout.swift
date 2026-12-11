@@ -217,7 +217,9 @@ final class ReaderScrollPosition {
     }
 
     func bookmarkPage(for segmentID: String) -> ReaderBookmarkPage? {
-        rowSegmentID == segmentID ? bookmarkPage : nil
+        // Subscribe even before the new chapter reports its first row frames.
+        let page = bookmarkPage
+        return rowSegmentID == segmentID ? page : nil
     }
 
     func reset() {
