@@ -259,8 +259,8 @@ final class ReaderLayoutTests: XCTestCase {
             let footer = app.buttons["reader.progress"]
             XCTAssertTrue(footer.waitForExistence(timeout: 5))
             // A spread needs 32 characters a line (`canUseReaderSpread`), so
-            // at 32 points the Duo shows one page; DuoSpreadTextBoxTests
-            // measures that size's spread.
+            // at 32 points the Duo shows one page (the iPad stand-in, wider,
+            // still shows a spread).
             let viewport = readingPage.frame
             if readingPage.textViews.allElementsBoundByIndex.contains(where: { $0.frame.width > viewport.width / 2 }) {
                 print("C17 size \(size): one page, too narrow a line for a spread")

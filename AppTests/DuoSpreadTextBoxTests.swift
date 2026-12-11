@@ -65,6 +65,8 @@ final class DuoSpreadTextBoxTests: XCTestCase {
     /// A full plain page, measured as the reader draws it: one long
     /// paragraph's second page fills the box with whole lines, so the space
     /// below its last line equals the space above its first, within 1 pt.
+    /// The 32-point case is a geometry check only: the Duo's leaves are too
+    /// narrow for a spread at that size, so it shows one page instead.
     func testAFullPlainPageHasEqualSpaceAboveAndBelow() throws {
         let text = Array(repeating: "The children came back and played in the Giant's garden every afternoon.",
                          count: 120).joined(separator: " ")
