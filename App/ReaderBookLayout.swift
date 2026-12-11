@@ -114,6 +114,15 @@ struct ReaderGeometry: Sendable {
     /// The most a full spread leaf adds to each paragraph gap (C17b).
     static let maxGapStretch: CGFloat = 8
 
+    /// The room between paragraphs on a page. On the Duo spread indented
+    /// text sets paragraphs apart by the indent alone (C17b decision D, as
+    /// on Flutter), so its leaves fill to the last line and only the gap
+    /// stretch opens them. The spacing comes from the indent setting; the
+    /// reader has no paragraph spacing of their own to keep.
+    var paragraphSpacing: CGFloat {
+        balancesText && typography.indent ? 0 : typography.paragraphSpacing
+    }
+
     var horizontalMargin: CGFloat { ReaderTextMeasure.horizontalMargin(in: area.width, fraction: marginFraction) }
     var verticalPadding: CGFloat { area.height < 400 ? 8 : 16 }
     var columnWidth: CGFloat {
@@ -193,7 +202,7 @@ struct ReaderGeometry: Sendable {
             // gaps (at most 8 points each), so it ends as low as the others.
             geometry: MeasuredPageGeometry(
                 availableHeight: availableHeight, openingHeight: openingHeight,
-                paragraphSpacing: typography.paragraphSpacing,
+                paragraphSpacing: paragraphSpacing,
                 oneLineHeads: balancesText, keepLastLines: balancesText,
                 maxGapStretch: balancesText ? Self.maxGapStretch : 0
             ),
@@ -224,7 +233,7 @@ struct ReaderGeometry: Sendable {
         let rows = page.paragraphs.map {
             fragmentHeight($0.text, paragraph: $0.originalIndex, startsParagraph: $0.wordOffsetWithinParagraph == 0, in: chapter)
         }
-        return opening + rows.reduce(0, +) + CGFloat(max(0, rows.count - 1)) * (typography.paragraphSpacing + page.gapStretch)
+        return opening + rows.reduce(0, +) + CGFloat(max(0, rows.count - 1)) * (paragraphSpacing + page.gapStretch)
     }
 }
 

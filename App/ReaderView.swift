@@ -1802,7 +1802,7 @@ struct ReaderView: View {
                             chapterOpening(chapter, geometry: geometry)
                         }
                         // A full Duo spread leaf spreads its leftover into its gaps (C17b).
-                        VStack(alignment: .leading, spacing: geometry.typography.paragraphSpacing + page.gapStretch) {
+                        VStack(alignment: .leading, spacing: geometry.paragraphSpacing + page.gapStretch) {
                             ForEach(page.paragraphs) { paragraph in
                                 readerParagraph(
                                     paragraph.text, index: paragraph.originalIndex,

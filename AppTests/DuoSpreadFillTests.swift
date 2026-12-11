@@ -17,12 +17,12 @@ final class DuoSpreadFillTests: XCTestCase {
         let endsChapter: Bool
     }
 
-    /// The open Duo's leaf: 391 points wide, 591 tall, with a 62-point
+    /// The open Duo's leaf: 371 points wide (a 311.7-point column), 591 tall, with a 62-point
     /// player strip whose capsule starts 6 points inside it.
-    static func duoLeaf(size: CGFloat, balances: Bool = true) -> ReaderGeometry {
+    static func duoLeaf(size: CGFloat, indent: Bool = true, balances: Bool = true) -> ReaderGeometry {
         ReaderGeometry(
-            area: CGSize(width: 391, height: 591), audioClearance: 62, marginFraction: 0.08,
-            typography: ReaderBodyStyle(choice: .literata, size: size, lineSpacing: 1.5, justify: false, indent: true, dropCap: false),
+            area: CGSize(width: 371, height: 591), audioClearance: 62, marginFraction: 0.08,
+            typography: ReaderBodyStyle(choice: .literata, size: size, lineSpacing: 1.5, justify: false, indent: indent, dropCap: false),
             scroll: false, configuration: "c17b", balancesText: balances
         )
     }
@@ -64,16 +64,30 @@ final class DuoSpreadFillTests: XCTestCase {
     /// a gap. Exempt leaves are listed, and each reason is checked.
     func testEveryFullLeafOfTheSampleBookEndsLevel() async throws {
         let chapters = try await Self.sampleChapters()
-        for size: CGFloat in [18, 32] {
-            let geometry = Self.duoLeaf(size: size)
+        // The leaves each style exempts, by index and reason. Indented text
+        // keeps room only where a paragraph's last line could not start the
+        // next leaf alone and the line left over needs more than 8 points a
+        // gap; with indents off the paragraph spacing leaves some leaves a
+        // line short (accepted, as on Flutter).
+        let expected: [String: [String]] = [
+            "18 indented": ["1 gap", "4 no gap", "11 gap"],
+            "32 indented": ["8 no gap", "17 no gap", "36 no gap", "48 end"],
+            "18 indents off": ["1 gap", "3 gap", "6 gap", "8 no gap", "15 end"],
+            "32 indents off": ["1 gap", "3 gap", "5 gap", "6 gap", "7 gap", "8 gap", "15 no gap", "16 gap", "17 gap",
+                               "19 gap", "28 gap", "30 gap", "35 gap", "36 gap", "38 gap", "40 gap", "42 gap", "43 gap",
+                               "45 gap", "46 no gap", "48 gap", "49 gap", "50 end"],
+        ]
+        for (size, indent) in [(CGFloat(18), true), (32, true), (18, false), (32, false)] {
+            let geometry = Self.duoLeaf(size: size, indent: indent)
             let leaves = Self.leaves(geometry, chapters)
             let top = geometry.textTop(capsuleHeight: 62)
             // Where a leaf filled to its last whole line ends.
             let level = geometry.area.height - 56 - top - geometry.availableHeight
             var exempt: [String] = []
+            var kinds: [String] = []
             for leaf in leaves {
                 let leftover = leaf.bottom - level
-                let name = "size \(Int(size)) chapter \(leaf.chapter) leaf \(leaf.page)"
+                let name = "size \(Int(size))\(indent ? "" : " indents off") chapter \(leaf.chapter) leaf \(leaf.page)"
                 if leftover < 0.5 {
                     XCTAssertEqual(leaf.bottom, leaf.top, accuracy: 3, name)
                     continue
@@ -81,9 +95,12 @@ final class DuoSpreadFillTests: XCTestCase {
                 let reason: String
                 if leaf.endsChapter {
                     reason = "ends the chapter"
+                    kinds.append("\(leaf.page) end")
                 } else if leaf.gaps == 0 {
                     reason = "no paragraph gap"
+                    kinds.append("\(leaf.page) no gap")
                 } else {
+                    kinds.append("\(leaf.page) gap")
                     XCTAssertGreaterThan(leftover / CGFloat(leaf.gaps), ReaderGeometry.maxGapStretch,
                                          "\(name) should spread its \(leftover) points")
                     reason = String(format: "%.1f points a gap", leftover / CGFloat(leaf.gaps))
@@ -96,7 +113,48 @@ final class DuoSpreadFillTests: XCTestCase {
                     XCTAssertEqual(left.bottom, right.bottom, accuracy: 1, "size \(Int(size)) leaves \(left.page), \(right.page)")
                 }
             }
-            print("C17b size \(Int(size)): \(leaves.count) leaves, \(exempt.count) exempt\n" + exempt.joined(separator: "\n"))
+            let style = "\(Int(size)) \(indent ? "indented" : "indents off")"
+            XCTAssertEqual(kinds, expected[style], "Exempt leaves at \(style)")
+            print("C17b size \(Int(size))\(indent ? "" : " indents off"): \(leaves.count) leaves, \(exempt.count) exempt\n"
+                + exempt.joined(separator: "\n"))
+        }
+    }
+
+    /// Single pages and scroll mode keep their layout: the same pages as
+    /// the paginator without the spread's rules, and the indent setting's
+    /// paragraph spacing.
+    func testSinglePagesAndScrollModeKeepTheirLayout() async throws {
+        let chapters = try await Self.sampleChapters()
+        for size: CGFloat in [18, 32] {
+            for indent in [true, false] {
+                let single = Self.duoLeaf(size: size, indent: indent, balances: false)
+                XCTAssertEqual(single.paragraphSpacing, single.typography.paragraphSpacing)
+                let scroll = ReaderGeometry(
+                    area: single.area, audioClearance: single.audioClearance, marginFraction: single.marginFraction,
+                    typography: single.typography, scroll: true, configuration: "c17b"
+                )
+                XCTAssertEqual(scroll.paragraphSpacing, single.typography.paragraphSpacing)
+                for chapter in chapters {
+                    let plain = paginateByMeasuredHeight(
+                        paragraphs: chapter.paragraphs,
+                        geometry: MeasuredPageGeometry(
+                            availableHeight: single.availableHeight,
+                            openingHeight: chapter.opening.map { single.openingMetrics(for: $0).height } ?? 0,
+                            paragraphSpacing: single.typography.paragraphSpacing
+                        ),
+                        lineUnit: single.typography.lineUnit
+                    ) { text, index, startsParagraph in
+                        single.fragmentHeight(text, paragraph: index, startsParagraph: startsParagraph, in: chapter)
+                    }
+                    func key(_ pages: [PageContent]) -> [String] {
+                        pages.map { page in
+                            page.paragraphs.map { "\($0.originalIndex)+\($0.wordOffsetWithinParagraph):\($0.text.count)" }
+                                .joined(separator: " ") + " stretch \(page.gapStretch)"
+                        }
+                    }
+                    XCTAssertEqual(key(single.pages(for: chapter)), key(plain), "size \(size), indent \(indent)")
+                }
+            }
         }
     }
 }
