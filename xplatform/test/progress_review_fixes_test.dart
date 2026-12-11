@@ -26,6 +26,7 @@ import 'package:ink_and_echo/whisper/whisper_transcriber.dart';
 import 'package:just_audio/just_audio.dart' as ja;
 
 import 'reader_test_support.dart';
+import 'support/temp_dir.dart';
 
 final _appleProgressFixture = File(
   '../InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/sync-backup-progress.inkecho-sync.json',
@@ -275,7 +276,7 @@ void main() {
         final temp = await tester.runAsync(
           () => Directory.systemTemp.createTemp('echoleaf_f1_align_'),
         );
-        addTearDown(() => temp!.delete(recursive: true));
+        addTearDown(() => deleteTempDirBestEffort(temp!));
 
         final storage = LibraryStorage(root: Directory('${temp!.path}/Books'));
         final cache = TranscriptCache(
@@ -428,7 +429,7 @@ void main() {
       'progress tick during _updateBook disk await preserves both newer progress and alignmentPath in memory and on disk',
       () async {
         final temp = await Directory.systemTemp.createTemp('echoleaf_f1_race_');
-        addTearDown(() => temp.delete(recursive: true));
+        addTearDown(() => deleteTempDirBestEffort(temp));
 
         final storage = _GateableStorage(root: Directory('${temp.path}/Books'));
         final cache = TranscriptCache(
@@ -517,7 +518,7 @@ void main() {
       'changing pageInChapter for the same segment and word does not bump progressUpdatedAt, while textless books still track page changes',
       () async {
         final temp = await Directory.systemTemp.createTemp('echoleaf_f2_');
-        addTearDown(() => temp.delete(recursive: true));
+        addTearDown(() => deleteTempDirBestEffort(temp));
 
         final storage = LibraryStorage(root: Directory('${temp.path}/Books'));
         final store = LibraryStore(storage: storage);
@@ -583,7 +584,7 @@ void main() {
       'importing newer backup with audioSeconds null leaves local audioSeconds and player untouched',
       () async {
         final temp = await Directory.systemTemp.createTemp('echoleaf_f3_');
-        addTearDown(() => temp.delete(recursive: true));
+        addTearDown(() => deleteTempDirBestEffort(temp));
 
         final storage = LibraryStorage(root: Directory('${temp.path}/Books'));
         final cache = TranscriptCache(
@@ -659,7 +660,7 @@ void main() {
       'falls back to lastPlayedAt else book.json mtime persisted once, never lastOpenedAt or now',
       () async {
         final temp = await Directory.systemTemp.createTemp('echoleaf_f4_');
-        addTearDown(() => temp.delete(recursive: true));
+        addTearDown(() => deleteTempDirBestEffort(temp));
 
         final storage = LibraryStorage(root: Directory('${temp.path}/Books'));
         final cache = TranscriptCache(
@@ -822,7 +823,7 @@ void main() {
       'AudioCoordinator re-seeks on epoch change even without ReaderScreen and drops stale pre-seek saves',
       () async {
         final temp = await Directory.systemTemp.createTemp('echoleaf_f5_');
-        addTearDown(() => temp.delete(recursive: true));
+        addTearDown(() => deleteTempDirBestEffort(temp));
 
         final storage = LibraryStorage(root: Directory('${temp.path}/Books'));
         final cache = TranscriptCache(
@@ -947,7 +948,7 @@ void main() {
 
     test('clamps imported audioSeconds to audiobook duration', () async {
       final temp = await Directory.systemTemp.createTemp('echoleaf_f6_clamp_');
-      addTearDown(() => temp.delete(recursive: true));
+      addTearDown(() => deleteTempDirBestEffort(temp));
 
       final storage = LibraryStorage(root: Directory('${temp.path}/Books'));
       final cache = TranscriptCache(
@@ -1001,7 +1002,7 @@ void main() {
         final temp = await tester.runAsync(
           () => Directory.systemTemp.createTemp('echoleaf_f6_fail_'),
         );
-        addTearDown(() => temp!.delete(recursive: true));
+        addTearDown(() => deleteTempDirBestEffort(temp!));
 
         final storage = _GateableStorage(root: Directory('${temp!.path}/Books'));
         final store = LibraryStore(storage: storage);
@@ -1100,7 +1101,7 @@ void main() {
       'N1: _applyRestoredAudioEpoch does not throw LateInitializationError or stick when import commits during a failing switch',
       () async {
         final temp = await Directory.systemTemp.createTemp('echoleaf_n1_');
-        addTearDown(() => temp.delete(recursive: true));
+        addTearDown(() => deleteTempDirBestEffort(temp));
 
         final storage = LibraryStorage(root: Directory('${temp.path}/Books'));
         final cache = TranscriptCache(
@@ -1195,7 +1196,7 @@ void main() {
       'L2: import committing during switchToBook loadFile still triggers post-switch re-seek to restored position',
       () async {
         final temp = await Directory.systemTemp.createTemp('echoleaf_l2_');
-        addTearDown(() => temp.delete(recursive: true));
+        addTearDown(() => deleteTempDirBestEffort(temp));
 
         final storage = LibraryStorage(root: Directory('${temp.path}/Books'));
         final cache = TranscriptCache(
@@ -1271,7 +1272,7 @@ void main() {
         final temp = await tester.runAsync(
           () => Directory.systemTemp.createTemp('echoleaf_l3_'),
         );
-        addTearDown(() => temp!.delete(recursive: true));
+        addTearDown(() => deleteTempDirBestEffort(temp!));
 
         final storage = LibraryStorage(root: Directory('${temp!.path}/Books'));
         final cache = TranscriptCache(

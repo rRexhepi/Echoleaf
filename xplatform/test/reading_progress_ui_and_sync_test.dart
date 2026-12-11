@@ -27,6 +27,7 @@ import 'package:ink_and_echo/theme.dart';
 import 'package:just_audio/just_audio.dart' as ja;
 
 import 'reader_test_support.dart';
+import 'support/temp_dir.dart';
 
 final _appleProgressFixture = File(
   '../InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/sync-backup-progress.inkecho-sync.json',
@@ -381,7 +382,7 @@ void main() {
         final temp = await tester.runAsync(
           () => Directory.systemTemp.createTemp('echoleaf_lib_pct_'),
         );
-        addTearDown(() => temp!.delete(recursive: true));
+        addTearDown(() => deleteTempDirBestEffort(temp!));
 
         final books = [
           // Unopened book: no percent anywhere.
@@ -526,7 +527,7 @@ void main() {
         final temp = await tester.runAsync(
           () => Directory.systemTemp.createTemp('echoleaf_lib_scale_'),
         );
-        addTearDown(() => temp!.delete(recursive: true));
+        addTearDown(() => deleteTempDirBestEffort(temp!));
 
         final books = [
           StoredBook(
@@ -617,7 +618,7 @@ void main() {
 
     tearDown(() async {
       store.dispose();
-      await temp.delete(recursive: true);
+      await deleteTempDirBestEffort(temp);
     });
 
     Future<StoredBook> addBook({

@@ -23,6 +23,7 @@ import 'package:ink_and_echo/reader/reader_settings.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
 import 'package:just_audio/just_audio.dart' as ja;
+import 'support/temp_dir.dart';
 
 class _StubPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   @override
@@ -222,7 +223,7 @@ void main() {
       );
 
       final tmp = Directory.systemTemp.createTempSync('epub_pres_test_');
-      addTearDown(() => tmp.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDirBestEffort(tmp));
       final epubFile = File('${tmp.path}/book.epub')..writeAsBytesSync(epubBytes);
 
       final imported = await const EPUBImporter().importBook(epubFile);
@@ -359,7 +360,7 @@ void main() {
       );
 
       final tmp = Directory.systemTemp.createTempSync('epub_pres_legacy_');
-      addTearDown(() => tmp.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDirBestEffort(tmp));
       final epubFile = File('${tmp.path}/book.epub')..writeAsBytesSync(epubBytes);
       final imported = await const EPUBImporter().importBook(epubFile);
 
@@ -412,7 +413,7 @@ void main() {
         spineHrefs: ['titlepage.xhtml', 'ch1.xhtml'],
       );
       final tmp = Directory.systemTemp.createTempSync('epub_pres_ep2_');
-      addTearDown(() => tmp.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDirBestEffort(tmp));
       final epubFile = File('${tmp.path}/book.epub')..writeAsBytesSync(epubBytes);
 
       final imported = await const EPUBImporter().importBook(epubFile);
@@ -517,9 +518,7 @@ void main() {
       activeReaderSettings.value = savedSettings;
       store.dispose();
       await player.dispose();
-      if (tempDir.existsSync()) {
-        tempDir.deleteSync(recursive: true);
-      }
+      await deleteTempDirBestEffort(tempDir);
     });
 
     Future<StoredBook> installFixtureBook({required bool includeEpubFile}) async {
@@ -838,7 +837,7 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
       final gatedDir = Directory.systemTemp.createTempSync('reader_pres_gated_');
-      addTearDown(() => gatedDir.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDirBestEffort(gatedDir));
       final gatedStorage = _GatedLibraryStorage(root: gatedDir);
       final gatedStore = _PendingAudioLibraryStore(storage: gatedStorage);
       addTearDown(gatedStore.dispose);

@@ -19,6 +19,7 @@ import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
+import 'support/temp_dir.dart';
 
 class _TempLibraryStorage extends LibraryStorage {
   _TempLibraryStorage()
@@ -39,11 +40,7 @@ class _TempLibraryStorage extends LibraryStorage {
   @override
   Future<void> save(StoredBook book) async {}
 
-  void cleanup() {
-    if (_dir.existsSync()) {
-      _dir.deleteSync(recursive: true);
-    }
-  }
+  Future<void> cleanup() => deleteTempDirBestEffort(_dir);
 }
 
 class _TrackingLibraryStore extends LibraryStore {
@@ -334,7 +331,7 @@ void main() {
       addTearDown(() async {
         await player.dispose();
         store.dispose();
-        storage.cleanup();
+        await storage.cleanup();
       });
 
       final book = StoredBook(
@@ -460,7 +457,7 @@ void main() {
       addTearDown(() async {
         await player.dispose();
         store.dispose();
-        storage.cleanup();
+        await storage.cleanup();
       });
 
       activeReaderSettings.value = const ReaderSettings(scroll: true);
@@ -555,7 +552,7 @@ void main() {
       addTearDown(() async {
         await player.dispose();
         store.dispose();
-        storage.cleanup();
+        await storage.cleanup();
       });
 
       activeReaderSettings.value = const ReaderSettings(scroll: true);
@@ -658,7 +655,7 @@ void main() {
       addTearDown(() async {
         await player.dispose();
         store.dispose();
-        storage.cleanup();
+        await storage.cleanup();
       });
 
       activeReaderSettings.value = const ReaderSettings(scroll: true);
@@ -791,7 +788,7 @@ void main() {
       addTearDown(() async {
         await player.dispose();
         store.dispose();
-        storage.cleanup();
+        await storage.cleanup();
       });
 
       activeReaderSettings.value = const ReaderSettings(scroll: false);
@@ -903,7 +900,7 @@ void main() {
       addTearDown(() async {
         await player.dispose();
         store.dispose();
-        storage.cleanup();
+        await storage.cleanup();
       });
 
       final hugeChapterText = [
@@ -971,7 +968,7 @@ void main() {
       addTearDown(() async {
         await player.dispose();
         store.dispose();
-        storage.cleanup();
+        await storage.cleanup();
       });
 
       activeReaderSettings.value = const ReaderSettings(scroll: true);
@@ -1049,7 +1046,7 @@ void main() {
       addTearDown(() async {
         await player.dispose();
         store.dispose();
-        storage.cleanup();
+        await storage.cleanup();
       });
 
       activeReaderSettings.value = const ReaderSettings(scroll: true);
@@ -1118,7 +1115,7 @@ void main() {
       addTearDown(() async {
         await player.dispose();
         store.dispose();
-        storage.cleanup();
+        await storage.cleanup();
       });
 
       final ch1Text = [
@@ -1282,7 +1279,7 @@ void main() {
       addTearDown(() async {
         await player.dispose();
         store.dispose();
-        storage.cleanup();
+        await storage.cleanup();
       });
 
       activeReaderSettings.value = const ReaderSettings(scroll: true);
@@ -1356,7 +1353,7 @@ void main() {
       addTearDown(() async {
         await player.dispose();
         store.dispose();
-        storage.cleanup();
+        await storage.cleanup();
       });
 
       // Single very long paragraph in a front-matter segment (`Preface` ->

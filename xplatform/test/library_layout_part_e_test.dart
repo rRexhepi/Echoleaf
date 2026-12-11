@@ -14,6 +14,7 @@ import 'package:ink_and_echo/reader/read_along_tracker.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 import 'package:ink_and_echo/theme.dart';
 import 'package:ink_and_echo/widgets/app_header.dart';
+import 'support/temp_dir.dart';
 
 /// Builds a valid solid-color RGBA PNG with arbitrary [width] x [height].
 Uint8List _makePng(int width, int height, {int r = 90, int g = 120, int b = 150}) {
@@ -331,7 +332,7 @@ void main() {
       final temp = await tester.runAsync(
         () => Directory.systemTemp.createTemp('echoleaf_parte_'),
       );
-      addTearDown(() => temp!.delete(recursive: true));
+      addTearDown(() => deleteTempDirBestEffort(temp!));
 
       final store = await tester.runAsync(
         () => buildStore(temp!, withContinueHero: scenario.hero),
