@@ -209,6 +209,51 @@ class _FakePlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   }
 }
 
+/// Runs [body] in a zone that holds back every timer of exactly [duration]
+/// instead of scheduling it, so a test can fire it at a moment it chooses.
+/// Timers of any other duration run as usual.
+Future<T> _withHeldTimers<T>(
+  Duration duration,
+  Future<T> Function(List<_HeldTimer> held) body,
+) {
+  final held = <_HeldTimer>[];
+  return runZoned(
+    () => body(held),
+    zoneSpecification: ZoneSpecification(
+      createTimer: (self, parent, zone, timerDuration, callback) {
+        if (timerDuration != duration) {
+          return parent.createTimer(zone, timerDuration, callback);
+        }
+        final timer = _HeldTimer(callback);
+        held.add(timer);
+        return timer;
+      },
+    ),
+  );
+}
+
+class _HeldTimer implements Timer {
+  _HeldTimer(this._callback);
+
+  final void Function() _callback;
+  bool _active = true;
+
+  @override
+  bool get isActive => _active;
+
+  @override
+  int get tick => _active ? 0 : 1;
+
+  @override
+  void cancel() => _active = false;
+
+  void fire() {
+    expect(_active, isTrue, reason: 'held timer was cancelled or fired');
+    _active = false;
+    _callback();
+  }
+}
+
 Future<StoredBook> _seedBook(
   LibraryStorage storage, {
   required String id,
@@ -1044,59 +1089,74 @@ void main() {
     test(
       'non-catalog store updates skip browse refresh and catalog bursts coalesce',
       () async {
-        var now = DateTime.utc(2026, 12, 6, 12, 0, 0);
-        final notifications = <String>[];
-        final throttledHandler = EcholeafAudioHandler(
-          coordinator: coordinator,
-          isAndroid: true,
-          browseRefreshThrottle: const Duration(milliseconds: 50),
-          clock: () => now,
-          onNotifyChildrenChanged: (id) async => notifications.add(id),
-        );
-        addTearDown(throttledHandler.dispose);
+        // The trailing refresh runs on a real Timer. A distinctive throttle
+        // lets the zone below hold exactly that timer, so the test fires it
+        // when it chooses instead of racing real time against file I/O.
+        const throttle = Duration(seconds: 7);
+        await _withHeldTimers(throttle, (held) async {
+          var now = DateTime.utc(2026, 12, 6, 12, 0, 0);
+          final notifications = <String>[];
+          final throttledHandler = EcholeafAudioHandler(
+            coordinator: coordinator,
+            isAndroid: true,
+            browseRefreshThrottle: throttle,
+            clock: () => now,
+            onNotifyChildrenChanged: (id) async => notifications.add(id),
+          );
+          addTearDown(throttledHandler.dispose);
 
-        // Non-catalog LibraryStore notifications (e.g. transcription model changes)
-        // must not trigger browse recomputation or notifications.
-        store.setTranscriptionModel(TranscriptionModel.fast);
-        store.setTranscriptionModel(TranscriptionModel.standard);
-        await Future<void>.delayed(Duration.zero);
-        expect(notifications, isEmpty);
+          // Non-catalog LibraryStore notifications (e.g. transcription model
+          // changes) must not trigger browse recomputation or notifications.
+          store.setTranscriptionModel(TranscriptionModel.fast);
+          store.setTranscriptionModel(TranscriptionModel.standard);
+          await Future<void>.delayed(Duration.zero);
+          expect(notifications, isEmpty);
+          expect(held, isEmpty);
 
-        // First real catalog change refreshes immediately (leading edge).
-        await _seedBook(
-          storage,
-          id: 'burst_1',
-          title: 'Burst One',
-          author: 'Author',
-        );
-        await store.load();
-        await Future<void>.delayed(Duration.zero);
-        expect(notifications, contains(kBrowseLibraryId));
-        notifications.clear();
+          // First real catalog change refreshes immediately (leading edge).
+          await _seedBook(
+            storage,
+            id: 'burst_1',
+            title: 'Burst One',
+            author: 'Author',
+          );
+          await store.load();
+          await Future<void>.delayed(Duration.zero);
+          expect(notifications, contains(kBrowseLibraryId));
+          expect(held, isEmpty);
+          notifications.clear();
 
-        // Two rapid catalog changes inside the 50ms window coalesce into one trailing refresh.
-        await _seedBook(
-          storage,
-          id: 'burst_2',
-          title: 'Burst Two',
-          author: 'Author',
-        );
-        await store.load();
-        await _seedBook(
-          storage,
-          id: 'burst_3',
-          title: 'Burst Three',
-          author: 'Author',
-        );
-        await store.load();
-        expect(notifications, isEmpty);
+          // Two rapid catalog changes inside the throttle window coalesce into
+          // one pending trailing refresh.
+          await _seedBook(
+            storage,
+            id: 'burst_2',
+            title: 'Burst Two',
+            author: 'Author',
+          );
+          await store.load();
+          await _seedBook(
+            storage,
+            id: 'burst_3',
+            title: 'Burst Three',
+            author: 'Author',
+          );
+          await store.load();
+          await Future<void>.delayed(Duration.zero);
+          expect(notifications, isEmpty);
+          expect(held, hasLength(1));
 
-        now = now.add(const Duration(milliseconds: 60));
-        await Future<void>.delayed(const Duration(milliseconds: 80));
-        expect(
-          notifications.where((id) => id == kBrowseLibraryId).length,
-          1,
-        );
+          // Once the window has passed, the one trailing refresh notifies once
+          // and schedules nothing further.
+          now = now.add(throttle + const Duration(milliseconds: 10));
+          held.single.fire();
+          await Future<void>.delayed(Duration.zero);
+          expect(
+            notifications.where((id) => id == kBrowseLibraryId).length,
+            1,
+          );
+          expect(held, hasLength(1));
+        });
       },
     );
 
