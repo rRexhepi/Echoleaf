@@ -111,6 +111,8 @@ struct ReaderGeometry: Sendable {
     let configuration: String
     /// The Duo spread (brief 40 C17): see `textTop(capsuleHeight:)`.
     var balancesText = false
+    /// The most a full spread leaf adds to each paragraph gap (C17b).
+    static let maxGapStretch: CGFloat = 8
 
     var horizontalMargin: CGFloat { ReaderTextMeasure.horizontalMargin(in: area.width, fraction: marginFraction) }
     var verticalPadding: CGFloat { area.height < 400 ? 8 : 16 }
@@ -185,20 +187,44 @@ struct ReaderGeometry: Sendable {
         let openingHeight = chapter.opening.map { openingMetrics(for: $0).height } ?? 0
         return paginateByMeasuredHeight(
             paragraphs: chapter.paragraphs,
+            // Brief 40 C17b, on the Duo spread only: a whole first line may
+            // end a leaf, a last line never starts one, and a full leaf
+            // spreads what is left under its last line into its paragraph
+            // gaps (at most 8 points each), so it ends as low as the others.
             geometry: MeasuredPageGeometry(
                 availableHeight: availableHeight, openingHeight: openingHeight,
-                paragraphSpacing: typography.paragraphSpacing
+                paragraphSpacing: typography.paragraphSpacing,
+                oneLineHeads: balancesText, keepLastLines: balancesText,
+                maxGapStretch: balancesText ? Self.maxGapStretch : 0
             ),
             lineUnit: typography.lineUnit,
             shouldCancel: { Task.isCancelled }
         ) { text, index, startsParagraph in
-            let bodyHeight = chapter.style(for: index, using: typography).measuredHeight(
-                text, width: width, startsParagraph: startsParagraph, isChapterFirst: index == chapter.firstBodyParagraph
-            )
-            let bylineHeight = chapter.byline(after: index, fragment: text)
-                .map { headingHeight($0, role: .byline) } ?? 0
-            return bodyHeight + bylineHeight
+            fragmentHeight(text, paragraph: index, startsParagraph: startsParagraph, in: chapter, width: width)
         }
+    }
+
+    /// A paragraph fragment's height as a page draws it, with a heading's byline.
+    func fragmentHeight(
+        _ text: String, paragraph index: Int, startsParagraph: Bool, in chapter: ReaderChapter, width: CGFloat? = nil
+    ) -> CGFloat {
+        let bodyHeight = chapter.style(for: index, using: typography).measuredHeight(
+            text, width: width ?? columnWidth, startsParagraph: startsParagraph,
+            isChapterFirst: index == chapter.firstBodyParagraph
+        )
+        let bylineHeight = chapter.byline(after: index, fragment: text)
+            .map { headingHeight($0, role: .byline) } ?? 0
+        return bodyHeight + bylineHeight
+    }
+
+    /// The height a page's text takes from its first line down, the chapter
+    /// opening included.
+    func textHeight(of page: PageContent, at pageIndex: Int, in chapter: ReaderChapter) -> CGFloat {
+        let opening = pageIndex == 0 ? chapter.opening.map { openingMetrics(for: $0).height } ?? 0 : 0
+        let rows = page.paragraphs.map {
+            fragmentHeight($0.text, paragraph: $0.originalIndex, startsParagraph: $0.wordOffsetWithinParagraph == 0, in: chapter)
+        }
+        return opening + rows.reduce(0, +) + CGFloat(max(0, rows.count - 1)) * (typography.paragraphSpacing + page.gapStretch)
     }
 }
 
