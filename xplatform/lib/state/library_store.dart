@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
@@ -14,6 +15,7 @@ import '../alignment/transcript_cache.dart';
 import '../alignment/transcription_task_handler.dart';
 import '../annotations/annotation_exchange.dart';
 import '../annotations/annotation_store.dart';
+import '../audio/audio_duration.dart';
 import '../formats/audio_format_probe.dart';
 import '../formats/supported_formats.dart';
 import '../import/ebook_importer.dart';
@@ -380,6 +382,8 @@ class LibraryStore extends ChangeNotifier {
   final AndroidForegroundTaskClient? _foregroundTaskClient;
   final Duration _androidServicePollInterval;
   final AudioProbeCallback _audioProbe;
+  final AudioDurationReader _ffprobeDuration;
+  final AudioDurationReader _playerDuration;
   final bool? _isAndroidOverride;
   final String? _ebookConvertBinOverride;
   final Future<FfmpegResult> Function({
@@ -415,7 +419,11 @@ class LibraryStore extends ChangeNotifier {
     })? concatAudioOverride,
     @visibleForTesting void Function(Directory dir)? onPostCommitCleanup,
     @visibleForTesting DateTime Function()? clock,
-  }) : storage = storage ?? alignment?.storage ?? LibraryStorage(),
+    @visibleForTesting AudioDurationReader? ffprobeDuration,
+    @visibleForTesting AudioDurationReader? playerDuration,
+  }) : _ffprobeDuration = ffprobeDuration ?? _defaultFfprobeDuration,
+       _playerDuration = playerDuration ?? readDurationWithPlayer,
+       storage = storage ?? alignment?.storage ?? LibraryStorage(),
        _alignment = alignment,
        _alignmentChoice =
            alignmentChoice ??
@@ -1211,27 +1219,62 @@ class LibraryStore extends ChangeNotifier {
     progressUpdatedAt: book.progressUpdatedAt,
   );
 
-  /// The attached audiobook's length in seconds, read from its file, for a
-  /// sync backup exported from the library, where no player has loaded the
-  /// audio (brief 40 C10). Null when the book has no audio or the length
-  /// cannot be read.
-  Future<double?> probeAudioDurationSeconds(StoredBook book) async {
+  /// The attached audiobook's length in seconds for a sync backup exported
+  /// from the library, where no player has loaded the audio (brief 40 C10).
+  /// Tries the attach probe, ffprobe (not shipped on Windows or Linux), the
+  /// bundled player, then the sync's last word end. Throws a
+  /// [FormatException] naming the cause only when every source fails.
+  Future<double> audioDurationSecondsForExport(StoredBook book) async {
     final current = latestBook(book);
     final path = current.audioPath;
-    if (path == null) return null;
-    final file = File(path);
-    if (!await file.exists()) return null;
-    final probe = await _audioProbe(
-      file,
-      fileName: current.audioOriginalFileName,
-    );
-    if (probe.status != AudioProbeStatus.playable) return null;
-    var seconds = probe.durationSeconds;
-    if (seconds == null || !seconds.isFinite || seconds <= 0) {
-      seconds = await FfmpegRunner.instance.probeDurationSeconds(path);
+    if (path == null) {
+      throw const FormatException('This book has no audiobook attached.');
     }
-    return seconds.isFinite && seconds > 0 ? seconds : null;
+    final file = File(path);
+    if (!await file.exists()) {
+      throw const FormatException(
+        'The audiobook file is missing from this book’s folder.',
+      );
+    }
+    double? usable(double? seconds) =>
+        seconds != null && seconds.isFinite && seconds > 0 ? seconds : null;
+    Future<double?> attempt(Future<double?> Function() read) async {
+      try {
+        return usable(await read());
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final fromProbe = await attempt(() async {
+      final probe = await _audioProbe(
+        file,
+        fileName: current.audioOriginalFileName,
+      );
+      return probe.status == AudioProbeStatus.playable
+          ? probe.durationSeconds
+          : null;
+    });
+    if (fromProbe != null) return fromProbe;
+    final fromFfprobe = await attempt(() => _ffprobeDuration(path));
+    if (fromFfprobe != null) return fromFfprobe;
+    final fromPlayer = await attempt(() => _playerDuration(path));
+    if (fromPlayer != null) return fromPlayer;
+    final fromSync = await attempt(() async {
+      final map = await storage.loadAlignment(current);
+      if (map == null || map.words.isEmpty) return null;
+      return map.words.map((w) => w.endSeconds).reduce(math.max);
+    });
+    if (fromSync != null) return fromSync;
+    throw const FormatException(
+      'Echoleaf could not read the audiobook’s duration: ffprobe is not '
+      'installed or could not read it, the audio player could not open the '
+      'file, and the sync has no word timings.',
+    );
   }
+
+  static Future<double?> _defaultFfprobeDuration(String path) async =>
+      FfmpegRunner.instance.probeDurationSeconds(path);
 
   Future<AlignmentMap?> loadAlignment(StoredBook book) =>
       storage.loadAlignment(book);
