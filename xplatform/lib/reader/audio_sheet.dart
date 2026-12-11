@@ -246,17 +246,24 @@ class _CircleControl extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onTap,
-        child: Container(
-          width: 52,
-          height: 52,
-          alignment: Alignment.center,
-          child: Icon(icon, size: size, color: iconColor, semanticLabel: label),
+    return Semantics(
+      button: true,
+      enabled: onTap != null,
+      label: label,
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Material(
+        color: Colors.transparent,
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: Container(
+            width: 52,
+            height: 52,
+            alignment: Alignment.center,
+            child: Icon(icon, size: size, color: iconColor),
+          ),
         ),
       ),
     );
@@ -275,20 +282,27 @@ class _BigPlayBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: accent,
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: player.isReady ? player.togglePlay : null,
-        child: SizedBox(
-          width: 60,
-          height: 60,
-          child: Icon(
-            player.isPlaying ? Icons.pause : Icons.play_arrow,
-            color: onAccent,
-            size: 30,
-            semanticLabel: player.isPlaying ? 'Pause' : 'Play',
+    final onTap = player.isReady ? player.togglePlay : null;
+    return Semantics(
+      button: true,
+      enabled: onTap != null,
+      label: player.isPlaying ? 'Pause' : 'Play',
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Material(
+        color: accent,
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 60,
+            height: 60,
+            child: Icon(
+              player.isPlaying ? Icons.pause : Icons.play_arrow,
+              color: onAccent,
+              size: 30,
+            ),
           ),
         ),
       ),

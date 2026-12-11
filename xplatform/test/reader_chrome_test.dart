@@ -1,7 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui'
-    show DisplayFeature, DisplayFeatureState, DisplayFeatureType, SemanticsAction;
+    show
+        DisplayFeature,
+        DisplayFeatureState,
+        DisplayFeatureType,
+        SemanticsAction,
+        Tristate;
 
 import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/material.dart';
@@ -323,6 +328,7 @@ void _expectTransportTraversal(
   List<Finder> beforeTransport = const [],
   List<SemanticsNode> afterTransport = const [],
   bool playing = false,
+  bool enabled = true,
 }) {
   SemanticsNode control(IconData icon) => tester.getSemantics(
     find.descendant(of: player, matching: find.byIcon(icon)),
@@ -350,6 +356,16 @@ void _expectTransportTraversal(
     playing ? 'Pause' : 'Play',
     'Forward 15 seconds',
   ]);
+  for (final node in transport) {
+    final data = node.getSemanticsData();
+    expect(data.flagsCollection.isButton, isTrue, reason: node.label);
+    expect(
+      data.flagsCollection.isEnabled,
+      enabled ? Tristate.isTrue : Tristate.isFalse,
+      reason: node.label,
+    );
+    expect(data.hasAction(SemanticsAction.tap), enabled, reason: node.label);
+  }
 }
 
 void main() {
@@ -744,7 +760,8 @@ void main() {
       );
     });
 
-    for (final lowerPaneHeight in [410.0, 100.0]) {
+    const tabletopSize = Size(900, 1100);
+    for (final lowerPaneHeight in [550.0, 100.0]) {
       final compact = lowerPaneHeight == 100.0;
       testWidgets(
         '${compact ? 'compact' : 'stacked'} tabletop deck puts rewind after the scrubber',
@@ -752,23 +769,30 @@ void main() {
           await _pumpAudioReader(
             tester,
             player,
-            size: const Size(900, 840),
+            size: tabletopSize,
             displayFeatures: [
               DisplayFeature(
-                bounds: Rect.fromLTWH(0, 820 - lowerPaneHeight, 900, 20),
+                bounds: Rect.fromLTWH(
+                  0,
+                  tabletopSize.height - lowerPaneHeight - 20,
+                  tabletopSize.width,
+                  20,
+                ),
                 type: DisplayFeatureType.fold,
                 state: DisplayFeatureState.postureHalfOpened,
               ),
             ],
           );
           final deck = find.byKey(const ValueKey('reader-tabletop-audio-deck'));
+          final elapsed = find.text(formatDuration(player.position));
 
           _expectTransportTraversal(
             tester,
             deck,
             beforeTransport: [
-              if (compact) find.text(formatDuration(player.position)),
+              if (compact) elapsed,
               find.byType(Slider),
+              if (!compact) elapsed,
               find.text(formatDuration(player.duration!)),
             ],
           );
@@ -803,7 +827,7 @@ void main() {
       );
     });
 
-    testWidgets('Audio controls sheet puts labelled rewind after the scrubber', (
+    testWidgets('Audio controls sheet orders and enables its transport buttons', (
       tester,
     ) async {
       await _pumpAudioReader(tester, player);
@@ -813,14 +837,19 @@ void main() {
       await tester.tap(find.text('Audio controls'));
       await tester.pumpAndSettle();
 
-      _expectTransportTraversal(
-        tester,
-        find.byKey(const ValueKey('reader_audio_sheet_surface')),
-        beforeTransport: [
-          find.byType(Slider),
-          find.text('-${formatDuration(player.duration! - player.position)}'),
-        ],
-      );
+      for (final ready in [true, false]) {
+        player.setReady(ready);
+        await tester.pump();
+        _expectTransportTraversal(
+          tester,
+          find.byKey(const ValueKey('reader_audio_sheet_surface')),
+          beforeTransport: [
+            find.byType(Slider),
+            find.text('-${formatDuration(player.duration! - player.position)}'),
+          ],
+          enabled: ready,
+        );
+      }
     });
 
     for (final size in [const Size(412, 915), const Size(1000, 800)]) {
@@ -830,23 +859,85 @@ void main() {
         await _pumpAudioReader(tester, player, size: size);
         await _tapPageSurface(tester);
 
-        final headerStops = tester.semantics.simulatedAccessibilityTraversal(
-          startNode: find.semantics.byLabel('Back to library'),
-          endNode: find.semantics.byLabel('Contents'),
+        final traversal = tester.semantics
+            .simulatedAccessibilityTraversal()
+            .toList();
+        final aaIndex = traversal.indexWhere(
+          (node) => node.label == 'Reading settings',
         );
+        expect(aaIndex, greaterThan(0));
+        expect(aaIndex, lessThan(traversal.length - 1));
+        expect(traversal[aaIndex - 1].label, 'The Selfish Giant');
+        expect(traversal[aaIndex + 1].label, 'Contents');
+
+        final header = tester.getRect(find.byType(ReaderHeader));
+        final silentStops = traversal.where((node) {
+          final rect = _logicalRect(node, tester.view.devicePixelRatio);
+          return header.contains(rect.center) &&
+              node.label.trim().isEmpty &&
+              node.value.trim().isEmpty;
+        });
         expect(
-          headerStops.map((node) => node.label),
-          contains('Reading settings'),
-        );
-        expect(
-          headerStops.where(
-            (node) => node.label.trim().isEmpty && node.value.trim().isEmpty,
-          ),
+          silentStops,
           isEmpty,
-          reason: 'Every accessibility stop around Reading settings has content.',
+          reason: 'Every accessibility stop within the header has content.',
         );
       });
     }
+
+    testWidgets('collapsed desktop rail buttons have spoken labels', (
+      tester,
+    ) async {
+      await _pumpAudioReader(tester, player, size: const Size(1000, 800));
+      await _tapPageSurface(tester);
+
+      final rail = find.byType(ReaderChapterRail);
+      final controls = {
+        Icons.list: 'Chapters',
+        Icons.bookmark_outline: 'Bookmarks',
+        Icons.text_snippet_outlined: 'Notes',
+        Icons.settings_outlined: 'Settings',
+      };
+      final nodes = [
+        for (final icon in controls.keys)
+          tester.getSemantics(
+            find.descendant(of: rail, matching: find.byIcon(icon)),
+          ),
+      ];
+      expect(
+        tester.semantics.simulatedAccessibilityTraversal(),
+        containsAllInOrder(nodes),
+      );
+      expect(nodes.map((node) => node.label), orderedEquals(controls.values));
+      for (final node in nodes) {
+        expect(node.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+      }
+    });
+
+    testWidgets('desktop More options comes before the reader page text', (
+      tester,
+    ) async {
+      await _pumpAudioReader(tester, player, size: const Size(1000, 800));
+      await _tapPageSurface(tester);
+
+      final more = find.byTooltip('More options');
+      expect(
+        tester.getBottomLeft(more).dy,
+        lessThan(tester.getTopLeft(find.byType(CurlPageView)).dy),
+      );
+      final pageText = find.semantics
+          .byValue(RegExp('^Every afternoon'))
+          .evaluate()
+          .single;
+      expect(
+        tester.semantics.simulatedAccessibilityTraversal(),
+        containsAllInOrder([
+          tester.getSemantics(find.byTooltip('Contents')),
+          tester.getSemantics(more),
+          pageText,
+        ]),
+      );
+    });
   });
 
   testWidgets(

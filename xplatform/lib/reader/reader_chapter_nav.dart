@@ -118,7 +118,15 @@ Future<void> showReaderChapterSheet({
     ),
   );
 }
-enum ReaderSidebarTab { chapters, bookmarks, notes }
+enum ReaderSidebarTab {
+  chapters('Chapters'),
+  bookmarks('Bookmarks'),
+  notes('Notes');
+
+  const ReaderSidebarTab(this.label);
+
+  final String label;
+}
 
 class _ChapterDrawer extends StatelessWidget {
   final StoredBook book;
@@ -298,6 +306,7 @@ class _CollapsedRail extends StatelessWidget {
               padding: const EdgeInsets.symmetric(vertical: 2),
               child: _RailButton(
                 icon: _iconFor(t),
+                label: t.label,
                 colors: colors,
                 isSelected: t == currentTab,
                 onTap: () => onTab(t),
@@ -306,6 +315,7 @@ class _CollapsedRail extends StatelessWidget {
           const Spacer(),
           _RailButton(
             icon: Icons.settings_outlined,
+            label: 'Settings',
             colors: colors,
             isSelected: false,
             onTap: onSettings,
@@ -319,11 +329,13 @@ class _CollapsedRail extends StatelessWidget {
 
 class _RailButton extends StatelessWidget {
   final IconData icon;
+  final String label;
   final bool isSelected;
   final VoidCallback onTap;
   final InkAndEchoColors colors;
   const _RailButton({
     required this.icon,
+    required this.label,
     required this.isSelected,
     required this.onTap,
     required this.colors,
@@ -347,6 +359,7 @@ class _RailButton extends StatelessWidget {
           ),
           child: Icon(
             icon,
+            semanticLabel: label,
             size: 18,
             color: isSelected ? colors.accent : colors.inkMuted,
           ),
@@ -518,17 +531,6 @@ class _SidebarTabBar extends StatelessWidget {
     required this.colors,
   });
 
-  String _labelFor(ReaderSidebarTab t) {
-    switch (t) {
-      case ReaderSidebarTab.chapters:
-        return 'Chapters';
-      case ReaderSidebarTab.bookmarks:
-        return 'Bookmarks';
-      case ReaderSidebarTab.notes:
-        return 'Notes';
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     return Padding(
@@ -553,7 +555,7 @@ class _SidebarTabBar extends StatelessWidget {
                   ),
                 ),
                 child: Text(
-                  _labelFor(t),
+                  t.label,
                   style: TextStyle(
                     color: t == current ? colors.accent : colors.inkMuted,
                     fontSize: 12,
