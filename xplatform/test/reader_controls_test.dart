@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
+import 'package:ink_and_echo/audio/audio_coordinator.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/curl_page_view.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
@@ -367,8 +368,13 @@ void main() {
     expect(tester.getRect(next).top, shown);
   });
 
+  // While the controls hide, the room is measured anew at their next show.
+  // (The text may move as the audiobook goes: its floating capsule goes too.)
+  for (final hidden in [false, true]) {
   testWidgets('in scroll mode the end room follows the audio bar when the '
-      'audiobook goes while the reader is open', (tester) async {
+      'audiobook goes while the controls ${hidden ? 'hide' : 'show'}', (
+    tester,
+  ) async {
     late HostStorage storage;
     final hosted = await openHostedReader(
       tester,
@@ -422,6 +428,11 @@ void main() {
     expect(await endRoom(), tester.getRect(bar).height);
     final audioBarHeight = tester.getRect(bar).height;
 
+    if (hidden) {
+      await _tapMiddle(tester);
+      expect(_controlsShow(), isFalse);
+    }
+
     // The audiobook goes (a reload finds the book without it): the bar
     // turns into the shorter attach bar and the end room with it.
     final index = storage.books.indexWhere((b) => b.id == hosted.book.id);
@@ -435,8 +446,105 @@ void main() {
     );
     await tester.runAsync(hosted.store.load);
     await tester.pumpAndSettle();
+    final room = await endRoom();
     expect(tester.getRect(bar).height, lessThan(audioBarHeight));
-    expect(await endRoom(), tester.getRect(bar).height);
+    expect(room, tester.getRect(bar).height);
+  });
+  }
+
+  testWidgets('in scroll mode a change of audio bar while the controls hide '
+      'moves nothing, and the next show measures the new bar', (tester) async {
+    // The coordinator disposes the player.
+    final player = FakeReaderPlayer();
+    late AudioCoordinator coordinator;
+    final hosted = await openHostedReader(
+      tester,
+      segments: [
+        ..._book(paragraphs: 30),
+        const TextSegment(id: 'two', title: 'Chapter 2', text: 'Next words.'),
+      ],
+      size: const Size(412, 560),
+      settings: const ReaderSettings(
+        twoPages: ReaderTwoPagesMode.never,
+        scroll: true,
+      ),
+      player: player,
+      audioPath: '/books/host/audiobook.m4a',
+      storeHoldsBook: true,
+      makeStore: (storage) {
+        (storage as HostStorage).books.add(
+          StoredBook(
+            id: 'other-book',
+            title: 'Another Book',
+            author: 'Test Author',
+            segments: _book(paragraphs: 2),
+            audioPath: '/books/other/audiobook.m4a',
+            addedAt: DateTime.utc(2026),
+          ),
+        );
+        return LibraryStore(storage: storage);
+      },
+      makeCoordinator: (store, player) => coordinator = AudioCoordinator(
+        store: store,
+        player: player,
+        fileExists: (_) => true,
+      ),
+    );
+    await tester.runAsync(
+      () => coordinator.switchToBook(hosted.store.bookById('other-book')!),
+    );
+    await tester.pumpAndSettle();
+    // Read fresh: the scroll view is rebuilt as the chrome changes.
+    ScrollController controller() => tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    final next = find.byKey(const ValueKey('scroll-next-chapter'));
+    final bar = find.byType(ReaderAudioBar);
+    for (var step = 0; step < 60; step++) {
+      controller().jumpTo(controller().position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      if (next.evaluate().isNotEmpty &&
+          controller().offset >= controller().position.maxScrollExtent) {
+        break;
+      }
+    }
+    if (!_controlsShow()) await _tapMiddle(tester);
+    controller().jumpTo(controller().position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    final switchBarHeight = tester.getRect(bar).height;
+    await _tapMiddle(tester);
+    expect(_controlsShow(), isFalse);
+    final hiddenTop = tester.getRect(next).top;
+
+    // This book's audio takes over, as from the floating capsule: the bar
+    // loses its switch row while hidden.
+    await tester.runAsync(
+      () => coordinator.switchToBook(hosted.store.bookById(hosted.book.id)!),
+    );
+    await tester.pumpAndSettle();
+    expect(coordinator.isLoaded(hosted.book.id), isTrue);
+    expect(_controlsShow(), isFalse);
+    expect(tester.getRect(next).top, hiddenTop);
+
+    // The next show measures the changed bar.
+    await _tapMiddle(tester);
+    expect(_controlsShow(), isTrue);
+    expect(tester.getRect(bar).height, isNot(switchBarHeight));
+    final footer = tester
+        .widgetList<Column>(
+          find.ancestor(of: next, matching: find.byType(Column)),
+        )
+        .firstWhere(
+          (column) =>
+              column.children.length == 2 &&
+              column.children.last is ValueListenableBuilder<double>,
+        );
+    expect(
+      tester.getSize(find.byWidget(footer.children.last)).height,
+      tester.getRect(bar).height,
+    );
+    await player.pause();
+    await tester.pumpAndSettle();
   });
 
   group('the one automatic hide', () {

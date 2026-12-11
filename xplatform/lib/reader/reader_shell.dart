@@ -148,7 +148,8 @@ class ReaderOverlayInsets {
 
   /// [barKind] says what audio controls the page offers, null for none: a
   /// change of width or kind (an audiobook attached or gone, another book's
-  /// switch bar) measures the room anew; their hiding does not.
+  /// switch bar) measures the room anew, a kind changed while they hide at
+  /// their next show; their hiding does not.
   void report({
     required double top,
     required double bottom,
@@ -157,10 +158,15 @@ class ReaderOverlayInsets {
   }) {
     this.top = top;
     this.bottom = bottom;
-    final same = width == _endRoomWidth && barKind == _endRoomBarKind;
+    // While the controls hide (a bar is offered but not shown), a new kind
+    // keeps the room, so the text stays put, and is measured at the next
+    // show, where the room may shrink to the changed bar.
+    final hidden = bottom == 0.0 && barKind != null;
+    final sameKind = barKind == _endRoomBarKind;
+    final same = width == _endRoomWidth && (sameKind || hidden);
     final room = same ? math.max(_endRoom, bottom) : bottom;
     _endRoomWidth = width;
-    _endRoomBarKind = barKind;
+    if (!hidden) _endRoomBarKind = barKind;
     if (room == _endRoom) return;
     _endRoom = room;
     WidgetsBinding.instance.addPostFrameCallback((_) {
