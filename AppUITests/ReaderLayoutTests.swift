@@ -62,22 +62,13 @@ final class ReaderLayoutTests: XCTestCase {
         }
     }
 
-    func testDuoExpandedPlayerClearsTheSpreadWithoutRepaginating() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Uses an iPad to inject a wide Duo spine")
-        XCUIDevice.shared.orientation = .landscapeLeft
-        // Close the simulated Duo reader before the next test resets orientation.
+    func testDuoExpandedPlayerOverlaysTheSpreadWithoutRepaginating() throws {
         defer { app.terminate() }
-        launchReader(theme: "paper", size: 19, duoPose: "book", openChapter: false)
-
-        let readingPage = app.otherElements["Reading page"]
+        let readingPage = try launchDuoSpread()
         let sleep = app.buttons["Sleep timer"]
         let scrubbers = app.descendants(matching: .any).matching(identifier: "Audiobook position")
-        let progress = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "min left in chapter")).firstMatch
-        let options = app.buttons["Reader options"]
-        XCTAssertTrue(readingPage.textViews.firstMatch.waitForExistence(timeout: 10))
-
-        let viewport = app.frame
-        let turnZoneWidth: CGFloat = 24
+        let progress = app.buttons["reader.progress"]
+        let viewport = readingPage.frame
 
         func paragraphs() -> [ParagraphFrame] {
             readingPage.textViews.allElementsBoundByIndex.compactMap { textView in
@@ -94,15 +85,14 @@ final class ReaderLayoutTests: XCTestCase {
         let hasLeft = initial.contains { $0.frame.midX < viewport.midX }
         let hasRight = initial.contains { $0.frame.midX > viewport.midX }
         if !hasLeft || !hasRight {
-            let edge = app.coordinate(withNormalizedOffset: CGVector(dx: hasLeft ? 0 : 1, dy: 0.38))
-            edge.withOffset(CGVector(dx: (hasLeft ? 1 : -1) * turnZoneWidth / 2, dy: 0)).tap()
+            turnDuoPage(readingPage, forward: !hasLeft)
         }
 
         func settledSpread(expanded: Bool) -> [ParagraphFrame] {
             // UIKit can expose the incoming text before the page turn finishes.
             var previous: [ParagraphFrame] = []
             let settled = NSPredicate { _, _ in
-                guard options.exists == expanded, !expanded || sleep.isHittable else {
+                guard sleep.exists == expanded, !expanded || sleep.isHittable else {
                     previous = []
                     return false
                 }
@@ -123,30 +113,90 @@ final class ReaderLayoutTests: XCTestCase {
         }
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
         let readingPosition = progress.label
-        let columnRight = try XCTUnwrap(compactRows.map(\.frame.maxX).max())
-        let turnZoneStart = viewport.maxX - turnZoneWidth
-        XCTAssertLessThan(columnRight, turnZoneStart, "The demo should leave paper beside the right column")
-        // Tap the paper margin before playback, when there is no floating player.
-        let paperTap = app.coordinate(withNormalizedOffset: CGVector(
-            dx: ((columnRight + turnZoneStart) / 2 - viewport.minX) / viewport.width, dy: 0.38
+        let leftRows = compactRows.filter { $0.frame.midX < viewport.midX }
+        let leftBottom = try XCTUnwrap(leftRows.map(\.frame.maxY).max())
+        let rightBottom = try XCTUnwrap(compactRows.filter { $0.frame.midX > viewport.midX }.map(\.frame.maxY).max())
+        // The left leaf stays interactive when the player opens over the right.
+        let paragraph = try XCTUnwrap(leftRows.last?.frame)
+        let textTap = readingPage.coordinate(withNormalizedOffset: CGVector(
+            dx: (paragraph.midX - viewport.minX) / viewport.width,
+            dy: (paragraph.midY - viewport.minY) / viewport.height
         ))
-        paperTap.tap()
+        textTap.tap()
         let expandedRows = settledSpread(expanded: true)
         XCTAssertEqual(app.buttons.matching(identifier: "Play").count, 1)
         XCTAssertFalse(app.buttons["Show audio controls"].exists)
         let scrubber = try XCTUnwrap(scrubbers.allElementsBoundByIndex.first(where: \.isHittable))
         let deckTop = scrubber.frame.minY - 8 // The stacked panel's top padding.
-        let expandedBottom = try XCTUnwrap(expandedRows.map(\.frame)
-            .filter { $0.minX > viewport.midX }.map(\.maxY).max())
-        capture("duo-expanded-clearance")
-        XCTAssertLessThanOrEqual(expandedBottom, deckTop, "Right-leaf text must clear the expanded deck")
-        XCTAssertEqual(expandedRows, compactRows, "Chrome must preserve both leaves' text and frames")
+        capture("duo-expanded-overlay")
+        XCTAssertGreaterThan(scrubber.frame.minX, viewport.midX, "The player should be on the right leaf")
+        XCTAssertGreaterThan(leftBottom, deckTop, "Left-leaf text should extend into the deck's vertical range")
+        XCTAssertGreaterThan(rightBottom, deckTop, "The deck should overlay right-leaf text")
+        XCTAssertEqual(expandedRows, compactRows, "Opening the deck must preserve both leaves' text and frames")
         XCTAssertEqual(progress.label, readingPosition)
-        paperTap.tap()
+        textTap.tap()
         let restoredRows = settledSpread(expanded: false)
         XCTAssertEqual(restoredRows, compactRows, "Closing the player must preserve both leaves' text and frames")
         XCTAssertEqual(progress.label, readingPosition)
         capture("duo-collapsed-clearance")
+    }
+
+    func testDuoCurlsInBothDirections() throws {
+        defer { app.terminate() }
+        let readingPage = try launchDuoSpread()
+
+        func visibleText() -> [String] {
+            readingPage.textViews.allElementsBoundByIndex.compactMap { $0.value as? String }
+        }
+
+        let original = visibleText()
+        let changed = NSPredicate { _, _ in
+            let next = visibleText()
+            return !next.isEmpty && next != original
+        }
+        func waitsForNewSpread() -> Bool {
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: nil)], timeout: 5) == .completed
+        }
+        turnDuoPage(readingPage, forward: true)
+        let turnedForward = waitsForNewSpread()
+        if !turnedForward {
+            // The demo may have been left on its last spread on a prior run.
+            turnDuoPage(readingPage, forward: false)
+            XCTAssertTrue(waitsForNewSpread(), "A curl should reveal the neighboring spread")
+        }
+        capture(turnedForward ? "duo-forward-curl-landing" : "duo-backward-curl-landing")
+
+        turnDuoPage(readingPage, forward: !turnedForward)
+        let restored = NSPredicate { _, _ in visibleText() == original }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: nil)], timeout: 8),
+                       .completed, "Turning in the opposite direction should restore the original spread")
+        capture(turnedForward ? "duo-backward-curl-landing" : "duo-forward-curl-landing")
+    }
+
+    private func launchDuoSpread() throws -> XCUIElement {
+        let injectSpine = UIDevice.current.userInterfaceIdiom == .pad
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launchReader(theme: "paper", size: injectSpine ? 23 : 18,
+                     duoPose: injectSpine ? "book" : nil, openChapter: false)
+        try XCTSkipUnless(injectSpine || app.windows.firstMatch.frame.width >= 900,
+                          "Requires iPhone Duo in landscape on the inner display, or an iPad")
+        let readingPage = app.otherElements["Reading page"]
+        XCTAssertTrue(readingPage.textViews.firstMatch.waitForExistence(timeout: 10))
+        return readingPage
+    }
+
+    private func turnDuoPage(_ readingPage: XCUIElement, forward: Bool) {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let footer = app.buttons["reader.progress"]
+            XCTAssertTrue(footer.waitForExistence(timeout: 5))
+            let viewport = readingPage.frame
+            // The footer follows the right leaf, with 31 points of padding.
+            let x = forward ? footer.frame.maxX + 20 : viewport.minX + 10
+            let edge = (x - viewport.minX) / viewport.width
+            readingPage.coordinate(withNormalizedOffset: CGVector(dx: edge, dy: 0.38)).tap()
+        } else {
+            app.typeKey(forward ? XCUIKeyboardKey.rightArrow : .leftArrow, modifierFlags: [])
+        }
     }
 
     private struct ParagraphFrame: Equatable {

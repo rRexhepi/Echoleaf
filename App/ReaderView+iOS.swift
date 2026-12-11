@@ -80,14 +80,11 @@ extension ReaderView {
         var expandedSidebar = expanded
         var singleLeaf: CGRect?
 
-        if let spine {
+        if let spine, let candidate = division?.spread(
+            in: pageBounds, minimumGutter: 18, railWidth: railLayout.usesRail ? readerRailWidth : 0
+        ) {
             let left = CGRect(x: spine.left.minX, y: 0, width: spine.left.width, height: page.height)
             let right = CGRect(x: spine.right.minX, y: 0, width: spine.right.width, height: page.height)
-            // Keep the same measured text area when the collapsed rail appears.
-            let railMargin = railLayout.usesRail ? min(readerRailWidth, left.width) : 0
-            let leftContent = CGRect(x: left.minX + railMargin, y: left.minY,
-                                     width: left.width - railMargin, height: left.height)
-            let candidate = ReaderLeaves(left: leftContent, right: right)
             let wantSpread = readerWantsSpread(
                 automatic: bounds.width > bounds.height, leafWidth: candidate.narrowestWidth, hasSpine: true
             )
@@ -97,6 +94,10 @@ extension ReaderView {
                 expandedSidebar = true
             } else if wantSpread {
                 leaves = candidate
+                rail = candidate.railOnRight
+                    ? CGRect(x: pageBounds.maxX - readerRailWidth, y: left.minY,
+                             width: readerRailWidth, height: left.height)
+                    : left
                 if division?.isActive == true { singleLeaf = right }
             }
         } else if !seated {
@@ -116,12 +117,12 @@ extension ReaderView {
             }
         }
 
-        let footerX = spine?.right.minX ?? 0
-        let footer = CGRect(x: footerX, y: pageBounds.maxY, width: max(1, bounds.width - footerX), height: 44)
+        let rightLeaf = spine.map { leaves?.right ?? $0.right }
+        let rightX = rightLeaf?.minX ?? 0
+        let rightWidth = rightLeaf?.width ?? bounds.width
+        let footer = CGRect(x: rightX, y: pageBounds.maxY, width: max(1, rightWidth), height: 44)
         let deckTop = dedicatedDeck?.minY ?? page.minY
-        let deckX = spine?.right.minX ?? 0
-        let deckWidth = spine?.right.width ?? bounds.width
-        let deck = CGRect(x: deckX, y: deckTop, width: deckWidth, height: max(1, footer.minY - deckTop))
+        let deck = CGRect(x: rightX, y: deckTop, width: rightWidth, height: max(1, footer.minY - deckTop))
         let titleY = dedicatedDeck?.minY ?? page.minY
         let title = CGRect(x: 0, y: titleY, width: bounds.width, height: readerTitleBarHeight)
         let display = ReaderDisplayArea(division: division, window: window, pageSize: page.size)
@@ -155,6 +156,7 @@ extension ReaderView {
             if layout.usesRail && (!iosChromeHidden || (layout.expanded && layout.spine != nil)) {
                 let top = iosChromeHidden ? 0 : readerTitleBarHeight
                 readerRail(canExpand: layout.canExpandRail, expanded: layout.expanded,
+                           onRight: layout.leaves?.railOnRight == true,
                            sidebarWidth: layout.spine == nil ? readerSidebarWidth : layout.rail.width - readerRailWidth - 1)
                     .readerFrame(in: CGRect(
                         x: layout.rail.minX, y: layout.rail.minY + top,
@@ -186,7 +188,9 @@ extension ReaderView {
     }
 
     private func reservesExpandedDeck(in layout: ReaderViewport) -> Bool {
-        layout.spine != nil && book.audiobookFileURL != nil
+        // In a spread, the expanded deck overlays the right leaf. Keep its
+        // height out of the slot so expanding it preserves both pages.
+        layout.spine != nil && layout.leaves == nil && book.audiobookFileURL != nil
     }
 
     /// The root viewport measures the slot independently of UIKit curl children.
@@ -456,7 +460,7 @@ extension ReaderView {
         let viewport = CGRect(origin: .zero, size: layout.page.size)
         let leaves = version.leaves
         let canvas = layout.spine == nil ? nil : leaves.map {
-            ReaderCurlCanvas(viewport: viewport, leftPaper: $0.leftPaper, rightPaper: $0.right)
+            ReaderCurlCanvas(viewport: viewport, leftPaper: $0.left, rightPaper: $0.right)
         }
         let frame = canvas?.frame ?? viewport
         let pairing = version.pairing
@@ -470,19 +474,20 @@ extension ReaderView {
                 return iosBuildPage(at: index, identity: version.identity, paperSide: slot)
             }
             let left = slot.isMultiple(of: 2)
-            let inset = left && leaves.left.minX > 0 ? leaves.left : nil
+            let inset = left && leaves.leftRailMargin > 0 ? leaves.leftContent : nil
             let page = iosBuildPage(at: index, identity: version.identity, paperSide: slot, contentFrame: inset)
             return AnyView(GeometryReader { _ in
                 page.clippedReaderFrame(in: left ? canvas.leftPage : canvas.rightPage)
+            }
+            .background(alignment: left ? .trailing : .leading) {
+                // Each opaque native half carries its part of the crease.
+                readerPalette.line.opacity(0.35)
+                    .frame(width: canvas.gutter.width / 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             })
         }
         return ZStack(alignment: .topLeading) {
-            if let canvas {
-                readerPalette.line.opacity(0.35)
-                    .readerFrame(in: canvas.gutter)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
             PageCurlReaderContainer(
                 totalPages: leaves == nil ? 0 : pairing.curlSlot(forPage: flatTotalPages),
                 currentIndex: slots,
@@ -500,10 +505,32 @@ extension ReaderView {
                 turnActivityChanged: { followState.setCurl(.adaptiveSpread, turning: $0) }
             )
             .readerFrame(in: frame)
+            if let canvas {
+                spreadTurnStrip(canvas.leadingTurnStrip, forward: false)
+                spreadTurnStrip(canvas.trailingTurnStrip, forward: true)
+            }
         }
         .frame(width: viewport.width, height: viewport.height)
         .clipped()
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func spreadTurnStrip(_ strip: CGRect, forward: Bool) -> some View {
+        if !strip.isEmpty {
+            // The inset sits below the rail and outside UIKit's live curl.
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { _ = iosSpreadFlipController?(forward) }
+                .simultaneousGesture(DragGesture().onEnded { drag in
+                    let translation = drag.translation
+                    if abs(translation.width) > max(PageCurlReaderContainer.dragTurnDistance, abs(translation.height)) {
+                        _ = iosSpreadFlipController?(translation.width < 0)
+                    }
+                })
+                .accessibilityHidden(true)
+                .readerFrame(in: strip)
+        }
     }
 
     private var curlIdentity: ReaderCurlIdentity {
@@ -755,7 +782,7 @@ extension ReaderView {
                 }
     }
 
-    private func readerRail(canExpand: Bool, expanded: Bool, sidebarWidth: CGFloat) -> some View {
+    private func readerRail(canExpand: Bool, expanded: Bool, onRight: Bool, sidebarWidth: CGFloat) -> some View {
         HStack(spacing: 0) {
             VStack(spacing: 4) {
                 ForEach(SidebarTab.allCases, id: \.self) { tab in
@@ -779,7 +806,7 @@ extension ReaderView {
         }
         .background(expanded ? Color.clear : readerPalette.chrome)
         .background(readerPalette.paper)
-        .overlay(alignment: .trailing) { readerChromeRule.frame(width: 1) }
+        .overlay(alignment: onRight ? .leading : .trailing) { readerChromeRule.frame(width: 1) }
     }
 
     private func readerRailIcon(for tab: SidebarTab) -> String {
