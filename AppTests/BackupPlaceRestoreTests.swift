@@ -139,9 +139,17 @@ final class BackupPlaceRestoreTests: XCTestCase {
         try context.save()
         XCTAssertEqual(service.commitBackupPlace(place, to: book, snapshot: start), .unchanged)
         XCTAssertEqual(try savedPlaceOnDisk().audio, 3)
-        // Row 39, a fresh preflight with the player at the start.
+        // Row 40 without audio: a page turn saved after the snapshot is
+        // read here, even though the audio is still at the start.
         local.currentAudioSeconds = 0
         try context.save()
+        let textStart = try service.backupStartSnapshot(for: book, textIsAtStart: true, playerTime: 0)
+        local.firstWordIndex = 250
+        local.bookWordIndex = 250
+        try context.save()
+        XCTAssertEqual(service.commitBackupPlace(place, to: book, snapshot: textStart), .unchanged)
+        XCTAssertEqual(try savedPlaceOnDisk().bookWord, 250)
+        // Row 39, a fresh preflight with the player at the start.
         let unchangedStart = try service.backupStartSnapshot(for: book, textIsAtStart: true, playerTime: 0)
         XCTAssertEqual(service.commitBackupPlace(place, to: book, snapshot: unchangedStart), .applied(place, audioSeconds: 5_400))
         XCTAssertEqual(try savedPlaceOnDisk().bookWord, 4_200)

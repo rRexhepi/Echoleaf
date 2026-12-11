@@ -199,7 +199,9 @@ final class AnnotationTransferTests: XCTestCase {
         ])
         let other = try makeBook("b")
         let remapped = try await service.importSyncBackup(from: file, for: other, input: changed, alignment: alignment)
-        XCTAssertEqual(remapped.progress, .unchanged)
+        // Row 27: the sync is rebuilt, but the place does not match this text.
+        XCTAssertNotNil(remapped.publishedSync)
+        XCTAssertNil(remapped.publishedSync?.place)
         XCTAssertEqual(
             remapped.annotations,
             .merged(AnnotationImportSummary(added: 3, alreadyHere: 0, unplaced: 1))
