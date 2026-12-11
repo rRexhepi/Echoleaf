@@ -361,6 +361,49 @@ void main() {
     handle.dispose();
   });
 
+  // A 400x420 screen with the paragraph at its top.
+  const shortScreen = Size(400, 420);
+  for (final opening in ['press and hold', 'right-click']) {
+    testWidgets('on a short screen a full card is clamped fully on screen as '
+        'it grows ($opening)', (tester) async {
+      await _openMenuAt(
+        tester,
+        opening: opening,
+        top: 8,
+        screen: shortScreen,
+        marks: [
+          _mark('hl', AnnotationKind.highlight),
+          for (var i = 0; i < 3; i++)
+            _mark('n$i', AnnotationKind.note, note: 'Thought $i'),
+        ],
+      );
+      _expectCardOnScreen(tester, shortScreen);
+      await tester.tap(find.text('Highlight'));
+      await tester.pumpAndSettle();
+      _expectCardOnScreen(tester, shortScreen);
+      await tester.tap(find.text('Note: Thought 2'));
+      await tester.pumpAndSettle();
+      _expectCardOnScreen(tester, shortScreen);
+    });
+  }
+
+  testWidgets('on a short screen a selection menu with no room above opens '
+      'below its paragraph and stays on screen as it grows', (tester) async {
+    await _openMenuAt(
+      tester,
+      opening: 'press and hold',
+      top: 8,
+      screen: shortScreen,
+      marks: [_mark('hl', AnnotationKind.highlight)],
+    );
+    final pressed = tester.getCenter(find.byType(SelectableText)).dy;
+    expect(tester.getRect(_card).top, greaterThan(pressed));
+    _expectCardOnScreen(tester, shortScreen);
+    await tester.tap(find.text('Highlight'));
+    await tester.pumpAndSettle();
+    _expectCardOnScreen(tester, shortScreen);
+  });
+
   for (final opening in ['press and hold', 'right-click']) {
     testWidgets('a menu that grows near the screen bottom stays on screen '
         '($opening)', (tester) async {
@@ -508,4 +551,63 @@ void main() {
       expect(highlights.single.color, HighlightColor.plum);
     });
   });
+}
+
+final _card = find.byWidgetPredicate(
+  (widget) => widget.runtimeType.toString() == '_ParagraphMenuCard',
+);
+
+void _expectCardOnScreen(WidgetTester tester, Size screen) {
+  final card = tester.getRect(_card);
+  expect(card.top, greaterThanOrEqualTo(0), reason: '$card');
+  expect(card.bottom, lessThanOrEqualTo(screen.height), reason: '$card');
+}
+
+/// A paragraph [top] px down a [screen], carrying [marks], its menu opened
+/// by [opening] ('press and hold' or 'right-click').
+Future<void> _openMenuAt(
+  WidgetTester tester, {
+  required String opening,
+  required double top,
+  required Size screen,
+  required List<Annotation> marks,
+}) async {
+  tester.view.physicalSize = screen;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(height: top),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: SizedBox(
+                width: 340,
+                child: ReaderParagraphRowTestHarness(
+                  text: _text,
+                  wordCount: 8,
+                  existingAnnotations: marks,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  if (opening == 'press and hold') {
+    await _openMenu(tester);
+  } else {
+    final click = await tester.startGesture(
+      tester.getCenter(find.byType(SelectableText)),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await click.up();
+    await tester.pumpAndSettle();
+  }
+  expect(find.text('Copy Paragraph'), findsOneWidget);
 }
