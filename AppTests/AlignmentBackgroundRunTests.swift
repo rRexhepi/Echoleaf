@@ -31,6 +31,48 @@ final class AlignmentBackgroundRunTests: XCTestCase {
         XCTAssertEqual(scheduler.cancelled, 0)
     }
 
+    func testARunReleasedBeforeTheTaskStartsStillCompletesIt() async {
+        let scheduler = FakeAlignmentScheduler()
+        var run: AlignmentBackgroundRun? = AlignmentBackgroundRun(
+            title: "Syncing", scheduler: scheduler, holdsAssertion: false
+        ) {}
+        run?.end(success: true)
+        run = nil
+        let task = FakeAlignmentTask()
+        scheduler.start(task)
+        XCTAssertEqual(task.finished, [true])
+        XCTAssertNil(run)
+    }
+
+    #if !targetEnvironment(macCatalyst)
+    /// The system calls the launch handler on its own queue. A handler that
+    /// inherits the main actor traps there on a device.
+    func testLaunchHandlerRunsOffTheMainThreadAndHopsToTheMainActor() async throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Continued processing needs iOS 26") }
+        let started = expectation(description: "started on the main actor")
+        let expired = expectation(description: "expired on the main actor")
+        let handler = SystemAlignmentContinuedScheduling.launchHandler(
+            onStart: { _ in
+                XCTAssertTrue(Thread.isMainThread)
+                started.fulfill()
+            },
+            onExpire: {
+                XCTAssertTrue(Thread.isMainThread)
+                expired.fulfill()
+            }
+        )
+        let task = FakeHandle(continued: true)
+        let other = FakeHandle(continued: false)
+        DispatchQueue.global().async {
+            handler(task)
+            handler(other)
+            task.expirationHandler?()
+        }
+        await fulfillment(of: [started, expired], timeout: 5)
+        XCTAssertEqual(other.completed, [false])
+    }
+    #endif
+
     func testWithoutAContinuedTaskTheAssertionPausesTheJob() {
         let scheduler = FakeAlignmentScheduler()
         var expiries = 0
@@ -64,8 +106,8 @@ final class FakeAlignmentScheduler: AlignmentContinuedScheduling {
 
     func submit(
         title: String, subtitle: String,
-        onStart: @escaping @MainActor (AlignmentContinuedTask) -> Void,
-        onExpire: @escaping @MainActor () -> Void
+        onStart: @escaping @MainActor @Sendable (AlignmentContinuedTask) -> Void,
+        onExpire: @escaping @MainActor @Sendable () -> Void
     ) -> Bool {
         titles.append(title)
         self.onStart = onStart
@@ -89,3 +131,15 @@ final class FakeAlignmentTask: AlignmentContinuedTask {
 
     func finish(success: Bool) { finished.append(success) }
 }
+
+#if !targetEnvironment(macCatalyst)
+private final class FakeHandle: AlignmentContinuedTaskHandle, @unchecked Sendable {
+    let isContinuedProcessing: Bool
+    var expirationHandler: (() -> Void)?
+    var completed: [Bool] = []
+
+    init(continued: Bool) { isContinuedProcessing = continued }
+    func setTaskCompleted(success: Bool) { completed.append(success) }
+    func report(completed: Int64, of total: Int64, subtitle: String) {}
+}
+#endif

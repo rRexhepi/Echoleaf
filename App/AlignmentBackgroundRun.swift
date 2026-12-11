@@ -19,8 +19,8 @@ protocol AlignmentContinuedTask: AnyObject {
 protocol AlignmentContinuedScheduling: AnyObject {
     func submit(
         title: String, subtitle: String,
-        onStart: @escaping @MainActor (AlignmentContinuedTask) -> Void,
-        onExpire: @escaping @MainActor () -> Void
+        onStart: @escaping @MainActor @Sendable (AlignmentContinuedTask) -> Void,
+        onExpire: @escaping @MainActor @Sendable () -> Void
     ) -> Bool
     func cancelPending()
 }
@@ -68,7 +68,11 @@ final class AlignmentBackgroundRun {
         }
         _ = scheduler?.submit(
             title: title, subtitle: "Preparing",
-            onStart: { [weak self] task in self?.continuedStarted(task) },
+            onStart: { [weak self] task in
+                // A run already released still owes the system a completion.
+                guard let self else { return task.finish(success: true) }
+                self.continuedStarted(task)
+            },
             onExpire: { [weak self] in self?.continuedExpired() }
         )
     }
@@ -143,21 +147,16 @@ final class SystemAlignmentContinuedScheduling: AlignmentContinuedScheduling {
 
     func submit(
         title: String, subtitle: String,
-        onStart: @escaping @MainActor (AlignmentContinuedTask) -> Void,
-        onExpire: @escaping @MainActor () -> Void
+        onStart: @escaping @MainActor @Sendable (AlignmentContinuedTask) -> Void,
+        onExpire: @escaping @MainActor @Sendable () -> Void
     ) -> Bool {
         guard let bundleID = Bundle.main.bundleIdentifier else { return false }
         let identifier = "\(bundleID).alignment.\(UUID().uuidString)"
-        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
-            guard let task = task as? BGContinuedProcessingTask else {
-                task.setTaskCompleted(success: false)
-                return
-            }
-            nonisolated(unsafe) let started = task
-            task.expirationHandler = {
-                Task { @MainActor in onExpire() }
-            }
-            Task { @MainActor in onStart(SystemAlignmentContinuedTask(task: started)) }
+        let handler = Self.launchHandler(onStart: onStart, onExpire: onExpire)
+        // `@Sendable` keeps this closure off the main actor: the system runs
+        // it on its own queue.
+        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) {
+            @Sendable task in handler(task)
         }
         guard registered else { return false }
         let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: title, subtitle: subtitle)
@@ -181,6 +180,26 @@ final class SystemAlignmentContinuedScheduling: AlignmentContinuedScheduling {
         return true
     }
 
+    /// The system calls this on a background queue, so it must not be
+    /// main-actor isolated: Swift 6 would trap at its entry on a device.
+    /// App state is reached by hopping to the main actor.
+    nonisolated static func launchHandler(
+        onStart: @escaping @MainActor @Sendable (AlignmentContinuedTask) -> Void,
+        onExpire: @escaping @MainActor @Sendable () -> Void
+    ) -> @Sendable (any AlignmentContinuedTaskHandle) -> Void {
+        { task in
+            guard task.isContinuedProcessing else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            nonisolated(unsafe) let started = task
+            task.expirationHandler = {
+                Task { @MainActor in onExpire() }
+            }
+            Task { @MainActor in onStart(SystemAlignmentContinuedTask(task: started)) }
+        }
+    }
+
     func cancelPending() {
         guard let pendingIdentifier else { return }
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: pendingIdentifier)
@@ -188,19 +207,39 @@ final class SystemAlignmentContinuedScheduling: AlignmentContinuedScheduling {
     }
 }
 
-@available(iOS 26.0, *)
-@MainActor
-private final class SystemAlignmentContinuedTask: AlignmentContinuedTask {
-    nonisolated(unsafe) private let task: BGContinuedProcessingTask
+/// What the launch handler needs of the system's task, so a test can hand it
+/// one off the main thread.
+protocol AlignmentContinuedTaskHandle: AnyObject {
+    var isContinuedProcessing: Bool { get }
+    var expirationHandler: (() -> Void)? { get set }
+    func setTaskCompleted(success: Bool)
+    func report(completed: Int64, of total: Int64, subtitle: String)
+}
 
-    init(task: BGContinuedProcessingTask) {
+extension BGTask: AlignmentContinuedTaskHandle {
+    var isContinuedProcessing: Bool {
+        if #available(iOS 26.0, *) { return self is BGContinuedProcessingTask }
+        return false
+    }
+
+    func report(completed: Int64, of total: Int64, subtitle: String) {
+        guard #available(iOS 26.0, *), let task = self as? BGContinuedProcessingTask else { return }
+        task.progress.totalUnitCount = total
+        task.progress.completedUnitCount = completed
+        task.updateTitle(task.title, subtitle: subtitle)
+    }
+}
+
+@MainActor
+final class SystemAlignmentContinuedTask: AlignmentContinuedTask {
+    nonisolated(unsafe) private let task: any AlignmentContinuedTaskHandle
+
+    init(task: any AlignmentContinuedTaskHandle) {
         self.task = task
     }
 
     func report(completed: Int64, of total: Int64, subtitle: String) {
-        task.progress.totalUnitCount = total
-        task.progress.completedUnitCount = completed
-        task.updateTitle(task.title, subtitle: subtitle)
+        task.report(completed: completed, of: total, subtitle: subtitle)
     }
 
     func finish(success: Bool) {
