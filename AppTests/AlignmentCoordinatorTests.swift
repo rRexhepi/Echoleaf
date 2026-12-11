@@ -57,6 +57,16 @@ final class AlignmentCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.startBlockedReason(for: other))
     }
 
+    func testRemovingABookForgetsItsAudiobookOffer() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let key = ReaderAudioRequest.offeredKey(for: fixture.book.id)
+        UserDefaults.standard.set(true, forKey: key)
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        try ImportService(modelContext: fixture.context).deleteBook(fixture.book)
+        XCTAssertNil(UserDefaults.standard.object(forKey: key))
+    }
+
     func testExpiredJobUnwindsAndResumesOnActivation() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }

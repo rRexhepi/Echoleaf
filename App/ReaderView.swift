@@ -547,12 +547,22 @@ struct ReaderView: View {
         guard book.audiobookFileURL == nil else { return }
         switch request.action {
         case .chooseFile:
-            showAudioImporter = true
+            chooseAudiobookFile()
         case .offer:
-            let key = "inkandecho.offeredAudiobookAfterImport.\(book.id.uuidString)"
+            let key = ReaderAudioRequest.offeredKey(for: book.id)
             guard !UserDefaults.standard.bool(forKey: key) else { return }
             UserDefaults.standard.set(true, forKey: key)
             offersAudiobookAfterImport = true
+        }
+    }
+
+    /// The file picker only opens when the attach can start; otherwise the
+    /// pick would fail after the user chose a file.
+    private func chooseAudiobookFile() {
+        if alignment.canBeginBookFileOperation(for: book.id) {
+            showAudioImporter = true
+        } else {
+            showSeekNotice("Wait for this book’s current audio or sync operation to finish.")
         }
     }
 
@@ -563,7 +573,7 @@ struct ReaderView: View {
                 confirmTitle: "Choose File", cancelTitle: "Later",
                 onConfirm: {
                     offersAudiobookAfterImport = false
-                    showAudioImporter = true
+                    chooseAudiobookFile()
                 },
                 onCancel: { offersAudiobookAfterImport = false }
             )
@@ -3165,6 +3175,12 @@ struct ReaderAudioRequest: Equatable {
     enum Action { case offer, chooseFile }
     let bookID: UUID
     let action: Action
+
+    /// Set once the reader has offered to add the audiobook after import.
+    /// Removed with the book.
+    static func offeredKey(for bookID: UUID) -> String {
+        "inkandecho.offeredAudiobookAfterImport.\(bookID.uuidString)"
+    }
 }
 
 // MARK: - Sync backup

@@ -654,7 +654,8 @@ struct LibraryView: View {
             Label("Open Book", systemImage: "book")
         }
         #endif
-        if book.audiobookFileURL == nil {
+        // Hidden while the book's files are busy, like the reader's Attach.
+        if book.audiobookFileURL == nil && alignment.canBeginBookFileOperation(for: book.id) {
             Button {
                 readerAudioRequest = ReaderAudioRequest(bookID: book.id, action: .chooseFile)
                 selectedBook = book
