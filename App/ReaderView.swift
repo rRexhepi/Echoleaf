@@ -15,6 +15,7 @@ struct ReaderView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityVoiceOverEnabled) var voiceOverEnabled
+    @Environment(\.accessibilitySwitchControlEnabled) var switchControlEnabled
     @Environment(\.libraryPresentationActive) private var libraryPresentationActive
     @Environment(\.hasDuoHinge) var hasDuoHinge
     #if os(iOS) && !targetEnvironment(macCatalyst)

@@ -58,20 +58,15 @@ final class ReaderPageTurnAccessibilityTests: XCTestCase {
 
     private var hosts: [UIViewController] = []
 
-    /// Switch Control and Voice Control reach the spread's turn strips as
-    /// labelled buttons that turn the page.
-    func testTurnStripsAreLabelledButtons() throws {
+    /// The spread's turn strips stay out of the accessibility tree: pages
+    /// turn by the page's scroll action.
+    func testTurnStripsExposeNoAccessibilityElement() throws {
         for forward in [false, true] {
-            var turns: [Bool] = []
-            let host = UIHostingController(rootView: ReaderSpreadTurnStrip(forward: forward) { turns.append($0) }
+            let host = UIHostingController(rootView: ReaderSpreadTurnStrip(forward: forward) { _ in }
                 .frame(width: 40, height: 300))
             host.view.frame = CGRect(x: 0, y: 0, width: 40, height: 300)
             host.view.layoutIfNeeded()
-            let strip = try XCTUnwrap(Self.nodes(in: host.view).first { $0.isAccessibilityElement })
-            XCTAssertEqual(strip.accessibilityLabel, forward ? "Next Page" : "Previous Page")
-            XCTAssertTrue(strip.accessibilityTraits.contains(.button))
-            XCTAssertTrue(strip.accessibilityActivate())
-            XCTAssertEqual(turns, [forward])
+            XCTAssertFalse(Self.nodes(in: host.view).contains { $0.isAccessibilityElement })
         }
     }
 

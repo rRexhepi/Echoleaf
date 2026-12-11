@@ -596,8 +596,9 @@ extension ReaderView {
     @ViewBuilder
     private func spreadTurnStrip(_ strip: CGRect, forward: Bool) -> some View {
         // VoiceOver still stopped on the strip, hidden or not, as an
-        // unlabelled "Actions available"; it turns pages by its scroll action.
-        if !strip.isEmpty && !voiceOverEnabled {
+        // unlabelled "Actions available", and Switch Control reads the same
+        // tree. Both turn pages by the page's scroll action instead.
+        if !strip.isEmpty && !voiceOverEnabled && !switchControlEnabled {
             // The inset sits below the rail and outside UIKit's live curl.
             ReaderSpreadTurnStrip(forward: forward) { _ = iosSpreadFlipController?($0) }
                 .readerFrame(in: strip)
@@ -1239,7 +1240,9 @@ struct ReaderPageScrollAction: ViewModifier {
 }
 
 /// A margin beside a clipped spread that turns the page on a tap or a
-/// sideways drag. Switch Control and Voice Control reach it as a button.
+/// sideways drag. Hidden from accessibility: as a labelled button its
+/// frame stayed the whole page after a rotation (its layout did not), a
+/// page-sized "Next Page" over the text for Switch Control and XCUITest.
 struct ReaderSpreadTurnStrip: View {
     let forward: Bool
     let turn: (_ forward: Bool) -> Void
@@ -1254,10 +1257,7 @@ struct ReaderSpreadTurnStrip: View {
                     turn(translation.width < 0)
                 }
             })
-            .accessibilityElement()
-            .accessibilityLabel(forward ? "Next Page" : "Previous Page")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { turn(forward) }
+            .accessibilityHidden(true)
     }
 }
 
