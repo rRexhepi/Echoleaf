@@ -21,6 +21,7 @@ import 'package:ink_and_echo/widgets/app_choice_controls.dart';
 import 'package:ink_and_echo/widgets/app_primary_action.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'support/quiet_update_controller.dart';
 
 class _InMemoryLibraryStorage extends LibraryStorage {
   final List<StoredBook> initialBooks;
@@ -235,7 +236,7 @@ void main() {
         );
         addTearDown(store.dispose);
 
-        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpWidget(InkAndEchoApp(store: store, updateController: quietUpdateController()));
         await tester.pumpAndSettle();
 
         expect(activeAppThemeChoice.value, AppThemeChoice.reading);
@@ -385,7 +386,7 @@ void main() {
         final store = LibraryStore(storage: _InMemoryLibraryStorage([book]));
         addTearDown(store.dispose);
 
-        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpWidget(InkAndEchoApp(store: store, updateController: quietUpdateController()));
         await tester.pumpAndSettle();
 
         // Starts in Parchment via Match reading theme.
@@ -481,7 +482,7 @@ void main() {
         final store = LibraryStore(storage: _InMemoryLibraryStorage());
         addTearDown(store.dispose);
 
-        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpWidget(InkAndEchoApp(store: store, updateController: quietUpdateController()));
         await tester.pumpAndSettle();
 
         // Onboarding follows light Custom palette despite Dark device.
@@ -576,7 +577,7 @@ void main() {
         final store = LibraryStore(storage: _InMemoryLibraryStorage([book]));
         addTearDown(store.dispose);
 
-        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpWidget(InkAndEchoApp(store: store, updateController: quietUpdateController()));
         await tester.pumpAndSettle();
 
         // Library follows explicit Light app override.
@@ -628,7 +629,7 @@ void main() {
         final store = LibraryStore(storage: _InMemoryLibraryStorage([book]));
         addTearDown(store.dispose);
 
-        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpWidget(InkAndEchoApp(store: store, updateController: quietUpdateController()));
         await tester.pumpAndSettle();
 
         // Library follows explicit Dark app override.
@@ -676,7 +677,7 @@ void main() {
         final store = LibraryStore(storage: _InMemoryLibraryStorage());
         addTearDown(store.dispose);
 
-        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpWidget(InkAndEchoApp(store: store, updateController: quietUpdateController()));
         await tester.pumpAndSettle();
 
         expect(
@@ -718,7 +719,7 @@ void main() {
         final store1 = LibraryStore(storage: _InMemoryLibraryStorage());
         addTearDown(store1.dispose);
 
-        await tester.pumpWidget(InkAndEchoApp(store: store1));
+        await tester.pumpWidget(InkAndEchoApp(store: store1, updateController: quietUpdateController()));
         await tester.pumpAndSettle();
 
         // First launch migrated legacy system -> Match reading theme (Midnight Blue).
@@ -749,7 +750,7 @@ void main() {
         final store2 = LibraryStore(storage: _InMemoryLibraryStorage());
         addTearDown(store2.dispose);
 
-        await tester.pumpWidget(InkAndEchoApp(store: store2));
+        await tester.pumpWidget(InkAndEchoApp(store: store2, updateController: quietUpdateController()));
         await tester.pumpAndSettle();
 
         // Explicit Match Device survived relaunch and did NOT re-migrate!
@@ -779,7 +780,7 @@ void main() {
         final store = LibraryStore(storage: _InMemoryLibraryStorage());
         addTearDown(store.dispose);
 
-        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpWidget(InkAndEchoApp(store: store, updateController: quietUpdateController()));
         await tester.pumpAndSettle();
 
         await tester.tap(find.byTooltip('Settings'));

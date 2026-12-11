@@ -12,6 +12,7 @@ import 'package:ink_and_echo/theme.dart';
 import 'package:ink_and_echo/widgets/app_choice_controls.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'support/quiet_update_controller.dart';
 
 class _EmptyLibraryStorage extends LibraryStorage {
   @override
@@ -142,7 +143,7 @@ void main() {
         final store = LibraryStore(storage: _EmptyLibraryStorage());
         addTearDown(store.dispose);
 
-        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpWidget(InkAndEchoApp(store: store, updateController: quietUpdateController()));
 
         // Frame 1 (before async SharedPreferences bootstrap completes):
         // follows dark device theme rather than flashing light Parchment, and
@@ -189,7 +190,7 @@ void main() {
         final store = LibraryStore(storage: _EmptyLibraryStorage());
         addTearDown(store.dispose);
 
-        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpWidget(InkAndEchoApp(store: store, updateController: quietUpdateController()));
         final loadingCtx = tester.element(find.byType(CircularProgressIndicator));
         expect(
           Theme.of(loadingCtx).scaffoldBackgroundColor,
@@ -222,7 +223,7 @@ void main() {
         final store = LibraryStore(storage: _EmptyLibraryStorage());
         addTearDown(store.dispose);
 
-        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpWidget(InkAndEchoApp(store: store, updateController: quietUpdateController()));
         await tester.pumpAndSettle();
 
         final initialApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
@@ -297,7 +298,7 @@ void main() {
         final store = LibraryStore(storage: _EmptyLibraryStorage());
         addTearDown(store.dispose);
 
-        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpWidget(InkAndEchoApp(store: store, updateController: quietUpdateController()));
         await tester.pumpAndSettle();
 
         // ReaderTheme.system on light OS -> Parchment.

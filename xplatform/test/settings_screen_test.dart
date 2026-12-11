@@ -19,6 +19,7 @@ import 'package:ink_and_echo/widgets/app_choice_controls.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'support/quiet_update_controller.dart';
 
 class _EmptyLibraryStorage extends LibraryStorage {
   @override
@@ -297,7 +298,7 @@ void main() {
         final store = LibraryStore(storage: _EmptyLibraryStorage());
         addTearDown(store.dispose);
 
-        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpWidget(InkAndEchoApp(store: store, updateController: quietUpdateController()));
         await tester.pumpAndSettle();
 
         await tester.tap(find.byTooltip('Settings'));
@@ -365,7 +366,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
 
-        await tester.pumpWidget(InkAndEchoApp(store: store));
+        await tester.pumpWidget(InkAndEchoApp(store: store, updateController: quietUpdateController()));
         await tester.pumpAndSettle();
 
         await tester.tap(find.byTooltip('Settings'));
