@@ -69,11 +69,12 @@ final class ReaderSurfaceTests: XCTestCase {
             XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 5))
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.38, dy: 0.38)).press(forDuration: 0.85)
             let addNote = app.descendants(matching: .any)["Add Note…"].firstMatch
-            // UIKit puts the note action on a later page on narrow phones.
-            if !addNote.waitForExistence(timeout: 2) {
-                let forward = app.buttons["Forward"]
-                XCTAssertTrue(forward.waitForExistence(timeout: 5))
-                forward.tap()
+            // UIKit can put the note action on a later page on narrow phones.
+            // iOS 27 labels the pager "Next Page", earlier releases "Forward".
+            let next = app.buttons.matching(NSPredicate(format: "label IN {'Forward', 'Next Page'}")).firstMatch
+            for _ in 0..<3 where !addNote.waitForExistence(timeout: 2) {
+                XCTAssertTrue(next.waitForExistence(timeout: 5))
+                next.tap()
             }
             XCTAssertTrue(addNote.waitForExistence(timeout: 5))
             addNote.tap()
