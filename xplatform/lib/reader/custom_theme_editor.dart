@@ -1385,6 +1385,98 @@ class _BookmarkSection extends StatelessWidget {
     );
   }
 
+  static const TextStyle _shapeCaption = TextStyle(fontSize: 12);
+  static const double _shapeGap = 8;
+  static const double _shapeCaptionInset = 6;
+
+  /// The four shapes, four to a row while their captions fit whole, then two,
+  /// then one (large text sizes), so a caption never breaks mid-word.
+  Widget _shapeRow(ReaderBookmarkStyle style) => LayoutBuilder(
+    builder: (context, constraints) {
+      final columns = _shapeColumns(context, constraints.maxWidth);
+      const tips = ReaderBookmarkTip.values;
+      return Column(
+        key: ValueKey<String>('custom_theme_bookmark_shapes_$columns'),
+        children: [
+          for (var start = 0; start < tips.length; start += columns) ...[
+            if (start > 0) const SizedBox(height: _shapeGap),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final tip in tips.skip(start).take(columns)) ...[
+                  if (tip != tips[start]) const SizedBox(width: _shapeGap),
+                  Expanded(child: _shapeTile(tip, style)),
+                ],
+              ],
+            ),
+          ],
+        ],
+      );
+    },
+  );
+
+  /// The most shapes per row (4, 2 or 1) whose widest caption fits a tile.
+  int _shapeColumns(BuildContext context, double width) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final captionStyle = DefaultTextStyle.of(context).style.merge(_shapeCaption);
+    var widest = 0.0;
+    for (final tip in ReaderBookmarkTip.values) {
+      final painter = TextPainter(
+        text: TextSpan(text: tip.title, style: captionStyle),
+        textScaler: scaler,
+        textDirection: Directionality.of(context),
+        maxLines: 1,
+      )..layout();
+      if (painter.width > widest) widest = painter.width;
+      painter.dispose();
+    }
+    for (final columns in const [4, 2]) {
+      final tile = (width - _shapeGap * (columns - 1)) / columns;
+      if (widest + _shapeCaptionInset * 2 <= tile) return columns;
+    }
+    return 1;
+  }
+
+  Widget _shapeTile(ReaderBookmarkTip tip, ReaderBookmarkStyle style) =>
+      _BookmarkChoice(
+        key: ValueKey<String>('custom_theme_bookmark_shape_${tip.name}'),
+        label: '${tip.title} shape',
+        selected: draft.bookmarkTip == tip,
+        palette: palette,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        onTap: () => onChanged(draft.copyWith(bookmarkTip: tip)),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            vertical: 8,
+            horizontal: _shapeCaptionInset,
+          ),
+          child: Column(
+            children: [
+              ReaderBookmarkRibbon(
+                style: ReaderBookmarkStyle(
+                  tip: tip,
+                  chosenColor: style.chosenColor,
+                  colorName: style.colorName,
+                  finish: style.finish,
+                  paper: style.paper,
+                ),
+                size: const Size(14, 40),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                tip.title,
+                textAlign: TextAlign.center,
+                style: _shapeCaption.copyWith(
+                  color: draft.bookmarkTip == tip
+                      ? palette.ink
+                      : palette.muted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
   /// [color] as a bookmark draws it on this page.
   Color _drawn(Color color) => readerReadableColor(
     color,
@@ -1424,55 +1516,7 @@ class _BookmarkSection extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           _label('Shape'),
-          Row(
-            children: [
-              for (final tip in ReaderBookmarkTip.values) ...[
-                if (tip != ReaderBookmarkTip.values.first)
-                  const SizedBox(width: 8),
-                Expanded(
-                  child: _BookmarkChoice(
-                    key: ValueKey<String>(
-                      'custom_theme_bookmark_shape_${tip.name}',
-                    ),
-                    label: '${tip.title} shape',
-                    selected: draft.bookmarkTip == tip,
-                    palette: palette,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    onTap: () => onChanged(draft.copyWith(bookmarkTip: tip)),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Column(
-                        children: [
-                          ReaderBookmarkRibbon(
-                            style: ReaderBookmarkStyle(
-                              tip: tip,
-                              chosenColor: style.chosenColor,
-                              colorName: style.colorName,
-                              finish: style.finish,
-                              paper: style.paper,
-                            ),
-                            size: const Size(14, 40),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            tip.title,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: draft.bookmarkTip == tip
-                                  ? palette.ink
-                                  : palette.muted,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
+          _shapeRow(style),
           const SizedBox(height: 14),
           _label('Color'),
           Wrap(
