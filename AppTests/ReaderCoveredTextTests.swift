@@ -15,8 +15,9 @@ final class ReaderCoveredTextTests: XCTestCase {
         view.layoutIfNeeded()
         view.layoutManager.ensureLayout(for: view.textContainer)
         let full = view.text ?? ""
-        // UIKit's own answer, whatever accessibility support is loaded.
-        let textElement = view.isAccessibilityElement
+        // As with VoiceOver running: the text view is a text element.
+        view.isAccessibilityElement = true
+        XCTAssertTrue(view.isAccessibilityElement)
         XCTAssertNil(view.visibleAccessibleText)
 
         var lines: [(rect: CGRect, glyphs: NSRange)] = []
@@ -47,7 +48,7 @@ final class ReaderCoveredTextTests: XCTestCase {
         XCTAssertEqual(view.accessibilityElements?.count, 0)
 
         view.accessibleHeight = nil
-        XCTAssertEqual(view.isAccessibilityElement, textElement)
+        XCTAssertTrue(view.isAccessibilityElement)
     }
 
     func testRowsUnderThePlayerAreHiddenAndCrossingRowsAreTrimmed() {
