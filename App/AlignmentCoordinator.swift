@@ -88,6 +88,17 @@ final class AlignmentCoordinator {
         return fileChangeRevision(for: bookID)
     }
 
+    /// Book-local feedback when a job cannot start now. Checked before any
+    /// question, so consent is never asked for a job that cannot run.
+    func startBlockedReason(for bookID: UUID) -> String? {
+        if hasBookFileOperation(for: bookID) {
+            return "An audiobook or sync backup operation is in progress for this book."
+        }
+        guard isRunning else { return nil }
+        let running = currentBookTitle.map { "“\($0)”" } ?? "another book"
+        return "Still aligning \(running). Open its progress to cancel it."
+    }
+
     // Each attempt fences its progress callbacks and map publication.
     private var generation = 0
 
@@ -99,13 +110,7 @@ final class AlignmentCoordinator {
         choice: AlignmentChoice,
         allowOtherTranscriptModels: Bool = true
     ) -> String? {
-        guard !hasBookFileOperation(for: book.id) else {
-            return "An audiobook or sync backup operation is in progress for this book."
-        }
-        guard !isRunning else {
-            let running = currentBookTitle.map { "“\($0)”" } ?? "another book"
-            return "Still aligning \(running). Open its progress to cancel it."
-        }
+        if let busy = startBlockedReason(for: book.id) { return busy }
         let job = store?.retry(for: book.id, choice: choice, allowOtherModels: allowOtherTranscriptModels) ?? AlignmentRequest(
             bookID: book.id, choiceRaw: choice.rawValue, allowOtherTranscriptModels: allowOtherTranscriptModels
         )

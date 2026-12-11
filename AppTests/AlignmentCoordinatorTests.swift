@@ -29,6 +29,34 @@ final class AlignmentCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.notice)
     }
 
+    func testAnotherJobOrFileOperationBlocksBeforeAnyQuestion() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let coordinator = AlignmentCoordinator(store: fixture.store)
+        let other = UUID()
+        XCTAssertNil(coordinator.startBlockedReason(for: other))
+
+        XCTAssertTrue(coordinator.beginBookFileOperation(for: other))
+        XCTAssertEqual(
+            coordinator.startBlockedReason(for: other),
+            "An audiobook or sync backup operation is in progress for this book."
+        )
+        coordinator.endBookFileOperation(for: other)
+
+        XCTAssertNil(coordinator.start(book: fixture.book, modelContext: fixture.context, choice: .lightFast))
+        // The reader shows this before the download question, not after it.
+        XCTAssertEqual(
+            coordinator.startBlockedReason(for: other),
+            "Still aligning “Test book”. Open its progress to cancel it."
+        )
+        XCTAssertEqual(
+            coordinator.start(book: fixture.book, modelContext: fixture.context, choice: .lightFast),
+            coordinator.startBlockedReason(for: fixture.book.id)
+        )
+        coordinator.cancel()
+        XCTAssertNil(coordinator.startBlockedReason(for: other))
+    }
+
     func testExpiredJobUnwindsAndResumesOnActivation() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }

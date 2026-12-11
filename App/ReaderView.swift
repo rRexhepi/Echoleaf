@@ -2986,6 +2986,10 @@ struct ReaderView: View {
     }
 
     private func requestAlignment(using choice: AlignmentChoice) {
+        if let busy = alignment.startBlockedReason(for: book.id) {
+            showSeekNotice(busy)
+            return
+        }
         let needsDownload = !WhisperAligner.isModelDownloaded(variant: choice.modelIdentifier)
         if let consent = AlignmentConsent.align(choice: choice, needsDownload: needsDownload, realign: alignmentMap != nil) {
             alignmentPrompt = consent
