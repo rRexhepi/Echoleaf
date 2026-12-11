@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:ink_and_echo/audio/audio_player.dart';
 import 'package:just_audio/just_audio.dart' as ja;
@@ -45,10 +47,18 @@ class FakeReaderPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
     notifyListeners();
   }
 
+  final _ticks = StreamController<Duration>.broadcast();
+
+  /// Sends one read-along position, as playback would.
+  void tick(Duration position) {
+    _position = position;
+    _ticks.add(position);
+  }
+
   @override
   Stream<Duration> createReadAlongPositionStream({
     Duration period = const Duration(milliseconds: 40),
-  }) => const Stream<Duration>.empty();
+  }) => _ticks.stream;
 
   @override
   Future<void> initSession() async {}
@@ -113,7 +123,10 @@ class FakeReaderPlayer extends ChangeNotifier implements InkAndEchoAudioPlayer {
   }
 
   @override
-  Future<void> dispose() async => super.dispose();
+  Future<void> dispose() async {
+    await _ticks.close();
+    super.dispose();
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

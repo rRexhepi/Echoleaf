@@ -18,12 +18,17 @@ import 'temp_dir.dart';
 
 /// Keeps a test book's files in one temp folder and never writes `book.json`.
 class HostStorage extends LibraryStorage {
-  HostStorage(this.directory, {this.books = const []});
+  HostStorage(this.directory, {List<StoredBook> books = const []})
+    : books = [...books];
 
   final Directory directory;
 
-  /// What [loadAll] finds, so a store can hold the reader's book.
+  /// What [loadAll] finds, so a store can hold the reader's book. Saves
+  /// update it.
   final List<StoredBook> books;
+
+  /// Runs before each save, so a test can hold one open.
+  Future<void> Function(StoredBook book)? beforeSave;
 
   /// Makes every later save throw it, when set.
   Object? failSaves;
@@ -45,7 +50,10 @@ class HostStorage extends LibraryStorage {
   Future<void> save(StoredBook book) async {
     final failure = failSaves;
     if (failure != null) throw failure;
+    await beforeSave?.call(book);
     if (failSaveOf?.call(book) ?? false) throw const FileSystemException('Disk full');
+    final index = books.indexWhere((entry) => entry.id == book.id);
+    if (index >= 0) books[index] = book;
   }
 }
 

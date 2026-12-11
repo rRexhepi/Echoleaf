@@ -765,6 +765,79 @@ void _geometryTests() {
     );
   });
 
+  /// Row 42's reader, asked, playing with the new map's narration at word
+  /// 5000 (Chapter Two, word 2000), far from the page showing.
+  Future<_Restore> askedWhilePlaying(WidgetTester tester, {bool spread = false}) async {
+    final restore = await _open(
+      tester,
+      place: _at(3, 1000, page: 4),
+      playerAt: const Duration(milliseconds: 100500),
+      playing: true,
+      spread: spread,
+    );
+    restore.service
+      ..narratedSegment = 'two'
+      ..narratedWord = 2000
+      ..progress = backupAt(4200);
+    await _import(tester, restore);
+    expect(_question, findsOneWidget);
+    return restore;
+  }
+
+  bool showsWord(WidgetTester tester, int word) => find
+      .byWidgetPredicate(
+        (widget) =>
+            widget is SelectableText &&
+            RegExp('\\bw$word\\b').hasMatch(
+              widget.textSpan?.toPlainText() ?? '',
+            ),
+      )
+      .evaluate()
+      .isNotEmpty;
+
+  testWidgets('4.4: a live narration tick never turns the page while the '
+      'question shows', (tester) async {
+    final restore = await askedWhilePlaying(tester);
+    expect(showsWord(tester, 7000), isTrue);
+    restore.player.tick(const Duration(milliseconds: 100600));
+    await tester.pumpAndSettle();
+    expect(showsWord(tester, 7000), isTrue);
+    expect(showsWord(tester, 5000), isFalse);
+    expect(_question, findsOneWidget);
+  });
+
+  testWidgets('4.4: a map reload the store drives never follows while the '
+      'question shows', (tester) async {
+    final restore = await askedWhilePlaying(tester);
+    // A reload of the library publishes a new alignment revision; the reader
+    // reloads the map from disk.
+    await tester.runAsync(() async {
+      await restore.store.load();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    await tester.pumpAndSettle();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+    await tester.pumpAndSettle();
+    expect(showsWord(tester, 7000), isTrue);
+    expect(showsWord(tester, 5000), isFalse);
+    expect(_question, findsOneWidget);
+  });
+
+  testWidgets('4.4: a reflow keeps the reading place, not the narrated word, '
+      'while the question shows', (tester) async {
+    await askedWhilePlaying(tester, spread: true);
+    expect(showsWord(tester, 7000), isTrue);
+    // Collapsing the spread relocates to the narrated word when not held.
+    activeReaderSettings.value = activeReaderSettings.value.copyWith(
+      twoPages: ReaderTwoPagesMode.never,
+    );
+    await tester.pumpAndSettle();
+    expect(showsWord(tester, 7000), isTrue);
+    expect(showsWord(tester, 5000), isFalse);
+  });
+
   testWidgets('a reader under another route asks nothing over it and keeps '
       'its place (4.3)', (tester) async {
     final restore = await _open(tester, place: _at(3, 1000, page: 4));
@@ -921,19 +994,33 @@ void _storeTests() {
     s.service.progress = backupAt(4200, audio: 5400);
     final staleEpoch = s.store.progressEpochFor('a');
     final staleAudioEpoch = s.store.audioProgressEpochFor('a');
-    final result = await s.store.importSyncBackup(
+    // Hold the restore's place write open so the ordinary save queues
+    // behind it (review-notes item 1).
+    final placeWrite = Completer<void>();
+    final writing = Completer<void>();
+    s.storage.beforeSave = (book) async {
+      if (book.currentGlobalWordIndex != 4200 || placeWrite.isCompleted) return;
+      writing.complete();
+      await placeWrite.future;
+    };
+    final restoring = s.store.importSyncBackup(
       s.book,
       backup,
       decidePlace: (_) async => BackupPlaceDecision.take,
     );
-    expect(result.placeCommit, BackupPlaceCommit.committed);
-    // (i) a save carrying the epochs from before the restore.
-    await s.store.updateAudioProgress(
+    await writing.future;
+    // (i) a save carrying the epochs from before the restore, queued behind
+    // the restore write.
+    final stale = s.store.updateAudioProgress(
       'a',
       audioSeconds: 12,
       expectedProgressEpoch: staleEpoch,
       expectedAudioProgressEpoch: staleAudioEpoch,
     );
+    placeWrite.complete();
+    final result = await restoring;
+    await stale;
+    expect(result.placeCommit, BackupPlaceCommit.committed);
     expect(s.store.latestBook(s.book).currentAudioSeconds, 5400);
     // (ii) a save with the current epochs is ordinary playback.
     await s.store.updateAudioProgress(
