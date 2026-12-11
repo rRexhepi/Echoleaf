@@ -79,20 +79,19 @@ final class ReadingProgressUITests: XCTestCase {
         let paragraph = readingPage.textViews
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Every afternoon")).firstMatch
         XCTAssertTrue(paragraph.waitForExistence(timeout: 5))
+        let frame = paragraph.frame
+        XCTAssertTrue(app.frame.contains(frame) && frame.minY >= bookmark.frame.maxY,
+                      "The paragraph should be on screen below the title bar, at \(frame)")
         let add = paragraphMenuAction("Bookmark", in: paragraph, x: 0.25)
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         add.tap()
         XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Remove bookmark", timeout: 5))
 
+        // The menu must have refreshed too: a stale one still offers Bookmark.
         let remove = paragraphMenuAction("Remove Bookmark", in: paragraph, x: 0.45)
-        if remove.exists {
-            remove.tap()
-        } else {
-            bookmark.tap()
-            if !bookmark.wait(for: \.label, toEqual: "Bookmark this page", timeout: 2) {
-                bookmark.tap()
-            }
-        }
+        XCTAssertTrue(remove.waitForExistence(timeout: 5), "The paragraph menu should offer Remove Bookmark")
+        XCTAssertFalse(add.exists)
+        remove.tap()
         XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Bookmark this page", timeout: 5))
     }
 
@@ -100,7 +99,7 @@ final class ReadingProgressUITests: XCTestCase {
         try launchLibrary(theme: "paper", paginated: paginated, preserveOrientation: preserveOrientation)
         open(b)
         let readingPage = app.otherElements["Reading page"]
-        if preserveOrientation, !app.buttons["Reader options"].exists {
+        if preserveOrientation, !app.buttons["Reader options"].waitForExistence(timeout: 3) {
             // On an open Duo the center of the app can fall on the spine.
             _ = readingPage.textViews.firstMatch.waitForExistence(timeout: 3)
             let text = readingPage.textViews.allElementsBoundByIndex.first { paragraph in
