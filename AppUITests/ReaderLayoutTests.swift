@@ -126,7 +126,8 @@ final class ReaderLayoutTests: XCTestCase {
                     && current.contains { $0.frame.midX < viewport.midX }
                     && current.contains { $0.frame.midX > viewport.midX }
             }
-            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], timeout: 8),
+            // Generous: each poll reads every text view, and XCUITest polls slowly.
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], timeout: 20),
                            .completed, "Both leaves should settle with the \(expanded ? "expanded" : "compact") player")
             return previous
         }
