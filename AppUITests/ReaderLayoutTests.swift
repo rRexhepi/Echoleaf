@@ -318,11 +318,15 @@ final class ReaderLayoutTests: XCTestCase {
     func testDuoSpineRibbonMarksTheSpreadsBookmark() throws {
         defer { app.terminate() }
         let readingPage = try launchDuoSpread()
-        // The demo opens on its cover: turn to a spread with text on both leaves.
+        // Turn to a spread with text on both leaves: forward from the cover,
+        // back from the book's last spread.
         let middle = readingPage.frame.midX
         let texts = readingPage.textViews.allElementsBoundByIndex.map(\.frame)
-        if !texts.contains(where: { $0.midX < middle }) || !texts.contains(where: { $0.midX > middle }) {
-            stepSpread(forward: true)
+        let hasLeft = texts.contains { $0.midX < middle }
+        if !hasLeft || !texts.contains(where: { $0.midX > middle }) {
+            // With the controls showing, a backward edge tap lands on the rail.
+            hideControls(readingPage)
+            stepSpread(forward: !hasLeft)
         }
         let bookmark = app.buttons["reader.bookmark.page"]
         func ribbonShows() -> Bool {
@@ -343,12 +347,14 @@ final class ReaderLayoutTests: XCTestCase {
             let local = samples.map { CGPoint(x: $0.x - window.x, y: $0.y - window.y) }
             return Self.accentPixels(in: shot, at: local) >= samples.count / 2
         }
-        XCTAssertFalse(ribbonShows(), "No ribbon without a bookmark")
-        capture("duo-spine-no-bookmark")
+        // An earlier run can leave this spread bookmarked.
         showControls()
         XCTAssertTrue(bookmark.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         if bookmark.label == "Remove bookmark" { bookmark.tap() }
         XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Bookmark this page", timeout: 5))
+        XCTAssertFalse(ribbonShows(), "No ribbon without a bookmark")
+        capture("duo-spine-no-bookmark")
+        showControls()
         bookmark.tap()
         XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Remove bookmark", timeout: 5))
         capture("duo-spine-bookmark-under-title-bar")
