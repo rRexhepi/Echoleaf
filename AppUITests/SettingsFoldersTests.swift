@@ -132,10 +132,7 @@ final class SettingsFoldersTests: XCTestCase {
 
         openFolder("appearance", title: "Appearance")
         XCTAssertEqual(control("settings.animations").value as? String, "0")
-        XCTAssertTrue(app.staticTexts["Find fonts, text size and reading themes in the reader’s Aa menu."].exists)
-        XCTAssertTrue(app.staticTexts[
-            "Try Pale Sage or Midnight Blue. Use Match Device to follow your device’s appearance, or choose Custom to make your own theme."
-        ].exists)
+        XCTAssertTrue(app.staticTexts["Page colors and fonts are in Aa in the reader."].exists)
         back()
         openFolder("audio", title: "Read-along & Audio")
         XCTAssertEqual(control("settings.backgroundAudio").value as? String, "1")

@@ -125,6 +125,8 @@ struct AudioEngineTests {
     @Test func remotePauseAndPlayStopAndRestartTheAudioGraph() async throws {
         let url = try makeAudioFile(seconds: 10)
         let (engine, graph) = try makePlaybackEngine()
+        var playingChanges: [Bool] = []
+        engine.onPlayingChanged = { playingChanges.append($0) }
         defer {
             engine.stop()
             try? FileManager.default.removeItem(at: url)
@@ -133,16 +135,19 @@ struct AudioEngineTests {
 
         await engine.performRemotePlaybackCommand(.play).value
         #expect(engine.state == .playing)
+        #expect(playingChanges == [true])
         #expect(graph.isRunning)
         try await requirePlaybackAdvance(engine, graph: graph, from: 0)
 
         await engine.performRemotePlaybackCommand(.pause).value
         let pausedAt = engine.currentTime
         #expect(engine.state == .paused)
+        #expect(playingChanges == [true, false])
         #expect(!graph.isRunning)
 
         await engine.performRemotePlaybackCommand(.play).value
         #expect(engine.state == .playing)
+        #expect(playingChanges == [true, false, true])
         #expect(graph.isRunning)
         #expect(abs(engine.currentTime - pausedAt) < 0.25)
         try await requirePlaybackAdvance(engine, graph: graph, from: pausedAt)

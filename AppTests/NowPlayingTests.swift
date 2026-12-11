@@ -111,6 +111,50 @@ final class CatalystNowPlayingTests: XCTestCase {
 }
 #endif
 
+@MainActor
+final class AudioCoordinatorSleepTimerTests: XCTestCase {
+    func testTimedSleepFollowsPlaybackWhenArmedPlayingOrPaused() throws {
+        var now = ContinuousClock.now
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let audio = AudioCoordinator(playbackDefaults: defaults, sleepNow: { now })
+        let url = try makeAudioFile()
+        let center = MPNowPlayingInfoCenter.default()
+        let previousInfo = center.nowPlayingInfo
+        #if targetEnvironment(macCatalyst)
+        let previousState = center.playbackState
+        #endif
+        defer {
+            audio.unload()
+            center.nowPlayingInfo = previousInfo
+            #if targetEnvironment(macCatalyst)
+            center.playbackState = previousState
+            #endif
+            try? FileManager.default.removeItem(at: url)
+        }
+
+        try audio.engine.load(url: url)
+        try audio.engine.play()
+        audio.setSleepTimer(minutes: 15)
+        now += .seconds(5)
+        audio.engine.pause()
+
+        XCTAssertEqual(audio.sleepRemainingSeconds, 895)
+        now += .seconds(10)
+        audio.tickSleep()
+        XCTAssertEqual(audio.sleepRemainingSeconds, 895)
+
+        audio.setSleepTimer(minutes: 15)
+        now += .seconds(10)
+        audio.tickSleep()
+        XCTAssertEqual(audio.sleepRemainingSeconds, 900)
+
+        try audio.engine.play()
+        now += .seconds(5)
+        audio.tickSleep()
+        XCTAssertEqual(audio.sleepRemainingSeconds, 895)
+    }
+}
+
 private func makeAudioFile() throws -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wav")
     let frames: AVAudioFrameCount = 48_000

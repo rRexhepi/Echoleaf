@@ -3,17 +3,6 @@ import OSLog
 import SwiftData
 import InkAndEchoCore
 
-/// When the sleep timer pauses playback.
-enum SleepTarget: Equatable {
-    /// Fixed wall-clock deadline (the 15/30/45/60-minute presets). Keeps
-    /// counting while paused, like every audiobook player's sleep timer.
-    case wallClock(Date)
-    /// Playhead position in audio seconds ("End of chapter"). Compared
-    /// against `engine.currentTime`, so it's rate-change-proof for free and
-    /// waits out a manual pause.
-    case audioTime(TimeInterval)
-}
-
 /// One armed sentence for shadowing: the reader's tick pauses playback when
 /// the narrated word crosses `end`. Word indices are chapter-global (the
 /// reader's dense-word space).
@@ -61,11 +50,19 @@ final class AudioCoordinator {
     @ObservationIgnored var watchPlaybackCheckpoint: ((UUID, PhoneWatchAudioSource, TimeInterval, Date, Bool) -> Void)?
     #endif
 
-    init(playbackDefaults: UserDefaults = .standard) {
+    init(
+        playbackDefaults: UserDefaults = .standard,
+        sleepNow: @escaping () -> ContinuousClock.Instant = { .now }
+    ) {
         self.playbackDefaults = playbackDefaults
+        self.sleepNow = sleepNow
         launchPlayingBookID = playbackDefaults.string(forKey: Self.playingBookKey).flatMap(UUID.init(uuidString:))
         playbackDefaults.removeObject(forKey: Self.playingBookKey)
         engine.onPlaybackProgress = { [weak self] in self?.savePlaybackProgress() }
+        engine.onPlayingChanged = { [weak self] isPlaying in
+            guard let self else { return }
+            sleepCountdown.playbackChanged(isPlaying: isPlaying, now: self.sleepNow())
+        }
         #if os(iOS) && !targetEnvironment(macCatalyst)
         engine.configurePlaybackRateCommand(supportedRates: Self.playbackRates) { [weak self] rate in
             self?.setPlaybackRate(rate)
@@ -121,10 +118,12 @@ final class AudioCoordinator {
     /// Armed sleep timer, if any. Lives here (not the engine) so it survives
     /// reader pops and works from the lock screen; lives here (not the view)
     /// so a 1 Hz tick exists at all while the bar is off screen.
-    private(set) var sleepTarget: SleepTarget?
-    /// Wall-clock seconds until the target fires, refreshed at 1 Hz for the
-    /// audio bar's pill label.
-    private(set) var sleepRemainingSeconds: TimeInterval?
+    var sleepTarget: SleepCountdown.Target? { sleepCountdown.target }
+    /// Seconds left for the audio controls and Watch remote. Timed presets
+    /// count down only during playback. Chapter targets follow the playhead.
+    var sleepRemainingSeconds: TimeInterval? { sleepCountdown.remainingSeconds }
+    private let sleepCountdown = SleepCountdown()
+    @ObservationIgnored private let sleepNow: () -> ContinuousClock.Instant
     private var sleepTimer: Timer?
 
     deinit {
@@ -137,57 +136,39 @@ final class AudioCoordinator {
     }
 
     func setSleepTimer(minutes: Int) {
-        armSleep(.wallClock(Date.now.addingTimeInterval(TimeInterval(minutes) * 60)))
+        sleepCountdown.arm(seconds: TimeInterval(minutes) * 60, isPlaying: engine.state == .playing, now: sleepNow())
+        startSleepTicks()
     }
 
     /// End of chapter: pause when the playhead reaches `time` (audio seconds).
     func setSleepTimer(untilAudioTime time: TimeInterval) {
-        armSleep(.audioTime(time))
+        sleepCountdown.arm(untilAudioTime: time, position: engine.currentTime, rate: engine.rate)
+        startSleepTicks()
     }
 
     func cancelSleepTimer() {
         sleepTimer?.invalidate()
         sleepTimer = nil
-        sleepTarget = nil
-        sleepRemainingSeconds = nil
+        sleepCountdown.cancel()
     }
 
-    private func armSleep(_ target: SleepTarget) {
-        cancelSleepTimer()
-        sleepTarget = target
-        sleepRemainingSeconds = remaining(of: target)
+    private func startSleepTicks() {
+        sleepTimer?.invalidate()
         // Same pattern as the engine's display timer: `Timer` closures run
         // nonisolated, so hop to the main actor explicitly. `.common` mode
         // keeps the countdown label live during scrolls and curl drags.
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1, repeats: true) { @Sendable [weak self] _ in
             Task { @MainActor [weak self] in self?.tickSleep() }
         }
         sleepTimer = timer
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    private func tickSleep() {
-        guard let target = sleepTarget else { return }
-        let left = remaining(of: target)
-        guard left > 0 else {
-            cancelSleepTimer()
-            // Fade rather than cut mid-word; a no-op if already paused
-            // (wall-clock deadline reached while the user had paused).
-            engine.pause(fadeOver: 3)
-            return
-        }
-        sleepRemainingSeconds = left
-    }
-
-    /// Wall-clock seconds until `target` fires. Audio-time targets convert
-    /// remaining audio seconds at the current rate.
-    private func remaining(of target: SleepTarget) -> TimeInterval {
-        switch target {
-        case .wallClock(let date):
-            return date.timeIntervalSinceNow
-        case .audioTime(let time):
-            return (time - engine.currentTime) / Double(max(engine.rate, 0.01))
-        }
+    func tickSleep() {
+        guard sleepCountdown.tick(position: engine.currentTime, rate: engine.rate, now: sleepNow()) else { return }
+        cancelSleepTimer()
+        // Fade rather than cut mid-word.
+        engine.pause(fadeOver: 3)
     }
 
     // MARK: - Shadowing

@@ -43,7 +43,12 @@ public final class AudioEngine {
         return max(0, saved - (rewind ? smartRewindSeconds : 0))
     }
 
-    public private(set) var state: State = .idle
+    public private(set) var state: State = .idle {
+        didSet {
+            let isPlaying = state == .playing
+            if isPlaying != (oldValue == .playing) { onPlayingChanged?(isPlaying) }
+        }
+    }
     public private(set) var duration: TimeInterval = 0
     public private(set) var currentTime: TimeInterval = 0
     public private(set) var rate: Float = 1.0
@@ -51,6 +56,8 @@ public final class AudioEngine {
     /// Called on transport changes and periodically during playback, on the
     /// main actor. Persistence can follow the engine with no visible reader.
     @ObservationIgnored public var onPlaybackProgress: (() -> Void)?
+    /// Called synchronously on the main actor when entering or leaving `.playing`.
+    @ObservationIgnored public var onPlayingChanged: ((Bool) -> Void)?
     private var lastProgressReport: TimeInterval = 0
 
     /// Wall-clock latency between the engine rendering a sample and the user
