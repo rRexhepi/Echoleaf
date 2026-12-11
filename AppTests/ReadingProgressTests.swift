@@ -746,6 +746,21 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertFalse(coordinator.isProgrammaticTurnInFlight)
     }
 
+    func testSizeTransitionReleasesADroppedTurnWithNoUpdateWaiting() {
+        var index = 1
+        let pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))
+        let coordinator = pager.makeCoordinator()
+        let controller = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal)
+        controller.setViewControllers([testPage(1)], direction: .forward, animated: false)
+        // A turn to page 2 whose set UIKit dropped, with nothing deferred.
+        index = 2
+        _ = coordinator.beginProgrammaticTurn(on: controller)
+        coordinator.sizeTransitionEnded(on: controller)
+        XCTAssertFalse(coordinator.isProgrammaticTurnInFlight)
+        XCTAssertEqual((controller.viewControllers?.first as? IndexedHostingController)?.pageIndex, 2)
+        XCTAssertNil(coordinator.pendingParent)
+    }
+
     func testSizeTransitionDuringAUserTurnKeepsTheNewerPendingUpdate() {
         var index = 2
         var pager = makeTestPager(index: Binding(get: { index }, set: { index = $0 }))
