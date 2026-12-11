@@ -5065,14 +5065,14 @@ class _IconForKind extends StatelessWidget {
   final InkAndEchoColors colors;
   final double size;
 
-  /// The theme's bookmark; the reader's current one when null.
-  final ReaderBookmarkStyle? bookmark;
+  /// The theme's bookmark, drawn for a bookmark entry.
+  final ReaderBookmarkStyle bookmark;
   const _IconForKind({
     super.key,
     required this.a,
     required this.colors,
     this.size = 24,
-    this.bookmark,
+    required this.bookmark,
   });
 
   @override
@@ -5092,8 +5092,7 @@ class _IconForKind extends StatelessWidget {
           dimension: size,
           child: Center(
             child: ReaderBookmarkRibbon(
-              style:
-                  bookmark ?? resolveCurrentReaderPalette(context).bookmark,
+              style: bookmark,
               size: Size(size * 0.5, size * 0.8),
             ),
           ),

@@ -13,7 +13,6 @@ import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/curl_page_view.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart';
-import 'package:ink_and_echo/reader/reader_theme.dart';
 import 'package:ink_and_echo/theme.dart';
 
 import 'reader_test_support.dart';
@@ -68,6 +67,7 @@ Future<void> _pumpRail(
   required StoredBook book,
   required bool expanded,
   ReaderSidebarTab tab = ReaderSidebarTab.chapters,
+  ReaderPalette? palette,
 }) => tester.pumpWidget(
   MaterialApp(
     theme: buildTheme(Brightness.light),
@@ -76,6 +76,7 @@ Future<void> _pumpRail(
         width: expanded ? 300 : 64,
         height: 600,
         child: ReaderChapterRail(
+          palette: palette,
           book: book,
           annotations: annotations,
           currentSegmentIndex: 0,
@@ -153,16 +154,16 @@ void main() {
     await tester.pumpAndSettle();
     final bookmarkIcon = find.byKey(const ValueKey('annotation-kind-b'));
     final highlightIcon = find.byKey(const ValueKey('annotation-kind-hh'));
-    // The theme's bookmark, drawn (brief 40 C18).
-    final ribbon = find.descendant(
-      of: bookmarkIcon,
-      matching: find.byType(ReaderBookmarkRibbon),
+    // Parchment's bookmark, drawn (brief 40 C18).
+    final ribbon = tester.widget<ReaderBookmarkRibbon>(
+      find.descendant(
+        of: bookmarkIcon,
+        matching: find.byType(ReaderBookmarkRibbon),
+      ),
     );
-    expect(ribbon, findsOneWidget);
-    expect(
-      tester.widget<ReaderBookmarkRibbon>(ribbon).style,
-      resolveCurrentReaderPalette(tester.element(ribbon)).bookmark,
-    );
+    expect(ribbon.style.tip, ReaderBookmarkTip.forked);
+    expect(ribbon.style.color, const Color(0xFF8E2F2A));
+    expect(ribbon.style.finish, ReaderBookmarkFinish.silk);
     final swatch = tester.widget<Container>(
       find.descendant(of: highlightIcon, matching: find.byType(Container)),
     );
@@ -172,6 +173,36 @@ void main() {
     );
     expect(find.bySemanticsLabel(RegExp('^Bookmark')), findsWidgets);
     expect(find.bySemanticsLabel(RegExp('Highlight')), findsWidgets);
+  });
+
+  testWidgets('C18: a bookmark entry draws its rail theme\'s ribbon', (
+    tester,
+  ) async {
+    final annotations = await _loadedAnnotations(tester, book, [
+      _mark('b', AnnotationKind.bookmark),
+    ]);
+    await _pumpRail(
+      tester,
+      annotations: annotations,
+      book: book,
+      expanded: true,
+      tab: ReaderSidebarTab.bookmarks,
+      palette: ReaderPalette.sage,
+    );
+    await tester.pumpAndSettle();
+    final ribbon = tester.widget<ReaderBookmarkRibbon>(
+      find.descendant(
+        of: find.byKey(const ValueKey('annotation-kind-b')),
+        matching: find.byType(ReaderBookmarkRibbon),
+      ),
+    );
+    // Pale Sage: Leaf, Forest #42603C, Silk, on its own paper.
+    expect(ribbon.style.tip, ReaderBookmarkTip.leaf);
+    expect(ribbon.style.color, const Color(0xFF42603C));
+    expect(ribbon.style.colorName, 'Forest');
+    expect(ribbon.style.finish, ReaderBookmarkFinish.silk);
+    expect(ribbon.style.paper, const Color(0xFFE0EADB));
+    expect(ribbon.size, const Size(5, 8));
   });
 
   testWidgets('C11: the rail ⋯ holds Settings, which opens app Settings', (

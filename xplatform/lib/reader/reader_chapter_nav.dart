@@ -63,6 +63,7 @@ class ReaderChapterRail extends StatelessWidget {
         onJumpToAnnotation: onJumpToAnnotation,
         onCollapse: onCollapse,
         colors: colors,
+        bookmark: effectivePalette.bookmark,
         onExportAnnotations: onExportAnnotations,
         onImportAnnotations: onImportAnnotations,
         width: expandedWidth ?? 280.0,
@@ -390,6 +391,9 @@ class _ExpandedSidebar extends StatelessWidget {
   final ValueChanged<Annotation> onJumpToAnnotation;
   final VoidCallback onCollapse;
   final InkAndEchoColors colors;
+
+  /// The theme's bookmark, for the bookmark entries.
+  final ReaderBookmarkStyle bookmark;
   final Future<String?> Function()? onExportAnnotations;
   final Future<String?> Function()? onImportAnnotations;
   final double width;
@@ -407,6 +411,7 @@ class _ExpandedSidebar extends StatelessWidget {
     required this.onJumpToAnnotation,
     required this.onCollapse,
     required this.colors,
+    required this.bookmark,
     this.onExportAnnotations,
     this.onImportAnnotations,
     this.width = 280.0,
@@ -499,6 +504,7 @@ class _ExpandedSidebar extends StatelessWidget {
                       book: book,
                       onJumpTo: onJumpToAnnotation,
                       colors: colors,
+                      bookmark: bookmark,
                       emptyLabel:
                           'Use the top bar’s bookmark icon. '
                           'If the bar is hidden, ${isDesktop ? 'click' : 'tap'} '
@@ -519,6 +525,7 @@ class _ExpandedSidebar extends StatelessWidget {
                       book: book,
                       onJumpTo: onJumpToAnnotation,
                       colors: colors,
+                      bookmark: bookmark,
                       emptyLabel: '$_paragraphMenuHint to add a note.',
                       onExport: onExportAnnotations,
                       onImport: onImportAnnotations,
@@ -1342,6 +1349,7 @@ class _SidebarAnnotationPane extends StatefulWidget {
   final ValueChanged<Annotation> onJumpTo;
   final String emptyLabel;
   final InkAndEchoColors colors;
+  final ReaderBookmarkStyle bookmark;
   final Future<String?> Function()? onExport;
   final Future<String?> Function()? onImport;
   final ValueListenable<({String segmentId, int wordIndex})?>? activeAudioLocation;
@@ -1355,6 +1363,7 @@ class _SidebarAnnotationPane extends StatefulWidget {
     required this.onJumpTo,
     required this.emptyLabel,
     required this.colors,
+    required this.bookmark,
     this.onExport,
     this.onImport,
     this.activeAudioLocation,
@@ -1489,6 +1498,7 @@ class _SidebarAnnotationPaneState extends State<_SidebarAnnotationPane> {
             onJumpTo: widget.onJumpTo,
             emptyLabel: widget.emptyLabel,
             colors: colors,
+            bookmark: widget.bookmark,
             activeAudioLocation: widget.activeAudioLocation,
             paragraphsForSegment: widget.paragraphsForSegment,
           ),
@@ -1504,6 +1514,7 @@ class _AnnotationList extends StatefulWidget {
   final ValueChanged<Annotation> onJumpTo;
   final String emptyLabel;
   final InkAndEchoColors colors;
+  final ReaderBookmarkStyle bookmark;
   final ValueListenable<({String segmentId, int wordIndex})?>? activeAudioLocation;
   final List<SegmentParagraph> Function(TextSegment segment)? paragraphsForSegment;
 
@@ -1514,6 +1525,7 @@ class _AnnotationList extends StatefulWidget {
     required this.onJumpTo,
     required this.emptyLabel,
     required this.colors,
+    required this.bookmark,
     this.activeAudioLocation,
     this.paragraphsForSegment,
   });
@@ -1743,6 +1755,7 @@ class _AnnotationListState extends State<_AnnotationList> {
                                     ),
                                     a: a,
                                     colors: colors,
+                                    bookmark: widget.bookmark,
                                     size: 10,
                                   ),
                                 ),
