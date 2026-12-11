@@ -953,15 +953,16 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     );
   }
 
-  /// [child], then as much room as the audio controls drawn over the page
-  /// bottom take, so the reader can scroll the end of the text out from
-  /// under them. Nothing above moves when they show or hide (brief 40 C1).
+  /// [child], then the room the audio controls drawn over the page bottom
+  /// take when they show, so the reader can scroll the end of the text out
+  /// from under them. The room stays while they hide, so showing or hiding
+  /// them moves nothing (brief 40 C1).
   Widget _withRoomForOverlaidControls(Widget child) => Column(
     mainAxisSize: MainAxisSize.min,
     children: [
       child,
       ValueListenableBuilder<double>(
-        valueListenable: _overlayInsets.bottomListenable,
+        valueListenable: _overlayInsets.endRoom,
         builder: (_, height, _) => SizedBox(height: height),
       ),
     ],

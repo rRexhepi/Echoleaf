@@ -133,22 +133,35 @@ class ReaderOverlayInsets {
   /// The header over the page top.
   double top = 0.0;
 
-  /// The audio controls over the page bottom.
+  /// The audio controls over the page bottom, 0.0 while they hide.
   double bottom = 0.0;
 
-  /// [bottom], published after the frame that measured it.
-  final ValueNotifier<double> bottomListenable = ValueNotifier<double>(0.0);
+  /// The room a scroll page keeps at its end for the audio controls: the
+  /// tallest they have been at this page width, published after the frame
+  /// that measured it. It never shrinks as they hide, so hiding them leaves
+  /// the scroll extent, and the text, where they were (as Apple's fixed
+  /// audio clearance).
+  final ValueNotifier<double> endRoom = ValueNotifier<double>(0.0);
+  double _endRoom = 0.0;
+  double? _endRoomWidth;
 
-  void report({required double top, required double bottom}) {
+  void report({
+    required double top,
+    required double bottom,
+    required double width,
+  }) {
     this.top = top;
-    if (this.bottom == bottom) return;
     this.bottom = bottom;
+    final room = width == _endRoomWidth ? math.max(_endRoom, bottom) : bottom;
+    _endRoomWidth = width;
+    if (room == _endRoom) return;
+    _endRoom = room;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      bottomListenable.value = this.bottom;
+      endRoom.value = _endRoom;
     });
   }
 
-  void dispose() => bottomListenable.dispose();
+  void dispose() => endRoom.dispose();
 }
 
 enum _ReaderPageSlotId {
@@ -363,6 +376,7 @@ class _ReaderPageSlotDelegate extends MultiChildLayoutDelegate {
           ? math.max(0.0, headerHeight - pageTop)
           : 0.0,
       bottom: overlayBottom,
+      width: maxWidth,
     );
 
     if (hasChild(_ReaderPageSlotId.header)) {

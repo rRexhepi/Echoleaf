@@ -322,6 +322,49 @@ void main() {
     );
   });
 
+  testWidgets('in scroll mode at the end of a chapter, hiding and showing '
+      'the controls moves nothing', (tester) async {
+    await openHostedReader(
+      tester,
+      segments: [
+        ..._book(paragraphs: 30),
+        const TextSegment(id: 'two', title: 'Chapter 2', text: 'Next words.'),
+      ],
+      size: const Size(412, 560),
+      settings: const ReaderSettings(
+        twoPages: ReaderTwoPagesMode.never,
+        scroll: true,
+      ),
+      player: await _audioPlayer(tester),
+      audioPath: '/books/host/audiobook.m4a',
+    );
+    final controller = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    final next = find.byKey(const ValueKey('scroll-next-chapter'));
+    for (var step = 0; step < 60; step++) {
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      if (next.evaluate().isNotEmpty &&
+          controller.offset >= controller.position.maxScrollExtent) {
+        break;
+      }
+    }
+    if (!_controlsShow()) await _tapMiddle(tester);
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(_controlsShow(), isTrue);
+    final shown = tester.getRect(next).top;
+
+    await _tapMiddle(tester);
+    expect(_controlsShow(), isFalse);
+    expect(tester.getRect(next).top, shown);
+
+    await _tapMiddle(tester);
+    expect(_controlsShow(), isTrue);
+    expect(tester.getRect(next).top, shown);
+  });
+
   group('the one automatic hide', () {
     testWidgets('a key turn hides the controls, a later turn leaves them', (
       tester,
