@@ -240,7 +240,7 @@ struct ReaderView: View {
     @State private var readingAnchor: (segmentID: String, pageIndex: Int, word: Int)?
     @State private var readerIsVisible = false
     @State private var savedTextPosition: SavedTextPosition?
-    @State private var pendingBackupPlace: BackupPlaceQuestion?
+    @State private var backupRestore = BackupRestoreSession()
     #if targetEnvironment(macCatalyst)
     @State private var showChapterPicker = false
     @State private var showSleepTimer = false
@@ -281,7 +281,7 @@ struct ReaderView: View {
             || alignmentPrompt != nil || alignment.showsProgress
             || persistError != nil || noteAnchor != nil || noteEditingExisting != nil
             || viewingNote != nil || showAnnotationsSheet || showTypographyPopover
-            || showSyncBackupImporter || syncBackupError != nil || pendingBackupPlace != nil || iosShowSettings
+            || showSyncBackupImporter || syncBackupError != nil || backupRestore.question != nil || iosShowSettings
             || iosShowChapterSheet || iosShowAudioSheet || showReaderOptions {
             return true
         }
@@ -492,7 +492,7 @@ struct ReaderView: View {
             scrollSaveTask?.cancel()
             saveReadingPosition()
             readerIsVisible = false
-            if pendingBackupPlace != nil { dismissBackupQuestion() }
+            backupRestore.dismiss(host: backupRestoreHost)
             syncBackupWorkingMessage = nil
             if audioIsThisBook { audio.checkpointPlayingProgress() }
             #if targetEnvironment(macCatalyst)
@@ -605,7 +605,7 @@ struct ReaderView: View {
                 self.syncBackupError = nil
             }
         }
-        if let question = pendingBackupPlace {
+        if let question = backupRestore.question {
             return ReaderDialog(
                 title: question.title, message: "", palette: readerPalette,
                 confirmTitle: "Go There", cancelTitle: "Stay Here",
@@ -3309,21 +3309,17 @@ extension ReaderView {
             syncBackupError = error.localizedDescription
             return
         }
-        let bookID = book.id
-        guard !followState.isRestoringBackup, alignment.beginBookFileOperation(for: bookID) else {
+        let host = backupRestoreHost
+        guard backupRestore.begin(host) else {
             syncBackupError = "Wait for this book’s current audio or sync operation to finish."
             return
         }
-        followState.beginBackupRestore()
         let title = book.title
         syncBackupWorkingMessage = "Restoring sync backup…"
         Task { @MainActor in
-            defer {
-                if pendingBackupPlace == nil { followState.finishBackupRestore() }
-                syncBackupWorkingMessage = nil
-            }
+            defer { syncBackupWorkingMessage = nil }
             do {
-                let (restored, question) = try await restoreSyncBackup(from: source, bookID: bookID)
+                let restored = try await backupRestore.restore(from: source, host: host)
                 guard readerIsVisible else {
                     if restored.hasDetails {
                         alignment.showBackupNotice(bookTitle: title, message: restored.notice, failed: restored.failed)
@@ -3331,11 +3327,10 @@ extension ReaderView {
                     return
                 }
                 if restored.annotations != nil { annotationRevision &+= 1 }
-                if restored.failed && question == nil {
+                if restored.failed && backupRestore.question == nil {
                     syncBackupError = restored.notice
                 } else {
                     showSeekNotice(restored.notice)
-                    pendingBackupPlace = question
                 }
             } catch {
                 if readerIsVisible {
@@ -3347,72 +3342,51 @@ extension ReaderView {
         }
     }
 
-    /// The imported sync and an immediate TAKE share the same file operation.
-    /// A question is returned to the caller only after that operation ends.
-    private func restoreSyncBackup(
-        from source: URL, bookID: UUID
-    ) async throws -> (AlignmentService.BackupRestoreResult, BackupPlaceQuestion?) {
-        defer { alignment.endBookFileOperation(for: bookID) }
-        let service = AlignmentService(modelContext: modelContext)
-        try await waitForBackupGeometry()
-        saveReadingPosition()
-        if audioIsThisBook { audio.checkpointPlayingProgress() }
-        let snapshot = try? service.backupStartSnapshot(
-            for: book, textIsAtStart: readerIsVisible && backupRestoreGeometry()?.isAtStart == true,
-            playerTime: audioIsThisBook ? engine.currentTime : nil
+    private var backupRestoreHost: BackupRestoreHost {
+        BackupRestoreHost(
+            book: book, input: AlignmentInput(segments: segments), service: AlignmentService(modelContext: modelContext),
+            alignment: alignment, follow: followState,
+            isVisible: { readerIsVisible },
+            settleGeometry: { await waitForBackupGeometry() },
+            savePlace: {
+                saveReadingPosition()
+                if audioIsThisBook { audio.checkpointPlayingProgress() }
+            },
+            playerTime: { audioIsThisBook ? engine.currentTime : nil },
+            geometry: { backupRestoreGeometry(for: $0) },
+            anchorWord: { backupRestoreAnchor },
+            applyMap: { await applyAlignmentMap($0, fileRevision: $1) },
+            navigate: { beginNavigationToCommittedBackupPlace($0) },
+            reloadUntilCurrent: { await reloadAlignmentUntilCurrent() },
+            // A follow target set before the hold may be stale by now.
+            didRelease: { scrollFollowTarget = nil }
         )
-        var restored = try await service.importSyncBackup(
-            from: source, for: book, input: AlignmentInput(segments: segments), alignment: alignment
-        )
-        guard let sync = restored.publishedSync else { return (restored, nil) }
-        if readerIsVisible {
-            await applyAlignmentMap(sync.map, fileRevision: sync.revision)
-            try await waitForBackupGeometry()
-        }
-        guard let place = sync.place else { return (restored, nil) }
-        if readerIsVisible, let geometry = backupRestoreGeometry(for: place) {
-            let decision = SyncBackupPlace.decide(
-                place, geometry: geometry, localWord: backupRestoreAnchor,
-                savedAudio: book.progress?.savedAudioSeconds, playerTime: audioIsThisBook ? engine.currentTime : nil
-            )
-            switch decision {
-            case .take:
-                restored.progress = service.commitBackupPlace(place, to: book)
-            case .ask(let title):
-                return (restored, BackupPlaceQuestion(bookID: bookID, revision: sync.revision, place: place, title: title))
-            case .keep, .none:
-                break
-            }
-        } else if !readerIsVisible, let snapshot, let liveBook = modelContext.book(withID: bookID) {
-            restored.progress = service.commitBackupPlace(place, to: liveBook, snapshot: snapshot)
-        }
-        await navigateToCommittedBackupPlace(restored.progress)
-        return (restored, nil)
     }
 
-    private func waitForBackupGeometry() async throws {
+    /// Polls until the reader can be measured: pagination done, no turn in
+    /// flight, and a scroll view placed. Bounded, so a layout that never
+    /// settles falls back to section 4.3 instead of holding the import.
+    private func waitForBackupGeometry() async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(10)
         // Let the view deliver any geometry change already queued before
         // reading the flat sequence or the continuous viewport.
         await Task.yield()
-        while readerIsVisible && loadError == nil {
-            try Task.checkCancellation()
-            if let paginationTask {
-                await paginationTask.value
-                continue
-            }
-            if didRestoreProgress, !followState.isTurningLeaf, let segmentID = currentSegment?.id,
+        while readerIsVisible && loadError == nil && !Task.isCancelled && ContinuousClock.now < deadline {
+            if paginationTask == nil, didRestoreProgress, !followState.isTurningLeaf, let segmentID = currentSegment?.id,
                paginated || (scrollPosition.hasGeometry(for: segmentID)
-                   && (scrollSeek == nil || completedScrollSeek == scrollSeek)) { return }
-            try await Task.sleep(for: .milliseconds(16))
+                   && (scrollSeek == nil || completedScrollSeek == scrollSeek)) { return true }
+            try? await Task.sleep(for: .milliseconds(16))
         }
+        return false
     }
 
     private var backupRestoreAnchor: Int {
-        guard let segmentID = currentSegment?.id, let chapter = readerChapters[segmentID], !chapter.isCover else {
-            return 0
-        }
+        let segmentID = currentSegment?.id
+        let chapter = segmentID.flatMap { readerChapters[$0] }
         let word = paginated ? (stableReadingWord ?? currentPageFirstWord()) : currentScrollWord()
-        return chapter.bookStartWord + (word ?? 0)
+        return SyncBackupGeometry.anchorWord(
+            chapterStart: chapter?.bookStartWord, isCover: chapter?.isCover == true, pageWord: word
+        )
     }
 
     private func backupRestoreGeometry(for place: SyncBackupPlace? = nil) -> SyncBackupGeometry? {
@@ -3431,7 +3405,10 @@ extension ReaderView {
             )
         }
         return .scroll(
-            segmentID: segmentID, isFirstSegment: segmentID == (leadingCoverSegment?.id ?? segments.first?.id),
+            segmentID: segmentID,
+            isFirstSegment: segmentID == SyncBackupGeometry.firstDisplayedSegmentID(
+                cover: leadingCoverSegment, segments: segments
+            ),
             segmentTop: scrollPosition.segmentTop(for: segmentID).map(Double.init),
             height: Double(scrollPosition.viewportHeight),
             words: place?.segmentID == segmentID ? visibleScrollWords(segmentID: segmentID) : nil
@@ -3459,22 +3436,11 @@ extension ReaderView {
     }
 
     private func goToBackupPlace(_ question: BackupPlaceQuestion) {
-        let service = AlignmentService(modelContext: modelContext)
-        let result = service.goToBackupPlace(question, alignment: alignment) {
-            readerIsVisible && pendingBackupPlace == question && book.id == question.bookID
-        }
-        guard pendingBackupPlace == question else { return }
-        pendingBackupPlace = nil
-        let navigated = beginNavigationToCommittedBackupPlace(result)
+        let host = backupRestoreHost
         Task { @MainActor in
-            if navigated { await settleBackupNavigation() }
+            guard let result = await backupRestore.goThere(question, host: host) else { return }
             if result.failed || result == .busy, let notice = result.notice { showSeekNotice(notice) }
-            await finishBackupRestoreAfterReload()
         }
-    }
-
-    private func navigateToCommittedBackupPlace(_ result: AlignmentService.ProgressRestoreResult) async {
-        if beginNavigationToCommittedBackupPlace(result) { await settleBackupNavigation() }
     }
 
     private func beginNavigationToCommittedBackupPlace(_ result: AlignmentService.ProgressRestoreResult) -> Bool {
@@ -3486,28 +3452,18 @@ extension ReaderView {
         return true
     }
 
-    private func settleBackupNavigation() async {
-        try? await waitForBackupGeometry()
-        followState.isNavigatingBackup = false
-    }
-
     private func dismissBackupQuestion() {
-        pendingBackupPlace = nil
-        followState.finishBackupRestore()
+        backupRestore.dismiss(host: backupRestoreHost)
     }
 
     private func backupFileRevisionChanged(_ revision: Int) {
-        if let question = pendingBackupPlace, question.revision != revision {
-            pendingBackupPlace = nil
-            Task { @MainActor in
-                await finishBackupRestoreAfterReload()
-            }
-        } else if !followState.isRestoringBackup, revision != displayedAlignmentFileRevision {
+        if backupRestore.dismissIfStale(revision: revision, host: backupRestoreHost) == nil,
+           !followState.isRestoringBackup, revision != displayedAlignmentFileRevision {
             Task { await loadAlignmentIfPresent() }
         }
     }
 
-    private func finishBackupRestoreAfterReload() async {
+    private func reloadAlignmentUntilCurrent() async {
         // A different file operation can finish while the question is open
         // or after Go There releases its guard.
         while readerIsVisible && book.modelContext != nil && !book.isDeleted {
@@ -3516,7 +3472,6 @@ extension ReaderView {
             await loadAlignmentIfPresent()
             if revision == alignment.fileChangeRevision(for: book.id) { break }
         }
-        followState.finishBackupRestore()
     }
 }
 
