@@ -130,7 +130,8 @@ void main() {
         'text', (tester) async {
       // Paragraph spacing leaves a page short by anything under a line: the
       // first line starts where it does on every page and the room lost
-      // stays at the bottom.
+      // stays at the bottom, unless its gaps can take it at 8 px or less
+      // each (C17b, reader_spread_fill_test.dart).
       await _openSpread(
         tester,
         indent: false,

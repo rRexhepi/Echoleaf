@@ -165,10 +165,16 @@ class ReaderPage {
   final bool startsContinuation;
   final bool endsContinuation;
 
+  /// Extra room added under every paragraph but the page's last, so the
+  /// page's text ends at the last whole line its box holds
+  /// ([MeasuredPageGeometry.maxGapStretch]). `0` everywhere else.
+  final double gapStretch;
+
   const ReaderPage({
     required this.items,
     this.startsContinuation = false,
     this.endsContinuation = false,
+    this.gapStretch = 0.0,
   });
 
   /// Synthetic placeholder page for an empty chapter section. `wordCount` is 0
@@ -183,7 +189,8 @@ class ReaderPage {
           ),
         ],
         startsContinuation = false,
-        endsContinuation = false;
+        endsContinuation = false,
+        gapStretch = 0.0;
 
   List<String> get paragraphs =>
       [for (final item in items) item.text];
@@ -425,6 +432,24 @@ class MeasuredPageGeometry {
   /// the last row on a page.
   final double Function(int previousParagraphIndex)? spacingAfterParagraph;
 
+  /// The leaves of a fold spread (brief 40 C17b) take three rules that every
+  /// other layout leaves off:
+  ///
+  /// [oneLineHeads]: a paragraph's first line may end a page on its own when
+  /// it fits whole, instead of the 1.5-line orphan guard.
+  final bool oneLineHeads;
+
+  /// [keepLastLines]: a paragraph's last line never starts the next page
+  /// alone; the split moves one line back, or the whole paragraph moves on.
+  final bool keepLastLines;
+
+  /// [maxGapStretch]: when above 0, pages pack only down to the last whole
+  /// line their box holds, and a page that does not end its chapter and has
+  /// at least one paragraph gap spreads the room left above that line into
+  /// those gaps, when that takes at most this much per gap
+  /// ([ReaderPage.gapStretch]).
+  final double maxGapStretch;
+
   const MeasuredPageGeometry({
     required this.firstRowWidth,
     required this.bodyRowWidth,
@@ -432,6 +457,9 @@ class MeasuredPageGeometry {
     double? firstPageAvailableHeight,
     required this.paragraphSpacing,
     this.spacingAfterParagraph,
+    this.oneLineHeads = false,
+    this.keepLastLines = false,
+    this.maxGapStretch = 0.0,
   }) : firstPageAvailableHeight = firstPageAvailableHeight ?? availableHeight;
 }
 
@@ -515,7 +543,12 @@ List<ReaderPage> paginateByMeasuredHeight({
 ///   entire remaining tail on every page.
 /// - Orphan guard: do not split a paragraph unless the head chunk is at least
 ///   `1.5 * lineUnit` tall; otherwise flush the page (when non-empty) and retry
-///   the paragraph on a fresh page.
+///   the paragraph on a fresh page. With [MeasuredPageGeometry.oneLineHeads]
+///   one whole line is enough.
+/// - With [MeasuredPageGeometry.keepLastLines], a split never leaves a
+///   paragraph's last line alone at the top of the next page.
+/// - With [MeasuredPageGeometry.maxGapStretch], pages that do not end the
+///   chapter may carry a [ReaderPage.gapStretch].
 /// - Progress guarantee: on an already-empty page, always place at least 1 word
 ///   even if a single token exceeds the page height.
 List<ReaderPage> paginateByMeasuredHeightWithOffsets({
@@ -540,14 +573,43 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
   final current = <PagedParagraph>[];
   var used = 0.0;
   var startsContinuation = false;
-  final minHeadHeight = 1.5 * lineUnit;
+  // Any head of one word or more is at least one whole line tall.
+  final minHeadHeight =
+      geometry.oneLineHeads ? 0.5 * lineUnit : 1.5 * lineUnit;
+  // How far the box's last whole line sits above its bottom; on page 0 the
+  // chapter opening takes its room from the top, so the same line ends the
+  // same distance above the bottom there.
+  // With [MeasuredPageGeometry.maxGapStretch] pages pack only to that line,
+  // so a full page never ends below it and every stretched page ends on it.
+  final levelSlack = geometry.maxGapStretch > 0 &&
+          lineUnit > 0 &&
+          geometry.availableHeight >= lineUnit
+      ? geometry.availableHeight -
+          (geometry.availableHeight / lineUnit).floor() * lineUnit
+      : 0.0;
 
-  void flush({required bool endsContinuation}) {
+  /// The height the current page packs its rows into.
+  double pageLimit() =>
+      (pages.isEmpty
+          ? geometry.firstPageAvailableHeight
+          : geometry.availableHeight) -
+      levelSlack;
+
+  double gapStretchFor() {
+    if (geometry.maxGapStretch <= 0 || current.length < 2) return 0.0;
+    final leftover = pageLimit() - used;
+    if (leftover <= 0) return 0.0;
+    final perGap = leftover / (current.length - 1);
+    return perGap <= geometry.maxGapStretch ? perGap : 0.0;
+  }
+
+  void flush({required bool endsContinuation, bool endsChapter = false}) {
     if (current.isEmpty) return;
     pages.add(ReaderPage(
       items: List<PagedParagraph>.unmodifiable(current),
       startsContinuation: startsContinuation,
       endsContinuation: endsContinuation,
+      gapStretch: endsChapter ? 0.0 : gapStretchFor(),
     ));
     current.clear();
     used = 0.0;
@@ -575,15 +637,23 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
     used += spacing + height;
   }
 
+  double measureText(
+    String text,
+    int pIdx,
+    int chunkCharOffset,
+    double width,
+  ) =>
+      measureChunk != null
+          ? measureChunk(text, pIdx, chunkCharOffset, width)
+          : measure!(text, width);
+
   double measureItem(
     String text,
     int pIdx,
     int chunkCharOffset,
     double width,
   ) {
-    final base = measureChunk != null
-        ? measureChunk(text, pIdx, chunkCharOffset, width)
-        : measure!(text, width);
+    final base = measureText(text, pIdx, chunkCharOffset, width);
     if (extraHeight == null) return base;
     return base + extraHeight(text, pIdx, chunkCharOffset, width);
   }
@@ -603,9 +673,7 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
           ? 0.0
           : (geometry.spacingAfterParagraph?.call(current.last.paragraphIndex) ??
               geometry.paragraphSpacing);
-      final pageHeight = pages.isEmpty
-          ? geometry.firstPageAvailableHeight
-          : geometry.availableHeight;
+      final pageHeight = pageLimit();
       var h = measureItem(rawText, pIdx, 0, width);
       if (!firstOnPage && used + spacing + h > pageHeight) {
         flush(endsContinuation: false);
@@ -637,9 +705,7 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
           ? 0.0
           : (geometry.spacingAfterParagraph?.call(current.last.paragraphIndex) ??
               geometry.paragraphSpacing);
-      final pageHeight = pages.isEmpty
-          ? geometry.firstPageAvailableHeight
-          : geometry.availableHeight;
+      final pageHeight = pageLimit();
       final available = pageHeight - used - spacing;
       final remaining = totalTok - startTok;
       final chunkCharOffset = startTok == 0 ? 0 : spans[startTok].start;
@@ -760,9 +826,55 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
         }
       }
 
-      final headWords = best;
-      final headHeight = bestHeight;
+      var headWords = best;
+      var headHeight = bestHeight;
       final leavesTail = (startTok + headWords) < totalTok;
+
+      // Keep a paragraph's last line off the top of the next page: when the
+      // rest is one line, end this page a line earlier.
+      if (geometry.keepLastLines && headWords >= 1 && leavesTail) {
+        final tailTok = startTok + headWords;
+        // One line never holds this many words on a leaf, so a longer rest
+        // is measured only that far.
+        final probeEnd = math.min(totalTok, tailTok + 64);
+        final tailOffset = spans[tailTok].start;
+        final tailHeight = measureText(
+          rawText.substring(tailOffset, spans[probeEnd - 1].end),
+          pIdx,
+          tailOffset,
+          geometry.firstRowWidth,
+        );
+        if (tailHeight < 1.5 * lineUnit) {
+          final limit = headHeight - 0.5 * lineUnit;
+          var shorter = 0;
+          var shorterHeight = 0.0;
+          var l = 1;
+          var h = headWords - 1;
+          while (l <= h) {
+            final mid = (l + h) >> 1;
+            final mh = measureItem(
+              sliceTokens(startTok + mid),
+              pIdx,
+              chunkCharOffset,
+              width,
+            );
+            if (mh <= limit) {
+              shorter = mid;
+              shorterHeight = mh;
+              l = mid + 1;
+            } else {
+              h = mid - 1;
+            }
+          }
+          if (shorter >= 1) {
+            headWords = shorter;
+            headHeight = shorterHeight;
+          } else if (!firstOnPage) {
+            // A two-line paragraph: it moves on whole.
+            headWords = 0;
+          }
+        }
+      }
 
       if (headWords >= 1 && headHeight >= minHeadHeight && leavesTail) {
         final headText = sliceTokens(startTok + headWords);
@@ -802,7 +914,7 @@ List<ReaderPage> paginateByMeasuredHeightWithOffsets({
     }
   }
 
-  flush(endsContinuation: false);
+  flush(endsContinuation: false, endsChapter: true);
   return pages;
 }
 
