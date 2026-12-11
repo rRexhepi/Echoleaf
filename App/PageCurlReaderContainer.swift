@@ -31,11 +31,18 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         let options: [UIPageViewController.OptionsKey: Any] = useSpread
             ? [.spineLocation: NSNumber(value: UIPageViewController.SpineLocation.mid.rawValue)]
             : [:]
-        let pvc = UIPageViewController(
+        let pvc = ReaderPageViewController(
             transitionStyle: .pageCurl,
             navigationOrientation: .horizontal,
             options: options
         )
+        // UIKit drops `setViewControllers` while the window rotates, which
+        // left the page blank until the next turn. Apply the latest pages
+        // again once a size transition ends.
+        pvc.transitionEnded = { [weak coordinator = context.coordinator, weak pvc] in
+            guard let coordinator, let pvc else { return }
+            coordinator.parent.reconcile(pvc, coordinator: coordinator)
+        }
         if useSpread { pvc.isDoubleSided = true }
         pvc.dataSource = context.coordinator
         pvc.delegate = context.coordinator
@@ -48,7 +55,6 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         // shows the spread. Rotating a page view controller that holds no
         // view controllers aborts in UIKit, so both start with paper fillers.
         setControllers(on: pvc, animated: false, direction: .forward)
-        context.coordinator.showsOnlyFillers = totalPages == 0
         // UITextView (HighlightableTextView) inside each page has greedy
         // selection recognizers that otherwise starve the curl pan; this
         // delegate makes the curl recognize alongside them.
@@ -109,7 +115,7 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         reconcile(pvc, coordinator: context.coordinator)
     }
 
-    private func reconcile(_ pvc: UIPageViewController, coordinator: Coordinator) {
+    fileprivate func reconcile(_ pvc: UIPageViewController, coordinator: Coordinator) {
         // A user curl may be mid-flight (finger holding a half-turned page).
         // Refreshing the coordinator's `parent` snapshot, re-applying gesture
         // state, OR calling `setViewControllers` during that transition
@@ -132,13 +138,14 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         applyAnimationMode(to: pvc, coordinator: coordinator)
         guard totalPages > 0 else { return }
         let safe = max(0, min(currentIndex, totalPages - 1))
-        let visible = pvc.viewControllers?.compactMap { ($0 as? IndexedHostingController)?.pageIndex } ?? []
-        let firstPages = coordinator.showsOnlyFillers
-        coordinator.showsOnlyFillers = false
-        let animated = coordinator.consumeAnimatedFlip() && !contentChanged && !firstPages
+        let shown = pvc.viewControllers?.first as? IndexedHostingController
         let target = useSpread ? (safe / 2) * 2 : safe
-        let firstShown = visible.first ?? target
-        guard contentChanged || firstPages || firstShown != target else { return }
+        // Paper fillers at the target's index (a controller that started
+        // empty) still need the real page.
+        let showsTarget = shown.map { !$0.isFiller && $0.pageIndex == target } ?? false
+        let animated = coordinator.consumeAnimatedFlip() && !contentChanged && shown?.isFiller == false
+        let firstShown = shown?.pageIndex ?? target
+        guard contentChanged || !showsTarget else { return }
         let direction: UIPageViewController.NavigationDirection = target > firstShown ? .forward : .reverse
         let completion = animated ? coordinator.beginProgrammaticTurn(on: pvc) : nil
         setControllers(on: pvc, animated: animated, direction: direction, override: target, completion: completion)
@@ -177,8 +184,9 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
         // match the number required (1)". It also squares off an odd page
         // count's final spread. `didFinishAnimating` clamps the landing back
         // onto a real page, so the curl simply bounces at the ends.
-        let content = index >= 0 && index < totalPages ? pageBuilder(index) : fillerBuilder(index)
-        let page = IndexedHostingController(pageIndex: index, rootView: content, paperColor: paperColor)
+        let isFiller = index < 0 || index >= totalPages
+        let content = isFiller ? fillerBuilder(index) : pageBuilder(index)
+        let page = IndexedHostingController(pageIndex: index, isFiller: isFiller, rootView: content, paperColor: paperColor)
         if curlCanvas != nil {
             // Fill the entire native half, including its part of the crease.
             // UIKit can expose the whole controller on the back of a turn.
@@ -193,9 +201,6 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
         var parent: PageCurlReaderContainer
-        /// Set while the controller holds the paper fillers it started with,
-        /// so its first real pages replace them even at the same index.
-        var showsOnlyFillers = false
         weak var pageView: UIView?
         weak var instantPan: UIPanGestureRecognizer?
         weak var edgeTap: UITapGestureRecognizer?
@@ -440,11 +445,24 @@ struct PageCurlReaderContainer: UIViewControllerRepresentable {
 }
 
 /// Subclass so the data source can recover `pageIndex` from a returned VC.
+/// Reports the end of a size transition (rotation, resize, fold).
+final class ReaderPageViewController: UIPageViewController {
+    var transitionEnded: (() -> Void)?
+
+    override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.transitionEnded?() }
+    }
+}
+
 final class IndexedHostingController: UIHostingController<AnyView> {
     let pageIndex: Int
+    /// Blank paper standing in outside the real pages.
+    let isFiller: Bool
 
-    init(pageIndex: Int, rootView: AnyView, paperColor: UIColor) {
+    init(pageIndex: Int, isFiller: Bool = false, rootView: AnyView, paperColor: UIColor) {
         self.pageIndex = pageIndex
+        self.isFiller = isFiller
         super.init(rootView: rootView)
         view.backgroundColor = paperColor
         view.isOpaque = true
