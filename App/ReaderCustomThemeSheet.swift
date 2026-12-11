@@ -243,8 +243,11 @@ struct ReaderCustomThemeSheet: View {
                         finishOption(finish)
                     }
                 }
-                .padding(2)
-                .background(palette.line, in: .rect(cornerRadius: 9))
+                .padding(.horizontal, 2)
+                // The track hugs the 32 pt segments; each button's tap area is 44 pt tall.
+                .background {
+                    RoundedRectangle(cornerRadius: 9).fill(palette.line).padding(.vertical, 4)
+                }
             }
             .accessibilityElement(children: .contain)
         }
@@ -260,6 +263,7 @@ struct ReaderCustomThemeSheet: View {
                 .foregroundStyle(selected ? palette.ink : palette.muted)
                 .frame(maxWidth: .infinity, minHeight: 32)
                 .background(selected ? palette.paper : .clear, in: .rect(cornerRadius: 7))
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

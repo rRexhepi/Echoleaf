@@ -148,6 +148,7 @@ final class ReaderThemePickerTests: XCTestCase {
         let gilt = app.buttons["reader.custom.bookmark.finish.gilt"]
         for _ in 0..<4 where !gilt.isHittable { app.swipeUp() }
         XCTAssertEqual(gilt.label, "Gilt finish")
+        XCTAssertGreaterThanOrEqual(gilt.frame.height, 44)
         XCTAssertEqual(app.buttons["reader.custom.bookmark.finish.silk"].label, "Silk finish")
         XCTAssertTrue(app.buttons["reader.custom.bookmark.finish.silk"].isSelected)
         let leaf = app.buttons["reader.custom.bookmark.shape.leaf"]
