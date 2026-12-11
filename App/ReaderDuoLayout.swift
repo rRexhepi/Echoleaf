@@ -203,6 +203,8 @@ struct ReaderSlot: Equatable {
     let display: ReaderDisplayArea
     let duoPreferences: ReaderDuoContinuity.Preferences?
     let sidebarExpanded: Bool
+    /// The Duo spread centres its text between the page top and the player.
+    var balancesText = false
 
     static func isUsable(_ size: CGSize) -> Bool {
         size.width.isFinite && size.height.isFinite && size.width >= 2 && size.height >= 2

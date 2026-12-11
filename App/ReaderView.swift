@@ -224,7 +224,6 @@ struct ReaderView: View {
     @State var readerAudioClearance: CGFloat?
     /// The collapsed capsule's strip, its 6 points of outer padding included.
     @State var readerCapsuleHeight: CGFloat?
-    @State var balancesDuoSpreadText = false
     @State var playerCover = ReaderPlayerCover()
     @State var readerExpandedDeckHeight: CGFloat = 0
     var committedAudioClearance: CGFloat { readerGeometry?.audioClearance ?? 0 }
@@ -1807,7 +1806,7 @@ struct ReaderView: View {
                     }
                     .frame(width: geometry.columnWidth, alignment: .leading)
                     .padding(.top, pageTextTop(geometry))
-                    .padding(.bottom, balancesDuoSpreadText ? 0 : geometry.verticalPadding)
+                    .padding(.bottom, geometry.balancesText ? 0 : geometry.verticalPadding)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
             }
@@ -1816,16 +1815,8 @@ struct ReaderView: View {
         }
     }
 
-    /// Every page's first line sits here. On the Duo spread the text box has
-    /// as much room above it as below it; elsewhere the page-mode margin.
     private func pageTextTop(_ geometry: ReaderGeometry) -> CGFloat {
-        guard balancesDuoSpreadText else { return geometry.verticalPadding }
-        guard geometry.audioClearance > 0 else {
-            return geometry.balancedTextTop(bottomReference: geometry.area.height)
-        }
-        // The capsule sits at the bottom of the reserved strip, inside its padding.
-        let capsuleRise = max(0, (readerCapsuleHeight ?? geometry.audioClearance) - 6)
-        return geometry.balancedTextTop(bottomReference: geometry.area.height - capsuleRise)
+        geometry.textTop(capsuleHeight: readerCapsuleHeight)
     }
 
     private var readerCoverImage: Image? {
@@ -1956,10 +1947,12 @@ struct ReaderView: View {
                 || readerGeometry?.area != area || flatBoundariesUseSpread != spread
                 || readerGeometry?.audioClearance != audioClearance
                 || readerGeometry?.configuration != configuration
+                || readerGeometry?.balancesText != slot.balancesText
                 || reflow.isUnfolding else { return }
         let geometry = ReaderGeometry(
             area: area, audioClearance: audioClearance, marginFraction: readerPreferences.margins.fraction,
-            typography: readerTypography, scroll: scroll, configuration: configuration
+            typography: readerTypography, scroll: scroll, configuration: configuration,
+            balancesText: slot.balancesText
         )
         let orderedIDs = (leadingCoverSegment.map { [$0.id] } ?? []) + segments.map(\.id)
         guard !orderedIDs.isEmpty else {

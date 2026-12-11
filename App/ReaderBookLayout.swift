@@ -109,6 +109,8 @@ struct ReaderGeometry: Sendable {
     let typography: ReaderBodyStyle
     let scroll: Bool
     let configuration: String
+    /// The Duo spread (brief 40 C17): see `textTop(capsuleHeight:)`.
+    var balancesText = false
 
     var horizontalMargin: CGFloat { ReaderTextMeasure.horizontalMargin(in: area.width, fraction: marginFraction) }
     var verticalPadding: CGFloat { area.height < 400 ? 8 : 16 }
@@ -118,14 +120,24 @@ struct ReaderGeometry: Sendable {
     var paragraphMenuWidth: CGFloat { min(44, max(0, (area.width - columnWidth) / 2)) }
     var availableHeight: CGFloat { max(1, area.height - audioClearance - 2 * verticalPadding - 4) }
 
-    /// The Duo spread's text box top: as far below the page top as the box's
-    /// bottom is above `bottomReference`, the collapsed capsule's top or the
-    /// footer's top, in page points. Only shifts the box: the pages stay
-    /// as measured, and the box never reaches into the reserved clearance.
-    func balancedTextTop(bottomReference: CGFloat) -> CGFloat {
-        let balanced = ((bottomReference - availableHeight) / 2).rounded()
-        let lowest = area.height - audioClearance - availableHeight
-        return min(max(verticalPadding, balanced), max(verticalPadding, lowest))
+    /// Where every page's first line sits, in page points. Elsewhere the
+    /// page-mode margin. On the Duo spread the whole lines of body text that
+    /// fit the box sit midway between the page top and the collapsed player
+    /// capsule (the footer's top without an audiobook), so the space above
+    /// the first line equals the space below a full page's last line, the
+    /// same on every page and both leaves. Only a page's own shortfall (its
+    /// paragraph spacing, a heading) stays at the bottom. Pages are unchanged.
+    /// `capsuleHeight` is the capsule's strip with its 6 points of padding.
+    func textTop(capsuleHeight: CGFloat?) -> CGFloat {
+        guard balancesText else { return verticalPadding }
+        let capsuleRise = audioClearance > 0 ? max(0, (capsuleHeight ?? audioClearance) - 6) : 0
+        let reference = area.height - capsuleRise
+        let lines = (availableHeight / typography.lineUnit).rounded(.down) * typography.lineUnit
+        // Never above the page-mode margin. A page longer than its whole
+        // lines (paragraph spacing filling the last line's remainder) can end
+        // a few points under the capsule's edge at the largest sizes; the
+        // capsule draws over the page there.
+        return max(verticalPadding, ((reference - lines) / 2).rounded())
     }
 
     static func averageCharacterWidth(in font: UIFont) -> CGFloat {

@@ -236,9 +236,9 @@ final class ReaderLayoutTests: XCTestCase {
         capture(turnedForward ? "duo-backward-curl-landing" : "duo-forward-curl-landing")
     }
 
-    /// C17: on the Duo spread the text box sits as far below the screen top
-    /// as its bottom sits above the collapsed player capsule. Both leaves
-    /// share the box, and the capsule's showing moves nothing.
+    /// C17: on the Duo spread a full page's last line ends as far above the
+    /// collapsed player capsule as its first line sits below the screen top.
+    /// Both leaves share the place, and the capsule's showing moves nothing.
     func testDuoSpreadKeepsEqualSpaceAboveAndBelowTheText() throws {
         // Report every size even when one fails.
         continueAfterFailure = true
@@ -269,13 +269,12 @@ final class ReaderLayoutTests: XCTestCase {
             capture("duo-spread-\(size)-capsule-shown")
             XCTAssertEqual(lines.spreadTops.max()! - lines.spreadTops.min()!, 0, accuracy: 0.5, "First lines stay level")
             XCTAssertEqual(lines.firstTop, plain.firstTop, accuracy: 0.5, "The capsule moves nothing")
-            // The lowest line ends at most a line above the box's bottom. The
-            // iPad stand-in draws its page below the status bar, so only the
-            // Duo, whose page starts at the screen's top, checks the rule.
+            // The lowest line over three spreads ends a full plain page: the
+            // space below it equals the space above the first line, within
+            // 3 pt. The iPad stand-in draws its page below the status bar, so
+            // only the Duo, whose page starts at the screen's top, checks it.
             if UIDevice.current.userInterfaceIdiom == .phone {
-                let leftover = gap - (lines.firstTop - top)
-                XCTAssertGreaterThanOrEqual(leftover, -1, "The text box ends where its bottom gap equals its top inset")
-                XCTAssertLessThan(leftover, CGFloat(size) * 1.6, "The text box ends where its bottom gap equals its top inset")
+                XCTAssertEqual(gap, lines.firstTop - top, accuracy: 3, "Equal space above and below the text")
             }
             app.terminate()
         }

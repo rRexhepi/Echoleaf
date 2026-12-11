@@ -238,6 +238,9 @@ extension ReaderView {
 
     /// The root viewport measures the slot independently of UIKit curl children.
     private func iosPageContent(_ layout: ReaderViewport) -> some View {
+        // Brief 40 C17: only the Duo spread balances the text. It travels
+        // with the slot, so the first measured pages already draw balanced.
+        let balancesText = layout.spine != nil && layout.leaves != nil && paginated
         let slot = ReaderSlot(
             size: CGSize(width: layout.page.width.rounded(.down), height: layout.page.height.rounded(.down)),
             leafWidth: layout.leaves?.narrowestWidth.rounded(.down),
@@ -250,19 +253,15 @@ extension ReaderView {
                 adaptiveSelected: readerUsesAdaptivePager, display: layout.display,
                 candidateContinuity: duoContinuityEnabled
             ) ? duoLayoutPreferences : nil,
-            sidebarExpanded: layout.sidebarExpanded
+            sidebarExpanded: layout.sidebarExpanded,
+            balancesText: balancesText
         )
-        // Brief 40 C17: only the Duo spread balances the text box.
-        let balancesText = layout.spine != nil && layout.leaves != nil && paginated
         // Where the expanded player begins on the right leaf, when it shows there.
         let coveredFrom = balancesText && !iosChromeHidden && readerExpandedDeckHeight > 0
             ? layout.page.height - readerExpandedDeckHeight : nil
         return pageSlot(layout)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
-            .onChange(of: balancesText, initial: true) { _, balances in
-                if balancesDuoSpreadText != balances { balancesDuoSpreadText = balances }
-            }
             .onChange(of: coveredFrom, initial: true) { _, top in
                 if playerCover.coveredFrom != top { playerCover.coveredFrom = top }
             }
