@@ -58,7 +58,7 @@ struct OnboardingView: View {
                     .font(.system(size: 32, design: .serif))
                     .fontWeight(.semibold)
                     .foregroundStyle(theme.ink)
-                Text("An audiobook reader that knows where you are in the text. Listen, read, or do both. Mark paragraphs and the audio comes with you.")
+                Text("Listen to an audiobook, read its ebook, or follow the text as you listen.")
                     .font(.system(size: 16, design: .serif))
                     .foregroundStyle(theme.inkSoft)
                     .multilineTextAlignment(.center)
@@ -76,18 +76,23 @@ struct OnboardingView: View {
                     .font(.system(size: 24, design: .serif))
                     .fontWeight(.semibold)
                     .foregroundStyle(theme.ink)
-                Text("Three steps, once per book.")
-                    .font(.system(size: 14, design: .serif))
-                    .foregroundStyle(theme.inkMuted)
             }
             VStack(spacing: 14) {
-                onboardingCell(n: 1, title: "Attach", body: "Drop in an .epub and the matching .m4b. Both stay on this device.")
-                onboardingCell(n: 2, title: "Align", body: "Sync the audio on this device. Choose Normal, Fast, Light or Light and fast in Settings.")
-                onboardingCell(n: 3, title: "Read along", body: "The page follows the narrator. Press and hold a paragraph to play from there.")
+                onboardingCell(n: 1, title: "Attach", body: "Import an ebook, then open it and attach its audiobook.")
+                onboardingCell(n: 2, title: "Align", body: "Sync the audio to the text on this device. Choose Normal, Fast, Light or Light and fast in Settings.")
+                onboardingCell(n: 3, title: "Read along", body: readAlongHint)
             }
             .padding(.horizontal, 24)
             Spacer()
         }
+    }
+
+    private var readAlongHint: String {
+        #if targetEnvironment(macCatalyst)
+        "With Read-along on in the player, the page follows the narrator. Choose Play from Here in a paragraph’s ⋯ menu."
+        #else
+        "With Read-along on in the player, the page follows the narrator. Press and hold a paragraph, then choose Play from Here."
+        #endif
     }
 
     private var privacy: some View {
@@ -98,20 +103,19 @@ struct OnboardingView: View {
                 .tracking(1.5)
                 .textCase(.uppercase)
                 .foregroundStyle(theme.accent)
-            Text("Your books never leave this device.")
+            Text("Audio syncing happens on this device.")
                 .font(.system(size: 24, design: .serif))
                 .fontWeight(.semibold)
                 .foregroundStyle(theme.ink)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 28)
-            Text("Transcription, alignment, and notes all happen on this device. There is no account, no upload, no telemetry.")
+            Text("Echoleaf transcribes your audiobook and matches it to your ebook locally. Your notes are saved on this device.")
                 .font(.system(size: 15, design: .serif))
                 .foregroundStyle(theme.inkSoft)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
                 .padding(.top, 4)
             VStack(alignment: .leading, spacing: 4) {
-                privacyLine("no upload")
                 privacyLine("no account")
                 privacyLine("no analytics")
             }
@@ -136,7 +140,7 @@ struct OnboardingView: View {
                 .font(.system(size: 32, design: .serif))
                 .fontWeight(.semibold)
                 .foregroundStyle(theme.ink)
-            Text("Bring an ebook and an audiobook. Echoleaf will pair them on this device.")
+            Text("Start with an ebook, or try the demo to see how a synced audiobook follows the text.")
                 .font(.system(size: 15, design: .serif))
                 .foregroundStyle(theme.inkSoft)
                 .multilineTextAlignment(.center)

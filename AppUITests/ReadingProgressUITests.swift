@@ -11,6 +11,75 @@ final class ReadingProgressUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testDemoPageBookmarkAppearsInAnnotationsAndCanBeRemoved() throws {
+        try checkDemoPageBookmark(paginated: true)
+        try checkDemoPageBookmark(paginated: false)
+    }
+
+    private func checkDemoPageBookmark(paginated: Bool) throws {
+        try launchLibrary(theme: "paper", paginated: paginated)
+        open(b)
+        showControls(requireHittable: false)
+        app.buttons["Contents"].tap()
+        let chapter = app.buttons["reader.chapter.0"]
+        XCTAssertTrue(chapter.waitForExistence(timeout: 5))
+        chapter.tap()
+        if UIDevice.current.userInterfaceIdiom == .pad, chapter.exists {
+            app.buttons["Contents"].tap()
+        }
+        XCTAssertTrue(app.otherElements["Reading page"].textViews.firstMatch.waitForExistence(timeout: 5))
+
+        let bookmark = app.buttons["reader.bookmark.page"]
+        XCTAssertTrue(bookmark.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertEqual(bookmark.label, "Bookmark this page")
+        if paginated { capture("page-bookmark-top-bar") }
+        bookmark.tap()
+        XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Remove bookmark", timeout: 5))
+
+        app.buttons["Reader options"].tap()
+        let annotations = app.buttons["All annotations"]
+        XCTAssertTrue(annotations.waitForExistence(timeout: 5))
+        annotations.tap()
+        let snippet = app.staticTexts["annotations.snippet.bookmark"]
+        XCTAssertTrue(snippet.waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+
+        XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Remove bookmark", timeout: 5))
+        if !paginated {
+            // The bookmark marker sits at the paragraph start. XCTest can
+            // report a zero-size TextView for the same paragraph offscreen.
+            let marker = app.otherElements["Reading page"].images["Bookmarked"]
+            XCTAssertTrue(marker.waitForExistence(timeout: 5))
+            let barBottom = bookmark.frame.maxY + 3
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.57))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.23))
+            func markerIsBelowBar() -> Bool {
+                guard marker.exists else { return false }
+                let frame = marker.frame
+                return !frame.isEmpty && app.frame.contains(frame) && frame.minY >= barBottom
+            }
+            for _ in 0..<5 {
+                if !markerIsBelowBar(), bookmark.label == "Bookmark this page" { break }
+                start.press(forDuration: 0.08, thenDragTo: end)
+            }
+            XCTAssertFalse(markerIsBelowBar())
+            XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Bookmark this page", timeout: 5))
+            for _ in 0..<5 {
+                if markerIsBelowBar(), bookmark.label == "Remove bookmark" { break }
+                end.press(forDuration: 0.08, thenDragTo: start)
+            }
+            XCTAssertTrue(markerIsBelowBar())
+            XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Remove bookmark", timeout: 5))
+        }
+        bookmark.tap()
+        XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Bookmark this page", timeout: 5))
+
+        app.buttons["Reader options"].tap()
+        XCTAssertTrue(annotations.waitForExistence(timeout: 5))
+        annotations.tap()
+        XCTAssertTrue(app.staticTexts["Nothing marked yet."].waitForExistence(timeout: 5))
+    }
+
     func testSwitchAndRelaunchKeepBothPlacesWithoutPlayingAudio() throws {
         try checkSwitchAndRelaunch(playing: false, theme: "paper")
         capture("iphone-progress-light")
@@ -287,7 +356,7 @@ final class ReadingProgressUITests: XCTestCase {
         card.tap()
     }
 
-    private func showControls() {
+    private func showControls(requireHittable: Bool = true) {
         let options = app.buttons["Reader options"]
         let tapLocations = [
             CGVector(dx: 0.5, dy: 0.13), CGVector(dx: 0.5, dy: 0.45),
@@ -300,9 +369,9 @@ final class ReadingProgressUITests: XCTestCase {
         }
         // Stop tapping once the button exists, since a further tap hides the
         // chrome again, but require it to settle on screen and uncovered.
-        let hittable = NSPredicate { _, _ in options.isHittable }
+        let hittable = NSPredicate { _, _ in requireHittable ? options.isHittable : options.exists }
         XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: hittable, object: nil)], timeout: 3),
-                       .completed, "Reader options should be hittable")
+                       .completed, "Reader options should be available")
     }
 
     private func closeBook() {

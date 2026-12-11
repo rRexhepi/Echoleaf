@@ -871,6 +871,39 @@ struct ReaderView: View {
         annotationRevision &+= 1
     }
 
+    func bookmarkPage(spread: ReaderPagePairing?) -> ReaderBookmarkPage? {
+        guard !loadingSegments, loadError == nil, let segmentID = currentSegment?.id else { return nil }
+        if !paginated { return scrollPosition.bookmarkPage(for: segmentID) }
+
+        let current = flatGlobalIndex(segmentID: segmentID, pageIdx: currentPageIndex)
+        let indices: [Int]
+        if let spread {
+            let left = spread.firstPage(in: spread.spread(containing: current))
+            indices = [left, left + 1]
+        } else {
+            indices = [current]
+        }
+        let total = flatTotalPages
+        let leaves = indices.compactMap { index -> (segmentID: String, page: PageContent)? in
+            guard (0..<total).contains(index), let location = flatSegmentAndPage(forGlobalIndex: index),
+                  let pages = readerPages[location.segmentID], pages.indices.contains(location.pageIdx) else { return nil }
+            return (location.segmentID, pages[location.pageIdx])
+        }
+        return ReaderBookmarkPage(leaves: leaves)
+    }
+
+    func togglePageBookmark(on page: ReaderBookmarkPage) {
+        guard !followState.isTurningLeaf, let locator = page.firstLocator else { return }
+        let bookmarks = page.bookmarks(in: book.annotations)
+        if bookmarks.isEmpty {
+            insertAnnotation(Annotation(book: book, cfiStart: locator, cfiEnd: locator, kind: .bookmark))
+        } else {
+            for bookmark in bookmarks { modelContext.delete(bookmark) }
+        }
+        saveOrReport()
+        annotationRevision &+= 1
+    }
+
     /// Insert an annotation and make sure it's reflected in
     /// `book.annotations` immediately. Setting `annotation.book = book` in
     /// the init is supposed to maintain the inverse relationship, but on
@@ -1410,7 +1443,7 @@ struct ReaderView: View {
     // MARK: - Page
 
     @ViewBuilder
-    func scrollView(segment: TextSegment) -> some View {
+    func scrollView(segment: TextSegment, bookmarkInsets: EdgeInsets) -> some View {
         if let chapter = readerChapters[segment.id], let geometry = readerGeometry {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -1483,10 +1516,15 @@ struct ReaderView: View {
                 .coordinateSpace(name: "reader-scroll")
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                     scrollPosition.viewportHeight = height
+                    scrollPosition.updateBookmarkPage(segmentID: segment.id, insets: bookmarkInsets)
+                }
+                .onChange(of: bookmarkInsets) { _, insets in
+                    scrollPosition.updateBookmarkPage(segmentID: segment.id, insets: insets)
                 }
                 .onPreferenceChange(ReaderScrollRowsKey.self) { rows in
-                    guard currentSegment?.id == segment.id else { return }
+                    guard !paginated, currentSegment?.id == segment.id else { return }
                     scrollPosition.updateRows(rows, segmentID: segment.id)
+                    scrollPosition.updateBookmarkPage(segmentID: segment.id, insets: bookmarkInsets)
                     guard let visible = rows.filter({ $0.value.maxY > 0 }).min(by: { $0.key < $1.key }) else { return }
                     scrollPosition.update(
                         segmentID: segment.id, paragraph: visible.key, offset: max(0, -visible.value.minY),
@@ -3282,8 +3320,15 @@ final class FollowState {
     /// The page the last follow-driven turn targeted; consumed by the
     /// `currentPageIndex` onChange so manual turns stay distinguishable.
     var drivenPage: Int?
-    var isTurningLeaf = false
+    enum CurlSurface { case legacy, adaptiveSingle, adaptiveSpread }
+    private var activeCurls: Set<CurlSurface> = []
+    var isTurningLeaf: Bool { !activeCurls.isEmpty }
     var scrollLines: ReaderScrollLines?
+
+    func setCurl(_ surface: CurlSurface, turning: Bool) {
+        if turning { activeCurls.insert(surface) }
+        else { activeCurls.remove(surface) }
+    }
 }
 
 struct ReaderScrollFollowTarget: Hashable {

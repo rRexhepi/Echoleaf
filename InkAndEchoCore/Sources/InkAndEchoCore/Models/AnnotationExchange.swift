@@ -182,7 +182,7 @@ public enum AnnotationFileError: LocalizedError, Equatable {
         case .unsupportedFormat(let version):
             return "This app does not support annotations format \(version)."
         case .noAnnotations:
-            return "The selected file has no highlights or notes."
+            return "The selected file has no bookmarks, highlights or notes."
         }
     }
 }
