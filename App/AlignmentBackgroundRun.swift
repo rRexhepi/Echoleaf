@@ -137,6 +137,13 @@ final class AlignmentBackgroundRun {
         }
     }
 
+    /// The system ending the time and a person's Stop in the system's
+    /// progress UI both land here with no reason given: Apple's
+    /// BGContinuedProcessingTask article says only that a person's cancel
+    /// invokes the expiration handler, and Apple developer forum threads
+    /// 818889 and 809183 confirm there is no way to tell the two apart yet.
+    /// Both pause the job, which resumes cleanly when the app is active
+    /// again; the app's own Cancel in the progress view stops it for good.
     private func continuedExpired() {
         guard !ended, !expired else { return }
         expired = true

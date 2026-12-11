@@ -98,6 +98,33 @@ final class AlignmentCoordinatorTests: XCTestCase {
         coordinator.cancel()
     }
 
+    func testCancelInTheProgressViewStopsTheBackgroundSyncForGood() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let scheduler = FakeAlignmentScheduler()
+        let coordinator = AlignmentCoordinator(store: fixture.store)
+        coordinator.makeBackgroundScheduler = { scheduler }
+        var attempts = 0
+        coordinator.beforeAlignment = {
+            attempts += 1
+            try await Task.sleep(for: .seconds(60))
+        }
+        coordinator.setSceneActive(true, modelContext: fixture.context)
+        XCTAssertNil(coordinator.start(book: fixture.book, modelContext: fixture.context, choice: .fast))
+        try await waitUntil { attempts == 1 }
+        let task = FakeAlignmentTask()
+        scheduler.start(task)
+
+        coordinator.cancel()
+        try await waitUntil { task.finished == [false] }
+        XCTAssertNil(fixture.store.load())
+        // Coming back does not start it again.
+        coordinator.setSceneActive(false, modelContext: fixture.context)
+        coordinator.setSceneActive(true, modelContext: fixture.context)
+        XCTAssertFalse(coordinator.isRunning)
+        XCTAssertEqual(attempts, 1)
+    }
+
     func testExpiredJobUnwindsAndResumesOnActivation() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
