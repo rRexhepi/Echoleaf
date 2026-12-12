@@ -25,20 +25,24 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async thro
     }
 }
 
-/// Passes progress on in order: a late report never moves the bar back.
+/// Passes progress on in order: a late report never moves the bar back or
+/// brings back an earlier step's label. `step` is the book's index, and
+/// finishing is one past the last book.
 @MainActor
 final class BackupProgressGate {
     private var highest = -1.0
+    private var step = -1
     private let progress: (LibraryBackupProgress) -> Void
 
     init(_ progress: @escaping (LibraryBackupProgress) -> Void) {
         self.progress = progress
     }
 
-    func send(_ value: LibraryBackupProgress) {
-        guard value.fraction >= highest else { return }
-        highest = value.fraction
-        progress(value)
+    func send(_ value: LibraryBackupProgress, step: Int) {
+        guard step > self.step || (step == self.step && value.fraction >= highest) else { return }
+        self.step = step
+        highest = max(highest, value.fraction)
+        progress(LibraryBackupProgress(fraction: highest, detail: value.detail))
     }
 }
 
@@ -160,14 +164,14 @@ struct LibraryBackupService {
             for (index, book) in all.enumerated() {
                 try Task.checkCancellation()
                 let detail = "Backing up \(index + 1) of \(all.count): \(book.title)"
-                gate.send(.init(fraction: Double(doneBytes) / Double(totalBytes), detail: detail))
+                gate.send(.init(fraction: Double(doneBytes) / Double(totalBytes), detail: detail), step: index)
                 let base = doneBytes
                 // Bytes of a book's files as they are written, about every 1%.
                 let counter = ByteCounter(step: max(1, totalBytes / 100))
                 let report: @Sendable (Int64) -> Void = { bytes in
                     guard includeFiles, let done = counter.add(bytes) else { return }
                     let fraction = Double(min(totalBytes, base + done)) / Double(totalBytes)
-                    Task { @MainActor in gate.send(LibraryBackupProgress(fraction: fraction, detail: detail)) }
+                    Task { @MainActor in gate.send(LibraryBackupProgress(fraction: fraction, detail: detail), step: index) }
                 }
                 switch try await source(for: book, includeFiles: includeFiles) {
                 case .failure(let reason):
@@ -187,7 +191,7 @@ struct LibraryBackupService {
             }
             let settings = LibraryBackupSettings.export(from: defaults, canApplyCustomColors: Self.canApplyCustomColors)
             let version = SyncBackup.App.current
-            gate.send(.init(fraction: 1, detail: "Finishing the backup…"))
+            gate.send(.init(fraction: 1, detail: "Finishing the backup…"), step: all.count)
             let staged = try await offMain {
                 try builder.value.finish(settings: settings, createdAt: now, platform: version.platform.rawValue, appVersion: version.version)
             }
