@@ -299,6 +299,42 @@
           "id": "only-here"
         }
       ]
+    },
+    {
+      "id": "m2-equal-fields-newer-time-adopts-updatedAt",
+      "local": [
+        {
+          "id": "a",
+          "kind": "note",
+          "color": "amber",
+          "note": "same",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-02T10:00:00.000Z"
+        }
+      ],
+      "incoming": [
+        {
+          "id": "a",
+          "kind": "note",
+          "color": "amber",
+          "note": "same",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-03T10:00:00.000Z"
+        }
+      ],
+      "expect": [
+        {
+          "id": "a",
+          "kind": "note",
+          "color": "amber",
+          "note": "same",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "updatedAt": "2026-12-03T10:00:00.000Z"
+        }
+      ]
     }
   ],
   "places": [
@@ -541,6 +577,98 @@
         "ebookFileSha256": "H1"
       },
       "expect": "y"
+    },
+    {
+      "id": "scenario-a-file-hash-hit-and-more-recent-wordlist-hit",
+      "local": [
+        {
+          "id": "L1",
+          "ebookFileSha256": "H1",
+          "wordList": "W9",
+          "lastRead": "2026-12-01T10:00:00.000Z",
+          "addedAt": "2026-12-01T10:00:00.000Z"
+        },
+        {
+          "id": "L2",
+          "title": "Fixture",
+          "author": "Test Author",
+          "ebookFileSha256": "H5",
+          "wordList": "W1",
+          "lastRead": "2026-12-03T10:00:00.000Z",
+          "addedAt": "2026-12-02T10:00:00.000Z"
+        }
+      ],
+      "backup": {
+        "title": "Fixture",
+        "author": "Test Author",
+        "ebookFileSha256": "H1",
+        "wordList": "W1"
+      },
+      "expect": "L2"
+    },
+    {
+      "id": "scenario-b-two-backup-books-one-local",
+      "local": [
+        {
+          "id": "L1",
+          "title": "Fixture",
+          "author": "Test Author",
+          "ebookFileSha256": "H1",
+          "wordList": "W1"
+        }
+      ],
+      "backupBooks": [
+        {
+          "title": "Fixture",
+          "author": "Test Author",
+          "ebookFileSha256": "H1",
+          "wordList": "W1"
+        },
+        {
+          "title": "Fixture",
+          "author": "Test Author",
+          "ebookFileSha256": "H2",
+          "wordList": "W1"
+        }
+      ],
+      "expect": "both merge into L1 in manifest order, nothing imported again"
+    },
+    {
+      "id": "tie-same-lastRead-earliest-addedAt",
+      "local": [
+        {
+          "id": "x",
+          "ebookFileSha256": "H1",
+          "lastRead": "2026-12-02T10:00:00.000Z",
+          "addedAt": "2026-12-02T10:00:00.000Z"
+        },
+        {
+          "id": "y",
+          "ebookFileSha256": "H1",
+          "lastRead": "2026-12-02T10:00:00.000Z",
+          "addedAt": "2026-12-01T10:00:00.000Z"
+        }
+      ],
+      "backup": {
+        "ebookFileSha256": "H1"
+      },
+      "expect": "y"
+    },
+    {
+      "id": "calibre-converted-pdf-matches-by-source-hash",
+      "local": [
+        {
+          "id": "P",
+          "ebookFileSha256": "Hconverted",
+          "ebookSourceSha256": "Hpdf",
+          "wordList": "Wlocal"
+        }
+      ],
+      "backup": {
+        "ebookFileSha256": "Hpdf",
+        "wordList": "Wapple"
+      },
+      "expect": "match, place and sync skipped, annotations merged"
     }
   ]
 }
