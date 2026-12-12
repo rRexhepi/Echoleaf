@@ -362,7 +362,8 @@ struct LibraryBackupService {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         if let free = Self.freeSpace(at: support) {
             let files = reader.value.hasFiles ? manifest.filesBytes : 0
-            if free < LibraryBackupBuilder.requiredSpace(for: manifest.dataBytes + files, temporaryCopy: false) {
+            let (total, overflow) = manifest.dataBytes.addingReportingOverflow(files)
+            if free < LibraryBackupBuilder.requiredSpace(for: overflow ? .max : total, temporaryCopy: false) {
                 throw LibraryBackupError.notEnoughSpace
             }
         }

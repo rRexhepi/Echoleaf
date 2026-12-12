@@ -183,8 +183,14 @@ public final class LibraryBackupBuilder {
 
     /// Free space a backup of `bytes` needs: plus 5 percent and 64 MiB,
     /// counted twice when a temporary copy is made first.
+    /// Saturates at `Int64.max` instead of overflowing.
     public static func requiredSpace(for bytes: Int64, temporaryCopy: Bool) -> Int64 {
-        let single = bytes + bytes / 20 + (64 << 20)
-        return temporaryCopy ? single * 2 : single
+        let bytes = max(0, bytes)
+        let (withMargin, overflow1) = bytes.addingReportingOverflow(bytes / 20)
+        let (single, overflow2) = withMargin.addingReportingOverflow(64 << 20)
+        guard !overflow1, !overflow2 else { return .max }
+        guard temporaryCopy else { return single }
+        let (double, overflow3) = single.multipliedReportingOverflow(by: 2)
+        return overflow3 ? .max : double
     }
 }

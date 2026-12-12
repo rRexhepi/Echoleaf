@@ -151,7 +151,7 @@ public struct LibraryBackupManifest: Sendable {
         var manifest = Self(
             createdAt: createdAt, platform: header.app?.platform ?? "", appVersion: header.app?.version ?? "",
             contents: contents, settingsIncluded: header.settingsIncluded,
-            dataBytes: header.sizes?.dataBytes ?? 0, filesBytes: header.sizes?.filesBytes ?? 0, books: []
+            dataBytes: clampedSize(header.sizes?.dataBytes), filesBytes: clampedSize(header.sizes?.filesBytes), books: []
         )
         manifest.formatVersion = Int(version.int64Value)
         manifest.libraryName = header.libraryName
@@ -170,6 +170,11 @@ public struct LibraryBackupManifest: Sendable {
             }
         }
         return manifest
+    }
+
+    /// A writer's estimate, kept within 0 to 1 PiB so no sum overflows.
+    static func clampedSize(_ value: Int64?) -> Int64 {
+        max(0, min(value ?? 0, 1 << 50))
     }
 
     public func encoded() throws -> Data {
