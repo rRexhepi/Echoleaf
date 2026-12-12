@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../persistence/json_file.dart';
 import '../persistence/library_storage.dart';
+import '../backup/backup_merge.dart' show AnnotationIdMerge;
 import 'annotation_exchange.dart';
 import 'annotation_types.dart';
 
@@ -233,6 +234,84 @@ class AnnotationStore extends ChangeNotifier {
     });
   }
 
+  /// A library backup's merge (FORMAT.md section 7): the M2 pre-pass by id
+  /// (newer note, colour or kind wins, the anchor stays local), then the
+  /// usual M1 merge of the rest. Never deletes, never overwrites a corrupt
+  /// file, and refreshes every live store open for this book. Returns the
+  /// M1 summary and how many items M2 updated.
+  static Future<({AnnotationImportSummary summary, int updated})>
+  mergeBackupIntoBookOnDisk({
+    required LibraryStorage storage,
+    required StoredBook book,
+    required SharedAnnotationList incoming,
+    required bool sameBook,
+  }) async {
+    final file = await annotationsFileFor(storage, book.id);
+    return _queueForPath(file.path, () async {
+      final List<Annotation> baseline;
+      try {
+        baseline = await readFileStrict(file);
+      } on FormatException {
+        final stores = _activeStores[file.path];
+        if (stores != null) {
+          for (final s in stores) {
+            s._corruptOnLoad = true;
+          }
+        }
+        throw const FormatException(
+          'Could not save annotations because the existing annotations file is unreadable.',
+        );
+      }
+      final byId = AnnotationIdMerge.apply(local: baseline, incoming: incoming);
+      final plan = AnnotationMerge.plan(
+        incoming: byId.remaining,
+        existing: byId.merged,
+        segments: book.segments,
+        sameBook: sameBook,
+      );
+      final additions = [for (final item in plan.additions) item.toAnnotation()];
+      if (additions.isNotEmpty || byId.updatedIds.isNotEmpty) {
+        final combined = <Annotation>[...byId.merged, ...additions];
+        await writeJsonFileAtomically(
+          file,
+          combined.map((a) => a.toJson()).toList(growable: false),
+        );
+        if (byId.updatedIds.isNotEmpty) {
+          final updated = {
+            for (final a in byId.merged)
+              if (byId.updatedIds.contains(a.id)) a.id: a,
+          };
+          _broadcastExternalReplacements(file.path, updated);
+        }
+        _broadcastExternalAdditions(file.path, additions);
+      }
+      return (summary: plan.summary, updated: byId.updatedIds.length);
+    });
+  }
+
+  static void _broadcastExternalReplacements(
+    String path,
+    Map<String, Annotation> replacements,
+  ) {
+    final stores = _activeStores[path];
+    if (stores == null || stores.isEmpty || replacements.isEmpty) return;
+    for (final store in List<AnnotationStore>.of(stores)) {
+      if (store._disposed) continue;
+      var changed = false;
+      for (var i = 0; i < store._items.length; i++) {
+        final next = replacements[store._items[i].id];
+        if (next != null) {
+          store._items[i] = next;
+          changed = true;
+        }
+      }
+      if (changed) {
+        store._revision++;
+        store.notifyListeners();
+      }
+    }
+  }
+
   Future<void> flushPendingWrites() => flushQueueFor(storage, book.id);
 
   Future<void> load() async {
@@ -339,7 +418,7 @@ class AnnotationStore extends ChangeNotifier {
   Future<void> updateNote(String id, String text) async {
     final i = _items.indexWhere((a) => a.id == id);
     if (i < 0) return;
-    _items[i] = _items[i].copyWith(note: text);
+    _items[i] = _items[i].copyWith(note: text, updatedAt: _editTime());
     _revision++;
     notifyListeners();
     await _save();
@@ -348,11 +427,18 @@ class AnnotationStore extends ChangeNotifier {
   Future<void> updateColor(String id, HighlightColor color) async {
     final i = _items.indexWhere((a) => a.id == id);
     if (i < 0) return;
-    _items[i] = _items[i].copyWith(color: color);
+    _items[i] = _items[i].copyWith(color: color, updatedAt: _editTime());
     _revision++;
     notifyListeners();
     await _save();
   }
+
+  /// The edit time stored on a note or colour change, in whole
+  /// milliseconds (the precision library backups compare at).
+  static DateTime _editTime() => DateTime.fromMillisecondsSinceEpoch(
+    DateTime.now().toUtc().millisecondsSinceEpoch,
+    isUtc: true,
+  );
 
   @override
   void dispose() {

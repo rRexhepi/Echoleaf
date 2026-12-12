@@ -1,0 +1,115 @@
+{
+  "about": "Written by the Flutter writer (writeLibraryBackup) from one seeded library: a tiny EPUB with tiny WAV audio, a sync, one note with updatedAt and a place. The zip64 file is the same backup written with zip64 records forced on every entry. Restoring either into an empty library must give this book with these files, this note (its id, colour, note, anchor and both dates), this place stored with its own updatedAt, the read-along linked (the audio is the one the sync names), and these settings. Book keys, addedAt and the sync file bytes are not fixed.",
+  "flutter-roundtrip.echoleaf-backup": {
+    "formatVersion": 1,
+    "platform": "linux",
+    "contents": "data+files",
+    "settingsIncluded": true,
+    "zip64Records": false,
+    "settings": {
+      "settingsVersion": 1,
+      "values": {
+        "reader.font": "atkinson",
+        "reader.margins": "wide",
+        "playback.rate": 1.25
+      },
+      "platform": {
+        "flutter": {
+          "inkandecho.pageTurnMode": "slide"
+        }
+      }
+    },
+    "books": [
+      {
+        "title": "Round Trip Book",
+        "author": "Test Author",
+        "wordListSha256": "723277fa7e03d7e3551ff46fbfa62731729c957805020b4760e11e687ece9925",
+        "ebookExtension": "epub",
+        "ebookFileSha256": "571d5c28acc78bb6fd436db4a04cd45558948b7b45da4a5131a67bb8b3a008a0",
+        "ebookBytes": 1697,
+        "audioSha256": "dd9165ab3909873fc83f23fb627ce58f8ad2623d8847dbfcecb8df034ac46131",
+        "audioExtension": "wav",
+        "audioBytes": 8044,
+        "audioOriginalFileName": "round.wav",
+        "hasSync": true,
+        "cover": null,
+        "annotations": [
+          {
+            "id": "flutter-rt-note",
+            "kind": "note",
+            "color": "plum",
+            "note": "Written on Linux",
+            "quote": "quick brown",
+            "quoteStart": 4,
+            "quoteEnd": 15,
+            "paragraphIndex": 0,
+            "createdAt": "2026-12-10T10:00:00.000Z",
+            "updatedAt": "2026-12-11T09:30:00.000Z",
+            "segmentId": "chapter-1_0"
+          }
+        ],
+        "place": {
+          "wordIndex": 5,
+          "percent": 29,
+          "updatedAt": "2026-12-11T09:45:00.000Z"
+        }
+      }
+    ]
+  },
+  "flutter-roundtrip-zip64.echoleaf-backup": {
+    "formatVersion": 1,
+    "platform": "linux",
+    "contents": "data+files",
+    "settingsIncluded": true,
+    "zip64Records": true,
+    "settings": {
+      "settingsVersion": 1,
+      "values": {
+        "reader.font": "atkinson",
+        "reader.margins": "wide",
+        "playback.rate": 1.25
+      },
+      "platform": {
+        "flutter": {
+          "inkandecho.pageTurnMode": "slide"
+        }
+      }
+    },
+    "books": [
+      {
+        "title": "Round Trip Book",
+        "author": "Test Author",
+        "wordListSha256": "723277fa7e03d7e3551ff46fbfa62731729c957805020b4760e11e687ece9925",
+        "ebookExtension": "epub",
+        "ebookFileSha256": "571d5c28acc78bb6fd436db4a04cd45558948b7b45da4a5131a67bb8b3a008a0",
+        "ebookBytes": 1697,
+        "audioSha256": "dd9165ab3909873fc83f23fb627ce58f8ad2623d8847dbfcecb8df034ac46131",
+        "audioExtension": "wav",
+        "audioBytes": 8044,
+        "audioOriginalFileName": "round.wav",
+        "hasSync": true,
+        "cover": null,
+        "annotations": [
+          {
+            "id": "flutter-rt-note",
+            "kind": "note",
+            "color": "plum",
+            "note": "Written on Linux",
+            "quote": "quick brown",
+            "quoteStart": 4,
+            "quoteEnd": 15,
+            "paragraphIndex": 0,
+            "createdAt": "2026-12-10T10:00:00.000Z",
+            "updatedAt": "2026-12-11T09:30:00.000Z",
+            "segmentId": "chapter-1_0"
+          }
+        ],
+        "place": {
+          "wordIndex": 5,
+          "percent": 29,
+          "updatedAt": "2026-12-11T09:45:00.000Z"
+        }
+      }
+    ]
+  }
+}

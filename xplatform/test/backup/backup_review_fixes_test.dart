@@ -1,0 +1,245 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ink_and_echo/backup/backup_errors.dart';
+import 'package:ink_and_echo/backup/backup_zip_reader.dart';
+import 'package:ink_and_echo/backup/backup_zip_writer.dart';
+import 'package:ink_and_echo/backup/pending_backup_store.dart';
+import 'package:ink_and_echo/annotations/annotation_exchange.dart';
+import 'package:ink_and_echo/state/library_store.dart';
+
+import 'backup_test_support.dart';
+import 'package:ink_and_echo/alignment/alignment_types.dart';
+import 'package:ink_and_echo/alignment/sync_backup.dart';
+import 'package:ink_and_echo/backup/backup_format.dart';
+import 'package:ink_and_echo/backup/backup_settings.dart';
+import 'package:ink_and_echo/backup/backup_merge.dart';
+import 'package:ink_and_echo/persistence/library_storage.dart';
+
+final _segments = [
+  for (var i = 0; i < 8; i++)
+    TextSegment(id: 'c$i', text: List.generate(20, (w) => 'w$i$w').join(' ')),
+];
+
+StoredBook _book({
+  int segment = 0,
+  int page = 0,
+  int? word,
+  int? global,
+  double? audio,
+  DateTime? stamp,
+}) => StoredBook(
+  id: 'b',
+  title: 'T',
+  author: 'A',
+  segments: _segments,
+  addedAt: DateTime.utc(2026),
+  currentSegmentIndex: segment,
+  currentPageInChapter: page,
+  currentWordIndex: word,
+  currentGlobalWordIndex: global,
+  currentAudioSeconds: audio,
+  progressUpdatedAt: stamp,
+);
+
+final _incoming = SyncBackupProgress(
+  wordIndex: 40,
+  audioSeconds: null,
+  percent: 25,
+  updatedAt: DateTime.utc(2026, 12, 3),
+);
+
+/// A with-files archive whose one book's ebook entry is [ebook] (Deflate
+/// when [deflate]), declared in the manifest with [declaredBytes].
+Future<File> _filesArchive(
+  File file, {
+  required List<int> ebook,
+  bool deflate = false,
+  int? declaredBytes,
+}) async {
+  final writer = await BackupZipWriter.create(file);
+  await writer.addBytes(
+    'library/k1/state.json',
+    utf8.encode(jsonEncode({'stateVersion': 1, 'annotations': []})),
+  );
+  await writer.addBytes('files/k1/book.epub', ebook, deflate: deflate);
+  final manifest = {
+    'format': 'echoleaf-library-backup',
+    'formatVersion': 1,
+    'createdAt': '2026-12-12T10:00:00.000Z',
+    'app': {'platform': 'linux', 'version': '0.9.0'},
+    'contents': 'data+files',
+    'settingsIncluded': false,
+    'sizes': {'dataBytes': 0, 'filesBytes': 0},
+    'books': [
+      {
+        'key': 'k1',
+        'title': 'Bomb',
+        'author': 'A',
+        'fingerprint': {'wordListSha256': 'a' * 64},
+        'ebook': {'extension': 'epub'},
+        'hasSync': false,
+        'files': {
+          'ebook': {
+            'path': 'files/k1/book.epub',
+            'bytes': declaredBytes ?? ebook.length,
+            'sha256': sha256.convert(ebook).toString(),
+          },
+        },
+      },
+    ],
+  };
+  await writer.addBytes('manifest.json', utf8.encode(jsonEncode(manifest)));
+  await writer.finish();
+  return file;
+}
+
+void main() {
+  late Directory temp;
+  setUp(() => temp = Directory.systemTemp.createTempSync('review_fixes_'));
+  tearDown(() => temp.deleteSync(recursive: true));
+
+  group('finding 2: media entries are Stored, sized and never overlap', () {
+    test('a Deflate files/* entry refuses the archive', () async {
+      final store = backupTestStore(temp);
+      addTearDown(store.dispose);
+      await store.load();
+      final zip = await _filesArchive(
+        File('${temp.path}/d.echoleaf-backup'),
+        ebook: List<int>.filled(100000, 0),
+        deflate: true,
+      );
+      await expectLater(
+        store.previewLibraryRestore(zip),
+        throwsA(isA<BackupArchiveRefused>()),
+      );
+    });
+
+    test('an entry larger than the manifest says is not extracted', () async {
+      final store = backupTestStore(temp);
+      addTearDown(store.dispose);
+      await store.load();
+      final zip = await _filesArchive(
+        File('${temp.path}/s.echoleaf-backup'),
+        ebook: List<int>.filled(5000, 7),
+        declaredBytes: 10,
+      );
+      final preview = await store.previewLibraryRestore(zip);
+      final report = await store.restoreLibraryBackup(
+        preview,
+        placesChoice: PlacesChoice.keepMine,
+      );
+      expect(report.restored, 0);
+      expect(report.notes.single.reason, 'its book file in the backup is damaged');
+      final staging = Directory(temp.path).listSync(recursive: true).where(
+        (e) => e.path.endsWith('k1.epub'),
+      );
+      expect(staging, isEmpty);
+    });
+
+    test('two entries sharing data refuse the archive', () async {
+      final zip = File('${temp.path}/o.zip');
+      final writer = await BackupZipWriter.create(zip);
+      await writer.addBytes('manifest.json', utf8.encode('{}'));
+      await writer.addBytes('files/a/book.epub', List<int>.filled(64, 1), deflate: false);
+      await writer.addBytes('files/b/book.epub', List<int>.filled(64, 1), deflate: false);
+      await writer.finish();
+      final bytes = Uint8List.fromList(zip.readAsBytesSync());
+      // Point the third central record at the second entry's local header.
+      final data = ByteData.sublistView(bytes);
+      final records = <int>[];
+      for (var i = 0; i + 4 <= bytes.length; i++) {
+        if (data.getUint32(i, Endian.little) == 0x02014b50) records.add(i);
+      }
+      final second = data.getUint32(records[1] + 42, Endian.little);
+      data.setUint32(records[2] + 42, second, Endian.little);
+      zip.writeAsBytesSync(bytes);
+      await expectLater(
+        BackupZipReader.open(zip),
+        throwsA(isA<BackupArchiveRefused>()),
+      );
+    });
+  });
+
+  group('finding 1: a place without a global index is still a place', () {
+    test('chapter 7 page 3, no global index, legacy stamp: P2, kept', () {
+      final book = _book(segment: 7, page: 3, stamp: DateTime.utc(2026, 12, 1));
+      expect(hasNoLocalPlace(book), isFalse);
+      final d = decidePlace(
+        sameWordList: true,
+        incoming: _incoming,
+        local: book,
+        choice: PlacesChoice.keepMine,
+      );
+      expect(d.outcome, PlaceOutcome.keptMine);
+      expect(d.differs, isTrue);
+    });
+
+    test('segment start but on page 2 is not the start', () {
+      final book = _book(segment: 0, page: 2, stamp: DateTime.utc(2026, 12, 1));
+      expect(hasNoLocalPlace(book), isFalse);
+    });
+
+    test('segment and word without a global index resolve through the fallback', () {
+      final book = _book(segment: 2, word: 5, stamp: DateTime.utc(2026, 12, 1));
+      expect(hasNoLocalPlace(book), isFalse);
+    });
+
+    test('the real start still counts as no place', () {
+      expect(hasNoLocalPlace(_book()), isTrue);
+      expect(hasNoLocalPlace(_book(global: 0, stamp: DateTime.utc(2026))), isTrue);
+      expect(hasNoLocalPlace(_book(global: 0, audio: 3, stamp: DateTime.utc(2026))), isFalse);
+    });
+  });
+
+  group('finding 3: kept values compare effective device values', () {
+    test('a new device that later saves every reader key keeps the kept font', () {
+      final plan = planSettingsRestore(
+        settings: {
+          'values': {'reader.font': 'newYork', 'reader.lineSpacing': 1.33},
+        },
+        prefs: const {},
+        kept: KeptSettings(),
+      );
+      // The person changes only the text size; saveReaderSettings writes
+      // every reader key, font and line spacing included, at their values.
+      final after = {
+        ...plan.writes,
+        'inkandecho.reader.size': 22.0,
+        'inkandecho.reader.font': 'literata',
+        'inkandecho.reader.lineSpacing': 1.5,
+      };
+      final export = buildSettingsExport(prefs: after, kept: plan.kept);
+      final values = export['values'] as Map;
+      expect(values['reader.font'], 'newYork');
+      expect(values['reader.lineSpacing'], 1.33);
+
+      final changed = buildSettingsExport(
+        prefs: {...after, 'inkandecho.reader.font': 'atkinson'},
+        kept: plan.kept,
+      );
+      expect((changed['values'] as Map)['reader.font'], 'atkinson');
+    });
+  });
+
+  test('finding 14: waiting entries from one backup list in a fixed order', () async {
+    final store = PendingBackupStore(Directory('${temp.path}/PendingBackup'));
+    for (final (title, hash) in [('Zed', '0' * 64), ('Mid', '9' * 64), ('Alpha', 'f' * 64)]) {
+      await store.put(
+        entry: PendingBackupEntry(
+          receivedAt: DateTime.utc(2026, 12, 12),
+          backupCreatedAt: DateTime.utc(2026, 12, 12, 10),
+          stage: PendingStage.waitingForEbook,
+          title: title,
+          fingerprint: BackupFingerprint(wordListSha256: hash),
+          placesChoice: PlacesChoice.keepMine,
+        ),
+        state: const BackupBookState(annotations: SharedAnnotationList([])),
+      );
+    }
+    expect((await store.list()).map((r) => r.entry.title), ['Alpha', 'Mid', 'Zed']);
+  });
+}

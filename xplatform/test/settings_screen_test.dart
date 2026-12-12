@@ -304,15 +304,17 @@ void main() {
         await tester.tap(find.byTooltip('Settings'));
         await tester.pumpAndSettle();
 
-        // Summaries on the five folder rows reflect pre-update & migrated values.
+        // Summaries on the six folder rows reflect pre-update & migrated values.
         final tiles = tester
             .widgetList<AppFolderTile>(find.byType(AppFolderTile))
             .toList();
         expect(tiles[0].summary, 'Dark');
         expect(tiles[1].summary, 'None · Rose');
         expect(tiles[2].summary, 'Word · Light and fast');
+        expect(tiles[3].title, 'Backup & Restore');
         expect(tiles[3].summary, isNull);
-        expect(tiles[4].summary, 'v0.2.2');
+        expect(tiles[4].summary, isNull);
+        expect(tiles[5].summary, 'v0.2.2');
 
         // Open Reading and verify controls match pre-update settings.
         await tester.tap(find.text('Reading'));
@@ -1117,7 +1119,10 @@ void main() {
         );
         expect(rootScroll.position.maxScrollExtent, 0.0);
 
-        for (final folder in SettingsFolder.values) {
+        // Backup & Restore shows only with a library (its own test).
+        for (final folder in SettingsFolder.values.where(
+          (f) => f != SettingsFolder.backupRestore,
+        )) {
           await tester.tap(find.text(folder.title));
           await tester.pumpAndSettle();
 

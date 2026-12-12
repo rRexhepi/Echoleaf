@@ -1,0 +1,125 @@
+{
+  "data-only.echoleaf-backup": {
+    "formatVersion": 1,
+    "platform": "ios",
+    "contents": "data",
+    "settingsIncluded": true,
+    "books": [
+      {
+        "title": "Fixture",
+        "wordListSha256": "bc1dce8dad34af1c2461dc3f70ac596d3fb701cb521c4184ed794f0dc7300d3c",
+        "annotations": 4,
+        "hasSync": true,
+        "syncFileSha256": "e177d8a276308dcaf1376717105fd51b7f6ed5e23b5dc5daedb67f60bcda53fe",
+        "placePercent": 33
+      },
+      {
+        "title": "Fixture Two",
+        "wordListSha256": "02fba77ed304b35dabb5d96a31a5baebdd6f16a955604072d0f45691fdd6369e",
+        "annotations": 1,
+        "hasSync": false,
+        "placePercent": 28
+      }
+    ],
+    "customColorsString": "F4EFE6:1F1A14:B05A2A/leaf/accent/gilt/futurefield",
+    "customColorsParsesAs": {
+      "page": "F4EFE6",
+      "text": "1F1A14",
+      "accent": "B05A2A",
+      "bookmarkTip": "leaf",
+      "bookmarkColor": "accent",
+      "bookmarkFinish": "gilt"
+    }
+  },
+  "with-files.echoleaf-backup": {
+    "formatVersion": 1,
+    "platform": "android",
+    "contents": "data+files",
+    "settingsIncluded": false,
+    "books": [
+      {
+        "title": "Tiny Files Book",
+        "wordListSha256": "723277fa7e03d7e3551ff46fbfa62731729c957805020b4760e11e687ece9925",
+        "ebookFileSha256": "0254df05e8f5a6550292735324fed185bb15fa4d6cebc3fbefe139ea0dfa2f6a",
+        "audioSha256": "9abfdad01fd13575f8c0b4ebbdee5cee021dedd1a734124d9dae7362d6c0740a",
+        "storedAudioSha256": "dd9165ab3909873fc83f23fb627ce58f8ad2623d8847dbfcecb8df034ac46131",
+        "annotations": 1,
+        "hasSync": false,
+        "placePercent": 17,
+        "coverFormat": "png",
+        "convertedSource": {
+          "sourceSHA256": "9abfdad01fd13575f8c0b4ebbdee5cee021dedd1a734124d9dae7362d6c0740a",
+          "convertedSHA256": "dd9165ab3909873fc83f23fb627ce58f8ad2623d8847dbfcecb8df034ac46131"
+        }
+      }
+    ],
+    "note": "wordListSha256 is what the Swift and Dart importers produce from files/<key>/book.epub (segment ids chapter-1_0 and chapter-2_0). The audio is declared as converted from tiny.ogg."
+  },
+  "edge-cases.echoleaf-backup": {
+    "formatVersion": 1,
+    "books": [
+      {
+        "title": "Edge A",
+        "annotationsRestored": 1,
+        "annotationsSkipped": 1,
+        "result": "restored"
+      },
+      {
+        "title": "Edge B",
+        "result": "skipped: state.json missing"
+      }
+    ],
+    "note": "the unknown keys in the entry, the state and the annotation item are ignored without error"
+  },
+  "newer-format.echoleaf-backup": {
+    "refusal": "This backup was made by a newer Echoleaf. Update the app to restore it."
+  },
+  "bad-format-value.echoleaf-backup": {
+    "refusal": "This is not a valid Echoleaf backup.",
+    "nothingWritten": true
+  },
+  "bad-version-zero.echoleaf-backup": {
+    "refusal": "This is not a valid Echoleaf backup.",
+    "nothingWritten": true
+  },
+  "bad-version-float.echoleaf-backup": {
+    "refusal": "This is not a valid Echoleaf backup.",
+    "nothingWritten": true
+  },
+  "no-manifest.echoleaf-backup": {
+    "refusal": "This is not a valid Echoleaf backup.",
+    "nothingWritten": true
+  },
+  "not-a-backup.echoleaf-backup": {
+    "refusal": "This is not a valid Echoleaf backup.",
+    "nothingWritten": true
+  },
+  "refused-dotdot.echoleaf-backup": {
+    "refusal": "This is not a valid Echoleaf backup.",
+    "nothingWritten": true
+  },
+  "refused-absolute.echoleaf-backup": {
+    "refusal": "This is not a valid Echoleaf backup.",
+    "nothingWritten": true
+  },
+  "refused-backslash.echoleaf-backup": {
+    "refusal": "This is not a valid Echoleaf backup.",
+    "nothingWritten": true
+  },
+  "refused-drive.echoleaf-backup": {
+    "refusal": "This is not a valid Echoleaf backup.",
+    "nothingWritten": true
+  },
+  "refused-symlink.echoleaf-backup": {
+    "refusal": "This is not a valid Echoleaf backup.",
+    "nothingWritten": true
+  },
+  "refused-duplicate-case.echoleaf-backup": {
+    "refusal": "This is not a valid Echoleaf backup.",
+    "nothingWritten": true
+  },
+  "refused-size-lie.echoleaf-backup": {
+    "refusal": "This is not a valid Echoleaf backup.",
+    "nothingWritten": true
+  }
+}

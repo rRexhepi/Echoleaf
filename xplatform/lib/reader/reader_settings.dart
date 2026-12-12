@@ -734,7 +734,10 @@ class CustomReaderThemeColors {
       accent = _parseStrictHex6(parts[2]);
       if (accent == null) return null;
     }
-    if (sections.length != 4) {
+    // Four or more sections: read 1 to 3 and ignore the rest, so a later
+    // field written by a newer build or another platform survives here
+    // (FORMAT.md section 6).
+    if (sections.length < 4) {
       return CustomReaderThemeColors(page: page, text: text, accent: accent);
     }
     return CustomReaderThemeColors(
@@ -1346,11 +1349,19 @@ Future<void> saveReaderSettings(
   SharedPreferences prefs,
   ReaderSettings settings,
 ) async {
+  // Write the custom colours only when they were edited: saving any other
+  // reader setting must not rewrite the stored string, which may carry
+  // fields this build does not know (a backup from a newer build).
   if (settings.hasSavedCustomColors && settings.customColors.canSave) {
-    await prefs.setString(
-      kReaderCustomColorsPref,
-      settings.customColors.toStorageString(),
+    final stored = CustomReaderThemeColors.tryParse(
+      _readString(prefs, kReaderCustomColorsPref),
     );
+    if (stored != settings.customColors) {
+      await prefs.setString(
+        kReaderCustomColorsPref,
+        settings.customColors.toStorageString(),
+      );
+    }
   }
   await prefs.setString(kReaderThemePref, settings.theme.name);
   await prefs.setString(kReaderFontPref, settings.font.name);
