@@ -133,8 +133,9 @@ public struct LibraryBackupManifest: Sendable {
     public static func decode(_ data: Data) throws -> Self {
         guard let object = try? JSONSerialization.jsonObject(with: data),
               let top = object as? [String: Any] else { throw LibraryBackupError.notValid }
+        // Only a whole number is newer: 2.0 is malformed (section 3).
         if let number = top["formatVersion"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-           number.doubleValue > Double(LibraryBackup.formatVersion) {
+           !CFNumberIsFloatType(number), number.doubleValue > Double(LibraryBackup.formatVersion) {
             throw LibraryBackupError.newerVersion
         }
         guard top["format"] as? String == LibraryBackup.format,
@@ -218,7 +219,8 @@ public struct LibraryBackupManifest: Sendable {
             createdAt = try values.decode(String.self, forKey: .createdAt)
             app = try? values.decodeIfPresent(App.self, forKey: .app)
             contents = try values.decode(String.self, forKey: .contents)
-            settingsIncluded = try values.decode(Bool.self, forKey: .settingsIncluded)
+            // Missing means false. Present, it must be a bool.
+            settingsIncluded = try values.decodeIfPresent(Bool.self, forKey: .settingsIncluded) ?? false
             sizes = try? values.decodeIfPresent(Sizes.self, forKey: .sizes)
             libraryName = try? values.decodeIfPresent(String.self, forKey: .libraryName)
             books = try values.decode([BookElement].self, forKey: .books)
@@ -265,12 +267,13 @@ public struct LibraryBackupManifest: Sendable {
         struct Fingerprint: Encodable {
             let wordListSha256: String
             let ebookFileSha256: String?
+            let ebookSourceSha256: String?
         }
         struct Ebook: Encodable { let `extension`: String }
         struct Audio: Encodable {
             let sha256: String
             let durationSeconds: Double
-            let originalFileName: String
+            let originalFileName: String?
             let partsSha256: [String]?
             let `extension`: String
         }
@@ -302,7 +305,10 @@ public struct LibraryBackupManifest: Sendable {
             author = book.author
             addedAt = book.addedAt.map(WireDate.string)
             lastReadAt = book.lastReadAt.map(WireDate.string)
-            fingerprint = .init(wordListSha256: book.wordListSha256, ebookFileSha256: book.ebookFileSha256)
+            fingerprint = .init(
+                wordListSha256: book.wordListSha256, ebookFileSha256: book.ebookFileSha256,
+                ebookSourceSha256: book.ebookSourceSha256
+            )
             ebook = .init(extension: book.ebookExtension)
             audio = book.audio.map {
                 .init(sha256: $0.sha256, durationSeconds: $0.durationSeconds, originalFileName: $0.originalFileName,
@@ -357,11 +363,12 @@ public struct LibraryBackupBook: Sendable, Equatable {
     public struct Audio: Sendable, Equatable {
         public var sha256: String
         public var durationSeconds: Double
-        public var originalFileName: String
+        /// Nil when the backup does not say (show `audiobook.<ext>`).
+        public var originalFileName: String?
         public var partsSha256: [String]?
         public var `extension`: String
 
-        public init(sha256: String, durationSeconds: Double, originalFileName: String, partsSha256: [String]?, extension ext: String) {
+        public init(sha256: String, durationSeconds: Double, originalFileName: String?, partsSha256: [String]?, extension ext: String) {
             self.sha256 = sha256
             self.durationSeconds = durationSeconds
             self.originalFileName = originalFileName
@@ -399,6 +406,8 @@ public struct LibraryBackupBook: Sendable, Equatable {
     public var lastReadAt: Date?
     public var wordListSha256: String
     public var ebookFileSha256: String?
+    /// The original file when the stored copy is a conversion (Flutter desktop).
+    public var ebookSourceSha256: String?
     public var ebookExtension: String
     public var audio: Audio?
     public var hasSync: Bool
@@ -436,6 +445,7 @@ public struct LibraryBackupBook: Sendable, Equatable {
     private struct Fingerprint: Decodable {
         let wordListSha256: String
         let ebookFileSha256: String?
+        let ebookSourceSha256: String?
     }
 
     private struct Ebook: Decodable { let `extension`: String }
@@ -465,12 +475,19 @@ public struct LibraryBackupBook: Sendable, Equatable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let title = (try? values.decodeIfPresent(String.self, forKey: .title)) ?? "A book"
         func malformed(_ reason: String) -> LibraryBackupSkipped { .init(title: title, reason: reason) }
-        guard let key = try? values.decode(String.self, forKey: .key), LibraryBackup.isValidKey(key) else {
+        // Section 3: key, title and author (a string, maybe empty) are required,
+        // hasSync is a bool when present.
+        guard let key = try? values.decode(String.self, forKey: .key), LibraryBackup.isValidKey(key),
+              (try? values.decode(String.self, forKey: .title)) != nil,
+              let author = try? values.decode(String.self, forKey: .author),
+              (try? values.decodeIfPresent(Bool.self, forKey: .hasSync)) != nil || !values.contains(.hasSync)
+                || (try? values.decodeNil(forKey: .hasSync)) == true else {
             throw malformed("its entry in the backup is damaged")
         }
         guard let fingerprint = try? values.decode(Fingerprint.self, forKey: .fingerprint),
               LibraryBackup.isSHA256(fingerprint.wordListSha256),
-              fingerprint.ebookFileSha256.map(LibraryBackup.isSHA256) != false else {
+              fingerprint.ebookFileSha256.map(LibraryBackup.isSHA256) != false,
+              fingerprint.ebookSourceSha256.map(LibraryBackup.isSHA256) != false else {
             throw malformed("its fingerprint in the backup is damaged")
         }
         guard let ebook = try? values.decode(Ebook.self, forKey: .ebook),
@@ -486,7 +503,7 @@ public struct LibraryBackupBook: Sendable, Equatable {
                 throw malformed("its audiobook details in the backup are damaged")
             }
             audio = Audio(
-                sha256: wire.sha256, durationSeconds: duration, originalFileName: wire.originalFileName ?? "",
+                sha256: wire.sha256, durationSeconds: duration, originalFileName: wire.originalFileName,
                 partsSha256: wire.partsSha256, extension: wire.extension
             )
         } else if (try? values.decodeNil(forKey: .audio)) == false {
@@ -500,10 +517,11 @@ public struct LibraryBackupBook: Sendable, Equatable {
         var files: Files?
         if let wire = try? values.decodeIfPresent(FilesWire.self, forKey: .files) {
             func reference(_ file: FileWire, expected: String) throws -> FileReference {
-                guard file.path == expected, let sha = file.sha256, LibraryBackup.isSHA256(sha) else {
+                guard file.path == expected, let sha = file.sha256, LibraryBackup.isSHA256(sha),
+                      let bytes = file.bytes, bytes >= 0 else {
                     throw malformed("its files in the backup are damaged")
                 }
-                return FileReference(path: file.path, bytes: max(0, file.bytes ?? 0), sha256: sha)
+                return FileReference(path: file.path, bytes: bytes, sha256: sha)
             }
             let ebookRef = try wire.ebook.map {
                 try reference($0, expected: LibraryBackup.ebookPath(key, extension: ebook.extension))
@@ -517,10 +535,12 @@ public struct LibraryBackupBook: Sendable, Equatable {
                 audioRefs = [try reference(parts[0], expected: LibraryBackup.audioPath(key, extension: audio.extension))]
             }
             files = Files(ebook: ebookRef, audio: audioRefs)
+        } else if (try? values.decodeNil(forKey: .files)) == false {
+            throw malformed("its files in the backup are damaged")
         }
         self.init(
             key: key, title: title,
-            author: (try? values.decodeIfPresent(String.self, forKey: .author)) ?? "",
+            author: author,
             addedAt: (try? values.decodeIfPresent(String.self, forKey: .addedAt)).flatMap(WireDate.parse),
             lastReadAt: (try? values.decodeIfPresent(String.self, forKey: .lastReadAt)).flatMap(WireDate.parse),
             wordListSha256: fingerprint.wordListSha256, ebookFileSha256: fingerprint.ebookFileSha256,
@@ -528,6 +548,7 @@ public struct LibraryBackupBook: Sendable, Equatable {
             hasSync: (try? values.decodeIfPresent(Bool.self, forKey: .hasSync)) ?? false,
             coverExtension: coverExtension, files: files
         )
+        ebookSourceSha256 = fingerprint.ebookSourceSha256
     }
 }
 

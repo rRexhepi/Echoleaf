@@ -644,7 +644,8 @@ struct LibraryBackupService {
         try await offMain { try reader.value.extractAudio(of: book, to: file) }
         try await ImportService(modelContext: modelContext).attachAudiobook([file], to: local) { _ in }
         if let stored = local.resolvedAudiobookURL {
-            let name = audio.originalFileName.isEmpty ? nil : audio.originalFileName
+            // A backup that does not name the file shows it as audiobook.<ext> (section 3).
+            let name = audio.originalFileName.flatMap { $0.isEmpty ? nil : $0 } ?? "audiobook.\(audio.extension)"
             try await offMain { LibraryBackupApply.writeAudioSidecars(state, originalName: name, beside: stored) }
         }
     }
