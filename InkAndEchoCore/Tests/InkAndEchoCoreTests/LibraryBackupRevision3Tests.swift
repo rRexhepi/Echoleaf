@@ -1,0 +1,163 @@
+import Foundation
+import Testing
+@testable import InkAndEchoCore
+
+/// FORMAT revision 3: the validation block of section 3, the limits and
+/// media rules of section 9, and the settings rule for own-family keys.
+@Suite("Library backup format revision 3")
+struct LibraryBackupRevision3Tests {
+    private func open(_ items: [ZipBytes.Item]) throws -> LibraryBackupReader {
+        let directory = try LibraryBackupFixtures.temporaryDirectory()
+        let url = directory.appendingPathComponent("case.echoleaf-backup")
+        try ZipBytes.make(items).write(to: url)
+        return try LibraryBackupReader(url: url)
+    }
+
+    private func refuses(_ items: [ZipBytes.Item]) -> Bool {
+        do {
+            _ = try open(items)
+            return false
+        } catch {
+            return error as? LibraryBackupError == .notValid
+        }
+    }
+
+    private func manifest(_ fields: String, books: String = "[]") throws -> LibraryBackupManifest {
+        try LibraryBackupManifest.decode(Data("""
+        {"format":"echoleaf-library-backup",\(fields)"createdAt":"2026-12-12T10:00:00.000Z","contents":"data","books":\(books)}
+        """.utf8))
+    }
+
+    // MARK: - Section 3 validation
+
+    @Test func manifestRules() throws {
+        let plain = try manifest(#""formatVersion":1,"#)
+        #expect(plain.platform == "", "app is optional")
+        #expect(plain.settingsIncluded == false, "settingsIncluded missing means false")
+        #expect(throws: LibraryBackupError.notValid) { try manifest(#""formatVersion":2.0,"#) }
+        #expect(throws: LibraryBackupError.notValid) { try manifest(#""formatVersion":1.5,"#) }
+        #expect(throws: LibraryBackupError.newerVersion) { try manifest(#""formatVersion":2,"#) }
+        #expect(throws: LibraryBackupError.notValid) {
+            try LibraryBackupManifest.decode(Data(#"{"format":"echoleaf-library-backup","formatVersion":1,"createdAt":"2026-12-12T10:00:00.000Z","contents":"data","books":{}}"#.utf8))
+        }
+    }
+
+    @Test func bookEntryRules() throws {
+        let h = ZipBytes.hashA
+        func one(_ body: String) throws -> LibraryBackupManifest {
+            try manifest(#""formatVersion":1,"#, books: "[\(body)]")
+        }
+        let base = #""key":"k","fingerprint":{"wordListSha256":"\#(h)"},"ebook":{"extension":"epub"}"#
+        #expect(try one("{\(base),\"author\":\"A\"}").malformedBooks.count == 1, "title is required")
+        #expect(try one("{\(base),\"title\":\"T\"}").malformedBooks.count == 1, "author is required")
+        #expect(try one("{\(base),\"title\":\"T\",\"author\":7}").malformedBooks.count == 1, "author must be a string")
+        let empty = try one("{\(base),\"title\":\"T\",\"author\":\"\"}")
+        #expect(empty.books.first?.author == "", "author may be empty")
+        #expect(empty.books.first?.hasSync == false, "hasSync defaults to false")
+        #expect(try one("{\(base),\"title\":\"T\",\"author\":\"A\",\"hasSync\":\"yes\"}").malformedBooks.count == 1)
+        let audio = #""audio":{"sha256":"\#(h)","durationSeconds":1,"extension":"m4b"}"#
+        let noName = try one("{\(base),\"title\":\"T\",\"author\":\"A\",\(audio)}")
+        #expect(noName.books.first?.audio != nil)
+        #expect(noName.books.first?.audio?.originalFileName == nil, "missing means absent")
+        let files = #""files":{"ebook":{"path":"files/k/book.epub","sha256":"\#(h)"}}"#
+        let filesBook = try LibraryBackupManifest.decode(Data("""
+        {"format":"echoleaf-library-backup","formatVersion":1,"createdAt":"2026-12-12T10:00:00.000Z",
+         "contents":"data+files","books":[{\(base),"title":"T","author":"A",\(files)}]}
+        """.utf8))
+        #expect(filesBook.malformedBooks.count == 1, "files bytes are required")
+    }
+
+    @Test func aFlutterSourceHashIsReadAndWritten() throws {
+        let h = ZipBytes.hashA
+        let b = String(repeating: "b", count: 64)
+        let m = try manifest(#""formatVersion":1,"#, books: #"[{"key":"k","title":"T","author":"A","fingerprint":{"wordListSha256":"\#(h)","ebookFileSha256":"\#(h)","ebookSourceSha256":"\#(b)"},"ebook":{"extension":"epub"}}]"#)
+        #expect(m.books.first?.ebookSourceSha256 == b)
+        let again = try LibraryBackupManifest.decode(m.encoded())
+        #expect(again.books.first?.ebookSourceSha256 == b)
+    }
+
+    // MARK: - Section 9 limits, with synthetic central-directory sizes
+
+    @Test func onlyManifestSettingsAndStatesCountTowardTheTotal() throws {
+        let mib: UInt32 = 1 << 20
+        let keys = ["a", "b", "c"]
+        let m = ZipBytes.item("manifest.json", String(decoding: ZipBytes.manifest(books: keys.map { ZipBytes.book($0) }), as: UTF8.self))
+        // Sync files, covers and unknown entries of any declared size are not totalled.
+        let large = [
+            ZipBytes.item("library/a/sync.inkecho-sync.json", stated: 600 * mib),
+            ZipBytes.item("library/b/sync.inkecho-sync.json", stated: 600 * mib),
+            ZipBytes.item("library/c/cover.jpg", stated: 600 * mib),
+            ZipBytes.item("notes/huge.bin", stated: 900 * mib),
+        ]
+        #expect(!refuses([m] + large))
+        let twoStates = (0..<2).map { ZipBytes.item("library/\(keys[$0])/state.json", stated: 120 * mib) }
+        #expect(!refuses([m] + twoStates))
+        let threeStates = keys.map { ZipBytes.item("library/\($0)/state.json", stated: 90 * mib) }
+        #expect(refuses([m] + threeStates), "270 MiB of state.json is over 256 MiB")
+    }
+
+    @Test func twentyEntriesPerBookAndFiveThousandBooks() throws {
+        let m = ZipBytes.item("manifest.json", String(decoding: ZipBytes.manifest(books: [ZipBytes.book("a")]), as: UTF8.self))
+        let twenty = (0..<20).map { ZipBytes.item("library/a/extra-\($0).json") }
+        #expect(!refuses([m] + twenty))
+        #expect(refuses([m] + twenty + [ZipBytes.item("files/a/extra.bin")]), "21 entries of one book")
+        // Entries under a key that is not in the manifest are unknown entries.
+        #expect(!refuses([m] + (0..<30).map { ZipBytes.item("library/zz/extra-\($0).json") }))
+
+        let books = (0..<LibraryBackup.Limits.books).map { ZipBytes.book("k\($0)") }
+        let full = try LibraryBackupManifest.decode(ZipBytes.manifest(books: books))
+        #expect(full.books.count == LibraryBackup.Limits.books)
+        #expect(throws: LibraryBackupError.notValid) {
+            try LibraryBackupManifest.decode(ZipBytes.manifest(books: books + [ZipBytes.book("one-more")]))
+        }
+    }
+
+    @Test func mediaMustBeStoredAtTheirStatedSizeAndNotOverlap() throws {
+        let h = ZipBytes.hashA
+        let ebook = "EPUBDATA"
+        let files = #","files":{"ebook":{"path":"files/a/book.epub","bytes":\#(ebook.utf8.count),"sha256":"\#(h)"}}"#
+        let m = ZipBytes.item("manifest.json", String(decoding: ZipBytes.manifest(books: [ZipBytes.book("a", extra: files)], contents: "data+files"), as: UTF8.self))
+        let state = ZipBytes.item("library/a/state.json", #"{"stateVersion":1}"#)
+        #expect(!refuses([m, state, ZipBytes.item("files/a/book.epub", ebook)]))
+        #expect(refuses([m, state, ZipBytes.item("files/a/book.epub", ebook, method: 8)]), "a Deflated files/ entry")
+        #expect(refuses([m, state, ZipBytes.item("files/x/other.bin", "x", method: 8)]), "any Deflated files/ entry")
+        #expect(refuses([m, state, ZipBytes.item("files/a/book.epub", ebook, stated: 7)]), "size differs from bytes")
+        var overlap = ZipBytes.item("notes/also-state.json", #"{"stateVersion":1}"#)
+        overlap.sharesHeaderOf = 1
+        #expect(refuses([m, state, ZipBytes.item("files/a/book.epub", ebook), overlap]), "two entries share data")
+    }
+
+    // MARK: - hasSync clarification
+
+    @Test func hasSyncWithTheSyncMissingOrForAnotherRecording() throws {
+        let sync = try Data(contentsOf: #require(Bundle.module.url(
+            forResource: "sync-backup.inkecho-sync", withExtension: "json", subdirectory: "Resources"
+        )))
+        let audio = #","audio":{"sha256":"\#(ZipBytes.hashA)","durationSeconds":1,"extension":"m4b"},"hasSync":true"#
+        let m = ZipBytes.item("manifest.json", String(decoding: ZipBytes.manifest(books: [ZipBytes.book("a", extra: audio)]), as: UTF8.self))
+        let state = ZipBytes.item("library/a/state.json", #"{"stateVersion":1}"#)
+        let missing = try open([m, state])
+        #expect(throws: LibraryBackupSkipped(title: "Book a", reason: LibraryBackupReader.Reason.syncMissing)) {
+            try missing.sync(for: missing.manifest.books[0])
+        }
+        let other = try open([m, state, ZipBytes.Item(name: Array("library/a/sync.inkecho-sync.json".utf8), data: sync)])
+        #expect(throws: LibraryBackupSkipped(title: "Book a", reason: LibraryBackupReader.Reason.syncAudioDiffers)) {
+            try other.sync(for: other.manifest.books[0])
+        }
+        #expect(try other.state(for: other.manifest.books[0]).annotations.isEmpty, "the book itself still restores")
+    }
+
+    // MARK: - Settings (section 6)
+
+    @Test func anOwnFamilyKeyWithAValueThisBuildCannotUseIsKept() {
+        let name = "rev3-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { UserDefaults().removePersistentDomain(forName: name) }
+        let file = LibraryBackupSettingsFile(platform: ["apple": ["inkandecho.librarySort": .string("author"), "inkandecho.backgroundAudio": .bool(true)]])
+        LibraryBackupSettings.apply(file, to: defaults) { _ in true }
+        #expect(defaults.object(forKey: "inkandecho.librarySort") == nil)
+        #expect(defaults.bool(forKey: "inkandecho.backgroundAudio"))
+        let export = LibraryBackupSettings.export(from: defaults) { _ in true }
+        #expect(export.platform["apple"]?["inkandecho.librarySort"] == .string("author"))
+    }
+}

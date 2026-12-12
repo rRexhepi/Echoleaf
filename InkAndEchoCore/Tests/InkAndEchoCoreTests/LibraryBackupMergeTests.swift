@@ -87,7 +87,7 @@ struct LibraryBackupMergeTests {
 
     @Test func annotationVectors() throws {
         let vectors = try #require(cases["annotations"] as? [[String: Any]])
-        #expect(vectors.count == 8)
+        #expect(vectors.count == 9)
         for vector in vectors {
             let id = vector["id"] as? String ?? "?"
             let local = try (vector["local"] as? [[String: Any]] ?? []).map(annotation)
@@ -158,15 +158,18 @@ struct LibraryBackupMergeTests {
 
     @Test func matchingVectors() async throws {
         let vectors = try #require(cases["matching"] as? [[String: Any]])
+        #expect(vectors.count == 9)
         for vector in vectors {
             let id = vector["id"] as? String ?? "?"
-            let backupJSON = try #require(vector["backup"] as? [String: Any])
-            let backup = LibraryBackupBook(
-                key: "k", title: backupJSON["title"] as? String ?? "", author: backupJSON["author"] as? String ?? "",
-                addedAt: nil, lastReadAt: nil, wordListSha256: backupJSON["wordList"] as? String ?? "",
-                ebookFileSha256: backupJSON["ebookFileSha256"] as? String, ebookExtension: "epub", audio: nil,
-                hasSync: false, coverExtension: nil
-            )
+            let backupJSONs = try #require((vector["backupBooks"] as? [[String: Any]]) ?? (vector["backup"] as? [String: Any]).map { [$0] })
+            let backups = backupJSONs.enumerated().map { index, json in
+                LibraryBackupBook(
+                    key: "k\(index)", title: json["title"] as? String ?? "", author: json["author"] as? String ?? "",
+                    addedAt: nil, lastReadAt: nil, wordListSha256: json["wordList"] as? String ?? "",
+                    ebookFileSha256: json["ebookFileSha256"] as? String, ebookExtension: "epub", audio: nil,
+                    hasSync: false, coverExtension: nil
+                )
+            }
             let localJSON = try #require(vector["local"] as? [[String: Any]])
             var wordLists: [String: String] = [:]
             let local = localJSON.enumerated().map { index, json in
@@ -175,26 +178,29 @@ struct LibraryBackupMergeTests {
                 return LibraryBackupMerge.LocalBook(
                     id: localID, title: json["title"] as? String ?? "", author: json["author"] as? String ?? "",
                     ebookFileSha256: json["ebookFileSha256"] as? String,
+                    ebookSourceSha256: json["ebookSourceSha256"] as? String,
                     lastRead: (json["lastRead"] as? String).flatMap(WireDate.parse),
                     addedAt: (json["addedAt"] as? String).flatMap(WireDate.parse) ?? .distantPast
                 )
             }
             var parsed: [String] = []
-            let matches = try await LibraryBackupMerge.match([backup], local: local) { book in
+            let matches = try await LibraryBackupMerge.match(backups, local: local) { book in
                 parsed.append(book.id)
                 return wordLists[book.id]
             }
             let want = vector["expect"] as? String ?? ""
-            switch want {
-            case "no match":
-                #expect(matches["k"] == nil, "\(id)")
-            case "y":
-                #expect(matches["k"] == "y", "\(id)")
-            default:
-                #expect(matches["k"] == local.first?.id, "\(id)")
+            if want == "no match" {
+                #expect(matches.isEmpty, "\(id)")
+            } else if want.hasPrefix("both merge into ") {
+                let target = String(want.dropFirst("both merge into ".count).prefix { $0 != " " })
+                #expect(backups.map { matches[$0.key] } == backups.map { _ in target }, "\(id)")
+            } else if local.contains(where: { $0.id == want }) {
+                #expect(matches["k0"] == want, "\(id)")
+            } else {
+                #expect(matches["k0"] == local.first?.id, "\(id)")
                 if want.contains("place and sync skipped") {
-                    let sameWordList = wordLists[local[0].id] == backup.wordListSha256
-                    #expect(!sameWordList)
+                    let sameWordList = wordLists[local[0].id] == backups[0].wordListSha256
+                    #expect(!sameWordList, "\(id)")
                     let place = SyncBackup.Progress(wordIndex: 4, audioSeconds: nil, percent: 4, updatedAt: .now)
                     #expect(LibraryBackupMerge.placeDecision(sameWordList: sameWordList, local: nil, incoming: place, wordCount: 100) == .skip)
                 }
@@ -202,7 +208,7 @@ struct LibraryBackupMergeTests {
             // A book is parsed only after the title and author prefilter.
             for localID in parsed {
                 let book = try #require(local.first { $0.id == localID })
-                #expect(LibraryBackupMerge.normalized(book.title) == LibraryBackupMerge.normalized(backup.title), "\(id)")
+                #expect(backups.contains { LibraryBackupMerge.normalized(book.title) == LibraryBackupMerge.normalized($0.title) }, "\(id)")
             }
         }
     }
