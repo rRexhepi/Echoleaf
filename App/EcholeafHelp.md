@@ -55,8 +55,12 @@ When you import an ebook on its own, Echoleaf asks once "Add the audiobook for t
 You can also open the book and choose Attach… where it says "No audiobook attached".
 [macOS] Or choose File › Attach Audiobook….
 Read-along then needs a one-time sync of the audio to the text.
-[apple] Echoleaf offers to start it when you attach the audiobook: choose Start syncing. You can also start it from the ⋯ menu with Align audio. Keep Echoleaf open while it runs.
+[apple] Echoleaf offers to start it when you attach the audiobook: choose Start syncing. You can also start it from the ⋯ menu with Align audio.
+[iOS][iPadOS] On iOS and iPadOS 26 or later, it can keep going when you leave Echoleaf, with its progress shown by the system. On earlier versions it pauses soon after you leave. If it pauses or is stopped, it continues from its last saved point when you open Echoleaf again.
+[macOS] Keep Echoleaf open while it runs. If you quit, it continues from its last saved point when you open Echoleaf again.
 [flutter] Choose Align in the audio controls to start it.
+[Android] If you allow its notification, it keeps going when you leave Echoleaf and shows its progress there. Without the notification, keep Echoleaf open while it runs.
+[desktop] Keep Echoleaf open while it runs.
 If a sync needs to download a speech model, Echoleaf tells you its size and asks first. <!-- C8 -->
 When the sync is done and Read-along is set to Word or Sentence, the words are highlighted as they are read, and the page follows the narration.
 [apple] The Read-along button in the audio controls switches between Word, Sentence and Off.

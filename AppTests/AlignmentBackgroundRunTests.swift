@@ -124,6 +124,24 @@ final class AlignmentBackgroundRunTests: XCTestCase {
         #endif
     }
 
+    /// The sync question names what this platform's run does on leaving:
+    /// the Mac keeps running while open, iOS 26 hands off to the system,
+    /// earlier iOS pauses when the short assertion ends.
+    func testTheSyncQuestionMatchesThisPlatformsBackgroundRun() {
+        #if targetEnvironment(macCatalyst)
+        XCTAssertEqual(AlignmentBackgroundRun.behavior, .runsWhileOpen)
+        XCTAssertNil(AlignmentBackgroundRun.systemScheduler())
+        #else
+        if #available(iOS 26.0, *) {
+            XCTAssertEqual(AlignmentBackgroundRun.behavior, .continuesWithSystemProgress)
+            XCTAssertNotNil(AlignmentBackgroundRun.systemScheduler())
+        } else {
+            XCTAssertEqual(AlignmentBackgroundRun.behavior, .pausesSoonAfterLeaving)
+            XCTAssertNil(AlignmentBackgroundRun.systemScheduler())
+        }
+        #endif
+    }
+
     func testWithoutAContinuedTaskTheAssertionPausesTheJob() {
         let scheduler = FakeAlignmentScheduler()
         var expiries = 0

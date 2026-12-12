@@ -3198,7 +3198,8 @@ struct ReaderView: View {
             checkingAlignmentModel = false
             guard readerIsVisible, !alignment.isRunning, alignmentPrompt == nil else { return }
             alignmentPrompt = AlignmentConsent.afterAttach(
-                choice: choice, needsDownload: needsDownload, estimateMinutes: choice == .normal ? minutes : nil
+                choice: choice, needsDownload: needsDownload, estimateMinutes: choice == .normal ? minutes : nil,
+                background: AlignmentBackgroundRun.behavior
             )
         }
     }

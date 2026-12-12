@@ -36,14 +36,14 @@ public struct AlignmentConsent: Equatable, Sendable {
     /// Right after audio attaches. This question already asks for consent,
     /// so it carries the download size instead of asking twice.
     public static func afterAttach(
-        choice: AlignmentChoice, needsDownload: Bool, estimateMinutes: Int?
+        choice: AlignmentChoice, needsDownload: Bool, estimateMinutes: Int?, background: AlignmentBackgroundBehavior
     ) -> AlignmentConsent {
         let estimate = estimateMinutes.map { " Allow about \($0) min for this audiobook." } ?? ""
         let download = needsDownload ? " \(downloadSentence(for: choice))" : ""
         return AlignmentConsent(
             choice: choice, allowOtherTranscriptModels: true,
             title: "Sync the narration to the text?",
-            message: "Read-along needs a one-time sync.\(estimate) Keep the app open while it runs.\(download)",
+            message: "Read-along needs a one-time sync.\(estimate) \(background.sentence)\(download)",
             confirmTitle: "Start syncing", cancelTitle: "Later"
         )
     }
@@ -51,6 +51,28 @@ public struct AlignmentConsent: Equatable, Sendable {
     public static func downloadSentence(for choice: AlignmentChoice) -> String {
         let size = choice.modelDownloadSize.trimmingCharacters(in: CharacterSet(charactersIn: "~"))
         return "Echoleaf downloads the \(choice.modelDisplayName) speech model once, about \(size)."
+    }
+}
+
+/// What a running alignment does once the person leaves the app, as the
+/// platform allows (App/AlignmentBackgroundRun.swift).
+public enum AlignmentBackgroundBehavior: Sendable {
+    /// iOS 26 and later: a continued-processing task the system shows with
+    /// progress. The system may still end it, or never start a queued one.
+    case continuesWithSystemProgress
+    /// iOS 17 to 25: only a short background assertion, then the job pauses
+    /// and resumes when the app is active again.
+    case pausesSoonAfterLeaving
+    /// Mac Catalyst: the process keeps running while the app is open, and
+    /// quitting stops it until the next launch.
+    case runsWhileOpen
+
+    public var sentence: String {
+        switch self {
+        case .continuesWithSystemProgress: "It can keep going if you leave Echoleaf, with its progress shown by the system."
+        case .pausesSoonAfterLeaving: "It pauses soon after you leave Echoleaf and continues when you come back."
+        case .runsWhileOpen: "Keep Echoleaf open while it runs."
+        }
     }
 }
 

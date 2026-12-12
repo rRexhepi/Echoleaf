@@ -31,6 +31,48 @@ final class EcholeafHelpTests: XCTestCase {
         XCTAssertTrue(mac.contains(bookmarkShortcut))
     }
 
+    /// The sync and sleep timer lines say what each platform's code does:
+    /// AlignmentBackgroundRun for leaving the app, ReaderSleepTimerActions
+    /// for the presets.
+    func testSyncAndSleepTimerLinesMatchEachPlatform() throws {
+        let source = try XCTUnwrap(EcholeafHelpContent.source)
+        let phone = EcholeafHelpContent.blocks(from: source, for: .iOS)
+        let pad = EcholeafHelpContent.blocks(from: source, for: .iPadOS)
+        let mac = EcholeafHelpContent.blocks(from: source, for: .macOS)
+        let leaveTouch = EcholeafHelpContent.Block.paragraph(
+            "On iOS and iPadOS 26 or later, it can keep going when you leave Echoleaf, with its progress shown by the system. "
+                + "On earlier versions it pauses soon after you leave. "
+                + "If it pauses or is stopped, it continues from its last saved point when you open Echoleaf again."
+        )
+        let leaveMac = EcholeafHelpContent.Block.paragraph(
+            "Keep Echoleaf open while it runs. If you quit, it continues from its last saved point when you open Echoleaf again."
+        )
+        let sleep = EcholeafHelpContent.Block.paragraph(
+            "The sleep timer pauses the audiobook after 15, 30, 45 or 60 minutes. "
+                + "It can also stop at the end of the chapter, when the end of the current chapter is known and still ahead."
+        )
+        let macSleep = EcholeafHelpContent.Block.paragraph(
+            "You can also set it with Playback › Sleep Timer…, which offers the same choices."
+        )
+        for page in [phone, pad] {
+            XCTAssertTrue(page.contains(leaveTouch))
+            XCTAssertFalse(page.contains(leaveMac))
+            XCTAssertFalse(page.contains(macSleep))
+        }
+        XCTAssertTrue(mac.contains(leaveMac))
+        XCTAssertFalse(mac.contains(leaveTouch))
+        XCTAssertTrue(mac.contains(macSleep))
+        for page in [phone, pad, mac] {
+            XCTAssertTrue(page.contains(sleep))
+            let text = page.map { block -> String in
+                switch block {
+                case let .heading(_, text), let .paragraph(text), let .bullet(text): text
+                }
+            }
+            XCTAssertTrue(text.filter { $0.contains("5, 15") || $0.contains("Android") || $0.contains("notification") }.isEmpty)
+        }
+    }
+
     func testFilteringRemovesHiddenSubtreesAndEmptyHeadings() {
         let source = """
             # Help
