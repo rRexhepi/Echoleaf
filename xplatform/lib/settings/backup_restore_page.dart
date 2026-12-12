@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -25,6 +26,23 @@ typedef BackupFilePicker =
       required List<String> allowedExtensions,
     });
 
+/// Restores settings.json; the same shape as `restoreBackupSettings`.
+typedef BackupSettingsRestorer =
+    Future<Object?> Function(
+      SharedPreferences prefs,
+      Object? settings, {
+      LibraryStore? store,
+    });
+
+/// Android's file picker copies a picked file into the app cache and keeps
+/// it until asked; a backup can be gigabytes.
+Future<void> _clearPickedCopies() async {
+  if (!Platform.isAndroid) return;
+  try {
+    await FilePicker.platform.clearTemporaryFiles();
+  } catch (_) {}
+}
+
 /// Settings > Backup & Restore (brief 41): Back Up Library…, Restore from
 /// Backup…, the last backup's date, and the books waiting for their files.
 class BackupRestoreFolder extends StatefulWidget {
@@ -34,12 +52,16 @@ class BackupRestoreFolder extends StatefulWidget {
     this.exporter,
     this.picker,
     this.appVersion,
+    this.clearPickedFiles,
+    this.restoreSettings,
   });
 
   final LibraryStore store;
   final AppFileExporter? exporter;
   final BackupFilePicker? picker;
   final Future<String> Function()? appVersion;
+  final Future<void> Function()? clearPickedFiles;
+  final BackupSettingsRestorer? restoreSettings;
 
   @override
   State<BackupRestoreFolder> createState() => _BackupRestoreFolderState();
@@ -292,80 +314,105 @@ class _BackupRestoreFolderState extends State<BackupRestoreFolder> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final pick = widget.picker ?? pickAppFile;
-      final File? file;
-      try {
-        file = await pick(
-          dialogTitle: 'Restore from Backup',
-          allowedExtensions: const [BackupFormat.fileExtension],
-        );
-      } catch (_) {
-        if (mounted) {
-          await _message('Restore', 'The backup file could not be opened.');
-        }
-        return;
-      }
-      if (file == null || !mounted) return;
-      final reading = ValueNotifier<LibraryBackupProgress>(
-        const LibraryBackupProgress('Reading the backup'),
-      );
-      final readingDialog = _showProgress(title: 'Restore', progress: reading);
-      LibraryRestorePreview preview;
-      try {
-        preview = await widget.store.previewLibraryRestore(file);
-      } on BackupArchiveRefused catch (error) {
-        _closeProgress(readingDialog);
-        reading.dispose();
-        if (mounted) await _message('Cannot restore', error.message);
-        return;
-      } catch (_) {
-        _closeProgress(readingDialog);
-        reading.dispose();
-        if (mounted) await _message('Cannot restore', BackupMessages.notValid);
-        return;
-      }
-      _closeProgress(readingDialog);
-      reading.dispose();
-      if (!mounted) return;
-      final choice = await _askRestore(preview);
-      if (choice == null || !mounted) return;
-      final progress = ValueNotifier<LibraryBackupProgress>(
-        const LibraryBackupProgress('Restoring'),
-      );
-      final dialog = _showProgress(title: 'Restoring', progress: progress);
-      LibraryRestoreReport report;
-      try {
-        report = await widget.store.restoreLibraryBackup(
-          preview,
-          placesChoice: choice.places,
-          onProgress: (p) => progress.value = p,
-        );
-        if (choice.settings) {
-          final settings = await widget.store.readBackupSettings(preview);
-          if (settings != null) {
-            await restoreBackupSettings(
-              await SharedPreferences.getInstance(),
-              settings,
-              store: widget.store,
-            );
-            report.settingsRestored = true;
-          }
-        }
-      } on LibraryBackupFailure catch (error) {
-        _closeProgress(dialog);
-        progress.dispose();
-        if (mounted) await _message('Cannot restore', error.message);
-        return;
-      } finally {
-        _closeProgress(dialog);
-      }
-      progress.dispose();
-      await _refresh();
-      if (!mounted) return;
-      await _message('Restore finished', _summary(report, preview));
+      await _restoreFlow();
     } finally {
+      // The picked copy (Android keeps one in the cache) is not needed
+      // once the restore is over, whatever happened.
+      await (widget.clearPickedFiles ?? _clearPickedCopies)();
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _restoreFlow() async {
+    final pick = widget.picker ?? pickAppFile;
+    final File? file;
+    try {
+      file = await pick(
+        dialogTitle: 'Restore from Backup',
+        allowedExtensions: const [BackupFormat.fileExtension],
+      );
+    } catch (error) {
+      if (mounted) {
+        await _message(
+          'Restore',
+          isOutOfSpace(error)
+              ? 'There is not enough free space to open this backup.'
+              : 'The backup file could not be opened.',
+        );
+      }
+      return;
+    }
+    if (file == null || !mounted) return;
+    final reading = ValueNotifier<LibraryBackupProgress>(
+      const LibraryBackupProgress('Reading the backup'),
+    );
+    final readingDialog = _showProgress(title: 'Restore', progress: reading);
+    LibraryRestorePreview preview;
+    try {
+      preview = await widget.store.previewLibraryRestore(file);
+    } on BackupArchiveRefused catch (error) {
+      _closeProgress(readingDialog);
+      reading.dispose();
+      if (mounted) await _message('Cannot restore', error.message);
+      return;
+    } catch (_) {
+      _closeProgress(readingDialog);
+      reading.dispose();
+      if (mounted) await _message('Cannot restore', BackupMessages.notValid);
+      return;
+    }
+    _closeProgress(readingDialog);
+    reading.dispose();
+    if (!mounted) return;
+    final choice = await _askRestore(preview);
+    if (choice == null || !mounted) return;
+    final progress = ValueNotifier<LibraryBackupProgress>(
+      const LibraryBackupProgress('Restoring'),
+    );
+    final dialog = _showProgress(title: 'Restoring', progress: progress);
+    LibraryRestoreReport report;
+    try {
+      report = await widget.store.restoreLibraryBackup(
+        preview,
+        placesChoice: choice.places,
+        onProgress: (p) => progress.value = p,
+      );
+    } catch (error) {
+      _closeProgress(dialog);
+      progress.dispose();
+      if (mounted) {
+        await _message(
+          'Cannot restore',
+          error is LibraryBackupFailure
+              ? error.message
+              : 'The backup could not be restored.',
+        );
+      }
+      return;
+    }
+    if (choice.settings) {
+      // Its own step: a settings failure leaves the books restored and is
+      // said in the summary.
+      try {
+        final settings = await widget.store.readBackupSettings(preview);
+        if (settings != null) {
+          await (widget.restoreSettings ?? restoreBackupSettings)(
+            await SharedPreferences.getInstance(),
+            settings,
+            store: widget.store,
+          );
+          report.settingsRestored = true;
+        }
+      } catch (error) {
+        debugPrint('library restore: settings not restored: $error');
+        report.settingsRestored = false;
+      }
+    }
+    _closeProgress(dialog);
+    progress.dispose();
+    await _refresh();
+    if (!mounted) return;
+    await _message('Restore finished', _summary(report, preview));
   }
 
   static String _books(int n) => n == 1 ? '1 book' : '$n books';
