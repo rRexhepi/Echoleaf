@@ -137,17 +137,25 @@ public enum LibraryBackupMerge {
         public let title: String
         public let author: String
         public let ebookFileSha256: String?
+        /// The file the user picked, when the stored copy is a conversion.
+        public let ebookSourceSha256: String?
         public let lastRead: Date?
         public let addedAt: Date
 
-        public init(id: String, title: String, author: String, ebookFileSha256: String?, lastRead: Date?, addedAt: Date) {
+        public init(
+            id: String, title: String, author: String, ebookFileSha256: String?, ebookSourceSha256: String? = nil,
+            lastRead: Date?, addedAt: Date
+        ) {
             self.id = id
             self.title = title
             self.author = author
             self.ebookFileSha256 = ebookFileSha256
+            self.ebookSourceSha256 = ebookSourceSha256
             self.lastRead = lastRead
             self.addedAt = addedAt
         }
+
+        var fileHashes: Set<String> { Set([ebookFileSha256, ebookSourceSha256].compactMap { $0 }) }
     }
 
     public static func normalized(_ text: String) -> String {
@@ -167,10 +175,10 @@ public enum LibraryBackupMerge {
         var result: [String: String] = [:]
         for (index, book) in backup.enumerated() {
             try Task.checkCancellation()
-            var candidates: [LocalBook] = []
-            if let hash = book.ebookFileSha256 {
-                candidates = local.filter { $0.ebookFileSha256 == hash }
-            }
+            // Step 1: either file hash of the backup book against either of a
+            // local book (the stored copy, and the original a conversion came from).
+            let hashes = Set([book.ebookFileSha256, book.ebookSourceSha256].compactMap { $0 })
+            var candidates = hashes.isEmpty ? [] : local.filter { !$0.fileHashes.isDisjoint(with: hashes) }
             let title = normalized(book.title)
             let author = normalized(book.author)
             for other in local where !candidates.contains(where: { $0.id == other.id })

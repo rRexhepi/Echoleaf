@@ -10,10 +10,18 @@ public struct PendingBackupEntry: Codable, Sendable, Equatable {
     public struct Fingerprint: Codable, Sendable, Equatable {
         public var wordListSha256: String
         public var ebookFileSha256: String?
+        /// The original file a Flutter desktop conversion came from.
+        public var ebookSourceSha256: String?
 
-        public init(wordListSha256: String, ebookFileSha256: String?) {
+        public init(wordListSha256: String, ebookFileSha256: String?, ebookSourceSha256: String? = nil) {
             self.wordListSha256 = wordListSha256
             self.ebookFileSha256 = ebookFileSha256
+            self.ebookSourceSha256 = ebookSourceSha256
+        }
+
+        /// Whether an ebook with this file hash is the one this entry waits for.
+        func matches(wordListSha256 other: String, ebookFileSha256 file: String?) -> Bool {
+            wordListSha256 == other || (file != nil && (ebookFileSha256 == file || ebookSourceSha256 == file))
         }
     }
 
@@ -148,8 +156,7 @@ public struct PendingBackupStore: Sendable {
     public func waitingForEbook(wordListSha256: String, ebookFileSha256: String?) -> [PendingBackupItem] {
         all().filter {
             $0.entry.stage == .waitingForEbook
-                && ($0.entry.fingerprint.wordListSha256 == wordListSha256
-                    || ($0.entry.fingerprint.ebookFileSha256 != nil && $0.entry.fingerprint.ebookFileSha256 == ebookFileSha256))
+                && $0.entry.fingerprint.matches(wordListSha256: wordListSha256, ebookFileSha256: ebookFileSha256)
         }
     }
 
@@ -157,8 +164,7 @@ public struct PendingBackupStore: Sendable {
     public func waitingForAudio(wordListSha256: String, ebookFileSha256: String?) -> [PendingBackupItem] {
         all().filter {
             $0.entry.stage == .waitingForAudio
-                && ($0.entry.fingerprint.wordListSha256 == wordListSha256
-                    || ($0.entry.fingerprint.ebookFileSha256 != nil && $0.entry.fingerprint.ebookFileSha256 == ebookFileSha256))
+                && $0.entry.fingerprint.matches(wordListSha256: wordListSha256, ebookFileSha256: ebookFileSha256)
         }
     }
 
@@ -198,7 +204,9 @@ public struct PendingBackupStore: Sendable {
                 entry.backupCreatedAt = existing.entry.backupCreatedAt
                 entry.placesChoice = existing.entry.placesChoice
             }
-            entry.fingerprint.ebookFileSha256 = entry.fingerprint.ebookFileSha256 ?? existing.entry.fingerprint.ebookFileSha256
+            // Section 8: the existing file hash stays when there is one.
+            entry.fingerprint.ebookFileSha256 = existing.entry.fingerprint.ebookFileSha256 ?? entry.fingerprint.ebookFileSha256
+            entry.fingerprint.ebookSourceSha256 = existing.entry.fingerprint.ebookSourceSha256 ?? entry.fingerprint.ebookSourceSha256
         }
 
         let staging = root.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)

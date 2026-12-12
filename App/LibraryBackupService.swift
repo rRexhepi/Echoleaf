@@ -614,7 +614,10 @@ struct LibraryBackupService {
         let entry = PendingBackupEntry(
             receivedAt: .now, backupCreatedAt: createdAt, stage: stage, bookId: bookID,
             title: book.title,
-            fingerprint: .init(wordListSha256: book.wordListSha256, ebookFileSha256: book.ebookFileSha256),
+            fingerprint: .init(
+                wordListSha256: book.wordListSha256, ebookFileSha256: book.ebookFileSha256,
+                ebookSourceSha256: book.ebookSourceSha256
+            ),
             placesChoice: placesChoice, reason: reason
         )
         try pending.save(entry, state: state, syncData: sync, cover: cover)

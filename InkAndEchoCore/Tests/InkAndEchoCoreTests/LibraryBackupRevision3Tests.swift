@@ -208,4 +208,31 @@ struct LibraryBackupRevision3Tests {
         #expect(reader.manifest.books.first?.hasSync == false)
         #expect(reader.manifest.books.first?.files == nil)
     }
+
+    // MARK: - Pending merge (section 8)
+
+    @Test func aSecondBackupKeepsTheFirstFileHashAndTakesTheNewerChoice() throws {
+        let directory = try LibraryBackupFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingBackupStore(root: directory)
+        let first = PendingBackupEntry(
+            receivedAt: .now, backupCreatedAt: Date(timeIntervalSince1970: 1_800_000_000), stage: .waitingForEbook,
+            bookId: nil, title: "T", fingerprint: .init(wordListSha256: ZipBytes.hashA, ebookFileSha256: String(repeating: "1", count: 64)),
+            placesChoice: .keepMine, reason: nil
+        )
+        try store.save(first, state: nil, syncData: nil, cover: nil)
+        var second = first
+        second.backupCreatedAt = Date(timeIntervalSince1970: 1_800_000_500)
+        second.placesChoice = .useBackup
+        second.fingerprint = .init(wordListSha256: ZipBytes.hashA, ebookFileSha256: String(repeating: "2", count: 64),
+                                   ebookSourceSha256: String(repeating: "3", count: 64))
+        let merged = try store.save(second, state: nil, syncData: nil, cover: nil).entry
+        #expect(merged.fingerprint.ebookFileSha256 == String(repeating: "1", count: 64))
+        #expect(merged.fingerprint.ebookSourceSha256 == String(repeating: "3", count: 64))
+        #expect(merged.placesChoice == .useBackup)
+        #expect(merged.backupCreatedAt == second.backupCreatedAt)
+        // An import of the original file finds it by the source hash.
+        #expect(store.waitingForEbook(wordListSha256: String(repeating: "f", count: 64),
+                                      ebookFileSha256: String(repeating: "3", count: 64)).count == 1)
+    }
 }
