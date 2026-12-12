@@ -638,4 +638,83 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(Set(copy.annotations.map(\.kind)), [.note, .bookmark])
         XCTAssertTrue(report.skipped.contains { $0.title == copy.title && $0.reason.contains("newer Echoleaf") })
     }
+
+    // MARK: - Cross-platform: the Flutter writer's backups
+
+    /// Both Dart-written backups, plain and zip64, restore into an empty
+    /// library as expected-flutter-roundtrip.json says. The Dart map has no
+    /// word times, so the restore rebuilds them and read-along can load it.
+    func testFlutterBackupsRestoreIntoAnEmptyLibrary() async throws {
+        let expected = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: Data(contentsOf: fixture("expected-flutter-roundtrip.json"))) as? [String: Any])
+        for name in ["flutter-roundtrip.echoleaf-backup", "flutter-roundtrip-zip64.echoleaf-backup"] {
+            let want = try XCTUnwrap(expected[name] as? [String: Any])
+            let wantBook = try XCTUnwrap((want["books"] as? [[String: Any]])?.first)
+            let context = try library()
+            let settings = defaults()
+            let restoring = service(context, defaults: settings)
+            let preview = try await restoring.preview(fixture(name)) { _ in }
+            XCTAssertEqual(preview.books, 1, name)
+            XCTAssertEqual(preview.needFiles, 0, name)
+            XCTAssertTrue(preview.settingsIncluded, name)
+            let report = try await restoring.restore(preview, restoreSettings: true, placesChoice: .keepMine) { _ in }
+            let book = try XCTUnwrap(try context.fetch(FetchDescriptor<Book>()).first, name)
+            importedBooks.append((book, context))
+            XCTAssertEqual(report.restored, 1, "\(name): \(report.lines)")
+            XCTAssertEqual(report.waiting, 0, "\(name): \(report.lines)")
+            XCTAssertEqual(report.skipped, [], name)
+            XCTAssertEqual(report.settings, true, name)
+            XCTAssertTrue(pending.all().isEmpty, name)
+
+            XCTAssertEqual(book.title, wantBook["title"] as? String, name)
+            XCTAssertEqual(book.author, wantBook["author"] as? String, name)
+            XCTAssertNil(book.coverImageData, name)
+            let ebook = try XCTUnwrap(book.resolvedEbookURL, name)
+            XCTAssertEqual(ebook.pathExtension, wantBook["ebookExtension"] as? String, name)
+            XCTAssertEqual(try sha256(ofFileAt: ebook), wantBook["ebookFileSha256"] as? String, name)
+            let audio = try XCTUnwrap(book.resolvedAudiobookURL, name)
+            XCTAssertEqual(audio.pathExtension, wantBook["audioExtension"] as? String, name)
+            XCTAssertEqual(try sha256(ofFileAt: audio), wantBook["audioSha256"] as? String, name)
+            XCTAssertEqual(AudiobookSourceName.read(beside: audio), wantBook["audioOriginalFileName"] as? String, name)
+
+            let segments = try await segments(of: book)
+            XCTAssertEqual(SyncBackup.wordListSHA256(segments), wantBook["wordListSha256"] as? String, name)
+            let shared = Annotation.shared(book.annotations, segments: segments)
+            let wantNotes = try XCTUnwrap(wantBook["annotations"] as? [[String: Any]])
+            XCTAssertEqual(shared.count, wantNotes.count, name)
+            for (item, wantNote) in zip(shared, wantNotes) {
+                XCTAssertEqual(item.id, wantNote["id"] as? String, name)
+                XCTAssertEqual(item.kind.rawValue, wantNote["kind"] as? String, name)
+                XCTAssertEqual(item.color.rawValue, wantNote["color"] as? String, name)
+                XCTAssertEqual(item.note, wantNote["note"] as? String, name)
+                XCTAssertEqual(item.quote, wantNote["quote"] as? String, name)
+                XCTAssertEqual(item.quoteStart, wantNote["quoteStart"] as? Int, name)
+                XCTAssertEqual(item.quoteEnd, wantNote["quoteEnd"] as? Int, name)
+                XCTAssertEqual(item.paragraphIndex, wantNote["paragraphIndex"] as? Int, name)
+                XCTAssertEqual(item.segmentId, wantNote["segmentId"] as? String, name)
+                XCTAssertEqual(WireDate.string(item.createdAt), wantNote["createdAt"] as? String, name)
+                let row = try XCTUnwrap(book.annotations.first { $0.exchangeID == item.id })
+                XCTAssertEqual(row.updatedAt.map(WireDate.string), wantNote["updatedAt"] as? String, name)
+            }
+            let place = try XCTUnwrap(wantBook["place"] as? [String: Any])
+            XCTAssertEqual(book.progress?.bookWordIndex, place["wordIndex"] as? Int, name)
+            XCTAssertEqual(book.progress?.readingPercent, place["percent"] as? Int, name)
+            XCTAssertEqual(book.progress?.positionUpdatedAt.map(WireDate.string), place["updatedAt"] as? String, name)
+
+            // The read-along is linked and loads as a dense map.
+            let map = await AlignmentService.loadAlignmentMap(at: try XCTUnwrap(book.resolvedAlignmentMapURL, name))
+            XCTAssertNotNil(map, "\(name): the restored map must drive read-along")
+            XCTAssertFalse(map?.wordTimes.isEmpty ?? true, name)
+
+            // Settings: what this build applies, and the Flutter section kept.
+            XCTAssertEqual(settings.string(forKey: "inkandecho.reader.font"), "atkinson", name)
+            XCTAssertEqual(settings.string(forKey: "inkandecho.reader.margins"), "wide", name)
+            XCTAssertEqual(settings.double(forKey: "inkandecho.playbackRate"), 1.25, name)
+            let exported = LibraryBackupSettings.export(from: settings, canApplyCustomColors: LibraryBackupService.canApplyCustomColors)
+            let wantSettings = try XCTUnwrap(want["settings"] as? [String: Any])
+            let wantFile = try LibraryBackupSettingsFile.decode(JSONSerialization.data(withJSONObject: wantSettings))
+            XCTAssertEqual(exported.values, wantFile.values, name)
+            XCTAssertEqual(exported.platform["flutter"], wantFile.platform["flutter"], name)
+        }
+    }
 }
