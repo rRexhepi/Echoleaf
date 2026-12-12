@@ -1,3 +1,6 @@
+import 'dart:async' show unawaited;
+
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../annotations/annotation_types.dart';
@@ -88,6 +91,16 @@ void _publishLiveSettings(
     activeAlignmentChoice.value = choice;
     activeTranscriptionPerformance.value = choice.performance;
     store?.setAlignmentChoice(choice);
+    // As the app's own setter: the pool is sized at spawn time.
+    if (store != null) {
+      unawaited(
+        Future<void>.sync(store.alignment.resetTranscriberPool).catchError((
+          Object error,
+        ) {
+          debugPrint('alignment pool reset after restore failed: $error');
+        }),
+      );
+    }
   }
   final rate = writes['inkandecho.playbackRate'];
   if (rate is num) restoredPlaybackRate.value = rate.toDouble();
