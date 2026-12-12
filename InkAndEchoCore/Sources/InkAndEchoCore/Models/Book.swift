@@ -1,9 +1,9 @@
 import Foundation
 import SwiftData
 
-/// Live model — the V3 class, re-exported under its plain name. See
+/// Live model — the V4 class, re-exported under its plain name. See
 /// SchemaVersions.swift for the versioning rules before changing anything.
-public typealias Book = InkAndEchoSchemaV3.Book
+public typealias Book = InkAndEchoSchemaV4.Book
 
 public extension Book {
     /// Older stores can contain progress rows that predate a reliable inverse.
@@ -55,7 +55,7 @@ public extension Book {
     }
 }
 
-extension InkAndEchoSchemaV3 {
+extension InkAndEchoSchemaV4 {
     @Model
     public final class Book {
         @Attribute(.unique) public var id: UUID

@@ -942,7 +942,7 @@ struct ReaderView: View {
             if existing.color == color {
                 modelContext.delete(existing)
             } else {
-                existing.color = color
+                existing.editColor(color)
             }
         } else {
             let annotation = Annotation(
@@ -1087,7 +1087,7 @@ struct ReaderView: View {
             if trimmed.isEmpty {
                 modelContext.delete(existing)
             } else {
-                existing.note = trimmed
+                existing.editNote(trimmed)
             }
         } else if let anchor = noteAnchor, !trimmed.isEmpty {
             let locator = Annotation.locator(segmentID: anchor.segmentID, paragraphIndex: anchor.paragraphIndex)

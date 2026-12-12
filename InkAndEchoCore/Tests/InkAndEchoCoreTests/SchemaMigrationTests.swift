@@ -77,7 +77,7 @@ struct SchemaMigrationTests {
 
         // Reopen with the current schema through the migration plan, as
         // `InkAndEchoApp.makeContainer()` runs on first launch after update.
-        let current = Schema(versionedSchema: InkAndEchoSchemaV3.self)
+        let current = Schema(versionedSchema: InkAndEchoSchemaV4.self)
         let container = try ModelContainer(
             for: current,
             migrationPlan: InkAndEchoMigrationPlan.self,
@@ -119,7 +119,7 @@ struct SchemaMigrationTests {
             try context.save()
         }
 
-        let schema = Schema(versionedSchema: InkAndEchoSchemaV3.self)
+        let schema = Schema(versionedSchema: InkAndEchoSchemaV4.self)
         let container = try ModelContainer(
             for: schema, migrationPlan: InkAndEchoMigrationPlan.self,
             configurations: [ModelConfiguration(schema: schema, url: url)]
@@ -136,5 +136,73 @@ struct SchemaMigrationTests {
         #expect(progress.savedAudioSeconds == 91.25)
         #expect(progress.savedPositionDate == lastRead)
         #expect(progress.readingPercent == nil)
+    }
+
+    @Test func v3StoreMigratesToV4WithAnnotationsAndProgressUnchanged() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("library.store")
+        let created = Date(timeIntervalSince1970: 1_800_000_123)
+        let positionDate = Date(timeIntervalSince1970: 1_800_000_456)
+        let bookID = UUID()
+
+        do {
+            let schema = Schema(versionedSchema: InkAndEchoSchemaV3.self)
+            let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: url)])
+            let context = ModelContext(container)
+            let book = InkAndEchoSchemaV3.Book(id: bookID, title: "V3 book", author: "Tester")
+            let progress = InkAndEchoSchemaV3.ReadingProgress(
+                book: book, currentCFI: "c2", currentAudioSeconds: 12.5, currentPageIndex: 3, firstWordIndex: 40
+            )
+            progress.bookWordIndex = 140
+            progress.bookWordCount = 900
+            progress.positionUpdatedAt = positionDate
+            progress.audioPositionRecorded = true
+            let note = InkAndEchoSchemaV3.Annotation(
+                book: book, cfiStart: "c2#p1w3", cfiEnd: "c2#p1w5", kindRaw: "note", colorRaw: "rose",
+                note: "kept", createdAt: created
+            )
+            note.sharedID = "SHARED-1"
+            note.quoteStart = 4
+            note.quoteEnd = 9
+            context.insert(book)
+            context.insert(progress)
+            context.insert(note)
+            book.progress = progress
+            book.annotations.append(note)
+            try context.save()
+        }
+
+        let schema = Schema(versionedSchema: InkAndEchoSchemaV4.self)
+        let container = try ModelContainer(
+            for: schema, migrationPlan: InkAndEchoMigrationPlan.self,
+            configurations: [ModelConfiguration(schema: schema, url: url)]
+        )
+        let context = ModelContext(container)
+        let book = try #require(try context.fetch(FetchDescriptor<Book>()).first)
+        #expect(book.id == bookID)
+        let progress = try #require(book.progress)
+        #expect(progress.bookWordIndex == 140)
+        #expect(progress.bookWordCount == 900)
+        #expect(progress.positionUpdatedAt == positionDate)
+        #expect(progress.savedAudioSeconds == 12.5)
+        let note = try #require(book.annotations.first)
+        #expect(note.kind == .note)
+        #expect(note.color == .rose)
+        #expect(note.note == "kept")
+        #expect(note.createdAt == created)
+        #expect(note.sharedID == "SHARED-1")
+        #expect(note.quoteStart == 4 && note.quoteEnd == 9)
+        #expect(note.updatedAt == nil)
+
+        let edit = Date(timeIntervalSince1970: 1_800_001_000)
+        note.editNote("kept", at: edit)
+        #expect(note.updatedAt == nil)
+        note.editNote("changed", at: edit)
+        #expect(note.updatedAt == edit)
+        note.editColor(.sage, at: edit.addingTimeInterval(5))
+        #expect(note.color == .sage && note.updatedAt == edit.addingTimeInterval(5))
+        try context.save()
     }
 }

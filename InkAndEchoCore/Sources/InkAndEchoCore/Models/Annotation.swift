@@ -1,11 +1,11 @@
 import Foundation
 import SwiftData
 
-/// Live model — the V3 class, re-exported under its plain name. See
+/// Live model — the V4 class, re-exported under its plain name. See
 /// SchemaVersions.swift for the versioning rules before changing anything.
-public typealias Annotation = InkAndEchoSchemaV3.Annotation
+public typealias Annotation = InkAndEchoSchemaV4.Annotation
 
-extension InkAndEchoSchemaV3 {
+extension InkAndEchoSchemaV4 {
     @Model
     public final class Annotation {
         @Attribute(.unique) public var id: UUID
@@ -25,6 +25,9 @@ extension InkAndEchoSchemaV3 {
         /// exactly even where its anchor here is coarser.
         public var quoteStart: Int?
         public var quoteEnd: Int?
+        /// The last edit of the note or colour (V4). Nil for items never
+        /// edited since the field existed: their `createdAt` stands in.
+        public var updatedAt: Date?
 
         public var color: AnnotationColor {
             get { AnnotationColor(rawValue: colorRaw) ?? .amber }
@@ -59,6 +62,20 @@ extension InkAndEchoSchemaV3 {
 }
 
 public extension Annotation {
+    /// Change the note and record the edit time a library restore compares.
+    func editNote(_ text: String, at date: Date = .now) {
+        guard note != text else { return }
+        note = text
+        updatedAt = date
+    }
+
+    /// Change the colour and record the edit time a library restore compares.
+    func editColor(_ newColor: AnnotationColor, at date: Date = .now) {
+        guard colorRaw != newColor.rawValue else { return }
+        color = newColor
+        updatedAt = date
+    }
+
     /// Encode a paragraph-level location.
     static func locator(segmentID: String, paragraphIndex: Int) -> String {
         "\(segmentID)#p\(paragraphIndex)"

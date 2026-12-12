@@ -529,21 +529,21 @@ public extension Annotation {
 }
 
 /// The interchange files write dates in UTC with exactly three fraction digits.
-enum WireDate {
-    static func milliseconds(_ date: Date) -> Int64 {
+public enum WireDate {
+    public static func milliseconds(_ date: Date) -> Int64 {
         // Allow one floating-point step for a parsed millisecond that lands
         // just below its integer when Date converts to the Unix epoch.
         Int64((date.timeIntervalSince1970 * 1000).nextUp.rounded(.down))
     }
 
-    static func string(_ date: Date) -> String {
+    public static func string(_ date: Date) -> String {
         let total = milliseconds(date)
         let fraction = (total % 1000 + 1000) % 1000
         let whole = Date(timeIntervalSince1970: Double((total - fraction) / 1000)).formatted(.iso8601)
         return String(whole.dropLast()) + String(format: ".%03dZ", Int32(fraction))
     }
 
-    static func parse(_ timestamp: String) -> Date? {
+    public static func parse(_ timestamp: String) -> Date? {
         (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(timestamp))
             ?? (try? Date.ISO8601FormatStyle().parse(timestamp))
     }
