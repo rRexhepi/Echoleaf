@@ -624,13 +624,14 @@ class PendingBackupEntry {
     String? title,
     String? reason,
     bool clearReason = false,
+    BackupFingerprint? fingerprint,
   }) => PendingBackupEntry(
     receivedAt: receivedAt,
     backupCreatedAt: backupCreatedAt ?? this.backupCreatedAt,
     stage: stage ?? this.stage,
     bookId: bookId ?? this.bookId,
     title: title ?? this.title,
-    fingerprint: fingerprint,
+    fingerprint: fingerprint ?? this.fingerprint,
     placesChoice: placesChoice ?? this.placesChoice,
     reason: clearReason ? null : (reason ?? this.reason),
   );

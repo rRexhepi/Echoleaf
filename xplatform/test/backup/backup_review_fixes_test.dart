@@ -318,4 +318,40 @@ void main() {
       expect((export['values'] as Map)['reader.theme'], 'futureTheme');
     });
   });
+
+  test('final 13: a second backup keeps the existing file hash and takes the newer places choice', () async {
+    final store = PendingBackupStore(Directory('${temp.path}/PendingBackup'));
+    const state = BackupBookState(annotations: SharedAnnotationList([]));
+    PendingBackupEntry entry(DateTime created, String? file, PlacesChoice choice) =>
+        PendingBackupEntry(
+          receivedAt: DateTime.utc(2026, 12, 12),
+          backupCreatedAt: created,
+          stage: PendingStage.waitingForEbook,
+          title: 'Book',
+          fingerprint: BackupFingerprint(wordListSha256: 'a' * 64, ebookFileSha256: file),
+          placesChoice: choice,
+        );
+    await store.put(
+      entry: entry(DateTime.utc(2026, 12, 5), 'e' * 64, PlacesChoice.useBackup),
+      state: state,
+    );
+    // An older backup arrives later: its choice must not win.
+    await store.put(
+      entry: entry(DateTime.utc(2026, 12, 1), 'f' * 64, PlacesChoice.keepMine),
+      state: state,
+    );
+    var merged = (await store.list()).single.entry;
+    expect(merged.fingerprint.ebookFileSha256, 'e' * 64);
+    expect(merged.placesChoice, PlacesChoice.useBackup);
+    expect(merged.backupCreatedAt, DateTime.utc(2026, 12, 5));
+    // A newer one: its choice wins, the existing file hash stays.
+    await store.put(
+      entry: entry(DateTime.utc(2026, 12, 9), 'f' * 64, PlacesChoice.keepMine),
+      state: state,
+    );
+    merged = (await store.list()).single.entry;
+    expect(merged.fingerprint.ebookFileSha256, 'e' * 64);
+    expect(merged.placesChoice, PlacesChoice.keepMine);
+    expect(merged.backupCreatedAt, DateTime.utc(2026, 12, 9));
+  });
 }

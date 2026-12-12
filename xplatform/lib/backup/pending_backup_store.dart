@@ -153,10 +153,22 @@ class PendingBackupStore {
     var merged = entry;
     var mergedState = state;
     if (existing != null) {
+      // Section 8: keep the existing file hashes when there are any, take
+      // the newer backup's places choice and date.
+      final old = existing.entry;
+      final newer = entry.backupCreatedAt.isAfter(old.backupCreatedAt)
+          ? entry
+          : old;
       merged = entry.copyWith(
-        backupCreatedAt: entry.backupCreatedAt.isAfter(existing.entry.backupCreatedAt)
-            ? entry.backupCreatedAt
-            : existing.entry.backupCreatedAt,
+        backupCreatedAt: newer.backupCreatedAt,
+        placesChoice: newer.placesChoice,
+        fingerprint: BackupFingerprint(
+          wordListSha256: entry.fingerprint.wordListSha256,
+          ebookFileSha256:
+              old.fingerprint.ebookFileSha256 ?? entry.fingerprint.ebookFileSha256,
+          ebookSourceSha256: old.fingerprint.ebookSourceSha256 ??
+              entry.fingerprint.ebookSourceSha256,
+        ),
       );
       mergedState = mergePendingStates(existing.state, state);
     }
