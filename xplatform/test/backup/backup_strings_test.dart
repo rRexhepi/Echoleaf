@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/backup/backup_format.dart';
 import 'package:ink_and_echo/backup/free_space.dart';
+import 'package:ink_and_echo/backup/pending_backup_store.dart';
 import 'package:ink_and_echo/settings/backup_restore_page.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 
@@ -30,10 +31,14 @@ void main() {
   test('restore end summary: one book, settings not restored with a reason', () {
     final report = LibraryRestoreReport()
       ..restored = 1
-      ..settingsNotRestoredReason = "its settings could not be read";
+      ..settingsNotRestoredReason = 'could not be read';
     expect(restoreSummaryLines(report, settingsIncluded: true), [
       'Restored 1 book.',
-      "Settings and themes not restored: its settings could not be read.",
+      'Settings and themes not restored: could not be read.',
+    ]);
+    // The switch off: no settings line at all.
+    expect(restoreSummaryLines(LibraryRestoreReport()..restored = 2, settingsIncluded: true), [
+      'Restored 2 books.',
     ]);
     expect(restoreSummaryLines(LibraryRestoreReport(), settingsIncluded: false), [
       'Restored 0 books.',
@@ -43,16 +48,40 @@ void main() {
   test('backup end summary', () {
     expect(
       backupSummaryLines(
-        const LibraryBackupResult(books: 1, bytes: 1, notesNotBackedUp: 0, syncNotBackedUp: []),
+        const LibraryBackupResult(books: 1, bytes: 1, notesNotBackedUp: 0, notes: []),
       ),
       ['Backed up 1 book.'],
     );
     expect(
       backupSummaryLines(
-        const LibraryBackupResult(books: 2, bytes: 1, notesNotBackedUp: 3, syncNotBackedUp: []),
+        const LibraryBackupResult(books: 2, bytes: 1, notesNotBackedUp: 3, notes: []),
       ),
       ['Backed up 2 books.', '3 notes could not be backed up.'],
     );
+  });
+
+  test('the writer limit, a left-out part, a newer-version waiting entry', () {
+    expect(
+      BackupFormat.tooMuchDataMessage,
+      'This library has too much data for one backup here. Back up fewer books.',
+    );
+    expect(
+      backupSummaryLines(
+        const LibraryBackupResult(
+          books: 1,
+          bytes: 1,
+          notesNotBackedUp: 0,
+          notes: [BackupSkip('Big', 'too large to include')],
+        ),
+      ),
+      ['Backed up 1 book.', 'Big: too large to include'],
+    );
+    final report = LibraryRestoreReport()..restored = 1;
+    report.notes.add(const BackupSkip('Fixture', PendingEntryUnreadable.reason));
+    expect(restoreSummaryLines(report, settingsIncluded: false), [
+      'Restored 1 book.',
+      'Fixture: waiting entry from a newer version kept',
+    ]);
   });
 
   test('not enough space, the same words for backup and restore', () {

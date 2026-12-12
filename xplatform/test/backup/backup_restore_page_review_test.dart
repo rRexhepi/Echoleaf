@@ -148,10 +148,8 @@ void main() {
     await tester.pump();
     await tester.tap(find.byKey(const ValueKey('restore_confirm')));
     await _until(tester, () => find.text('Restore finished').evaluate().isNotEmpty);
-    expect(
-      find.textContaining('Settings and themes not restored: you chose to leave them out.'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('Settings and themes'), findsNothing,
+        reason: 'no settings line when the switch is off');
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString('inkandecho.backup.keptSettings'), kept);
     expect(prefs.getString('inkandecho.reader.font'), 'literata');

@@ -61,7 +61,7 @@ class LibraryBackupResult {
     required this.books,
     required this.bytes,
     required this.notesNotBackedUp,
-    required this.syncNotBackedUp,
+    required this.notes,
   });
 
   final int books;
@@ -71,8 +71,10 @@ class LibraryBackupResult {
   /// this is 0 unless a book's notes file could not be read).
   final int notesNotBackedUp;
 
-  /// Titles whose read-along data could not be saved.
-  final List<String> syncNotBackedUp;
+  /// One `{title}: {reason}` line per part left out (FORMAT.md section 13):
+  /// a sync file, cover or media file too large to include, or a read-along
+  /// that could not be saved. The book itself is backed up.
+  final List<BackupSkip> notes;
 }
 
 /// One backup book as the restore sees it.
@@ -176,11 +178,11 @@ class _ArchivePart {
 }
 
 class _PreparedBook {
-  _PreparedBook(this.manifestEntry, this.parts, {this.syncSkipped = false});
+  _PreparedBook(this.manifestEntry, this.parts, {this.notes = const []});
 
   final Map<String, Object?> manifestEntry;
   final List<_ArchivePart> parts;
-  final bool syncSkipped;
+  final List<BackupSkip> notes;
 }
 
 /// The archive would pass a limit its reader enforces (section 9).
@@ -677,7 +679,8 @@ extension LibraryStoreBackup on LibraryStore {
     Map<String, dynamic>? chapters;
     ConvertedAudioSource? converted;
     var hasSync = false;
-    var syncSkipped = false;
+    final notes = <BackupSkip>[];
+    const tooLarge = 'too large to include';
     File? audioFile;
     var audioSize = 0;
     final audioPath = fresh.audioPath;
@@ -739,22 +742,24 @@ extension LibraryStoreBackup on LibraryStore {
             }
           }
           final syncSize = await syncFile.length();
-          // A reader refuses a sync file over its limit: leave it out.
+          // A reader refuses a sync file over its limit: leave it out, the
+          // book is still backed up.
           if (syncSize > BackupFormat.maxSyncBytes) {
-            throw const FormatException('The sync file is too large.');
+            notes.add(BackupSkip(fresh.title, tooLarge));
+          } else {
+            hasSync = true;
+            parts.add(
+              _ArchivePart(
+                name: BackupFormat.syncPath(key),
+                path: syncFile.path,
+                deflate: true,
+                size: syncSize,
+              ),
+            );
           }
-          hasSync = true;
-          parts.add(
-            _ArchivePart(
-              name: BackupFormat.syncPath(key),
-              path: syncFile.path,
-              deflate: true,
-              size: syncSize,
-            ),
-          );
         } catch (error) {
           debugPrint('library backup: sync export failed for ${fresh.id}: $error');
-          syncSkipped = true;
+          notes.add(BackupSkip(fresh.title, 'its read-along could not be saved'));
         }
       }
       if (!hasSync) {
@@ -788,7 +793,10 @@ extension LibraryStoreBackup on LibraryStore {
 
     String? coverEntry;
     final coverPath = fresh.coverPath;
-    if (coverPath != null) {
+    if (coverPath != null &&
+        await _sizeOf(coverPath) > BackupFormat.maxCoverBytes) {
+      notes.add(BackupSkip(fresh.title, tooLarge));
+    } else if (coverPath != null) {
       final cover = await coverForBackup(
         coverPath,
         maxBytes: BackupFormat.maxCoverBytes,
@@ -799,8 +807,26 @@ extension LibraryStoreBackup on LibraryStore {
       }
     }
 
+    if (withFiles && ebook != null && ebookSize > BackupFormat.maxEbookBytes) {
+      notes.add(BackupSkip(fresh.title, tooLarge));
+    } else if (withFiles && audioFile != null && audioSize > BackupFormat.maxAudioBytes) {
+      notes.add(BackupSkip(fresh.title, tooLarge));
+    }
+    final ebookFits = ebookSize <= BackupFormat.maxEbookBytes;
+    final audioFits = audioSize <= BackupFormat.maxAudioBytes;
+    if (withFiles &&
+        audioFile != null &&
+        audioJson != null &&
+        audioJson['sha256'] == null &&
+        !audioFits) {
+      // The audio stays out of the archive: its digest still goes in.
+      final digest = await _hashFileInIsolate(audioFile.path);
+      audioJson['sha256'] = converted?.convertedSha256 == digest
+          ? converted!.sourceSha256
+          : digest;
+    }
     if (withFiles) {
-      if (ebook != null) {
+      if (ebook != null && ebookFits) {
         parts.add(
           _ArchivePart(
             name: BackupFormat.ebookPath(key, ebookExtension),
@@ -811,7 +837,7 @@ extension LibraryStoreBackup on LibraryStore {
           ),
         );
       }
-      if (audioFile != null && audioJson != null) {
+      if (audioFile != null && audioJson != null && audioFits) {
         parts.add(
           _ArchivePart(
             name: BackupFormat.audioPath(key, audioJson['extension'] as String),
@@ -846,7 +872,7 @@ extension LibraryStoreBackup on LibraryStore {
       'hasSync': hasSync,
       if (coverEntry != null) 'cover': {'path': coverEntry},
     };
-    return _PreparedBook(entry, parts, syncSkipped: syncSkipped);
+    return _PreparedBook(entry, parts, notes: notes);
   }
 
   /// Writes a library backup to [destination] (FORMAT.md). It is built in a
@@ -960,13 +986,6 @@ extension LibraryStoreBackup on LibraryStore {
         books: prepared.length,
       );
       if (limit != null) throw LibraryBackupFailure(limit);
-      if (parts.any(
-        (p) =>
-            (p.role == 'ebook' && p.size > BackupFormat.maxEbookBytes) ||
-            (p.role == 'audio' && p.size > BackupFormat.maxAudioBytes),
-      )) {
-        throw const LibraryBackupFailure(BackupMessages.tooBigForOneFile);
-      }
       final total = parts.fold<int>(0, (sum, part) => sum + part.weight);
       var done = 0;
       onProgress?.call(
@@ -994,10 +1013,7 @@ extension LibraryStoreBackup on LibraryStore {
         books: prepared.length,
         bytes: bytes,
         notesNotBackedUp: 0,
-        syncNotBackedUp: [
-          for (var i = 0; i < prepared.length; i++)
-            if (prepared[i].syncSkipped) books[i].title,
-        ],
+        notes: [for (final book in prepared) ...book.notes],
       );
     } on BackupCancelled {
       rethrow;

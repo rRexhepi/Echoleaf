@@ -17,6 +17,7 @@ import 'package:ink_and_echo/backup/backup_worker.dart';
 import 'package:ink_and_echo/backup/backup_zip_reader.dart';
 import 'package:ink_and_echo/backup/pending_backup_store.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
+import 'package:ink_and_echo/settings/backup_restore_page.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 
 import 'backup_test_support.dart';
@@ -175,7 +176,7 @@ void main() {
       },
     );
     expect(result.books, 1);
-    expect(result.syncNotBackedUp, isEmpty);
+    expect(result.notes, isEmpty);
     expect(out.existsSync(), isTrue);
     expect(out.parent.listSync().length, 1, reason: 'no staging file left');
 
@@ -600,5 +601,39 @@ void main() {
     );
     expect(crashed.existsSync(), isFalse);
     expect(unrelated.existsSync(), isTrue);
+  });
+
+  test('section 13: an oversized cover is left out with its reason, the book is backed up', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final book = a.store.books.single;
+    final cover = File('${temp.path}/a/Books/${book.id}/cover')
+      ..writeAsBytesSync(List<int>.filled(BackupFormat.maxCoverBytes + 1, 0));
+    await a.store.storage.save(
+      StoredBook(
+        id: book.id,
+        title: book.title,
+        author: book.author,
+        segments: book.segments,
+        coverPath: cover.path,
+        audioPath: book.audioPath,
+        audioOriginalFileName: book.audioOriginalFileName,
+        alignmentPath: book.alignmentPath,
+        addedAt: book.addedAt,
+        currentGlobalWordIndex: book.currentGlobalWordIndex,
+        progressUpdatedAt: book.progressUpdatedAt,
+      ),
+    );
+    await a.store.load();
+    final out = File('${temp.path}/c.echoleaf-backup');
+    final result = await a.store.writeLibraryBackup(out, withFiles: false, appVersion: '0.9.0');
+    expect(result.books, 1);
+    expect(backupSummaryLines(result), [
+      'Backed up 1 book.',
+      'Round Trip Book: too large to include',
+    ]);
+    final dir = await BackupZipReader.open(out);
+    expect(dir.entries.any((e) => e.name.contains('cover')), isFalse);
+    expect(dir.entries.any((e) => e.name.endsWith('state.json')), isTrue);
   });
 }

@@ -72,11 +72,10 @@ List<String> restoreSummaryLines(
   if (report.waiting > 0) '${report.waiting} waiting for their files.',
   if (report.waitingForAudio > 0)
     '${report.waitingForAudio} here waiting for their audio.',
-  if (settingsIncluded)
-    report.settingsRestored
-        ? 'Settings and themes restored.'
-        : 'Settings and themes not restored: '
-              '${report.settingsNotRestoredReason ?? 'they could not be saved here'}.',
+  if (settingsIncluded && report.settingsRestored)
+    'Settings and themes restored.'
+  else if (settingsIncluded && report.settingsNotRestoredReason != null)
+    'Settings and themes not restored: ${report.settingsNotRestoredReason}.',
   if (report.notesNotRestored > 0)
     '${report.notesNotRestored} notes could not be restored.',
   for (final skip in report.skipped) '${skip.title}: ${skip.reason}',
@@ -84,14 +83,13 @@ List<String> restoreSummaryLines(
     if (note.reason.isNotEmpty) '${note.title}: ${note.reason}',
 ];
 
-/// The backup end summary (FORMAT.md section 13), then a line for each
-/// book whose read-along could not be saved.
+/// The backup end summary (FORMAT.md section 13), then one
+/// `{title}: {reason}` line per part left out.
 List<String> backupSummaryLines(LibraryBackupResult result) => [
   'Backed up ${_books(result.books)}.',
   if (result.notesNotBackedUp > 0)
     '${result.notesNotBackedUp} notes could not be backed up.',
-  for (final title in result.syncNotBackedUp)
-    '$title: its read-along could not be backed up',
+  for (final note in result.notes) '${note.title}: ${note.reason}',
 ];
 
 /// Settings > Backup & Restore (brief 41): Back Up Library…, Restore from
@@ -442,15 +440,14 @@ class _BackupRestoreFolderState extends State<BackupRestoreFolder> {
     if (!preview.settingsIncluded) {
       // Nothing to say about settings.
     } else if (!choice.settings) {
-      report.settingsNotRestoredReason = 'you chose to leave them out';
+      // The person left them out: no settings line (section 13).
     } else {
       // Its own step: a settings failure leaves the books restored and is
       // said in the summary.
       try {
         final settings = await widget.store.readBackupSettings(preview);
         if (settings == null) {
-          report.settingsNotRestoredReason =
-              "the backup's settings could not be read";
+          report.settingsNotRestoredReason = 'could not be read';
         } else {
           await (widget.restoreSettings ?? restoreBackupSettings)(
             await SharedPreferences.getInstance(),
