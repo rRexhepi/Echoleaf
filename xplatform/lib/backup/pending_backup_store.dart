@@ -38,6 +38,24 @@ class PendingBackupStore {
 
   final Directory root;
 
+  /// Staging and swap folders in use right now in this process; anything
+  /// else of that shape is left from a crash.
+  static final Set<String> _active = {};
+
+  /// Deletes `.staging-*` and `.old-*` folders a crash left behind.
+  Future<void> sweepLeftovers() async {
+    if (!await root.exists()) return;
+    await for (final entity in root.list(followLinks: false)) {
+      if (entity is! Directory || _active.contains(entity.path)) continue;
+      final name = entity.uri.pathSegments.where((s) => s.isNotEmpty).last;
+      if (name.startsWith('.staging-') || name.startsWith('.old-')) {
+        try {
+          await entity.delete(recursive: true);
+        } catch (_) {}
+      }
+    }
+  }
+
   static const _syncName = 'sync.inkecho-sync.json';
   static final _folderPattern = RegExp(r'^([0-9a-f]{64}|book-[a-z0-9-]{1,64})$');
 
@@ -115,6 +133,7 @@ class PendingBackupStore {
       mergedState = mergePendingStates(existing.state, state);
     }
     final staging = await root.createTemp('.staging-');
+    _active.add(staging.path);
     try {
       await writeJsonFileAtomically(
         File('${staging.path}/pending.json'),
@@ -143,6 +162,7 @@ class PendingBackupStore {
       }
       await _swapIn(staging, folderName);
     } finally {
+      _active.remove(staging.path);
       if (await staging.exists()) {
         try {
           await staging.delete(recursive: true);
@@ -171,6 +191,7 @@ class PendingBackupStore {
     Directory? old;
     if (await target.exists()) {
       old = Directory('${root.path}/.old-${DateTime.now().microsecondsSinceEpoch}');
+      _active.add(old.path);
       await target.rename(old.path);
     }
     try {
@@ -183,6 +204,7 @@ class PendingBackupStore {
       try {
         await old.delete(recursive: true);
       } catch (_) {}
+      _active.remove(old.path);
     }
   }
 

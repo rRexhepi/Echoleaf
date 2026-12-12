@@ -463,4 +463,44 @@ void main() {
     expect(c.books.single.audioPath, isNull);
     expect(report.waitingForAudio, 1);
   });
+
+  test('finding 12: extracted ebooks go right after import, crash leftovers are swept', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final second = File('${temp.path}/second.epub')
+      ..writeAsBytesSync(
+        tinyEpub('Second Book', const [('chapter-1', 'Sphinx of black quartz judge my vow.')]),
+      );
+    await a.store.importBook(second, originalFileName: 'second.epub');
+    final withFiles = File('${temp.path}/f.echoleaf-backup');
+    await a.store.writeLibraryBackup(withFiles, withFiles: true, appVersion: '0.9.0');
+
+    final c = fresh('c');
+    await c.load();
+    final base = Directory('${temp.path}/c');
+    final pending = Directory('${base.path}/PendingBackup')..createSync();
+    final leftovers = [
+      Directory('${base.path}/.restore-crashed')..createSync(),
+      Directory('${pending.path}/.staging-crashed')..createSync(),
+      Directory('${pending.path}/.old-123')..createSync(),
+    ];
+    final ebooksDuringRestore = <int>[];
+    await c.restoreLibraryBackup(
+      await c.previewLibraryRestore(withFiles),
+      placesChoice: PlacesChoice.keepMine,
+      onProgress: (p) {
+        ebooksDuringRestore.add(
+          base
+              .listSync(recursive: true)
+              .where((e) => e.path.contains('/.restore-') && e.path.endsWith('.epub'))
+              .length,
+        );
+      },
+    );
+    expect(c.books.length, 2);
+    expect(ebooksDuringRestore, everyElement(0));
+    for (final dir in leftovers) {
+      expect(dir.existsSync(), isFalse, reason: dir.path);
+    }
+  });
 }

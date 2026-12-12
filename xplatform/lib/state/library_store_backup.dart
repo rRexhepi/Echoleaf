@@ -426,6 +426,30 @@ BackupWorkerRun<Object?> _startArchiveWriter({
   errorKind: _backupErrorKind,
 );
 
+/// Restore staging folders in use in this process.
+final Set<String> _activeRestoreStaging = {};
+
+/// Deletes restore staging folders a crash left behind, and the pending
+/// store's own leftovers.
+Future<void> _sweepRestoreLeftovers(Directory base) async {
+  try {
+    await for (final entity in base.list(followLinks: false)) {
+      if (entity is! Directory || _activeRestoreStaging.contains(entity.path)) {
+        continue;
+      }
+      final name = entity.uri.pathSegments.where((s) => s.isNotEmpty).last;
+      if (name.startsWith('.restore-')) {
+        try {
+          await entity.delete(recursive: true);
+        } catch (_) {}
+      }
+    }
+    await PendingBackupStore(
+      Directory('${base.path}/PendingBackup'),
+    ).sweepLeftovers();
+  } catch (_) {}
+}
+
 extension LibraryStoreBackup on LibraryStore {
   Future<PendingBackupStore> _pendingBackupStore() async {
     final base = await storage.appDataDirectory();
@@ -1001,7 +1025,9 @@ extension LibraryStoreBackup on LibraryStore {
       );
     }
     final report = LibraryRestoreReport()..skipped.addAll(manifest.skipped);
+    await _sweepRestoreLeftovers(base);
     final staging = await base.createTemp('.restore-');
+    _activeRestoreStaging.add(staging.path);
     try {
       for (var i = 0; i < preview.books.length; i++) {
         final book = preview.books[i];
@@ -1025,6 +1051,7 @@ extension LibraryStoreBackup on LibraryStore {
       try {
         await staging.delete(recursive: true);
       } catch (_) {}
+      _activeRestoreStaging.remove(staging.path);
       _catalogRevision++;
       _notifyListenersSafely();
     }
@@ -1236,6 +1263,11 @@ extension LibraryStoreBackup on LibraryStore {
       file,
       originalFileName: 'book.${entry.ebookExtension}',
     );
+    // The import copied it into the book's folder: do not keep a second
+    // copy (up to 1 GiB) for the rest of the restore.
+    try {
+      if (await file.exists()) await file.delete();
+    } catch (_) {}
     if (imported == null) {
       final reason = _lastError ?? 'it could not be opened here';
       _lastError = null;
