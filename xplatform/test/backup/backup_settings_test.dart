@@ -3,7 +3,6 @@ import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/backup/backup_settings.dart';
 import 'package:ink_and_echo/backup/backup_zip_reader.dart';
-import 'package:ink_and_echo/reader/reader_bookmark_style.dart';
 import 'package:ink_and_echo/reader/reader_settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
