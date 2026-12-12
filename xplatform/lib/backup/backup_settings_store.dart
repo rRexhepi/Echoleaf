@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../annotations/annotation_types.dart';
-import '../audio/audio_player.dart' show restoredPlaybackRate;
+import '../audio/audio_player.dart' show publishRestoredPlaybackRate;
 import '../main.dart';
 import '../reader/page_turn_mode.dart';
 import '../reader/reader_settings.dart';
@@ -103,7 +103,7 @@ void _publishLiveSettings(
     }
   }
   final rate = writes['inkandecho.playbackRate'];
-  if (rate is num) restoredPlaybackRate.value = rate.toDouble();
+  if (rate is num) publishRestoredPlaybackRate(rate.toDouble());
 }
 
 /// When the last backup was saved here ("Last backup" under the buttons).

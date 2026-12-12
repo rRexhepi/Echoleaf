@@ -13,7 +13,18 @@ const _kRatePref = 'inkandecho.playbackRate';
 
 /// Set by a library backup's settings restore: every live player takes this
 /// rate at once (a player reads the stored rate only when it loads a book).
-final ValueNotifier<double?> restoredPlaybackRate = ValueNotifier<double?>(null);
+/// Each restore gets a new serial, so restoring the rate restored last time
+/// still reaches a player whose speed was changed since.
+final ValueNotifier<({double rate, int serial})?> restoredPlaybackRate =
+    ValueNotifier<({double rate, int serial})?>(null);
+
+/// Publishes [rate] to every live player.
+void publishRestoredPlaybackRate(double rate) {
+  restoredPlaybackRate.value = (
+    rate: rate,
+    serial: (restoredPlaybackRate.value?.serial ?? 0) + 1,
+  );
+}
 
 /// Playback speed presets shared by the phone UI and Android Auto speed action.
 const kAudiobookPlaybackRates = <double>[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -280,7 +291,7 @@ class InkAndEchoAudioPlayer extends ChangeNotifier {
   void setSleepTimer(Duration? duration) => _sleep.set(duration);
 
   void _onRestoredRate() {
-    final rate = restoredPlaybackRate.value;
+    final rate = restoredPlaybackRate.value?.rate;
     if (_disposed || rate == null || rate <= 0 || rate == _rate) return;
     _rate = rate;
     unawaited(_player.setSpeed(rate).catchError((Object _) {}));
