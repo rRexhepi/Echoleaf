@@ -25,6 +25,43 @@ func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async thro
     }
 }
 
+/// Passes progress on in order: a late report never moves the bar back.
+@MainActor
+final class BackupProgressGate {
+    private var highest = -1.0
+    private let progress: (LibraryBackupProgress) -> Void
+
+    init(_ progress: @escaping (LibraryBackupProgress) -> Void) {
+        self.progress = progress
+    }
+
+    func send(_ value: LibraryBackupProgress) {
+        guard value.fraction >= highest else { return }
+        highest = value.fraction
+        progress(value)
+    }
+}
+
+/// Bytes written so far for one book, from the writer's thread. `add`
+/// returns the total each time it passes another step.
+final class ByteCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let step: Int64
+    private var total: Int64 = 0
+    private var reported: Int64 = 0
+
+    init(step: Int64) { self.step = step }
+
+    func add(_ bytes: Int64) -> Int64? {
+        lock.lock()
+        defer { lock.unlock() }
+        total += bytes
+        guard total - reported >= step else { return nil }
+        reported = total
+        return total
+    }
+}
+
 /// Carries the single-threaded reader and writer across `offMain` calls.
 /// Each is used by one call at a time, in order.
 final class BackupHandle<Value>: @unchecked Sendable {
@@ -119,14 +156,19 @@ struct LibraryBackupService {
             var notes = 0
             let totalBytes = max(1, includeFiles ? estimate.filesBytes : Int64(all.count))
             var doneBytes: Int64 = 0
+            let gate = BackupProgressGate(progress)
             for (index, book) in all.enumerated() {
                 try Task.checkCancellation()
-                progress(.init(
-                    fraction: Double(doneBytes) / Double(totalBytes),
-                    detail: "Backing up \(index + 1) of \(all.count): \(book.title)"
-                ))
+                let detail = "Backing up \(index + 1) of \(all.count): \(book.title)"
+                gate.send(.init(fraction: Double(doneBytes) / Double(totalBytes), detail: detail))
                 let base = doneBytes
-                let report: @Sendable (Int64) -> Void = { _ in }
+                // Bytes of a book's files as they are written, about every 1%.
+                let counter = ByteCounter(step: max(1, totalBytes / 100))
+                let report: @Sendable (Int64) -> Void = { bytes in
+                    guard includeFiles, let done = counter.add(bytes) else { return }
+                    let fraction = Double(min(totalBytes, base + done)) / Double(totalBytes)
+                    Task { @MainActor in gate.send(LibraryBackupProgress(fraction: fraction, detail: detail)) }
+                }
                 switch try await source(for: book, includeFiles: includeFiles) {
                 case .failure(let reason):
                     skipped.append(reason)
@@ -145,7 +187,7 @@ struct LibraryBackupService {
             }
             let settings = LibraryBackupSettings.export(from: defaults, canApplyCustomColors: Self.canApplyCustomColors)
             let version = SyncBackup.App.current
-            progress(.init(fraction: 1, detail: "Finishing the backup…"))
+            gate.send(.init(fraction: 1, detail: "Finishing the backup…"))
             let staged = try await offMain {
                 try builder.value.finish(settings: settings, createdAt: now, platform: version.platform.rawValue, appVersion: version.version)
             }
