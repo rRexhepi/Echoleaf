@@ -703,6 +703,7 @@ class PendingBackupEntry {
     }
     final words = fingerprint['wordListSha256'];
     final file = fingerprint['ebookFileSha256'];
+    final source = fingerprint['ebookSourceSha256'];
     if (words is! String || !BackupFormat.sha256Pattern.hasMatch(words)) {
       return null;
     }
@@ -722,6 +723,10 @@ class PendingBackupEntry {
         ebookFileSha256:
             file is String && BackupFormat.sha256Pattern.hasMatch(file)
             ? file
+            : null,
+        ebookSourceSha256:
+            source is String && BackupFormat.sha256Pattern.hasMatch(source)
+            ? source
             : null,
       ),
       placesChoice: choice ?? PlacesChoice.keepMine,

@@ -483,7 +483,23 @@ Future<void> _sweepRestoreLeftovers(Directory base) async {
   } catch (_) {}
 }
 
+/// Beside a book Calibre converted: the SHA-256 of the file picked.
+const ebookSourceSidecar = 'ebook-source.sha256';
+
 extension LibraryStoreBackup on LibraryStore {
+  /// The converted book's source hash (`ebook-source.sha256`), or null.
+  Future<String?> _storedEbookSourceSha(StoredBook book) async {
+    try {
+      final dir = await storage.bookDir(book.id);
+      final file = File('${dir.path}/$ebookSourceSidecar');
+      if (!await file.exists()) return null;
+      final value = (await file.readAsString()).trim();
+      return BackupFormat.sha256Pattern.hasMatch(value) ? value : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<PendingBackupStore> _pendingBackupStore() async {
     final base = await storage.appDataDirectory();
     return PendingBackupStore(Directory('${base.path}/PendingBackup'));
@@ -801,6 +817,7 @@ extension LibraryStoreBackup on LibraryStore {
       'fingerprint': {
         'wordListSha256': bookWordListSha256(fresh.segments),
         'ebookFileSha256': ?ebookSha,
+        'ebookSourceSha256': ?(await _storedEbookSourceSha(fresh)),
       },
       'ebook': {'extension': ebookExtension},
       'audio': ?audioJson,
@@ -995,6 +1012,9 @@ extension LibraryStoreBackup on LibraryStore {
       for (final book in local) (await _storedEbookFile(book))?.path,
     ];
     final ebookHashes = await _hashFilesInIsolate(ebookPaths);
+    final sourceHashes = [
+      for (final book in local) await _storedEbookSourceSha(book),
+    ];
     final identities = [
       for (var i = 0; i < local.length; i++)
         LocalBookIdentity(
@@ -1003,6 +1023,7 @@ extension LibraryStoreBackup on LibraryStore {
           author: local[i].author,
           addedAt: local[i].addedAt,
           ebookFileSha256: ebookHashes[i],
+          ebookSourceSha256: sourceHashes[i],
           lastReadAt: lastReadOf(local[i]),
           wordListSha256: () => bookWordListSha256(local[i].segments),
         ),
@@ -1701,11 +1722,15 @@ extension LibraryStoreBackup on LibraryStore {
       final fileSha = ebook == null
           ? null
           : await _hashFileInIsolate(ebook.path);
+      // The stored copy's hash, and (Calibre) the picked file's.
+      final localHashes = {?fileSha, ?(await _storedEbookSourceSha(book))};
+      bool sameFile(BackupFingerprint f) =>
+          localHashes.contains(f.ebookFileSha256) ||
+          localHashes.contains(f.ebookSourceSha256);
       final hits = [
         for (final record in waiting)
           if (record.entry.fingerprint.wordListSha256 == words ||
-              (fileSha != null &&
-                  record.entry.fingerprint.ebookFileSha256 == fileSha))
+              sameFile(record.entry.fingerprint))
             record,
       ];
       if (hits.isEmpty) return book;

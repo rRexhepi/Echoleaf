@@ -22,7 +22,11 @@ Map<String, dynamic> fixtureJson(String name) =>
 
 /// A library store over [root] whose audio checks always pass and which
 /// never opens Whisper.
-LibraryStore backupTestStore(Directory root, {DateTime Function()? clock}) {
+LibraryStore backupTestStore(
+  Directory root, {
+  DateTime Function()? clock,
+  String? ebookConvert,
+}) {
   final storage = LibraryStorage(root: Directory('${root.path}/Books'));
   return LibraryStore(
     alignment: AlignmentService(
@@ -37,6 +41,8 @@ LibraryStore backupTestStore(Directory root, {DateTime Function()? clock}) {
     ffprobeDuration: (_) async => null,
     playerDuration: (_) async => null,
     clock: clock,
+    ebookConvertBinOverride: ebookConvert,
+    isAndroidOverride: false,
   );
 }
 
