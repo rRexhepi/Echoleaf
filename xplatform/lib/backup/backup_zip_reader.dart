@@ -22,6 +22,7 @@ class BackupZipEntry {
     required this.uncompressedSize,
     required this.localHeaderOffset,
     required this.externalAttributes,
+    this.dataLimit = 0,
   });
 
   final String name;
@@ -32,6 +33,22 @@ class BackupZipEntry {
   final int uncompressedSize;
   final int localHeaderOffset;
   final int externalAttributes;
+
+  /// Where the next entry (or the central directory) starts: this entry's
+  /// header and data must end at or before it.
+  final int dataLimit;
+
+  BackupZipEntry _withDataLimit(int limit) => BackupZipEntry(
+    name: name,
+    method: method,
+    flags: flags,
+    crc32: crc32,
+    compressedSize: compressedSize,
+    uncompressedSize: uncompressedSize,
+    localHeaderOffset: localHeaderOffset,
+    externalAttributes: externalAttributes,
+    dataLimit: limit,
+  );
 
   bool get isDirectory => name.endsWith('/');
 
@@ -228,11 +245,29 @@ abstract final class BackupZipReader {
       entries.add(entry);
       at = next;
     }
+    // No two entries may share bytes: sorted by local header, each one's
+    // header, name and data end at or before the next one starts (the
+    // local extra field is checked when the entry is read).
+    final byOffset = List<BackupZipEntry>.of(entries)
+      ..sort((a, b) => a.localHeaderOffset.compareTo(b.localHeaderOffset));
+    final limits = <BackupZipEntry, int>{};
+    for (var i = 0; i < byOffset.length; i++) {
+      final e = byOffset[i];
+      final next = i + 1 < byOffset.length
+          ? byOffset[i + 1].localHeaderOffset
+          : cdOffset;
+      final minimumEnd =
+          e.localHeaderOffset + 30 + utf8.encode(e.name).length + e.compressedSize;
+      if (minimumEnd > next) throw const BackupArchiveRefused();
+      limits[e] = next;
+    }
     return BackupZipDirectory(
       path: path,
       fileLength: length,
       centralDirectoryOffset: cdOffset,
-      entries: List.unmodifiable(entries),
+      entries: List.unmodifiable([
+        for (final e in entries) e._withDataLimit(limits[e]!),
+      ]),
     );
   }
 
@@ -292,7 +327,10 @@ abstract final class BackupZipReader {
       throw BackupEntryFailed(entry.name, 'damaged');
     }
     final start = entry.localHeaderOffset + 30 + nameLength + extraLength;
-    if (start + entry.compressedSize > directory.centralDirectoryOffset) {
+    final limit = entry.dataLimit > 0
+        ? entry.dataLimit
+        : directory.centralDirectoryOffset;
+    if (start + entry.compressedSize > limit) {
       throw BackupEntryFailed(entry.name, 'damaged');
     }
     return start;

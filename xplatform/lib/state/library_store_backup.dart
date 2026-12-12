@@ -1197,6 +1197,9 @@ extension LibraryStoreBackup on LibraryStore {
     if (zipEntry == null) {
       return (book: null, reason: 'its book file is missing from the backup');
     }
+    if (zipEntry.method != 0 || zipEntry.uncompressedSize != ref.bytes) {
+      return (book: null, reason: 'its book file in the backup is damaged');
+    }
     final file = File('${staging.path}/${entry.key}.${entry.ebookExtension}');
     try {
       final streamed = await _extractMedia(
@@ -1278,6 +1281,10 @@ extension LibraryStoreBackup on LibraryStore {
     final zipEntry = preview.directory.find(ref.path);
     if (zipEntry == null) {
       report.notes.add(BackupSkip(entry.title, 'its audio is missing from the backup'));
+      return null;
+    }
+    if (zipEntry.method != 0 || zipEntry.uncompressedSize != ref.bytes) {
+      report.notes.add(BackupSkip(entry.title, 'its audio in the backup is damaged'));
       return null;
     }
     if (isAudioBusy(book.id)) return null;

@@ -454,6 +454,9 @@ void checkBackupLayout(BackupZipDirectory directory) {
     }
     final files = fileEntry.firstMatch(name);
     if (files != null) {
+      // Media and ebooks are Stored: a compressed one could inflate far
+      // past its own size (FORMAT.md section 2).
+      if (entry.method != 0) throw const BackupArchiveRefused();
       perKey.update(files.group(1)!, (n) => n + 1, ifAbsent: () => 1);
       continue;
     }
