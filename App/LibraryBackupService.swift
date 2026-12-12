@@ -541,6 +541,8 @@ struct LibraryBackupService {
         if local.resolvedAudiobookURL == nil, reader.value.hasFiles, book.files?.audio.isEmpty == false, let audio = book.audio {
             do {
                 try await attachFromArchive(book, audio: audio, state: state, reader: reader, to: local, workspace: workspace)
+                // Like any attach: an older sync waiting for this book applies now.
+                _ = await LibraryBackupPending.afterAudioAttach(to: local, context: modelContext, alignment: alignment, store: pending)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
