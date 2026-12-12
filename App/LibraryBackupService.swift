@@ -115,6 +115,7 @@ struct LibraryBackupService {
         }
         do {
             var skipped: [LibraryBackupSkipped] = []
+            var written = 0
             var notes = 0
             let totalBytes = max(1, includeFiles ? estimate.filesBytes : Int64(all.count))
             var doneBytes: Int64 = 0
@@ -136,6 +137,7 @@ struct LibraryBackupService {
                     defer { if guarded { alignment?.endBookFileOperation(for: book.id) } }
                     let source = item.source
                     try await offMain { try builder.value.add(source, progress: report) }
+                    written += 1
                     doneBytes = base + (includeFiles
                         ? Self.size(of: source.ebookURL) + Self.size(of: source.audio?.url)
                         : 1)
@@ -147,8 +149,7 @@ struct LibraryBackupService {
             let staged = try await offMain {
                 try builder.value.finish(settings: settings, createdAt: now, platform: version.platform.rawValue, appVersion: version.version)
             }
-            return BackupResult(stagedURL: staged, fileName: fileName, books: all.count - skipped.filter { $0.reason == Self.ebookMissing }.count,
-                                notesNotBackedUp: notes, skipped: skipped)
+            return BackupResult(stagedURL: staged, fileName: fileName, books: written, notesNotBackedUp: notes, skipped: skipped)
         } catch {
             try? FileManager.default.removeItem(at: folder)
             if AudiobookFileError.isOutOfStorage(error) { throw LibraryBackupError.notEnoughSpace }
