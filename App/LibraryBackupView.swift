@@ -3,24 +3,6 @@ import SwiftData
 import UniformTypeIdentifiers
 import InkAndEchoCore
 
-/// The finished backup handed to the system's save panel. The file is
-/// read from the staging folder only while it is saved.
-struct LibraryArchiveDocument: FileDocument {
-    static let readableContentTypes: [UTType] = [.echoleafLibraryBackup]
-    let url: URL?
-
-    init(url: URL) { self.url = url }
-
-    init(configuration: ReadConfiguration) throws {
-        url = nil
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        guard let url else { throw CocoaError(.fileReadNoSuchFile) }
-        return try FileWrapper(url: url, options: [])
-    }
-}
-
 /// One backup or restore at a time, from wherever it was started: the
 /// Settings page or the Mac's File menu.
 @MainActor
@@ -235,15 +217,12 @@ struct LibraryBackupFlow: ViewModifier {
                     .tint(theme.accent)
                     .interactiveDismissDisabled(isWorking(sheet))
             }
-            .fileExporter(
-                isPresented: $model.showExporter,
-                document: model.exporting.map { LibraryArchiveDocument(url: $0.stagedURL) },
-                contentTypes: [.echoleafLibraryBackup],
-                defaultFilename: model.exporting.map { ($0.fileName as NSString).deletingPathExtension }
-            ) { @Sendable result in
-                Task { @MainActor in model.finishExport(result, service: service) }
-            } onCancellation: { @Sendable in
-                Task { @MainActor in model.finishExport(nil, service: service) }
+            // The staged file is moved where the user picks, never copied:
+            // a backup with books and audio is not left twice on the device.
+            .fileMover(isPresented: $model.showExporter, file: model.exporting?.stagedURL) { result in
+                model.finishExport(result, service: service)
+            } onCancellation: {
+                model.finishExport(nil, service: service)
             }
             .fileImporter(isPresented: $model.showImporter, allowedContentTypes: [.echoleafLibraryBackup]) { result in
                 model.picked(result, service: service)
