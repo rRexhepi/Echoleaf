@@ -103,19 +103,23 @@ final class LibraryBackupModel {
         case .success:
             service.recordBackup()
             refresh(service)
-            var lines = [backup.books == 1 ? "Backed up 1 book." : "Backed up \(backup.books) books."]
-            if backup.notesNotBackedUp > 0 {
-                lines.append(backup.notesNotBackedUp == 1
-                    ? "1 note could not be backed up because its place in the book no longer exists."
-                    : "\(backup.notesNotBackedUp) notes could not be backed up because their place in the book no longer exists.")
-            }
-            lines += backup.skipped.map { "\($0.title): \($0.reason)." }
+            let lines = Self.summary(of: backup)
             present(.finished(title: "Backup Saved", lines: lines))
         case .failure(let error):
             presentFailure(error.localizedDescription)
         case nil:
             break
         }
+    }
+
+    /// The backup end summary (FORMAT.md section 13).
+    static func summary(of backup: LibraryBackupService.BackupResult) -> [String] {
+        var lines = [backup.books == 1 ? "Backed up 1 book." : "Backed up \(backup.books) books."]
+        if backup.notesNotBackedUp > 0 {
+            lines.append(backup.notesNotBackedUp == 1
+                ? "1 note could not be backed up." : "\(backup.notesNotBackedUp) notes could not be backed up.")
+        }
+        return lines + backup.skipped.map { "\($0.title): \($0.reason)" }
     }
 
     // MARK: Restore

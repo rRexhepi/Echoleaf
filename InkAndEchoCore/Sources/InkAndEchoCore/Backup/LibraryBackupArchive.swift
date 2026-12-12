@@ -196,6 +196,22 @@ final class LibraryBackupArchiveReader {
         self.handle = handle
         fileSize = size
         records = Dictionary(list.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        try checkLayout(list)
+    }
+
+    /// No two entries share bytes: each local header and its data lie apart
+    /// (section 9, against crafted overlapping entries).
+    private func checkLayout(_ list: [ZipCentralRecord]) throws {
+        var ranges: [(start: UInt64, end: UInt64)] = []
+        ranges.reserveCapacity(list.count)
+        for record in list {
+            guard let start = try? dataStart(of: record) else { throw LibraryBackupError.notValid }
+            ranges.append((record.localHeaderOffset, start + record.compressedSize))
+        }
+        ranges.sort { $0.start < $1.start }
+        for (previous, next) in zip(ranges, ranges.dropFirst()) where next.start < previous.end {
+            throw LibraryBackupError.notValid
+        }
     }
 
     deinit { try? handle.close() }

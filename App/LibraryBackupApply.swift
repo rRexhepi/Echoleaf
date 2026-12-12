@@ -169,6 +169,8 @@ struct LibraryBackupApply {
     }
 
     static let waitingForMatchingAudio = "waiting for the matching audio"
+    /// FORMAT.md section 13, straight apostrophe.
+    nonisolated static let keptThisDevicesSync = "kept this device's sync"
     static let waitingForAudio = "waiting for its audiobook"
 
     /// S1 to S3. The caller holds the book's file guard.
@@ -227,9 +229,10 @@ enum LibraryBackupPending {
     static func afterImport(
         of book: Book, segments: [TextSegment], context: ModelContext, alignment: AlignmentCoordinator? = nil
     ) async -> Int {
-        guard let ebookURL = book.resolvedEbookURL else { return 0 }
-        let wordList = SyncBackup.wordListSHA256(segments)
         let store = store
+        // Nothing waits (most imports): no hashing of the ebook at all.
+        guard !store.all().isEmpty, let ebookURL = book.resolvedEbookURL else { return 0 }
+        let wordList = SyncBackup.wordListSHA256(segments)
         let fileHash = try? await Task.detached(priority: .utility) { try sha256(ofFileAt: ebookURL) }.value
         // A sync left waiting for a book that was removed follows this copy.
         for item in store.waitingForAudio(wordListSha256: wordList, ebookFileSha256: fileHash) {

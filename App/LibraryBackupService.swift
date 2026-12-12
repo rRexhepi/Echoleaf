@@ -79,6 +79,8 @@ struct LibraryBackupService {
     let alignment: AlignmentCoordinator?
     var defaults: UserDefaults = .standard
     var pending: PendingBackupStore = LibraryBackupPending.store
+    /// The app's player, so a restored playback rate reaches a loaded book.
+    var audio: AudioCoordinator? = nil
 
     static let canApplyCustomColors: @Sendable (String) -> Bool = { ReaderCustomTheme(hex: $0) != nil }
 
@@ -141,7 +143,9 @@ struct LibraryBackupService {
             .appendingPathComponent("LibraryBackup-\(UUID().uuidString)", isDirectory: true)
         if includeFiles, let free = Self.freeSpace(at: FileManager.default.temporaryDirectory),
            free < LibraryBackupBuilder.requiredSpace(for: estimate.dataBytes + estimate.filesBytes, temporaryCopy: true) {
-            throw LibraryBackupError.notEnoughSpace
+            throw LibraryBackupError.notEnoughSpace(
+                needed: LibraryBackupBuilder.requiredSpace(for: estimate.dataBytes + estimate.filesBytes, temporaryCopy: true)
+            )
         }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let fileName = LibraryBackup.fileName(date: now)
@@ -182,8 +186,13 @@ struct LibraryBackupService {
                     let guarded = item.guarded
                     defer { if guarded { alignment?.endBookFileOperation(for: book.id) } }
                     let source = item.source
-                    try await offMain { try builder.value.add(source, progress: report) }
-                    written += 1
+                    do {
+                        let omitted = try await offMain { try builder.value.add(source, progress: report) }
+                        skipped += omitted.map { LibraryBackupSkipped(title: book.title, reason: $0) }
+                        written += 1
+                    } catch let skip as LibraryBackupSkipped {
+                        skipped.append(skip)
+                    }
                     doneBytes = base + (includeFiles
                         ? Self.size(of: source.ebookURL) + Self.size(of: source.audio?.url)
                         : 1)
@@ -198,7 +207,9 @@ struct LibraryBackupService {
             return BackupResult(stagedURL: staged, fileName: fileName, books: written, notesNotBackedUp: notes, skipped: skipped)
         } catch {
             try? FileManager.default.removeItem(at: folder)
-            if AudiobookFileError.isOutOfStorage(error) { throw LibraryBackupError.notEnoughSpace }
+            if AudiobookFileError.isOutOfStorage(error) {
+                throw LibraryBackupError.notEnoughSpace(needed: estimate.dataBytes + (includeFiles ? estimate.filesBytes : 0))
+            }
             throw error
         }
     }
@@ -379,27 +390,34 @@ struct LibraryBackupService {
         )
     }
 
+    /// The end summary, in FORMAT.md section 13's words and order.
     struct Report: Equatable {
         var restored = 0
-        var waiting = 0
+        /// Books whose ebook is not here.
+        var waitingForFiles = 0
+        /// Books here whose sync waits for their audio. They count as restored.
+        var waitingForAudio = 0
         var settings: Bool?
+        var settingsReason: String?
+        var notesNotRestored = 0
         var keptLocalSync: [String] = []
         var skipped: [LibraryBackupSkipped] = []
 
         var lines: [String] {
             var lines = [restored == 1 ? "Restored 1 book." : "Restored \(restored) books."]
-            if waiting > 0 {
-                lines.append(waiting == 1 ? "1 book is waiting for its files." : "\(waiting) books are waiting for their files.")
-            }
+            if waitingForFiles > 0 { lines.append("\(waitingForFiles) waiting for their files.") }
+            if waitingForAudio > 0 { lines.append("\(waitingForAudio) here waiting for their audio.") }
             switch settings {
             case true?: lines.append("Settings and themes restored.")
-            case false?: lines.append("Settings and themes were not restored.")
+            // Switched off: no settings line at all (section 13).
+            case false?: if let settingsReason { lines.append("Settings and themes not restored: \(settingsReason).") }
             case nil: break
             }
-            if !keptLocalSync.isEmpty {
-                lines.append("Kept this device’s sync for \(keptLocalSync.joined(separator: ", ")).")
+            if notesNotRestored > 0 {
+                lines.append(notesNotRestored == 1 ? "1 note could not be restored." : "\(notesNotRestored) notes could not be restored.")
             }
-            for item in skipped { lines.append("\(item.title): \(item.reason).") }
+            lines += keptLocalSync.map { "\($0): \(LibraryBackupApply.keptThisDevicesSync)" }
+            lines += skipped.map { "\($0.title): \($0.reason)" }
             return lines
         }
     }
@@ -416,9 +434,8 @@ struct LibraryBackupService {
         if let free = Self.freeSpace(at: support) {
             let files = reader.value.hasFiles ? manifest.filesBytes : 0
             let (total, overflow) = manifest.dataBytes.addingReportingOverflow(files)
-            if free < LibraryBackupBuilder.requiredSpace(for: overflow ? .max : total, temporaryCopy: false) {
-                throw LibraryBackupError.notEnoughSpace
-            }
+            let needed = LibraryBackupBuilder.requiredSpace(for: overflow ? .max : total, temporaryCopy: false)
+            if free < needed { throw LibraryBackupError.notEnoughSpace(needed: needed) }
         }
         var report = Report()
         report.skipped = preview.malformed
@@ -437,21 +454,20 @@ struct LibraryBackupService {
                     book, preview: preview, placesChoice: placesChoice, apply: apply, workspace: workspace, now: now
                 )
                 switch outcome {
-                case .restored(let waitingForAudio, let keptLocal, let note):
+                case .restored(let waitingForAudio, let keptLocal, let note, let unplaced):
                     report.restored += 1
-                    if waitingForAudio { report.waiting += 1 }
+                    if waitingForAudio { report.waitingForAudio += 1 }
                     if keptLocal { report.keptLocalSync.append(book.title) }
+                    report.notesNotRestored += unplaced
                     if let note { report.skipped.append(note) }
                 case .waiting(let note):
-                    report.waiting += 1
+                    report.waitingForFiles += 1
                     if let note { report.skipped.append(note) }
                 }
             } catch is CancellationError {
                 throw CancellationError()
             } catch let skipped as LibraryBackupSkipped {
                 report.skipped.append(.init(title: book.title, reason: skipped.reason))
-            } catch LibraryBackupError.notEnoughSpace {
-                report.skipped.append(.init(title: book.title, reason: "there was not enough free space"))
             } catch {
                 report.skipped.append(.init(title: book.title, reason: error.localizedDescription))
             }
@@ -462,13 +478,18 @@ struct LibraryBackupService {
                 do {
                     if let file = try reader.value.settings() {
                         LibraryBackupSettings.apply(file, to: defaults, canApplyCustomColors: Self.canApplyCustomColors)
+                        // A book already loaded plays at the restored rate now.
+                        if file.values["playback.rate"] != nil, let rate = defaults.object(forKey: AppSettings.playbackRateKey) as? Double {
+                            audio?.engine.setRate(Float(rate))
+                        }
                     }
                     report.settings = true
                 } catch {
                     report.settings = false
-                    report.skipped.append(.init(title: "Settings", reason: error.reason))
+                    report.settingsReason = "could not be read"
                 }
             } else {
+                // T1: off means settings.json is not even read.
                 report.settings = false
             }
         }
@@ -477,7 +498,7 @@ struct LibraryBackupService {
     }
 
     private enum BookOutcome {
-        case restored(waitingForAudio: Bool, keptLocal: Bool, note: LibraryBackupSkipped?)
+        case restored(waitingForAudio: Bool, keptLocal: Bool, note: LibraryBackupSkipped?, unplaced: Int = 0)
         case waiting(note: LibraryBackupSkipped?)
     }
 
@@ -532,10 +553,11 @@ struct LibraryBackupService {
         }
         let segments = try await importer.importBook(from: ebookURL).segments
         let sameWordList = SyncBackup.wordListSHA256(segments) == book.wordListSha256
-        _ = try apply.applyState(
+        let merged = try apply.applyState(
             state, to: local, segments: segments, sameWordList: sameWordList, placesChoice: placesChoice,
             lastReadAt: imported ? book.lastReadAt : nil
         )
+        let unplaced = merged.unplaced
         if local.coverImageData == nil, let cover {
             local.coverImageData = downsampledCoverData(cover)
             try? modelContext.save()
@@ -545,8 +567,11 @@ struct LibraryBackupService {
         if local.resolvedAudiobookURL == nil, reader.value.hasFiles, book.files?.audio.isEmpty == false, let audio = book.audio {
             do {
                 try await attachFromArchive(book, audio: audio, state: state, reader: reader, to: local, workspace: workspace)
-                // Like any attach: an older sync waiting for this book applies now.
-                _ = await LibraryBackupPending.afterAudioAttach(to: local, context: modelContext, alignment: alignment, store: pending)
+                // Like any attach, an older sync waiting for this book applies
+                // now, unless this backup brings its own (section 8).
+                if !(sync != nil && sameWordList) {
+                    _ = await LibraryBackupPending.afterAudioAttach(to: local, context: modelContext, alignment: alignment, store: pending)
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -557,33 +582,45 @@ struct LibraryBackupService {
         // A sync that was read goes on even when its audio could not be
         // attached: with no audio here it waits for one (S2).
         guard let sync else {
-            return .restored(waitingForAudio: false, keptLocal: false, note: syncNote)
+            return .restored(waitingForAudio: false, keptLocal: false, note: syncNote, unplaced: unplaced)
         }
         guard sameWordList else {
             return .restored(waitingForAudio: false, keptLocal: false,
-                             note: .init(title: book.title, reason: "its text differs here, so its place and sync were kept as they are"))
+                             note: .init(title: book.title, reason: "its text differs here, so its place and sync were kept as they are"), unplaced: unplaced)
         }
         let (outcome, _) = await apply.applySync(sync, to: local, segments: segments)
         switch outcome {
         case .waitingForAudio(let reason):
             if let failed = keepWaiting(book, sync: syncData, bookID: local.id, reason: reason, placesChoice: placesChoice, preview: preview) {
-                return .restored(waitingForAudio: false, keptLocal: false, note: failed)
+                return .restored(waitingForAudio: false, keptLocal: false, note: failed, unplaced: unplaced)
             }
-            return .restored(waitingForAudio: true, keptLocal: false, note: syncNote)
+            return .restored(waitingForAudio: true, keptLocal: false, note: syncNote, unplaced: unplaced)
         case .keptLocal:
-            return .restored(waitingForAudio: false, keptLocal: true, note: syncNote)
+            forgetOlderWaitingSync(for: local)
+            return .restored(waitingForAudio: false, keptLocal: true, note: syncNote, unplaced: unplaced)
         case .failed(let reason):
             // Kept so a later attach or restore can still apply it.
             if let failed = keepWaiting(book, sync: syncData, bookID: local.id, reason: reason, placesChoice: placesChoice, preview: preview) {
-                return .restored(waitingForAudio: false, keptLocal: false, note: failed)
+                return .restored(waitingForAudio: false, keptLocal: false, note: failed, unplaced: unplaced)
             }
             return .restored(waitingForAudio: true, keptLocal: false,
-                             note: .init(title: book.title, reason: "its sync was not restored yet: \(reason)"))
+                             note: .init(title: book.title, reason: "its sync was not restored yet: \(reason)"), unplaced: unplaced)
         case .skipped(let reason):
-            return .restored(waitingForAudio: false, keptLocal: false, note: .init(title: book.title, reason: "its sync was not restored: \(reason)"))
-        case .applied, .none:
-            return .restored(waitingForAudio: false, keptLocal: false, note: syncNote)
+            forgetOlderWaitingSync(for: local)
+            return .restored(waitingForAudio: false, keptLocal: false,
+                             note: .init(title: book.title, reason: "its sync was not restored: \(reason)"), unplaced: unplaced)
+        case .applied:
+            forgetOlderWaitingSync(for: local)
+            return .restored(waitingForAudio: false, keptLocal: false, note: syncNote, unplaced: unplaced)
+        case .none:
+            return .restored(waitingForAudio: false, keptLocal: false, note: syncNote, unplaced: unplaced)
         }
+    }
+
+    /// Section 8: once this backup's own sync for the book was applied,
+    /// kept local or found unusable, an older one waiting for its audio goes.
+    private func forgetOlderWaitingSync(for book: Book) {
+        if let older = pending.waitingForAudio(bookID: book.id.uuidString) { pending.remove(older) }
     }
 
     /// The book's notes and place are merged already: a sync that cannot
@@ -597,6 +634,9 @@ struct LibraryBackupService {
                             bookID: bookID.uuidString, placesChoice: placesChoice, reason: reason, createdAt: preview.createdAt)
             return nil
         } catch {
+            if error as? LibraryBackupError == .pendingFromNewerVersion {
+                return .init(title: book.title, reason: error.localizedDescription)
+            }
             return .init(title: book.title, reason: "its sync could not be kept for later: \(error.localizedDescription)")
         }
     }
@@ -609,7 +649,10 @@ struct LibraryBackupService {
         let entry = PendingBackupEntry(
             receivedAt: .now, backupCreatedAt: createdAt, stage: stage, bookId: bookID,
             title: book.title,
-            fingerprint: .init(wordListSha256: book.wordListSha256, ebookFileSha256: book.ebookFileSha256),
+            fingerprint: .init(
+                wordListSha256: book.wordListSha256, ebookFileSha256: book.ebookFileSha256,
+                ebookSourceSha256: book.ebookSourceSha256
+            ),
             placesChoice: placesChoice, reason: reason
         )
         try pending.save(entry, state: state, syncData: sync, cover: cover)
@@ -644,7 +687,8 @@ struct LibraryBackupService {
         try await offMain { try reader.value.extractAudio(of: book, to: file) }
         try await ImportService(modelContext: modelContext).attachAudiobook([file], to: local) { _ in }
         if let stored = local.resolvedAudiobookURL {
-            let name = audio.originalFileName.isEmpty ? nil : audio.originalFileName
+            // A backup that does not name the file shows it as audiobook.<ext> (section 3).
+            let name = audio.originalFileName.flatMap { $0.isEmpty ? nil : $0 } ?? "audiobook.\(audio.extension)"
             try await offMain { LibraryBackupApply.writeAudioSidecars(state, originalName: name, beside: stored) }
         }
     }
