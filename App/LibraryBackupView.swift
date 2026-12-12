@@ -388,7 +388,7 @@ private struct LibraryBackupSheet: View {
         switch sheet {
         case .choose: "Back Up Library"
         case .working(_, let restoring): restoring ? "Restoring" : "Backing Up"
-        case .preview: "Restore from Backup"
+        case .preview: "Restore Library"
         case .finished(let title, _): title
         }
     }
