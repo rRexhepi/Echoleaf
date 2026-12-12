@@ -180,6 +180,11 @@ public struct PendingBackupStore: Sendable {
         try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
         let destination = root.appendingPathComponent(name, isDirectory: true)
         let existing = all().first { $0.folder.lastPathComponent == name }
+        // A folder this build cannot read (a later version's entry) is never
+        // replaced: its data would be lost.
+        if existing == nil, fileManager.fileExists(atPath: destination.path) {
+            throw LibraryBackupError.pendingFromNewerVersion
+        }
 
         var entry = entry
         var mergedState = state

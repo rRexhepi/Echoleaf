@@ -76,6 +76,8 @@ public enum LibraryBackupError: LocalizedError, Equatable, Sendable {
     case newerVersion
     case notEnoughSpace
     case destinationUnavailable
+    /// A waiting entry for this book was written by a newer Echoleaf.
+    case pendingFromNewerVersion
 
     public var errorDescription: String? {
         switch self {
@@ -83,6 +85,7 @@ public enum LibraryBackupError: LocalizedError, Equatable, Sendable {
         case .newerVersion: "This backup was made by a newer Echoleaf. Update the app to restore it."
         case .notEnoughSpace: "There isn’t enough free space for this backup. Free up some space, or back up library data only."
         case .destinationUnavailable: "The backup couldn’t be saved there. Choose another place and try again."
+        case .pendingFromNewerVersion: "a newer Echoleaf is already keeping this book’s data. Update the app to restore it"
         }
     }
 }
