@@ -513,6 +513,12 @@ struct LibraryBackupService {
             return .restored(waitingForAudio: true, keptLocal: false, note: syncNote)
         case .keptLocal:
             return .restored(waitingForAudio: false, keptLocal: true, note: syncNote)
+        case .failed(let reason):
+            // Kept so a later attach or restore can still apply it.
+            try savePending(book, state: nil, sync: syncData, cover: nil, stage: .waitingForAudio,
+                            bookID: local.id.uuidString, placesChoice: placesChoice, reason: reason, createdAt: preview.createdAt)
+            return .restored(waitingForAudio: true, keptLocal: false,
+                             note: .init(title: book.title, reason: "its sync was not restored yet: \(reason)"))
         case .skipped(let reason):
             return .restored(waitingForAudio: false, keptLocal: false, note: .init(title: book.title, reason: "its sync was not restored: \(reason)"))
         case .applied, .none:

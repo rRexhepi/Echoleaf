@@ -129,7 +129,25 @@ struct LibraryBackupApply {
         /// S3: this device's alignment stays.
         case keptLocal
         case waitingForAudio(String)
+        /// The backup's sync can never apply to this text (a decode or
+        /// text-level failure). Its waiting entry may go.
         case skipped(String)
+        /// Something that may pass next time (a full disk, a cancelled
+        /// task, a read error). The sync is kept waiting.
+        case failed(String)
+    }
+
+    /// Only these say the sync itself is unusable here. Anything else,
+    /// a file system error included, leaves the sync waiting.
+    static func outcome(for error: any Error) -> SyncOutcome {
+        switch error as? SyncBackupError {
+        case .audioMismatch?: .waitingForAudio(waitingForMatchingAudio)
+        case .legacyMultipartAudio?: .waitingForAudio(error.localizedDescription)
+        case .unsupportedFormat?, .invalidMetadata?, .invalidTranscript?, .invalidProgress?, .invalidAlignment?,
+             .bookMismatchWithoutTranscript?, .unusableTranscript?:
+            .skipped(error.localizedDescription)
+        case nil: .failed(error is CancellationError ? "the restore was stopped" : error.localizedDescription)
+        }
     }
 
     static let waitingForMatchingAudio = "waiting for the matching audio"
@@ -144,9 +162,10 @@ struct LibraryBackupApply {
                     try backup.cacheTranscriptIfMissing(forAudioAt: audioURL)
                 }.value
                 return (.keptLocal, nil)
-            } catch SyncBackupError.audioMismatch {
-                return (.waitingForAudio(Self.waitingForMatchingAudio), nil)
+            } catch let error as SyncBackupError where error == .audioMismatch || error == .legacyMultipartAudio {
+                return (Self.outcome(for: error), nil)
             } catch {
+                // The cache is best effort: this device's alignment stays.
                 return (.keptLocal, nil)
             }
         }
@@ -154,10 +173,8 @@ struct LibraryBackupApply {
             let map = try await AlignmentService(modelContext: modelContext)
                 .restoreLibrarySync(backup, for: book, input: AlignmentInput(segments: segments), alignment: alignment)
             return (.applied, map)
-        } catch SyncBackupError.audioMismatch {
-            return (.waitingForAudio(Self.waitingForMatchingAudio), nil)
         } catch {
-            return (.skipped(error.localizedDescription), nil)
+            return (Self.outcome(for: error), nil)
         }
     }
 
@@ -227,11 +244,13 @@ enum LibraryBackupPending {
 
     /// After an audio attach: a sync waiting for this book is applied when
     /// it verifies against the new audio, and its entry deleted. A
-    /// recording that does not verify leaves the entry alone.
+    /// recording that does not verify, or a failure that may pass, leaves
+    /// the entry alone: it is deleted only once applied, kept local, or
+    /// shown to be unusable for this text.
     static func afterAudioAttach(
-        to book: Book, context: ModelContext, alignment: AlignmentCoordinator?
+        to book: Book, context: ModelContext, alignment: AlignmentCoordinator?, store: PendingBackupStore? = nil
     ) async -> AlignmentMap? {
-        let store = store
+        let store = store ?? self.store
         guard let item = store.waitingForAudio(bookID: book.id.uuidString), let data = item.syncData(),
               let backup = try? SyncBackup.decode(data), let ebookURL = book.resolvedEbookURL,
               let importer = EBookImporterRegistry.importer(for: ebookURL),
@@ -246,7 +265,7 @@ enum LibraryBackupPending {
         case .skipped:
             store.remove(item)
             return nil
-        case .waitingForAudio, .none:
+        case .waitingForAudio, .failed, .none:
             return nil
         }
     }
