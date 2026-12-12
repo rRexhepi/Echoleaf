@@ -585,4 +585,20 @@ void main() {
     await b.attachAudio(book, a.audio, originalFileName: 'round.wav');
     expect(await b.pendingBackupEntries(), isEmpty);
   });
+
+  test('final 16: a partial file left by a crash is swept before the next write', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final dest = Directory('${temp.path}/dest')..createSync();
+    final crashed = File('${dest.path}/.Echoleaf Library 2026-12-01.echoleaf-backup.partial-123')
+      ..writeAsStringSync('half');
+    final unrelated = File('${dest.path}/.hidden-notes.txt')..writeAsStringSync('mine');
+    await a.store.writeLibraryBackup(
+      File('${dest.path}/Echoleaf Library 2026-12-12.echoleaf-backup'),
+      withFiles: false,
+      appVersion: '0.9.0',
+    );
+    expect(crashed.existsSync(), isFalse);
+    expect(unrelated.existsSync(), isTrue);
+  });
 }

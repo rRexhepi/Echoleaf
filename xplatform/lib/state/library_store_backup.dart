@@ -463,6 +463,24 @@ Future<Directory> _backupTempRoot() async {
   }
 }
 
+/// A crash during a backup leaves `.<name>.partial-<n>` in the chosen
+/// folder: delete such files before the next write there (only one backup
+/// runs at a time).
+final _partialBackup = RegExp(r'^\..+\.echoleaf-backup\.partial-\d+$');
+
+Future<void> _sweepPartialBackups(Directory folder) async {
+  try {
+    await for (final entity in folder.list(followLinks: false)) {
+      if (entity is! File) continue;
+      final name = entity.uri.pathSegments.last;
+      if (!_partialBackup.hasMatch(name)) continue;
+      try {
+        await entity.delete();
+      } catch (_) {}
+    }
+  } catch (_) {}
+}
+
 /// Restore staging folders in use in this process.
 final Set<String> _activeRestoreStaging = {};
 
@@ -855,6 +873,7 @@ extension LibraryStoreBackup on LibraryStore {
     final staging = File(
       '${destination.parent.path}/.$name.partial-${DateTime.now().microsecondsSinceEpoch}',
     );
+    await _sweepPartialBackups(destination.parent);
     final temp = await (await _backupTempRoot()).createTemp('echoleaf-backup-');
     final releases = <void Function()>[];
     void checkCancel() {
