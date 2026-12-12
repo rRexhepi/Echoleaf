@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SwiftData
 import XCTest
 import InkAndEchoCore
@@ -584,5 +585,57 @@ final class LibraryBackupAppTests: XCTestCase {
         // The very first word with no audio is the start: the backup's place is taken.
         XCTAssertEqual(try decision(cfi: segments[0].id, word: 0, page: 0), .take)
         XCTAssertEqual(try decision(cfi: segments[0].id, word: -1, page: 0), .take)
+    }
+
+    // MARK: - Recheck nits
+
+    private final class Flag: @unchecked Sendable {
+        var raised = false
+    }
+
+    /// N1: a model made by a view's re-init does not invalidate every view
+    /// that reads whether a backup is running; a real model's work does.
+    func testRegisteringAModelDoesNotInvalidateBusyReaders() {
+        let other = LibraryBackupModel()
+        let reader = LibraryBackupModel()
+        let flag = Flag()
+        withObservationTracking { _ = reader.isBusy } onChange: { flag.raised = true }
+        _ = LibraryBackupModel()
+        XCTAssertFalse(flag.raised, "registering a model must not invalidate readers")
+        other.startRestore()
+        XCTAssertTrue(flag.raised, "another model's work must still invalidate readers")
+        other.picked(.failure(CocoaError(.userCancelled)), service: service(try! library()))
+    }
+
+    /// N2: a late byte report never brings back an older label.
+    func testProgressNeverGoesBackToAnEarlierStep() {
+        var shown: [String] = []
+        let gate = BackupProgressGate { shown.append($0.detail) }
+        gate.send(.init(fraction: 0.2, detail: "book 1"), step: 0)
+        gate.send(.init(fraction: 0.5, detail: "book 2"), step: 1)
+        gate.send(.init(fraction: 0.6, detail: "late book 1"), step: 0)
+        gate.send(.init(fraction: 1, detail: "Finishing"), step: 2)
+        gate.send(.init(fraction: 1, detail: "late book 2"), step: 1)
+        XCTAssertEqual(shown, ["book 1", "book 2", "Finishing"])
+    }
+
+    /// N3: a matched book whose notes were merged counts as restored even
+    /// when its sync cannot be kept waiting.
+    func testAMergedBookCountsAsRestoredWhenItsSyncCannotWait() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        _ = try await annotate(original, in: first, word: 4)
+        let backup = try await backUp(first, defaults: defaults())
+        let second = try library()
+        let copy = try demoBook(in: second, name: "copy", audio: false)
+        let folder = pending.root.appendingPathComponent("book-\(copy.id.uuidString.lowercased())", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(#"{"pendingVersion":9,"stage":"later"}"#.utf8).write(to: folder.appendingPathComponent("pending.json"))
+        let restoring = service(second)
+        let report = try await restoring.restore(try await restoring.preview(backup) { _ in },
+                                                 restoreSettings: false, placesChoice: .keepMine) { _ in }
+        XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+        XCTAssertEqual(Set(copy.annotations.map(\.kind)), [.note, .bookmark])
+        XCTAssertTrue(report.skipped.contains { $0.title == copy.title && $0.reason.contains("newer Echoleaf") })
     }
 }

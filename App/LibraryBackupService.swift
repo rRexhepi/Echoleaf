@@ -566,21 +566,38 @@ struct LibraryBackupService {
         let (outcome, _) = await apply.applySync(sync, to: local, segments: segments)
         switch outcome {
         case .waitingForAudio(let reason):
-            try savePending(book, state: nil, sync: syncData, cover: nil, stage: .waitingForAudio,
-                            bookID: local.id.uuidString, placesChoice: placesChoice, reason: reason, createdAt: preview.createdAt)
+            if let failed = keepWaiting(book, sync: syncData, bookID: local.id, reason: reason, placesChoice: placesChoice, preview: preview) {
+                return .restored(waitingForAudio: false, keptLocal: false, note: failed)
+            }
             return .restored(waitingForAudio: true, keptLocal: false, note: syncNote)
         case .keptLocal:
             return .restored(waitingForAudio: false, keptLocal: true, note: syncNote)
         case .failed(let reason):
             // Kept so a later attach or restore can still apply it.
-            try savePending(book, state: nil, sync: syncData, cover: nil, stage: .waitingForAudio,
-                            bookID: local.id.uuidString, placesChoice: placesChoice, reason: reason, createdAt: preview.createdAt)
+            if let failed = keepWaiting(book, sync: syncData, bookID: local.id, reason: reason, placesChoice: placesChoice, preview: preview) {
+                return .restored(waitingForAudio: false, keptLocal: false, note: failed)
+            }
             return .restored(waitingForAudio: true, keptLocal: false,
                              note: .init(title: book.title, reason: "its sync was not restored yet: \(reason)"))
         case .skipped(let reason):
             return .restored(waitingForAudio: false, keptLocal: false, note: .init(title: book.title, reason: "its sync was not restored: \(reason)"))
         case .applied, .none:
             return .restored(waitingForAudio: false, keptLocal: false, note: syncNote)
+        }
+    }
+
+    /// The book's notes and place are merged already: a sync that cannot
+    /// be kept waiting is a note on a restored book, never a skipped one.
+    private func keepWaiting(
+        _ book: LibraryBackupBook, sync: Data?, bookID: UUID, reason: String,
+        placesChoice: LibraryBackupMerge.PlacesChoice, preview: Preview
+    ) -> LibraryBackupSkipped? {
+        do {
+            try savePending(book, state: nil, sync: sync, cover: nil, stage: .waitingForAudio,
+                            bookID: bookID.uuidString, placesChoice: placesChoice, reason: reason, createdAt: preview.createdAt)
+            return nil
+        } catch {
+            return .init(title: book.title, reason: "its sync could not be kept for later: \(error.localizedDescription)")
         }
     }
 
