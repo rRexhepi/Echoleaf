@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/aligner.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
@@ -502,5 +503,35 @@ void main() {
     for (final dir in leftovers) {
       expect(dir.existsSync(), isFalse, reason: dir.path);
     }
+  });
+
+  test('finding 15: backup temp files go to the app temp folder (path_provider)', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final cache = Directory('${temp.path}/appcache')..createSync();
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'getTemporaryDirectory') return cache.path;
+          return null;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null),
+    );
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final seen = <String>{};
+    await a.store.writeLibraryBackup(
+      File('${temp.path}/t.echoleaf-backup'),
+      withFiles: false,
+      appVersion: '0.9.0',
+      onProgress: (_) {
+        for (final e in cache.listSync()) {
+          seen.add(e.uri.pathSegments.where((s) => s.isNotEmpty).last);
+        }
+      },
+    );
+    expect(seen.any((name) => name.startsWith('echoleaf-backup-')), isTrue);
+    expect(cache.listSync(), isEmpty, reason: 'cleaned up after the backup');
   });
 }

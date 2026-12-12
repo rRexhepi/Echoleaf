@@ -426,6 +426,16 @@ BackupWorkerRun<Object?> _startArchiveWriter({
   errorKind: _backupErrorKind,
 );
 
+/// The app's own temp folder (the cache on Android), as the share atom
+/// uses; the system temp folder only where path_provider has none.
+Future<Directory> _backupTempRoot() async {
+  try {
+    return await getTemporaryDirectory();
+  } catch (_) {
+    return Directory.systemTemp;
+  }
+}
+
 /// Restore staging folders in use in this process.
 final Set<String> _activeRestoreStaging = {};
 
@@ -795,7 +805,7 @@ extension LibraryStoreBackup on LibraryStore {
     final staging = File(
       '${destination.parent.path}/.$name.partial-${DateTime.now().microsecondsSinceEpoch}',
     );
-    final temp = await Directory.systemTemp.createTemp('echoleaf-backup-');
+    final temp = await (await _backupTempRoot()).createTemp('echoleaf-backup-');
     final releases = <void Function()>[];
     void checkCancel() {
       if (cancel?.isCancelled ?? false) throw const BackupCancelled();

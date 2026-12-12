@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:path_provider/path_provider.dart' show getTemporaryDirectory;
 
 import '../alignment/alignment_service.dart';
 import '../alignment/alignment_types.dart';
