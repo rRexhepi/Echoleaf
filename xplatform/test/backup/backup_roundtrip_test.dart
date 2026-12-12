@@ -165,6 +165,7 @@ void main() {
       out,
       withFiles: false,
       appVersion: '0.9.0',
+      platform: 'linux',
       settings: const {
         'settingsVersion': 1,
         'values': {'reader.margins': 'wide'},
@@ -186,7 +187,7 @@ void main() {
     );
     expect(manifest.contents, 'data');
     expect(manifest.settingsIncluded, isTrue);
-    expect(manifest.platform, Platform.operatingSystem);
+    expect(manifest.platform, 'linux');
     final entry = manifest.books.single;
     expect(entry.hasSync, isTrue);
     expect(entry.audio!.sha256, sha256.convert(a.audio.readAsBytesSync()).toString());
