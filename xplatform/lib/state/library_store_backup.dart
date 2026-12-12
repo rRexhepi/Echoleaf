@@ -673,9 +673,16 @@ extension LibraryStoreBackup on LibraryStore {
     await AnnotationStore.flushQueueFor(storage, book.id);
     final fresh = latestBook(book);
     final parts = <_ArchivePart>[];
+    final notes = <BackupSkip>[];
 
-    final items = await AnnotationStore.readForBookBestEffort(storage, fresh.id);
-    final shared = SharedAnnotationFile.exportItems(items, fresh.segments);
+    var shared = const <SharedAnnotation>[];
+    try {
+      final items = await AnnotationStore.readForBookStrict(storage, fresh.id);
+      shared = SharedAnnotationFile.exportItems(items, fresh.segments);
+    } catch (error) {
+      debugPrint('library backup: notes read failed for ${fresh.id}: $error');
+      notes.add(BackupSkip(fresh.title, 'its notes could not be read'));
+    }
     final place = AlignmentService.buildSyncBackupProgress(fresh);
 
     final ebook = await _storedEbookFile(fresh);
@@ -691,7 +698,6 @@ extension LibraryStoreBackup on LibraryStore {
     Map<String, dynamic>? chapters;
     ConvertedAudioSource? converted;
     var hasSync = false;
-    final notes = <BackupSkip>[];
     const tooLarge = 'too large to include';
     File? audioFile;
     var audioSize = 0;

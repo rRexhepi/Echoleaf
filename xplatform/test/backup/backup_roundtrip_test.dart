@@ -1092,6 +1092,26 @@ void main() {
     );
     expect(result.books, 1);
   });
+
+  test('unreadable annotations.json is reported in backup summary instead of silently dropped', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final book = a.store.books.single;
+    final annFile = await AnnotationStore.annotationsFileFor(a.store.storage, book.id);
+    annFile.writeAsStringSync('{corrupt json');
+
+    final out = File('${temp.path}/corrupt_notes.echoleaf-backup');
+    final result = await a.store.writeLibraryBackup(
+      out,
+      withFiles: false,
+      appVersion: '0.9.0',
+    );
+    expect(result.books, 1);
+    expect(
+      backupSummaryLines(result),
+      ['Backed up 1 book.', 'Round Trip Book: its notes could not be read'],
+    );
+  });
 }
 
 class _ControlledAlignmentService extends AlignmentService {
