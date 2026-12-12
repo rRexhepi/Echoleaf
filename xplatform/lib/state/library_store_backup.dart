@@ -1273,13 +1273,7 @@ extension LibraryStoreBackup on LibraryStore {
     LibraryRestoreReport report,
   ) async {
     final audio = entry.audio;
-    if (audio == null || entry.audioFiles.isEmpty) return null;
-    if (entry.audioFiles.length != 1) {
-      report.notes.add(
-        BackupSkip(entry.title, 'its audio is in several parts this app cannot join'),
-      );
-      return null;
-    }
+    if (audio == null || entry.audioFiles.length != 1) return null;
     final ref = entry.audioFiles.single;
     final zipEntry = preview.directory.find(ref.path);
     if (zipEntry == null) {

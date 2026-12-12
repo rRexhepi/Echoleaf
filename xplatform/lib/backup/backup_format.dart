@@ -270,9 +270,13 @@ class BackupBookEntry {
       }
       final rawAudioFiles = files['audio'];
       if (rawAudioFiles != null) {
-        if (rawAudioFiles is! List || audio == null) throw bad;
+        // v1 has exactly one audio entry at the fixed path; more makes the
+        // book malformed (never stitched).
+        if (rawAudioFiles is! List || rawAudioFiles.length != 1 || audio == null) {
+          throw bad;
+        }
         final expected = BackupFormat.audioPath(key, audio.extension);
-        audioFiles = [for (final f in rawAudioFiles) _fileRef(f, expected)];
+        audioFiles = [_fileRef(rawAudioFiles.single, expected)];
       }
     }
     return BackupBookEntry(

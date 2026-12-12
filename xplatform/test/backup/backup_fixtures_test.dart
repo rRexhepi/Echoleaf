@@ -303,6 +303,23 @@ void main() {
     );
   });
 
+  test('a second audio entry makes that book malformed, the rest restore', () async {
+    BackupBookEntry parse(List<Object?> audioFiles) => BackupBookEntry.parse({
+      'key': 'k1',
+      'title': 'Two Parts',
+      'author': 'A',
+      'fingerprint': {'wordListSha256': 'a' * 64},
+      'ebook': {'extension': 'epub'},
+      'audio': {'sha256': 'b' * 64, 'extension': 'm4b'},
+      'hasSync': false,
+      'files': {'audio': audioFiles},
+    });
+    final one = {'path': 'files/k1/audio.m4b', 'bytes': 1, 'sha256': 'c' * 64};
+    expect(parse([one]).audioFiles.length, 1);
+    expect(() => parse([one, one]), throwsFormatException);
+    expect(() => parse([]), throwsFormatException);
+  });
+
   test('edge cases: unknown keys ignored, a damaged note skipped, a missing state skipped', () async {
     final want = expected['edge-cases.echoleaf-backup'] as Map<String, dynamic>;
     await seed(
