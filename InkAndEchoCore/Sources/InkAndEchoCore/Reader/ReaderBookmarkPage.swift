@@ -47,8 +47,6 @@ public struct ReaderBookmarkPage: Equatable, Sendable {
 
     /// Send every bookmark on the page to the caller's deletion action.
     public func removeBookmarks(in annotations: [Annotation], delete: (Annotation) -> Void) -> Bool {
-        let bookmarks = bookmarks(in: annotations)
-        bookmarks.forEach(delete)
-        return !bookmarks.isEmpty
+        Annotation.removeBookmarks(in: annotations, at: Set(locators), delete: delete)
     }
 }

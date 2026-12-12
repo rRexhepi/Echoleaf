@@ -240,16 +240,25 @@ struct AnnotationExchangeTests {
         }
     }
 
-    @Test func oneRemovalTakesOneBookmark() {
+    @Test func oneRemovalTakesEveryBookmarkAtTheParagraph() {
+        // Two bookmarks on one paragraph, as an import or restore can leave.
         let noted = Annotation(
-            cfiStart: "c#p0", cfiEnd: "c#p0", kind: .bookmark, note: "keep me", createdAt: Date(timeIntervalSince1970: 2)
+            cfiStart: "c#p0", cfiEnd: "c#p0", kind: .bookmark, note: "from the tablet",
+            createdAt: Date(timeIntervalSince1970: 2)
         )
         let plain = Annotation(
             cfiStart: "c#p0", cfiEnd: "c#p0", kind: .bookmark, createdAt: Date(timeIntervalSince1970: 1)
         )
-        #expect(Annotation.bookmark(in: [noted, plain], at: "c#p0")?.id == plain.id)
-        #expect(Annotation.bookmark(in: [plain, noted], at: "c#p0")?.id == plain.id)
-        #expect(Annotation.bookmark(in: [noted], at: "c#p0")?.id == noted.id)
+        let elsewhere = Annotation(cfiStart: "c#p1", cfiEnd: "c#p1", kind: .bookmark)
+        let highlight = Annotation(cfiStart: "c#p0", cfiEnd: "c#p0", kind: .highlight)
+        for rows in [[noted, plain, elsewhere, highlight], [highlight, elsewhere, plain, noted]] {
+            var deleted: Set<UUID> = []
+            #expect(Annotation.removeBookmarks(in: rows, at: ["c#p0"]) { deleted.insert($0.id) })
+            #expect(deleted == [noted.id, plain.id])
+        }
+        var none: [UUID] = []
+        #expect(!Annotation.removeBookmarks(in: [elsewhere, highlight], at: ["c#p0"]) { none.append($0.id) })
+        #expect(none.isEmpty)
     }
 
     @Test func anIDSkippedForItsAnchorStaysSeen() throws {

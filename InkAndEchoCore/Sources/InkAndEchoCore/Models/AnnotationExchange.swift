@@ -436,12 +436,15 @@ public extension Annotation {
         return shown
     }
 
-    /// The bookmark one removal takes: a plain mark before one that carries a
-    /// note or a quote from another device. Newest breaks a tie.
-    static func bookmark(in annotations: [Annotation], at locator: String) -> Annotation? {
-        func detail(_ row: Annotation) -> Int { row.note.isEmpty && row.quoteStart == nil ? 0 : 1 }
-        return annotations.filter { $0.cfiStart == locator && $0.kind == .bookmark }
-            .min { (detail($0), $1.createdAt) < (detail($1), $0.createdAt) }
+    /// Send every bookmark at these paragraphs to the caller's deletion
+    /// action, duplicates from an import or restore included, so the ribbon
+    /// goes with one removal (Flutter C3). False when there was none.
+    static func removeBookmarks(
+        in annotations: [Annotation], at locators: Set<String>, delete: (Annotation) -> Void
+    ) -> Bool {
+        let bookmarks = annotations.filter { $0.kind == .bookmark && locators.contains($0.cfiStart) }
+        bookmarks.forEach(delete)
+        return !bookmarks.isEmpty
     }
 
     /// Nil when the anchor does not resolve in these segments.
