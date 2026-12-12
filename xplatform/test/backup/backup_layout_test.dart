@@ -134,10 +134,11 @@ void main() {
       checkBackupWriteLimits(manifestBytes: 100, settingsBytes: 0, stateBytes: const [], books: 5001),
       isNotNull,
     );
+    // One state.json over 16 MiB leaves that book out (item 4), it does not
+    // refuse the backup.
     expect(
       checkBackupWriteLimits(manifestBytes: 100, settingsBytes: 0, stateBytes: [17 * _mib], books: 1),
-      isNotNull,
-      reason: 'one state.json over 16 MiB',
+      isNull,
     );
   });
 
@@ -145,6 +146,7 @@ void main() {
     Map<String, dynamic> manifest({Map<String, dynamic>? book, Map<String, dynamic> extra = const {}}) => {
       'format': 'echoleaf-library-backup',
       'formatVersion': 1,
+      'createdAt': '2026-12-12T10:00:00.000Z',
       'contents': 'data',
       'books': [?book],
       ...extra,
@@ -160,11 +162,16 @@ void main() {
     BackupManifest parse(Map<String, dynamic> m) =>
         BackupManifest.parse(Uint8List.fromList(utf8.encode(jsonEncode(m))));
 
-    test('app is optional, settingsIncluded defaults to false, createdAt optional', () {
+    test('app is optional, settingsIncluded defaults to false', () {
       final m = parse(manifest(book: book()));
       expect(m.platform, 'unknown');
       expect(m.settingsIncluded, isFalse);
       expect(m.books.single.author, '');
+    });
+
+    test('item 3: createdAt is required and must parse', () {
+      expect(() => parse({...manifest()}..remove('createdAt')), _refused);
+      expect(() => parse(manifest(extra: {'createdAt': 'yesterday'})), _refused);
     });
 
     test('formatVersion 2.0 is malformed, 2 is newer', () {

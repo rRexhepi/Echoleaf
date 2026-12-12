@@ -61,6 +61,8 @@ Future<void> _deletePickedCopy(File? picked) async {
 
 String _books(int n) => n == 1 ? '1 book' : '$n books';
 
+String _notes(int n) => n == 1 ? '1 note' : '$n notes';
+
 /// The restore end summary (FORMAT.md section 13), in its order: restored,
 /// waiting for files (not here), here waiting for audio, settings, notes,
 /// then one `{title}: {reason}` line per skipped book and per note.
@@ -77,7 +79,7 @@ List<String> restoreSummaryLines(
   else if (settingsIncluded && report.settingsNotRestoredReason != null)
     'Settings and themes not restored: ${report.settingsNotRestoredReason}.',
   if (report.notesNotRestored > 0)
-    '${report.notesNotRestored} notes could not be restored.',
+    '${_notes(report.notesNotRestored)} could not be restored.',
   for (final skip in report.skipped) '${skip.title}: ${skip.reason}',
   for (final note in report.notes)
     if (note.reason.isNotEmpty) '${note.title}: ${note.reason}',
@@ -88,7 +90,7 @@ List<String> restoreSummaryLines(
 List<String> backupSummaryLines(LibraryBackupResult result) => [
   'Backed up ${_books(result.books)}.',
   if (result.notesNotBackedUp > 0)
-    '${result.notesNotBackedUp} notes could not be backed up.',
+    '${_notes(result.notesNotBackedUp)} could not be backed up.',
   for (final note in result.notes) '${note.title}: ${note.reason}',
 ];
 

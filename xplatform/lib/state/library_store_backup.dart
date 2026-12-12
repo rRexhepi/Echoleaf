@@ -178,11 +178,19 @@ class _ArchivePart {
 }
 
 class _PreparedBook {
-  _PreparedBook(this.manifestEntry, this.parts, {this.notes = const []});
+  _PreparedBook(
+    this.manifestEntry,
+    this.parts, {
+    this.notes = const [],
+    this.omitted = false,
+  });
 
   final Map<String, Object?> manifestEntry;
   final List<_ArchivePart> parts;
   final List<BackupSkip> notes;
+
+  /// Left out of the backup entirely (its state.json is over the limit).
+  final bool omitted;
 }
 
 /// The archive would pass a limit its reader enforces (section 9).
@@ -324,6 +332,7 @@ _readBackupForRestore(String path) async {
   }
   final manifest = BackupManifest.parse(manifestBytes);
   checkBackupLayout(directory, {for (final b in manifest.books) b.key});
+  checkBackupFileSizes(directory, manifest);
   final states = <String, BackupBookState>{};
   final problems = <String, String>{};
   for (final book in manifest.books) {
@@ -780,13 +789,24 @@ extension LibraryStoreBackup on LibraryStore {
       convertedSource: converted,
       audioOriginalName: fresh.audioOriginalFileName,
     );
+    final stateBytes = Uint8List.fromList(
+      utf8.encode(const JsonEncoder.withIndent('  ').convert(state.toJson())),
+    );
+    // A reader refuses a state.json over its limit: the book is left out
+    // and the rest of the backup is written (section 9).
+    if (stateBytes.length > BackupFormat.maxStateBytes) {
+      return _PreparedBook(
+        const {},
+        const [],
+        notes: [BackupSkip(fresh.title, tooLarge)],
+        omitted: true,
+      );
+    }
     parts.insert(
       0,
       _ArchivePart(
         name: BackupFormat.statePath(key),
-        bytes: Uint8List.fromList(
-          utf8.encode(const JsonEncoder.withIndent('  ').convert(state.toJson())),
-        ),
+        bytes: stateBytes,
         deflate: true,
       ),
     );
@@ -807,13 +827,15 @@ extension LibraryStoreBackup on LibraryStore {
       }
     }
 
-    if (withFiles && ebook != null && ebookSize > BackupFormat.maxEbookBytes) {
+    // An ebook over its limit: the book goes without any files, neither
+    // ebook nor audio (section 9). Audio over its own limit stays out alone.
+    final ebookFits = ebookSize <= BackupFormat.maxEbookBytes;
+    final audioFits = ebookFits && audioSize <= BackupFormat.maxAudioBytes;
+    if (withFiles && ebook != null && !ebookFits) {
       notes.add(BackupSkip(fresh.title, tooLarge));
-    } else if (withFiles && audioFile != null && audioSize > BackupFormat.maxAudioBytes) {
+    } else if (withFiles && audioFile != null && !audioFits) {
       notes.add(BackupSkip(fresh.title, tooLarge));
     }
-    final ebookFits = ebookSize <= BackupFormat.maxEbookBytes;
-    final audioFits = audioSize <= BackupFormat.maxAudioBytes;
     if (withFiles &&
         audioFile != null &&
         audioJson != null &&
@@ -916,6 +938,7 @@ extension LibraryStoreBackup on LibraryStore {
         }
       }
       final prepared = <_PreparedBook>[];
+      final leftOut = <BackupSkip>[];
       final used = <String>{};
       for (var i = 0; i < books.length; i++) {
         checkCancel();
@@ -926,16 +949,19 @@ extension LibraryStoreBackup on LibraryStore {
         );
         final release = await _acquireBookReadLease(books[i]);
         try {
-          prepared.add(
-            await _prepareBookForBackup(
-              books[i],
-              i,
-              key: _keyFor(books[i], i, used),
-              withFiles: withFiles,
-              appVersion: appVersion,
-              temp: temp,
-            ),
+          final book = await _prepareBookForBackup(
+            books[i],
+            prepared.length,
+            key: _keyFor(books[i], i, used),
+            withFiles: withFiles,
+            appVersion: appVersion,
+            temp: temp,
           );
+          if (book.omitted) {
+            leftOut.addAll(book.notes);
+          } else {
+            prepared.add(book);
+          }
         } finally {
           if (withFiles) {
             releases.add(release);
@@ -1013,7 +1039,7 @@ extension LibraryStoreBackup on LibraryStore {
         books: prepared.length,
         bytes: bytes,
         notesNotBackedUp: 0,
-        notes: [for (final book in prepared) ...book.notes],
+        notes: [...leftOut, for (final book in prepared) ...book.notes],
       );
     } on BackupCancelled {
       rethrow;
@@ -1200,6 +1226,9 @@ extension LibraryStoreBackup on LibraryStore {
     }
     var local = book.match == null ? null : bookById(book.match!.localId);
     var sameWordList = book.match?.sameWordList ?? false;
+    // Whether this restore attached audio to the book (section 8: only then
+    // may an older waiting sync for it be deleted).
+    var installedAudio = false;
     if (local == null) {
       final canImport =
           preview.manifest.withFiles && entry.ebookFile != null;
@@ -1229,12 +1258,22 @@ extension LibraryStoreBackup on LibraryStore {
         return;
       }
       local = imported.book!;
+      installedAudio = local.audioPath != null;
       sameWordList =
           bookWordListSha256(local.segments) == entry.fingerprint.wordListSha256;
     } else if (local.audioPath == null && preview.manifest.withFiles) {
       // B5: a matched book without audio gets the archive's audio.
-      local = await _installBackupAudio(preview, local, entry, state, report) ??
-          local;
+      final attached = await _installBackupAudio(
+        preview,
+        local,
+        entry,
+        state,
+        report,
+      );
+      if (attached != null) {
+        local = attached;
+        installedAudio = true;
+      }
     }
     await _mergeBackupIntoBook(
       preview,
@@ -1245,6 +1284,7 @@ extension LibraryStoreBackup on LibraryStore {
       choice,
       staging,
       report,
+      installedAudio: installedAudio,
     );
     report.restored++;
   }
@@ -1393,6 +1433,15 @@ extension LibraryStoreBackup on LibraryStore {
       _lastError = null;
       return (book: null, reason: reason);
     }
+    // A book Calibre converted on the other device keeps the hash of the
+    // file picked there, so that file still matches this book here.
+    final sourceSha = entry.fingerprint.ebookSourceSha256;
+    if (sourceSha != null) {
+      try {
+        final dir = await storage.bookDir(imported.id);
+        await File('${dir.path}/$ebookSourceSidecar').writeAsString(sourceSha);
+      } catch (_) {}
+    }
     String? coverPath = imported.coverPath;
     final coverName = entry.coverPath;
     if (coverName != null) {
@@ -1532,8 +1581,9 @@ extension LibraryStoreBackup on LibraryStore {
     bool sameWordList,
     PlacesChoice choice,
     Directory staging,
-    LibraryRestoreReport report,
-  ) async {
+    LibraryRestoreReport report, {
+    required bool installedAudio,
+  }) async {
     // Annotations: M2 then M1 (section 7).
     if (state.annotations.items.isNotEmpty || state.annotations.malformedCount > 0) {
       try {
@@ -1605,6 +1655,7 @@ extension LibraryStoreBackup on LibraryStore {
       backupCreatedAt: preview.manifest.createdAt,
       choice: choice,
       report: report,
+      installedAudio: installedAudio,
     );
   }
 
@@ -1617,7 +1668,14 @@ extension LibraryStoreBackup on LibraryStore {
     required DateTime backupCreatedAt,
     required PlacesChoice choice,
     LibraryRestoreReport? report,
+    bool installedAudio = false,
   }) async {
+    // An older `book-<id>` entry is deleted only when this restore attached
+    // the audio and this backup's sync settled (section 8).
+    Future<void> settled() async {
+      if (installedAudio) await _forgetWaitingForAudio(book);
+    }
+
     Future<void> wait(String? reason) async {
       try {
         await _putWaitingForAudio(
@@ -1651,13 +1709,14 @@ extension LibraryStoreBackup on LibraryStore {
       final result = await _applyLibrarySync(current, sync);
       switch (result.kind) {
         case LibrarySyncRestoreKind.applied:
-          await _forgetWaitingForAudio(current);
+          await settled();
         case LibrarySyncRestoreKind.keptLocal:
-          await _forgetWaitingForAudio(current);
+          await settled();
           report?.notes.add(BackupSkip(title, "kept this device's sync"));
         case LibrarySyncRestoreKind.waiting:
           await wait(result.message);
         case LibrarySyncRestoreKind.failed:
+          await settled();
           report?.notes.add(BackupSkip(title, result.message ?? ''));
       }
     });

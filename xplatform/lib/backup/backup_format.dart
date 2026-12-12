@@ -404,10 +404,11 @@ class BackupManifest {
     final contents = decoded['contents'];
     final settingsIncluded = decoded['settingsIncluded'];
     final books = decoded['books'];
-    // Section 3 validation block: `app` is optional (platform unknown),
-    // `settingsIncluded` missing means false, `contents` and `books` are
-    // required. `createdAt` is not required: unknown reads as the epoch.
-    if ((contents != BackupFormat.contentsData &&
+    // Section 3 validation block: `createdAt` is required and must parse,
+    // `app` is optional (platform unknown), `settingsIncluded` missing means
+    // false, `contents` and `books` are required.
+    if (createdAt == null ||
+        (contents != BackupFormat.contentsData &&
             contents != BackupFormat.contentsDataAndFiles) ||
         (settingsIncluded != null && settingsIncluded is! bool) ||
         books is! List ||
@@ -439,7 +440,7 @@ class BackupManifest {
     }
     final libraryName = decoded['libraryName'];
     return BackupManifest(
-      createdAt: createdAt ?? DateTime.utc(1970),
+      createdAt: createdAt,
       platform: platform is String ? platform : 'unknown',
       appVersion: appVersion is String ? appVersion : '',
       contents: contents as String,
@@ -493,6 +494,19 @@ void checkBackupLayout(BackupZipDirectory directory, Set<String> manifestKeys) {
   }
 }
 
+/// Section 9: every `files/*` entry a book names must have the manifest's
+/// `bytes` as its uncompressed size, else the whole archive is refused.
+void checkBackupFileSizes(BackupZipDirectory directory, BackupManifest manifest) {
+  for (final book in manifest.books) {
+    for (final ref in [?book.ebookFile, ...book.audioFiles]) {
+      final entry = directory.find(ref.path);
+      if (entry != null && entry.uncompressedSize != ref.bytes) {
+        throw const BackupArchiveRefused();
+      }
+    }
+  }
+}
+
 /// What a writer must not write because its own reader would refuse it
 /// (section 9): null when the archive fits, else the words for the person.
 String? checkBackupWriteLimits({
@@ -505,7 +519,6 @@ String? checkBackupWriteLimits({
   if (books > BackupFormat.maxBooks) return tooMuch;
   if (manifestBytes > BackupFormat.maxManifestBytes) return tooMuch;
   if (settingsBytes > BackupFormat.maxSettingsBytes) return tooMuch;
-  if (stateBytes.any((b) => b > BackupFormat.maxStateBytes)) return tooMuch;
   final total =
       manifestBytes + settingsBytes + stateBytes.fold<int>(0, (a, b) => a + b);
   if (total >= BackupFormat.maxDataTotalBytes) return tooMuch;
