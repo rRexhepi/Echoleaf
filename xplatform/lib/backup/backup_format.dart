@@ -519,7 +519,6 @@ String? checkBackupWriteLimits({
   if (books > BackupFormat.maxBooks) return tooMuch;
   if (manifestBytes > BackupFormat.maxManifestBytes) return tooMuch;
   if (settingsBytes > BackupFormat.maxSettingsBytes) return tooMuch;
-  if (stateBytes.any((b) => b > BackupFormat.maxStateBytes)) return tooMuch;
   final total =
       manifestBytes + settingsBytes + stateBytes.fold<int>(0, (a, b) => a + b);
   if (total >= BackupFormat.maxDataTotalBytes) return tooMuch;

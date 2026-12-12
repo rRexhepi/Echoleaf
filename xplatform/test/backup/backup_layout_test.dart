@@ -134,10 +134,11 @@ void main() {
       checkBackupWriteLimits(manifestBytes: 100, settingsBytes: 0, stateBytes: const [], books: 5001),
       isNotNull,
     );
+    // One state.json over 16 MiB leaves that book out (item 4), it does not
+    // refuse the backup.
     expect(
       checkBackupWriteLimits(manifestBytes: 100, settingsBytes: 0, stateBytes: [17 * _mib], books: 1),
-      isNotNull,
-      reason: 'one state.json over 16 MiB',
+      isNull,
     );
   });
 

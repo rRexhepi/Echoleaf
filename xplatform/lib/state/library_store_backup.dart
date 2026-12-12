@@ -178,11 +178,19 @@ class _ArchivePart {
 }
 
 class _PreparedBook {
-  _PreparedBook(this.manifestEntry, this.parts, {this.notes = const []});
+  _PreparedBook(
+    this.manifestEntry,
+    this.parts, {
+    this.notes = const [],
+    this.omitted = false,
+  });
 
   final Map<String, Object?> manifestEntry;
   final List<_ArchivePart> parts;
   final List<BackupSkip> notes;
+
+  /// Left out of the backup entirely (its state.json is over the limit).
+  final bool omitted;
 }
 
 /// The archive would pass a limit its reader enforces (section 9).
@@ -781,13 +789,24 @@ extension LibraryStoreBackup on LibraryStore {
       convertedSource: converted,
       audioOriginalName: fresh.audioOriginalFileName,
     );
+    final stateBytes = Uint8List.fromList(
+      utf8.encode(const JsonEncoder.withIndent('  ').convert(state.toJson())),
+    );
+    // A reader refuses a state.json over its limit: the book is left out
+    // and the rest of the backup is written (section 9).
+    if (stateBytes.length > BackupFormat.maxStateBytes) {
+      return _PreparedBook(
+        const {},
+        const [],
+        notes: [BackupSkip(fresh.title, tooLarge)],
+        omitted: true,
+      );
+    }
     parts.insert(
       0,
       _ArchivePart(
         name: BackupFormat.statePath(key),
-        bytes: Uint8List.fromList(
-          utf8.encode(const JsonEncoder.withIndent('  ').convert(state.toJson())),
-        ),
+        bytes: stateBytes,
         deflate: true,
       ),
     );
@@ -808,13 +827,15 @@ extension LibraryStoreBackup on LibraryStore {
       }
     }
 
-    if (withFiles && ebook != null && ebookSize > BackupFormat.maxEbookBytes) {
+    // An ebook over its limit: the book goes without any files, neither
+    // ebook nor audio (section 9). Audio over its own limit stays out alone.
+    final ebookFits = ebookSize <= BackupFormat.maxEbookBytes;
+    final audioFits = ebookFits && audioSize <= BackupFormat.maxAudioBytes;
+    if (withFiles && ebook != null && !ebookFits) {
       notes.add(BackupSkip(fresh.title, tooLarge));
-    } else if (withFiles && audioFile != null && audioSize > BackupFormat.maxAudioBytes) {
+    } else if (withFiles && audioFile != null && !audioFits) {
       notes.add(BackupSkip(fresh.title, tooLarge));
     }
-    final ebookFits = ebookSize <= BackupFormat.maxEbookBytes;
-    final audioFits = audioSize <= BackupFormat.maxAudioBytes;
     if (withFiles &&
         audioFile != null &&
         audioJson != null &&
@@ -917,6 +938,7 @@ extension LibraryStoreBackup on LibraryStore {
         }
       }
       final prepared = <_PreparedBook>[];
+      final leftOut = <BackupSkip>[];
       final used = <String>{};
       for (var i = 0; i < books.length; i++) {
         checkCancel();
@@ -927,16 +949,19 @@ extension LibraryStoreBackup on LibraryStore {
         );
         final release = await _acquireBookReadLease(books[i]);
         try {
-          prepared.add(
-            await _prepareBookForBackup(
-              books[i],
-              i,
-              key: _keyFor(books[i], i, used),
-              withFiles: withFiles,
-              appVersion: appVersion,
-              temp: temp,
-            ),
+          final book = await _prepareBookForBackup(
+            books[i],
+            prepared.length,
+            key: _keyFor(books[i], i, used),
+            withFiles: withFiles,
+            appVersion: appVersion,
+            temp: temp,
           );
+          if (book.omitted) {
+            leftOut.addAll(book.notes);
+          } else {
+            prepared.add(book);
+          }
         } finally {
           if (withFiles) {
             releases.add(release);
@@ -1014,7 +1039,7 @@ extension LibraryStoreBackup on LibraryStore {
         books: prepared.length,
         bytes: bytes,
         notesNotBackedUp: 0,
-        notes: [for (final book in prepared) ...book.notes],
+        notes: [...leftOut, for (final book in prepared) ...book.notes],
       );
     } on BackupCancelled {
       rethrow;
