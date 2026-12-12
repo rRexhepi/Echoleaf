@@ -1,0 +1,44 @@
+{
+  "about": "What restoring ios-roundtrip.echoleaf-backup must produce. Written by the Swift app's LibraryBackupAppTests round-trip test from a seeded test library (the bundled demo book The Selfish Giant with its alignment, a note edited later and a bookmark, a place at word 7). The ebook is App/DemoBook/demo-book.epub and the audio App/DemoBook/demo-book.m4b (Dart tests read it via ../App/DemoBook/), so wordListSha256 is what both importers produce from it. The book matches by ebookFileSha256 when that file is imported. Settings: the canonical keys below; no platform section.",
+  "formatVersion": 1,
+  "platform": "ios",
+  "contents": "data",
+  "settingsIncluded": true,
+  "books": [
+    {
+      "title": "The Selfish Giant",
+      "author": "Oscar Wilde",
+      "wordListSha256": "5ef93ae11fbb248dc0bccea601ce7ef2046f430cc21dfab2bd036963c1fc39bd",
+      "ebookFileSha256": "dfe2c024fde9a025f435fc548019f87f34c18817ef9dfaa0eeb551c9814d3b7f",
+      "audioSha256": "074a6acaae1bd62f5b6978e741c0d5953a792817a143c415ce9335a9f00fda23",
+      "annotations": 2,
+      "annotationKinds": [
+        "bookmark",
+        "note"
+      ],
+      "editedNote": {
+        "note": "edited",
+        "updatedAt": "2027-01-15T08:08:20.000Z"
+      },
+      "place": {
+        "wordIndex": 7,
+        "updatedAt": "2027-01-15T08:00:00.000Z"
+      },
+      "hasSync": true,
+      "syncFileSha256": "d9ae069e88665b987d7356c12bfdc1c71f56fb5009c55474f541f91c36866f39"
+    }
+  ],
+  "settings": {
+    "annotations.defaultColor": "plum",
+    "reader.customColors": "F4EFE6:1F1A14:B05A2A/leaf/accent/gilt/futurefield",
+    "reader.font": "atkinson"
+  },
+  "customColorsParsesAs": {
+    "page": "F4EFE6",
+    "text": "1F1A14",
+    "accent": "B05A2A",
+    "bookmarkTip": "leaf",
+    "bookmarkColor": "accent",
+    "bookmarkFinish": "gilt"
+  }
+}
