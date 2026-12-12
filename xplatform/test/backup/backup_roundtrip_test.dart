@@ -636,4 +636,73 @@ void main() {
     expect(dir.entries.any((e) => e.name.contains('cover')), isFalse);
     expect(dir.entries.any((e) => e.name.endsWith('state.json')), isTrue);
   });
+
+  test('item 1: a restore that installs the audio and whose own sync fails for good drops the older waiting entry', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final dataOnly = File('${temp.path}/d.echoleaf-backup');
+    final withFiles = File('${temp.path}/f.echoleaf-backup');
+    await a.store.writeLibraryBackup(dataOnly, withFiles: false, appVersion: '0.9.0');
+    await a.store.writeLibraryBackup(withFiles, withFiles: true, appVersion: '0.9.0');
+    // B's own sync can never apply: its alignment is out of range and it
+    // carries no transcript to rebuild from.
+    final broken = await rewriteArchive(
+      withFiles,
+      File('${temp.path}/broken.echoleaf-backup'),
+      (name, bytes) {
+        if (!name.endsWith('sync.inkecho-sync.json')) return bytes;
+        final sync = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+        sync.remove('transcript');
+        for (final w in (sync['alignment'] as Map)['words'] as List) {
+          (w as Map)['wordIndex'] = 99999;
+        }
+        return utf8.encode(jsonEncode(sync));
+      },
+    );
+    final b = fresh('b');
+    await b.load();
+    final book = (await b.importBook(a.epub, originalFileName: 'round.epub'))!;
+    await b.restoreLibraryBackup(
+      await b.previewLibraryRestore(dataOnly),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    expect((await b.pendingBackupEntries()).single.bookId, book.id);
+    final report = await b.restoreLibraryBackup(
+      await b.previewLibraryRestore(broken),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    expect(b.bookById(book.id)!.audioPath, isNotNull, reason: '${report.notes}');
+    expect(await b.pendingBackupEntries(), isEmpty);
+  });
+
+  test('item 11: a restore that installs no audio leaves an older waiting entry alone', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final dataOnly = File('${temp.path}/d.echoleaf-backup');
+    await a.store.writeLibraryBackup(dataOnly, withFiles: false, appVersion: '0.9.0');
+    final b = fresh('b');
+    await b.load();
+    var book = (await b.importBook(a.epub, originalFileName: 'round.epub'))!;
+    book = await b.attachAudio(book, a.audio, originalFileName: 'round.wav');
+    // An older entry waiting for another recording of this book.
+    await PendingBackupStore(Directory('${temp.path}/b/PendingBackup')).put(
+      entry: PendingBackupEntry(
+        receivedAt: DateTime.utc(2026, 12, 1),
+        backupCreatedAt: DateTime.utc(2026, 12, 1),
+        stage: PendingStage.waitingForAudio,
+        bookId: book.id,
+        title: book.title,
+        fingerprint: BackupFingerprint(wordListSha256: bookWordListSha256(book.segments)),
+        placesChoice: PlacesChoice.keepMine,
+      ),
+      state: const BackupBookState(annotations: SharedAnnotationList([])),
+      syncBytes: utf8.encode('{"older": true}'),
+    );
+    await b.restoreLibraryBackup(
+      await b.previewLibraryRestore(dataOnly),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    expect(b.bookById(book.id)!.alignmentPath, isNotNull, reason: 'this backup applies');
+    expect((await b.pendingBackupEntries()).single.bookId, book.id);
+  });
 }

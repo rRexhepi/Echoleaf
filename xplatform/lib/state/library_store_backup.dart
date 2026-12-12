@@ -1200,6 +1200,9 @@ extension LibraryStoreBackup on LibraryStore {
     }
     var local = book.match == null ? null : bookById(book.match!.localId);
     var sameWordList = book.match?.sameWordList ?? false;
+    // Whether this restore attached audio to the book (section 8: only then
+    // may an older waiting sync for it be deleted).
+    var installedAudio = false;
     if (local == null) {
       final canImport =
           preview.manifest.withFiles && entry.ebookFile != null;
@@ -1229,12 +1232,22 @@ extension LibraryStoreBackup on LibraryStore {
         return;
       }
       local = imported.book!;
+      installedAudio = local.audioPath != null;
       sameWordList =
           bookWordListSha256(local.segments) == entry.fingerprint.wordListSha256;
     } else if (local.audioPath == null && preview.manifest.withFiles) {
       // B5: a matched book without audio gets the archive's audio.
-      local = await _installBackupAudio(preview, local, entry, state, report) ??
-          local;
+      final attached = await _installBackupAudio(
+        preview,
+        local,
+        entry,
+        state,
+        report,
+      );
+      if (attached != null) {
+        local = attached;
+        installedAudio = true;
+      }
     }
     await _mergeBackupIntoBook(
       preview,
@@ -1245,6 +1258,7 @@ extension LibraryStoreBackup on LibraryStore {
       choice,
       staging,
       report,
+      installedAudio: installedAudio,
     );
     report.restored++;
   }
@@ -1532,8 +1546,9 @@ extension LibraryStoreBackup on LibraryStore {
     bool sameWordList,
     PlacesChoice choice,
     Directory staging,
-    LibraryRestoreReport report,
-  ) async {
+    LibraryRestoreReport report, {
+    required bool installedAudio,
+  }) async {
     // Annotations: M2 then M1 (section 7).
     if (state.annotations.items.isNotEmpty || state.annotations.malformedCount > 0) {
       try {
@@ -1605,6 +1620,7 @@ extension LibraryStoreBackup on LibraryStore {
       backupCreatedAt: preview.manifest.createdAt,
       choice: choice,
       report: report,
+      installedAudio: installedAudio,
     );
   }
 
@@ -1617,7 +1633,14 @@ extension LibraryStoreBackup on LibraryStore {
     required DateTime backupCreatedAt,
     required PlacesChoice choice,
     LibraryRestoreReport? report,
+    bool installedAudio = false,
   }) async {
+    // An older `book-<id>` entry is deleted only when this restore attached
+    // the audio and this backup's sync settled (section 8).
+    Future<void> settled() async {
+      if (installedAudio) await _forgetWaitingForAudio(book);
+    }
+
     Future<void> wait(String? reason) async {
       try {
         await _putWaitingForAudio(
@@ -1651,13 +1674,14 @@ extension LibraryStoreBackup on LibraryStore {
       final result = await _applyLibrarySync(current, sync);
       switch (result.kind) {
         case LibrarySyncRestoreKind.applied:
-          await _forgetWaitingForAudio(current);
+          await settled();
         case LibrarySyncRestoreKind.keptLocal:
-          await _forgetWaitingForAudio(current);
+          await settled();
           report?.notes.add(BackupSkip(title, "kept this device's sync"));
         case LibrarySyncRestoreKind.waiting:
           await wait(result.message);
         case LibrarySyncRestoreKind.failed:
+          await settled();
           report?.notes.add(BackupSkip(title, result.message ?? ''));
       }
     });

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:ink_and_echo/backup/backup_format.dart';
+import 'package:ink_and_echo/backup/backup_zip_reader.dart';
 import 'package:ink_and_echo/backup/backup_zip_writer.dart';
 import 'package:ink_and_echo/alignment/alignment_service.dart';
 import 'package:ink_and_echo/alignment/transcript_cache.dart';
@@ -180,3 +181,34 @@ List<int> encodeManifestForTest(int books) => utf8.encode(
     ],
   }),
 );
+
+/// Copies archive [source] to [out], letting [edit] replace an entry's bytes
+/// (return null to drop it). Media entries stay Stored, JSON Deflate.
+Future<File> rewriteArchive(
+  File source,
+  File out,
+  List<int>? Function(String name, List<int> bytes) edit,
+) async {
+  final dir = await BackupZipReader.open(source);
+  final writer = await BackupZipWriter.create(out);
+  for (final entry in dir.entries) {
+    final bytes = await BackupZipReader.readBytes(dir, entry, limit: 1 << 30);
+    final next = edit(entry.name, bytes);
+    if (next == null) continue;
+    await writer.addBytes(entry.name, next, deflate: entry.method == 8);
+  }
+  await writer.finish();
+  return out;
+}
+
+/// [rewriteArchive] for manifest.json only.
+Future<File> rewriteManifest(
+  File source,
+  File out,
+  void Function(Map<String, dynamic> manifest) edit,
+) => rewriteArchive(source, out, (name, bytes) {
+  if (name != 'manifest.json') return bytes;
+  final manifest = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+  edit(manifest);
+  return utf8.encode(jsonEncode(manifest));
+});
