@@ -39,8 +39,16 @@ Future<RemovalBackup?> removalBackupFor(
   StoredBook book,
 ) async {
   final current = store.latestBook(book);
-  if (current.alignmentPath != null && current.audioPath != null) {
-    return RemovalBackup.sync;
+  final alignmentPath = current.alignmentPath;
+  final audioPath = current.audioPath;
+  if (alignmentPath != null && audioPath != null) {
+    try {
+      if (await File(alignmentPath).exists() && await File(audioPath).exists()) {
+        return RemovalBackup.sync;
+      }
+    } catch (_) {
+      // Unreadable path: fall through to annotations so removal still works.
+    }
   }
   try {
     await AnnotationStore.flushQueueFor(store.storage, current.id);

@@ -484,6 +484,38 @@ void main() {
       expect(h.store.books, isEmpty);
     });
 
+    testWidgets(
+      'missing alignment or audio file on disk falls back to annotations or none',
+      (tester) async {
+        final h = await _harness(tester, withSyncService: true);
+        final bookWithNote = (await tester.runAsync(() => syncedBook(h, 'a')))!;
+        await tester.runAsync(
+          () => addNote(h, bookWithNote, segmentId: 'chapter-1'),
+        );
+        final bookWithoutNote = (await tester.runAsync(() => syncedBook(h, 'b')))!;
+
+        // Delete alignment.json for 'a' (still has a note -> annotations).
+        await tester.runAsync(
+          () => File(bookWithNote.alignmentPath!).delete(),
+        );
+        expect(
+          await tester.runAsync(() => removalBackupFor(h.store, bookWithNote)),
+          RemovalBackup.annotations,
+        );
+
+        // Delete audiobook for 'b' (no annotations -> null).
+        await tester.runAsync(
+          () => File(bookWithoutNote.audioPath!).delete(),
+        );
+        expect(
+          await tester.runAsync(
+            () => removalBackupFor(h.store, bookWithoutNote),
+          ),
+          isNull,
+        );
+      },
+    );
+
     testWidgets('a synced book offers Export Backup First; the export imports back', (
       tester,
     ) async {
