@@ -261,6 +261,25 @@ struct AnnotationExchangeTests {
         #expect(none.isEmpty)
     }
 
+    /// ReaderView.toggleBookmark: Remove Bookmark takes every duplicate and
+    /// adds nothing; Bookmark on a paragraph without one adds exactly one.
+    @Test func paragraphToggleRemovesEveryDuplicateOrAddsOne() {
+        let first = Annotation(cfiStart: "c#p0", cfiEnd: "c#p0", kind: .bookmark)
+        let second = Annotation(cfiStart: "c#p0", cfiEnd: "c#p0", kind: .bookmark, note: "restored")
+        let elsewhere = Annotation(cfiStart: "c#p1", cfiEnd: "c#p1", kind: .bookmark)
+        var deleted: Set<UUID> = []
+        var added = 0
+        Annotation.toggleBookmark(
+            in: [first, elsewhere, second], at: "c#p0", delete: { deleted.insert($0.id) }, add: { added += 1 }
+        )
+        #expect(deleted == [first.id, second.id])
+        #expect(added == 0)
+        deleted = []
+        Annotation.toggleBookmark(in: [elsewhere], at: "c#p0", delete: { deleted.insert($0.id) }, add: { added += 1 })
+        #expect(deleted.isEmpty)
+        #expect(added == 1)
+    }
+
     @Test func anIDSkippedForItsAnchorStaysSeen() throws {
         let incoming = try AnnotationFile.read(fixture("annotations-shared")).annotations.items
         var twin = incoming[0]

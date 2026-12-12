@@ -447,6 +447,14 @@ public extension Annotation {
         return !bookmarks.isEmpty
     }
 
+    /// A paragraph's Bookmark / Remove Bookmark: removes every bookmark at
+    /// the paragraph, or adds one when it had none.
+    static func toggleBookmark(
+        in annotations: [Annotation], at locator: String, delete: (Annotation) -> Void, add: () -> Void
+    ) {
+        if !removeBookmarks(in: annotations, at: [locator], delete: delete) { add() }
+    }
+
     /// Nil when the anchor does not resolve in these segments.
     private func shared(in paragraphs: AnnotationParagraphs) -> SharedAnnotation? {
         guard let location = paragraphLocation else { return nil }

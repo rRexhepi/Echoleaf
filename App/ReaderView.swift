@@ -960,15 +960,8 @@ struct ReaderView: View {
 
     func toggleBookmark(segmentID: String, paragraphIndex: Int) {
         let locator = Annotation.locator(segmentID: segmentID, paragraphIndex: paragraphIndex)
-        let removed = Annotation.removeBookmarks(in: book.annotations, at: [locator]) { modelContext.delete($0) }
-        if !removed {
-            let annotation = Annotation(
-                book: book,
-                cfiStart: locator,
-                cfiEnd: locator,
-                kind: .bookmark
-            )
-            insertAnnotation(annotation)
+        Annotation.toggleBookmark(in: book.annotations, at: locator, delete: { modelContext.delete($0) }) {
+            insertAnnotation(Annotation(book: book, cfiStart: locator, cfiEnd: locator, kind: .bookmark))
         }
         saveOrReport()
         annotationRevision &+= 1
