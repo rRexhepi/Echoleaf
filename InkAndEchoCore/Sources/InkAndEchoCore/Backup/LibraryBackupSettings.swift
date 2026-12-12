@@ -197,7 +197,9 @@ public enum LibraryBackupSettings {
                     if let accepts = platformKeys[key], let raw = value.propertyList, accepts(raw) {
                         defaults.set(raw, forKey: key)
                         kept.platform[family]?[key] = nil
-                    } else if platformKeys[key] == nil {
+                    } else {
+                        // A key this build does not know, or a value it cannot
+                        // use (a newer build's sort order): kept, never dropped.
                         kept.platform[family, default: [:]][key] = value
                     }
                 }
