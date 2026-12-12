@@ -261,6 +261,46 @@ class _ScrollLineMeasurer {
         .clamp(0, wordCount - 1);
   }
 
+  /// Returns the 0-based local index of the last word on the bottom-most line
+  /// that begins above [clipY] from the top of the paragraph's text.
+  int lastWordIndexAtVerticalOffset({
+    required String segmentId,
+    required int paragraphIndex,
+    required String text,
+    required int wordCount,
+    required double clipY,
+    required ChapterOpeningData opening,
+    required _ReaderPageMetrics metrics,
+    required double boxWidth,
+  }) {
+    if (text.isEmpty || wordCount <= 0 || clipY <= 0) return 0;
+    final entry = _layoutFor(
+      segmentId: segmentId,
+      paragraphIndex: paragraphIndex,
+      text: text,
+      opening: opening,
+      metrics: metrics,
+      boxWidth: boxWidth,
+    );
+    final tp = entry.painter;
+    final probeY = (clipY - 1.0)
+        .clamp(0.0, math.max(0.0, tp.height - 1.0))
+        .toDouble();
+    final linePos = tp.getPositionForOffset(Offset(0, probeY));
+    final lineRange = tp.getLineBoundary(linePos);
+    final displayEnd = lineRange.end > lineRange.start
+        ? lineRange.end
+        : tp.getPositionForOffset(Offset(tp.width, probeY)).offset;
+    var sourceEnd = entry.typography.displayToSource(displayEnd);
+    while (sourceEnd > 0 &&
+        isWordSeparatorCodeUnit(text.codeUnitAt(sourceEnd - 1))) {
+      sourceEnd--;
+    }
+    if (sourceEnd <= 0) return 0;
+    return _scrollWordIndexAtCharOffset(text, sourceEnd - 1)
+        .clamp(0, wordCount - 1);
+  }
+
   void clear() {
     for (final entry in _cache.values) {
       entry.painter.dispose();
@@ -1427,7 +1467,7 @@ extension _ReaderScreenScroll on _ReaderScreenState {
     final boxWidth = _scrollState.columnContentWidth > 0
         ? _scrollState.columnContentWidth
         : metrics.contentWidth;
-    int wordAt(_ScrollParagraphEntry entry, double clipY) =>
+    int wordAtTop(_ScrollParagraphEntry entry, double clipY, double width) =>
         entry.startWordIndex +
         _scrollState.lineMeasurer.wordIndexAtVerticalOffset(
           segmentId: data.segmentId,
@@ -1437,21 +1477,36 @@ extension _ReaderScreenScroll on _ReaderScreenState {
           clipY: clipY,
           opening: data.opening,
           metrics: metrics,
-          boxWidth: boxWidth,
+          boxWidth: width,
+        );
+    int wordAtBottom(_ScrollParagraphEntry entry, double clipY, double width) =>
+        entry.startWordIndex +
+        _scrollState.lineMeasurer.lastWordIndexAtVerticalOffset(
+          segmentId: data.segmentId,
+          paragraphIndex: entry.paragraphIndex,
+          text: entry.paragraph.text,
+          wordCount: entry.wordCount,
+          clipY: clipY,
+          opening: data.opening,
+          metrics: metrics,
+          boxWidth: width,
         );
     int? first;
     int? last;
     for (final bodyIdx in _scrollState.paragraphRegistry.bodyIndices) {
       if (bodyIdx >= data.bodyParagraphs.length) continue;
-      final bounds = _mountedParagraphBounds(bodyIdx, viewport);
+      final bounds = _mountedParagraphBounds(bodyIdx, viewport, textOnly: true);
       if (bounds == null || bounds.bottom <= 0 || bounds.top >= height) {
         continue;
       }
       final entry = data.bodyParagraphs[bodyIdx];
-      final from = bounds.top >= 0 ? entry.startWordIndex : wordAt(entry, -bounds.top);
+      final width = bounds.width > 0 ? bounds.width : boxWidth;
+      final from = bounds.top >= 0
+          ? entry.startWordIndex
+          : wordAtTop(entry, -bounds.top, width);
       final to = bounds.bottom <= height
           ? entry.startWordIndex + entry.wordCount - 1
-          : wordAt(entry, height - bounds.top);
+          : wordAtBottom(entry, height - bounds.top, width);
       if (first == null || from < first) first = from;
       if (last == null || to > last) last = to;
     }

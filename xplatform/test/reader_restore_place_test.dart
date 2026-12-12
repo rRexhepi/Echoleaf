@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/alignment/sync_backup.dart';
+import 'package:ink_and_echo/annotations/annotation_types.dart';
 import 'package:ink_and_echo/persistence/reading_progress.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/curl_page_view.dart';
@@ -40,6 +41,8 @@ class _Restore {
 Future<_Restore> _open(
   WidgetTester tester, {
   List<TextSegment>? segments,
+  List<Annotation> initialAnnotations = const [],
+  Size? size,
   StoredBook Function(StoredBook book)? place,
   int? wordsPerPage = 250,
   Duration playerAt = Duration.zero,
@@ -53,7 +56,8 @@ Future<_Restore> _open(
   final hosted = await openHostedReader(
     tester,
     segments: segments ?? restoreBookA(),
-    size: spread ? const Size(2000, 1400) : const Size(1000, 1600),
+    initialAnnotations: initialAnnotations,
+    size: size ?? (spread ? const Size(2000, 1400) : const Size(1000, 1600)),
     settings: ReaderSettings(
       twoPages: spread ? ReaderTwoPagesMode.always : ReaderTwoPagesMode.never,
       scroll: scroll,
@@ -687,6 +691,205 @@ void _geometryTests() {
     expect(_notice(_restored), findsOneWidget);
     expect(_question, findsNothing);
   });
+
+  testWidgets(
+    'scroll mode: bottom clipped line counts its rightmost word as visible and '
+    'excludes off-screen lines below',
+    (tester) async {
+      final seg0 = const TextSegment(
+        id: 'ch-0',
+        title: 'Intro',
+        text: 'Opening chapter words here.',
+      );
+      final words = [for (var i = 0; i < 400; i++) 'word${i.toString().padLeft(3, '0')}'];
+      final seg1 = TextSegment(
+        id: 'ch-1',
+        title: 'Long Chapter',
+        text: words.join(' '),
+      );
+      final restore = await _open(
+        tester,
+        segments: [seg0, seg1],
+        size: const Size(1000, 500),
+        scroll: true,
+        place: _at(1, 0),
+      );
+      final scrollRect = tester.getRect(find.byType(CustomScrollView));
+      var reserved = 0.0;
+      RenderObject? node = tester.renderObject(find.byType(CustomScrollView));
+      while (node != null) {
+        if (node is RenderBox && node.constraints is ReaderPageSlotConstraints) {
+          reserved =
+              (node.constraints as ReaderPageSlotConstraints).bottomReservedInset;
+          break;
+        }
+        node = node.parent;
+      }
+      final usableBottom = scrollRect.bottom - reserved;
+      final editable = tester
+          .state<EditableTextState>(
+            find.descendant(
+              of: find.byType(SelectableText).first,
+              matching: find.byType(EditableText),
+            ),
+          )
+          .renderEditable;
+      // Map every word in seg1 to its global vertical bounds.
+      final wordRects = <({int idx, double top, double bottom})>[];
+      var offset = 0;
+      for (var i = 0; i < words.length; i++) {
+        final local = editable.getLocalRectForCaret(TextPosition(offset: offset));
+        final topLeft = editable.localToGlobal(local.topLeft);
+        wordRects.add((
+          idx: i,
+          top: topLeft.dy,
+          bottom: topLeft.dy + local.height,
+        ));
+        offset += words[i].length + 1;
+      }
+      // Group words into visual lines by top coordinate.
+      final lines = <List<({int idx, double top, double bottom})>>[];
+      for (final w in wordRects) {
+        if (lines.isEmpty || (w.top - lines.last.first.top).abs() > 2.0) {
+          lines.add([w]);
+        } else {
+          lines.last.add(w);
+        }
+      }
+      // Pick a line below the current bottom so we scroll forward (positive
+      // delta) and place usableBottom at 40% down that line.
+      final targetLineIndex = lines.indexWhere(
+        (line) => line.first.top >= usableBottom,
+      );
+      expect(targetLineIndex, greaterThan(0));
+      expect(targetLineIndex + 1, lessThan(lines.length));
+      final bottomLine = lines[targetLineIndex];
+      expect(bottomLine.length, greaterThan(2));
+      final controller = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!;
+      final lineH = bottomLine.first.bottom - bottomLine.first.top;
+      final desiredTop = usableBottom - lineH * 0.4;
+      final delta = bottomLine.first.top - desiredTop;
+      expect(delta, greaterThan(0));
+      controller.jumpTo(controller.offset + delta);
+      await tester.pumpAndSettle();
+
+      // The last word on bottomLine is visibly on screen -> KEEP.
+      final seg0Words = 4; // 'Opening chapter words here.'
+      final rightmostVisibleWord = seg0Words + bottomLine.last.idx;
+      restore.service.progress = backupAt(rightmostVisibleWord);
+      await _import(tester, restore);
+      expect(_notice(_restored), findsOneWidget);
+      expect(
+        _question,
+        findsNothing,
+        reason: 'rightmost word on bottom visible line must be visible (KEEP)',
+      );
+
+      // The first word of the line strictly below usableBottom is off-screen -> ASK.
+      final nextLineFirstWord = seg0Words + lines[targetLineIndex + 1].first.idx;
+      restore.service.progress = backupAt(nextLineFirstWord);
+      await _import(tester, restore);
+      expect(
+        _question,
+        findsOneWidget,
+        reason: 'word on off-screen line below viewport must ASK',
+      );
+    },
+  );
+
+  testWidgets(
+    'scroll mode: paragraph whose text scrolled above viewport with only its '
+    'inline note visible is not counted as visible',
+    (tester) async {
+      final seg0 = const TextSegment(
+        id: 'ch-0',
+        title: 'Intro',
+        text: 'Opening chapter words here.',
+      );
+      final p0 = 'Alpha beta gamma delta epsilon zeta eta theta.';
+      final rest = List.generate(
+        20,
+        (p) => List.generate(40, (w) => 'p${p}w$w').join(' '),
+      ).join('\n\n');
+      final seg1 = TextSegment(
+        id: 'ch-1',
+        title: 'Noted Chapter',
+        text: '$p0\n\n$rest',
+      );
+      final longNote = List.generate(30, (i) => 'inline note detail $i').join(' ');
+      final restore = await _open(
+        tester,
+        segments: [seg0, seg1],
+        size: const Size(600, 600),
+        scroll: true,
+        place: _at(1, 0),
+        initialAnnotations: [
+          Annotation(
+            id: 'note-0',
+            segmentId: 'ch-1',
+            paragraphIndex: 0,
+            kind: AnnotationKind.note,
+            color: HighlightColor.amber,
+            quote: p0,
+            note: longNote,
+            createdAt: DateTime.utc(2026, 12, 1),
+          ),
+        ],
+      );
+      final scrollRect = tester.getRect(find.byType(CustomScrollView));
+      final p0Finder = find.byWidgetPredicate(
+        (w) =>
+            w is SelectableText &&
+            (w.textSpan?.toPlainText().contains('Alpha') ?? false),
+      );
+      final p0TextRect = tester.getRect(p0Finder);
+      final noteFinder = find.textContaining('inline note detail 0');
+      expect(noteFinder, findsOneWidget);
+      final noteRect = tester.getRect(noteFinder);
+      expect(noteRect.bottom, greaterThan(p0TextRect.bottom + 20));
+
+      // Dismiss the one-time auto-hide on first scroll, then bring controls
+      // back so subsequent scrolls keep the layout and ReaderHeader steady.
+      tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!
+          .jumpTo(200);
+      await tester.pumpAndSettle();
+      if (find.byType(ReaderHeader).evaluate().isEmpty) {
+        await tester.tapAt(scrollRect.center);
+        await tester.pumpAndSettle();
+      }
+      final controller = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!;
+      final currentP0Bottom = tester.getRect(p0Finder).bottom;
+      final scrollBy = (currentP0Bottom - scrollRect.top) + 6.0;
+      controller.jumpTo(controller.offset + scrollBy);
+      await tester.pumpAndSettle();
+
+      // Confirm p0's text is above viewport top and its note is still inside.
+      expect(
+        tester.getRect(p0Finder).bottom,
+        lessThanOrEqualTo(scrollRect.top),
+      );
+      expect(
+        tester.getRect(noteFinder).bottom,
+        greaterThan(scrollRect.top + 4.0),
+      );
+
+      // Backup points to p0's last word (seg0 has 4 words, p0 has 8 words -> word 11).
+      // Since p0's text is off-screen above the viewport, this must ASK.
+      restore.service.progress = backupAt(4 + 7);
+      await _import(tester, restore);
+      expect(
+        _question,
+        findsOneWidget,
+        reason: 'only the note card is visible; paragraph 0 text is off-screen',
+      );
+    },
+  );
 
   testWidgets('row 18: a spread holding the backup word on either leaf '
       'keeps the place', (tester) async {
