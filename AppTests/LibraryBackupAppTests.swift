@@ -546,4 +546,43 @@ final class LibraryBackupAppTests: XCTestCase {
         settings.picked(.failure(CocoaError(.userCancelled)), service: service(try library()))
         XCTAssertFalse(menu.isBusy)
     }
+
+    /// FORMAT P1: an older row without a book-wide word index resolves
+    /// through its chapter anchor, and a real place there is never "at the
+    /// start", so the backup's place does not silently replace it.
+    func testOlderProgressRowsResolveBeforeCountingAsTheStart() throws {
+        let context = try library()
+        let book = try demoBook(in: context, name: "legacy")
+        let segments = [
+            TextSegment(id: "one", text: "Every afternoon as they were coming from school"),
+            TextSegment(id: "two", text: "the children used to go and play in the garden"),
+        ]
+        let later = 1
+        let theirs = SyncBackup.Progress(wordIndex: 3, audioSeconds: nil, percent: 0, updatedAt: .now)
+        let apply = LibraryBackupApply(modelContext: context, alignment: alignment)
+
+        func decision(cfi: String, word: Int, page: Int) throws -> LibraryBackupMerge.PlaceDecision {
+            let row = book.progress ?? ReadingProgress(book: book)
+            if book.progress == nil {
+                context.insert(row)
+                book.progress = row
+            }
+            row.currentCFI = cfi
+            row.firstWordIndex = word
+            row.currentPageIndex = page
+            row.bookWordIndex = nil
+            try context.save()
+            return apply.placeDecision(for: book, segments: segments, sameWordList: true, incoming: theirs)
+        }
+
+        // A later chapter's anchor: a real place.
+        XCTAssertEqual(try decision(cfi: segments[later].id, word: 0, page: 0), .differ)
+        // Only a page was saved, past the first: still not the start.
+        XCTAssertEqual(try decision(cfi: segments[0].id, word: -1, page: 3), .differ)
+        // An anchor this text does not have: a real place, never the start.
+        XCTAssertEqual(try decision(cfi: "gone-chapter", word: 12, page: 0), .differ)
+        // The very first word with no audio is the start: the backup's place is taken.
+        XCTAssertEqual(try decision(cfi: segments[0].id, word: 0, page: 0), .take)
+        XCTAssertEqual(try decision(cfi: segments[0].id, word: -1, page: 0), .take)
+    }
 }

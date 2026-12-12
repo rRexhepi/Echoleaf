@@ -86,10 +86,14 @@ public enum LibraryBackupMerge {
     public struct LocalPlace: Sendable, Equatable {
         public let wordIndex: Int?
         public let audioSeconds: Double?
+        /// A saved place the platform cannot put at an exact word (an older
+        /// row) but that is known not to be the start of the book.
+        public let pastStart: Bool
 
-        public init(wordIndex: Int?, audioSeconds: Double?) {
+        public init(wordIndex: Int?, audioSeconds: Double?, pastStart: Bool = false) {
             self.wordIndex = wordIndex
             self.audioSeconds = audioSeconds
+            self.pastStart = pastStart
         }
     }
 
@@ -119,7 +123,7 @@ public enum LibraryBackupMerge {
         sameWordList: Bool, local: LocalPlace?, incoming: SyncBackup.Progress?, wordCount: Int
     ) -> PlaceDecision {
         guard sameWordList, let incoming else { return .skip }
-        guard let local, (local.wordIndex ?? 0) != 0 || (local.audioSeconds ?? 0) != 0 else { return .take }
+        guard let local, local.pastStart || (local.wordIndex ?? 0) != 0 || (local.audioSeconds ?? 0) != 0 else { return .take }
         let limit = max(0, wordCount)
         let ours = min(max(0, local.wordIndex ?? 0), limit)
         let theirs = min(max(0, incoming.wordIndex), limit)

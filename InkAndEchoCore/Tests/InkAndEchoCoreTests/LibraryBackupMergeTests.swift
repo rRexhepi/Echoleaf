@@ -139,6 +139,14 @@ struct LibraryBackupMergeTests {
         }
     }
 
+    @Test func aPlaceKnownToBePastTheStartIsNeverTakenOver() {
+        let theirs = SyncBackup.Progress(wordIndex: 40, audioSeconds: nil, percent: 40, updatedAt: .now)
+        let older = LibraryBackupMerge.LocalPlace(wordIndex: 0, audioSeconds: 0, pastStart: true)
+        #expect(LibraryBackupMerge.placeDecision(sameWordList: true, local: older, incoming: theirs, wordCount: 100) == .differ)
+        let start = LibraryBackupMerge.LocalPlace(wordIndex: 0, audioSeconds: 0)
+        #expect(LibraryBackupMerge.placeDecision(sameWordList: true, local: start, incoming: theirs, wordCount: 100) == .take)
+    }
+
     @Test func placesCompareAfterClampingToTheLocalWordCount() {
         let far = SyncBackup.Progress(wordIndex: 500, audioSeconds: nil, percent: 100, updatedAt: .now)
         #expect(LibraryBackupMerge.placeDecision(sameWordList: true, local: .init(wordIndex: 100, audioSeconds: nil), incoming: far, wordCount: 100) == .same)

@@ -117,18 +117,28 @@ struct LibraryBackupApply {
     func localPlace(of book: Book, segments: [TextSegment]) -> LibraryBackupMerge.LocalPlace? {
         guard let progress = (try? book.savedProgressRows().first) ?? book.progress else { return nil }
         var word = progress.bookWordIndex
-        if word == nil, progress.firstWordIndex >= 0 {
+        var pastStart = false
+        if word == nil, !progress.currentCFI.isEmpty {
+            // An older row: its chapter anchor, else the chapter's first word
+            // when only a page was saved. A real place there is never the
+            // start of the book (FORMAT.md P1).
             var total = 0
+            var found = false
             for segment in segments {
                 let count = tokenizeWords(segment.text).count
                 if segment.id == progress.currentCFI {
-                    word = total + min(progress.firstWordIndex, count)
+                    word = total + min(max(0, progress.firstWordIndex), count)
+                    pastStart = progress.firstWordIndex < 0 && progress.currentPageIndex > 0
+                    found = true
                     break
                 }
                 total += count
             }
+            if !found { pastStart = true }
         }
-        return LibraryBackupMerge.LocalPlace(wordIndex: word ?? 0, audioSeconds: progress.savedAudioSeconds ?? 0)
+        return LibraryBackupMerge.LocalPlace(
+            wordIndex: word ?? 0, audioSeconds: progress.savedAudioSeconds ?? 0, pastStart: pastStart
+        )
     }
 
     enum SyncOutcome: Equatable {
