@@ -428,7 +428,7 @@ final class ReadingProgressTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let schema = Schema(versionedSchema: InkAndEchoSchemaV3.self)
+        let schema = Schema(versionedSchema: InkAndEchoSchemaV4.self)
         let store = ModelConfiguration(schema: schema, url: directory.appendingPathComponent("library.store"))
         let container = try ModelContainer(for: schema, configurations: [store])
         let context = container.mainContext
@@ -518,7 +518,7 @@ final class ReadingProgressTests: XCTestCase {
     }
 
     func testDirectAudioSwitchKeepsBothPlayheadsAndLoadsImportedTimeExactly() throws {
-        let schema = Schema(versionedSchema: InkAndEchoSchemaV3.self)
+        let schema = Schema(versionedSchema: InkAndEchoSchemaV4.self)
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = container.mainContext
         let file = try XCTUnwrap(Bundle.main.url(forResource: "demo-book", withExtension: "m4b"))
@@ -853,7 +853,7 @@ final class ReadingProgressTests: XCTestCase {
         let suite = "ResumeCurrentBookTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let schema = Schema(versionedSchema: InkAndEchoSchemaV3.self)
+        let schema = Schema(versionedSchema: InkAndEchoSchemaV4.self)
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let audio = try XCTUnwrap(Bundle.main.url(forResource: "demo-book", withExtension: "m4b"))
         let book = Book(title: "Fixture", author: "Tester", audiobookFileURL: audio)

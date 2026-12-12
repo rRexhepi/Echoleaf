@@ -193,6 +193,26 @@ struct AlignmentService {
         )
     }
 
+    /// S1 of a library restore: today's restore rules (audio digest, same
+    /// book, transcript rebuild), then the map is published beside the
+    /// ebook. The caller holds the book's file guard and has checked that
+    /// the book has no alignment of its own.
+    func restoreLibrarySync(
+        _ backup: SyncBackup, for book: Book, input: AlignmentInput, alignment: AlignmentCoordinator?
+    ) async throws -> AlignmentMap {
+        guard let ebookURL = book.resolvedEbookURL, let audioURL = book.resolvedAudiobookURL else {
+            throw AlignmentServiceError.missingFiles
+        }
+        let restored = try await Task.detached(priority: .userInitiated) {
+            try backup.restore(forAudioAt: audioURL, input: input).alignment
+        }.value
+        let data = try await Self.encodeAlignmentMap(restored)
+        try Task.checkCancellation()
+        try publish(data, for: book, beside: ebookURL)
+        alignment?.alignmentFileChanged(for: book.id)
+        return restored
+    }
+
     private func mergeAnnotations(
         _ incoming: SharedAnnotationList, sameBook: Bool, into book: Book, input: AlignmentInput
     ) -> AnnotationRestoreResult {

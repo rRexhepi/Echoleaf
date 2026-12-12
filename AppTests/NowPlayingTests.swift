@@ -247,7 +247,7 @@ final class AudioCoordinatorSleepTimerTests: XCTestCase {
     /// `phase` standing in for the scene phase SwiftUI would report.
     private func hostLibrary(phase: ScenePhaseBox) throws -> UIWindow {
         let container = try ModelContainer(
-            for: Schema(versionedSchema: InkAndEchoSchemaV3.self),
+            for: Schema(versionedSchema: InkAndEchoSchemaV4.self),
             configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]
         )
         let alignment = AlignmentCoordinator(store: nil)

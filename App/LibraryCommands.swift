@@ -6,6 +6,8 @@ struct LibraryCommands {
     var showSettings: (() -> Void)?
     #if targetEnvironment(macCatalyst)
     var showHelp: (() -> Void)?
+    var backUpLibrary: (() -> Void)?
+    var restoreLibrary: (() -> Void)?
     #endif
     var togglePlayback: (() -> Void)?
     let isPlaying: Bool

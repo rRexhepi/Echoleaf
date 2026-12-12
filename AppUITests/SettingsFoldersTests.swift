@@ -122,7 +122,7 @@ final class SettingsFoldersTests: XCTestCase {
         let rows = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH %@", "settings.folder.")
         ).allElementsBoundByIndex
-        XCTAssertEqual(rows.map(\.label), ["Appearance", "Reading", "Read-along & Audio", "Support", "About"])
+        XCTAssertEqual(rows.map(\.label), ["Appearance", "Reading", "Read-along & Audio", "Backup & Restore", "Support", "About"])
         XCTAssertEqual(folder("appearance").value as? String, "Dark")
         XCTAssertEqual(folder("reading").value as? String, "Sage")
         XCTAssertEqual(folder("audio").value as? String, "Sentence, Light and fast")

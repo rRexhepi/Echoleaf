@@ -111,7 +111,7 @@ struct InkAndEchoApp: App {
     /// Here a failed open moves the store aside (kept as a timestamped
     /// backup, never silently destroyed) and starts fresh.
     private static func makeContainer() -> ModelContainer {
-        let schema = Schema(versionedSchema: InkAndEchoSchemaV3.self)
+        let schema = Schema(versionedSchema: InkAndEchoSchemaV4.self)
         #if DEBUG && targetEnvironment(simulator)
         if let test = ProcessInfo.processInfo.environment["ECHOLEAF_TEST_PROGRESS_LIBRARY"], let id = UUID(uuidString: test) {
             do { return try makeProgressTestContainer(schema: schema, id: id) }

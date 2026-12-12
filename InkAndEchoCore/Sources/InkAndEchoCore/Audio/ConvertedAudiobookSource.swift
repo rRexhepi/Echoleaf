@@ -2,7 +2,7 @@ import Foundation
 
 /// Associates the original single-file audiobook with its local conversion.
 /// The converted hash binds the sidecar to the exact audio on disk.
-public struct ConvertedAudiobookSource: Codable, Sendable {
+public struct ConvertedAudiobookSource: Codable, Sendable, Equatable {
     public let sourceSHA256: String
     public let convertedSHA256: String
 

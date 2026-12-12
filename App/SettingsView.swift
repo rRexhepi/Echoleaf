@@ -75,6 +75,7 @@ private enum SettingsFolder: String, CaseIterable {
     case appearance
     case reading
     case audio
+    case backup
     case support
     case about
 
@@ -83,6 +84,7 @@ private enum SettingsFolder: String, CaseIterable {
         case .appearance: "Appearance"
         case .reading: "Reading"
         case .audio: "Read-along & Audio"
+        case .backup: "Backup & Restore"
         case .support: "Support"
         case .about: "About"
         }
@@ -93,6 +95,7 @@ private enum SettingsFolder: String, CaseIterable {
         case .appearance: "circle.lefthalf.filled"
         case .reading: "book"
         case .audio: "headphones"
+        case .backup: "externaldrive"
         case .support: "questionmark.circle"
         case .about: "info.circle"
         }
@@ -119,6 +122,13 @@ struct SettingsView: View {
     @State private var showLicences = false
     @State private var modelDownload: (id: UUID, variant: String, progress: Double)?
     @State private var modelDownloadError: (variant: String, message: String)?
+    @State private var backupModel = LibraryBackupModel()
+    @Environment(\.modelContext) private var modelContext
+    @Environment(AlignmentCoordinator.self) private var alignmentCoordinator: AlignmentCoordinator?
+
+    private var backupService: LibraryBackupService {
+        LibraryBackupService(modelContext: modelContext, alignment: alignmentCoordinator)
+    }
 
     private var readAlongMode: Binding<ReadAlongMode> {
         Binding(
@@ -174,7 +184,10 @@ struct SettingsView: View {
             FontLicencesView()
         }
         .appPresentationSurface(appTheme)
-        .onAppear { tipJar.loadProductsIfNeeded() }
+        .onAppear {
+            tipJar.loadProductsIfNeeded()
+            backupModel.refresh(backupService)
+        }
     }
 
     private var splitNavigation: some View {
@@ -254,6 +267,7 @@ struct SettingsView: View {
         case .appearance: [appearanceChoice.label]
         case .reading: [highlightColor.wrappedValue.rawValue.capitalized]
         case .audio: [readAlongMode.wrappedValue.label, alignmentChoice.title]
+        case .backup: [backupModel.lastBackup.map { "Last backup \($0.formatted(date: .abbreviated, time: .omitted))" } ?? "Not backed up yet"]
         case .support: []
         case .about: [version]
         }
@@ -269,11 +283,13 @@ struct SettingsView: View {
                 if #available(iOS 27.1, *) { DuoCoverSettings() }
                 #endif
             case .audio: readAlongAndAudio
+            case .backup: LibraryBackupSections(model: backupModel, service: backupService)
             case .support: support
             case .about: about
             }
         }
         .formStyle(.grouped)
+        .libraryBackupFlow(backupModel, service: backupService, enabled: folder == .backup)
         .accessibilityIdentifier("settings.page.\(folder.rawValue)")
         .appListSurface(appTheme)
         .appNavigationBar(appTheme)

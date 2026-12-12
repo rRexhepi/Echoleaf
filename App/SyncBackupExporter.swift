@@ -27,32 +27,33 @@ enum SyncBackupExporter {
         guard let audioURL = book.resolvedAudiobookURL else { throw AlignmentServiceError.missingFiles }
         guard let mapURL = book.resolvedAlignmentMapURL else { throw AlignmentServiceError.missingAlignment }
         let annotations = Annotation.shared(book.annotations, segments: input.segments)
-        let savedPlace: SavedPlace? = book.consolidatedProgress().flatMap {
+        return try await Self.encodeBackup(
+            app: .current, audioURL: audioURL,
+            duration: book.totalDurationSeconds, mapURL: mapURL, title: book.title, author: book.author,
+            input: input, savedPlace: savedPlace(of: book), annotations: annotations
+        )
+    }
+
+    private static func savedPlace(of book: Book) -> SavedPlace? {
+        book.consolidatedProgress().flatMap {
             guard let updatedAt = $0.savedPositionDate else { return nil }
             return SavedPlace(
                 segmentID: $0.currentCFI, segmentWord: $0.firstWordIndex, visibleBookWord: $0.bookWordIndex,
                 audioSeconds: $0.savedAudioSeconds, updatedAt: updatedAt
             )
         }
-        return try await Self.encodeBackup(
-            app: .current, audioURL: audioURL,
-            duration: book.totalDurationSeconds, mapURL: mapURL, title: book.title, author: book.author,
-            input: input, savedPlace: savedPlace, annotations: annotations
-        )
     }
 
-    nonisolated private static func encodeBackup(
-        app: SyncBackup.App, audioURL: URL, duration: Double, mapURL: URL,
-        title: String, author: String, input: AlignmentInput, savedPlace: SavedPlace?,
-        annotations: [SharedAnnotation]
-    ) async throws -> Data {
-        let map = try AlignmentService.decodeAlignmentMap(at: mapURL)
-        let chaptersURL = AudiobookChapters.sidecar(in: audioURL.deletingLastPathComponent())
-        let chapters = try? AudiobookChapters.load(from: chaptersURL)
-        let progress = savedPlace.flatMap { place -> SyncBackup.Progress? in
+    /// The book's saved place in the portable form, as a sync backup writes it.
+    static func savedProgress(of book: Book, segments: [TextSegment]) -> SyncBackup.Progress? {
+        progress(from: savedPlace(of: book), segments: segments)
+    }
+
+    nonisolated private static func progress(from savedPlace: SavedPlace?, segments: [TextSegment]) -> SyncBackup.Progress? {
+        savedPlace.flatMap { place -> SyncBackup.Progress? in
             var total = 0
             var anchor: Int?
-            for segment in input.segments {
+            for segment in segments {
                 let count = tokenizeWords(segment.text).count
                 if segment.id == place.segmentID, place.segmentWord >= 0 {
                     anchor = total + min(place.segmentWord, count)
@@ -65,6 +66,17 @@ enum SyncBackupExporter {
                 wordIndex: min(word, total), audioSeconds: place.audioSeconds, percent: percent, updatedAt: place.updatedAt
             )
         }
+    }
+
+    nonisolated private static func encodeBackup(
+        app: SyncBackup.App, audioURL: URL, duration: Double, mapURL: URL,
+        title: String, author: String, input: AlignmentInput, savedPlace: SavedPlace?,
+        annotations: [SharedAnnotation]
+    ) async throws -> Data {
+        let map = try AlignmentService.decodeAlignmentMap(at: mapURL)
+        let chaptersURL = AudiobookChapters.sidecar(in: audioURL.deletingLastPathComponent())
+        let chapters = try? AudiobookChapters.load(from: chaptersURL)
+        let progress = progress(from: savedPlace, segments: input.segments)
         let backup = try SyncBackup.make(
             app: app, audioURL: audioURL, durationSeconds: duration,
             originalFileName: AudiobookSourceName.read(beside: audioURL),
