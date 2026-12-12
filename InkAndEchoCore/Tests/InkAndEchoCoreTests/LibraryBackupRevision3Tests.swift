@@ -160,4 +160,52 @@ struct LibraryBackupRevision3Tests {
         let export = LibraryBackupSettings.export(from: defaults) { _ in true }
         #expect(export.platform["apple"]?["inkandecho.librarySort"] == .string("author"))
     }
+
+    // MARK: - A writer never writes what its readers refuse
+
+    private func source(key: String, in directory: URL, sync: Data? = nil) throws -> LibraryBackupBookSource {
+        let ebook = directory.appendingPathComponent("\(key).epub")
+        try Data(repeating: 1, count: 64).write(to: ebook)
+        let audio = directory.appendingPathComponent("\(key).wav")
+        try Data(repeating: 2, count: 64).write(to: audio)
+        return LibraryBackupBookSource(
+            key: key, title: "Book \(key)", author: "A", addedAt: nil, lastReadAt: nil, wordListSha256: ZipBytes.hashA,
+            ebookURL: ebook, audio: .init(url: audio, sha256: nil, durationSeconds: 1, originalFileName: "a.wav", partsSha256: nil),
+            state: LibraryBackupState(), syncData: sync, cover: nil
+        )
+    }
+
+    @Test func theWriterRefusesPastTheBooksLimitAndTheDataTotal() throws {
+        let directory = try LibraryBackupFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var caps = LibraryBackupBuilder.Caps()
+        caps.books = 1
+        let few = try LibraryBackupBuilder(stagingURL: directory.appendingPathComponent("a.zip"), contents: .data, caps: caps)
+        try few.add(source(key: "one", in: directory))
+        #expect(throws: LibraryBackupError.libraryTooBig) { try few.add(source(key: "two", in: directory)) }
+
+        caps = LibraryBackupBuilder.Caps()
+        caps.dataTotal = 400
+        let small = try LibraryBackupBuilder(stagingURL: directory.appendingPathComponent("b.zip"), contents: .data, caps: caps)
+        try small.add(source(key: "one", in: directory))
+        #expect(throws: LibraryBackupError.libraryTooBig) {
+            _ = try small.finish(settings: nil, createdAt: .now, platform: "ios", appVersion: "1")
+        }
+        #expect(LibraryBackupError.libraryTooBig.localizedDescription
+            == "Books and audio are too big to save in one backup here. Back up library data only.")
+    }
+
+    @Test func theWriterLeavesOutAPartTooLargeForItsReader() throws {
+        let directory = try LibraryBackupFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var caps = LibraryBackupBuilder.Caps()
+        caps.sync = 10
+        caps.ebook = 10
+        let builder = try LibraryBackupBuilder(stagingURL: directory.appendingPathComponent("c.zip"), contents: .dataAndFiles, caps: caps)
+        let reasons = try builder.add(source(key: "one", in: directory, sync: Data(repeating: 3, count: 100)))
+        #expect(reasons.count == 2)
+        let reader = try LibraryBackupReader(url: builder.finish(settings: nil, createdAt: .now, platform: "ios", appVersion: "1"))
+        #expect(reader.manifest.books.first?.hasSync == false)
+        #expect(reader.manifest.books.first?.files == nil)
+    }
 }

@@ -182,8 +182,13 @@ struct LibraryBackupService {
                     let guarded = item.guarded
                     defer { if guarded { alignment?.endBookFileOperation(for: book.id) } }
                     let source = item.source
-                    try await offMain { try builder.value.add(source, progress: report) }
-                    written += 1
+                    do {
+                        let omitted = try await offMain { try builder.value.add(source, progress: report) }
+                        skipped += omitted.map { LibraryBackupSkipped(title: book.title, reason: $0) }
+                        written += 1
+                    } catch let skip as LibraryBackupSkipped {
+                        skipped.append(skip)
+                    }
                     doneBytes = base + (includeFiles
                         ? Self.size(of: source.ebookURL) + Self.size(of: source.audio?.url)
                         : 1)

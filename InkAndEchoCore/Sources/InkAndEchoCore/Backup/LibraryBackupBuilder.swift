@@ -63,32 +63,70 @@ public final class LibraryBackupBuilder {
     private var keys = Set<String>()
     private var dataBytes: Int64 = 0
     private var filesBytes: Int64 = 0
+    /// manifest, settings and states so far, against the readers' total.
+    private var totalledBytes: Int64 = 0
+    let caps: Caps
 
-    public init(stagingURL: URL, contents: LibraryBackupManifest.Contents) throws {
+    /// The readers' limits (section 9). A writer never writes what they refuse.
+    struct Caps {
+        var books = LibraryBackup.Limits.books
+        var dataTotal = LibraryBackup.Limits.dataTotal
+        var manifest = LibraryBackup.Limits.manifest
+        var settings = LibraryBackup.Limits.settings
+        var state = LibraryBackup.Limits.state
+        var sync = LibraryBackup.Limits.sync
+        var cover = LibraryBackup.Limits.cover
+        var ebook = LibraryBackup.Limits.ebook
+        var audio = LibraryBackup.Limits.audio
+    }
+
+    public convenience init(stagingURL: URL, contents: LibraryBackupManifest.Contents) throws {
+        try self.init(stagingURL: stagingURL, contents: contents, caps: Caps())
+    }
+
+    init(stagingURL: URL, contents: LibraryBackupManifest.Contents, caps: Caps) throws {
         self.stagingURL = stagingURL
         self.contents = contents
+        self.caps = caps
         writer = try LibraryBackupArchiveWriter(url: stagingURL)
     }
 
     public var bookCount: Int { books.count }
 
-    public func add(_ source: LibraryBackupBookSource, progress: (Int64) -> Void = { _ in }) throws {
+    /// Adds one book. A part a reader would refuse alone (a sync, a cover or
+    /// a file over its limit) is left out and named in the returned reasons.
+    /// A book whose notes are over the limit throws `LibraryBackupSkipped`.
+    /// Past the books limit or the data total the whole backup is refused.
+    @discardableResult
+    public func add(_ source: LibraryBackupBookSource, progress: (Int64) -> Void = { _ in }) throws -> [String] {
         try Task.checkCancellation()
         guard LibraryBackup.isValidKey(source.key), keys.insert(source.key).inserted,
               LibraryBackup.isSHA256(source.wordListSha256) else { throw LibraryBackupEntryError.damaged }
         let ext = source.ebookURL.pathExtension.lowercased()
         guard LibraryBackup.ebookExtensions.contains(ext) else { throw LibraryBackupEntryError.damaged }
+        guard books.count < caps.books else { throw LibraryBackupError.libraryTooBig }
+        var omitted: [String] = []
 
         let state = try source.state.encoded()
+        guard Int64(state.count) <= caps.state else {
+            throw LibraryBackupSkipped(title: source.title, reason: "its notes are too large for a backup")
+        }
+        guard totalledBytes + Int64(state.count) < caps.dataTotal else { throw LibraryBackupError.libraryTooBig }
+        totalledBytes += Int64(state.count)
         try writer.add(LibraryBackup.statePath(source.key), data: state)
         dataBytes += Int64(state.count)
-        if let sync = source.syncData {
+        var syncData = source.syncData
+        if let sync = syncData, Int64(sync.count) > caps.sync {
+            syncData = nil
+            omitted.append("its sync is too large for a backup")
+        }
+        if let sync = syncData {
             try writer.add(LibraryBackup.syncPath(source.key), data: sync)
             dataBytes += Int64(sync.count)
         }
         var coverExtension: String?
         if let cover = source.cover, let format = LibraryBackupImage.format(of: cover),
-           Int64(cover.count) <= LibraryBackup.Limits.cover {
+           Int64(cover.count) <= caps.cover {
             try writer.add(LibraryBackup.coverPath(source.key, extension: format), data: cover, compress: false)
             coverExtension = format
             dataBytes += Int64(cover.count)
@@ -97,7 +135,13 @@ public final class LibraryBackupBuilder {
         let ebookDigest: String
         var files: LibraryBackupBook.Files?
         var audio: LibraryBackupBook.Audio?
-        if contents == .dataAndFiles {
+        let ebookFits = Self.fileSize(source.ebookURL) <= caps.ebook
+        let audioFits = source.audio.map { Self.fileSize($0.url) <= caps.audio } ?? true
+        let writesFiles = contents == .dataAndFiles && ebookFits && audioFits
+        if contents == .dataAndFiles, !writesFiles {
+            omitted.append("its book or audio file is too large for a backup, so only its notes, place and sync were saved")
+        }
+        if writesFiles {
             let stored = try writer.addFile(LibraryBackup.ebookPath(source.key, extension: ext), from: source.ebookURL, progress: progress)
             ebookDigest = stored.sha256
             filesBytes += stored.bytes
@@ -109,7 +153,7 @@ public final class LibraryBackupBuilder {
             let audioExt = audioSource.url.pathExtension.lowercased()
             guard LibraryBackup.isAudioExtension(audioExt) else { throw LibraryBackupEntryError.damaged }
             var storedDigest: String?
-            if contents == .dataAndFiles {
+            if writesFiles {
                 let path = LibraryBackup.audioPath(source.key, extension: audioExt)
                 let stored = try writer.addFile(path, from: audioSource.url, progress: progress)
                 storedDigest = stored.sha256
@@ -132,9 +176,14 @@ public final class LibraryBackupBuilder {
         books.append(LibraryBackupBook(
             key: source.key, title: source.title, author: source.author, addedAt: source.addedAt,
             lastReadAt: source.lastReadAt, wordListSha256: source.wordListSha256, ebookFileSha256: ebookDigest,
-            ebookExtension: ext, audio: audio, hasSync: source.syncData != nil, coverExtension: coverExtension,
+            ebookExtension: ext, audio: audio, hasSync: syncData != nil, coverExtension: coverExtension,
             files: files
         ))
+        return omitted
+    }
+
+    private static func fileSize(_ url: URL) -> Int64 {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
     }
 
     /// Writes the settings and the manifest. The staged file is complete
@@ -143,16 +192,18 @@ public final class LibraryBackupBuilder {
         settings: LibraryBackupSettingsFile?, createdAt: Date, platform: String, appVersion: String
     ) throws -> URL {
         try Task.checkCancellation()
-        if let settings {
-            let data = try settings.encoded()
-            try writer.add("settings.json", data: data)
-            dataBytes += Int64(data.count)
-        }
+        let settingsData = try settings?.encoded()
         let manifest = LibraryBackupManifest(
             createdAt: createdAt, platform: platform, appVersion: appVersion, contents: contents,
-            settingsIncluded: settings != nil, dataBytes: dataBytes, filesBytes: filesBytes, books: books
+            settingsIncluded: settings != nil, dataBytes: dataBytes + Int64(settingsData?.count ?? 0),
+            filesBytes: filesBytes, books: books
         )
-        try writer.add("manifest.json", data: manifest.encoded())
+        let manifestData = try manifest.encoded()
+        let total = totalledBytes + Int64(settingsData?.count ?? 0) + Int64(manifestData.count)
+        guard Int64(settingsData?.count ?? 0) <= caps.settings, Int64(manifestData.count) <= caps.manifest,
+              total < caps.dataTotal else { throw LibraryBackupError.libraryTooBig }
+        if let settingsData { try writer.add("settings.json", data: settingsData) }
+        try writer.add("manifest.json", data: manifestData)
         return stagingURL
     }
 
