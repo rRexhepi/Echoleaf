@@ -41,8 +41,7 @@ public struct ReaderBookmarkPage: Equatable, Sendable {
     }
 
     public func bookmarks(in annotations: [Annotation]) -> [Annotation] {
-        let locations = Set(locators)
-        return annotations.filter { $0.kind == .bookmark && locations.contains($0.cfiStart) }
+        Annotation.bookmarks(in: annotations, at: Set(locators))
     }
 
     /// Send every bookmark on the page to the caller's deletion action.

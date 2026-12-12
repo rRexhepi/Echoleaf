@@ -436,13 +436,18 @@ public extension Annotation {
         return shown
     }
 
+    /// Every bookmark at these paragraphs, duplicates included.
+    static func bookmarks(in annotations: [Annotation], at locators: Set<String>) -> [Annotation] {
+        annotations.filter { $0.kind == .bookmark && locators.contains($0.cfiStart) }
+    }
+
     /// Send every bookmark at these paragraphs to the caller's deletion
     /// action, duplicates from an import or restore included, so the ribbon
     /// goes with one removal (Flutter C3). False when there was none.
     static func removeBookmarks(
         in annotations: [Annotation], at locators: Set<String>, delete: (Annotation) -> Void
     ) -> Bool {
-        let bookmarks = annotations.filter { $0.kind == .bookmark && locators.contains($0.cfiStart) }
+        let bookmarks = bookmarks(in: annotations, at: locators)
         bookmarks.forEach(delete)
         return !bookmarks.isEmpty
     }
