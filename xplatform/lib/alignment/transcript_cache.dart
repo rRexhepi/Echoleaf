@@ -228,6 +228,20 @@ class TranscriptCache {
     );
   }
 
+  /// Whether [cache] already holds a transcript of [audioHash] under
+  /// [modelIdentifier]'s own key (a library restore never overwrites one).
+  static Future<bool> hasEntryInDirectory(
+    Directory cache,
+    String audioHash,
+    String modelIdentifier,
+  ) async {
+    try {
+      return await _keyedFile(cache, audioHash, modelIdentifier).exists();
+    } on ArgumentError {
+      return false;
+    }
+  }
+
   Future<void> write(String audioHash, AudioTranscript transcript) async {
     final cache = await resolveDirectory();
     final file = _keyedFile(cache, audioHash, transcript.modelIdentifier);

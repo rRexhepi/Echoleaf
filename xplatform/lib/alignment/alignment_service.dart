@@ -81,6 +81,35 @@ class SyncBackupPartialImportException implements FormatException {
 /// Orchestrator: download model → transcribe audio → run aligner → write
 /// alignment.json next to the book. Mirrors `AlignmentService.swift`'s
 /// surface from the Apple build.
+/// What [AlignmentService.restoreLibrarySync] did.
+class LibrarySyncRestore {
+  const LibrarySyncRestore.applied(this.alignmentPath, {this.cacheWritten = false})
+    : kind = LibrarySyncRestoreKind.applied,
+      message = null;
+
+  const LibrarySyncRestore.keptLocal({this.cacheWritten = false})
+    : kind = LibrarySyncRestoreKind.keptLocal,
+      alignmentPath = null,
+      message = "kept this device's sync";
+
+  const LibrarySyncRestore.waiting(this.message)
+    : kind = LibrarySyncRestoreKind.waiting,
+      alignmentPath = null,
+      cacheWritten = false;
+
+  const LibrarySyncRestore.failed(this.message)
+    : kind = LibrarySyncRestoreKind.failed,
+      alignmentPath = null,
+      cacheWritten = false;
+
+  final LibrarySyncRestoreKind kind;
+  final String? alignmentPath;
+  final bool cacheWritten;
+  final String? message;
+}
+
+enum LibrarySyncRestoreKind { applied, keptLocal, waiting, failed }
+
 class AlignmentService {
   final LibraryStorage storage;
   final Aligner aligner;
@@ -439,6 +468,9 @@ class AlignmentService {
   }) => Isolate.run(() async {
     final audioFile = File(audioPath);
     final hash = await audioSha256(audioFile);
+    // Audio converted from another format carries the original's digest,
+    // as Swift's `SyncBackup.make` writes it (FORMAT.md section 1).
+    final backupHash = await convertedOriginalDigest(audioFile, hash) ?? hash;
     final chapters = await AudioChaptersMetadata.readNextTo(audioFile);
     final Object? rawAlignment;
     try {
@@ -462,7 +494,7 @@ class AlignmentService {
       createdAt: DateTime.now().toUtc(),
       app: (platform: platform, version: appVersion),
       audio: (
-        sha256: hash,
+        sha256: backupHash,
         durationSeconds: durationSeconds,
         originalFileName: originalFileName,
       ),
@@ -531,46 +563,11 @@ class AlignmentService {
   }) => Isolate.run(() async {
     final backup = await SyncBackup.readFromFile(File(sourcePath));
     final audioFile = File(audioPath);
-    final hash = await audioSha256(audioFile);
-    if (hash != backup.audio.sha256) {
-      final chapters = await AudioChaptersMetadata.readNextTo(audioFile);
-      final localParts = chapters.partsSha256;
-      final backupParts = backup.partsSha256;
-      final backupHasKnownDuration =
-          backup.audio.durationSeconds.isFinite &&
-          backup.audio.durationSeconds > 0;
-      if (chapters.isLegacyMultipart &&
-          backupParts != null &&
-          backupParts.length == chapters.chapterCount &&
-          backupHasKnownDuration) {
-        throw const FormatException(
-          'This audiobook was joined from several files before backups '
-          'could recognise it. Attach the parts again, then import the '
-          'backup.',
-        );
-      }
-      final sameParts =
-          localParts != null &&
-          backupParts != null &&
-          _sameOrderedHashes(localParts, backupParts);
-      if (!sameParts) {
-        throw const FormatException(
-          'This sync backup belongs to a different audiobook file.',
-        );
-      }
-      if (attachedDurationSeconds == null ||
-          !attachedDurationSeconds.isFinite ||
-          attachedDurationSeconds <= 0) {
-        throw const AudioDurationUnavailableException();
-      }
-      if (!backupHasKnownDuration ||
-          (attachedDurationSeconds - backup.audio.durationSeconds).abs() >=
-              1.0) {
-        throw const FormatException(
-          'This sync backup belongs to a different audiobook file.',
-        );
-      }
-    }
+    final hash = await verifyBackupAudio(
+      backup,
+      audioFile,
+      attachedDurationSeconds: attachedDurationSeconds,
+    );
 
     final transcript = backup.transcript;
     final matchesBook =
@@ -650,6 +647,194 @@ class AlignmentService {
       alignmentError: null,
     );
   });
+
+  /// A library backup's sync data for [book] (FORMAT.md section 7, S1 to
+  /// S3): checks the attached audio through [verifyBackupAudio]; with
+  /// [keepLocalAlignment] the local alignment stays and only an absent
+  /// transcript cache entry is written; otherwise the backup's alignment (or
+  /// one rebuilt from its transcript) is published like an imported sync
+  /// backup. Never throws for a backup that does not fit: it says why.
+  Future<LibrarySyncRestore> restoreLibrarySync(
+    StoredBook book,
+    File source, {
+    required bool keepLocalAlignment,
+    double? attachedDurationSeconds,
+  }) async {
+    final path = book.audioPath;
+    if (path == null || !await File(path).exists()) {
+      return const LibrarySyncRestore.waiting('Attach the audiobook first.');
+    }
+    final cacheDir = await transcriptCache.resolveDirectory();
+    final bookDir = await storage.bookDir(book.id);
+    final segments = book.segments;
+    final localAligner = aligner;
+    final alignmentPath = '${bookDir.path}/alignment.json';
+    final cachePath = cacheDir.path;
+    return Isolate.run(() async {
+      final SyncBackup backup;
+      try {
+        backup = await SyncBackup.readFromFile(source);
+      } on FormatException catch (e) {
+        return LibrarySyncRestore.failed(e.message);
+      }
+      final String hash;
+      try {
+        hash = await verifyBackupAudio(
+          backup,
+          File(path),
+          attachedDurationSeconds: attachedDurationSeconds,
+        );
+      } on FormatException {
+        return const LibrarySyncRestore.waiting(
+          'waiting for the matching audio',
+        );
+      }
+      final transcript = backup.transcript;
+      Future<bool> writeCacheIfAbsent() async {
+        if (transcript == null || !transcript.isUsable) return false;
+        final cache = Directory(cachePath);
+        if (await TranscriptCache.hasEntryInDirectory(
+          cache,
+          hash,
+          transcript.modelIdentifier,
+        )) {
+          return false;
+        }
+        try {
+          await TranscriptCache.writeToDirectory(cache, hash, transcript);
+          return true;
+        } on FileSystemException {
+          return false;
+        }
+      }
+
+      if (keepLocalAlignment) {
+        return LibrarySyncRestore.keptLocal(
+          cacheWritten: await writeCacheIfAbsent(),
+        );
+      }
+      final matchesBook =
+          bookWordListSha256(segments) == backup.book.wordListSha256;
+      final saved = matchesBook ? backup.validatedAlignment(segments) : null;
+      final Map<String, dynamic> json;
+      if (saved != null) {
+        json = backup.alignment;
+      } else {
+        if (transcript == null || !transcript.isUsable) {
+          return const LibrarySyncRestore.failed(
+            'its read-along data does not fit this book',
+          );
+        }
+        final rebuilt = localAligner.align(
+          audio: transcript.words,
+          segments: segments,
+          transcriptModelIdentifier: transcript.modelIdentifier,
+        );
+        if (rebuilt.words.isEmpty) {
+          return const LibrarySyncRestore.failed(
+            'its read-along data does not fit this book',
+          );
+        }
+        json = rebuilt.toJson();
+      }
+      final cacheWritten = await writeCacheIfAbsent();
+      await writeJsonFileAtomically(File(alignmentPath), json);
+      return LibrarySyncRestore.applied(alignmentPath, cacheWritten: cacheWritten);
+    });
+  }
+
+  /// The digest of [audioFile] after checking that [backup] belongs to it:
+  /// the same digest, the converted-source sidecar's original digest (as
+  /// Swift's `ConvertedAudiobookSource.originalDigest`), or the same
+  /// ordered parts. Throws [FormatException] when it belongs to other audio.
+  static Future<String> verifyBackupAudio(
+    SyncBackup backup,
+    File audioFile, {
+    double? attachedDurationSeconds,
+  }) async {
+    final hash = await audioSha256(audioFile);
+    if (hash != backup.audio.sha256 && backup.partsSha256 == null) {
+      final original = await convertedOriginalDigest(audioFile, hash);
+      if (original == backup.audio.sha256) {
+        // Both digests are bound by the sidecar. Older backups can lack a
+        // measured duration; a known one must agree with a known local one.
+        final known = backup.audio.durationSeconds;
+        final local = attachedDurationSeconds;
+        if (known > 0 &&
+            local != null &&
+            local.isFinite &&
+            local > 0 &&
+            (local - known).abs() >= 1.0) {
+          throw const FormatException(
+            'This sync backup belongs to a different audiobook file.',
+          );
+        }
+        return hash;
+      }
+    }
+    if (hash != backup.audio.sha256) {
+      final chapters = await AudioChaptersMetadata.readNextTo(audioFile);
+      final localParts = chapters.partsSha256;
+      final backupParts = backup.partsSha256;
+      final backupHasKnownDuration =
+          backup.audio.durationSeconds.isFinite &&
+          backup.audio.durationSeconds > 0;
+      if (chapters.isLegacyMultipart &&
+          backupParts != null &&
+          backupParts.length == chapters.chapterCount &&
+          backupHasKnownDuration) {
+        throw const FormatException(
+          'This audiobook was joined from several files before backups '
+          'could recognise it. Attach the parts again, then import the '
+          'backup.',
+        );
+      }
+      final sameParts =
+          localParts != null &&
+          backupParts != null &&
+          _sameOrderedHashes(localParts, backupParts);
+      if (!sameParts) {
+        throw const FormatException(
+          'This sync backup belongs to a different audiobook file.',
+        );
+      }
+      if (attachedDurationSeconds == null ||
+          !attachedDurationSeconds.isFinite ||
+          attachedDurationSeconds <= 0) {
+        throw const AudioDurationUnavailableException();
+      }
+      if (!backupHasKnownDuration ||
+          (attachedDurationSeconds - backup.audio.durationSeconds).abs() >=
+              1.0) {
+        throw const FormatException(
+          'This sync backup belongs to a different audiobook file.',
+        );
+      }
+    }
+    return hash;
+  }
+
+  /// The original digest named by `audio-source.json` beside [audioFile]
+  /// when its converted digest is [digest], else null.
+  static Future<String?> convertedOriginalDigest(
+    File audioFile,
+    String digest,
+  ) async {
+    final sidecar = File('${audioFile.parent.path}/audio-source.json');
+    try {
+      if (!await sidecar.exists()) return null;
+      final decoded = await readJsonFile(sidecar);
+      if (decoded is! Map<String, dynamic>) return null;
+      final source = decoded['sourceSHA256'];
+      final converted = decoded['convertedSHA256'];
+      if (converted != digest || source is! String || !isSha256(source)) {
+        return null;
+      }
+      return source;
+    } catch (_) {
+      return null;
+    }
+  }
 
   static bool _sameOrderedHashes(List<String> a, List<String> b) {
     if (a.length != b.length) return false;
