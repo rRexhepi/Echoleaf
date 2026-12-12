@@ -294,8 +294,10 @@ struct LibraryView: View {
             #if targetEnvironment(macCatalyst)
             commands.showHelp = { showHelp = true }
             let backup = LibraryBackupService(modelContext: modelContext, alignment: alignment)
-            commands.backUpLibrary = { backupModel.startBackup(backup) }
-            commands.restoreLibrary = { backupModel.startRestore() }
+            if !backupModel.isBusy {
+                commands.backUpLibrary = { backupModel.startBackup(backup) }
+                commands.restoreLibrary = { backupModel.startRestore() }
+            }
             #endif
         }
         if canPlay {

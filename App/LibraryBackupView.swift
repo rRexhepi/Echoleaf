@@ -35,10 +35,23 @@ final class LibraryBackupModel {
     var restoreSettings = true
     var placesChoice: LibraryBackupMerge.PlacesChoice = .keepMine
 
-    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var task: Task<Void, Never>? {
+        didSet { working = task != nil }
+    }
     @ObservationIgnored private var scopedURL: URL?
+    private var working = false
 
-    var isBusy: Bool { task != nil || showExporter || showImporter }
+    init() {
+        LibraryBackupActivity.shared.register(self)
+    }
+
+    /// This model has a backup or restore under way, a step waiting for the
+    /// user included.
+    var hasOwnWork: Bool { working || showExporter || showImporter || sheet != nil }
+
+    /// Busy here, or anywhere else: the Settings page and the Mac's File
+    /// menu never run two at once.
+    var isBusy: Bool { hasOwnWork || LibraryBackupActivity.shared.isBusy(except: self) }
 
     func refresh(_ service: LibraryBackupService) {
         pending = service.pending.all()
@@ -56,7 +69,9 @@ final class LibraryBackupModel {
     func backUp(_ service: LibraryBackupService) {
         let includeFiles = includeFiles
         sheet = .working(.init(fraction: 0, detail: "Getting ready…"), restoring: false)
-        task = Task { [weak self] in
+        task = Task { [weak self, owner = self] in
+            // The model lives as long as its work, so it stays counted as busy.
+            defer { withExtendedLifetime(owner) {} }
             do {
                 let result = try await service.makeBackup(includeFiles: includeFiles) { progress in
                     if case .working = self?.sheet { self?.sheet = .working(progress, restoring: false) }
@@ -120,7 +135,9 @@ final class LibraryBackupModel {
         case .success(let url):
             endScope()
             if url.startAccessingSecurityScopedResource() { scopedURL = url }
-            task = Task { [weak self] in
+            task = Task { [weak self, owner = self] in
+                // The model lives as long as its work, so it stays counted as busy.
+                defer { withExtendedLifetime(owner) {} }
                 try? await Task.sleep(for: .milliseconds(450))
                 self?.sheet = .working(.init(fraction: 0, detail: "Checking the backup…"), restoring: true)
                 do {
@@ -146,7 +163,9 @@ final class LibraryBackupModel {
         let settings = restoreSettings
         let places = placesChoice
         sheet = .working(.init(fraction: 0, detail: "Restoring…"), restoring: true)
-        task = Task { [weak self] in
+        task = Task { [weak self, owner = self] in
+            // The model lives as long as its work, so it stays counted as busy.
+            defer { withExtendedLifetime(owner) {} }
             defer { self?.endScope() }
             do {
                 let report = try await service.restore(preview, restoreSettings: settings, placesChoice: places) { progress in
@@ -200,6 +219,28 @@ final class LibraryBackupModel {
     private func endScope() {
         scopedURL?.stopAccessingSecurityScopedResource()
         scopedURL = nil
+    }
+}
+
+/// Every backup model, so a second backup or restore waits for the first.
+@MainActor
+@Observable
+final class LibraryBackupActivity {
+    static let shared = LibraryBackupActivity()
+
+    private struct Entry {
+        weak var model: LibraryBackupModel?
+    }
+
+    private var models: [Entry] = []
+
+    func register(_ model: LibraryBackupModel) {
+        models.removeAll { $0.model == nil }
+        models.append(Entry(model: model))
+    }
+
+    func isBusy(except model: LibraryBackupModel) -> Bool {
+        models.contains { $0.model.map { $0 !== model && $0.hasOwnWork } ?? false }
     }
 }
 
