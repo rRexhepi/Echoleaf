@@ -48,7 +48,9 @@ void main() {
           _p('Press and hold a paragraph to open its menu.'),
           _b('Play from Here, when the book has an audiobook: starts it at this paragraph once the audio is synced.'),
           _p('To add it later, press and hold the book in your library and choose Add Audiobook….'),
-          _p('The sleep timer pauses the audiobook after 5, 15, 30, 45 or 60 minutes.'),
+          _p('The sleep timer pauses the audiobook after a set number of minutes. Sleep in the audio bar offers 5, 15, 30, 45 or 60 minutes. Sleep in Audio controls, in the ⋯ menu, offers 15, 30, 45 or 60.'),
+          _p('In Android Auto, the sleep button steps through 15, 30 and 60 minutes, then turns the timer off.'),
+          _p('If you allow its notification, it keeps going when you leave Echoleaf and shows its progress there. Without the notification, keep Echoleaf open while it runs.'),
           _p('If you stay paused for 30 minutes, a timer set in minutes turns off.'),
         ]),
       );
@@ -57,6 +59,9 @@ void main() {
       expect(texts, isNot(contains('Click the middle of the page to hide them, and click it again to bring them back.')));
       expect(texts, isNot(contains('Press Ctrl+B to bookmark the page, or to remove its bookmark.')));
       expect(texts, isNot(contains('With VoiceOver or Switch Control on, the controls show by themselves.')));
+      expect(texts.where((t) => t.contains('end of the chapter') || t.contains('Sleep Timer…')), isEmpty);
+      expect(texts, isNot(contains('Keep Echoleaf open while it runs.')));
+      expect(texts.where((t) => t.contains('iPadOS 26') || t.contains('If you quit')), isEmpty);
       expect(texts.where((t) => t.contains('<!--') || t.contains('[')), isEmpty);
     });
 
@@ -81,6 +86,8 @@ void main() {
             _p('Click the middle of the page to hide them, and click it again to bring them back.'),
             _p('In page mode, you can also swipe to turn the page after turning on Swipe to turn page in Settings.'),
             _p('To add it later, click ⋯ on the book in your library, or right-click it, and choose Add Audiobook….'),
+            _p('The sleep timer pauses the audiobook after a set number of minutes. Sleep in the audio bar offers 5, 15, 30, 45 or 60 minutes. Sleep in Audio controls, in the ⋯ menu, offers 15, 30, 45 or 60.'),
+            _p('Keep Echoleaf open while it runs.'),
           ]),
         );
         final texts = blocks.map((b) => b.text).toList();
@@ -89,6 +96,10 @@ void main() {
         expect(texts, isNot(contains('⌘D: bookmark this page.')));
         expect(texts, isNot(contains('Space: play or pause. In a book without an audiobook, Space turns the page in page mode.')));
         expect(texts, isNot(contains('Press and hold a paragraph to open its menu.')));
+        expect(
+          texts.where((t) => t.contains('Android Auto') || t.contains('Sleep Timer…') || t.contains('notification') || t.contains('iPadOS 26')),
+          isEmpty,
+        );
         expect(texts.where((t) => t.contains('<!--') || t.contains('[')), isEmpty);
       }
     });

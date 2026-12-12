@@ -960,16 +960,8 @@ struct ReaderView: View {
 
     func toggleBookmark(segmentID: String, paragraphIndex: Int) {
         let locator = Annotation.locator(segmentID: segmentID, paragraphIndex: paragraphIndex)
-        if let existing = Annotation.bookmark(in: book.annotations, at: locator) {
-            modelContext.delete(existing)
-        } else {
-            let annotation = Annotation(
-                book: book,
-                cfiStart: locator,
-                cfiEnd: locator,
-                kind: .bookmark
-            )
-            insertAnnotation(annotation)
+        Annotation.toggleBookmark(in: book.annotations, at: locator, delete: { modelContext.delete($0) }) {
+            insertAnnotation(Annotation(book: book, cfiStart: locator, cfiEnd: locator, kind: .bookmark))
         }
         saveOrReport()
         annotationRevision &+= 1
@@ -3199,7 +3191,8 @@ struct ReaderView: View {
             checkingAlignmentModel = false
             guard readerIsVisible, !alignment.isRunning, alignmentPrompt == nil else { return }
             alignmentPrompt = AlignmentConsent.afterAttach(
-                choice: choice, needsDownload: needsDownload, estimateMinutes: choice == .normal ? minutes : nil
+                choice: choice, needsDownload: needsDownload, estimateMinutes: choice == .normal ? minutes : nil,
+                background: AlignmentBackgroundRun.behavior
             )
         }
     }
@@ -3448,6 +3441,13 @@ extension ReaderView {
                     }
                 }
             }
+            // No adaptiveSinglePage here, unlike bookmarkPage: it only applies
+            // to the Duo's adaptive pager showing one page while the spread
+            // pagination is still committed. That slot already started a
+            // single-page pagination (updateReaderGeometry runs synchronously
+            // for Duo slots and repaginates whenever spread changes), and
+            // this is read only after waitForBackupGeometry sees
+            // paginationTask == nil, when flatBoundariesUseSpread is false.
             return .pages(
                 current: flatGlobalIndex(segmentID: segmentID, pageIdx: currentPageIndex), count: flatTotalPages,
                 pairing: flatBoundariesUseSpread ? readerPagePairing : nil, target: target

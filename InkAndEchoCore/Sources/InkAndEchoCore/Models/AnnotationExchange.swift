@@ -436,12 +436,28 @@ public extension Annotation {
         return shown
     }
 
-    /// The bookmark one removal takes: a plain mark before one that carries a
-    /// note or a quote from another device. Newest breaks a tie.
-    static func bookmark(in annotations: [Annotation], at locator: String) -> Annotation? {
-        func detail(_ row: Annotation) -> Int { row.note.isEmpty && row.quoteStart == nil ? 0 : 1 }
-        return annotations.filter { $0.cfiStart == locator && $0.kind == .bookmark }
-            .min { (detail($0), $1.createdAt) < (detail($1), $0.createdAt) }
+    /// Every bookmark at these paragraphs, duplicates included.
+    static func bookmarks(in annotations: [Annotation], at locators: Set<String>) -> [Annotation] {
+        annotations.filter { $0.kind == .bookmark && locators.contains($0.cfiStart) }
+    }
+
+    /// Send every bookmark at these paragraphs to the caller's deletion
+    /// action, duplicates from an import or restore included, so the ribbon
+    /// goes with one removal (Flutter C3). False when there was none.
+    static func removeBookmarks(
+        in annotations: [Annotation], at locators: Set<String>, delete: (Annotation) -> Void
+    ) -> Bool {
+        let bookmarks = bookmarks(in: annotations, at: locators)
+        bookmarks.forEach(delete)
+        return !bookmarks.isEmpty
+    }
+
+    /// A paragraph's Bookmark / Remove Bookmark: removes every bookmark at
+    /// the paragraph, or adds one when it had none.
+    static func toggleBookmark(
+        in annotations: [Annotation], at locator: String, delete: (Annotation) -> Void, add: () -> Void
+    ) {
+        if !removeBookmarks(in: annotations, at: [locator], delete: delete) { add() }
     }
 
     /// Nil when the anchor does not resolve in these segments.

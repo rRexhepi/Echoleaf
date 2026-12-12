@@ -41,6 +41,18 @@ final class AlignmentBackgroundRun {
         return nil
     }
 
+    /// What the sync question tells the person about leaving the app. Keep
+    /// it in step with `systemScheduler()` and the expiry handling in
+    /// AlignmentCoordinator, which pauses only off the Mac.
+    static var behavior: AlignmentBackgroundBehavior {
+        #if targetEnvironment(macCatalyst)
+        return .runsWhileOpen
+        #else
+        if #available(iOS 26.0, *) { return .continuesWithSystemProgress }
+        return .pausesSoonAfterLeaving
+        #endif
+    }
+
     private let scheduler: AlignmentContinuedScheduling?
     private let onExpiry: @MainActor () -> Void
     private var assertion: UIBackgroundTaskIdentifier = .invalid

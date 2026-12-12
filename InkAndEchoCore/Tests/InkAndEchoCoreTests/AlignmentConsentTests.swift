@@ -34,15 +34,35 @@ struct AlignmentConsentTests {
     }
 
     @Test func afterAttachKeepsOneQuestion() {
-        let download = AlignmentConsent.afterAttach(choice: .normal, needsDownload: true, estimateMinutes: 12)
+        let download = AlignmentConsent.afterAttach(
+            choice: .normal, needsDownload: true, estimateMinutes: 12, background: .continuesWithSystemProgress
+        )
         #expect(download.title == "Sync the narration to the text?")
         #expect(download.message == "Read-along needs a one-time sync. Allow about 12 min for this audiobook. "
-            + "Keep the app open while it runs. Echoleaf downloads the Whisper Base speech model once, about 147 MB.")
+            + "It can keep going if you leave Echoleaf, with its progress shown by the system. "
+            + "Echoleaf downloads the Whisper Base speech model once, about 147 MB.")
         #expect(download.confirmTitle == "Start syncing")
         #expect(download.cancelTitle == "Later")
         #expect(download.allowOtherTranscriptModels)
-        let cached = AlignmentConsent.afterAttach(choice: .fast, needsDownload: false, estimateMinutes: nil)
-        #expect(cached.message == "Read-along needs a one-time sync. Keep the app open while it runs.")
+        let cached = AlignmentConsent.afterAttach(
+            choice: .fast, needsDownload: false, estimateMinutes: nil, background: .runsWhileOpen
+        )
+        #expect(cached.message == "Read-along needs a one-time sync. Keep Echoleaf open while it runs.")
+    }
+
+    /// Each platform says only what its background run does: no "keep the
+    /// app open" where the system carries the run, no promise where it pauses.
+    @Test func afterAttachSaysWhatLeavingTheAppDoes() {
+        func message(_ background: AlignmentBackgroundBehavior) -> String {
+            AlignmentConsent.afterAttach(
+                choice: .fast, needsDownload: false, estimateMinutes: nil, background: background
+            ).message
+        }
+        #expect(message(.continuesWithSystemProgress)
+            == "Read-along needs a one-time sync. It can keep going if you leave Echoleaf, with its progress shown by the system.")
+        #expect(message(.pausesSoonAfterLeaving)
+            == "Read-along needs a one-time sync. It pauses soon after you leave Echoleaf and continues when you come back.")
+        #expect(message(.runsWhileOpen) == "Read-along needs a one-time sync. Keep Echoleaf open while it runs.")
     }
 
     @Test func aCachedTranscriptMeansNoDownload() async throws {
