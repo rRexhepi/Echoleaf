@@ -132,3 +132,12 @@ struct SeededGenerator: RandomNumberGenerator {
         return value ^ (value >> 31)
     }
 }
+
+extension Data {
+    /// A hand-built manifest with a `sizes` object of this value.
+    func replacingSize(_ value: Int64) -> Data {
+        var text = String(decoding: self, as: UTF8.self)
+        text = text.replacingOccurrences(of: "\"books\":", with: "\"sizes\":{\"dataBytes\":\(value),\"filesBytes\":\(value)},\"books\":")
+        return Data(text.utf8)
+    }
+}

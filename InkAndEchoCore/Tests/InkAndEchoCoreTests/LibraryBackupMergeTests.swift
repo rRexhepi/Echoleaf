@@ -130,12 +130,12 @@ struct LibraryBackupMergeTests {
                 sameWordList: vector["sameWordList"] as? Bool ?? false, local: local, incoming: theirs, wordCount: 100
             )
             if let shown = vector["choiceShown"] as? Bool { #expect((decision == .differ) == shown, "\(id)") }
-            let result: (word: Int, date: String)? = decision.takesBackup(choice)
-                ? (theirs.wordIndex, WireDate.string(theirs.updatedAt))
-                : localJSON.flatMap { json in (json["wordIndex"] as? Int).map { ($0, json["updatedAt"] as? String ?? "") } }
+            // Which place wins. The stored timestamp is checked through the
+            // real restore path in LibraryBackupAppTests.testPlaceVectorsThroughTheRestore.
             let want = vector["expect"] as? [String: Any]
-            #expect(result?.word == want?["wordIndex"] as? Int, "\(id)")
-            #expect(result?.date == want?["updatedAt"] as? String, "\(id)")
+            let kept = localJSON?["wordIndex"] as? Int
+            let winner = decision.takesBackup(choice) ? theirs.wordIndex : kept
+            #expect(winner == want?["wordIndex"] as? Int, "\(id)")
         }
     }
 
@@ -234,19 +234,16 @@ struct LibraryBackupMergeTests {
                 try cache.write([AudioWord(text: "mine", startSeconds: 0, endSeconds: 1, confidence: 1)], key: key)
             }
             if !hasAudio || !verifies {
-                // S2: no verified audio, the sync waits as a pending entry for this book.
-                if hasAudio { #expect(throws: SyncBackupError.audioMismatch) { try backup.verifiedAudioDigest(at: url) } }
-                let pending = try #require(want["pending"] as? [String: Any])
-                let store = PendingBackupStore(root: directory.appendingPathComponent("PendingBackup"))
-                let item = try store.save(
-                    .init(receivedAt: .now, backupCreatedAt: .now, stage: .waitingForAudio, bookId: "Local-ID",
-                          title: "Fixture", fingerprint: .init(wordListSha256: backup.book.wordListSha256, ebookFileSha256: nil),
-                          placesChoice: .keepMine, reason: "waiting for the matching audio"),
-                    state: nil, syncData: try backup.encoded(), cover: nil
-                )
-                #expect(item.entry.stage.rawValue == pending["stage"] as? String)
-                #expect(store.waitingForAudio(bookID: "local-id")?.hasSync == true)
-                if let message = want["message"] as? String { #expect(item.entry.reason == message) }
+                // S2: the input that makes the app keep the sync waiting is a
+                // recording that does not verify (or none). The waiting entry itself
+                // is checked by LibraryBackupAppTests (testAudioThatDoesNotVerify...,
+                // testFailedArchiveAudioAttachKeepsTheSyncWaiting).
+                #expect((want["pending"] as? [String: Any])?["stage"] as? String == "waitingForAudio", "\(id)")
+                if hasAudio {
+                    #expect(throws: SyncBackupError.audioMismatch) { try backup.verifiedAudioDigest(at: url) }
+                    #expect(throws: SyncBackupError.audioMismatch) { try backup.cacheTranscriptIfMissing(forAudioAt: url, cache: cache) }
+                    #expect(cache.load(key: key) == nil, "\(id): nothing is cached for audio that does not verify")
+                }
                 continue
             }
             if vector["localAlignment"] as? Bool == true {
@@ -461,5 +458,24 @@ struct LibraryBackupMergeTests {
         entry.bookId = "../../x"
         #expect(throws: LibraryBackupError.notValid) { try store.save(entry, state: nil, syncData: nil, cover: nil) }
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    @Test func aFolderThisBuildCannotReadIsLeftAlone() throws {
+        let directory = try LibraryBackupFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingBackupStore(root: directory)
+        let entry = try sample()
+        let folder = directory.appendingPathComponent(entry.fingerprint.wordListSha256, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let later = Data(#"{"pendingVersion":2,"stage":"waitingForSomethingNew","title":"Fixture Two"}"#.utf8)
+        try later.write(to: folder.appendingPathComponent("pending.json"))
+        try Data("later sync".utf8).write(to: folder.appendingPathComponent("sync.inkecho-sync.json"))
+        #expect(store.all().isEmpty)
+        #expect(throws: LibraryBackupError.self) {
+            try store.save(entry, state: LibraryBackupState(), syncData: Data("mine".utf8), cover: nil)
+        }
+        #expect(try Data(contentsOf: folder.appendingPathComponent("pending.json")) == later)
+        #expect(try Data(contentsOf: folder.appendingPathComponent("sync.inkecho-sync.json")) == Data("later sync".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [folder.lastPathComponent])
     }
 }

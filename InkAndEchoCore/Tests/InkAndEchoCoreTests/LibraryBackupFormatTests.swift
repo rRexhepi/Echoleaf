@@ -106,15 +106,58 @@ struct LibraryBackupFormatTests {
     ])
     func refusedFixturesWriteNothing(name: String) throws {
         let want = try expectation("\(name).echoleaf-backup")
-        let restoreFolder = try LibraryBackupFixtures.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: restoreFolder) }
+        // A copy alone in its folder: refusing it must leave the folder as it was.
+        let folder = try LibraryBackupFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let copy = folder.appendingPathComponent("\(name).echoleaf-backup")
+        try FileManager.default.copyItem(at: LibraryBackupFixtures.url("\(name).echoleaf-backup"), to: copy)
+        let before = try Data(contentsOf: copy)
         do {
-            _ = try LibraryBackupReader(url: LibraryBackupFixtures.url("\(name).echoleaf-backup"))
+            _ = try LibraryBackupReader(url: copy)
             Issue.record("\(name) was accepted")
         } catch let error as LibraryBackupError {
             #expect(error.localizedDescription == want["refusal"] as? String)
         }
-        #expect(LibraryBackupFixtures.fileCount(in: restoreFolder) == 0)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [copy.lastPathComponent])
+        #expect(try Data(contentsOf: copy) == before)
+        // The app half checks that a refused restore adds nothing to the library
+        // (LibraryBackupAppTests.testRefusedFixturesLeaveTheLibraryUntouched).
+    }
+
+    @Test func aTinyFileWithAZip64LocatorIsRefusedNotACrash() throws {
+        // A zip64 locator then an end record with all-ones counts: 42 bytes,
+        // too short to hold the zip64 record the locator points at.
+        var bytes: [UInt8] = [0x50, 0x4B, 0x06, 0x07] + [UInt8](repeating: 0, count: 16)
+        bytes += [0x50, 0x4B, 0x05, 0x06, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]
+            + [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0]
+        #expect(bytes.count == 42)
+        #expect(try refuses(Data(bytes)))
+    }
+
+    @Test func hugeManifestSizesAreClampedAndSpaceNeverOverflows() throws {
+        let manifest = try LibraryBackupManifest.decode(Data("""
+        {"format":"echoleaf-library-backup","formatVersion":1,"createdAt":"2026-12-12T10:00:00.000Z",
+         "app":{"platform":"ios","version":"1"},"contents":"data+files","settingsIncluded":false,
+         "sizes":{"dataBytes":9000000000000000000,"filesBytes":9223372036854775807},"books":[]}
+        """.utf8))
+        #expect(manifest.dataBytes <= 1 << 50 && manifest.filesBytes <= 1 << 50)
+        #expect(manifest.dataBytes >= 0)
+        _ = LibraryBackupBuilder.requiredSpace(for: manifest.dataBytes + manifest.filesBytes, temporaryCopy: true)
+        #expect(LibraryBackupBuilder.requiredSpace(for: .max, temporaryCopy: true) == .max)
+        #expect(LibraryBackupBuilder.requiredSpace(for: .max - 10, temporaryCopy: false) == .max)
+        let negative = try LibraryBackupManifest.decode(ZipBytes.manifest().replacingSize(-5))
+        #expect(negative.dataBytes == 0)
+    }
+
+    @Test func aWriteFailureWhileExtractingIsNotCalledDamage() throws {
+        let directory = try LibraryBackupFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("case.echoleaf-backup")
+        try ZipBytes.make([.init(name: Array("manifest.json".utf8), data: ZipBytes.manifest())]).write(to: url)
+        let archive = try LibraryBackupArchiveReader(url: url)
+        #expect(throws: CocoaError(.fileWriteOutOfSpace)) {
+            try archive.stream("manifest.json", limit: 1 << 20) { _ in throw CocoaError(.fileWriteOutOfSpace) }
+        }
     }
 
     // MARK: - Names and integrity, beyond the fixtures
