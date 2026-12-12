@@ -48,6 +48,9 @@ class PendingBackupStore {
     await for (final entity in root.list(followLinks: false)) {
       if (entity is! Directory || _active.contains(entity.path)) continue;
       final name = entity.uri.pathSegments.where((s) => s.isNotEmpty).last;
+      if (name.startsWith('.old-') && await _restoreIfOnlyCopy(entity)) {
+        continue;
+      }
       if (name.startsWith('.staging-') || name.startsWith('.old-')) {
         try {
           await entity.delete(recursive: true);
@@ -60,6 +63,23 @@ class PendingBackupStore {
   static final _folderPattern = RegExp(r'^([0-9a-f]{64}|book-[a-z0-9-]{1,64})$');
 
   static bool isValidFolderName(String name) => _folderPattern.hasMatch(name);
+
+  /// A crash between moving an entry aside and moving its new copy in
+  /// leaves the only copy in `.old-*`: put it back under its own folder.
+  Future<bool> _restoreIfOnlyCopy(Directory old) async {
+    try {
+      final entry = PendingBackupEntry.tryParse(
+        await readJsonFile(File('${old.path}/pending.json')),
+      );
+      if (entry == null || !isValidFolderName(entry.folderName)) return false;
+      final target = Directory('${root.path}/${entry.folderName}');
+      if (await target.exists()) return false;
+      await old.rename(target.path);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<List<PendingBackupRecord>> list() async {
     if (!await root.exists()) return const [];
