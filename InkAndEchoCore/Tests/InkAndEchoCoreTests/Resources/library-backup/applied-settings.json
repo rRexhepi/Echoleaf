@@ -1,0 +1,77 @@
+{
+  "about": "Restoring settings.json of data-only.echoleaf-backup (platform ios). Raw keys each platform must end with, and what it keeps for the next backup. deviceValueAtRestore is the device's own value at restore time.",
+  "appliedOnApple": {
+    "inkandecho.theme": "readingTheme",
+    "inkandecho.reader.theme": "custom",
+    "inkandecho.reader.customColors": "F4EFE6:1F1A14:B05A2A/leaf/accent/gilt/futurefield",
+    "inkandecho.reader.font": "newYork",
+    "inkandecho.reader.size": 20,
+    "inkandecho.reader.lineSpacing": 1.7,
+    "inkandecho.reader.margins": "wide",
+    "inkandecho.reader.twoPages": "Auto",
+    "inkandecho.reader.justify": true,
+    "inkandecho.reader.indent": false,
+    "inkandecho.reader.dropCap": true,
+    "inkandecho.paginated": true,
+    "inkandecho.readAlongMode": "word",
+    "inkandecho.alignmentChoice": "normal",
+    "inkandecho.playbackRate": 1.25,
+    "inkandecho.defaultHighlightColor": "sage",
+    "inkandecho.librarySort": "title",
+    "inkandecho.backgroundAudio": true
+  },
+  "keptOnApple": {
+    "values": {
+      "reader.futureKnob": {
+        "value": {
+          "level": 3,
+          "mode": "x"
+        }
+      }
+    },
+    "platform": {
+      "flutter": {
+        "inkandecho.pageTurnMode": "slide"
+      }
+    }
+  },
+  "appliedOnFlutter": {
+    "inkandecho.theme": "reading",
+    "inkandecho.reader.theme": "custom",
+    "inkandecho.reader.customColors": "F4EFE6:1F1A14:B05A2A/leaf/accent/gilt/futurefield",
+    "inkandecho.reader.size": 20,
+    "inkandecho.reader.lineSpacing": 1.7,
+    "inkandecho.reader.margins": "wide",
+    "inkandecho.reader.twoPages": "auto",
+    "inkandecho.reader.justify": true,
+    "inkandecho.reader.indent": false,
+    "inkandecho.reader.dropCap": true,
+    "inkandecho.reader.scroll": false,
+    "inkandecho.readAlongMode": "word",
+    "inkandecho.alignmentChoice": "normal",
+    "inkandecho.playbackRate": 1.25,
+    "inkandecho.defaultHighlightColor": "sage",
+    "inkandecho.pageTurnMode": "slide"
+  },
+  "keptOnFlutter": {
+    "values": {
+      "reader.font": {
+        "value": "newYork",
+        "deviceValueAtRestore": "<this device's font>"
+      },
+      "reader.futureKnob": {
+        "value": {
+          "level": 3,
+          "mode": "x"
+        }
+      }
+    },
+    "platform": {
+      "apple": {
+        "inkandecho.librarySort": "title",
+        "inkandecho.backgroundAudio": true
+      }
+    }
+  },
+  "nextBackupFromFlutter": "reader.font is newYork while the device font is unchanged since the restore, otherwise the device's font. reader.futureKnob and the apple section are written as stored."
+}

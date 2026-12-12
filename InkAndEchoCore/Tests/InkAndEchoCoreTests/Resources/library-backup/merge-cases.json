@@ -1,0 +1,546 @@
+{
+  "about": "Shared merge vectors. 'anchor' is shorthand for segmentId/paragraphIndex/quoteStart-quoteEnd. Each case: local state, incoming state, expected local state after the merge. Annotations are compared as sets keyed by id. Places use book-global word indexes and a book of 100 words.",
+  "annotations": [
+    {
+      "id": "m2-newer-incoming-updates-fields",
+      "local": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "old",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a",
+          "updatedAt": "2026-12-02T10:00:00.000Z"
+        }
+      ],
+      "incoming": [
+        {
+          "kind": "note",
+          "color": "rose",
+          "note": "new",
+          "anchor": "chapter-1_0/3/0-4",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a",
+          "updatedAt": "2026-12-03T10:00:00.000Z"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "note",
+          "color": "rose",
+          "note": "new",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a",
+          "updatedAt": "2026-12-03T10:00:00.000Z"
+        }
+      ],
+      "anchorStaysLocal": true
+    },
+    {
+      "id": "m2-older-incoming-ignored",
+      "local": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "mine",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a",
+          "updatedAt": "2026-12-03T10:00:00.000Z"
+        }
+      ],
+      "incoming": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "theirs",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a",
+          "updatedAt": "2026-12-02T10:00:00.000Z"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "mine",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a",
+          "updatedAt": "2026-12-03T10:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "id": "m2-equal-timestamps-local-stays",
+      "local": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "mine",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a",
+          "updatedAt": "2026-12-02T10:00:00.000Z"
+        }
+      ],
+      "incoming": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "theirs",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a",
+          "updatedAt": "2026-12-02T10:00:00.000Z"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "mine",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a",
+          "updatedAt": "2026-12-02T10:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "id": "m2-incoming-without-updatedAt-uses-createdAt",
+      "local": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "mine",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a"
+        }
+      ],
+      "incoming": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "theirs",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-03T10:00:00.000Z",
+          "id": "a"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "theirs",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a",
+          "updatedAt": "2026-12-03T10:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "id": "m2-no-timestamps-differ-local-stays",
+      "local": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "mine",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a"
+        }
+      ],
+      "incoming": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "theirs",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "mine",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a"
+        }
+      ]
+    },
+    {
+      "id": "m1-new-id-added",
+      "local": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "n",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a"
+        }
+      ],
+      "incoming": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "n",
+          "anchor": "chapter-1/2/0-3",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "b"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "n",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a"
+        },
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "n",
+          "anchor": "chapter-1/2/0-3",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "b"
+        }
+      ]
+    },
+    {
+      "id": "m1-content-duplicate-with-other-id-not-added",
+      "local": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "n",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a"
+        }
+      ],
+      "incoming": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "n",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "zzz"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "n",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a"
+        }
+      ]
+    },
+    {
+      "id": "m3-local-only-kept",
+      "local": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "n",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a"
+        },
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "n",
+          "anchor": "chapter-2/0/0-3",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "only-here"
+        }
+      ],
+      "incoming": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "n",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "n",
+          "anchor": "chapter-1/0/5-9",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "a"
+        },
+        {
+          "kind": "note",
+          "color": "amber",
+          "note": "n",
+          "anchor": "chapter-2/0/0-3",
+          "createdAt": "2026-12-01T10:00:00.000Z",
+          "id": "only-here"
+        }
+      ]
+    }
+  ],
+  "places": [
+    {
+      "id": "p0-file-hash-only-skips",
+      "sameWordList": false,
+      "local": null,
+      "incoming": {
+        "wordIndex": 40,
+        "updatedAt": "2026-12-03T10:00:00.000Z"
+      },
+      "choice": "useBackup",
+      "expect": null
+    },
+    {
+      "id": "p1-no-local-place-takes-backup-with-its-timestamp",
+      "sameWordList": true,
+      "local": null,
+      "incoming": {
+        "wordIndex": 40,
+        "updatedAt": "2026-12-03T10:00:00.000Z"
+      },
+      "choice": "keepMine",
+      "expect": {
+        "wordIndex": 40,
+        "updatedAt": "2026-12-03T10:00:00.000Z"
+      }
+    },
+    {
+      "id": "p1-index-zero-counts-as-none",
+      "sameWordList": true,
+      "local": {
+        "wordIndex": 0,
+        "audioSeconds": 0,
+        "updatedAt": "2026-12-02T10:00:00.000Z"
+      },
+      "incoming": {
+        "wordIndex": 40,
+        "updatedAt": "2026-12-03T10:00:00.000Z"
+      },
+      "choice": "keepMine",
+      "expect": {
+        "wordIndex": 40,
+        "updatedAt": "2026-12-03T10:00:00.000Z"
+      }
+    },
+    {
+      "id": "p2-differ-keepMine",
+      "sameWordList": true,
+      "local": {
+        "wordIndex": 10,
+        "updatedAt": "2026-12-02T10:00:00.000Z"
+      },
+      "incoming": {
+        "wordIndex": 40,
+        "updatedAt": "2026-12-03T10:00:00.000Z"
+      },
+      "choice": "keepMine",
+      "expect": {
+        "wordIndex": 10,
+        "updatedAt": "2026-12-02T10:00:00.000Z"
+      },
+      "choiceShown": true
+    },
+    {
+      "id": "p2-differ-useBackup",
+      "sameWordList": true,
+      "local": {
+        "wordIndex": 10,
+        "updatedAt": "2026-12-02T10:00:00.000Z"
+      },
+      "incoming": {
+        "wordIndex": 40,
+        "updatedAt": "2026-12-03T10:00:00.000Z"
+      },
+      "choice": "useBackup",
+      "expect": {
+        "wordIndex": 40,
+        "updatedAt": "2026-12-03T10:00:00.000Z"
+      },
+      "choiceShown": true
+    },
+    {
+      "id": "p3-equal-nothing",
+      "sameWordList": true,
+      "local": {
+        "wordIndex": 40,
+        "updatedAt": "2026-12-02T10:00:00.000Z"
+      },
+      "incoming": {
+        "wordIndex": 40,
+        "updatedAt": "2026-12-03T10:00:00.000Z"
+      },
+      "choice": "useBackup",
+      "expect": {
+        "wordIndex": 40,
+        "updatedAt": "2026-12-02T10:00:00.000Z"
+      },
+      "choiceShown": false
+    }
+  ],
+  "sync": [
+    {
+      "id": "s3-local-alignment-kept",
+      "localAlignment": true,
+      "audioVerifies": true,
+      "cacheHasEntry": false,
+      "expect": {
+        "alignment": "local",
+        "cacheWritten": true,
+        "summary": "kept this device's sync"
+      }
+    },
+    {
+      "id": "s3-cache-entry-not-overwritten",
+      "localAlignment": true,
+      "audioVerifies": true,
+      "cacheHasEntry": true,
+      "expect": {
+        "alignment": "local",
+        "cacheWritten": false,
+        "summary": "kept this device's sync"
+      }
+    },
+    {
+      "id": "s1-no-local-alignment-applies",
+      "localAlignment": false,
+      "audioVerifies": true,
+      "cacheHasEntry": false,
+      "expect": {
+        "alignment": "backup",
+        "cacheWritten": true
+      }
+    },
+    {
+      "id": "s2-no-audio-waits",
+      "localAlignment": false,
+      "hasAudio": false,
+      "expect": {
+        "pending": {
+          "stage": "waitingForAudio",
+          "bookId": "<local id>"
+        }
+      }
+    },
+    {
+      "id": "s2-audio-does-not-verify-waits",
+      "localAlignment": false,
+      "hasAudio": true,
+      "audioVerifies": false,
+      "expect": {
+        "pending": {
+          "stage": "waitingForAudio",
+          "bookId": "<local id>"
+        },
+        "message": "waiting for the matching audio"
+      }
+    }
+  ],
+  "matching": [
+    {
+      "id": "file-hash-equal",
+      "local": [
+        {
+          "title": "Other title",
+          "ebookFileSha256": "H1",
+          "wordList": "W9"
+        }
+      ],
+      "backup": {
+        "title": "Fixture",
+        "ebookFileSha256": "H1",
+        "wordList": "W1"
+      },
+      "expect": "match"
+    },
+    {
+      "id": "word-list-equal-title-equal",
+      "local": [
+        {
+          "title": "  FIXTURE ",
+          "author": "test author",
+          "wordList": "W1"
+        }
+      ],
+      "backup": {
+        "title": "Fixture",
+        "author": "Test Author",
+        "wordList": "W1"
+      },
+      "expect": "match"
+    },
+    {
+      "id": "word-list-equal-title-differs-no-match-in-summary",
+      "local": [
+        {
+          "title": "Renamed",
+          "author": "Test Author",
+          "wordList": "W1"
+        }
+      ],
+      "backup": {
+        "title": "Fixture",
+        "author": "Test Author",
+        "wordList": "W1"
+      },
+      "expect": "no match"
+    },
+    {
+      "id": "file-hash-only-skips-place",
+      "local": [
+        {
+          "ebookFileSha256": "H1",
+          "wordList": "W9"
+        }
+      ],
+      "backup": {
+        "ebookFileSha256": "H1",
+        "wordList": "W1"
+      },
+      "expect": "match, place and sync skipped, annotations merged"
+    },
+    {
+      "id": "several-local-most-recent-wins",
+      "local": [
+        {
+          "id": "x",
+          "ebookFileSha256": "H1",
+          "lastRead": "2026-12-02T10:00:00.000Z",
+          "addedAt": "2026-12-01T10:00:00.000Z"
+        },
+        {
+          "id": "y",
+          "ebookFileSha256": "H1",
+          "lastRead": "2026-12-03T10:00:00.000Z",
+          "addedAt": "2026-12-02T10:00:00.000Z"
+        }
+      ],
+      "backup": {
+        "ebookFileSha256": "H1"
+      },
+      "expect": "y"
+    }
+  ]
+}
