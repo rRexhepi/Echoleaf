@@ -320,13 +320,11 @@ void main() {
       expect(colors.page, const Color(0xFFF4EFE6));
     });
 
-    test('a suffix with the wrong number of parts keeps the colours and the '
+    test('a suffix with too few parts keeps the colours and the '
         'default bookmark', () {
       for (final raw in [
         'F4EFE6:1F1A14/leaf',
         'F4EFE6:1F1A14/leaf/2E4A7A',
-        'F4EFE6:1F1A14/leaf/2E4A7A/gilt/extra',
-        '14243E:DEEBFA:EBC177/leaf/2E4A7A/gilt/extra',
       ]) {
         final colors = CustomReaderThemeColors.tryParse(raw);
         expect(colors, isNotNull, reason: raw);
@@ -343,6 +341,20 @@ void main() {
         CustomReaderThemeColors.tryParse('14243E:DEEBFA:EBC177/leaf')!.accent,
         const Color(0xFFEBC177),
       );
+    });
+
+    test('four or more parts read the bookmark from parts 1 to 3 and ignore '
+        'the rest (a later field from a newer build)', () {
+      for (final raw in [
+        'F4EFE6:1F1A14/leaf/2E4A7A/gilt/extra',
+        '14243E:DEEBFA:EBC177/leaf/2E4A7A/gilt/extra/more',
+      ]) {
+        final colors = CustomReaderThemeColors.tryParse(raw);
+        expect(colors, isNotNull, reason: raw);
+        expect(colors!.bookmarkTip, ReaderBookmarkTip.leaf, reason: raw);
+        expect(colors.bookmarkColor, const Color(0xFF2E4A7A), reason: raw);
+        expect(colors.bookmarkFinish, ReaderBookmarkFinish.gilt, reason: raw);
+      }
     });
 
     test('settings save and load the bookmark with the custom theme', () async {
