@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
+import 'package:path_provider/path_provider.dart' show getTemporaryDirectory;
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -35,11 +35,27 @@ typedef BackupSettingsRestorer =
     });
 
 /// Android's file picker copies a picked file into the app cache and keeps
-/// it until asked; a backup can be gigabytes.
-Future<void> _clearPickedCopies() async {
-  if (!Platform.isAndroid) return;
+/// it until asked; a backup can be gigabytes. Deletes [picked] when it is
+/// such a copy (inside [cache]), and nothing else: another picker copy may
+/// still be in use (an audio attach reading its parts).
+Future<void> deletePickedBackupCopy(
+  File? picked, {
+  required Directory cache,
+}) async {
+  if (picked == null) return;
+  final folder = cache.absolute.uri.normalizePath().path;
+  final file = picked.absolute.uri.normalizePath().path;
+  final inCache = file.startsWith(folder.endsWith('/') ? folder : '$folder/');
+  if (!inCache) return;
   try {
-    await FilePicker.platform.clearTemporaryFiles();
+    if (await picked.exists()) await picked.delete();
+  } catch (_) {}
+}
+
+Future<void> _deletePickedCopy(File? picked) async {
+  if (!Platform.isAndroid || picked == null) return;
+  try {
+    await deletePickedBackupCopy(picked, cache: await getTemporaryDirectory());
   } catch (_) {}
 }
 
@@ -60,7 +76,7 @@ class BackupRestoreFolder extends StatefulWidget {
   final AppFileExporter? exporter;
   final BackupFilePicker? picker;
   final Future<String> Function()? appVersion;
-  final Future<void> Function()? clearPickedFiles;
+  final Future<void> Function(File? picked)? clearPickedFiles;
   final BackupSettingsRestorer? restoreSettings;
 
   @override
@@ -73,6 +89,9 @@ class _BackupRestoreFolderState extends State<BackupRestoreFolder> {
   DateTime? _lastBackup;
   List<PendingBackupEntry> _waiting = const [];
   bool _busy = false;
+
+  /// The file picked for the restore running now.
+  File? _picked;
 
   @override
   void initState() {
@@ -318,7 +337,8 @@ class _BackupRestoreFolderState extends State<BackupRestoreFolder> {
     } finally {
       // The picked copy (Android keeps one in the cache) is not needed
       // once the restore is over, whatever happened.
-      await (widget.clearPickedFiles ?? _clearPickedCopies)();
+      await (widget.clearPickedFiles ?? _deletePickedCopy)(_picked);
+      _picked = null;
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -331,6 +351,7 @@ class _BackupRestoreFolderState extends State<BackupRestoreFolder> {
         dialogTitle: 'Restore from Backup',
         allowedExtensions: const [BackupFormat.fileExtension],
       );
+      _picked = file;
     } catch (error) {
       if (mounted) {
         await _message(

@@ -44,7 +44,7 @@ void main() {
   Widget page(
     LibraryStore store, {
     required BackupFilePicker picker,
-    Future<void> Function()? clearPicked,
+    Future<void> Function(File? picked)? clearPicked,
     BackupSettingsRestorer? restoreSettings,
   }) => MaterialApp(
     theme: buildTheme(Brightness.light),
@@ -77,7 +77,7 @@ void main() {
     await tester.runAsync(store.load);
     var cleared = 0;
     await tester.pumpWidget(
-      page(store, picker: pickFixture, clearPicked: () async => cleared++),
+      page(store, picker: pickFixture, clearPicked: (_) async => cleared++),
     );
     await restore(tester);
     await _until(tester, () => find.text('Restore finished').evaluate().isNotEmpty);
@@ -95,7 +95,7 @@ void main() {
         store,
         picker: ({required dialogTitle, required allowedExtensions}) async =>
             throw const FileSystemException('copy', '/c', OSError('No space', 28)),
-        clearPicked: () async => cleared++,
+        clearPicked: (_) async => cleared++,
       ),
     );
     await tester.tap(find.text('Restore from Backup…'));
@@ -130,5 +130,17 @@ void main() {
     await restore(tester);
     await _until(tester, () => find.text('Cannot restore').evaluate().isNotEmpty);
     expect(find.text('The backup could not be restored.'), findsOneWidget);
+  });
+
+  test('recheck 4: only the picked backup copy in the cache is deleted', () async {
+    final cache = Directory('${temp.path}/cache/file_picker')..createSync(recursive: true);
+    final picked = File('${cache.path}/My Library.echoleaf-backup')..writeAsStringSync('x');
+    final audioPart = File('${cache.path}/part-1.m4b')..writeAsStringSync('y');
+    final outside = File('${temp.path}/elsewhere.echoleaf-backup')..writeAsStringSync('z');
+    await deletePickedBackupCopy(outside, cache: Directory('${temp.path}/cache'));
+    expect(outside.existsSync(), isTrue, reason: 'not a picker copy');
+    await deletePickedBackupCopy(picked, cache: Directory('${temp.path}/cache'));
+    expect(picked.existsSync(), isFalse);
+    expect(audioPart.existsSync(), isTrue, reason: 'another copy in use stays');
   });
 }
