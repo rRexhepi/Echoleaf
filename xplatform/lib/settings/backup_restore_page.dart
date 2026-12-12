@@ -421,6 +421,10 @@ class _BackupRestoreFolderState extends State<BackupRestoreFolder> {
     final lines = <String>[
       'Restored ${_books(report.restored)}.',
       if (report.waiting > 0) '${report.waiting} waiting for their files.',
+      if (report.waitingForAudio > 0)
+        report.waitingForAudio == 1
+            ? '1 waiting for its audio to bring back read-along.'
+            : '${report.waitingForAudio} waiting for their audio to bring back read-along.',
       if (preview.settingsIncluded)
         report.settingsRestored
             ? 'Settings and themes restored.'

@@ -129,7 +129,12 @@ class LibraryRestorePreview {
 /// What a restore did, for the end summary.
 class LibraryRestoreReport {
   int restored = 0;
+
+  /// Books that are not here, waiting for their book files.
   int waiting = 0;
+
+  /// Books here (restored) whose read-along waits for their audio.
+  int waitingForAudio = 0;
   int notesNotRestored = 0;
   final List<BackupSkip> skipped = [];
 
@@ -1446,7 +1451,7 @@ extension LibraryStoreBackup on LibraryStore {
         sync: sync,
         reason: reason,
       );
-      report?.waiting++;
+      report?.waitingForAudio++;
     }
 
     final audioPath = book.audioPath;

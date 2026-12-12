@@ -157,6 +157,9 @@ void main() {
       placesChoice: PlacesChoice.keepMine,
     );
     expect(report.restored, 1);
+    // The book here waits for its audio; only Fixture Two waits for files.
+    expect(report.waiting, 1);
+    expect(report.waitingForAudio, 1);
     final notes = await AnnotationStore.readForBookStrict(store.storage, 'local1');
     expect(notes.length, 4);
     expect(notes.every((n) => n.updatedAt != null), isTrue);
