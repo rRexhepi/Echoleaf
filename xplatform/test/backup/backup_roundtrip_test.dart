@@ -436,6 +436,12 @@ void main() {
     expect(b.bookById(book.id)!.audioPath, isNotNull);
     expect(b.bookById(book.id)!.alignmentPath, isNotNull);
     expect(await b.pendingBackupEntries(), isEmpty);
+    // This backup's own sync is the one applied, not the older waiting one
+    // (recheck finding 2): nothing reads as "kept this device's sync".
+    expect(
+      report.notes.map((n) => n.reason),
+      isNot(contains("kept this device's sync")),
+    );
   });
 
   test('finding 6: a damaged audio entry is said in the summary', () async {
