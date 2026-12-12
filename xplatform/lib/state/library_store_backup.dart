@@ -583,37 +583,40 @@ extension LibraryStoreBackup on LibraryStore {
     await ensureLoaded();
     var data = 4096;
     var files = 0;
-    for (final book in _books) {
+    final snapshot = List<StoredBook>.of(_books);
+    var count = 0;
+    for (final book in snapshot) {
+      if (bookById(book.id) == null) continue;
+      count++;
       final dir = await storage.bookDir(book.id);
       data += 16 * 1024;
       data += 2 * await _sizeOf(book.alignmentPath);
       data += await _sizeOf('${dir.path}/annotations.json');
       data += await _sizeOf(book.coverPath);
-      if (withFiles) {
+      if (withFiles && bookById(book.id) != null) {
         files += await _sizeOf((await _storedEbookFile(book))?.path);
         files += await _sizeOf(book.audioPath);
       }
     }
     return LibraryBackupEstimate(
-      books: _books.length,
+      books: count,
       dataBytes: data,
       filesBytes: files,
     );
   }
 
   /// Holds a book still while a backup reads it (the per-book file
-  /// operation guard): waits for an attach or sync import to end, then
-  /// blocks new ones. A running alignment cannot change the ebook or audio
-  /// and publishes its alignment atomically, so it is read beside it.
+  /// operation guard): waits for an attach, sync import or removal to end,
+  /// then blocks new ones. A running alignment cannot change the ebook or
+  /// audio and publishes its alignment atomically, so it is read beside it,
+  /// while the lease stays in [_audioOperations] so finishing alignment
+  /// mid-backup never drops the guard.
   Future<void Function()> _acquireBookReadLease(StoredBook book) async {
     while (true) {
       final pending = _audioOperations[book.id];
       if (pending != null) {
         await pending.future;
         continue;
-      }
-      if (isAligning(book.id) || _alignmentCleanups.containsKey(book.id)) {
-        return () {};
       }
       final lease = Completer<void>();
       _audioOperations[book.id] = lease;
@@ -948,11 +951,19 @@ extension LibraryStoreBackup on LibraryStore {
           ),
         );
         final release = await _acquireBookReadLease(books[i]);
+        var keepLease = false;
         try {
+          final live = bookById(books[i].id);
+          if (live == null) {
+            leftOut.add(
+              BackupSkip(books[i].title, 'it was removed during the backup'),
+            );
+            continue;
+          }
           final book = await _prepareBookForBackup(
-            books[i],
+            live,
             prepared.length,
-            key: _keyFor(books[i], i, used),
+            key: _keyFor(live, i, used),
             withFiles: withFiles,
             appVersion: appVersion,
             temp: temp,
@@ -961,9 +972,10 @@ extension LibraryStoreBackup on LibraryStore {
             leftOut.addAll(book.notes);
           } else {
             prepared.add(book);
+            keepLease = withFiles;
           }
         } finally {
-          if (withFiles) {
+          if (keepLease) {
             releases.add(release);
           } else {
             release();
