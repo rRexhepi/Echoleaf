@@ -154,6 +154,34 @@ final class ReaderSurfaceTests: XCTestCase {
         capture("native-sync-export-\(appAppearance)")
     }
 
+    /// The progress covers the reader and the library: VoiceOver and Full
+    /// Keyboard Access must not act on what is under it either.
+    func testAlignmentProgressHidesWhatItCoversFromAssistiveTech() throws {
+        try launchReader(theme: "paper", seconds: 60)
+        try startAlignment()
+        defer { cancelAlignment() }
+        // A pushed reader stays in the accessibility tree, dimmed.
+        for control in ["Reader options", "Library", "Play"] {
+            let button = app.buttons[control].firstMatch
+            XCTAssertFalse(button.exists && button.isEnabled, "\(control) should not take actions under the progress")
+        }
+        app.buttons["alignment.background"].tap()
+        showControls()
+        app.buttons["Library"].tap()
+        let badge = app.buttons["alignment.libraryBadge"]
+        XCTAssertTrue(badge.waitForExistence(timeout: 5))
+        badge.tap()
+        XCTAssertTrue(app.staticTexts["alignment.progress"].waitForExistence(timeout: 5))
+        let card = app.buttons.containing(NSPredicate(format: "label CONTAINS[c] %@", "The Selfish Giant")).firstMatch
+        XCTAssertFalse(card.exists, "The library's books should be hidden under the progress")
+        let settings = app.buttons["library.settings"]
+        XCTAssertFalse(settings.exists && settings.isEnabled, "The library's toolbar should not take actions under the progress")
+        app.buttons["alignment.background"].tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        card.tap()
+        showControls()
+    }
+
     private func launchReader(theme: String, appAppearance: String = "light", seconds: Int) throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         XCUIDevice.shared.orientation = .portrait

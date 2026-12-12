@@ -157,7 +157,12 @@ struct InkAndEchoApp: App {
             }
             try epub.write(to: a, options: .atomic)
             context.insert(Book(title: "Harbor Lanterns", author: "Clara Finch", ebookFileURL: a, audiobookFileURL: audio))
-            context.insert(Book(title: "The Selfish Giant", author: "Oscar Wilde", ebookFileURL: demo, audiobookFileURL: audio))
+            let giant = Book(title: "The Selfish Giant", author: "Oscar Wilde", ebookFileURL: demo, audiobookFileURL: audio)
+            // Lets a UI test reach the sync backup export without aligning.
+            if ProcessInfo.processInfo.environment["ECHOLEAF_TEST_PROGRESS_ALIGNED"] != nil {
+                giant.alignmentMapURL = bundle.url(forResource: "demo-alignment", withExtension: "json")
+            }
+            context.insert(giant)
             try context.save()
         }
         return container

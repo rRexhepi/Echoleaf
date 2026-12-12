@@ -53,7 +53,13 @@ struct LibraryView: View {
     @State private var removalExportBookID: UUID?
     @State private var removalDocument: LibraryBackupDocument?
     @State private var showRemovalExporter = false
+    /// From asking for the exporter until finishRemovalExport, which runs a
+    /// turn after the exporter's binding turns false.
+    @State private var removalExporterOpened = false
     @State private var removalExportError: String?
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var removalTestAlerts = 0
+    #endif
     @State private var showSettings = false
     @State private var showSourceGuide = false
     @AppStorage("inkandecho.lastOpenedBookID") private var lastOpenedBookID: String = ""
@@ -149,7 +155,9 @@ struct LibraryView: View {
                 handleImportPicker(result)
             }
             .alert("Import failed", isPresented: Binding(
-                get: { importError != nil },
+                // Waits behind the removal export: SwiftUI drops an alert
+                // asked for over it (an audiobook opened from Files).
+                get: { importError != nil && !showsRemovalPresentation },
                 set: { if !$0 { importError = nil } }
             )) {
                 Button("OK", role: .cancel) { importError = nil }
@@ -248,12 +256,19 @@ struct LibraryView: View {
         #endif
     }
 
-    private var canUseLibraryCommands: Bool {
+    /// The library's own presentations outside the removal chain. The
+    /// app-level sheets (store recovery, the watch's) are left out: they are
+    /// modal and come only at launch or by the user's own action.
+    private var showsOtherLibraryPresentation: Bool {
         #if targetEnvironment(macCatalyst)
-        if showingAudiobookConfirmation || showHelp { return false }
+        if showingAudiobookConfirmation || showHelp { return true }
         #endif
-        return !alignment.showsProgress && hasCompletedOnboarding && !showingImporter && !showSettings && !showSourceGuide
-            && importError == nil && removalConfirmation == nil && removalExportBookID == nil && removalExportError == nil
+        return !hasCompletedOnboarding || showingImporter || showSettings || showSourceGuide || importError != nil
+    }
+
+    private var canUseLibraryCommands: Bool {
+        !alignment.showsProgress && !showsOtherLibraryPresentation
+            && removalConfirmation == nil && removalExportBookID == nil && removalExportError == nil
     }
 
     private var libraryCommands: LibraryCommands {
@@ -293,9 +308,18 @@ struct LibraryView: View {
         }
     }
 
+    /// The full-screen alignment progress and the export's preparation
+    /// cover the library and the reader: keep them from assistive tech too.
+    /// The grid hides; a pushed reader stays listed (SwiftUI did not apply a
+    /// later accessibilityHidden there) but its controls are disabled.
+    private var coversLibrary: Bool { preparesRemovalExport || alignment.showsProgress }
+
     private var rootLayout: some View {
         NavigationStack {
             libraryGrid
+                // Set inside the stack: hidden from outside, the stack's
+                // hosted content stayed in the accessibility tree.
+                .accessibilityHidden(coversLibrary)
                 .safeAreaInset(edge: .top, spacing: 0) { alignmentBanner }
                 .navigationTitle("Library")
                 .appNavigationBar(theme, backgroundVisibility: libraryNavigationBarBackgroundVisibility)
@@ -310,6 +334,8 @@ struct LibraryView: View {
                     libraryToolbar
                 }
         }
+        // Keeps the toolbar from VoiceOver and Full Keyboard Access too.
+        .disabled(coversLibrary)
         .tint(theme.accent)
         .environment(audio)
         .environment(\.libraryPresentationActive, !canUseLibraryCommands)
@@ -664,10 +690,12 @@ struct LibraryView: View {
             }
         }
         Button(role: .destructive) {
+            guard removalExportBookID == nil else { return }
             removalConfirmation = LibraryBookRemoval(book: book)
         } label: {
             Label("Remove from Library", systemImage: "trash")
         }
+        .disabled(removalExportBookID != nil)
     }
 
     private func handleImportPicker(_ result: Result<URL, Error>) {
@@ -845,8 +873,25 @@ struct LibraryView: View {
     }
     #endif
 
+    private var preparesRemovalExport: Bool { removalExportBookID != nil && removalDocument == nil }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private static func showsDocumentPicker() -> Bool {
+        let roots = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }
+        return roots.contains { root in
+            var presented = root.presentedViewController
+            while let controller = presented {
+                if controller is UIDocumentPickerViewController { return true }
+                presented = controller.presentedViewController
+            }
+            return false
+        }
+    }
+    #endif
+
     private func withRemovalPresentation<Content: View>(_ content: Content) -> some View {
-        let preparing = removalExportBookID != nil && removalDocument == nil
+        let preparing = preparesRemovalExport
         return content
             .allowsHitTesting(!preparing)
             .overlay {
@@ -856,15 +901,29 @@ struct LibraryView: View {
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }
             }
+            #if DEBUG && targetEnvironment(simulator)
+            // Tells a UI test when its alert was raised behind the exporter.
+            .overlay(alignment: .bottomLeading) {
+                if removalTestAlerts > 0 {
+                    Text("Test alerts \(removalTestAlerts)")
+                        .font(.caption2)
+                        .opacity(0.05)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("removal.test.alerts.\(removalTestAlerts)")
+                }
+            }
+            #endif
             .alert("Remove from Library?", isPresented: Binding(
                 get: { removalConfirmation != nil },
                 set: { if !$0 { removalConfirmation = nil } }
             ), presenting: removalConfirmation) { request in
                 Button("Remove", role: .destructive) {
+                    guard removalExportBookID == nil else { return }
                     if let book = modelContext.book(withID: request.bookID) { deleteBook(book) }
                 }
                 if let backup = request.backup {
                     Button(backup.buttonTitle) { exportBeforeRemoving(request.bookID, backup: backup) }
+                        .disabled(removalExportBookID != nil)
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { request in
@@ -874,6 +933,7 @@ struct LibraryView: View {
                     Text("“\(request.title)” will be removed from this device.")
                 }
             }
+            .onChange(of: showsOtherLibraryPresentation) { _, _ in presentRemovalExporterIfReady() }
             .fileExporter(
                 isPresented: $showRemovalExporter,
                 document: removalDocument,
@@ -905,18 +965,57 @@ struct LibraryView: View {
         Task { @MainActor in
             defer { alignment.endBookFileOperation(for: bookID) }
             do {
+                #if DEBUG && targetEnvironment(simulator)
+                let test = ProcessInfo.processInfo.environment["ECHOLEAF_TEST_REMOVAL_EXPORT"]
+                if test == "slow" { try? await Task.sleep(for: .seconds(4)) }
+                #endif
                 removalDocument = try await backup.document(for: book)
-                showRemovalExporter = true
+                #if DEBUG && targetEnvironment(simulator)
+                // Stands in for an alert that comes up while the export is
+                // prepared, such as a file opened from another app.
+                if test == "interrupted" { importError = "A test alert came up during the export." }
+                if test == "alertWhileShown" {
+                    Task { @MainActor in
+                        // A second after the exporter is on screen.
+                        var waits = 0
+                        while !Self.showsDocumentPicker(), waits < 100 {
+                            waits += 1
+                            try? await Task.sleep(for: .milliseconds(100))
+                        }
+                        try? await Task.sleep(for: .seconds(1))
+                        importError = "A test alert came up over the export."
+                        removalTestAlerts += 1
+                    }
+                }
+                #endif
+                presentRemovalExporterIfReady()
             } catch {
                 finishRemovalExport(.failure(error))
             }
         }
     }
 
+    /// Not the whole export: an alert raised while the document is prepared
+    /// must show first, or it and the exporter wait for each other.
+    private var showsRemovalPresentation: Bool {
+        removalExporterOpened || removalConfirmation != nil || removalExportError != nil
+    }
+
+    /// SwiftUI drops an exporter asked for while another alert or sheet is
+    /// up, and then calls neither handler: ask only once nothing else shows.
+    /// Once up, the exporter stays up; alerts wait behind it.
+    private func presentRemovalExporterIfReady() {
+        guard removalDocument != nil, !showRemovalExporter, !showsOtherLibraryPresentation else { return }
+        removalExporterOpened = true
+        showRemovalExporter = true
+    }
+
     private func finishRemovalExport(_ result: Result<URL, any Error>?) {
         let bookID = removalExportBookID
         removalExportBookID = nil
         removalDocument = nil
+        showRemovalExporter = false
+        removalExporterOpened = false
         switch result {
         case .success:
             if let bookID, let book = modelContext.book(withID: bookID) {
