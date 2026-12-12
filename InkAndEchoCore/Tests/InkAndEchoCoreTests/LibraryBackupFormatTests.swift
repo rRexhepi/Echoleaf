@@ -84,6 +84,49 @@ struct LibraryBackupFormatTests {
         #expect(SyncBackup.wordListSHA256(parsed.segments) == book.wordListSha256)
     }
 
+    @Test func iosRoundTripFixtureMatchesItsExpectationsAndTheDemoBook() async throws {
+        let want = try LibraryBackupFixtures.json("expected-ios-roundtrip.json")
+        let reader = try LibraryBackupReader(url: LibraryBackupFixtures.url("ios-roundtrip.echoleaf-backup"))
+        #expect(reader.manifest.formatVersion == want["formatVersion"] as? Int)
+        #expect(reader.manifest.platform == want["platform"] as? String)
+        #expect(reader.manifest.contents.rawValue == want["contents"] as? String)
+        #expect(reader.manifest.settingsIncluded == want["settingsIncluded"] as? Bool)
+        let books = try #require(want["books"] as? [[String: Any]])
+        #expect(reader.manifest.books.count == books.count)
+        let demo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("App/DemoBook")
+        for (book, want) in zip(reader.manifest.books, books) {
+            #expect(book.title == want["title"] as? String)
+            #expect(book.author == want["author"] as? String)
+            #expect(book.wordListSha256 == want["wordListSha256"] as? String)
+            #expect(book.ebookFileSha256 == want["ebookFileSha256"] as? String)
+            #expect(book.audio?.sha256 == want["audioSha256"] as? String)
+            #expect(book.hasSync == want["hasSync"] as? Bool)
+            let state = try reader.state(for: book)
+            #expect(state.annotations.count == want["annotations"] as? Int)
+            #expect(state.annotations.map(\.shared.kind.rawValue).sorted() == want["annotationKinds"] as? [String])
+            let edited = try #require(want["editedNote"] as? [String: String])
+            let note = try #require(state.annotations.first { $0.shared.kind == .note })
+            #expect(note.shared.note == edited["note"])
+            #expect(note.updatedAt.map(WireDate.string) == edited["updatedAt"])
+            let place = try #require(want["place"] as? [String: Any])
+            #expect(state.place?.wordIndex == place["wordIndex"] as? Int)
+            #expect(state.place.map { WireDate.string($0.updatedAt) } == place["updatedAt"] as? String)
+            let sync = try #require(try reader.sync(for: book))
+            #expect(sha256Hex(SHA256.hash(data: sync.data)) == want["syncFileSha256"] as? String)
+        }
+        // The fingerprint is what the importer makes of the bundled demo book.
+        let epub = demo.appendingPathComponent("demo-book.epub")
+        #expect(try sha256(ofFileAt: epub) == books.first?["ebookFileSha256"] as? String)
+        #expect(try sha256(ofFileAt: demo.appendingPathComponent("demo-book.m4b")) == books.first?["audioSha256"] as? String)
+        let segments = try await EPUBImporter().importBook(from: epub).segments
+        #expect(SyncBackup.wordListSHA256(segments) == books.first?["wordListSha256"] as? String)
+        let settings = try #require(try reader.settings())
+        let values = try #require(want["settings"] as? [String: String])
+        #expect(settings.values == values.mapValues(JSONValue.string))
+        #expect(settings.platform.allSatisfy { $0.value.isEmpty })
+    }
+
     @Test func edgeCasesSkipOnlyTheDamagedParts() throws {
         let want = try #require((try expectation("edge-cases.echoleaf-backup"))["books"] as? [[String: Any]])
         let reader = try LibraryBackupReader(url: LibraryBackupFixtures.url("edge-cases.echoleaf-backup"))
