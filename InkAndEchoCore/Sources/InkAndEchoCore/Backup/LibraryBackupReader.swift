@@ -135,12 +135,12 @@ public final class LibraryBackupReader {
             throw CancellationError()
         } catch LibraryBackupEntryError.missing {
             throw LibraryBackupSkipped(title: title, reason: Reason.filesMissing)
-        } catch let error as LibraryBackupEntryError {
-            _ = error
+        } catch is LibraryBackupEntryError {
             throw LibraryBackupSkipped(title: title, reason: Reason.filesDamaged)
         } catch {
+            // Writing here failed, not the backup.
             if AudiobookFileError.isOutOfStorage(error) { throw LibraryBackupError.notEnoughSpace }
-            throw LibraryBackupSkipped(title: title, reason: Reason.filesDamaged)
+            throw LibraryBackupSkipped(title: title, reason: Reason.filesNotWritten)
         }
         guard digest == file.sha256 else {
             try? FileManager.default.removeItem(at: destination)
@@ -157,6 +157,7 @@ public final class LibraryBackupReader {
         public static let syncAudioDiffers = "its sync does not match its audiobook details"
         public static let filesMissing = "its files are missing from the backup"
         public static let filesDamaged = "its files in the backup are damaged"
+        public static let filesNotWritten = "its files could not be saved on this device"
     }
 }
 

@@ -244,7 +244,11 @@ final class LibraryBackupArchiveReader {
             total += Int64(chunk.count)
             guard total <= declared else { throw LibraryBackupEntryError.damaged }
             crc = chunk.crc32(checksum: crc)
-            try consumer(chunk)
+            do {
+                try consumer(chunk)
+            } catch {
+                throw ConsumerFailure(error: error)
+            }
         }
         do {
             let start = try dataStart(of: record)
@@ -254,6 +258,9 @@ final class LibraryBackupArchiveReader {
             } else {
                 try inflate(from: start, count: record.compressedSize, into: emit)
             }
+        } catch let failure as ConsumerFailure {
+            // The receiver's own error, a full disk for one, is not damage.
+            throw failure.error
         } catch let error as CancellationError {
             throw error
         } catch let error as LibraryBackupEntryError {
@@ -264,6 +271,10 @@ final class LibraryBackupArchiveReader {
         }
         guard total == declared, crc == record.crc32 else { throw LibraryBackupEntryError.damaged }
         return total
+    }
+
+    private struct ConsumerFailure: Error {
+        let error: any Error
     }
 
     private func read(at offset: UInt64, count: Int) throws -> Data {
