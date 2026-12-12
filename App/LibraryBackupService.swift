@@ -498,7 +498,9 @@ struct LibraryBackupService {
             }
         }
 
-        guard let sync, syncNote == nil || local.resolvedAudiobookURL != nil else {
+        // A sync that was read goes on even when its audio could not be
+        // attached: with no audio here it waits for one (S2).
+        guard let sync else {
             return .restored(waitingForAudio: false, keptLocal: false, note: syncNote)
         }
         guard sameWordList else {
