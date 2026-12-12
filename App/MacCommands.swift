@@ -23,6 +23,9 @@ struct MacCommands: Commands {
         CommandGroup(replacing: .importExport) {
             command("Export Sync Backup…", action: reader?.exportSyncBackup)
             command("Import Sync Backup…", action: reader?.importSyncBackup)
+            Divider()
+            command("Back Up Library…", action: readerModalActive == true ? nil : library?.backUpLibrary)
+            command("Restore from Backup…", action: readerModalActive == true ? nil : library?.restoreLibrary)
         }
 
         CommandMenu("Playback") {

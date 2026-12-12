@@ -151,6 +151,15 @@ targets:
             LSHandlerRank: Default
             LSItemContentTypes:
               - com.rexhep.inkandecho.mobi
+        # The whole-library backup file (brief 41), a zip with a manifest.
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.rexhep.inkandecho.library-backup
+            UTTypeDescription: Echoleaf Library Backup
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - echoleaf-backup
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: com.rexhep.inkandecho.mobi
             UTTypeDescription: Mobipocket eBook
@@ -237,6 +246,9 @@ targets:
       - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/sync-backup-annotations.inkecho-sync.json
         buildPhase: resources
       - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/annotations-shared.json
+        buildPhase: resources
+      - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/library-backup
+        type: folder
         buildPhase: resources
     dependencies:
       - target: InkAndEchoiOS
