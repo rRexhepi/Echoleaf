@@ -764,4 +764,23 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(LibraryBackupError.notEnoughSpace(needed: 2_000_000_000).localizedDescription,
                        "There is not enough free space for this. It needs about 2 GB.")
     }
+
+    /// Item 10: a book busy with an audio or sync task is read under its
+    /// file guard: its notes and place are saved, its sync and audio left out.
+    func testABusyBookKeepsItsNotesButNotItsSync() async throws {
+        let context = try library()
+        let book = try demoBook(in: context, name: "busy", aligned: true)
+        _ = try await annotate(book, in: context, word: 3)
+        XCTAssertTrue(alignment.beginBookFileOperation(for: book.id))
+        defer { alignment.endBookFileOperation(for: book.id) }
+        let result = try await service(context).makeBackup(includeFiles: false) { _ in }
+        defer { LibraryBackupService.discard(result) }
+        XCTAssertEqual(result.skipped, [LibraryBackupSkipped(title: book.title, reason: LibraryBackupService.busy)])
+        let reader = try LibraryBackupReader(url: result.stagedURL)
+        let entry = try XCTUnwrap(reader.manifest.books.first)
+        XCTAssertFalse(entry.hasSync)
+        XCTAssertNil(entry.audio)
+        XCTAssertEqual(try reader.state(for: entry).annotations.count, 2)
+        XCTAssertTrue(alignment.hasBookFileOperation(for: book.id), "the backup left the other task's guard alone")
+    }
 }
