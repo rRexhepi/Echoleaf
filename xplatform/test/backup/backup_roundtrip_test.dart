@@ -410,4 +410,57 @@ void main() {
     expect(record.entry.backupCreatedAt, DateTime.utc(2026, 12, 7));
     expect(root.listSync().length, 1, reason: 'no staging folder left');
   });
+
+  test('finding 7: a with-files restore that brings the audio clears the waiting entry', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final dataOnly = File('${temp.path}/d.echoleaf-backup');
+    final withFiles = File('${temp.path}/f.echoleaf-backup');
+    await a.store.writeLibraryBackup(dataOnly, withFiles: false, appVersion: '0.9.0');
+    await a.store.writeLibraryBackup(withFiles, withFiles: true, appVersion: '0.9.0');
+
+    final b = fresh('b');
+    await b.load();
+    final book = (await b.importBook(a.epub, originalFileName: 'round.epub'))!;
+    await b.restoreLibraryBackup(
+      await b.previewLibraryRestore(dataOnly),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    expect((await b.pendingBackupEntries()).single.bookId, book.id);
+    final report = await b.restoreLibraryBackup(
+      await b.previewLibraryRestore(withFiles),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    expect(report.restored, 1, reason: '${report.notes}');
+    expect(b.bookById(book.id)!.audioPath, isNotNull);
+    expect(b.bookById(book.id)!.alignmentPath, isNotNull);
+    expect(await b.pendingBackupEntries(), isEmpty);
+  });
+
+  test('finding 6: a damaged audio entry is said in the summary', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final withFiles = File('${temp.path}/f.echoleaf-backup');
+    await a.store.writeLibraryBackup(withFiles, withFiles: true, appVersion: '0.9.0');
+    // Flip one byte of the stored audio data: its CRC no longer matches.
+    final dir = await BackupZipReader.open(withFiles);
+    final audio = dir.entries.firstWhere((e) => e.name.contains('/audio.'));
+    final bytes = withFiles.readAsBytesSync();
+    final at = audio.localHeaderOffset + 30 + audio.name.length + 100;
+    bytes[at] ^= 0xFF;
+    withFiles.writeAsBytesSync(bytes);
+    final c = fresh('c');
+    await c.load();
+    final report = await c.restoreLibraryBackup(
+      await c.previewLibraryRestore(withFiles),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    expect(report.restored, 1);
+    expect(
+      report.notes.map((n) => n.reason),
+      contains('its audio in the backup is damaged'),
+    );
+    expect(c.books.single.audioPath, isNull);
+    expect(report.waitingForAudio, 1);
+  });
 }

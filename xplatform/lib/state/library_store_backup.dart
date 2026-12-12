@@ -1055,7 +1055,13 @@ extension LibraryStoreBackup on LibraryStore {
         report.waiting++;
         return;
       }
-      final imported = await _importBookFromBackup(preview, entry, state, staging);
+      final imported = await _importBookFromBackup(
+        preview,
+        entry,
+        state,
+        staging,
+        report,
+      );
       if (imported.book == null) {
         await _putWaitingForEbook(
           preview,
@@ -1196,6 +1202,7 @@ extension LibraryStoreBackup on LibraryStore {
     BackupBookEntry entry,
     BackupBookState state,
     Directory staging,
+    LibraryRestoreReport report,
   ) async {
     final ref = entry.ebookFile!;
     final zipEntry = preview.directory.find(ref.path);
@@ -1266,7 +1273,6 @@ extension LibraryStoreBackup on LibraryStore {
         progressUpdatedAt: latest.progressUpdatedAt,
       ),
     );
-    final report = LibraryRestoreReport();
     book = await _installBackupAudio(preview, book, entry, state, report) ?? book;
     return (book: book, reason: null);
   }
@@ -1292,7 +1298,12 @@ extension LibraryStoreBackup on LibraryStore {
       report.notes.add(BackupSkip(entry.title, 'its audio in the backup is damaged'));
       return null;
     }
-    if (isAudioBusy(book.id)) return null;
+    if (isAudioBusy(book.id)) {
+      report.notes.add(
+        BackupSkip(entry.title, 'its audio was not restored while the book syncs'),
+      );
+      return null;
+    }
     try {
       return await _withAudioOperation(book, (current) async {
         final dir = await storage.bookDir(current.id);
@@ -1316,7 +1327,7 @@ extension LibraryStoreBackup on LibraryStore {
           if (state.convertedSource != null) {
             await writeJsonFileAtomically(source, state.convertedSource!.toJson());
           }
-          return await _commitStagedAudio(
+          final attached = await _commitStagedAudio(
             current: current,
             dir: dir,
             incomingAudio: incoming,
@@ -1325,6 +1336,8 @@ extension LibraryStoreBackup on LibraryStore {
             incomingAudioSource: state.convertedSource != null ? source : null,
             originalFileName: state.audioOriginalName ?? audio.originalFileName,
           );
+          // As any attach: a waiting sync for this book may now apply.
+          return await _applyPendingBackupAfterAttach(attached);
         } finally {
           for (final f in [incoming, chapters, source]) {
             try {
@@ -1469,8 +1482,9 @@ extension LibraryStoreBackup on LibraryStore {
       final result = await _applyLibrarySync(current, sync);
       switch (result.kind) {
         case LibrarySyncRestoreKind.applied:
-          break;
+          await _forgetWaitingForAudio(current);
         case LibrarySyncRestoreKind.keptLocal:
+          await _forgetWaitingForAudio(current);
           report?.notes.add(BackupSkip(title, "kept this device's sync"));
         case LibrarySyncRestoreKind.waiting:
           await wait(result.message);
@@ -1478,6 +1492,14 @@ extension LibraryStoreBackup on LibraryStore {
           report?.notes.add(BackupSkip(title, result.message ?? ''));
       }
     });
+  }
+
+  /// The book's sync is settled here: an older entry waiting for its audio
+  /// would only offer stale data later.
+  Future<void> _forgetWaitingForAudio(StoredBook book) async {
+    try {
+      await (await _pendingBackupStore()).forget('book-${book.id}');
+    } catch (_) {}
   }
 
   /// S1/S3 for a book whose audio is here, inside its audio operation:
