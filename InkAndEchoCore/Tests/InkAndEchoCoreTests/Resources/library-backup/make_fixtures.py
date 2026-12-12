@@ -445,6 +445,30 @@ def main():
              "backup": {"ebookFileSha256": "H1"}, "expect": "y"},
         ],
     }
+    merge_cases["matching"] += [
+        {"id": "scenario-a-file-hash-hit-and-more-recent-wordlist-hit",
+         "local": [{"id": "L1", "ebookFileSha256": "H1", "wordList": "W9", "lastRead": T0, "addedAt": T0},
+                   {"id": "L2", "title": "Fixture", "author": "Test Author", "ebookFileSha256": "H5", "wordList": "W1",
+                    "lastRead": T2, "addedAt": T1}],
+         "backup": {"title": "Fixture", "author": "Test Author", "ebookFileSha256": "H1", "wordList": "W1"}, "expect": "L2"},
+        {"id": "scenario-b-two-backup-books-one-local",
+         "local": [{"id": "L1", "title": "Fixture", "author": "Test Author", "ebookFileSha256": "H1", "wordList": "W1"}],
+         "backupBooks": [{"title": "Fixture", "author": "Test Author", "ebookFileSha256": "H1", "wordList": "W1"},
+                         {"title": "Fixture", "author": "Test Author", "ebookFileSha256": "H2", "wordList": "W1"}],
+         "expect": "both merge into L1 in manifest order, nothing imported again"},
+        {"id": "tie-same-lastRead-earliest-addedAt",
+         "local": [{"id": "x", "ebookFileSha256": "H1", "lastRead": T1, "addedAt": T1},
+                   {"id": "y", "ebookFileSha256": "H1", "lastRead": T1, "addedAt": T0}],
+         "backup": {"ebookFileSha256": "H1"}, "expect": "y"},
+        {"id": "calibre-converted-pdf-matches-by-source-hash",
+         "local": [{"id": "P", "ebookFileSha256": "Hconverted", "ebookSourceSha256": "Hpdf", "wordList": "Wlocal"}],
+         "backup": {"ebookFileSha256": "Hpdf", "wordList": "Wapple"},
+         "expect": "match, place and sync skipped, annotations merged"},
+    ]
+    merge_cases["annotations"].append(
+        {"id": "m2-equal-fields-newer-time-adopts-updatedAt",
+         "local": [ann(id="a", note="same", updatedAt=T1)], "incoming": [ann(id="a", note="same", updatedAt=T2)],
+         "expect": [ann(id="a", note="same", updatedAt=T2)]})
     (HERE / "merge-cases.json").write_bytes(dumps(merge_cases))
 
     v = settings["values"]
