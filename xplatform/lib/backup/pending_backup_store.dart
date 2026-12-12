@@ -173,9 +173,11 @@ class PendingBackupStore {
       // Section 8: keep the existing file hashes when there are any, take
       // the newer backup's places choice and date.
       final old = existing.entry;
-      final newer = entry.backupCreatedAt.isAfter(old.backupCreatedAt)
-          ? entry
-          : old;
+      // The existing entry wins only when strictly newer: on a tie the
+      // incoming choice is the person's latest pick.
+      final newer = old.backupCreatedAt.isAfter(entry.backupCreatedAt)
+          ? old
+          : entry;
       merged = entry.copyWith(
         backupCreatedAt: newer.backupCreatedAt,
         placesChoice: newer.placesChoice,

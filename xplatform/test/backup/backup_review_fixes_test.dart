@@ -371,4 +371,20 @@ void main() {
     expect(File('${folder.path}/sync.inkecho-sync.json').readAsStringSync(), '{"keep":true}');
     expect(report.waiting, 1, reason: 'Fixture Two still waits');
   });
+
+  test('item 6: on an equal backup date the incoming places choice wins', () async {
+    final store = PendingBackupStore(Directory('${temp.path}/PendingBackup'));
+    const state = BackupBookState(annotations: SharedAnnotationList([]));
+    PendingBackupEntry entry(PlacesChoice choice) => PendingBackupEntry(
+      receivedAt: DateTime.utc(2026, 12, 12),
+      backupCreatedAt: DateTime.utc(2026, 12, 12, 10),
+      stage: PendingStage.waitingForEbook,
+      title: 'Same File Twice',
+      fingerprint: BackupFingerprint(wordListSha256: 'c' * 64),
+      placesChoice: choice,
+    );
+    await store.put(entry: entry(PlacesChoice.keepMine), state: state);
+    await store.put(entry: entry(PlacesChoice.useBackup), state: state);
+    expect((await store.list()).single.entry.placesChoice, PlacesChoice.useBackup);
+  });
 }
