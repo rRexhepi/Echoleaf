@@ -208,10 +208,12 @@ Future<int> _writeBackupArchive({
   required List<_ArchivePart> parts,
   required Map<String, Object?> manifest,
   required BackupWorkerContext context,
+  bool forceZip64 = false,
 }) async {
   final writer = await BackupZipWriter.create(
     File(stagingPath),
     modified: createdAt,
+    forceZip64: forceZip64,
   );
   try {
     final books = (manifest['books'] as List).cast<Map<String, Object?>>();
@@ -414,6 +416,7 @@ BackupWorkerRun<Object?> _startArchiveWriter({
   required List<_ArchivePart> parts,
   required Map<String, Object?> manifest,
   required void Function(int bytes) onBytes,
+  bool forceZip64 = false,
 }) => startBackupWorker<Object?>(
   (context) => _writeBackupArchive(
     stagingPath: stagingPath,
@@ -421,6 +424,7 @@ BackupWorkerRun<Object?> _startArchiveWriter({
     parts: parts,
     manifest: manifest,
     context: context,
+    forceZip64: forceZip64,
   ),
   onProgress: onBytes,
   errorKind: _backupErrorKind,
@@ -797,6 +801,7 @@ extension LibraryStoreBackup on LibraryStore {
     bool tempCopy = false,
     void Function(LibraryBackupProgress progress)? onProgress,
     LibraryBackupCancel? cancel,
+    @visibleForTesting bool forceZip64 = false,
   }) async {
     await ensureLoaded();
     final books = List<StoredBook>.of(_books);
@@ -889,6 +894,7 @@ extension LibraryStoreBackup on LibraryStore {
         createdAt: createdAt,
         parts: parts,
         manifest: manifest,
+        forceZip64: forceZip64,
         onBytes: (bytes) {
           done += bytes;
           onProgress?.call(
