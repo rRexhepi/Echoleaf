@@ -1712,11 +1712,12 @@ extension LibraryStoreBackup on LibraryStore {
   Future<StoredBook> _applyPendingBackupAfterImport(StoredBook book) async {
     try {
       final store = await _pendingBackupStore();
+      final all = await store.list();
+      if (all.isEmpty) return book;
       final waiting = [
-        for (final record in await store.list())
+        for (final record in all)
           if (record.entry.stage == PendingStage.waitingForEbook) record,
       ];
-      if (waiting.isEmpty) return book;
       final words = bookWordListSha256(book.segments);
       final ebook = await _storedEbookFile(book);
       final fileSha = ebook == null
@@ -1727,11 +1728,28 @@ extension LibraryStoreBackup on LibraryStore {
       bool sameFile(BackupFingerprint f) =>
           localHashes.contains(f.ebookFileSha256) ||
           localHashes.contains(f.ebookSourceSha256);
+      bool sameBook(BackupFingerprint f) =>
+          f.wordListSha256 == words || sameFile(f);
+      // A sync left waiting for a book that was removed follows this copy
+      // of the same text (section 8).
+      for (final record in all) {
+        final id = record.entry.bookId;
+        if (record.entry.stage != PendingStage.waitingForAudio ||
+            id == null ||
+            id == book.id ||
+            bookById(id) != null ||
+            !sameBook(record.entry.fingerprint)) {
+          continue;
+        }
+        try {
+          await store.move(record, record.entry.copyWith(bookId: book.id));
+        } catch (error) {
+          debugPrint('library backup: waiting sync not moved: $error');
+        }
+      }
       final hits = [
         for (final record in waiting)
-          if (record.entry.fingerprint.wordListSha256 == words ||
-              sameFile(record.entry.fingerprint))
-            record,
+          if (sameBook(record.entry.fingerprint)) record,
       ];
       if (hits.isEmpty) return book;
       for (final record in hits) {
@@ -1790,8 +1808,12 @@ extension LibraryStoreBackup on LibraryStore {
       final sync = record?.syncFile;
       if (record == null || sync == null) return book;
       final result = await _applyLibrarySync(latestBook(book), sync);
+      // Applied, kept local, or never usable for this text (a damaged sync,
+      // no transcript to fix it): the entry is done. Audio that does not
+      // verify leaves it waiting.
       if (result.kind == LibrarySyncRestoreKind.applied ||
-          result.kind == LibrarySyncRestoreKind.keptLocal) {
+          result.kind == LibrarySyncRestoreKind.keptLocal ||
+          result.kind == LibrarySyncRestoreKind.failed) {
         await store.forget(record.entry.folderName);
       }
       return latestBook(book);

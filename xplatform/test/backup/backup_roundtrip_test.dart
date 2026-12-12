@@ -9,6 +9,7 @@ import 'package:ink_and_echo/alignment/aligner.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/alignment/sync_backup.dart';
 import 'package:ink_and_echo/alignment/transcript_cache.dart';
+import 'package:ink_and_echo/annotations/annotation_exchange.dart';
 import 'package:ink_and_echo/annotations/annotation_store.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
 import 'package:ink_and_echo/backup/backup_format.dart';
@@ -539,5 +540,49 @@ void main() {
     );
     expect(seen.any((name) => name.startsWith('echoleaf-backup-')), isTrue);
     expect(cache.listSync(), isEmpty, reason: 'cleaned up after the backup');
+  });
+
+  test('final 5a: a sync waiting for a removed book follows its re-import', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final dataOnly = File('${temp.path}/d.echoleaf-backup');
+    await a.store.writeLibraryBackup(dataOnly, withFiles: false, appVersion: '0.9.0');
+    final b = fresh('b');
+    await b.load();
+    final first = (await b.importBook(a.epub, originalFileName: 'round.epub'))!;
+    await b.restoreLibraryBackup(
+      await b.previewLibraryRestore(dataOnly),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    expect((await b.pendingBackupEntries()).single.bookId, first.id);
+    await b.delete(b.bookById(first.id)!);
+    final second = (await b.importBook(a.epub, originalFileName: 'round.epub'))!;
+    expect((await b.pendingBackupEntries()).single.bookId, second.id);
+    final attached = await b.attachAudio(second, a.audio, originalFileName: 'round.wav');
+    expect(attached.alignmentPath, isNotNull);
+    expect(await b.pendingBackupEntries(), isEmpty);
+  });
+
+  test('final 5b: a waiting sync that can never be read is forgotten on attach', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final b = fresh('b');
+    await b.load();
+    final book = (await b.importBook(a.epub, originalFileName: 'round.epub'))!;
+    await PendingBackupStore(Directory('${temp.path}/b/PendingBackup')).put(
+      entry: PendingBackupEntry(
+        receivedAt: DateTime.utc(2026, 12, 12),
+        backupCreatedAt: DateTime.utc(2026, 12, 12),
+        stage: PendingStage.waitingForAudio,
+        bookId: book.id,
+        title: book.title,
+        fingerprint: BackupFingerprint(wordListSha256: bookWordListSha256(book.segments)),
+        placesChoice: PlacesChoice.keepMine,
+      ),
+      state: const BackupBookState(annotations: SharedAnnotationList([])),
+      syncBytes: utf8.encode('{"format": 1, "damaged": true}'),
+    );
+    await b.attachAudio(book, a.audio, originalFileName: 'round.wav');
+    expect(await b.pendingBackupEntries(), isEmpty);
   });
 }
