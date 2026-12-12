@@ -1273,6 +1273,27 @@ bool? _readBool(SharedPreferences prefs, String key) {
   return raw is bool ? raw : null;
 }
 
+/// The reader theme the app uses from the stored values: an explicit
+/// [readerTheme] always wins (unknown names read as paper); when it was never
+/// saved, a legacy app theme migrates (`light` to paper, `dark` to dark,
+/// `system` to system); a fresh install is paper.
+ReaderTheme readerThemeFromStored({
+  required String? readerTheme,
+  required String? legacyAppTheme,
+}) {
+  if (readerTheme != null) {
+    return ReaderTheme.tryParse(readerTheme) ?? ReaderTheme.paper;
+  }
+  switch (legacyAppTheme) {
+    case 'dark':
+      return ReaderTheme.dark;
+    case 'system':
+      return ReaderTheme.system;
+    default:
+      return ReaderTheme.paper;
+  }
+}
+
 /// Loads [ReaderSettings] from [prefs], migrating legacy [kLegacyAppThemePref]
 /// only when [kReaderThemePref] has never been explicitly saved:
 /// - Explicit [kReaderThemePref] always wins.
@@ -1283,22 +1304,10 @@ bool? _readBool(SharedPreferences prefs, String key) {
 ReaderSettings loadReaderSettings(SharedPreferences? prefs) {
   if (prefs == null) return const ReaderSettings();
 
-  final rawTheme = _readString(prefs, kReaderThemePref);
-  final ReaderTheme theme;
-  if (rawTheme != null) {
-    theme = ReaderTheme.tryParse(rawTheme) ?? ReaderTheme.paper;
-  } else {
-    switch (_readString(prefs, kLegacyAppThemePref)) {
-      case 'light':
-        theme = ReaderTheme.paper;
-      case 'dark':
-        theme = ReaderTheme.dark;
-      case 'system':
-        theme = ReaderTheme.system;
-      default:
-        theme = ReaderTheme.paper;
-    }
-  }
+  final theme = readerThemeFromStored(
+    readerTheme: _readString(prefs, kReaderThemePref),
+    legacyAppTheme: _readString(prefs, kLegacyAppThemePref),
+  );
 
   final savedCustomColors = CustomReaderThemeColors.tryParse(
     _readString(prefs, kReaderCustomColorsPref),

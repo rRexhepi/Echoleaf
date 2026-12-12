@@ -73,6 +73,27 @@ enum AlignmentChoice {
   static AlignmentChoice parse(String? raw) =>
       tryParse(raw) ?? AlignmentChoice.normal;
 
+  /// The choice the app uses from the stored values: [choice] when it is
+  /// stored (unknown names read as normal), else the legacy separate model
+  /// and performance keys migrated ([migrateFromLegacy]), else normal.
+  static AlignmentChoice fromStored({
+    required String? choice,
+    required String? legacyModel,
+    required String? legacyPerformance,
+  }) {
+    if (choice != null) return tryParse(choice) ?? AlignmentChoice.normal;
+    if (legacyModel == null && legacyPerformance == null) {
+      return AlignmentChoice.normal;
+    }
+    return migrateFromLegacy(
+      model: TranscriptionModel.parse(legacyModel),
+      performance: TranscriptionPerformanceCodec.parse(
+        legacyPerformance,
+        fallback: TranscriptionPerformance.balanced,
+      ),
+    );
+  }
+
   /// Maps legacy separate model + performance preferences to the nearest
   /// unified [AlignmentChoice]:
   /// - standard + light -> [light]

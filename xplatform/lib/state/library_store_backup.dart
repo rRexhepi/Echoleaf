@@ -1390,7 +1390,14 @@ extension LibraryStoreBackup on LibraryStore {
             incomingAudioSource: state.convertedSource != null ? source : null,
             originalFileName: state.audioOriginalName ?? audio.originalFileName,
           );
-          // As any attach: a waiting sync for this book may now apply.
+          // As any attach, a waiting sync for this book may now apply;
+          // unless this backup brings its own sync for the same text, which
+          // the merge applies next (and which then clears the waiting one).
+          final bringsOwnSync =
+              entry.hasSync &&
+              bookWordListSha256(attached.segments) ==
+                  entry.fingerprint.wordListSha256;
+          if (bringsOwnSync) return attached;
           return await _applyPendingBackupAfterAttach(attached);
         } finally {
           for (final f in [incoming, chapters, source]) {

@@ -1,6 +1,8 @@
 import 'dart:convert';
 
-import '../reader/reader_settings.dart' show CustomReaderThemeColors;
+import '../reader/reader_settings.dart'
+    show CustomReaderThemeColors, readerThemeFromStored;
+import '../whisper/alignment_choice.dart';
 
 /// settings.json and the kept-settings store (FORMAT.md section 6), as pure
 /// functions over a snapshot of the raw preference store (key to bool, int,
@@ -264,9 +266,25 @@ Object? deviceCanonicalValue(Map<String, Object?> prefs, String canonicalKey) {
 /// else the app's default. Kept settings compare this, so saving every
 /// reader key at its unchanged value (as the reader settings sheet does)
 /// does not count as the person changing it.
-Object? deviceEffectiveValue(Map<String, Object?> prefs, String canonicalKey) =>
-    deviceCanonicalValue(prefs, canonicalKey) ??
-    _flutterKeys[canonicalKey]?.fallback;
+Object? deviceEffectiveValue(Map<String, Object?> prefs, String canonicalKey) {
+  String? text(String key) => prefs[key] is String ? prefs[key] as String : null;
+  // These two follow the app's own legacy migrations, as the loaders do.
+  switch (canonicalKey) {
+    case 'reader.theme':
+      return readerThemeFromStored(
+        readerTheme: text('inkandecho.reader.theme'),
+        legacyAppTheme: text('inkandecho.theme'),
+      ).name;
+    case 'alignment.choice':
+      return AlignmentChoice.fromStored(
+        choice: text('inkandecho.alignmentChoice'),
+        legacyModel: text('inkandecho.transcriptionModel'),
+        legacyPerformance: text('inkandecho.transcriptionPerformance'),
+      ).name;
+  }
+  return deviceCanonicalValue(prefs, canonicalKey) ??
+      _flutterKeys[canonicalKey]?.fallback;
+}
 
 /// Plans a restore of settings.json [settings] onto [prefs] with the kept
 /// store [kept] (section 6, T2): known keys are applied (absent keys stay

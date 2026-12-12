@@ -242,4 +242,80 @@ void main() {
     }
     expect((await store.list()).map((r) => r.entry.title), ['Alpha', 'Mid', 'Zed']);
   });
+
+  test('recheck 3: a crash mid-swap leaves the only copy in .old-*, the sweep puts it back', () async {
+    final root = Directory('${temp.path}/PendingBackup');
+    final store = PendingBackupStore(root);
+    PendingBackupEntry entry(String title, String hash) => PendingBackupEntry(
+      receivedAt: DateTime.utc(2026, 12, 12),
+      backupCreatedAt: DateTime.utc(2026, 12, 12, 10),
+      stage: PendingStage.waitingForEbook,
+      title: title,
+      fingerprint: BackupFingerprint(wordListSha256: hash),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    const state = BackupBookState(annotations: SharedAnnotationList([]));
+    await store.put(entry: entry('Only Copy', 'a' * 64), state: state);
+    await store.put(entry: entry('Both Copies', 'b' * 64), state: state);
+    // Crash after `target.rename(old)` and before the staging rename.
+    Directory('${root.path}/${'a' * 64}').renameSync('${root.path}/.old-1');
+    // A finished swap whose old copy was not deleted yet.
+    Directory('${root.path}/${'b' * 64}')
+        .listSync()
+        .whereType<File>()
+        .forEach((f) {
+          final old = Directory('${root.path}/.old-2')..createSync(recursive: true);
+          f.copySync('${old.path}/${f.uri.pathSegments.last}');
+        });
+    await store.sweepLeftovers();
+    expect(
+      (await store.list()).map((r) => r.entry.title),
+      ['Both Copies', 'Only Copy'],
+    );
+    expect(Directory('${root.path}/.old-1').existsSync(), isFalse);
+    expect(Directory('${root.path}/.old-2').existsSync(), isFalse);
+  });
+
+  group('recheck 5: legacy keys decide the effective theme and alignment choice', () {
+    test('reader.theme follows the legacy app theme', () {
+      expect(deviceEffectiveValue({'inkandecho.theme': 'dark'}, 'reader.theme'), 'dark');
+      expect(deviceEffectiveValue({'inkandecho.theme': 'system'}, 'reader.theme'), 'system');
+      expect(deviceEffectiveValue(const {}, 'reader.theme'), 'paper');
+      expect(
+        deviceEffectiveValue({
+          'inkandecho.theme': 'dark',
+          'inkandecho.reader.theme': 'sage',
+        }, 'reader.theme'),
+        'sage',
+      );
+    });
+
+    test('alignment.choice follows the legacy model and performance keys', () {
+      expect(
+        deviceEffectiveValue({
+          'inkandecho.transcriptionModel': 'fast',
+          'inkandecho.transcriptionPerformance': 'light',
+        }, 'alignment.choice'),
+        'lightFast',
+      );
+      expect(deviceEffectiveValue(const {}, 'alignment.choice'), 'normal');
+    });
+
+    test('a kept future theme survives the sheet writing the legacy-derived theme', () {
+      final prefs = <String, Object?>{'inkandecho.theme': 'dark'};
+      final plan = planSettingsRestore(
+        settings: {
+          'values': {'reader.theme': 'futureTheme'},
+        },
+        prefs: prefs,
+        kept: KeptSettings(),
+      );
+      expect(plan.kept.values['reader.theme']!['deviceValueAtRestore'], 'dark');
+      final export = buildSettingsExport(
+        prefs: {...prefs, 'inkandecho.reader.theme': 'dark'},
+        kept: plan.kept,
+      );
+      expect((export['values'] as Map)['reader.theme'], 'futureTheme');
+    });
+  });
 }
