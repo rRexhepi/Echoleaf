@@ -1914,13 +1914,24 @@ class _ParagraphRowState extends State<_ParagraphRow> {
     unawaited(_openWholeParagraphMenu(_rowCenterGlobalPosition()));
   }
 
+  bool _isPointInActiveSelection(Offset globalPosition) =>
+      _hasActiveSelection &&
+      _isPointInSelection(
+        _findEditableTextState(_rowKey.currentContext),
+        globalPosition,
+      );
+
   void _handlePointerDown(PointerDownEvent event) {
     final isSecondary = (event.buttons & kSecondaryMouseButton) != 0;
     if (isSecondary) {
       _pendingSecondaryTapPos = event.position;
-      // Right-click with no active text selection opens the whole-paragraph
-      // menu instead of a duplicate native text-selection toolbar.
-      _interceptNextSecondaryContextMenu = !_hasActiveSelection;
+      // Right-click outside the active selection opens the whole-paragraph
+      // menu instead of reopening or keeping the range menu.
+      final onSelection = _isPointInActiveSelection(event.position);
+      _interceptNextSecondaryContextMenu = !onSelection;
+      if (!onSelection && _hasMountedSelectionMenu) {
+        _activeOverlayDismiss?.call();
+      }
     } else {
       _pendingSecondaryTapPos = null;
       _interceptNextSecondaryContextMenu = false;
@@ -1934,9 +1945,14 @@ class _ParagraphRowState extends State<_ParagraphRow> {
 
   void _handleSecondaryTapUp(TapUpDetails details) {
     if (!isDesktop) return;
-    if (!_hasActiveSelection) {
+    if (!_isPointInActiveSelection(details.globalPosition)) {
       _interceptNextSecondaryContextMenu = false;
       _pendingSecondaryTapPos = null;
+      if (_hasMountedSelectionMenu) {
+        _activeOverlayDismiss?.call();
+      } else if (_hasActiveSelection) {
+        _textFocusNode.unfocus();
+      }
       unawaited(_openWholeParagraphMenu(details.globalPosition));
     }
   }
@@ -3648,20 +3664,11 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  EditableTextState? _editableTextState() {
-    EditableTextState? found;
-    void visit(Element element) {
-      if (found != null) return;
-      if (element is StatefulElement && element.state is EditableTextState) {
-        found = element.state as EditableTextState;
-        return;
-      }
-      element.visitChildElements(visit);
-    }
+  EditableTextState? _editableTextState() => _findEditableTextState(context);
 
-    context.visitChildElements(visit);
-    return found;
-  }
+  bool _shouldSwallowSecondaryPointerDown(Offset globalPosition) =>
+      (widget.isMenuOpen?.call() ?? false) &&
+      _isPointInSelection(_editableTextState(), globalPosition);
 
   void _handleSelectionChanged(
     TextSelection selection,
@@ -3758,17 +3765,19 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
         },
         child: RawGestureDetector(
           gestures: <Type, GestureRecognizerFactory>{
-            // A right-click while the menu is open keeps it as it is:
-            // Flutter's own right-click would toggle it closed (C4).
-            EagerGestureRecognizer:
-                GestureRecognizerFactoryWithHandlers<EagerGestureRecognizer>(
-              () => EagerGestureRecognizer(
-                supportedDevices: const {ui.PointerDeviceKind.mouse},
-                allowedButtonsFilter: (buttons) =>
-                    buttons == kSecondaryMouseButton &&
-                    (widget.isMenuOpen?.call() ?? false),
+            // A right-click over the selection while the menu is open keeps
+            // it as it is: Flutter's own right-click would toggle it closed
+            // (C4). Outside the selection, the click falls through to open the
+            // whole-paragraph menu.
+            _SelectionSecondaryKeepMenuRecognizer:
+                GestureRecognizerFactoryWithHandlers<
+                    _SelectionSecondaryKeepMenuRecognizer>(
+              () => _SelectionSecondaryKeepMenuRecognizer(
+                shouldSwallow: _shouldSwallowSecondaryPointerDown,
               ),
-              (_) {},
+              (instance) {
+                instance.shouldSwallow = _shouldSwallowSecondaryPointerDown;
+              },
             ),
           },
           child: selectable,
@@ -3844,6 +3853,49 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
       ),
     );
   }
+}
+
+EditableTextState? _findEditableTextState(BuildContext? context) {
+  if (context == null) return null;
+  EditableTextState? found;
+  void visit(Element element) {
+    if (found != null) return;
+    if (element is StatefulElement && element.state is EditableTextState) {
+      found = element.state as EditableTextState;
+      return;
+    }
+    element.visitChildElements(visit);
+  }
+
+  context.visitChildElements(visit);
+  return found;
+}
+
+bool _isPointInSelection(EditableTextState? editable, Offset globalPosition) {
+  if (editable == null || !editable.mounted) return false;
+  final selection = editable.textEditingValue.selection;
+  if (!selection.isValid || selection.isCollapsed) return false;
+  final renderEditable = editable.renderEditable;
+  if (!renderEditable.attached || !renderEditable.hasSize) return false;
+  final localPos = renderEditable.globalToLocal(globalPosition);
+  for (final box in renderEditable.getBoxesForSelection(selection)) {
+    if (box.toRect().contains(localPos)) return true;
+  }
+  return false;
+}
+
+class _SelectionSecondaryKeepMenuRecognizer extends EagerGestureRecognizer {
+  _SelectionSecondaryKeepMenuRecognizer({required this.shouldSwallow})
+      : super(
+          supportedDevices: const {ui.PointerDeviceKind.mouse},
+          allowedButtonsFilter: (buttons) => buttons == kSecondaryMouseButton,
+        );
+
+  bool Function(Offset globalPosition) shouldSwallow;
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) =>
+      super.isPointerAllowed(event) && shouldSwallow(event.position);
 }
 
 /// Lightweight foreground painter used when a justified paragraph contains

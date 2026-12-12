@@ -121,6 +121,12 @@ Offset _insideSelection(WidgetTester tester, [int row = 0]) {
   return Offset(rect.left + 20, rect.top + 8);
 }
 
+/// A point on unselected text in the same paragraph after a [_dragSelect] to 0.3.
+Offset _outsideSelection(WidgetTester tester, [int row = 0]) {
+  final rect = tester.getRect(find.byType(SelectableText).at(row));
+  return Offset(rect.left + rect.width * 0.75, rect.top + 8);
+}
+
 /// Picks Highlight > Sage from the open range menu.
 Future<void> _highlightSage(WidgetTester tester) async {
   await tester.tap(find.text('Highlight'));
@@ -492,4 +498,30 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
+
+  for (final closeFirst in [false, true]) {
+    testWidgets(
+      'right-click on unselected text in the same paragraph clears the '
+      'selection and opens the paragraph menu'
+      '${closeFirst ? ' after Esc' : ' while the range menu is open'}',
+      (tester) async {
+        final holds = <Object>{};
+        await _pumpRow(tester, holds: holds);
+        await _dragSelect(tester, 0.3);
+        expect(_rangeMenuShows(), isTrue);
+        if (closeFirst) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+          expect(find.text('Add Note…'), findsNothing);
+          expect(_selection(tester).isCollapsed, isFalse);
+        }
+
+        await _rightClick(tester, _outsideSelection(tester));
+        expect(_paragraphMenuShows(), isTrue);
+        expect(_selection(tester).isCollapsed, isTrue);
+        expect(holds, isEmpty);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    );
+  }
 }
