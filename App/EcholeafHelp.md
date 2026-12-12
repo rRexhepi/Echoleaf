@@ -57,7 +57,7 @@ You can also open the book and choose Attach… where it says "No audiobook atta
 Read-along then needs a one-time sync of the audio to the text.
 [apple] Echoleaf offers to start it when you attach the audiobook: choose Start syncing. You can also start it from the ⋯ menu with Align audio.
 [iOS][iPadOS] On iOS and iPadOS 26 or later, it can keep going when you leave Echoleaf, with its progress shown by the system. On earlier versions it pauses soon after you leave. If it pauses or is stopped, it continues from its last saved point when you open Echoleaf again.
-[macOS] Keep Echoleaf open while it runs. If you quit, it continues from its last saved point when you open Echoleaf again.
+[macOS] Keep Echoleaf open while it runs. If you quit, the sync stops, and Align audio starts it again from the beginning.
 [flutter] Choose Align in the audio controls to start it.
 [Android] If you allow its notification, it keeps going when you leave Echoleaf and shows its progress there. Without the notification, keep Echoleaf open while it runs.
 [desktop] Keep Echoleaf open while it runs.

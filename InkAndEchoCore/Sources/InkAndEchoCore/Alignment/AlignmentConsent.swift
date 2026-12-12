@@ -63,8 +63,9 @@ public enum AlignmentBackgroundBehavior: Sendable {
     /// iOS 17 to 25: only a short background assertion, then the job pauses
     /// and resumes when the app is active again.
     case pausesSoonAfterLeaving
-    /// Mac Catalyst: the process keeps running while the app is open, and
-    /// quitting stops it until the next launch.
+    /// Mac Catalyst: the process keeps running while the app is open.
+    /// Catalyst keeps no job store or checkpoints, so quitting ends the run
+    /// and the next one starts from the beginning.
     case runsWhileOpen
 
     public var sentence: String {

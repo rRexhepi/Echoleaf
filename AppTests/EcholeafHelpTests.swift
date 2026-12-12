@@ -45,7 +45,7 @@ final class EcholeafHelpTests: XCTestCase {
                 + "If it pauses or is stopped, it continues from its last saved point when you open Echoleaf again."
         )
         let leaveMac = EcholeafHelpContent.Block.paragraph(
-            "Keep Echoleaf open while it runs. If you quit, it continues from its last saved point when you open Echoleaf again."
+            "Keep Echoleaf open while it runs. If you quit, the sync stops, and Align audio starts it again from the beginning."
         )
         let sleep = EcholeafHelpContent.Block.paragraph(
             "The sleep timer pauses the audiobook after 15, 30, 45 or 60 minutes. "
