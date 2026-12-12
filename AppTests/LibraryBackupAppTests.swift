@@ -211,7 +211,7 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(again.restored, 1)
         XCTAssertEqual(again.keptLocalSync, [copy.title])
         XCTAssertTrue(again.lines.contains("\(copy.title): kept this device's sync"), "\(again.lines)")
-        XCTAssertTrue(again.lines.contains("Settings and themes not restored: you turned this off."), "\(again.lines)")
+        XCTAssertFalse(again.lines.contains { $0.hasPrefix("Settings and themes") }, "switched off: no settings line")
         XCTAssertEqual(again.settings, false)
         XCTAssertEqual(copy.annotations.count, 2)
     }
@@ -642,7 +642,7 @@ final class LibraryBackupAppTests: XCTestCase {
                                                  restoreSettings: false, placesChoice: .keepMine) { _ in }
         XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
         XCTAssertEqual(Set(copy.annotations.map(\.kind)), [.note, .bookmark])
-        XCTAssertTrue(report.skipped.contains { $0.title == copy.title && $0.reason.contains("waiting entry from a newer version kept") })
+        XCTAssertTrue(report.lines.contains("\(copy.title): waiting entry from a newer version kept"), "\(report.lines)")
     }
 
     // MARK: - Cross-platform: the Flutter writer's backups
@@ -757,10 +757,15 @@ final class LibraryBackupAppTests: XCTestCase {
     func testBackupSummaryUsesTheSharedStrings() {
         let result = LibraryBackupService.BackupResult(
             stagedURL: directory, fileName: "x", books: 2, notesNotBackedUp: 3,
-            skipped: [LibraryBackupSkipped(title: "T", reason: "its sync is too large for a backup")]
+            skipped: [LibraryBackupSkipped(title: "T", reason: LibraryBackup.tooLargeToInclude)]
         )
         XCTAssertEqual(LibraryBackupModel.summary(of: result),
-                       ["Backed up 2 books.", "3 notes could not be backed up.", "T: its sync is too large for a backup"])
+                       ["Backed up 2 books.", "3 notes could not be backed up.", "T: too large to include"])
+        var unreadable = LibraryBackupService.Report()
+        unreadable.restored = 1
+        unreadable.settings = false
+        unreadable.settingsReason = "could not be read"
+        XCTAssertEqual(unreadable.lines, ["Restored 1 book.", "Settings and themes not restored: could not be read."])
         XCTAssertEqual(LibraryBackupError.notEnoughSpace(needed: 2_000_000_000).localizedDescription,
                        "There is not enough free space for this. It needs about 2 GB.")
     }

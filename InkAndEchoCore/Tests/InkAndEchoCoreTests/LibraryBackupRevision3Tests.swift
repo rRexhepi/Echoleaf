@@ -192,7 +192,7 @@ struct LibraryBackupRevision3Tests {
             _ = try small.finish(settings: nil, createdAt: .now, platform: "ios", appVersion: "1")
         }
         #expect(LibraryBackupError.libraryTooBig.localizedDescription
-            == "Books and audio are too big to save in one backup here. Back up library data only.")
+            == "This library has too much data for one backup here. Back up fewer books.")
     }
 
     @Test func theWriterLeavesOutAPartTooLargeForItsReader() throws {
@@ -203,7 +203,8 @@ struct LibraryBackupRevision3Tests {
         caps.ebook = 10
         let builder = try LibraryBackupBuilder(stagingURL: directory.appendingPathComponent("c.zip"), contents: .dataAndFiles, caps: caps)
         let reasons = try builder.add(source(key: "one", in: directory, sync: Data(repeating: 3, count: 100)))
-        #expect(reasons.count == 2)
+        #expect(reasons == [LibraryBackup.tooLargeToInclude, LibraryBackup.tooLargeToInclude])
+        #expect(LibraryBackup.tooLargeToInclude == "too large to include")
         let reader = try LibraryBackupReader(url: builder.finish(settings: nil, createdAt: .now, platform: "ios", appVersion: "1"))
         #expect(reader.manifest.books.first?.hasSync == false)
         #expect(reader.manifest.books.first?.files == nil)

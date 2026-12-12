@@ -118,15 +118,16 @@ public final class LibraryBackupBuilder {
         var syncData = source.syncData
         if let sync = syncData, Int64(sync.count) > caps.sync {
             syncData = nil
-            omitted.append("its sync is too large for a backup")
+            omitted.append(LibraryBackup.tooLargeToInclude)
         }
         if let sync = syncData {
             try writer.add(LibraryBackup.syncPath(source.key), data: sync)
             dataBytes += Int64(sync.count)
         }
         var coverExtension: String?
-        if let cover = source.cover, let format = LibraryBackupImage.format(of: cover),
-           Int64(cover.count) <= caps.cover {
+        if let cover = source.cover, Int64(cover.count) > caps.cover {
+            omitted.append(LibraryBackup.tooLargeToInclude)
+        } else if let cover = source.cover, let format = LibraryBackupImage.format(of: cover) {
             try writer.add(LibraryBackup.coverPath(source.key, extension: format), data: cover, compress: false)
             coverExtension = format
             dataBytes += Int64(cover.count)
@@ -139,7 +140,7 @@ public final class LibraryBackupBuilder {
         let audioFits = source.audio.map { Self.fileSize($0.url) <= caps.audio } ?? true
         let writesFiles = contents == .dataAndFiles && ebookFits && audioFits
         if contents == .dataAndFiles, !writesFiles {
-            omitted.append("its book or audio file is too large for a backup, so only its notes, place and sync were saved")
+            omitted.append(LibraryBackup.tooLargeToInclude)
         }
         if writesFiles {
             let stored = try writer.addFile(LibraryBackup.ebookPath(source.key, extension: ext), from: source.ebookURL, progress: progress)

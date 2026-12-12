@@ -7,6 +7,8 @@ public enum LibraryBackup {
     public static let formatVersion = 1
     public static let fileExtension = "echoleaf-backup"
     public static let defaultLibraryName = "Echoleaf Library"
+    /// The reason a part over its own limit is left out (section 13).
+    public static let tooLargeToInclude = "too large to include"
 
     /// The device keys this feature keeps. Neither is ever exported.
     public static let lastBackupKey = "inkandecho.backup.lastBackupAt"
@@ -89,7 +91,7 @@ public enum LibraryBackupError: LocalizedError, Equatable, Sendable {
         case .notEnoughSpace(let needed):
             "There is not enough free space for this. It needs about \(ByteCountFormatter.string(fromByteCount: max(1, needed), countStyle: .file))."
         case .destinationUnavailable: "The backup could not be saved there. Choose another place and try again."
-        case .libraryTooBig: "Books and audio are too big to save in one backup here. Back up library data only."
+        case .libraryTooBig: "This library has too much data for one backup here. Back up fewer books."
         case .pendingFromNewerVersion: "waiting entry from a newer version kept"
         }
     }

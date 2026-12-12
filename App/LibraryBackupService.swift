@@ -409,7 +409,8 @@ struct LibraryBackupService {
             if waitingForAudio > 0 { lines.append("\(waitingForAudio) here waiting for their audio.") }
             switch settings {
             case true?: lines.append("Settings and themes restored.")
-            case false?: lines.append("Settings and themes not restored: \(settingsReason ?? "they were not restored").")
+            // Switched off: no settings line at all (section 13).
+            case false?: if let settingsReason { lines.append("Settings and themes not restored: \(settingsReason).") }
             case nil: break
             }
             if notesNotRestored > 0 {
@@ -485,12 +486,11 @@ struct LibraryBackupService {
                     report.settings = true
                 } catch {
                     report.settings = false
-                    report.settingsReason = error.reason
+                    report.settingsReason = "could not be read"
                 }
             } else {
                 // T1: off means settings.json is not even read.
                 report.settings = false
-                report.settingsReason = "you turned this off"
             }
         }
         progress(.init(fraction: 1, detail: "Done"))
@@ -634,6 +634,9 @@ struct LibraryBackupService {
                             bookID: bookID.uuidString, placesChoice: placesChoice, reason: reason, createdAt: preview.createdAt)
             return nil
         } catch {
+            if error as? LibraryBackupError == .pendingFromNewerVersion {
+                return .init(title: book.title, reason: error.localizedDescription)
+            }
             return .init(title: book.title, reason: "its sync could not be kept for later: \(error.localizedDescription)")
         }
     }
