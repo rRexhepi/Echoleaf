@@ -24,7 +24,6 @@ import 'state/library_store.dart';
 import 'theme.dart';
 import 'update/update_service.dart';
 import 'whisper/alignment_choice.dart';
-import 'whisper/transcription_model.dart';
 import 'whisper/whisper_config.dart';
 
 const kAppThemePref = kLegacyAppThemePref;
@@ -73,21 +72,10 @@ Future<void> saveReadAlongMode(
 /// - Brand-new installs default to [AlignmentChoice.normal].
 AlignmentChoice loadAlignmentChoice(SharedPreferences? prefs) {
   if (prefs == null) return AlignmentChoice.normal;
-  final raw = prefs.getString(kAlignmentChoicePref);
-  if (raw != null) {
-    return AlignmentChoice.tryParse(raw) ?? AlignmentChoice.normal;
-  }
-  final legacyModelRaw = prefs.getString(kTranscriptionModelPref);
-  final legacyPerfRaw = prefs.getString(kTranscriptionPerfPref);
-  if (legacyModelRaw == null && legacyPerfRaw == null) {
-    return AlignmentChoice.normal;
-  }
-  return AlignmentChoice.migrateFromLegacy(
-    model: TranscriptionModel.parse(legacyModelRaw),
-    performance: TranscriptionPerformanceCodec.parse(
-      legacyPerfRaw,
-      fallback: TranscriptionPerformance.balanced,
-    ),
+  return AlignmentChoice.fromStored(
+    choice: prefs.getString(kAlignmentChoicePref),
+    legacyModel: prefs.getString(kTranscriptionModelPref),
+    legacyPerformance: prefs.getString(kTranscriptionPerfPref),
   );
 }
 

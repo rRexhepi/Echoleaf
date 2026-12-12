@@ -275,4 +275,47 @@ void main() {
     expect(Directory('${root.path}/.old-1').existsSync(), isFalse);
     expect(Directory('${root.path}/.old-2').existsSync(), isFalse);
   });
+
+  group('recheck 5: legacy keys decide the effective theme and alignment choice', () {
+    test('reader.theme follows the legacy app theme', () {
+      expect(deviceEffectiveValue({'inkandecho.theme': 'dark'}, 'reader.theme'), 'dark');
+      expect(deviceEffectiveValue({'inkandecho.theme': 'system'}, 'reader.theme'), 'system');
+      expect(deviceEffectiveValue(const {}, 'reader.theme'), 'paper');
+      expect(
+        deviceEffectiveValue({
+          'inkandecho.theme': 'dark',
+          'inkandecho.reader.theme': 'sage',
+        }, 'reader.theme'),
+        'sage',
+      );
+    });
+
+    test('alignment.choice follows the legacy model and performance keys', () {
+      expect(
+        deviceEffectiveValue({
+          'inkandecho.transcriptionModel': 'fast',
+          'inkandecho.transcriptionPerformance': 'light',
+        }, 'alignment.choice'),
+        'lightFast',
+      );
+      expect(deviceEffectiveValue(const {}, 'alignment.choice'), 'normal');
+    });
+
+    test('a kept future theme survives the sheet writing the legacy-derived theme', () {
+      final prefs = <String, Object?>{'inkandecho.theme': 'dark'};
+      final plan = planSettingsRestore(
+        settings: {
+          'values': {'reader.theme': 'futureTheme'},
+        },
+        prefs: prefs,
+        kept: KeptSettings(),
+      );
+      expect(plan.kept.values['reader.theme']!['deviceValueAtRestore'], 'dark');
+      final export = buildSettingsExport(
+        prefs: {...prefs, 'inkandecho.reader.theme': 'dark'},
+        kept: plan.kept,
+      );
+      expect((export['values'] as Map)['reader.theme'], 'futureTheme');
+    });
+  });
 }
