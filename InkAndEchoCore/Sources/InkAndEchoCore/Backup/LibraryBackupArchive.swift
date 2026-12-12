@@ -347,11 +347,12 @@ final class LibraryBackupArchiveWriter {
 
     init(url: URL) throws {
         try? FileManager.default.removeItem(at: url)
-        guard let archive = try? Archive(url: url, accessMode: .create) else {
+        do {
+            archive = try Archive(url: url, accessMode: .create)
+        } catch {
             throw LibraryBackupError.destinationUnavailable
         }
         self.url = url
-        self.archive = archive
     }
 
     /// A JSON or small entry, compressed.

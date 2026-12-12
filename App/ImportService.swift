@@ -58,6 +58,8 @@ struct ImportService {
         )
         modelContext.insert(book)
         try modelContext.save()
+        // A library backup may be waiting for exactly this book.
+        await LibraryBackupPending.afterImport(of: book, segments: imported.segments, context: modelContext)
         return book
     }
 

@@ -155,6 +155,7 @@ public enum LibraryBackupMerge {
     /// prefilter, once each.
     public static func match(
         _ backup: [LibraryBackupBook], local: [LocalBook],
+        isolation: isolated (any Actor)? = #isolation,
         wordList: (LocalBook) async throws -> String?,
         progress: (Int, Int) -> Void = { _, _ in }
     ) async throws -> [String: String] {
