@@ -354,4 +354,27 @@ void main() {
     expect(merged.placesChoice, PlacesChoice.keepMine);
     expect(merged.backupCreatedAt, DateTime.utc(2026, 12, 9));
   });
+
+  test('final 7: a waiting folder it cannot read is never replaced', () async {
+    final root = Directory('${temp.path}/PendingBackup');
+    final hash = 'bc1dce8dad34af1c2461dc3f70ac596d3fb701cb521c4184ed794f0dc7300d3c';
+    final folder = Directory('${root.path}/$hash')..createSync(recursive: true);
+    final future = File('${folder.path}/pending.json')
+      ..writeAsStringSync('{"pendingVersion":2,"stage":"waitingForSomethingNew"}');
+    File('${folder.path}/sync.inkecho-sync.json').writeAsStringSync('{"keep":true}');
+    final store = backupTestStore(temp);
+    addTearDown(store.dispose);
+    await store.load();
+    final report = await store.restoreLibraryBackup(
+      await store.previewLibraryRestore(fixtureFile('data-only.echoleaf-backup')),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    expect(
+      report.skipped.map((s) => '${s.title}: ${s.reason}'),
+      contains('Fixture: waiting entry from a newer version kept'),
+    );
+    expect(future.readAsStringSync(), contains('waitingForSomethingNew'));
+    expect(File('${folder.path}/sync.inkecho-sync.json').readAsStringSync(), '{"keep":true}');
+    expect(report.waiting, 1, reason: 'Fixture Two still waits');
+  });
 }

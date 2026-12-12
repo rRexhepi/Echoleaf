@@ -8,6 +8,17 @@ import '../persistence/json_file.dart';
 import 'backup_format.dart';
 import 'backup_merge.dart';
 
+/// A waiting entry exists in the folder but this build cannot read it.
+class PendingEntryUnreadable implements Exception {
+  const PendingEntryUnreadable();
+
+  /// The end-summary reason (FORMAT.md section 8).
+  static const reason = 'waiting entry from a newer version kept';
+
+  @override
+  String toString() => reason;
+}
+
 /// One waiting entry as read from disk.
 class PendingBackupRecord {
   const PendingBackupRecord({
@@ -150,6 +161,12 @@ class PendingBackupStore {
     }
     await root.create(recursive: true);
     final existing = await read(folderName);
+    if (existing == null &&
+        await Directory('${root.path}/$folderName').exists()) {
+      // An entry this build cannot read (a newer version's stage, a
+      // damaged state): never replace it (section 8).
+      throw const PendingEntryUnreadable();
+    }
     var merged = entry;
     var mergedState = state;
     if (existing != null) {

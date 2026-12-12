@@ -1056,6 +1056,10 @@ extension LibraryStoreBackup on LibraryStore {
         );
         try {
           await _restoreOneBook(preview, book, placesChoice, staging, report);
+        } on PendingEntryUnreadable {
+          report.skipped.add(
+            BackupSkip(book.entry.title, PendingEntryUnreadable.reason),
+          );
         } catch (error, stack) {
           debugPrint('library restore: ${book.entry.key} failed: $error\n$stack');
           report.skipped.add(
@@ -1515,17 +1519,21 @@ extension LibraryStoreBackup on LibraryStore {
     LibraryRestoreReport? report,
   }) async {
     Future<void> wait(String? reason) async {
-      await _putWaitingForAudio(
-        book: book,
-        title: title,
-        fingerprint: fingerprint,
-        state: state,
-        backupCreatedAt: backupCreatedAt,
-        choice: choice,
-        sync: sync,
-        reason: reason,
-      );
-      report?.waitingForAudio++;
+      try {
+        await _putWaitingForAudio(
+          book: book,
+          title: title,
+          fingerprint: fingerprint,
+          state: state,
+          backupCreatedAt: backupCreatedAt,
+          choice: choice,
+          sync: sync,
+          reason: reason,
+        );
+        report?.waitingForAudio++;
+      } on PendingEntryUnreadable {
+        report?.notes.add(BackupSkip(title, PendingEntryUnreadable.reason));
+      }
     }
 
     final audioPath = book.audioPath;
