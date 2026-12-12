@@ -90,4 +90,20 @@ void main() {
       'There is not enough free space for this. It needs about 1.5 GB.',
     );
   });
+
+  test('item 7: one note is singular in both summaries', () {
+    final report = LibraryRestoreReport()
+      ..restored = 1
+      ..notesNotRestored = 1;
+    expect(restoreSummaryLines(report, settingsIncluded: false), [
+      'Restored 1 book.',
+      '1 note could not be restored.',
+    ]);
+    expect(
+      backupSummaryLines(
+        const LibraryBackupResult(books: 1, bytes: 1, notesNotBackedUp: 1, notes: []),
+      ),
+      ['Backed up 1 book.', '1 note could not be backed up.'],
+    );
+  });
 }
