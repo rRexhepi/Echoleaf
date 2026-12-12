@@ -118,7 +118,7 @@ void main() {
       );
     });
 
-    test('an entry larger than the manifest says is not extracted', () async {
+    test('item 2: a files/* size unlike the manifest refuses the whole archive', () async {
       final store = backupTestStore(temp);
       addTearDown(store.dispose);
       await store.load();
@@ -127,17 +127,11 @@ void main() {
         ebook: List<int>.filled(5000, 7),
         declaredBytes: 10,
       );
-      final preview = await store.previewLibraryRestore(zip);
-      final report = await store.restoreLibraryBackup(
-        preview,
-        placesChoice: PlacesChoice.keepMine,
+      await expectLater(
+        store.previewLibraryRestore(zip),
+        throwsA(isA<BackupArchiveRefused>()),
       );
-      expect(report.restored, 0);
-      expect(report.notes.single.reason, 'its book file in the backup is damaged');
-      final staging = Directory(temp.path).listSync(recursive: true).where(
-        (e) => e.path.endsWith('k1.epub'),
-      );
-      expect(staging, isEmpty);
+      expect(store.books, isEmpty);
     });
 
     test('two entries sharing data refuse the archive', () async {

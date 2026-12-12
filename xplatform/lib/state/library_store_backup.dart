@@ -324,6 +324,7 @@ _readBackupForRestore(String path) async {
   }
   final manifest = BackupManifest.parse(manifestBytes);
   checkBackupLayout(directory, {for (final b in manifest.books) b.key});
+  checkBackupFileSizes(directory, manifest);
   final states = <String, BackupBookState>{};
   final problems = <String, String>{};
   for (final book in manifest.books) {
