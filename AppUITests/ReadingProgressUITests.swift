@@ -84,7 +84,7 @@ final class ReadingProgressUITests: XCTestCase {
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Every afternoon")).firstMatch
         XCTAssertTrue(paragraph.waitForExistence(timeout: 5))
         let frame = paragraph.frame
-        XCTAssertTrue(app.frame.contains(frame) && frame.minY >= bookmark.frame.maxY + 3,
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(frame) && frame.minY >= bookmark.frame.maxY + 3,
                       "The paragraph should be on screen below the title bar, at \(frame)")
         let add = paragraphMenuAction("Bookmark", in: paragraph, x: 0.25)
         XCTAssertTrue(add.waitForExistence(timeout: 5))
@@ -108,7 +108,7 @@ final class ReadingProgressUITests: XCTestCase {
             _ = readingPage.textViews.firstMatch.waitForExistence(timeout: 3)
             let text = readingPage.textViews.allElementsBoundByIndex.first { paragraph in
                 let frame = paragraph.frame
-                return !frame.isEmpty && app.frame.contains(frame)
+                return !frame.isEmpty && app.windows.firstMatch.frame.contains(frame)
             }
             let cover = readingPage.images["Cover of \(b)"]
             if let text {
@@ -155,19 +155,20 @@ final class ReadingProgressUITests: XCTestCase {
             let marker = readingPage.images["Bookmarked"]
             XCTAssertTrue(marker.waitForExistence(timeout: 5))
             let barBottom = bookmark.frame.maxY + 3
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.57))
-            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.23))
+            // On a spread the player card covers the text column from about y 0.57.
+            let start = spreadPoint(y: 0.5) ?? app.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.57))
+            let end = spreadPoint(y: 0.16) ?? app.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.23))
             func markerIsBelowBar() -> Bool {
                 guard marker.exists else { return false }
                 let frame = marker.frame
-                return !frame.isEmpty && app.frame.contains(frame) && frame.minY >= barBottom
+                return !frame.isEmpty && app.windows.firstMatch.frame.contains(frame) && frame.minY >= barBottom
             }
             for _ in 0..<5 {
                 if !markerIsBelowBar(), bookmark.label == "Bookmark this page" { break }
                 start.press(forDuration: 0.08, thenDragTo: end)
                 showControls(requireHittable: false)
             }
-            XCTAssertFalse(markerIsBelowBar())
+            XCTAssertFalse(markerIsBelowBar(), "The marker should scroll above the bar, at \(marker.frame)")
             XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "Bookmark this page", timeout: 5))
             for _ in 0..<5 {
                 if markerIsBelowBar(), bookmark.label == "Remove bookmark" { break }
@@ -381,7 +382,10 @@ final class ReadingProgressUITests: XCTestCase {
     private func launchLibrary(
         theme: String, paginated: Bool, backgroundAudio: Bool = false, preserveOrientation: Bool = false
     ) throws {
-        if !preserveOrientation { XCUIDevice.shared.orientation = .portrait }
+        // Keep a near-square screen (a Duo) in the orientation it is in.
+        let screen = XCUIScreen.main.screenshot().image.size
+        let isSpreadScreen = min(screen.width, screen.height) / max(screen.width, screen.height) > 0.6
+        if !preserveOrientation, !isSpreadScreen { XCUIDevice.shared.orientation = .portrait }
         let epub = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "front_matter_sample", withExtension: "epub"))
         app.launchEnvironment["ECHOLEAF_TEST_PROGRESS_LIBRARY"] = UUID().uuidString
         app.launchEnvironment["ECHOLEAF_TEST_PROGRESS_EPUB"] = try Data(contentsOf: epub).base64EncodedString()
@@ -490,13 +494,14 @@ final class ReadingProgressUITests: XCTestCase {
 
     private func showControls(requireHittable: Bool = true) {
         let options = app.buttons["Reader options"]
-        let tapLocations = [
+        let spreadTaps = [0.13, 0.45, 0.79].compactMap { spreadPoint(y: $0) }
+        let tapLocations = spreadTaps.isEmpty ? [
             CGVector(dx: 0.5, dy: 0.13), CGVector(dx: 0.5, dy: 0.45),
             CGVector(dx: 0.5, dy: 0.79), CGVector(dx: 0.13, dy: 0.15),
-        ]
-        for offset in tapLocations {
+        ].map { app.coordinate(withNormalizedOffset: $0) } : spreadTaps
+        for location in tapLocations {
             if options.exists { break }
-            app.coordinate(withNormalizedOffset: offset).tap()
+            location.tap()
             if options.waitForExistence(timeout: 2) { break }
         }
         // Stop tapping once the button exists, since a further tap hides the
@@ -504,6 +509,17 @@ final class ReadingProgressUITests: XCTestCase {
         let hittable = NSPredicate { _, _ in requireHittable ? options.isHittable : options.exists }
         XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: hittable, object: nil)], timeout: 3),
                        .completed, "Reader options should be available")
+    }
+
+    /// A point in the text column of a wide two-pane window (an open Duo in
+    /// landscape), nil elsewhere. There the middle is the spine, the left pane
+    /// holds the cover or the Contents list, and points normalized on the app
+    /// miss the rotated window, so they are taken on the window.
+    private func spreadPoint(y: CGFloat) -> XCUICoordinate? {
+        let window = app.windows.firstMatch
+        let frame = window.frame
+        guard frame.width > frame.height, frame.height / frame.width > 0.6 else { return nil }
+        return window.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: y))
     }
 
     private func closeBook() {
