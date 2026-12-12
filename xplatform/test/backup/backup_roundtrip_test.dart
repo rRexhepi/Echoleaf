@@ -762,4 +762,57 @@ void main() {
     expect(manifest.books.single.audioFiles, isEmpty);
     expect(manifest.books.single.audio!.sha256, isNotEmpty);
   });
+
+  test('with-files restore does not trigger pending import hook mid-restore', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final sourceBook = a.store.books.single;
+    expect(sourceBook.currentGlobalWordIndex, 5);
+    final withFiles = File('${temp.path}/with_files.echoleaf-backup');
+    await a.store.writeLibraryBackup(withFiles, withFiles: true, appVersion: '0.9.0');
+
+    final b = fresh('b');
+    await b.load();
+    // An older waiting entry for the same book with a different place.
+    await PendingBackupStore(Directory('${temp.path}/b/PendingBackup')).put(
+      entry: PendingBackupEntry(
+        receivedAt: DateTime.utc(2026, 12, 1),
+        backupCreatedAt: DateTime.utc(2026, 12, 1),
+        stage: PendingStage.waitingForEbook,
+        title: sourceBook.title,
+        fingerprint: BackupFingerprint(
+          wordListSha256: bookWordListSha256(sourceBook.segments),
+        ),
+        placesChoice: PlacesChoice.useBackup,
+      ),
+      state: BackupBookState(
+        annotations: const SharedAnnotationList([]),
+        place: SyncBackupProgress(
+          wordIndex: 11,
+          audioSeconds: null,
+          percent: 65,
+          updatedAt: DateTime.utc(2026, 12, 1),
+        ),
+      ),
+    );
+
+    final notices = <String>[];
+    final sub = b.backupNotices.listen(notices.add);
+    final preview = await b.previewLibraryRestore(withFiles);
+    expect(preview.placesDiffer, isFalse);
+    final report = await b.restoreLibraryBackup(
+      preview,
+      placesChoice: PlacesChoice.keepMine,
+    );
+    await Future<void>.delayed(Duration.zero);
+    await sub.cancel();
+
+    expect(report.restored, 1);
+    expect(notices, isEmpty, reason: 'restore must not emit a pending-import notice');
+    expect(
+      b.books.single.currentGlobalWordIndex,
+      5,
+      reason: 'restored backup place must not be overwritten by older waiting entry',
+    );
+  });
 }

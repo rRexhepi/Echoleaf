@@ -1419,9 +1419,10 @@ extension LibraryStoreBackup on LibraryStore {
     } on BackupWorkerError {
       return (book: null, reason: 'its book file in the backup is damaged');
     }
-    final imported = await importBook(
+    final imported = await _importBook(
       file,
       originalFileName: 'book.${entry.ebookExtension}',
+      applyPendingBackup: false,
     );
     // The import copied it into the book's folder: do not keep a second
     // copy (up to 1 GiB) for the rest of the restore.
