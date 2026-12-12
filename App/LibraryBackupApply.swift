@@ -213,6 +213,12 @@ enum LibraryBackupPending {
         let wordList = SyncBackup.wordListSHA256(segments)
         let store = store
         let fileHash = try? await Task.detached(priority: .utility) { try sha256(ofFileAt: ebookURL) }.value
+        // A sync left waiting for a book that was removed follows this copy.
+        for item in store.waitingForAudio(wordListSha256: wordList, ebookFileSha256: fileHash) {
+            guard let id = item.entry.bookId.flatMap(UUID.init(uuidString:)), id != book.id,
+                  context.book(withID: id) == nil else { continue }
+            _ = try? store.waitForAudio(item, bookID: book.id.uuidString, reason: item.entry.reason)
+        }
         let items = store.waitingForEbook(wordListSha256: wordList, ebookFileSha256: fileHash)
         guard !items.isEmpty else { return 0 }
         let apply = LibraryBackupApply(modelContext: context, alignment: alignment)

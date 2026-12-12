@@ -153,6 +153,15 @@ public struct PendingBackupStore: Sendable {
         }
     }
 
+    /// Syncs waiting for the audio of a book with this text, whatever its id.
+    public func waitingForAudio(wordListSha256: String, ebookFileSha256: String?) -> [PendingBackupItem] {
+        all().filter {
+            $0.entry.stage == .waitingForAudio
+                && ($0.entry.fingerprint.wordListSha256 == wordListSha256
+                    || ($0.entry.fingerprint.ebookFileSha256 != nil && $0.entry.fingerprint.ebookFileSha256 == ebookFileSha256))
+        }
+    }
+
     public func waitingForAudio(bookID: String) -> PendingBackupItem? {
         let id = bookID.lowercased()
         guard Self.isSafeBookID(id) else { return nil }
