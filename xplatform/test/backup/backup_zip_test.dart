@@ -211,6 +211,76 @@ void main() {
       }
     }
   });
+
+  test('local-header extra field overlap refuses the archive at open', () async {
+    final zip = File('${temp.path}/extra_overlap.zip');
+    final writer = await BackupZipWriter.create(zip);
+    await writer.addBytes('manifest.json', utf8.encode('{}'), deflate: false);
+    await writer.addBytes(
+      'files/a/book.epub',
+      List<int>.filled(32, 1),
+      deflate: false,
+    );
+    await writer.finish();
+    final bytes = Uint8List.fromList(zip.readAsBytesSync());
+    final data = ByteData.sublistView(bytes);
+    // Inflate the first entry's local-header extra-field length so its
+    // header+data range runs past the second entry's local header offset.
+    final currentExtra = data.getUint16(28, Endian.little);
+    data.setUint16(28, currentExtra + 10, Endian.little);
+    zip.writeAsBytesSync(bytes);
+    await expectLater(
+      BackupZipReader.open(zip),
+      throwsA(isA<BackupArchiveRefused>()),
+    );
+  });
+
+  test('zip64 compressed size overflowing signed 64-bit int refuses the archive at open', () async {
+    final zip = File('${temp.path}/zip64_overflow.zip');
+    final writer = await BackupZipWriter.create(zip, forceZip64: true);
+    await writer.addBytes('manifest.json', utf8.encode('{}'), deflate: false);
+    await writer.addBytes(
+      'files/a/book.epub',
+      List<int>.filled(32, 1),
+      deflate: false,
+    );
+    await writer.finish();
+    final bytes = Uint8List.fromList(zip.readAsBytesSync());
+    final data = ByteData.sublistView(bytes);
+    // Find the first central directory header and overwrite its zip64
+    // compressedSize with 0x7FFFFFFFFFFFFFF0 so offset + 30 + name + size
+    // wraps negative in signed 64-bit arithmetic.
+    var cd = -1;
+    for (var i = 0; i + 46 <= bytes.length; i++) {
+      if (data.getUint32(i, Endian.little) == 0x02014b50) {
+        cd = i;
+        break;
+      }
+    }
+    expect(cd, greaterThanOrEqualTo(0));
+    final nameLen = data.getUint16(cd + 28, Endian.little);
+    final extraLen = data.getUint16(cd + 30, Endian.little);
+    final extraStart = cd + 46 + nameLen;
+    var p = extraStart;
+    var patched = false;
+    while (p + 4 <= extraStart + extraLen) {
+      final id = data.getUint16(p, Endian.little);
+      final sz = data.getUint16(p + 2, Endian.little);
+      if (id == 0x0001) {
+        // forceZip64 writes uncompressed (8 bytes), compressed (8 bytes), offset (8 bytes).
+        data.setUint64(p + 4 + 8, 0x7FFFFFFFFFFFFFF0, Endian.little);
+        patched = true;
+        break;
+      }
+      p += 4 + sz;
+    }
+    expect(patched, isTrue);
+    zip.writeAsBytesSync(bytes);
+    await expectLater(
+      BackupZipReader.open(zip),
+      throwsA(isA<BackupArchiveRefused>()),
+    );
+  });
 }
 
 Future<Object?> _copyInWorker(
