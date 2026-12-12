@@ -132,6 +132,32 @@ void main() {
     expect(find.text('The backup could not be restored.'), findsOneWidget);
   });
 
+  testWidgets('T1: with the switch off, settings.json is not read and the kept store stays', (tester) async {
+    const kept = '{"values":{"reader.futureKnob":{"value":1}},"platform":{}}';
+    SharedPreferences.setMockInitialValues({
+      'inkandecho.backup.keptSettings': kept,
+      'inkandecho.reader.font': 'literata',
+    });
+    final store = backupTestStore(temp);
+    addTearDown(store.dispose);
+    await tester.runAsync(store.load);
+    await tester.pumpWidget(page(store, picker: pickFixture));
+    await tester.tap(find.text('Restore from Backup…'));
+    await _until(tester, () => find.text('Also restore settings and themes').evaluate().isNotEmpty);
+    await tester.tap(find.byType(Switch));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('restore_confirm')));
+    await _until(tester, () => find.text('Restore finished').evaluate().isNotEmpty);
+    expect(
+      find.textContaining('Settings and themes not restored: you chose to leave them out.'),
+      findsOneWidget,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('inkandecho.backup.keptSettings'), kept);
+    expect(prefs.getString('inkandecho.reader.font'), 'literata');
+    expect(prefs.getString('inkandecho.pageTurnMode'), isNull);
+  });
+
   test('recheck 4: only the picked backup copy in the cache is deleted', () async {
     final cache = Directory('${temp.path}/cache/file_picker')..createSync(recursive: true);
     final picked = File('${cache.path}/My Library.echoleaf-backup')..writeAsStringSync('x');
