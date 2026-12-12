@@ -68,10 +68,11 @@ When the sync is done and Read-along is set to Word or Sentence, the words are h
 The speed button shows the current speed, such as 1×. Choose from 0.5× to 2×. Echoleaf keeps your speed for next time.
 [macOS] Playback › Faster and Playback › Slower change it too.
 [apple] The sleep timer pauses the audiobook after 15, 30, 45 or 60 minutes. It can also stop at the end of the chapter, when the end of the current chapter is known and still ahead.
-[flutter] The sleep timer pauses the audiobook after 5, 15, 30, 45 or 60 minutes.
+[flutter] The sleep timer pauses the audiobook after a set number of minutes. Sleep in the audio bar offers 5, 15, 30, 45 or 60 minutes. Sleep in Audio controls, in the ⋯ menu, offers 15, 30, 45 or 60.
+[Android] In Android Auto, the sleep button steps through 15, 30 and 60 minutes, then turns the timer off.
 The minutes count down only while the audiobook plays. When you pause, the timer waits. <!-- C13 -->
 If you stay paused for 30 minutes, a timer set in minutes turns off. <!-- C13 -->
-[macOS] You can also set it with Playback › Sleep Timer….
+[macOS] You can also set it with Playback › Sleep Timer…, which offers the same choices.
 
 ## Back up and restore
 
