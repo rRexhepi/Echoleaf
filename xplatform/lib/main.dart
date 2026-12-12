@@ -285,7 +285,49 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
     _readerTheme = activeReaderSettings.value.theme;
     _readerCustomColors = activeReaderSettings.value.customColors;
     activeReaderSettings.addListener(_onReaderSettingsChanged);
+    for (final notifier in _liveSettings) {
+      notifier.addListener(_onLiveSettingsChanged);
+    }
     _bootstrap();
+  }
+
+  /// The settings a library backup restore can change while the app runs.
+  List<Listenable> get _liveSettings => [
+    activeAppThemeChoice,
+    activePageTurnMode,
+    activeDefaultHighlightColor,
+    activeSwipeToFlipEnabled,
+    activeReadAlongMode,
+    activeAlignmentChoice,
+  ];
+
+  /// Follows a change made outside this state's setters (a settings restore
+  /// writes the store and these notifiers; the setters above keep both in
+  /// step already, so for them this changes nothing).
+  void _onLiveSettingsChanged() {
+    if (!mounted || !_bootstrapped) return;
+    final theme = activeAppThemeChoice.value;
+    final turn = activePageTurnMode.value;
+    final color = activeDefaultHighlightColor.value;
+    final swipe = activeSwipeToFlipEnabled.value;
+    final readAlong = activeReadAlongMode.value;
+    final choice = activeAlignmentChoice.value;
+    if (theme == _theme &&
+        turn == _pageTurnMode &&
+        color == _defaultHighlightColor &&
+        swipe == _swipeToFlipEnabled &&
+        readAlong == _readAlongMode &&
+        choice == _alignmentChoice) {
+      return;
+    }
+    setState(() {
+      _theme = theme;
+      _pageTurnMode = turn;
+      _defaultHighlightColor = color;
+      _swipeToFlipEnabled = swipe;
+      _readAlongMode = readAlong;
+      _alignmentChoice = choice;
+    });
   }
 
   void _onReaderSettingsChanged() {
@@ -458,6 +500,9 @@ class _InkAndEchoAppState extends State<InkAndEchoApp> {
   void dispose() {
     _lifecycleListener?.dispose();
     activeReaderSettings.removeListener(_onReaderSettingsChanged);
+    for (final notifier in _liveSettings) {
+      notifier.removeListener(_onLiveSettingsChanged);
+    }
     if (_ownsUpdateController) _updateController.dispose();
     if (_ownsStore) _store.dispose();
     super.dispose();
