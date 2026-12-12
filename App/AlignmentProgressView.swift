@@ -26,6 +26,9 @@ struct AlignmentProgressView: View {
         }
         .background(palette.paper.ignoresSafeArea())
         .readerAppearance(palette)
+        // Covers the whole window: VoiceOver stays inside it (XCUITest does
+        // not show the trait's effect; check on a device).
+        .accessibilityAddTraits(.isModal)
         .onAppear { titleFocused = true }
     }
 
