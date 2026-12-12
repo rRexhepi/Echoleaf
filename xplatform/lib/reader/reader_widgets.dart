@@ -1768,7 +1768,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
   late final ValueNotifier<bool> _hoverTriggerVisible = ValueNotifier<bool>(false);
   bool _hasActiveSelection = false;
   int _selectionMenuOverlayMountCount = 0;
-  VoidCallback? _activeOverlayDismiss;
+  _DismissSelectionMenu? _activeOverlayDismiss;
   bool _suppressNextParagraphTap = false;
   bool _interceptNextSecondaryContextMenu = false;
   Offset? _pendingSecondaryTapPos;
@@ -1843,7 +1843,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
 
   void _handleSelectionOverlayMountedChanged(
     bool overlayMounted,
-    VoidCallback? dismissCallback,
+    _DismissSelectionMenu? dismissCallback,
   ) {
     if (overlayMounted) {
       final wasMounted = _hasMountedSelectionMenu;
@@ -2028,6 +2028,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
       wordCount: widget.wordCount,
       readAlongController: widget.readAlongController,
       onSelectionActiveChanged: _handleSelectionActiveChanged,
+      isMenuOpen: () => _hasMountedSelectionMenu,
       onTap: widget.onTap == null ? null : _handleParagraphTap,
       rangeHighlights: rangeHighlights,
       baseStyle: baseStyle,
@@ -2259,8 +2260,14 @@ class _ParagraphRowState extends State<_ParagraphRow> {
             },
           ),
           _DismissParagraphMenuIntent: _ConditionalDismissParagraphMenuAction(
-            isOverlayActive: () => _hasMountedSelectionMenu,
-            onDismiss: () => _activeOverlayDismiss?.call(),
+            canDismiss: () =>
+                _hasMountedSelectionMenu || (isDesktop && _hasActiveSelection),
+            // Esc on Windows and Linux closes the range menu and keeps the
+            // selection, so a right-click on it opens the menu again; a
+            // second Esc lets the selection go (brief 40 C4).
+            onDismiss: () => _hasMountedSelectionMenu
+                ? _activeOverlayDismiss?.call(keepSelection: isDesktop)
+                : _textFocusNode.unfocus(),
           ),
         },
         child: rowContent,
@@ -2314,11 +2321,12 @@ class _ParagraphRowState extends State<_ParagraphRow> {
           )
         : widget.text;
 
-    void dismiss() {
+    void dismiss({bool keepSelection = false}) {
       if (state.mounted) {
         state.hideToolbar();
       }
-      onSelectionDismissed();
+      // Only a chosen range stays; press-and-hold's word was never one.
+      if (!keepSelection || !hasSourceRange) onSelectionDismissed();
     }
 
     void handleAction(_ParaAction action) {
@@ -2397,18 +2405,21 @@ class _ParagraphRowState extends State<_ParagraphRow> {
   }
 }
 
+/// Closes the inline range menu; `keepSelection` leaves the selection live.
+typedef _DismissSelectionMenu = void Function({bool keepSelection});
+
 class _ConditionalDismissParagraphMenuAction
     extends Action<_DismissParagraphMenuIntent> {
-  final bool Function() isOverlayActive;
+  final bool Function() canDismiss;
   final VoidCallback onDismiss;
 
   _ConditionalDismissParagraphMenuAction({
-    required this.isOverlayActive,
+    required this.canDismiss,
     required this.onDismiss,
   });
 
   @override
-  bool isEnabled(_DismissParagraphMenuIntent intent) => isOverlayActive();
+  bool isEnabled(_DismissParagraphMenuIntent intent) => canDismiss();
 
   @override
   Object? invoke(_DismissParagraphMenuIntent intent) {
@@ -2421,8 +2432,9 @@ class _ConditionalDismissParagraphMenuAction
 /// in `EditableText`'s overlay so page-follow holds while the menu is visible
 /// independently of `SelectableText` focus or collapsed-selection state.
 class _SelectionMenuOverlayHost extends StatefulWidget {
-  final void Function(bool mounted, VoidCallback? dismiss) onMountedChanged;
-  final VoidCallback onDismiss;
+  final void Function(bool mounted, _DismissSelectionMenu? dismiss)
+      onMountedChanged;
+  final _DismissSelectionMenu onDismiss;
 
   /// Builds the menu, placed on the [_MenuSide] it keeps while open.
   final Widget Function(_MenuSide side) builder;
@@ -3462,6 +3474,9 @@ class _ReadAlongParagraphText extends StatefulWidget {
   final bool dropCap;
   final ReaderParagraphPresentation? presentation;
   final int chunkCharOffset;
+  /// Whether the paragraph's selection menu is open.
+  final bool Function()? isMenuOpen;
+
   /// Builds the selection menu. `pressAndHold` is true while the selection
   /// came from pressing and holding the paragraph: that gesture opens the
   /// paragraph menu, and only a selection chosen by dragging gets the range
@@ -3483,6 +3498,7 @@ class _ReadAlongParagraphText extends StatefulWidget {
     required this.wordCount,
     required this.readAlongController,
     this.onSelectionActiveChanged,
+    this.isMenuOpen,
     this.onTap,
     required this.rangeHighlights,
     required this.baseStyle,
@@ -3574,8 +3590,17 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
   }
 
   void _handleFocusChanged() {
-    if (!widget.focusNode.hasFocus) {
-      _setSelectionActive(false);
+    if (widget.focusNode.hasFocus) return;
+    _setSelectionActive(false);
+    // SelectableText clears its selection on blur only while the lifecycle
+    // is `resumed`, to keep it across a switch to another app. Where the
+    // embedder reports no lifecycle it stayed painted after the paragraph
+    // let it go, and a right-click on it opened the paragraph menu (brief 40
+    // C4).
+    if (WidgetsBinding.instance.lifecycleState != null) return;
+    final controller = _editableTextState()?.widget.controller;
+    if (controller != null && controller.selection.isValid) {
+      controller.value = TextEditingValue(text: controller.text);
     }
   }
 
@@ -3647,6 +3672,21 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
     _setSelectionActive(active);
   }
 
+  void _copySelectionSource(ParagraphTypography typography) {
+    final selection = _editableTextState()?.textEditingValue.selection;
+    if (selection == null || !selection.isValid || selection.isCollapsed) {
+      return;
+    }
+    Clipboard.setData(
+      ClipboardData(
+        text: typography.copySourceTextForDisplayRange(
+          selection.start,
+          selection.end,
+        ),
+      ),
+    );
+  }
+
   void _handleToolbarSelectionDismissed() {
     _setSelectionActive(false);
     widget.focusNode.unfocus();
@@ -3685,28 +3725,61 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
               (start: r.start, end: r.end, color: r.color.fill),
           ];
 
-    final Widget selectable = Listener(
+    Widget selectable = SelectableText.rich(
+      TextSpan(
+        style: typography.style,
+        children: typography.composeSpans(mappedHighlights),
+      ),
+      focusNode: widget.focusNode,
+      style: typography.style,
+      textAlign: typography.textAlign,
+      onTap: widget.onTap,
+      onSelectionChanged: _handleSelectionChanged,
+      contextMenuBuilder: (ctx, state) => widget.contextMenuBuilder(
+        ctx,
+        state,
+        typography,
+        _handleToolbarSelectionDismissed,
+        _lastSelectionCause == SelectionChangedCause.longPress,
+      ),
+    );
+    if (isDesktop) {
+      selectable = Actions(
+        actions: <Type, Action<Intent>>{
+          // Ctrl+C copies the source words, as the menu's Copy does, without
+          // the indent or soft hyphens of the display text.
+          CopySelectionTextIntent: CallbackAction<CopySelectionTextIntent>(
+            onInvoke: (intent) {
+              // Cut leaves read-only text alone, as Flutter's own action.
+              if (!intent.collapseSelection) _copySelectionSource(typography);
+              return null;
+            },
+          ),
+        },
+        child: RawGestureDetector(
+          gestures: <Type, GestureRecognizerFactory>{
+            // A right-click while the menu is open keeps it as it is:
+            // Flutter's own right-click would toggle it closed (C4).
+            EagerGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<EagerGestureRecognizer>(
+              () => EagerGestureRecognizer(
+                supportedDevices: const {ui.PointerDeviceKind.mouse},
+                allowedButtonsFilter: (buttons) =>
+                    buttons == kSecondaryMouseButton &&
+                    (widget.isMenuOpen?.call() ?? false),
+              ),
+              (_) {},
+            ),
+          },
+          child: selectable,
+        ),
+      );
+    }
+    selectable = Listener(
       onPointerDown: _handleMouseDown,
       onPointerMove: _handleMouseMove,
       onPointerUp: _handleMouseUp,
-      child: SelectableText.rich(
-        TextSpan(
-          style: typography.style,
-          children: typography.composeSpans(mappedHighlights),
-        ),
-        focusNode: widget.focusNode,
-        style: typography.style,
-        textAlign: typography.textAlign,
-        onTap: widget.onTap,
-        onSelectionChanged: _handleSelectionChanged,
-        contextMenuBuilder: (ctx, state) => widget.contextMenuBuilder(
-          ctx,
-          state,
-          typography,
-          _handleToolbarSelectionDismissed,
-          _lastSelectionCause == SelectionChangedCause.longPress,
-        ),
-      ),
+      child: selectable,
     );
     final notifier = _notifier;
     final textDirection = Directionality.of(context);
