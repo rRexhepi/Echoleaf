@@ -23,13 +23,28 @@ Future<int?> freeBytesAt(Directory directory) async {
 /// The room a write of [bytes] needs: the bytes, 5 percent, and 64 MiB.
 int roomNeededFor(int bytes) => bytes + bytes ~/ 20 + (64 << 20);
 
-/// Whether [error] is the disk running out of space.
-bool isOutOfSpace(Object error) {
-  if (error is! FileSystemException) return false;
-  final code = error.osError?.errorCode;
-  // ENOSPC on Linux, Android and macOS; ERROR_DISK_FULL and
-  // ERROR_HANDLE_DISK_FULL on Windows.
-  return code == 28 || code == 112 || code == 39;
+int? _osCode(Object error) =>
+    error is FileSystemException ? error.osError?.errorCode : null;
+
+/// Whether [error] is the disk running out of space: ENOSPC (28) on Linux,
+/// Android and macOS; ERROR_DISK_FULL (112) and ERROR_HANDLE_DISK_FULL (39)
+/// on Windows. The codes are only read on their own platform (39 is
+/// ENOTEMPTY on Linux).
+bool isOutOfSpace(Object error, {bool? isWindows}) {
+  final code = _osCode(error);
+  if (code == null) return false;
+  return (isWindows ?? Platform.isWindows)
+      ? code == 112 || code == 39
+      : code == 28;
+}
+
+/// Whether [error] is a file too large for the destination's file system
+/// (a FAT32 stick or SD card holds at most 4 GiB): EFBIG (27) on Linux,
+/// Android and macOS, ERROR_FILE_TOO_LARGE (223) on Windows.
+bool isFileTooLarge(Object error, {bool? isWindows}) {
+  final code = _osCode(error);
+  if (code == null) return false;
+  return (isWindows ?? Platform.isWindows) ? code == 223 : code == 27;
 }
 
 /// "About 1.2 GB" style size for the size preview.

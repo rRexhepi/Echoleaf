@@ -132,7 +132,7 @@ void main() {
       );
       expect(report.restored, 0);
       expect(report.notes.single.reason, 'its book file in the backup is damaged');
-      final staging = Directory('${temp.path}').listSync(recursive: true).where(
+      final staging = Directory(temp.path).listSync(recursive: true).where(
         (e) => e.path.endsWith('k1.epub'),
       );
       expect(staging, isEmpty);

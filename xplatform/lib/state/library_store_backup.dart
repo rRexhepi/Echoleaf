@@ -182,7 +182,22 @@ class _PreparedBook {
 String _backupErrorKind(Object error) {
   if (error is BackupSourceChanged) return 'changed';
   if (isOutOfSpace(error)) return 'nospace';
+  if (isFileTooLarge(error)) return 'toobig';
   return 'io';
+}
+
+/// The words for a backup write that failed with [error].
+LibraryBackupFailure libraryBackupFailureFor(Object error) {
+  final kind = error is BackupWorkerError
+      ? error.kind
+      : (error is BackupSourceChanged ? 'changed' : _backupErrorKind(error));
+  return LibraryBackupFailure(switch (kind) {
+    'changed' => 'A book changed while it was being backed up. Try again.',
+    'nospace' => 'The backup could not be saved because the disk is full.',
+    // The destination's file system cannot hold one file this big (FAT32).
+    'toobig' => BackupMessages.tooBigForOneFile,
+    _ => 'The backup could not be saved.',
+  });
 }
 
 /// Builds the archive in a worker isolate: data entries, streamed media,
@@ -866,19 +881,10 @@ extension LibraryStoreBackup on LibraryStore {
     } on LibraryBackupFailure {
       rethrow;
     } on BackupWorkerError catch (error) {
-      throw LibraryBackupFailure(switch (error.kind) {
-        'changed' => 'A book changed while it was being backed up. Try again.',
-        'nospace' => 'The backup could not be saved because the disk is full.',
-        _ => 'The backup could not be saved.',
-      });
+      throw libraryBackupFailureFor(error);
     } catch (error) {
-      if (isOutOfSpace(error)) {
-        throw const LibraryBackupFailure(
-          'The backup could not be saved because the disk is full.',
-        );
-      }
       debugPrint('library backup failed: $error');
-      throw const LibraryBackupFailure('The backup could not be saved.');
+      throw libraryBackupFailureFor(error);
     } finally {
       for (final release in releases) {
         release();
