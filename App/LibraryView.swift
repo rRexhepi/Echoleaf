@@ -302,12 +302,18 @@ struct LibraryView: View {
         }
     }
 
+    /// The full-screen alignment progress and the export's preparation
+    /// cover the library and the reader: keep them from assistive tech too.
+    /// The grid hides; a pushed reader stays listed (SwiftUI did not apply a
+    /// later accessibilityHidden there) but its controls are disabled.
+    private var coversLibrary: Bool { preparesRemovalExport || alignment.showsProgress }
+
     private var rootLayout: some View {
         NavigationStack {
             libraryGrid
-                // Set here: hidden from outside, the stack's hosted content
-                // stayed in the accessibility tree.
-                .accessibilityHidden(preparesRemovalExport)
+                // Set inside the stack: hidden from outside, the stack's
+                // hosted content stayed in the accessibility tree.
+                .accessibilityHidden(coversLibrary)
                 .safeAreaInset(edge: .top, spacing: 0) { alignmentBanner }
                 .navigationTitle("Library")
                 .appNavigationBar(theme, backgroundVisibility: libraryNavigationBarBackgroundVisibility)
@@ -323,7 +329,7 @@ struct LibraryView: View {
                 }
         }
         // Keeps the toolbar from VoiceOver and Full Keyboard Access too.
-        .disabled(preparesRemovalExport)
+        .disabled(coversLibrary)
         .tint(theme.accent)
         .environment(audio)
         .environment(\.libraryPresentationActive, !canUseLibraryCommands)
