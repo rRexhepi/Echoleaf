@@ -53,7 +53,13 @@ struct LibraryView: View {
     @State private var removalExportBookID: UUID?
     @State private var removalDocument: LibraryBackupDocument?
     @State private var showRemovalExporter = false
+    /// From asking for the exporter until finishRemovalExport, which runs a
+    /// turn after the exporter's binding turns false.
+    @State private var removalExporterOpened = false
     @State private var removalExportError: String?
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var removalTestAlerts = 0
+    #endif
     @State private var showSettings = false
     @State private var showSourceGuide = false
     @AppStorage("inkandecho.lastOpenedBookID") private var lastOpenedBookID: String = ""
@@ -869,6 +875,21 @@ struct LibraryView: View {
 
     private var preparesRemovalExport: Bool { removalExportBookID != nil && removalDocument == nil }
 
+    #if DEBUG && targetEnvironment(simulator)
+    private static func showsDocumentPicker() -> Bool {
+        let roots = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }
+        return roots.contains { root in
+            var presented = root.presentedViewController
+            while let controller = presented {
+                if controller is UIDocumentPickerViewController { return true }
+                presented = controller.presentedViewController
+            }
+            return false
+        }
+    }
+    #endif
+
     private func withRemovalPresentation<Content: View>(_ content: Content) -> some View {
         let preparing = preparesRemovalExport
         return content
@@ -880,6 +901,18 @@ struct LibraryView: View {
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }
             }
+            #if DEBUG && targetEnvironment(simulator)
+            // Tells a UI test when its alert was raised behind the exporter.
+            .overlay(alignment: .bottomLeading) {
+                if removalTestAlerts > 0 {
+                    Text("Test alerts \(removalTestAlerts)")
+                        .font(.caption2)
+                        .opacity(0.05)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("removal.test.alerts.\(removalTestAlerts)")
+                }
+            }
+            #endif
             .alert("Remove from Library?", isPresented: Binding(
                 get: { removalConfirmation != nil },
                 set: { if !$0 { removalConfirmation = nil } }
@@ -943,8 +976,15 @@ struct LibraryView: View {
                 if test == "interrupted" { importError = "A test alert came up during the export." }
                 if test == "alertWhileShown" {
                     Task { @MainActor in
-                        try? await Task.sleep(for: .seconds(2))
+                        // A second after the exporter is on screen.
+                        var waits = 0
+                        while !Self.showsDocumentPicker(), waits < 100 {
+                            waits += 1
+                            try? await Task.sleep(for: .milliseconds(100))
+                        }
+                        try? await Task.sleep(for: .seconds(1))
                         importError = "A test alert came up over the export."
+                        removalTestAlerts += 1
                     }
                 }
                 #endif
@@ -955,8 +995,10 @@ struct LibraryView: View {
         }
     }
 
+    /// Not the whole export: an alert raised while the document is prepared
+    /// must show first, or it and the exporter wait for each other.
     private var showsRemovalPresentation: Bool {
-        showRemovalExporter || removalConfirmation != nil || removalExportError != nil
+        removalExporterOpened || removalConfirmation != nil || removalExportError != nil
     }
 
     /// SwiftUI drops an exporter asked for while another alert or sheet is
@@ -964,6 +1006,7 @@ struct LibraryView: View {
     /// Once up, the exporter stays up; alerts wait behind it.
     private func presentRemovalExporterIfReady() {
         guard removalDocument != nil, !showRemovalExporter, !showsOtherLibraryPresentation else { return }
+        removalExporterOpened = true
         showRemovalExporter = true
     }
 
@@ -972,6 +1015,7 @@ struct LibraryView: View {
         removalExportBookID = nil
         removalDocument = nil
         showRemovalExporter = false
+        removalExporterOpened = false
         switch result {
         case .success:
             if let bookID, let book = modelContext.book(withID: bookID) {

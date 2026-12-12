@@ -85,13 +85,22 @@ final class LibraryRemovalExportTests: XCTestCase {
     func testAnAlertOverTheShownExporterWaitsBehindIt() throws {
         app.launchEnvironment["ECHOLEAF_TEST_REMOVAL_EXPORT"] = "alertWhileShown"
         try launchLibrary()
-        for round in 1...2 {
+        for round in 1...3 {
             let picker = try beginExport()
-            // The test alert comes 2 s after the exporter is asked for.
-            Thread.sleep(forTimeInterval: 4)
+            // The app raises its test alert a second after the exporter shows.
+            let raised = app.descendants(matching: .any)["removal.test.alerts.\(round)"]
+            XCTAssertTrue(raised.waitForExistence(timeout: 15), "Round \(round): the test alert should be raised")
             XCTAssertTrue(picker.buttons["Cancel"].exists, "Round \(round): the exporter should stay up")
             XCTAssertFalse(app.alerts.firstMatch.exists)
-            picker.buttons["Cancel"].tap()
+            if round == 3 {
+                // Saved: the removal question comes first, the alert after it.
+                try save(in: picker)
+                let confirmation = app.alerts["Remove from Library?"]
+                XCTAssertTrue(confirmation.waitForExistence(timeout: 10), "The removal question should show after Save")
+                confirmation.buttons["Cancel"].tap()
+            } else {
+                picker.buttons["Cancel"].tap()
+            }
             let alert = app.alerts["Import failed"]
             XCTAssertTrue(alert.waitForExistence(timeout: 10), "Round \(round): the alert should show once the exporter closes")
             alert.buttons["OK"].tap()
