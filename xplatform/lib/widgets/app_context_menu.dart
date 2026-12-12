@@ -176,7 +176,6 @@ class _MenuButton extends StatelessWidget {
         container: true,
         button: true,
         label: label,
-        excludeSemantics: true,
         child: Material(
           key: const ValueKey<String>('app_context_menu_button'),
           color: colors.canvas.withValues(alpha: 0.88),
@@ -190,9 +189,11 @@ class _MenuButton extends StatelessWidget {
                   : Offset.zero;
               onPressed(anchor);
             },
-            child: Padding(
-              padding: const EdgeInsets.all(4),
-              child: Icon(Icons.more_horiz, size: 20, color: colors.ink),
+            child: ExcludeSemantics(
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(Icons.more_horiz, size: 20, color: colors.ink),
+              ),
             ),
           ),
         ),

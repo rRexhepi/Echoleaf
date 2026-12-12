@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_service.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
@@ -268,6 +269,36 @@ void main() {
       expect(find.text('Remove from library'), findsOneWidget);
       expect(find.byType(ReaderScreen), findsNothing);
     });
+
+    testWidgets(
+      'desktop card ⋯ button exposes SemanticsAction.tap and activates via assistive tech',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1100, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final h = await _harness(tester, books: [_book('a')]);
+        final semantics = tester.ensureSemantics();
+        try {
+          await tester.pumpWidget(_library(h));
+          await tester.pump();
+          final node = tester.getSemantics(
+            find.bySemanticsLabel('Actions for Book a'),
+          );
+          expect(
+            node.getSemanticsData().hasAction(SemanticsAction.tap),
+            isTrue,
+            reason: 'assistive tech needs SemanticsAction.tap on the ⋯ button',
+          );
+          tester.semantics.tap(
+            find.semantics.byLabel('Actions for Book a'),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Add Audiobook…'), findsOneWidget);
+          expect(find.text('Remove from library'), findsOneWidget);
+        } finally {
+          semantics.dispose();
+        }
+      },
+    );
 
     testWidgets('Add Audiobook… is hidden while an alignment is running', (
       tester,
