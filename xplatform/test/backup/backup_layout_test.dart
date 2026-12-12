@@ -11,12 +11,17 @@ import 'backup_test_support.dart';
 // FORMAT.md revision 3, section 9: limits from synthetic central
 // directories (declared sizes only, nothing is read).
 
-BackupZipEntry _entry(String name, int size, {int method = 8}) => BackupZipEntry(
+BackupZipEntry _entry(
+  String name,
+  int size, {
+  int method = 8,
+  int? compressedSize,
+}) => BackupZipEntry(
   name: name,
   method: method,
   flags: 0x800,
   crc32: 0,
-  compressedSize: size,
+  compressedSize: compressedSize ?? size,
   uncompressedSize: size,
   localHeaderOffset: 0,
   externalAttributes: 0,
@@ -96,6 +101,30 @@ void main() {
     expect(
       () => checkBackupLayout(_dir([_entry('files/k1/book.epub', 10, method: 0)]), keys),
       returnsNormally,
+    );
+  });
+
+  test('a Stored files/* entry with mismatched compressed and uncompressed sizes refuses the archive', () {
+    expect(
+      () => checkBackupLayout(
+        _dir([_entry('files/k1/book.epub', 100, method: 0, compressedSize: 10)]),
+        keys,
+      ),
+      _refused,
+    );
+  });
+
+  test('dataTotal overflowing signed 64-bit int refuses the archive', () {
+    const huge = 0x7000000000000000;
+    expect(
+      () => checkBackupLayout(
+        _dir([
+          _entry('library/k0/state.json', huge),
+          _entry('library/k1/state.json', huge),
+        ]),
+        keys,
+      ),
+      _refused,
     );
   });
 
