@@ -227,7 +227,10 @@ public final class LibraryBackupBuilder {
             }
         } catch {
             try? fileManager.removeItem(at: temporary)
-            if AudiobookFileError.isOutOfStorage(error) { throw LibraryBackupError.notEnoughSpace }
+            if AudiobookFileError.isOutOfStorage(error) {
+                let size = ((try? fileManager.attributesOfItem(atPath: staged.path))?[.size] as? NSNumber)?.int64Value ?? 0
+                throw LibraryBackupError.notEnoughSpace(needed: size)
+            }
             throw LibraryBackupError.destinationUnavailable
         }
     }

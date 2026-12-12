@@ -201,7 +201,7 @@ struct LibraryView: View {
             }
             .modifier(SettingsPresentation(isPresented: $showSettings))
             #if targetEnvironment(macCatalyst)
-            .libraryBackupFlow(backupModel, service: LibraryBackupService(modelContext: modelContext, alignment: alignment))
+            .libraryBackupFlow(backupModel, service: LibraryBackupService(modelContext: modelContext, alignment: alignment, audio: audio))
             .sheet(isPresented: $showHelp) {
                 EcholeafHelpView()
             }
@@ -293,7 +293,7 @@ struct LibraryView: View {
             commands.showSettings = presentSettings
             #if targetEnvironment(macCatalyst)
             commands.showHelp = { showHelp = true }
-            let backup = LibraryBackupService(modelContext: modelContext, alignment: alignment)
+            let backup = LibraryBackupService(modelContext: modelContext, alignment: alignment, audio: audio)
             if !backupModel.isBusy {
                 commands.backUpLibrary = { backupModel.startBackup(backup) }
                 commands.restoreLibrary = { backupModel.startRestore() }

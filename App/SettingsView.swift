@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftData
 import StoreKit
 import InkAndEchoCore
 import UIKit
@@ -125,9 +126,10 @@ struct SettingsView: View {
     @State private var backupModel = LibraryBackupModel()
     @Environment(\.modelContext) private var modelContext
     @Environment(AlignmentCoordinator.self) private var alignmentCoordinator: AlignmentCoordinator?
+    @Environment(AudioCoordinator.self) private var audioCoordinator: AudioCoordinator?
 
     private var backupService: LibraryBackupService {
-        LibraryBackupService(modelContext: modelContext, alignment: alignmentCoordinator)
+        LibraryBackupService(modelContext: modelContext, alignment: alignmentCoordinator, audio: audioCoordinator)
     }
 
     private var readAlongMode: Binding<ReadAlongMode> {

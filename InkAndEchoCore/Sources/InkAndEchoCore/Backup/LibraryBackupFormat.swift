@@ -75,7 +75,7 @@ public enum LibraryBackupError: LocalizedError, Equatable, Sendable {
     /// Not a zip, no manifest, bad JSON, a wrong `format`, or an unsafe archive.
     case notValid
     case newerVersion
-    case notEnoughSpace
+    case notEnoughSpace(needed: Int64)
     case destinationUnavailable
     /// A waiting entry for this book was written by a newer Echoleaf.
     case pendingFromNewerVersion
@@ -86,10 +86,11 @@ public enum LibraryBackupError: LocalizedError, Equatable, Sendable {
         switch self {
         case .notValid: "This is not a valid Echoleaf backup."
         case .newerVersion: "This backup was made by a newer Echoleaf. Update the app to restore it."
-        case .notEnoughSpace: "There isn’t enough free space for this backup. Free up some space, or back up library data only."
-        case .destinationUnavailable: "The backup couldn’t be saved there. Choose another place and try again."
+        case .notEnoughSpace(let needed):
+            "There is not enough free space for this. It needs about \(ByteCountFormatter.string(fromByteCount: max(1, needed), countStyle: .file))."
+        case .destinationUnavailable: "The backup could not be saved there. Choose another place and try again."
         case .libraryTooBig: "Books and audio are too big to save in one backup here. Back up library data only."
-        case .pendingFromNewerVersion: "a newer Echoleaf is already keeping this book’s data. Update the app to restore it"
+        case .pendingFromNewerVersion: "waiting entry from a newer version kept"
         }
     }
 }

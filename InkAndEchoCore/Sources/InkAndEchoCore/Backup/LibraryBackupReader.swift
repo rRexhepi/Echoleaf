@@ -150,7 +150,7 @@ public final class LibraryBackupReader {
             throw LibraryBackupSkipped(title: title, reason: Reason.filesDamaged)
         } catch {
             // Writing here failed, not the backup.
-            if AudiobookFileError.isOutOfStorage(error) { throw LibraryBackupError.notEnoughSpace }
+            if AudiobookFileError.isOutOfStorage(error) { throw LibraryBackupError.notEnoughSpace(needed: file.bytes) }
             throw LibraryBackupSkipped(title: title, reason: Reason.filesNotWritten)
         }
         guard digest == file.sha256 else {

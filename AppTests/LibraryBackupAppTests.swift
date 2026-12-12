@@ -189,7 +189,7 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(preview.placesDiffer, 0)
         let report = try await restoring.restore(preview, restoreSettings: true, placesChoice: .keepMine) { _ in }
         XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
-        XCTAssertEqual(report.waiting, 0)
+        XCTAssertEqual(report.waitingForFiles + report.waitingForAudio, 0)
         XCTAssertEqual(report.settings, true)
 
         XCTAssertEqual(Set(copy.annotations.map(\.kind)), [.note, .bookmark])
@@ -210,6 +210,8 @@ final class LibraryBackupAppTests: XCTestCase {
                                                 restoreSettings: false, placesChoice: .useBackup) { _ in }
         XCTAssertEqual(again.restored, 1)
         XCTAssertEqual(again.keptLocalSync, [copy.title])
+        XCTAssertTrue(again.lines.contains("\(copy.title): kept this device's sync"), "\(again.lines)")
+        XCTAssertTrue(again.lines.contains("Settings and themes not restored: you turned this off."), "\(again.lines)")
         XCTAssertEqual(again.settings, false)
         XCTAssertEqual(copy.annotations.count, 2)
     }
@@ -245,7 +247,7 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(preview.needFiles, 1)
         let report = try await restoring.restore(preview, restoreSettings: false, placesChoice: .keepMine) { _ in }
         XCTAssertEqual(report.restored, 0)
-        XCTAssertEqual(report.waiting, 1)
+        XCTAssertEqual(report.waitingForFiles, 1)
         XCTAssertEqual(pending.all().map(\.entry.stage), [.waitingForEbook])
 
         // Importing the book by the normal path applies the entry.
@@ -292,7 +294,10 @@ final class LibraryBackupAppTests: XCTestCase {
         let report = try await restoring.restore(try await restoring.preview(backup) { _ in },
                                                  restoreSettings: false, placesChoice: .keepMine) { _ in }
         XCTAssertEqual(report.restored, 1)
-        XCTAssertEqual(report.waiting, 1)
+        XCTAssertEqual(report.waitingForAudio, 1)
+        XCTAssertEqual(report.waitingForFiles, 0)
+        XCTAssertTrue(report.lines.contains("1 here waiting for their audio."), "\(report.lines)")
+        XCTAssertFalse(report.lines.contains { $0.contains("waiting for their files") })
         XCTAssertNil(copy.alignmentMapURL)
         let item = try XCTUnwrap(pending.waitingForAudio(bookID: copy.id.uuidString))
         XCTAssertEqual(item.entry.reason, "waiting for the matching audio")
@@ -328,7 +333,7 @@ final class LibraryBackupAppTests: XCTestCase {
         let restoring = service(context)
         let report = try await restoring.restore(try await restoring.preview(fixture("edge-cases.echoleaf-backup")) { _ in },
                                                  restoreSettings: true, placesChoice: .keepMine) { _ in }
-        XCTAssertEqual(report.waiting, 1, "Edge A waits for its book")
+        XCTAssertEqual(report.waitingForFiles, 1, "Edge A waits for its book")
         XCTAssertEqual(report.skipped.map(\.title), ["Edge B"])
         XCTAssertEqual(report.skipped.first?.reason, LibraryBackupReader.Reason.stateMissing)
         let state = try XCTUnwrap(pending.all().first).state()
@@ -342,11 +347,11 @@ final class LibraryBackupAppTests: XCTestCase {
         let preview = try await restoring.preview(fixture("data-only.echoleaf-backup")) { _ in }
         XCTAssertEqual(preview.summaryLines.first, "2 books in this backup.")
         let report = try await restoring.restore(preview, restoreSettings: true, placesChoice: .keepMine) { _ in }
-        XCTAssertEqual(report.waiting, 2)
+        XCTAssertEqual(report.waitingForFiles, 2)
         XCTAssertEqual(report.settings, true)
         XCTAssertEqual(settings.string(forKey: "inkandecho.reader.font"), "newYork")
         XCTAssertEqual(settings.string(forKey: "inkandecho.reader.twoPages"), "Auto")
-        XCTAssertTrue(report.lines.contains("2 books are waiting for their files."))
+        XCTAssertTrue(report.lines == ["Restored 0 books.", "2 waiting for their files.", "Settings and themes restored."], "\(report.lines)")
     }
 
     func testCancelledBackupLeavesNoFile() async throws {
@@ -406,7 +411,7 @@ final class LibraryBackupAppTests: XCTestCase {
                                                  restoreSettings: false, placesChoice: .keepMine) { _ in }
         XCTAssertEqual(report.restored, 1)
         XCTAssertNil(copy.resolvedAudiobookURL)
-        XCTAssertEqual(report.waiting, 1, report.lines.joined(separator: "\n"))
+        XCTAssertEqual(report.waitingForAudio, 1, report.lines.joined(separator: "\n"))
         XCTAssertNotNil(pending.waitingForAudio(bookID: copy.id.uuidString)?.syncData())
         XCTAssertTrue(report.skipped.contains { $0.reason == "its audiobook could not be restored" })
     }
@@ -479,6 +484,7 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
         XCTAssertNotNil(book.resolvedAlignmentMapURL)
         XCTAssertTrue(pending.all().isEmpty, "\(pending.all().map(\.entry))")
+        XCTAssertEqual(report.keptLocalSync, [], "the backup's own sync applies, not the older waiting one")
     }
 
     /// Finding 11: a refused file adds nothing to the library or the waiting list.
@@ -636,7 +642,7 @@ final class LibraryBackupAppTests: XCTestCase {
                                                  restoreSettings: false, placesChoice: .keepMine) { _ in }
         XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
         XCTAssertEqual(Set(copy.annotations.map(\.kind)), [.note, .bookmark])
-        XCTAssertTrue(report.skipped.contains { $0.title == copy.title && $0.reason.contains("newer Echoleaf") })
+        XCTAssertTrue(report.skipped.contains { $0.title == copy.title && $0.reason.contains("waiting entry from a newer version kept") })
     }
 
     // MARK: - Cross-platform: the Flutter writer's backups
@@ -661,7 +667,7 @@ final class LibraryBackupAppTests: XCTestCase {
             let book = try XCTUnwrap(try context.fetch(FetchDescriptor<Book>()).first, name)
             importedBooks.append((book, context))
             XCTAssertEqual(report.restored, 1, "\(name): \(report.lines)")
-            XCTAssertEqual(report.waiting, 0, "\(name): \(report.lines)")
+            XCTAssertEqual(report.waitingForFiles + report.waitingForAudio, 0, "\(name): \(report.lines)")
             XCTAssertEqual(report.skipped, [], name)
             XCTAssertEqual(report.settings, true, name)
             XCTAssertTrue(pending.all().isEmpty, name)
@@ -716,5 +722,46 @@ final class LibraryBackupAppTests: XCTestCase {
             XCTAssertEqual(exported.values, wantFile.values, name)
             XCTAssertEqual(exported.platform["flutter"], wantFile.platform["flutter"], name)
         }
+    }
+
+    // MARK: - r41-final
+
+    /// T1: with the switch off, settings.json is not read and the kept store
+    /// stays as it was.
+    func testSettingsOffLeavesTheKeptStoreUntouched() async throws {
+        let context = try library()
+        let settings = defaults()
+        let kept = #"{"platform":{"flutter":{"inkandecho.pageTurnMode":"curl"}},"values":{}}"#
+        settings.set(kept, forKey: LibraryBackup.keptSettingsKey)
+        let restoring = service(context, defaults: settings)
+        let report = try await restoring.restore(try await restoring.preview(fixture("data-only.echoleaf-backup")) { _ in },
+                                                 restoreSettings: false, placesChoice: .keepMine) { _ in }
+        XCTAssertEqual(report.settings, false)
+        XCTAssertEqual(settings.string(forKey: LibraryBackup.keptSettingsKey), kept)
+        XCTAssertNil(settings.object(forKey: "inkandecho.reader.font"))
+    }
+
+    /// Item 9: a restored playback rate reaches the player already loaded.
+    func testARestoredPlaybackRateReachesTheLoadedPlayer() async throws {
+        let context = try library()
+        let player = AudioCoordinator()
+        XCTAssertEqual(player.engine.rate, 1)
+        var restoring = service(context)
+        restoring.audio = player
+        _ = try await restoring.restore(try await restoring.preview(fixture("data-only.echoleaf-backup")) { _ in },
+                                        restoreSettings: true, placesChoice: .keepMine) { _ in }
+        XCTAssertEqual(player.engine.rate, 1.25)
+    }
+
+    /// Item 14: the backup summary's words (FORMAT.md section 13).
+    func testBackupSummaryUsesTheSharedStrings() {
+        let result = LibraryBackupService.BackupResult(
+            stagedURL: directory, fileName: "x", books: 2, notesNotBackedUp: 3,
+            skipped: [LibraryBackupSkipped(title: "T", reason: "its sync is too large for a backup")]
+        )
+        XCTAssertEqual(LibraryBackupModel.summary(of: result),
+                       ["Backed up 2 books.", "3 notes could not be backed up.", "T: its sync is too large for a backup"])
+        XCTAssertEqual(LibraryBackupError.notEnoughSpace(needed: 2_000_000_000).localizedDescription,
+                       "There is not enough free space for this. It needs about 2 GB.")
     }
 }
