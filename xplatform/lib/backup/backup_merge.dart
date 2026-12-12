@@ -46,12 +46,11 @@ class AnnotationIdMerge {
         continue;
       }
       final mine = merged[index];
-      final differs = mine.color != item.color ||
-          mine.kind != item.kind ||
-          (mine.note ?? '') != (item.note ?? '');
       final theirTime = item.updatedAt ?? item.createdAt;
       final myTime = mine.updatedAt ?? mine.createdAt;
-      if (differs && _millis(theirTime) > _millis(myTime)) {
+      // Strictly newer: take its colour, note and kind and its updatedAt,
+      // also when the three already agree (a later restore is idempotent).
+      if (_millis(theirTime) > _millis(myTime)) {
         merged[index] = Annotation(
           id: mine.id,
           segmentId: mine.segmentId,
@@ -97,12 +96,9 @@ class AnnotationIdMerge {
       final index = byId[item.id];
       if (index != null) {
         final mine = out[index];
-        final differs = mine.color != item.color ||
-            mine.kind != item.kind ||
-            (mine.note ?? '') != (item.note ?? '');
         final theirTime = item.updatedAt ?? item.createdAt;
         final myTime = mine.updatedAt ?? mine.createdAt;
-        if (differs && _millis(theirTime) > _millis(myTime)) {
+        if (_millis(theirTime) > _millis(myTime)) {
           out[index] = SharedAnnotation(
             id: mine.id,
             kind: item.kind,
