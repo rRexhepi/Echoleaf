@@ -21,7 +21,7 @@ abstract final class BackupSettingsKeys {
 
 /// How one canonical key is stored on Flutter.
 class _FlutterKey {
-  const _FlutterKey(this.raw, this.decode, this.encode);
+  const _FlutterKey(this.raw, this.decode, this.encode, [this.fallback]);
 
   /// The SharedPreferences key.
   final String raw;
@@ -32,6 +32,11 @@ class _FlutterKey {
   /// Canonical value to the raw value to store, null when this build cannot
   /// apply it (it is kept instead).
   final Object? Function(Object? canonical) encode;
+
+  /// The canonical value the app uses while the key is absent (its
+  /// default), null when the app has no fixed one (the reader text size
+  /// depends on the screen).
+  final Object? fallback;
 }
 
 Object? _oneOf(Object? value, Set<String> allowed) =>
@@ -73,21 +78,25 @@ final Map<String, _FlutterKey> _flutterKeys = {
     'inkandecho.theme',
     (raw) => _oneOf(raw, _appModes),
     (v) => _oneOf(v, _appModes),
+    'reading',
   ),
   'reader.theme': _FlutterKey(
     'inkandecho.reader.theme',
     (raw) => _oneOf(raw, _readerThemes),
     (v) => _oneOf(v, _readerThemes),
+    'paper',
   ),
   'reader.customColors': _FlutterKey(
     'inkandecho.reader.customColors',
     (raw) => raw is String && raw.isNotEmpty ? raw : null,
     (v) => _customColorsApply(v) ? v : null,
+    'F4EFE6:1F1A14',
   ),
   'reader.font': _FlutterKey(
     'inkandecho.reader.font',
     (raw) => _oneOf(raw, _flutterFonts),
     (v) => _oneOf(v, _flutterFonts),
+    'literata',
   ),
   'reader.size': _FlutterKey(
     'inkandecho.reader.size',
@@ -106,30 +115,35 @@ final Map<String, _FlutterKey> _flutterKeys = {
           ? n
           : null;
     },
+    1.5,
   ),
   'reader.margins': _FlutterKey(
     'inkandecho.reader.margins',
     (raw) => _oneOf(raw, _margins),
     (v) => _oneOf(v, _margins),
+    'normal',
   ),
   'reader.twoPages': _FlutterKey(
     'inkandecho.reader.twoPages',
     (raw) => _oneOf(raw, _twoPages),
     (v) => _oneOf(v, _twoPages),
+    'auto',
   ),
-  'reader.justify': _FlutterKey('inkandecho.reader.justify', _bool, _bool),
-  'reader.indent': _FlutterKey('inkandecho.reader.indent', _bool, _bool),
-  'reader.dropCap': _FlutterKey('inkandecho.reader.dropCap', _bool, _bool),
-  'reader.scroll': _FlutterKey('inkandecho.reader.scroll', _bool, _bool),
+  'reader.justify': _FlutterKey('inkandecho.reader.justify', _bool, _bool, false),
+  'reader.indent': _FlutterKey('inkandecho.reader.indent', _bool, _bool, true),
+  'reader.dropCap': _FlutterKey('inkandecho.reader.dropCap', _bool, _bool, false),
+  'reader.scroll': _FlutterKey('inkandecho.reader.scroll', _bool, _bool, false),
   'readAlong.mode': _FlutterKey(
     'inkandecho.readAlongMode',
     (raw) => _oneOf(raw, _readAlong),
     (v) => _oneOf(v, _readAlong),
+    'sentence',
   ),
   'alignment.choice': _FlutterKey(
     'inkandecho.alignmentChoice',
     (raw) => _oneOf(raw, _alignment),
     (v) => _oneOf(v, _alignment),
+    'normal',
   ),
   'playback.rate': _FlutterKey(
     'inkandecho.playbackRate',
@@ -138,11 +152,13 @@ final Map<String, _FlutterKey> _flutterKeys = {
       final n = _number(v);
       return n != null && n >= 0.5 && n <= 2.0 ? n : null;
     },
+    1,
   ),
   'annotations.defaultColor': _FlutterKey(
     'inkandecho.defaultHighlightColor',
     (raw) => _oneOf(raw, _highlightColors),
     (v) => _oneOf(v, _highlightColors),
+    'amber',
   ),
 };
 
@@ -244,6 +260,14 @@ Object? deviceCanonicalValue(Map<String, Object?> prefs, String canonicalKey) {
   return mapping.decode(prefs[mapping.raw]);
 }
 
+/// The value the device actually uses for [canonicalKey]: the stored one,
+/// else the app's default. Kept settings compare this, so saving every
+/// reader key at its unchanged value (as the reader settings sheet does)
+/// does not count as the person changing it.
+Object? deviceEffectiveValue(Map<String, Object?> prefs, String canonicalKey) =>
+    deviceCanonicalValue(prefs, canonicalKey) ??
+    _flutterKeys[canonicalKey]?.fallback;
+
 /// Plans a restore of settings.json [settings] onto [prefs] with the kept
 /// store [kept] (section 6, T2): known keys are applied (absent keys stay
 /// untouched), the rest go to the kept store with the device's own value at
@@ -281,7 +305,7 @@ SettingsRestorePlan planSettingsRestore({
         nextValues.remove(key);
         return;
       }
-      final device = deviceCanonicalValue(prefs, key);
+      final device = deviceEffectiveValue(prefs, key);
       nextValues[key] = {
         'value': value,
         'deviceValueAtRestore': ?device,
@@ -337,7 +361,7 @@ Map<String, Object?> buildSettingsExport({
       values[key] = value;
       return;
     }
-    final device = deviceCanonicalValue(prefs, key);
+    final device = deviceEffectiveValue(prefs, key);
     if (_jsonEqual(device, stored['deviceValueAtRestore'])) {
       values[key] = value;
     }

@@ -13,6 +13,7 @@ import 'backup_test_support.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/alignment/sync_backup.dart';
 import 'package:ink_and_echo/backup/backup_format.dart';
+import 'package:ink_and_echo/backup/backup_settings.dart';
 import 'package:ink_and_echo/backup/backup_merge.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 
@@ -189,6 +190,36 @@ void main() {
       expect(hasNoLocalPlace(_book()), isTrue);
       expect(hasNoLocalPlace(_book(global: 0, stamp: DateTime.utc(2026))), isTrue);
       expect(hasNoLocalPlace(_book(global: 0, audio: 3, stamp: DateTime.utc(2026))), isFalse);
+    });
+  });
+
+  group('finding 3: kept values compare effective device values', () {
+    test('a new device that later saves every reader key keeps the kept font', () {
+      final plan = planSettingsRestore(
+        settings: {
+          'values': {'reader.font': 'newYork', 'reader.lineSpacing': 1.33},
+        },
+        prefs: const {},
+        kept: KeptSettings(),
+      );
+      // The person changes only the text size; saveReaderSettings writes
+      // every reader key, font and line spacing included, at their values.
+      final after = {
+        ...plan.writes,
+        'inkandecho.reader.size': 22.0,
+        'inkandecho.reader.font': 'literata',
+        'inkandecho.reader.lineSpacing': 1.5,
+      };
+      final export = buildSettingsExport(prefs: after, kept: plan.kept);
+      final values = export['values'] as Map;
+      expect(values['reader.font'], 'newYork');
+      expect(values['reader.lineSpacing'], 1.33);
+
+      final changed = buildSettingsExport(
+        prefs: {...after, 'inkandecho.reader.font': 'atkinson'},
+        kept: plan.kept,
+      );
+      expect((changed['values'] as Map)['reader.font'], 'atkinson');
     });
   });
 }

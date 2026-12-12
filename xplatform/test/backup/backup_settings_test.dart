@@ -91,7 +91,10 @@ void main() {
       prefs: const {},
       kept: KeptSettings(),
     );
-    expect(plan.kept.values['reader.font'], {'value': 'newYork'});
+    expect(plan.kept.values['reader.font'], {
+      'value': 'newYork',
+      'deviceValueAtRestore': 'literata',
+    });
     final export = buildSettingsExport(prefs: plan.writes, kept: plan.kept);
     expect((export['values'] as Map)['reader.font'], 'newYork');
   });
