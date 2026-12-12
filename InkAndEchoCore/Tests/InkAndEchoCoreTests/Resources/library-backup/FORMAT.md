@@ -292,3 +292,8 @@ Nothing that exists only on this device is removed: no book, annotation, place, 
 - Sync waiting for audio: `waiting for the matching audio`
 - Restore end summary lines, in this order, only the ones that apply: `Restored {n} book(s).` then `{m} waiting for their files.` (books whose ebook is not here) then `{k} here waiting for their audio.` (books here whose sync waits) then `Settings and themes restored.` or `Settings and themes not restored: {reason}.` then `{j} notes could not be restored.` then one line per skipped book `{title}: {reason}`. A book here whose sync waits counts as restored and in the `waiting for their audio` line only, never in `waiting for their files`.
 - Backup end summary: `Backed up {n} book(s).` then `{j} notes could not be backed up.` when j is above zero.
+- Writer refuses a library past the format's own limits (more than 5,000 books, or the manifest, settings and state total past 256 MiB): `This library has too much data for one backup here. Back up fewer books.`
+- A book skipped in the backup summary: `{title}: {reason}` (same line shape as the restore summary). A single oversized sync file, cover or media file is left out with the reason `too large to include`, and the book itself is still backed up.
+- Settings line when the switch is off: no settings line. When `settings.json` cannot be read: `Settings and themes not restored: could not be read.`
+- A matched book whose waiting entry came from a newer version: restored (its notes and place merge), with the line `{title}: waiting entry from a newer version kept`.
+- Plural: `Restored 1 book.` and `Restored {n} books.`
