@@ -815,4 +815,131 @@ void main() {
       reason: 'restored backup place must not be overwritten by older waiting entry',
     );
   });
+
+  test('pending entry cover is applied when importing a book without a cover', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final bookA = a.store.books.single;
+    final dirA = await a.store.storage.bookDir(bookA.id);
+    final coverBytes = Uint8List.fromList([
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4,
+    ]);
+    final coverFileA = File('${dirA.path}/cover')..writeAsBytesSync(coverBytes);
+    await a.store.storage.save(
+      StoredBook(
+        id: bookA.id,
+        title: bookA.title,
+        author: bookA.author,
+        segments: bookA.segments,
+        coverPath: coverFileA.path,
+        audioPath: bookA.audioPath,
+        audioOriginalFileName: bookA.audioOriginalFileName,
+        alignmentPath: bookA.alignmentPath,
+        addedAt: bookA.addedAt,
+        currentSegmentIndex: bookA.currentSegmentIndex,
+        currentPageInChapter: bookA.currentPageInChapter,
+        currentWordIndex: bookA.currentWordIndex,
+        currentGlobalWordIndex: bookA.currentGlobalWordIndex,
+        totalWordCount: bookA.totalWordCount,
+        totalPageCount: bookA.totalPageCount,
+        currentAudioSeconds: bookA.currentAudioSeconds,
+        lastPlayedAt: bookA.lastPlayedAt,
+        lastOpenedAt: bookA.lastOpenedAt,
+        progressUpdatedAt: bookA.progressUpdatedAt,
+      ),
+    );
+    await a.store.load();
+
+    final out = File('${temp.path}/cover_pending.echoleaf-backup');
+    await a.store.writeLibraryBackup(out, withFiles: false, appVersion: '0.9.0');
+
+    final b = fresh('b');
+    await b.load();
+    final report = await b.restoreLibraryBackup(
+      await b.previewLibraryRestore(out),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    expect(report.waiting, 1);
+
+    final imported = (await b.importBook(a.epub, originalFileName: 'round.epub'))!;
+    expect(imported.coverPath, isNotNull);
+    expect(File(imported.coverPath!).existsSync(), isTrue);
+    expect(File(imported.coverPath!).readAsBytesSync(), coverBytes);
+  });
+
+  test('matched book without a cover gets the cover from the backup, existing cover stays', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final bookA = a.store.books.single;
+    final dirA = await a.store.storage.bookDir(bookA.id);
+    final backupCover = Uint8List.fromList([
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 9, 8, 7, 6,
+    ]);
+    final coverFileA = File('${dirA.path}/cover')..writeAsBytesSync(backupCover);
+    await a.store.storage.save(
+      StoredBook(
+        id: bookA.id,
+        title: bookA.title,
+        author: bookA.author,
+        segments: bookA.segments,
+        coverPath: coverFileA.path,
+        audioPath: bookA.audioPath,
+        audioOriginalFileName: bookA.audioOriginalFileName,
+        alignmentPath: bookA.alignmentPath,
+        addedAt: bookA.addedAt,
+        currentSegmentIndex: bookA.currentSegmentIndex,
+        currentPageInChapter: bookA.currentPageInChapter,
+        currentWordIndex: bookA.currentWordIndex,
+        currentGlobalWordIndex: bookA.currentGlobalWordIndex,
+        totalWordCount: bookA.totalWordCount,
+        totalPageCount: bookA.totalPageCount,
+        currentAudioSeconds: bookA.currentAudioSeconds,
+        lastPlayedAt: bookA.lastPlayedAt,
+        lastOpenedAt: bookA.lastOpenedAt,
+        progressUpdatedAt: bookA.progressUpdatedAt,
+      ),
+    );
+    await a.store.load();
+
+    final out = File('${temp.path}/cover_match.echoleaf-backup');
+    await a.store.writeLibraryBackup(out, withFiles: false, appVersion: '0.9.0');
+
+    // Library b has the same book with no cover.
+    final b = fresh('b');
+    await b.load();
+    final localB = (await b.importBook(a.epub, originalFileName: 'round.epub'))!;
+    expect(localB.coverPath, isNull);
+    await b.restoreLibraryBackup(
+      await b.previewLibraryRestore(out),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    final afterB = b.bookById(localB.id)!;
+    expect(afterB.coverPath, isNotNull);
+    expect(File(afterB.coverPath!).existsSync(), isTrue);
+    expect(File(afterB.coverPath!).readAsBytesSync(), backupCover);
+
+    // Library c already has its own cover: restoring keeps the local cover.
+    final c = fresh('c');
+    await c.load();
+    final localC = (await c.importBook(a.epub, originalFileName: 'round.epub'))!;
+    final dirC = await c.storage.bookDir(localC.id);
+    final localCover = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]);
+    final coverFileC = File('${dirC.path}/cover')..writeAsBytesSync(localCover);
+    await c.storage.save(
+      StoredBook(
+        id: localC.id,
+        title: localC.title,
+        author: localC.author,
+        segments: localC.segments,
+        coverPath: coverFileC.path,
+        addedAt: localC.addedAt,
+      ),
+    );
+    await c.load();
+    await c.restoreLibraryBackup(
+      await c.previewLibraryRestore(out),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    expect(File(c.bookById(localC.id)!.coverPath!).readAsBytesSync(), localCover);
+  });
 }

@@ -1574,6 +1574,40 @@ extension LibraryStoreBackup on LibraryStore {
     }
   }
 
+  Future<bool> _hasUsableCover(StoredBook book) async {
+    final path = book.coverPath;
+    return path != null && await File(path).exists();
+  }
+
+  /// Installs [source] as [book]'s cover when [book] has none (never replaces
+  /// an existing cover), verifying its image signature first.
+  Future<void> _installCoverIfMissing(StoredBook book, File source) async {
+    final current = latestBook(book);
+    if (await _hasUsableCover(current)) return;
+    try {
+      final bytes = await source.readAsBytes();
+      if (bytes.length > BackupFormat.maxCoverBytes ||
+          sniffCoverFormat(bytes) == null) {
+        return;
+      }
+      final dir = await storage.bookDir(current.id);
+      final incoming = File('${dir.path}/cover.incoming');
+      try {
+        await incoming.writeAsBytes(bytes, flush: true);
+        final dest = File('${dir.path}/cover');
+        await renameJsonFileWithRetry(() => incoming.rename(dest.path));
+        await _updateBook(
+          current,
+          (latest) => latest.copyWith(coverPath: dest.path),
+        );
+      } finally {
+        try {
+          if (await incoming.exists()) await incoming.delete();
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
   Future<void> _mergeBackupIntoBook(
     LibraryRestorePreview preview,
     StoredBook local,
@@ -1614,6 +1648,19 @@ extension LibraryStoreBackup on LibraryStore {
         decision,
         backupDurationSeconds: entry.audio?.durationSeconds,
       );
+    }
+    // Cover: fill in when the matched local book has none (never replaces one).
+    final coverName = entry.coverPath;
+    if (coverName != null && !await _hasUsableCover(latestBook(local))) {
+      final extracted = await _extractSmall(
+        preview,
+        coverName,
+        File('${staging.path}/${entry.key}.cover'),
+        BackupFormat.maxCoverBytes,
+      );
+      if (extracted != null) {
+        await _installCoverIfMissing(latestBook(local), extracted);
+      }
     }
     // Sync data: S1 to S3, only for the same text (P0).
     if (!entry.hasSync) return;
@@ -1866,6 +1913,10 @@ extension LibraryStoreBackup on LibraryStore {
         );
         if (decision.writes) {
           await _commitLibraryBackupPlace(latestBook(book), decision);
+        }
+        final pendingCover = record.coverFile;
+        if (pendingCover != null && await pendingCover.exists()) {
+          await _installCoverIfMissing(latestBook(book), pendingCover);
         }
         final sync = record.syncFile;
         if (sync != null && same) {

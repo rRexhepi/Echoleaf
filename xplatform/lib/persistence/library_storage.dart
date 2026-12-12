@@ -99,6 +99,7 @@ class StoredBook {
   }
 
   StoredBook copyWith({
+    String? coverPath,
     String? audioPath,
     String? alignmentPath,
     int? currentSegmentIndex,
@@ -121,7 +122,7 @@ class StoredBook {
         title: title,
         author: author,
         segments: segments,
-        coverPath: coverPath,
+        coverPath: coverPath ?? this.coverPath,
         audioPath: audioPath ?? this.audioPath,
         audioOriginalFileName: audioOriginalFileName,
         alignmentPath: alignmentPath ?? this.alignmentPath,
