@@ -78,14 +78,23 @@ class BackupSkip {
 }
 
 class BackupFingerprint {
-  const BackupFingerprint({required this.wordListSha256, this.ebookFileSha256});
+  const BackupFingerprint({
+    required this.wordListSha256,
+    this.ebookFileSha256,
+    this.ebookSourceSha256,
+  });
 
   final String wordListSha256;
   final String? ebookFileSha256;
 
+  /// The original file when the stored copy was converted (a Calibre PDF on
+  /// Flutter desktop), FORMAT.md section 4.
+  final String? ebookSourceSha256;
+
   Map<String, dynamic> toJson() => {
     'wordListSha256': wordListSha256,
-    if (ebookFileSha256 != null) 'ebookFileSha256': ebookFileSha256,
+    'ebookFileSha256': ?ebookFileSha256,
+    'ebookSourceSha256': ?ebookSourceSha256,
   };
 }
 

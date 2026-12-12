@@ -220,6 +220,7 @@ class LocalBookIdentity {
     required this.author,
     required this.addedAt,
     this.ebookFileSha256,
+    this.ebookSourceSha256,
     this.lastReadAt,
     required this.wordListSha256,
   });
@@ -229,6 +230,10 @@ class LocalBookIdentity {
   final String author;
   final DateTime addedAt;
   final String? ebookFileSha256;
+
+  /// The file the person picked when Calibre converted it (a PDF stored as
+  /// an EPUB on Flutter desktop): a second file hash for step 1.
+  final String? ebookSourceSha256;
 
   /// The latest saved position time or `lastOpenedAt`.
   final DateTime? lastReadAt;
@@ -258,39 +263,35 @@ List<BookMatch?> matchBackupBooks(
   List<({String title, String author, BackupFingerprint fingerprint})> backup,
   List<LocalBookIdentity> local,
 ) {
-  final step1 = <int, List<LocalBookIdentity>>{};
-  final matchedLocal = <String>{};
-  for (var i = 0; i < backup.length; i++) {
-    final hash = backup[i].fingerprint.ebookFileSha256;
-    if (hash == null) continue;
-    final hits = [
-      for (final book in local)
-        if (book.ebookFileSha256 != null && book.ebookFileSha256 == hash) book,
-    ];
-    if (hits.isNotEmpty) {
-      step1[i] = hits;
-      matchedLocal.addAll(hits.map((b) => b.id));
-    }
-  }
   final wordLists = <String, String>{};
   String wordsOf(LocalBookIdentity book) =>
       wordLists.putIfAbsent(book.id, book.wordListSha256);
 
   final out = <BookMatch?>[];
-  for (var i = 0; i < backup.length; i++) {
-    final entry = backup[i];
-    var candidates = step1[i];
-    if (candidates == null) {
-      final title = normalizeForMatch(entry.title);
-      final author = normalizeForMatch(entry.author);
-      candidates = [
-        for (final book in local)
-          if (!matchedLocal.contains(book.id) &&
-              normalizeForMatch(book.title) == title &&
-              normalizeForMatch(book.author) == author &&
-              wordsOf(book) == entry.fingerprint.wordListSha256)
-            book,
-      ];
+  for (final entry in backup) {
+    // Step 1: file hashes, the stored copy's and (Calibre) the source's.
+    final backupHashes = {
+      ?entry.fingerprint.ebookFileSha256,
+      ?entry.fingerprint.ebookSourceSha256,
+    };
+    final candidates = <LocalBookIdentity>[
+      for (final book in local)
+        if ({?book.ebookFileSha256, ?book.ebookSourceSha256}
+            .any(backupHashes.contains))
+          book,
+    ];
+    // Steps 2 and 4: every other local book with the same normalized title
+    // and author and the same word list, even one another backup book
+    // matched already (rule 5 lets both merge into it).
+    final title = normalizeForMatch(entry.title);
+    final author = normalizeForMatch(entry.author);
+    for (final book in local) {
+      if (candidates.contains(book)) continue;
+      if (normalizeForMatch(book.title) == title &&
+          normalizeForMatch(book.author) == author &&
+          wordsOf(book) == entry.fingerprint.wordListSha256) {
+        candidates.add(book);
+      }
     }
     if (candidates.isEmpty) {
       out.add(null);
