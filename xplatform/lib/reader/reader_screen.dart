@@ -9,7 +9,11 @@ import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/foundation.dart'
     show ValueListenable, listEquals, visibleForTesting;
 import 'package:flutter/gestures.dart'
-    show PointerScrollEvent, kPrimaryMouseButton, kSecondaryMouseButton;
+    show
+        EagerGestureRecognizer,
+        PointerScrollEvent,
+        kPrimaryMouseButton,
+        kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show RenderObjectWithLayoutCallbackMixin, RenderProxyBox;

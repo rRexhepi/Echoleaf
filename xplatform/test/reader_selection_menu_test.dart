@@ -14,6 +14,7 @@ typedef _Selection = ({String type, int start, int end, String quote});
 Future<List<_Selection>> _pumpRow(
   WidgetTester tester, {
   Set<Object>? holds,
+  bool indent = false,
 }) async {
   final selections = <_Selection>[];
   await tester.pumpWidget(
@@ -26,19 +27,29 @@ Future<List<_Selection>> _pumpRow(
             padding: const EdgeInsets.all(24),
             child: SizedBox(
               width: 600,
-              child: ReaderParagraphRowTestHarness(
-                text: _text,
-                wordCount: 8,
-                onSelectionActiveChanged: (token, active) => active
-                    ? holds?.add(token)
-                    : holds?.remove(token),
-                onSelectionAction: (type, start, end, quote, color) =>
-                    selections.add((
-                      type: type,
-                      start: start,
-                      end: end,
-                      quote: quote,
-                    )),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ReaderParagraphRowTestHarness(
+                    text: _text,
+                    wordCount: 8,
+                    indent: indent,
+                    onSelectionActiveChanged: (token, active) => active
+                        ? holds?.add(token)
+                        : holds?.remove(token),
+                    onSelectionAction: (type, start, end, quote, color) =>
+                        selections.add((
+                          type: type,
+                          start: start,
+                          end: end,
+                          quote: quote,
+                        )),
+                  ),
+                  // Somewhere for Tab to go, below the range menu.
+                  const SizedBox(height: 300),
+                  TextButton(onPressed: () {}, child: const Text('Next')),
+                ],
               ),
             ),
           ),
@@ -50,10 +61,17 @@ Future<List<_Selection>> _pumpRow(
   return selections;
 }
 
+/// A point on the page outside every paragraph and menu.
+const _blank = Offset(700, 560);
+
 /// Drags the mouse from the first word's middle to [toFraction] of the
 /// line's width.
-Future<TestGesture> _dragSelect(WidgetTester tester, double toFraction) async {
-  final rect = tester.getRect(find.byType(SelectableText).first);
+Future<TestGesture> _dragSelect(
+  WidgetTester tester,
+  double toFraction, {
+  int row = 0,
+}) async {
+  final rect = tester.getRect(find.byType(SelectableText).at(row));
   final mouse = await tester.startGesture(
     Offset(rect.left + 4, rect.top + 8),
     kind: PointerDeviceKind.mouse,
@@ -301,4 +319,177 @@ void main() {
       expect(actions.first, isEmpty);
     }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
   }
+
+  // Round 2 review: every way the field loses focus must clear the painted
+  // selection, or a right-click on what still looks selected opens the
+  // paragraph menu and clears it (the Windows failure by its commonest route).
+  group('a selection the paragraph no longer holds is not painted', () {
+    Future<void> expectCleared(WidgetTester tester, Set<Object> holds) async {
+      expect(_selection(tester).isCollapsed, isTrue);
+      expect(holds, isEmpty);
+      // A cleared selection is no selection: the paragraph menu opens.
+      await _rightClick(tester, _insideSelection(tester));
+      expect(_paragraphMenuShows(), isTrue);
+    }
+
+    testWidgets(
+      'after a click on blank space',
+      (tester) async {
+        final holds = <Object>{};
+        await _pumpRow(tester, holds: holds);
+        await _dragSelect(tester, 0.3);
+        expect(_rangeMenuShows(), isTrue);
+        await tester.tapAt(_blank, kind: PointerDeviceKind.mouse);
+        await tester.pumpAndSettle();
+        expect(find.text('Add Note…'), findsNothing);
+        await expectCleared(tester, holds);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    );
+
+    testWidgets(
+      'after Esc and then a click on blank space',
+      (tester) async {
+        final holds = <Object>{};
+        await _pumpRow(tester, holds: holds);
+        await _dragSelect(tester, 0.3);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(_selection(tester).isCollapsed, isFalse);
+        await tester.tapAt(_blank, kind: PointerDeviceKind.mouse);
+        await tester.pumpAndSettle();
+        await expectCleared(tester, holds);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    );
+
+    testWidgets(
+      'after Tab moves focus on',
+      (tester) async {
+        final holds = <Object>{};
+        await _pumpRow(tester, holds: holds);
+        await _dragSelect(tester, 0.3);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(
+          FocusManager.instance.primaryFocus?.context?.widget,
+          isNot(isA<EditableText>()),
+        );
+        await expectCleared(tester, holds);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    );
+
+    testWidgets(
+      'a second Esc drops the kept selection',
+      (tester) async {
+        final holds = <Object>{};
+        await _pumpRow(tester, holds: holds);
+        await _dragSelect(tester, 0.3);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(holds, hasLength(1));
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.text('Add Note…'), findsNothing);
+        await expectCleared(tester, holds);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    );
+
+    testWidgets(
+      'only the paragraph selected last stays painted',
+      (tester) async {
+        await _pumpTwoRows(tester);
+        await _dragSelect(tester, 0.3);
+        expect(_rangeMenuShows(), isTrue);
+        await _dragSelect(tester, 0.3, row: 1);
+        expect(_rangeMenuShows(), isTrue);
+        expect(_selection(tester, 0).isCollapsed, isTrue);
+        expect(_selection(tester, 1).isCollapsed, isFalse);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    );
+  });
+
+  testWidgets('a switch to another app keeps the kept selection', (
+    tester,
+  ) async {
+    await _pumpRow(tester);
+    await _dragSelect(tester, 0.3);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    final kept = _selection(tester);
+    for (final state in [
+      AppLifecycleState.resumed,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+      await tester.pumpAndSettle();
+      expect(_selection(tester), kept);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  testWidgets('right-click while the range menu is open keeps the menu as it '
+      'is', (tester) async {
+    await _pumpRow(tester);
+    await _dragSelect(tester, 0.3);
+    await tester.tap(find.text('Highlight'));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Highlight Sage'), findsOneWidget);
+
+    await _rightClick(tester, _insideSelection(tester));
+    // The same card: its open Highlight swatches did not collapse.
+    expect(find.bySemanticsLabel('Highlight Sage'), findsOneWidget);
+    expect(_rangeMenuShows(), isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  testWidgets(
+    'Ctrl+C copies the source words, as the menu\'s Copy does',
+    (tester) async {
+      final copied = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied.add((call.arguments as Map)['text'] as String);
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      // The first-line indent is display text only.
+      await _pumpRow(tester, indent: true);
+      await _dragSelect(tester, 0.3);
+      await tester.tap(find.text('Copy'));
+      await tester.pumpAndSettle();
+      expect(copied.single, startsWith('Every'));
+
+      await _dragSelect(tester, 0.3);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(copied, hasLength(2));
+      expect(copied.last, copied.first);
+
+      // Ctrl+X on read-only text copies nothing, as before.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyX);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(copied, hasLength(2));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
 }
