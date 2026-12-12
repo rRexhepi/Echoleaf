@@ -1433,6 +1433,15 @@ extension LibraryStoreBackup on LibraryStore {
       _lastError = null;
       return (book: null, reason: reason);
     }
+    // A book Calibre converted on the other device keeps the hash of the
+    // file picked there, so that file still matches this book here.
+    final sourceSha = entry.fingerprint.ebookSourceSha256;
+    if (sourceSha != null) {
+      try {
+        final dir = await storage.bookDir(imported.id);
+        await File('${dir.path}/$ebookSourceSidecar').writeAsString(sourceSha);
+      } catch (_) {}
+    }
     String? coverPath = imported.coverPath;
     final coverName = entry.coverPath;
     if (coverName != null) {

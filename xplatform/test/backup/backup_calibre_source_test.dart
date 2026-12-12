@@ -108,4 +108,22 @@ void main() {
     expect(preview.books.single.match!.sameWordList, isFalse);
     expect(jsonEncode(manifest.books.single.fingerprint.toJson()), contains('ebookSourceSha256'));
   });
+
+  test('a restored converted book keeps its source hash beside it', () async {
+    final a = backupTestStore(Directory('${temp.path}/a')..createSync(), ebookConvert: converter.path);
+    addTearDown(a.dispose);
+    await a.load();
+    await a.importBook(pdf, originalFileName: 'book.pdf');
+    final out = File('${temp.path}/files.echoleaf-backup');
+    await a.writeLibraryBackup(out, withFiles: true, appVersion: '0.9.0');
+
+    final b = backupTestStore(Directory('${temp.path}/b')..createSync());
+    addTearDown(b.dispose);
+    await b.load();
+    final preview = await b.previewLibraryRestore(out);
+    await b.restoreLibraryBackup(preview, placesChoice: PlacesChoice.keepMine);
+    final book = b.books.single;
+    final sidecar = File('${temp.path}/b/Books/${book.id}/ebook-source.sha256');
+    expect(sidecar.readAsStringSync().trim(), _sha(pdf.readAsBytesSync()));
+  });
 }
