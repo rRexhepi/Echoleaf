@@ -1,8 +1,13 @@
 import XCTest
 
-/// The export a book's removal offers first. Every way out of the file
-/// exporter must leave the library usable: the book still there unless the
-/// user removed it, and a second removal able to export again.
+/// The export a book's removal offers first. Pinned here: the library is
+/// hidden from touch and assistive tech while the export is prepared; an
+/// alert that comes up meanwhile only delays the exporter; and every way out
+/// of the exporter (Cancel, a swipe down, Save then Cancel, Cancel after
+/// leaving the app and coming back) leaves the book in place, no alert or
+/// progress behind, and the library usable, so a second removal exports
+/// again and Remove then deletes the book. Not run here: a failed export
+/// (an error alert) and the Mac's save panel.
 @MainActor
 final class LibraryRemovalExportTests: XCTestCase {
     private let app = XCUIApplication()
@@ -30,12 +35,16 @@ final class LibraryRemovalExportTests: XCTestCase {
         try removeAfterAnotherExport()
     }
 
+    // The hosted Mac Catalyst run builds this target too, and
+    // XCUIDevice.press is not available there.
     #if !targetEnvironment(macCatalyst)
     func testLeavingTheAppWithTheExportOpenKeepsItUntilCancelled() throws {
         try launchLibrary()
         let picker = try beginExport()
         XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        let left = NSPredicate { _, _ in self.app.state != .runningForeground }
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: left, object: nil)], timeout: 10),
+                       .completed, "The app should leave the foreground")
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
         XCTAssertTrue(picker.buttons["Cancel"].waitForExistence(timeout: 10), "The exporter should still show")
@@ -44,6 +53,33 @@ final class LibraryRemovalExportTests: XCTestCase {
         try removeAfterAnotherExport()
     }
     #endif
+
+    func testTheLibraryIsHiddenWhileTheExportIsPrepared() throws {
+        app.launchEnvironment["ECHOLEAF_TEST_REMOVAL_EXPORT"] = "slow"
+        try launchLibrary()
+        openRemoval().buttons["Export Backup First"].tap()
+        XCTAssertTrue(app.staticTexts["Preparing export…"].waitForExistence(timeout: 5))
+        // Hidden from VoiceOver and Full Keyboard Access too, not only from
+        // touch: they could otherwise run Remove from Library meanwhile.
+        XCTAssertFalse(card.exists, "The book should be out of the accessibility tree while the export is prepared")
+        let settings = app.buttons["library.settings"]
+        XCTAssertFalse(settings.exists && settings.isEnabled, "The toolbar should not take actions meanwhile")
+        let picker = try waitForExporter()
+        picker.buttons["Cancel"].tap()
+        try expectUsableLibrary(bookKept: true)
+    }
+
+    func testAnAlertDuringPreparationOnlyDelaysTheExporter() throws {
+        app.launchEnvironment["ECHOLEAF_TEST_REMOVAL_EXPORT"] = "interrupted"
+        try launchLibrary()
+        openRemoval().buttons["Export Backup First"].tap()
+        let alert = app.alerts["Import failed"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 15))
+        alert.buttons["OK"].tap()
+        let picker = try waitForExporter()
+        picker.buttons["Cancel"].tap()
+        try expectUsableLibrary(bookKept: true)
+    }
 
     func testCompletingTheExportOffersRemovalAndKeepsTheBookOnCancel() throws {
         try launchLibrary()
@@ -98,8 +134,15 @@ final class LibraryRemovalExportTests: XCTestCase {
         let export = confirmation.buttons["Export Backup First"]
         XCTAssertTrue(export.exists, "A synced book should offer its sync backup")
         export.tap()
-        let cancel = app.buttons["Cancel"]
-        XCTAssertTrue(cancel.waitForExistence(timeout: 15), "The exporter should show")
+        return try waitForExporter()
+    }
+
+    /// The removal alert has a Cancel of its own: only once it is gone is a
+    /// Cancel the exporter's.
+    private func waitForExporter() throws -> XCUIElement {
+        XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout: 10), "No alert should cover the exporter: \(app.alerts.firstMatch.label)")
+        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 15), "The exporter should show")
+        XCTAssertFalse(app.alerts.firstMatch.exists)
         return app
     }
 
