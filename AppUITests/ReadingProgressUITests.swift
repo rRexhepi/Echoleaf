@@ -84,7 +84,7 @@ final class ReadingProgressUITests: XCTestCase {
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Every afternoon")).firstMatch
         XCTAssertTrue(paragraph.waitForExistence(timeout: 5))
         let frame = paragraph.frame
-        XCTAssertTrue(app.frame.contains(frame) && frame.minY >= bookmark.frame.maxY + 3,
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(frame) && frame.minY >= bookmark.frame.maxY + 3,
                       "The paragraph should be on screen below the title bar, at \(frame)")
         let add = paragraphMenuAction("Bookmark", in: paragraph, x: 0.25)
         XCTAssertTrue(add.waitForExistence(timeout: 5))
@@ -108,7 +108,7 @@ final class ReadingProgressUITests: XCTestCase {
             _ = readingPage.textViews.firstMatch.waitForExistence(timeout: 3)
             let text = readingPage.textViews.allElementsBoundByIndex.first { paragraph in
                 let frame = paragraph.frame
-                return !frame.isEmpty && app.frame.contains(frame)
+                return !frame.isEmpty && app.windows.firstMatch.frame.contains(frame)
             }
             let cover = readingPage.images["Cover of \(b)"]
             if let text {
@@ -161,7 +161,7 @@ final class ReadingProgressUITests: XCTestCase {
             func markerIsBelowBar() -> Bool {
                 guard marker.exists else { return false }
                 let frame = marker.frame
-                return !frame.isEmpty && app.frame.contains(frame) && frame.minY >= barBottom
+                return !frame.isEmpty && app.windows.firstMatch.frame.contains(frame) && frame.minY >= barBottom
             }
             for _ in 0..<5 {
                 if !markerIsBelowBar(), bookmark.label == "Bookmark this page" { break }
