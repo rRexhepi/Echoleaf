@@ -236,4 +236,48 @@ struct LibraryBackupRevision3Tests {
         #expect(store.waitingForEbook(wordListSha256: String(repeating: "f", count: 64),
                                       ebookFileSha256: String(repeating: "3", count: 64)).count == 1)
     }
+
+    // MARK: - Final recheck (section 8 and 9 wording)
+
+    @Test func aBookWithNotesOverTheLimitIsLeftOutAndTheRestWritten() throws {
+        let directory = try LibraryBackupFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var caps = LibraryBackupBuilder.Caps()
+        caps.state = 10
+        let builder = try LibraryBackupBuilder(stagingURL: directory.appendingPathComponent("s.zip"), contents: .data, caps: caps)
+        var big = try source(key: "big", in: directory)
+        big.state = LibraryBackupState(place: .init(wordIndex: 1, audioSeconds: nil, percent: 1, updatedAt: .now))
+        #expect(throws: LibraryBackupSkipped(title: "Book big", reason: "too large to include")) { try builder.add(big) }
+        let reader = try LibraryBackupReader(url: builder.finish(settings: nil, createdAt: .now, platform: "ios", appVersion: "1"))
+        #expect(reader.manifest.books.isEmpty, "the oversized book is not in the backup")
+    }
+
+    @Test func anEbookOverItsLimitWritesNoFilesForThatBook() throws {
+        let directory = try LibraryBackupFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var caps = LibraryBackupBuilder.Caps()
+        caps.ebook = 10
+        let builder = try LibraryBackupBuilder(stagingURL: directory.appendingPathComponent("e.zip"), contents: .dataAndFiles, caps: caps)
+        #expect(try builder.add(source(key: "one", in: directory)) == ["too large to include"])
+        let reader = try LibraryBackupReader(url: builder.finish(settings: nil, createdAt: .now, platform: "ios", appVersion: "1"))
+        let book = try #require(reader.manifest.books.first)
+        #expect(book.files == nil, "neither the ebook nor the audio is written")
+        #expect(book.audio != nil, "the audio's details stay for matching")
+    }
+
+    @Test func onEqualBackupDatesTheIncomingPlacesChoiceWins() throws {
+        let directory = try LibraryBackupFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingBackupStore(root: directory)
+        var entry = PendingBackupEntry(
+            receivedAt: .now, backupCreatedAt: Date(timeIntervalSince1970: 1_800_000_000), stage: .waitingForEbook,
+            bookId: nil, title: "T", fingerprint: .init(wordListSha256: ZipBytes.hashA, ebookFileSha256: nil),
+            placesChoice: .keepMine, reason: nil
+        )
+        try store.save(entry, state: nil, syncData: nil, cover: nil)
+        entry.placesChoice = .useBackup
+        #expect(try store.save(entry, state: nil, syncData: nil, cover: nil).entry.placesChoice == .useBackup)
+        entry.placesChoice = .keepMine
+        #expect(try store.save(entry, state: nil, syncData: nil, cover: nil).entry.placesChoice == .keepMine)
+    }
 }
