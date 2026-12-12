@@ -226,6 +226,10 @@ class LibraryStorage {
     return root;
   }
 
+  /// The app's data folder that holds `Books/` (library backup waiting
+  /// entries live beside it, in `PendingBackup/`).
+  Future<Directory> appDataDirectory() async => (await _ensureRoot()).parent;
+
   Future<Directory> bookDir(String id) async {
     final root = await _ensureRoot();
     final dir = Directory('${root.path}/$id');

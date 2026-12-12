@@ -35,6 +35,9 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
   archive: ^4.0.9
+  # Library backups convert a cover that is neither JPEG nor PNG to JPEG.
+  # Already in the app through media_kit.
+  image: ^4.8.0
   xml: ^6.6.1
   file_picker: ^10.2.4
   just_audio: ^0.10.5

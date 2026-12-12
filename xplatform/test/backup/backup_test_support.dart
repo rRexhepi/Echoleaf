@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
+import 'package:ink_and_echo/backup/backup_format.dart';
+import 'package:ink_and_echo/backup/backup_zip_writer.dart';
 import 'package:ink_and_echo/alignment/alignment_service.dart';
 import 'package:ink_and_echo/alignment/transcript_cache.dart';
 import 'package:ink_and_echo/formats/audio_format_probe.dart';
@@ -87,4 +89,68 @@ List<int> tinyEpub(String title, List<(String, String)> chapters) {
     );
   }
   return ZipEncoder().encodeBytes(archive);
+}
+
+/// A book for [writeTestArchive].
+class TestArchiveBook {
+  const TestArchiveBook({
+    required this.key,
+    required this.title,
+    required this.author,
+    required this.wordListSha256,
+    required this.state,
+    this.ebookFileSha256,
+  });
+
+  final String key;
+  final String title;
+  final String author;
+  final String wordListSha256;
+  final String? ebookFileSha256;
+  final BackupBookState state;
+}
+
+/// Writes a small data-only backup with [books] (and [settings]).
+Future<File> writeTestArchive(
+  File file, {
+  required List<TestArchiveBook> books,
+  Map<String, Object?>? settings,
+  DateTime? createdAt,
+}) async {
+  final writer = await BackupZipWriter.create(file);
+  if (settings != null) {
+    await writer.addBytes('settings.json', utf8.encode(jsonEncode(settings)));
+  }
+  for (final book in books) {
+    await writer.addBytes(
+      BackupFormat.statePath(book.key),
+      utf8.encode(jsonEncode(book.state.toJson())),
+    );
+  }
+  final manifest = {
+    'format': BackupFormat.formatName,
+    'formatVersion': 1,
+    'createdAt': formatBackupDate(createdAt ?? DateTime.utc(2026, 12, 12, 10)),
+    'app': {'platform': 'ios', 'version': '0.9.0'},
+    'contents': 'data',
+    'settingsIncluded': settings != null,
+    'sizes': {'dataBytes': 0, 'filesBytes': 0},
+    'books': [
+      for (final book in books)
+        {
+          'key': book.key,
+          'title': book.title,
+          'author': book.author,
+          'fingerprint': {
+            'wordListSha256': book.wordListSha256,
+            'ebookFileSha256': ?book.ebookFileSha256,
+          },
+          'ebook': {'extension': 'epub'},
+          'hasSync': false,
+        },
+    ],
+  };
+  await writer.addBytes('manifest.json', utf8.encode(jsonEncode(manifest)));
+  await writer.finish();
+  return file;
 }

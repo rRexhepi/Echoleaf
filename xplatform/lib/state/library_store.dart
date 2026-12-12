@@ -15,6 +15,15 @@ import '../alignment/transcription_task_handler.dart';
 import '../annotations/annotation_exchange.dart';
 import '../annotations/annotation_store.dart';
 import '../audio/audio_duration.dart';
+import '../backup/backup_cover.dart';
+import '../backup/backup_errors.dart';
+import '../backup/backup_format.dart';
+import '../backup/backup_merge.dart';
+import '../backup/backup_worker.dart';
+import '../backup/backup_zip_reader.dart';
+import '../backup/backup_zip_writer.dart';
+import '../backup/free_space.dart';
+import '../backup/pending_backup_store.dart';
 import '../formats/audio_format_probe.dart';
 import '../formats/supported_formats.dart';
 import '../import/ebook_importer.dart';
@@ -31,6 +40,8 @@ import '../whisper/whisper_config.dart';
 import 'backup_place.dart';
 
 export 'backup_place.dart';
+
+part 'library_store_backup.dart';
 
 /// Terminal outcome categories for an alignment job.
 enum AlignmentOutcomeKind { completed, completedEmpty, failed, cancelled }
@@ -425,6 +436,12 @@ class LibraryStore extends ChangeNotifier {
   int _alignmentRevision = 0;
   String? _lastError;
   AlignmentChoice _alignmentChoice;
+  final StreamController<String> _backupNotices =
+      StreamController<String>.broadcast();
+
+  /// "Restored from your library backup: <title>" whenever an import picks
+  /// up a waiting library backup entry (brief 41).
+  Stream<String> get backupNotices => _backupNotices.stream;
 
   LibraryStore({
     LibraryStorage? storage,
@@ -851,7 +868,8 @@ class LibraryStore extends ChangeNotifier {
       await storage.save(book);
       _books.insert(0, book);
       _catalogRevision++;
-      return book;
+      // A library backup may hold this book's notes, place and sync.
+      return await _applyPendingBackupAfterImport(book);
     } on FileSystemException catch (e) {
       _lastError = 'Could not save this book to your library (${e.message}).';
       return null;
@@ -907,13 +925,14 @@ class LibraryStore extends ChangeNotifier {
     final incoming = File('${dir.path}/audiobook.incoming');
     try {
       await audio.copy(incoming.path);
-      return await _commitStagedAudio(
+      final attached = await _commitStagedAudio(
         current: current,
         dir: dir,
         incomingAudio: incoming,
         destAudio: dest,
         originalFileName: effectiveName,
       );
+      return await _applyPendingBackupAfterAttach(attached);
     } finally {
       if (await incoming.exists()) {
         try {
@@ -940,7 +959,9 @@ class LibraryStore extends ChangeNotifier {
     if (parts.length == 1) return attachAudio(book, parts.single);
     return _withAudioOperation(
       book,
-      (current) => _attachAudioParts(current, parts),
+      (current) async => _applyPendingBackupAfterAttach(
+        await _attachAudioParts(current, parts),
+      ),
     );
   }
 
@@ -1041,12 +1062,15 @@ class LibraryStore extends ChangeNotifier {
     required File incomingAudio,
     required File destAudio,
     File? incomingChapters,
+    File? incomingAudioSource,
     String? originalFileName,
   }) async {
     Directory? retired;
     var installedAudio = false;
     var installedChapters = false;
+    var installedAudioSource = false;
     final chaptersDest = File('${dir.path}/chapters.json');
+    final audioSourceDest = File('${dir.path}/audio-source.json');
     final StoredBook updated;
     try {
       retired = await _retireForAudioCommit(dir, destAudio: destAudio);
@@ -1055,6 +1079,10 @@ class LibraryStore extends ChangeNotifier {
       if (incomingChapters != null) {
         await incomingChapters.rename(chaptersDest.path);
         installedChapters = true;
+      }
+      if (incomingAudioSource != null) {
+        await incomingAudioSource.rename(audioSourceDest.path);
+        installedAudioSource = true;
       }
       updated = await _updateBook(
         current,
@@ -1066,6 +1094,13 @@ class LibraryStore extends ChangeNotifier {
         alignmentChanged: true,
       );
     } catch (_) {
+      if (installedAudioSource &&
+          FileSystemEntity.typeSync(audioSourceDest.path, followLinks: false) ==
+              FileSystemEntityType.file) {
+        try {
+          await audioSourceDest.delete();
+        } catch (_) {}
+      }
       if (installedChapters &&
           FileSystemEntity.typeSync(chaptersDest.path, followLinks: false) ==
               FileSystemEntityType.file) {
@@ -1138,7 +1173,12 @@ class LibraryStore extends ChangeNotifier {
     required File destAudio,
   }) async {
     final destName = destAudio.uri.pathSegments.last;
-    final candidates = <String>['chapters.json', 'alignment.json', destName];
+    final candidates = <String>[
+      'chapters.json',
+      'alignment.json',
+      'audio-source.json',
+      destName,
+    ];
     final existing = <String>[
       for (final name in candidates)
         if (FileSystemEntity.typeSync('${dir.path}/$name', followLinks: false) ==
@@ -2756,6 +2796,7 @@ class LibraryStore extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     unawaited(_alignmentOutcomesController.close());
+    unawaited(_backupNotices.close());
     super.dispose();
   }
 }
