@@ -179,7 +179,13 @@ class _PreparedBook {
   final bool syncSkipped;
 }
 
+/// The archive would pass a limit its reader enforces (section 9).
+class BackupLimitExceeded implements Exception {
+  const BackupLimitExceeded();
+}
+
 String _backupErrorKind(Object error) {
+  if (error is BackupLimitExceeded) return 'limit';
   if (error is BackupSourceChanged) return 'changed';
   if (isOutOfSpace(error)) return 'nospace';
   if (isFileTooLarge(error)) return 'toobig';
@@ -196,6 +202,7 @@ LibraryBackupFailure libraryBackupFailureFor(Object error) {
     'nospace' => 'The backup could not be saved because the disk is full.',
     // The destination's file system cannot hold one file this big (FAT32).
     'toobig' => BackupMessages.tooBigForOneFile,
+    'limit' => BackupFormat.tooMuchDataMessage,
     _ => 'The backup could not be saved.',
   });
 }
@@ -264,6 +271,18 @@ Future<int> _writeBackupArchive({
     final manifestBytes = utf8.encode(
       const JsonEncoder.withIndent('  ').convert(manifest),
     );
+    final limit = checkBackupWriteLimits(
+      manifestBytes: manifestBytes.length,
+      settingsBytes: parts
+          .where((p) => p.name == BackupFormat.settingsName)
+          .fold<int>(0, (sum, p) => sum + p.weight),
+      stateBytes: [
+        for (final p in parts)
+          if (p.name.endsWith('/state.json')) p.weight,
+      ],
+      books: books.length,
+    );
+    if (limit != null) throw const BackupLimitExceeded();
     await writer.addBytes(BackupFormat.manifestName, manifestBytes);
     await writer.finish();
     return File(stagingPath).length();
@@ -298,7 +317,7 @@ _readBackupForRestore(String path) async {
     throw const BackupArchiveRefused();
   }
   final manifest = BackupManifest.parse(manifestBytes);
-  checkBackupLayout(directory);
+  checkBackupLayout(directory, {for (final b in manifest.books) b.key});
   final states = <String, BackupBookState>{};
   final problems = <String, String>{};
   for (final book in manifest.books) {
@@ -681,13 +700,18 @@ extension LibraryStoreBackup on LibraryStore {
               audioJson['partsSha256'] = info['partsSha256'];
             }
           }
+          final syncSize = await syncFile.length();
+          // A reader refuses a sync file over its limit: leave it out.
+          if (syncSize > BackupFormat.maxSyncBytes) {
+            throw const FormatException('The sync file is too large.');
+          }
           hasSync = true;
           parts.add(
             _ArchivePart(
               name: BackupFormat.syncPath(key),
               path: syncFile.path,
               deflate: true,
-              size: await syncFile.length(),
+              size: syncSize,
             ),
           );
         } catch (error) {
@@ -884,6 +908,28 @@ extension LibraryStoreBackup on LibraryStore {
         'sizes': {'dataBytes': 0, 'filesBytes': 0},
         'books': [for (final book in prepared) book.manifestEntry],
       };
+      // Never write what this build's reader would refuse (section 9).
+      final limit = checkBackupWriteLimits(
+        manifestBytes:
+            utf8.encode(const JsonEncoder.withIndent('  ').convert(manifest)).length +
+            512 * prepared.length,
+        settingsBytes: parts
+            .where((p) => p.name == BackupFormat.settingsName)
+            .fold<int>(0, (sum, p) => sum + p.weight),
+        stateBytes: [
+          for (final p in parts)
+            if (p.name.endsWith('/state.json')) p.weight,
+        ],
+        books: prepared.length,
+      );
+      if (limit != null) throw LibraryBackupFailure(limit);
+      if (parts.any(
+        (p) =>
+            (p.role == 'ebook' && p.size > BackupFormat.maxEbookBytes) ||
+            (p.role == 'audio' && p.size > BackupFormat.maxAudioBytes),
+      )) {
+        throw const LibraryBackupFailure(BackupMessages.tooBigForOneFile);
+      }
       final total = parts.fold<int>(0, (sum, part) => sum + part.weight);
       var done = 0;
       onProgress?.call(
@@ -1392,7 +1438,7 @@ extension LibraryStoreBackup on LibraryStore {
             destAudio: File('${dir.path}/audiobook.${audio.extension}'),
             incomingChapters: state.chapters != null ? chapters : null,
             incomingAudioSource: state.convertedSource != null ? source : null,
-            originalFileName: state.audioOriginalName ?? audio.originalFileName,
+            originalFileName: state.audioOriginalName ?? audio.displayFileName,
           );
           // As any attach, a waiting sync for this book may now apply;
           // unless this backup brings its own sync for the same text, which

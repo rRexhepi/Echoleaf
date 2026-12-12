@@ -32,7 +32,15 @@ abstract final class BackupFormat {
   static const maxBooks = 5000;
   static const maxEntriesPerBook = 20;
   static const maxUnknownEntries = 1000;
-  static const maxNonMediaBytes = 1 << 30;
+  /// manifest.json, settings.json and every state.json together (sync
+  /// files and covers are capped alone, unknown entries never read).
+  static const maxDataTotalBytes = 256 << 20;
+
+  /// The writer's refusal when the data passes a reader limit (FORMAT.md
+  /// section 13 has no shared string for it).
+  static const tooMuchDataMessage =
+      'This library has too much data for one backup here. '
+      'Back up fewer books.';
 
   static final keyPattern = RegExp(r'^[a-z0-9][a-z0-9-]{0,63}$');
   static final sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
@@ -102,21 +110,25 @@ class BackupAudioInfo {
   const BackupAudioInfo({
     required this.sha256,
     required this.durationSeconds,
-    required this.originalFileName,
+    this.originalFileName,
     required this.extension,
     this.partsSha256,
   });
 
   final String sha256;
   final double durationSeconds;
-  final String originalFileName;
+  /// Absent when the backup did not name it (a display name is then
+  /// `audiobook.<ext>`).
+  final String? originalFileName;
+
+  String get displayFileName => originalFileName ?? 'audiobook.$extension';
   final String extension;
   final List<String>? partsSha256;
 
   Map<String, dynamic> toJson() => {
     'sha256': sha256,
     'durationSeconds': durationSeconds,
-    'originalFileName': originalFileName,
+    'originalFileName': ?originalFileName,
     if (partsSha256 != null) 'partsSha256': partsSha256,
     'extension': extension,
   };
@@ -202,17 +214,20 @@ class BackupBookEntry {
     final title = raw['title'];
     final author = raw['author'];
     if (title is! String) throw bad;
-    if (author != null && author is! String) throw bad;
+    if (author is! String) throw bad;
     final fingerprint = raw['fingerprint'];
     if (fingerprint is! Map<String, dynamic>) throw bad;
     final words = fingerprint['wordListSha256'];
     final file = fingerprint['ebookFileSha256'];
+    final source = fingerprint['ebookSourceSha256'];
     if (words is! String || !BackupFormat.sha256Pattern.hasMatch(words)) {
       throw bad;
     }
-    if (file != null &&
-        (file is! String || !BackupFormat.sha256Pattern.hasMatch(file))) {
-      throw bad;
+    for (final hash in [file, source]) {
+      if (hash != null &&
+          (hash is! String || !BackupFormat.sha256Pattern.hasMatch(hash))) {
+        throw bad;
+      }
     }
     final ebook = raw['ebook'];
     final ext = ebook is Map<String, dynamic> ? ebook['extension'] : null;
@@ -251,7 +266,7 @@ class BackupBookEntry {
       audio = BackupAudioInfo(
         sha256: sha,
         durationSeconds: (duration as num?)?.toDouble() ?? 0,
-        originalFileName: (name as String?) ?? 'audiobook.$audioExt',
+        originalFileName: name as String?,
         extension: audioExt,
         partsSha256: parts == null ? null : List<String>.from(parts as List),
       );
@@ -291,12 +306,13 @@ class BackupBookEntry {
     return BackupBookEntry(
       key: key,
       title: title,
-      author: (author as String?) ?? '',
+      author: author,
       addedAt: parseBackupDate(raw['addedAt']),
       lastReadAt: parseBackupDate(raw['lastReadAt']),
       fingerprint: BackupFingerprint(
         wordListSha256: words,
         ebookFileSha256: file as String?,
+        ebookSourceSha256: source as String?,
       ),
       ebookExtension: ext,
       audio: audio,
@@ -388,17 +404,18 @@ class BackupManifest {
     final contents = decoded['contents'];
     final settingsIncluded = decoded['settingsIncluded'];
     final books = decoded['books'];
-    if (createdAt == null ||
-        app is! Map<String, dynamic> ||
-        (contents != BackupFormat.contentsData &&
+    // Section 3 validation block: `app` is optional (platform unknown),
+    // `settingsIncluded` missing means false, `contents` and `books` are
+    // required. `createdAt` is not required: unknown reads as the epoch.
+    if ((contents != BackupFormat.contentsData &&
             contents != BackupFormat.contentsDataAndFiles) ||
         (settingsIncluded != null && settingsIncluded is! bool) ||
         books is! List ||
         books.length > BackupFormat.maxBooks) {
       throw const BackupArchiveRefused();
     }
-    final platform = app['platform'];
-    final appVersion = app['version'];
+    final platform = app is Map<String, dynamic> ? app['platform'] : null;
+    final appVersion = app is Map<String, dynamic> ? app['version'] : null;
     final sizes = decoded['sizes'];
     int size(String name) {
       final value = sizes is Map<String, dynamic> ? sizes[name] : null;
@@ -422,7 +439,7 @@ class BackupManifest {
     }
     final libraryName = decoded['libraryName'];
     return BackupManifest(
-      createdAt: createdAt,
+      createdAt: createdAt ?? DateTime.utc(1970),
       platform: platform is String ? platform : 'unknown',
       appVersion: appVersion is String ? appVersion : '',
       contents: contents as String,
@@ -436,47 +453,63 @@ class BackupManifest {
   }
 }
 
-/// The entry-count and size rules a whole archive must meet (section 9),
-/// checked from the raw central directory before anything is read.
-void checkBackupLayout(BackupZipDirectory directory) {
+/// The entry-count and size rules a whole archive must meet (section 9,
+/// revision 3), checked from the raw central directory before anything else
+/// is read. Per book: every entry under `library/<key>/` or `files/<key>/`
+/// for a manifest key; every other entry is unknown (counted, never sized).
+/// The declared sizes of manifest.json, settings.json and all state.json
+/// together stay under 256 MiB. A `files/*` entry must be Stored.
+void checkBackupLayout(BackupZipDirectory directory, Set<String> manifestKeys) {
   final perKey = <String, int>{};
   var unknown = 0;
-  var nonMedia = 0;
-  final libraryEntry = RegExp(
-    r'^library/([a-z0-9][a-z0-9-]{0,63})/'
-    r'(state\.json|sync\.inkecho-sync\.json|cover\.jpg|cover\.png)$',
-  );
-  final fileEntry = RegExp(
-    r'^files/([a-z0-9][a-z0-9-]{0,63})/(book|audio)\.[a-z0-9]{1,8}$',
-  );
+  var dataTotal = 0;
+  final stateEntry = RegExp(r'^library/[^/]+/state\.json$');
   for (final entry in directory.entries) {
     final name = entry.name;
-    if (name == BackupFormat.manifestName || name == BackupFormat.settingsName) {
-      nonMedia += entry.uncompressedSize;
-      continue;
-    }
-    final library = libraryEntry.firstMatch(name);
-    if (library != null) {
-      perKey.update(library.group(1)!, (n) => n + 1, ifAbsent: () => 1);
-      nonMedia += entry.uncompressedSize;
-      continue;
-    }
-    final files = fileEntry.firstMatch(name);
-    if (files != null) {
+    if (name.startsWith('files/') && entry.method != 0) {
       // Media and ebooks are Stored: a compressed one could inflate far
-      // past its own size (FORMAT.md section 2).
-      if (entry.method != 0) throw const BackupArchiveRefused();
-      perKey.update(files.group(1)!, (n) => n + 1, ifAbsent: () => 1);
+      // past its own size.
+      throw const BackupArchiveRefused();
+    }
+    if (name == BackupFormat.manifestName || name == BackupFormat.settingsName) {
+      dataTotal += entry.uncompressedSize;
       continue;
     }
-    unknown++;
+    if (stateEntry.hasMatch(name)) dataTotal += entry.uncompressedSize;
+    final parts = name.split('/');
+    final key = parts.length >= 3 && (parts[0] == 'library' || parts[0] == 'files')
+        ? parts[1]
+        : null;
+    if (key != null && manifestKeys.contains(key)) {
+      perKey.update(key, (n) => n + 1, ifAbsent: () => 1);
+    } else {
+      unknown++;
+    }
   }
   if (unknown > BackupFormat.maxUnknownEntries ||
-      perKey.length > BackupFormat.maxBooks ||
       perKey.values.any((n) => n > BackupFormat.maxEntriesPerBook) ||
-      nonMedia >= BackupFormat.maxNonMediaBytes) {
+      dataTotal >= BackupFormat.maxDataTotalBytes) {
     throw const BackupArchiveRefused();
   }
+}
+
+/// What a writer must not write because its own reader would refuse it
+/// (section 9): null when the archive fits, else the words for the person.
+String? checkBackupWriteLimits({
+  required int manifestBytes,
+  required int settingsBytes,
+  required List<int> stateBytes,
+  required int books,
+}) {
+  const tooMuch = BackupFormat.tooMuchDataMessage;
+  if (books > BackupFormat.maxBooks) return tooMuch;
+  if (manifestBytes > BackupFormat.maxManifestBytes) return tooMuch;
+  if (settingsBytes > BackupFormat.maxSettingsBytes) return tooMuch;
+  if (stateBytes.any((b) => b > BackupFormat.maxStateBytes)) return tooMuch;
+  final total =
+      manifestBytes + settingsBytes + stateBytes.fold<int>(0, (a, b) => a + b);
+  if (total >= BackupFormat.maxDataTotalBytes) return tooMuch;
+  return null;
 }
 
 /// The converted-source sidecar (`audio-source.json`).

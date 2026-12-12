@@ -154,3 +154,23 @@ Future<File> writeTestArchive(
   await writer.finish();
   return file;
 }
+
+/// manifest.json bytes naming [books] minimal books.
+List<int> encodeManifestForTest(int books) => utf8.encode(
+  jsonEncode({
+    'format': 'echoleaf-library-backup',
+    'formatVersion': 1,
+    'createdAt': '2026-12-12T10:00:00.000Z',
+    'contents': 'data',
+    'books': [
+      for (var i = 0; i < books; i++)
+        {
+          'key': 'k$i',
+          'title': 'B$i',
+          'author': '',
+          'fingerprint': {'wordListSha256': 'a' * 64},
+          'ebook': {'extension': 'epub'},
+        },
+    ],
+  }),
+);
