@@ -68,11 +68,7 @@ struct LibraryBackupApply {
         result.added = added.count
         result.unplaced = plan.summary.unplaced
 
-        let wordCount = segments.reduce(0) { $0 + tokenizeWords($1.text).count }
-        let decision = LibraryBackupMerge.placeDecision(
-            sameWordList: sameWordList, local: localPlace(of: book, segments: segments),
-            incoming: state.place, wordCount: wordCount
-        )
+        let decision = placeDecision(for: book, segments: segments, sameWordList: sameWordList, incoming: state.place)
         let existing = try? book.savedProgressRows().first ?? book.progress
         let previousProgress = existing.map(BackupSavedProgress.init)
         let previousRelation = book.progress
@@ -101,6 +97,18 @@ struct LibraryBackupApply {
             throw error
         }
         return result
+    }
+
+    /// P0 to P3 from stored data. The restore's summary and the restore
+    /// itself both decide here, so the places choice shows exactly when it
+    /// changes something.
+    func placeDecision(
+        for book: Book, segments: [TextSegment], sameWordList: Bool, incoming: SyncBackup.Progress?
+    ) -> LibraryBackupMerge.PlaceDecision {
+        let wordCount = segments.reduce(0) { $0 + tokenizeWords($1.text).count }
+        return LibraryBackupMerge.placeDecision(
+            sameWordList: sameWordList, local: localPlace(of: book, segments: segments), incoming: incoming, wordCount: wordCount
+        )
     }
 
     /// The local place in book-global words. Older rows without a

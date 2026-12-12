@@ -297,22 +297,29 @@ struct LibraryBackupService {
             )
         }
         let ebooks = Dictionary(all.map { ($0.id.uuidString, $0.resolvedEbookURL) }, uniquingKeysWith: { first, _ in first })
+        var parsed: [String: [TextSegment]] = [:]
+        func segments(of id: String) async -> [TextSegment]? {
+            if let known = parsed[id] { return known }
+            guard let url = ebooks[id] ?? nil, let importer = EBookImporterRegistry.importer(for: url),
+                  let found = try? await importer.importBook(from: url).segments else { return nil }
+            parsed[id] = found
+            return found
+        }
         let matched = try await LibraryBackupMerge.match(manifest.books, local: locals) { local in
-            guard let url = ebooks[local.id] ?? nil, let importer = EBookImporterRegistry.importer(for: url) else { return nil }
-            return try? await SyncBackup.wordListSHA256(importer.importBook(from: url).segments)
+            await segments(of: local.id).map(SyncBackup.wordListSHA256)
         } progress: { done, total in
             progress(.init(fraction: 0.5 + 0.5 * Double(done) / Double(max(1, total)), detail: "Matching books…"))
         }
         let matches = matched.compactMapValues(UUID.init(uuidString:))
         var placesDiffer = 0
+        let apply = LibraryBackupApply(modelContext: modelContext, alignment: alignment)
         for book in manifest.books {
             guard let id = matches[book.key], let local = all.first(where: { $0.id == id }),
-                  let progressRow = local.consolidatedProgress(),
-                  let incoming = try? reader.value.state(for: book).place else { continue }
-            let decision = LibraryBackupMerge.placeDecision(
-                sameWordList: true,
-                local: .init(wordIndex: progressRow.bookWordIndex ?? 0, audioSeconds: progressRow.savedAudioSeconds ?? 0),
-                incoming: incoming, wordCount: progressRow.bookWordCount ?? Int.max
+                  let incoming = try? reader.value.state(for: book).place,
+                  let localSegments = await segments(of: id.uuidString) else { continue }
+            let decision = apply.placeDecision(
+                for: local, segments: localSegments,
+                sameWordList: SyncBackup.wordListSHA256(localSegments) == book.wordListSha256, incoming: incoming
             )
             if decision == .differ { placesDiffer += 1 }
         }
