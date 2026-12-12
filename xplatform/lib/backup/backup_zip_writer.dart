@@ -209,20 +209,26 @@ class BackupZipWriter {
     final cd = BytesBuilder(copy: false);
     var needsZip64 = _forceZip64 || _records.length >= 0xFFFF;
     for (final r in _records) {
-      final big = _forceZip64 ||
+      // Only the fields that overflow go to the zip64 extra, so an entry
+      // whose sizes fit keeps them in the record (and its local header,
+      // which then has no zip64 extra, agrees with it).
+      final sizesBig = _forceZip64 ||
           r.uncompressedSize >= _max32 ||
-          r.compressedSize >= _max32 ||
-          r.offset >= _max32;
+          r.compressedSize >= _max32;
+      final offsetBig = _forceZip64 || r.offset >= _max32;
+      final big = sizesBig || offsetBig;
       needsZip64 |= big;
-      final extraBody = BytesBuilder();
-      if (big) {
-        final fields = ByteData(24)
-          ..setUint64(0, r.uncompressedSize, Endian.little)
-          ..setUint64(8, r.compressedSize, Endian.little)
-          ..setUint64(16, r.offset, Endian.little);
-        extraBody.add(fields.buffer.asUint8List());
+      final fields = BytesBuilder();
+      void u64(int value) => fields.add(
+        (ByteData(8)..setUint64(0, value, Endian.little)).buffer.asUint8List(),
+      );
+      if (sizesBig) {
+        u64(r.uncompressedSize);
+        u64(r.compressedSize);
       }
-      final extraLength = big ? 4 + 24 : 0;
+      if (offsetBig) u64(r.offset);
+      final extraBody = fields.takeBytes();
+      final extraLength = big ? 4 + extraBody.length : 0;
       final b = ByteData(46 + r.name.length + extraLength);
       b.setUint32(0, 0x02014b50, Endian.little);
       b.setUint16(4, (3 << 8) | (big ? 45 : 20), Endian.little);
@@ -232,22 +238,22 @@ class BackupZipWriter {
       b.setUint16(12, _dosTime, Endian.little);
       b.setUint16(14, _dosDate, Endian.little);
       b.setUint32(16, r.crc32, Endian.little);
-      b.setUint32(20, big ? _max32 : r.compressedSize, Endian.little);
-      b.setUint32(24, big ? _max32 : r.uncompressedSize, Endian.little);
+      b.setUint32(20, sizesBig ? _max32 : r.compressedSize, Endian.little);
+      b.setUint32(24, sizesBig ? _max32 : r.uncompressedSize, Endian.little);
       b.setUint16(28, r.name.length, Endian.little);
       b.setUint16(30, extraLength, Endian.little);
       b.setUint16(32, 0, Endian.little);
       b.setUint16(34, 0, Endian.little);
       b.setUint16(36, 0, Endian.little);
       b.setUint32(38, (0x8000 | 0x1A4) << 16, Endian.little); // regular, 0644
-      b.setUint32(42, big ? _max32 : r.offset, Endian.little);
+      b.setUint32(42, offsetBig ? _max32 : r.offset, Endian.little);
       final out = b.buffer.asUint8List();
       out.setRange(46, 46 + r.name.length, r.name);
       if (big) {
         final e = 46 + r.name.length;
         b.setUint16(e, 0x0001, Endian.little);
-        b.setUint16(e + 2, 24, Endian.little);
-        out.setRange(e + 4, e + 28, extraBody.takeBytes());
+        b.setUint16(e + 2, extraBody.length, Endian.little);
+        out.setRange(e + 4, e + 4 + extraBody.length, extraBody);
       }
       cd.add(out);
     }
