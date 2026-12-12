@@ -109,7 +109,7 @@ public final class LibraryBackupBuilder {
 
         let state = try source.state.encoded()
         guard Int64(state.count) <= caps.state else {
-            throw LibraryBackupSkipped(title: source.title, reason: "its notes are too large for a backup")
+            throw LibraryBackupSkipped(title: source.title, reason: LibraryBackup.tooLargeToInclude)
         }
         guard totalledBytes + Int64(state.count) < caps.dataTotal else { throw LibraryBackupError.libraryTooBig }
         totalledBytes += Int64(state.count)

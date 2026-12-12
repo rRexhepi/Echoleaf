@@ -112,6 +112,15 @@ final class LibraryBackupModel {
         }
     }
 
+    // Section 13 words, straight apostrophes.
+    static let keepMyPlaces = "Keep my places here"
+    static let useBackupsPlaces = "Use the backup's places"
+
+    /// The choose sheet's warning when books and audio will not fit.
+    static func spaceWarning(needed: Int64) -> String {
+        LibraryBackupError.notEnoughSpace(needed: needed).localizedDescription
+    }
+
     /// The backup end summary (FORMAT.md section 13).
     static func summary(of backup: LibraryBackupService.BackupResult) -> [String] {
         var lines = [backup.books == 1 ? "Backed up 1 book." : "Backed up \(backup.books) books."]
@@ -330,7 +339,7 @@ struct LibraryBackupSections: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(lastBackupLine)
                         .accessibilityIdentifier("backup.lastBackup")
-                    Text("A backup keeps your books’ sync, notes, highlights, bookmarks and places, and your settings. It goes only where you save it.")
+                    Text("A backup keeps your books' sync, notes, highlights, bookmarks and places, and your settings. It goes only where you save it.")
                 }
                 .foregroundStyle(theme.secondary)
             }
@@ -487,7 +496,7 @@ private struct LibraryBackupSheet: View {
             Text(estimate.books == 1 ? "1 book" : "\(estimate.books) books")
         } footer: {
             if model.includeFiles, let free, free < needed(estimate) {
-                Text("There isn’t enough free space for books and audio: it needs about \(size(needed(estimate))) and \(size(free)) is free. Free up some space, or back up library data only.")
+                Text(LibraryBackupModel.spaceWarning(needed: needed(estimate)))
                     .foregroundStyle(theme.warning)
             } else {
                 Text("You choose where to save the backup next.")
@@ -539,8 +548,8 @@ private struct LibraryBackupSheet: View {
                 }
                 if preview.placesDiffer > 0 {
                     Picker("Places", selection: $model.placesChoice) {
-                        Text("Keep my places here").tag(LibraryBackupMerge.PlacesChoice.keepMine)
-                        Text("Use the backup’s places").tag(LibraryBackupMerge.PlacesChoice.useBackup)
+                        Text(LibraryBackupModel.keepMyPlaces).tag(LibraryBackupMerge.PlacesChoice.keepMine)
+                        Text(LibraryBackupModel.useBackupsPlaces).tag(LibraryBackupMerge.PlacesChoice.useBackup)
                     }
                     .accessibilityIdentifier("restore.places")
                 }
