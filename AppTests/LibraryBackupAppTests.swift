@@ -465,6 +465,30 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertTrue(fractions.contains { $0 > 0.01 && $0 < 0.99 }, "\(fractions)")
     }
 
+    /// Attaching the archive's audio resets every audio offset, so the
+    /// backup's place must keep its audio position through it.
+    func testArchiveAudioKeepsTheRestoredAudioPosition() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        let place = try await annotate(original, in: first, word: 6)
+        let row = try XCTUnwrap(original.progress)
+        row.currentAudioSeconds = 7.5
+        row.audioPositionRecorded = true
+        try first.save()
+        let backup = try await backUp(first, defaults: defaults(), includeFiles: true)
+
+        let second = try library()
+        let copy = try demoBook(in: second, name: "copy", audio: false)
+        let restoring = service(second)
+        let report = try await restoring.restore(try await restoring.preview(backup) { _ in },
+                                                 restoreSettings: false, placesChoice: .keepMine) { _ in }
+        XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+        XCTAssertNotNil(copy.resolvedAudiobookURL, "the archive's audio was installed")
+        XCTAssertEqual(copy.progress?.bookWordIndex, place.bookWord)
+        XCTAssertEqual(copy.progress?.savedAudioSeconds, 7.5, "the backup's audio position survives the attach")
+        XCTAssertEqual(copy.progress?.audioPositionIsImported, true)
+    }
+
     /// Finding 10: attaching the archive's audio also settles an older waiting sync.
     func testArchiveAudioSettlesAnOlderWaitingSync() async throws {
         let first = try library()

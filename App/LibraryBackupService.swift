@@ -595,6 +595,9 @@ struct LibraryBackupService {
             do {
                 try await attachFromArchive(book, audio: audio, state: state, reader: reader, to: local, workspace: workspace)
                 installedAudio = true
+                // The attach reset the audio position the taken place gave.
+                // Best effort: on a failed save the row stays as attached.
+                if let place = merged.takenPlace { try? apply.restorePlaceAudio(place, to: local) }
                 // Like any attach, an older sync waiting for this book applies
                 // now, unless this backup brings its own (section 8).
                 if !(sync != nil && sameWordList) {
