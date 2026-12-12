@@ -1,11 +1,11 @@
 import Foundation
 import SwiftData
 
-/// Live model — the V3 class, re-exported under its plain name. See
+/// Live model — the V4 class, re-exported under its plain name. See
 /// SchemaVersions.swift for the versioning rules before changing anything.
-public typealias ReadingProgress = InkAndEchoSchemaV3.ReadingProgress
+public typealias ReadingProgress = InkAndEchoSchemaV4.ReadingProgress
 
-extension InkAndEchoSchemaV3 {
+extension InkAndEchoSchemaV4 {
     @Model
     public final class ReadingProgress {
         @Attribute(.unique) public var id: UUID

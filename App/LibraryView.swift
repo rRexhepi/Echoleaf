@@ -77,10 +77,16 @@ struct LibraryView: View {
     @State private var processingFileOpen = false
     @State private var audiobookHandoff = MacAudiobookHandoff()
     @State private var showingAudiobookConfirmation = false
+    @State private var backupModel = LibraryBackupModel()
     #endif
 
     var body: some View {
         libraryPresentations
+            .onAppear {
+                LibraryBackupPending.notify = { [alignment] title in
+                    alignment.showBackupNotice(bookTitle: title, message: LibraryBackupPending.notice(for: title))
+                }
+            }
             .onGeometryChange(for: EdgeInsets.self) { geometry in
                 guard let division = SurfaceDivisionLayout(geometry: geometry),
                       division.first.maxX < division.second.minX else { return EdgeInsets() }
@@ -195,6 +201,7 @@ struct LibraryView: View {
             }
             .modifier(SettingsPresentation(isPresented: $showSettings))
             #if targetEnvironment(macCatalyst)
+            .libraryBackupFlow(backupModel, service: LibraryBackupService(modelContext: modelContext, alignment: alignment, audio: audio))
             .sheet(isPresented: $showHelp) {
                 EcholeafHelpView()
             }
@@ -261,7 +268,8 @@ struct LibraryView: View {
     /// modal and come only at launch or by the user's own action.
     private var showsOtherLibraryPresentation: Bool {
         #if targetEnvironment(macCatalyst)
-        if showingAudiobookConfirmation || showHelp { return true }
+        if showingAudiobookConfirmation || showHelp || backupModel.sheet != nil || backupModel.isBusy
+            || backupModel.failure != nil { return true }
         #endif
         return !hasCompletedOnboarding || showingImporter || showSettings || showSourceGuide || importError != nil
     }
@@ -285,6 +293,11 @@ struct LibraryView: View {
             commands.showSettings = presentSettings
             #if targetEnvironment(macCatalyst)
             commands.showHelp = { showHelp = true }
+            let backup = LibraryBackupService(modelContext: modelContext, alignment: alignment, audio: audio)
+            if !backupModel.isBusy {
+                commands.backUpLibrary = { backupModel.startBackup(backup) }
+                commands.restoreLibrary = { backupModel.startRestore() }
+            }
             #endif
         }
         if canPlay {

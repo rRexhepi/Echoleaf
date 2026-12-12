@@ -181,3 +181,21 @@ class BackupPlaceSnapshot {
       book.currentAudioSeconds == audioSeconds &&
       (book.currentAudioSeconds ?? 0) == 0;
 }
+
+/// Whether [book]'s saved place is its start: the first word (the stored
+/// book-global index, else the segment and word through
+/// [globalWordIndexFor]), the first page, and no audio place beyond 0. The
+/// one meaning of "at the start" for Import Sync Backup (brief 40 C9) and a
+/// library restore's "no local place" (FORMAT.md P1).
+bool savedPlaceIsStart(StoredBook book) {
+  final global =
+      book.currentGlobalWordIndex ??
+      globalWordIndexFor(
+        book.segments,
+        segmentIndex: book.currentSegmentIndex,
+        wordIndex: book.currentWordIndex ?? 0,
+      );
+  return global == 0 &&
+      book.currentPageInChapter == 0 &&
+      (book.currentAudioSeconds ?? 0) == 0;
+}

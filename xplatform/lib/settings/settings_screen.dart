@@ -11,6 +11,8 @@ import '../onboarding/onboarding_screen.dart';
 import '../reader/page_turn_mode.dart';
 import '../reader/read_along_tracker.dart';
 import '../reader/reader_settings.dart';
+import '../library/book_removal_backup.dart' show AppFileExporter;
+import '../state/library_store.dart';
 import '../theme.dart';
 import '../update/update_banner.dart';
 import '../update/update_service.dart';
@@ -19,6 +21,7 @@ import '../whisper/transcription_model.dart';
 import '../whisper/whisper_transcriber.dart';
 import '../widgets/app_choice_controls.dart';
 import '../widgets/app_list.dart';
+import 'backup_restore_page.dart';
 import 'settings_shell.dart';
 
 typedef ExternalUrlLauncher = Future<bool> Function(
@@ -38,6 +41,10 @@ enum SettingsFolder {
   appearance(title: 'Appearance', icon: Icons.palette_outlined),
   reading(title: 'Reading', icon: Icons.menu_book_outlined),
   readAlongAndAudio(title: 'Read-along & Audio', icon: Icons.graphic_eq),
+  backupRestore(
+    title: 'Backup & Restore',
+    icon: Icons.settings_backup_restore,
+  ),
   support(title: 'Support', icon: Icons.favorite_border),
   about(title: 'About', icon: Icons.info_outline);
 
@@ -86,6 +93,13 @@ class SettingsScreen extends StatefulWidget {
   /// [WhisperTranscriber.isModelCachedOnDisk].
   final AlignmentModelDownloadedChecker? modelDownloadedChecker;
   final UpdateController? updateController;
+
+  /// The library Backup & Restore works on; the folder is hidden without it.
+  final LibraryStore? libraryStore;
+  @visibleForTesting
+  final AppFileExporter? backupExporter;
+  @visibleForTesting
+  final BackupFilePicker? backupPicker;
   @visibleForTesting
   final bool? mobileFormFactorOverride;
 
@@ -109,6 +123,9 @@ class SettingsScreen extends StatefulWidget {
     this.appVersionLoader,
     this.modelDownloadedChecker,
     this.updateController,
+    this.libraryStore,
+    @visibleForTesting this.backupExporter,
+    @visibleForTesting this.backupPicker,
     @visibleForTesting this.mobileFormFactorOverride,
   });
 
@@ -372,6 +389,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       case SettingsFolder.readAlongAndAudio:
         return '${SettingsScreen.readAlongLabel(widget.readAlongMode)} · '
             '${widget.alignmentChoice.title}';
+      case SettingsFolder.backupRestore:
       case SettingsFolder.support:
         return null;
       case SettingsFolder.about:
@@ -401,6 +419,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       case SettingsFolder.readAlongAndAudio:
         return '${SettingsScreen.readAlongLabel(widget.readAlongMode)}, '
             '${widget.alignmentChoice.title}';
+      case SettingsFolder.backupRestore:
       case SettingsFolder.support:
         return null;
       case SettingsFolder.about:
@@ -491,19 +510,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// The folders shown: Backup & Restore needs the library.
+  List<SettingsFolder> get _folders => [
+    for (final folder in SettingsFolder.values)
+      if (folder != SettingsFolder.backupRestore || widget.libraryStore != null)
+        folder,
+  ];
+
   Widget _buildFolderList(BuildContext context, bool isWide) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     return ListView.separated(
       key: const PageStorageKey<String>('settings_folder_list'),
       padding: EdgeInsets.fromLTRB(0, 8, 0, 16 + bottomInset),
-      itemCount: SettingsFolder.values.length,
+      itemCount: _folders.length,
       separatorBuilder: (context, _) => Divider(
         height: 1,
         indent: 62,
         color: context.colors.hairline,
       ),
       itemBuilder: (context, index) {
-        final folder = SettingsFolder.values[index];
+        final folder = _folders[index];
         return AppFolderTile(
           icon: folder.icon,
           title: folder.title,
@@ -528,6 +554,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       SettingsFolder.appearance => _buildAppearanceFolder(context),
       SettingsFolder.reading => _buildReadingFolder(context),
       SettingsFolder.readAlongAndAudio => _buildReadAlongFolder(context),
+      SettingsFolder.backupRestore => [
+        if (widget.libraryStore != null)
+          BackupRestoreFolder(
+            store: widget.libraryStore!,
+            exporter: widget.backupExporter,
+            picker: widget.backupPicker,
+          ),
+      ],
       SettingsFolder.support => _buildSupportFolder(context),
       SettingsFolder.about => _buildAboutFolder(context),
     };

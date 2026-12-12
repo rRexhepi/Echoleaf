@@ -942,7 +942,7 @@ struct ReaderView: View {
             if existing.color == color {
                 modelContext.delete(existing)
             } else {
-                existing.color = color
+                existing.editColor(color)
             }
         } else {
             let annotation = Annotation(
@@ -1087,7 +1087,7 @@ struct ReaderView: View {
             if trimmed.isEmpty {
                 modelContext.delete(existing)
             } else {
-                existing.note = trimmed
+                existing.editNote(trimmed)
             }
         } else if let anchor = noteAnchor, !trimmed.isEmpty {
             let locator = Annotation.locator(segmentID: anchor.segmentID, paragraphIndex: anchor.paragraphIndex)
@@ -3161,9 +3161,14 @@ struct ReaderView: View {
                 // open.
                 alignment.alignmentFileChanged(for: bookID)
                 await applyAlignmentMap(nil)
+                // A library backup's sync may have been waiting for this audio.
+                let restored = await LibraryBackupPending.afterAudioAttach(
+                    to: book, context: modelContext, alignment: alignment
+                )
+                if let restored { await applyAlignmentMap(restored, fileRevision: alignment.fileChangeRevision(for: bookID)) }
                 // The commit stopped the old audio before dropping the in-memory map.
                 audio.switchTo(book: book, resume: false)
-                promptAlignAfterAttach()
+                if restored == nil { promptAlignAfterAttach() }
             } catch is CancellationError {
                 // Preparation stopped before the new attachment was installed.
             } catch {

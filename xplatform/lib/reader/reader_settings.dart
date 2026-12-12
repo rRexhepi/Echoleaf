@@ -734,7 +734,10 @@ class CustomReaderThemeColors {
       accent = _parseStrictHex6(parts[2]);
       if (accent == null) return null;
     }
-    if (sections.length != 4) {
+    // Four or more sections: read 1 to 3 and ignore the rest, so a later
+    // field written by a newer build or another platform survives here
+    // (FORMAT.md section 6).
+    if (sections.length < 4) {
       return CustomReaderThemeColors(page: page, text: text, accent: accent);
     }
     return CustomReaderThemeColors(
@@ -1270,6 +1273,27 @@ bool? _readBool(SharedPreferences prefs, String key) {
   return raw is bool ? raw : null;
 }
 
+/// The reader theme the app uses from the stored values: an explicit
+/// [readerTheme] always wins (unknown names read as paper); when it was never
+/// saved, a legacy app theme migrates (`light` to paper, `dark` to dark,
+/// `system` to system); a fresh install is paper.
+ReaderTheme readerThemeFromStored({
+  required String? readerTheme,
+  required String? legacyAppTheme,
+}) {
+  if (readerTheme != null) {
+    return ReaderTheme.tryParse(readerTheme) ?? ReaderTheme.paper;
+  }
+  switch (legacyAppTheme) {
+    case 'dark':
+      return ReaderTheme.dark;
+    case 'system':
+      return ReaderTheme.system;
+    default:
+      return ReaderTheme.paper;
+  }
+}
+
 /// Loads [ReaderSettings] from [prefs], migrating legacy [kLegacyAppThemePref]
 /// only when [kReaderThemePref] has never been explicitly saved:
 /// - Explicit [kReaderThemePref] always wins.
@@ -1280,22 +1304,10 @@ bool? _readBool(SharedPreferences prefs, String key) {
 ReaderSettings loadReaderSettings(SharedPreferences? prefs) {
   if (prefs == null) return const ReaderSettings();
 
-  final rawTheme = _readString(prefs, kReaderThemePref);
-  final ReaderTheme theme;
-  if (rawTheme != null) {
-    theme = ReaderTheme.tryParse(rawTheme) ?? ReaderTheme.paper;
-  } else {
-    switch (_readString(prefs, kLegacyAppThemePref)) {
-      case 'light':
-        theme = ReaderTheme.paper;
-      case 'dark':
-        theme = ReaderTheme.dark;
-      case 'system':
-        theme = ReaderTheme.system;
-      default:
-        theme = ReaderTheme.paper;
-    }
-  }
+  final theme = readerThemeFromStored(
+    readerTheme: _readString(prefs, kReaderThemePref),
+    legacyAppTheme: _readString(prefs, kLegacyAppThemePref),
+  );
 
   final savedCustomColors = CustomReaderThemeColors.tryParse(
     _readString(prefs, kReaderCustomColorsPref),
@@ -1346,11 +1358,19 @@ Future<void> saveReaderSettings(
   SharedPreferences prefs,
   ReaderSettings settings,
 ) async {
+  // Write the custom colours only when they were edited: saving any other
+  // reader setting must not rewrite the stored string, which may carry
+  // fields this build does not know (a backup from a newer build).
   if (settings.hasSavedCustomColors && settings.customColors.canSave) {
-    await prefs.setString(
-      kReaderCustomColorsPref,
-      settings.customColors.toStorageString(),
+    final stored = CustomReaderThemeColors.tryParse(
+      _readString(prefs, kReaderCustomColorsPref),
     );
+    if (stored != settings.customColors) {
+      await prefs.setString(
+        kReaderCustomColorsPref,
+        settings.customColors.toStorageString(),
+      );
+    }
   }
   await prefs.setString(kReaderThemePref, settings.theme.name);
   await prefs.setString(kReaderFontPref, settings.font.name);

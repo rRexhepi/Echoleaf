@@ -2365,6 +2365,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
           _alignment = null;
         });
         _rebuildTracker(allowFollow: false);
+        // A library backup waiting for this audio may have linked a sync
+        // during the attach: load it now rather than keep it dropped.
+        if (updated.alignmentPath != null) {
+          unawaited(_reloadAlignmentAfterStoreChange());
+        }
         final coordinator = _coordinator;
         if (coordinator != null) {
           if (coordinator.isLoaded(_book.id) ||

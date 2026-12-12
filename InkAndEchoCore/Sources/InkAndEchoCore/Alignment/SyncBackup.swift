@@ -212,7 +212,7 @@ public struct SyncBackup: Codable, Sendable {
     }
 
     /// A book title made safe as a file name on every platform.
-    static func fileStem(for title: String) -> String {
+    public static func fileStem(for title: String) -> String {
         let forbidden = CharacterSet(charactersIn: "<>:\"/\\|?*")
         var name = ""
         var bytes = 0
@@ -235,17 +235,7 @@ public struct SyncBackup: Codable, Sendable {
     }
 
     func restore(forAudioAt url: URL, input: AlignmentInput, cache: TranscriptCache) throws -> Restoration {
-        let digest = try sha256(ofFileAt: url)
-        if digest != audio.sha256 {
-            if audio.partsSha256 == nil,
-               ConvertedAudiobookSource.originalDigest(beside: url, matching: digest) == audio.sha256 {
-                // Older backups can lack a measured duration. Both file
-                // digests still have to match the conversion's sidecar.
-                if audio.durationSeconds > 0 { try verifyAudioDuration(at: url) }
-            } else {
-                try verifyMultipartAudio(at: url)
-            }
-        }
+        let digest = try verifiedAudioDigest(at: url)
 
         let audioWords = transcript?.words.map(\.audioWord) ?? []
         let sameBook = matchesBook(input.segments)
@@ -266,6 +256,23 @@ public struct SyncBackup: Codable, Sendable {
             alignment: map, transcriptCacheFailed: transcriptCacheFailed, progress: sameBook ? progress : nil,
             annotations: annotations.flatMap { $0.isEmpty ? nil : $0 }, sameBook: sameBook
         )
+    }
+
+    /// The attached file's digest once it is shown to be this backup's
+    /// recording: the same file, its conversion, or its stitched parts.
+    func verifiedAudioDigest(at url: URL) throws -> String {
+        let digest = try sha256(ofFileAt: url)
+        if digest != audio.sha256 {
+            if audio.partsSha256 == nil,
+               ConvertedAudiobookSource.originalDigest(beside: url, matching: digest) == audio.sha256 {
+                // Older backups can lack a measured duration. Both file
+                // digests still have to match the conversion's sidecar.
+                if audio.durationSeconds > 0 { try verifyAudioDuration(at: url) }
+            } else {
+                try verifyMultipartAudio(at: url)
+            }
+        }
+        return digest
     }
 
     private func verifyMultipartAudio(at url: URL) throws {
@@ -320,7 +327,7 @@ public struct SyncBackup: Codable, Sendable {
         Self.wordListSHA256(segments) == book.wordListSha256
     }
 
-    static func wordListSHA256(_ segments: [TextSegment]) -> String {
+    public static func wordListSHA256(_ segments: [TextSegment]) -> String {
         var hasher = SHA256()
         for segment in segments {
             // Hash the indexed tokens so differing parser or tokenizer output triggers a rebuild.

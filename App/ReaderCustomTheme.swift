@@ -49,7 +49,9 @@ struct ReaderCustomTheme: Equatable {
         let colors = parts.compactMap(Self.hexColor)
         guard colors.count == parts.count else { return nil }
         self.init(page: colors[0], text: colors[1], accent: colors.count == 3 ? colors[2] : nil)
-        if sections.count == 4 {
+        // A later build may add sections: read the first three and keep the
+        // string itself unchanged until the user edits the theme.
+        if sections.count >= 4 {
             bookmarkTip = ReaderBookmarkStyle.Tip(rawValue: String(sections[1])) ?? .forked
             bookmarkColor = Self.hexColor(sections[2])
             bookmarkFinish = ReaderBookmarkStyle.Finish(rawValue: String(sections[3])) ?? .silk

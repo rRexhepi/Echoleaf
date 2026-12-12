@@ -18,7 +18,7 @@ final class AnnotationTransferTests: XCTestCase {
     override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let schema = Schema(versionedSchema: InkAndEchoSchemaV3.self)
+        let schema = Schema(versionedSchema: InkAndEchoSchemaV4.self)
         let store = ModelConfiguration(schema: schema, url: directory.appendingPathComponent("library.store"))
         container = try ModelContainer(for: schema, configurations: [store])
     }

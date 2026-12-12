@@ -32,6 +32,11 @@ class SharedAnnotation {
   final int? quoteEnd;
   final DateTime createdAt;
 
+  /// The last note or colour edit. Carried only in a library backup's
+  /// `state.json` ([toStateJson]); the sync file and the annotations export
+  /// never write it ([toJson]).
+  final DateTime? updatedAt;
+
   SharedAnnotation({
     required this.id,
     required this.kind,
@@ -43,8 +48,10 @@ class SharedAnnotation {
     required this.quoteStart,
     required this.quoteEnd,
     required DateTime createdAt,
+    DateTime? updatedAt,
   }) : note = (note == null || note.isEmpty) ? null : note,
-       createdAt = createdAt.toUtc();
+       createdAt = createdAt.toUtc(),
+       updatedAt = updatedAt?.toUtc();
 
   bool get isRange => quoteStart != null && quoteEnd != null;
 
@@ -65,6 +72,7 @@ class SharedAnnotation {
       quoteStart: validRange ? a.quoteStart : null,
       quoteEnd: validRange ? a.quoteEnd : null,
       createdAt: a.createdAt,
+      updatedAt: a.updatedAt,
     );
   }
 
@@ -79,6 +87,7 @@ class SharedAnnotation {
     quoteStart: quoteStart,
     quoteEnd: quoteEnd,
     createdAt: createdAt.toUtc(),
+    updatedAt: updatedAt,
   );
 
   SharedAnnotation withLocation({
@@ -96,6 +105,7 @@ class SharedAnnotation {
     quoteStart: quoteStart,
     quoteEnd: quoteEnd,
     createdAt: createdAt,
+    updatedAt: updatedAt,
   );
 
   SharedAnnotation withQuoteRange({
@@ -103,7 +113,14 @@ class SharedAnnotation {
     required int? quoteEnd,
   }) => withLocation(quoteStart: quoteStart, quoteEnd: quoteEnd);
 
-  factory SharedAnnotation.fromJson(Map<String, dynamic> json) {
+  /// Reads one portable item. [readUpdatedAt] reads the library backup's
+  /// optional `updatedAt` (a `state.json` item); a bad one makes the item
+  /// damaged like a bad `createdAt`. Sync files and annotations exports
+  /// ignore it, as they ignore every unknown key.
+  factory SharedAnnotation.fromJson(
+    Map<String, dynamic> json, {
+    bool readUpdatedAt = false,
+  }) {
     final rawId = json['id'];
     final rawSegmentId = json['segmentId'];
     final rawParagraphIndex = json['paragraphIndex'];
@@ -134,6 +151,14 @@ class SharedAnnotation {
     final createdAt = parseWireIso8601(rawCreatedAt);
     if (createdAt == null) {
       throw const FormatException('Invalid annotation createdAt.');
+    }
+    DateTime? updatedAt;
+    final rawUpdatedAt = readUpdatedAt ? json['updatedAt'] : null;
+    if (rawUpdatedAt != null) {
+      updatedAt = rawUpdatedAt is String ? parseWireIso8601(rawUpdatedAt) : null;
+      if (updatedAt == null) {
+        throw const FormatException('Invalid annotation updatedAt.');
+      }
     }
 
     int? quoteStart;
@@ -176,8 +201,16 @@ class SharedAnnotation {
       quoteStart: quoteStart,
       quoteEnd: quoteEnd,
       createdAt: createdAt,
+      updatedAt: updatedAt,
     );
   }
+
+  /// A library backup `state.json` item: [toJson] plus `updatedAt` when
+  /// known.
+  Map<String, dynamic> toStateJson() => {
+    ...toJson(),
+    if (updatedAt != null) 'updatedAt': iso8601UtcMillis(updatedAt!),
+  };
 
   /// Always writes all ten keys with explicit `null` where empty, matching
   /// the cross-platform fixture shape.
@@ -294,7 +327,10 @@ class SharedAnnotationList {
 
   bool get isEmpty => items.isEmpty && malformedCount == 0;
 
-  factory SharedAnnotationList.fromJsonList(List<dynamic> raw) {
+  factory SharedAnnotationList.fromJsonList(
+    List<dynamic> raw, {
+    bool readUpdatedAt = false,
+  }) {
     final items = <SharedAnnotation>[];
     var malformed = 0;
     for (final entry in raw) {
@@ -303,7 +339,9 @@ class SharedAnnotationList {
         continue;
       }
       try {
-        items.add(SharedAnnotation.fromJson(entry));
+        items.add(
+          SharedAnnotation.fromJson(entry, readUpdatedAt: readUpdatedAt),
+        );
       } catch (_) {
         malformed++;
       }
