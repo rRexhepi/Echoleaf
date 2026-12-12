@@ -168,10 +168,34 @@ bool _wholeAnnotationBelongsToParagraph(
   return true;
 }
 
+/// Whether bookmark [a] belongs to `allParagraphs[paragraphIndex]`.
+///
+/// Matches the header button and spread ribbon (`bookmarkCountsOnPage`) by
+/// paragraph locator so bookmarks with whitespace-collapsed quotes or range
+/// offsets (as imported from the other platform) still appear in the
+/// paragraph menu and margin mark, while keeping legacy out-of-range
+/// paragraph-index recovery.
+bool _bookmarkBelongsToParagraph(
+  Annotation a,
+  int paragraphIndex,
+  List<SegmentParagraph> allParagraphs,
+) {
+  if (a.kind != AnnotationKind.bookmark ||
+      paragraphIndex < 0 ||
+      paragraphIndex >= allParagraphs.length) {
+    return false;
+  }
+  if (a.paragraphIndex == paragraphIndex) return true;
+  if (a.paragraphIndex >= 0 && a.paragraphIndex < allParagraphs.length) {
+    return false;
+  }
+  return _wholeAnnotationBelongsToParagraph(a, paragraphIndex, allParagraphs);
+}
+
 /// Annotations addressable from the `...` menu on a rendered chunk of source
-/// paragraph [paragraphIndex]: includes all whole-paragraph marks for that
-/// paragraph plus any range marks whose resolved paragraph span overlaps
-/// `[chunkCharOffset, chunkCharOffset + chunkLength)`.
+/// paragraph [paragraphIndex]: includes all bookmarks and whole-paragraph
+/// marks for that paragraph plus any range marks whose resolved paragraph span
+/// overlaps `[chunkCharOffset, chunkCharOffset + chunkLength)`.
 List<Annotation> _annotationsForChunkMenu(
   AnnotationStore annotations,
   String segmentId,
@@ -189,7 +213,11 @@ List<Annotation> _annotationsForChunkMenu(
   final chunkEnd = chunkCharOffset + chunkLength;
   final out = <Annotation>[];
   for (final a in segMarks) {
-    if (a.isRange) {
+    if (a.kind == AnnotationKind.bookmark) {
+      if (_bookmarkBelongsToParagraph(a, paragraphIndex, allParagraphs)) {
+        out.add(a);
+      }
+    } else if (a.isRange) {
       final span =
           _resolveRangeSpanInParagraph(a, paragraphIndex, allParagraphs);
       if (span != null && span.start < chunkEnd && span.end > chunkCharOffset) {
@@ -229,7 +257,12 @@ _ResolvedChunkAnnotations _resolveAnnotationsForChunk(
   Annotation? note;
 
   for (final a in segMarks) {
-    if (a.isRange) {
+    if (a.kind == AnnotationKind.bookmark) {
+      if (isHeadChunk &&
+          _bookmarkBelongsToParagraph(a, paragraphIndex, allParagraphs)) {
+        hasBookmark = true;
+      }
+    } else if (a.isRange) {
       final span = _resolveRangeSpanInParagraph(a, paragraphIndex, allParagraphs);
       if (span == null) continue;
       if (a.kind == AnnotationKind.highlight) {
@@ -256,8 +289,6 @@ _ResolvedChunkAnnotations _resolveAnnotationsForChunk(
       }
       if (a.kind == AnnotationKind.highlight) {
         wholeHighlight ??= a;
-      } else if (a.kind == AnnotationKind.bookmark && isHeadChunk) {
-        hasBookmark = true;
       } else if (a.kind == AnnotationKind.note &&
           a.note?.isNotEmpty == true &&
           isHeadChunk &&

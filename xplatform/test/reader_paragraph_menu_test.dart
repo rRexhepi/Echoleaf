@@ -604,6 +604,110 @@ void main() {
       );
     });
 
+    testWidgets(
+      'whitespace-collapsed and range-tagged bookmarks from another platform '
+      'show Remove Bookmark in the paragraph menu and clear on removal',
+      (tester) async {
+        const spacedPara =
+            'First   line with  extra spaces.\nSecond line of the same paragraph.';
+        final hosted = await openHostedReader(
+          tester,
+          segments: const [
+            TextSegment(
+              id: 'seg-1',
+              title: 'Chapter 1',
+              text: '$spacedPara\n\nSecond paragraph stays.',
+            ),
+          ],
+          initialAnnotations: [
+            Annotation(
+              id: 'bm-collapsed',
+              segmentId: 'seg-1',
+              paragraphIndex: 0,
+              kind: AnnotationKind.bookmark,
+              quote: 'First line with extra spaces. Second line of the same paragraph.',
+              createdAt: DateTime.utc(2026, 12, 1),
+            ),
+            Annotation(
+              id: 'bm-range',
+              segmentId: 'seg-1',
+              paragraphIndex: 0,
+              kind: AnnotationKind.bookmark,
+              quote: 'First line',
+              quoteStart: 0,
+              quoteEnd: 10,
+              createdAt: DateTime.utc(2026, 12, 1),
+            ),
+          ],
+        );
+
+        // Header bookmark button is filled because both count on paragraph 0.
+        expect(find.byTooltip('Remove bookmark'), findsOneWidget);
+        // Margin mark on paragraph 0 is shown too.
+        expect(find.bySemanticsLabel('Bookmarked'), findsOneWidget);
+
+        await tester.longPress(find.byType(SelectableText).first);
+        await tester.pumpAndSettle();
+        expect(find.text('Remove Bookmark'), findsOneWidget);
+        expect(find.text('Bookmark'), findsNothing);
+
+        await tester.tap(find.text('Remove Bookmark'));
+        await tester.pumpAndSettle();
+        expect(
+          hosted.annotations.items.where(
+            (a) => a.kind == AnnotationKind.bookmark,
+          ),
+          isEmpty,
+        );
+        expect(find.byTooltip('Bookmark this page'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'range-tagged bookmark on chunk 0 is still removable from continuation chunk menu',
+      (tester) async {
+        final longPara = List.generate(
+          12,
+          (s) => 'sent${s.toString().padLeft(2, '0')} alpha beta gamma delta.',
+        ).join(' ');
+        final hosted = await openHostedReader(
+          tester,
+          segments: [
+            TextSegment(id: 'seg-1', title: 'Chapter 1', text: longPara),
+          ],
+          wordsPerPage: 20,
+          initialAnnotations: [
+            Annotation(
+              id: 'bm-head-range',
+              segmentId: 'seg-1',
+              paragraphIndex: 0,
+              kind: AnnotationKind.bookmark,
+              quote: 'sent00',
+              quoteStart: 0,
+              quoteEnd: 6,
+              createdAt: DateTime.utc(2026, 12, 1),
+            ),
+          ],
+        );
+
+        // Turn to page 2 (continuation chunk of paragraph 0, past quoteEnd=6).
+        final pagerRect = tester.getRect(find.byType(ReaderScreen));
+        await tester.tapAt(Offset(pagerRect.right - 10, pagerRect.center.dy));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('sent00'), findsNothing);
+        expect(find.textContaining('sent05'), findsOneWidget);
+
+        await tester.longPress(find.byType(SelectableText).first);
+        await tester.pumpAndSettle();
+        expect(find.text('Remove Bookmark'), findsOneWidget);
+        expect(find.text('Bookmark'), findsNothing);
+
+        await tester.tap(find.text('Remove Bookmark'));
+        await tester.pumpAndSettle();
+        expect(hosted.annotations.items, isEmpty);
+      },
+    );
+
     testWidgets('a highlight color picked on a highlighted paragraph changes '
         'its color instead of adding a second highlight', (tester) async {
       final hosted = await openHostedReader(
