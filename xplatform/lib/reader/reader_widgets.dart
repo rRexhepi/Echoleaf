@@ -1768,7 +1768,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
   late final ValueNotifier<bool> _hoverTriggerVisible = ValueNotifier<bool>(false);
   bool _hasActiveSelection = false;
   int _selectionMenuOverlayMountCount = 0;
-  VoidCallback? _activeOverlayDismiss;
+  _DismissSelectionMenu? _activeOverlayDismiss;
   bool _suppressNextParagraphTap = false;
   bool _interceptNextSecondaryContextMenu = false;
   Offset? _pendingSecondaryTapPos;
@@ -1843,7 +1843,7 @@ class _ParagraphRowState extends State<_ParagraphRow> {
 
   void _handleSelectionOverlayMountedChanged(
     bool overlayMounted,
-    VoidCallback? dismissCallback,
+    _DismissSelectionMenu? dismissCallback,
   ) {
     if (overlayMounted) {
       final wasMounted = _hasMountedSelectionMenu;
@@ -2260,7 +2260,11 @@ class _ParagraphRowState extends State<_ParagraphRow> {
           ),
           _DismissParagraphMenuIntent: _ConditionalDismissParagraphMenuAction(
             isOverlayActive: () => _hasMountedSelectionMenu,
-            onDismiss: () => _activeOverlayDismiss?.call(),
+            // Esc on Windows and Linux closes the range menu and keeps the
+            // selection, so a right-click on it opens the menu again (brief
+            // 40 C4).
+            onDismiss: () =>
+                _activeOverlayDismiss?.call(keepSelection: isDesktop),
           ),
         },
         child: rowContent,
@@ -2314,11 +2318,12 @@ class _ParagraphRowState extends State<_ParagraphRow> {
           )
         : widget.text;
 
-    void dismiss() {
+    void dismiss({bool keepSelection = false}) {
       if (state.mounted) {
         state.hideToolbar();
       }
-      onSelectionDismissed();
+      // Only a chosen range stays; press-and-hold's word was never one.
+      if (!keepSelection || !hasSourceRange) onSelectionDismissed();
     }
 
     void handleAction(_ParaAction action) {
@@ -2397,6 +2402,9 @@ class _ParagraphRowState extends State<_ParagraphRow> {
   }
 }
 
+/// Closes the inline range menu; `keepSelection` leaves the selection live.
+typedef _DismissSelectionMenu = void Function({bool keepSelection});
+
 class _ConditionalDismissParagraphMenuAction
     extends Action<_DismissParagraphMenuIntent> {
   final bool Function() isOverlayActive;
@@ -2421,8 +2429,9 @@ class _ConditionalDismissParagraphMenuAction
 /// in `EditableText`'s overlay so page-follow holds while the menu is visible
 /// independently of `SelectableText` focus or collapsed-selection state.
 class _SelectionMenuOverlayHost extends StatefulWidget {
-  final void Function(bool mounted, VoidCallback? dismiss) onMountedChanged;
-  final VoidCallback onDismiss;
+  final void Function(bool mounted, _DismissSelectionMenu? dismiss)
+      onMountedChanged;
+  final _DismissSelectionMenu onDismiss;
 
   /// Builds the menu, placed on the [_MenuSide] it keeps while open.
   final Widget Function(_MenuSide side) builder;
@@ -3585,12 +3594,16 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
   Offset? _mouseDownAt;
   bool _mouseDragged = false;
 
+  /// A right mouse press is held (C4).
+  bool _secondaryMouseDown = false;
+
   void _handleMouseDown(PointerDownEvent event) {
-    final primaryMouse =
-        event.kind == ui.PointerDeviceKind.mouse &&
-        event.buttons == kPrimaryMouseButton;
-    _mouseDownAt = isDesktop && primaryMouse ? event.position : null;
+    final mouse = isDesktop && event.kind == ui.PointerDeviceKind.mouse;
+    _mouseDownAt =
+        mouse && event.buttons == kPrimaryMouseButton ? event.position : null;
     _mouseDragged = false;
+    _secondaryMouseDown =
+        mouse && (event.buttons & kSecondaryMouseButton) != 0;
   }
 
   void _handleMouseMove(PointerMoveEvent event) {
@@ -3601,12 +3614,16 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
   }
 
   /// After a mouse drag selects words on Windows and Linux, the range menu
-  /// opens on mouse-up (brief 40 C4).
+  /// opens on mouse-up (brief 40 C4). So it does after a right-click while
+  /// the paragraph keeps a selection: Flutter's right-click toggles the
+  /// menu, which closed it when it was already open.
   void _handleMouseUp(PointerUpEvent event) {
     final dragged = _mouseDownAt != null && _mouseDragged;
+    final rightClicked = _secondaryMouseDown;
     _mouseDownAt = null;
     _mouseDragged = false;
-    if (!dragged) return;
+    _secondaryMouseDown = false;
+    if (!dragged && !rightClicked) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final editable = _editableTextState();
