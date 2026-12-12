@@ -64,6 +64,12 @@ class Annotation {
   final int? quoteEnd;
   final DateTime createdAt;
 
+  /// When the note or colour was last edited, null until the first edit
+  /// (and for annotations saved before this field existed). Library backups
+  /// compare it so the newer edit wins; the per-book sync file never
+  /// carries it.
+  final DateTime? updatedAt;
+
   const Annotation({
     required this.id,
     required this.segmentId,
@@ -75,6 +81,7 @@ class Annotation {
     this.quoteStart,
     this.quoteEnd,
     required this.createdAt,
+    this.updatedAt,
   });
 
   bool get isRange => quoteStart != null && quoteEnd != null;
@@ -83,6 +90,7 @@ class Annotation {
     AnnotationKind? kind,
     HighlightColor? color,
     String? note,
+    DateTime? updatedAt,
   }) =>
       Annotation(
         id: id,
@@ -95,6 +103,7 @@ class Annotation {
         quoteStart: quoteStart,
         quoteEnd: quoteEnd,
         createdAt: createdAt,
+        updatedAt: updatedAt ?? this.updatedAt,
       );
 
   Map<String, dynamic> toJson() => {
@@ -108,6 +117,8 @@ class Annotation {
         if (quoteStart != null) 'quoteStart': quoteStart,
         if (quoteEnd != null) 'quoteEnd': quoteEnd,
         'createdAt': createdAt.toUtc().toIso8601String(),
+        if (updatedAt != null)
+          'updatedAt': updatedAt!.toUtc().toIso8601String(),
       };
 
   factory Annotation.fromJson(Map<String, dynamic> j) => Annotation(
@@ -125,5 +136,8 @@ class Annotation {
         quoteStart: j['quoteStart'] as int?,
         quoteEnd: j['quoteEnd'] as int?,
         createdAt: DateTime.parse(j['createdAt'] as String),
+        updatedAt: j['updatedAt'] is String
+            ? DateTime.tryParse(j['updatedAt'] as String)?.toUtc()
+            : null,
       );
 }

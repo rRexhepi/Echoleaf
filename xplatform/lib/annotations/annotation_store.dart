@@ -339,7 +339,7 @@ class AnnotationStore extends ChangeNotifier {
   Future<void> updateNote(String id, String text) async {
     final i = _items.indexWhere((a) => a.id == id);
     if (i < 0) return;
-    _items[i] = _items[i].copyWith(note: text);
+    _items[i] = _items[i].copyWith(note: text, updatedAt: _editTime());
     _revision++;
     notifyListeners();
     await _save();
@@ -348,11 +348,18 @@ class AnnotationStore extends ChangeNotifier {
   Future<void> updateColor(String id, HighlightColor color) async {
     final i = _items.indexWhere((a) => a.id == id);
     if (i < 0) return;
-    _items[i] = _items[i].copyWith(color: color);
+    _items[i] = _items[i].copyWith(color: color, updatedAt: _editTime());
     _revision++;
     notifyListeners();
     await _save();
   }
+
+  /// The edit time stored on a note or colour change, in whole
+  /// milliseconds (the precision library backups compare at).
+  static DateTime _editTime() => DateTime.fromMillisecondsSinceEpoch(
+    DateTime.now().toUtc().millisecondsSinceEpoch,
+    isUtc: true,
+  );
 
   @override
   void dispose() {
