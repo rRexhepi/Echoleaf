@@ -141,6 +141,10 @@ class LibraryRestoreReport {
   /// Restored books with a note about one part (sync kept, audio missing).
   final List<BackupSkip> notes = [];
   bool settingsRestored = false;
+
+  /// Why settings were not restored (the switch off, settings.json
+  /// unreadable, the save failed), for the summary line.
+  String? settingsNotRestoredReason;
 }
 
 class _ArchivePart {
@@ -863,10 +867,7 @@ extension LibraryStoreBackup on LibraryStore {
         final needed = roomNeededFor(estimate.totalBytes) * (tempCopy ? 2 : 1);
         final free = await freeBytesAt(destination.parent);
         if (free != null && free < needed) {
-          throw LibraryBackupFailure(
-            'There is not enough free space to save this backup. '
-            'It needs about ${formatBackupSize(needed)}.',
-          );
+          throw LibraryBackupFailure(notEnoughSpaceMessage(needed));
         }
       }
       final prepared = <_PreparedBook>[];
@@ -1102,10 +1103,7 @@ extension LibraryStoreBackup on LibraryStore {
     );
     final free = await freeBytesAt(base);
     if (free != null && free < needed) {
-      throw LibraryBackupFailure(
-        'There is not enough free space to restore this backup. '
-        'It needs about ${formatBackupSize(needed)}.',
-      );
+      throw LibraryBackupFailure(notEnoughSpaceMessage(needed));
     }
     final report = LibraryRestoreReport()..skipped.addAll(manifest.skipped);
     await _sweepRestoreLeftovers(base);

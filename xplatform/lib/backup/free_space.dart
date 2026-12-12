@@ -62,3 +62,8 @@ String formatBackupSize(int bytes) {
       : value.toStringAsFixed(1);
   return '$text ${units[unit]}';
 }
+
+/// FORMAT.md section 13: not enough space, for a backup or a restore.
+String notEnoughSpaceMessage(int neededBytes) =>
+    'There is not enough free space for this. '
+    'It needs about ${formatBackupSize(neededBytes)}.';

@@ -118,7 +118,7 @@ void main() {
     );
     await restore(tester);
     await _until(tester, () => find.text('Restore finished').evaluate().isNotEmpty);
-    expect(find.textContaining('Settings and themes not restored.'), findsOneWidget);
+    expect(find.textContaining('Settings and themes not restored: they could not be saved here.'), findsOneWidget);
     expect(find.textContaining('2 waiting for their files.'), findsOneWidget);
   });
 
