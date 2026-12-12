@@ -1,4 +1,4 @@
-# Echoleaf library backup format, version 1 (revision 2, after the r41-format review)
+# Echoleaf library backup format, version 1 (revision 3, after the r41-format and r41-final reviews)
 
 Brief 41. Both halves, Swift (`b41`) and Dart (`c41`), implement exactly this and test against the fixtures beside it. Where this file says "as today", the existing code is the definition. Where the code and this file disagree on a fact about existing behaviour, the code wins: tell the coordinator.
 
@@ -91,6 +91,8 @@ Unknown entries are ignored and allowed (never an error). They are never written
 - Unknown keys are ignored.
 - A restored (imported) book takes `title`, `author`, `addedAt` and `lastReadAt` from the manifest.
 
+**Validation, identical on both platforms.** Manifest: `format` and `formatVersion` as above (a `formatVersion` of `2.0` is malformed, not newer); `app` is optional (missing means platform unknown); `settingsIncluded` missing means false; `contents` must be `data` or `data+files`; `books` must be an array. Book entry: `key`, `title` (string), `author` (string, may be empty), `fingerprint.wordListSha256` and `ebook.extension` are required; `hasSync` must be a bool when present and defaults to false; `files.*.bytes` is required when `files` is present; `audio.originalFileName` missing means absent (a reader that needs a display name uses `audiobook.<ext>`). A violation makes that book malformed (skipped and reported), except the manifest rules, which refuse the archive.
+
 ## 4. Fingerprint and matching (normative for both halves)
 
 Two books are the same book when `ebookFileSha256` is equal (both present), or `wordListSha256` is equal.
@@ -100,9 +102,11 @@ Matching, identical on both platforms:
 1. For each backup book, compare `ebookFileSha256` with the streamed hash of each local ebook file.
 2. For local books not matched in step 1 whose normalized title and normalized author both equal the backup book's, compute `wordListSha256` and compare. (Swift parses each such book. Dart reads the stored segments.) Normalized = lowercase plus whitespace runs collapsed to one space and trimmed. No NFC step.
 3. The restore reuses the matches the summary showed. It does not match again.
-4. Several local books match one backup book: pick the one most recently read (latest saved position or `lastOpenedAt`), then the earliest `addedAt`.
-5. Two backup books match one local book: both merge into it, in manifest order.
+4. A backup book's candidates are all local books matched in step 1 for it plus every other local book that passes the title, author and word-list check of step 2 (a local book matched by another backup book still counts as a candidate). Several candidates: pick the one most recently read (latest saved position or `lastOpenedAt`), then the earliest `addedAt`.
+5. Two backup books match one local book: both merge into it, in manifest order, and neither is imported again.
 6. If the match was by file hash only (the word-list hashes differ, the same file parsed differently on two platforms), the book is the same book but its word indexes are not comparable: the place and the sync data are skipped (P0), annotations are still merged (section 7).
+
+A Flutter desktop import that Calibre converts (a PDF stored as an EPUB) also records the SHA-256 of the file the user picked (or extracted from an archive) in a sidecar `ebook-source.sha256` beside the book. A local book counts that hash as a second file hash in step 1, and a pending entry is matched by it on import, so an Apple PDF's backup data finds the converted copy. A with-files backup written from such a book writes its stored (converted) copy as `files/<key>/book.<ext>` and puts both hashes in the fingerprint: `ebookFileSha256` (stored copy) and optional `ebookSourceSha256` (the original file).
 
 On import (pending entries, section 8) both hashes of the new book are known for free and entries are found without the title prefilter.
 
@@ -170,7 +174,7 @@ Never backed up: `inkandecho.hasCompletedOnboarding`, `inkandecho.lastOpenedBook
 
 ### Keeping what a build cannot apply
 
-A reader applies what it knows. Everything else goes to the kept store, preference `inkandecho.backup.keptSettings` (a JSON string):
+A reader applies what it knows. Everything else (including an own-family platform key whose value this build cannot use) goes to the kept store, preference `inkandecho.backup.keptSettings` (a JSON string):
 
 ```json
 { "values":   { "<canonical key>": { "value": <json>, "deviceValueAtRestore": <json or absent> } },
@@ -179,7 +183,7 @@ A reader applies what it knows. Everything else goes to the kept store, preferen
 
 - An unknown canonical key, or a known key whose value this platform cannot apply (a font it lacks, a line spacing off the list, a custom theme string it cannot parse), is stored with the device's own value at restore time (`deviceValueAtRestore`). The other family's `platform` section is stored as is. Per key, the latest restore replaces the stored entry. Other keys stay.
 - On the next backup, a kept `values` entry is written out while the device's current value for that key still equals `deviceValueAtRestore` (the user has not changed it since), otherwise the device's own value is written. Unknown canonical keys and the other family's section are written as stored.
-- Restoring settings while views hold their stored values must update the live UI state (Swift `@AppStorage` observers, Dart settings notifiers), not only the store.
+- Restoring settings while views hold their stored values must update the live UI state (Swift `@AppStorage` observers, Dart settings notifiers), not only the store. That includes a restored playback rate reaching a book that is already loaded.
 
 ### The custom theme string
 
@@ -200,7 +204,7 @@ Nothing that exists only on this device is removed: no book, annotation, place, 
 
 **Annotations (per book)**
 - M1: new items are added by `AnnotationMerge.plan` exactly as today (the duplicate key is kind, segmentId, paragraphIndex, quoteStart, quoteEnd and note, with quote-based relocation), with `sameBook` = (word-list hashes equal).
-- M2: a pre-pass before M1 matches by exchange id (Swift `Annotation.exchangeID`, Dart `Annotation.id`). Compare only `color`, `note` and `kind`. If the incoming `updatedAt ?? createdAt` is strictly newer (milliseconds) than the local one, replace those three fields and set the local `updatedAt` to the incoming one. Anchors (segmentId, paragraph, offsets) always stay local. Equal, or no timestamps on either side: local stays. A matched id is then skipped by M1.
+- M2: a pre-pass before M1 matches by exchange id (Swift `Annotation.exchangeID`, Dart `Annotation.id`). Compare only `color`, `note` and `kind`. If the incoming `updatedAt ?? createdAt` is strictly newer (milliseconds) than the local one, replace those three fields and set the local `updatedAt` to the incoming one. Anchors (segmentId, paragraph, offsets) always stay local. If the three fields are already equal but the incoming time is newer, adopt the incoming `updatedAt` (so a later restore is idempotent). Equal times, or no timestamps on either side: local stays. A matched id is then skipped by M1.
 - M3: never delete, no tombstones.
 
 **Place (per book, brief 40 C9 meaning, decided from stored data because a restore has no open reader)**
@@ -231,8 +235,9 @@ Nothing that exists only on this device is removed: no book, annotation, place, 
 
 - `stage`: `waitingForEbook` (the ebook is not here) or `waitingForAudio` (the book is here, `bookId` is its local id, the audio is missing or did not verify). `reason` is a short text when the entry exists because of a failure.
 - Location: Apple `Application Support/InkAndEcho/PendingBackup/<folder>/`, Flutter `<app support>/PendingBackup/<folder>/`. `<folder>` is the validated `wordListSha256` for `waitingForEbook`, and `book-<bookId>` for `waitingForAudio` (the id must match `^[a-z0-9-]{1,64}$`). An entry holds only `pending.json`, `state.json`, `sync.inkecho-sync.json` and `cover.<ext>`, written through staging and a rename. Nothing else from the archive is copied.
-- A second backup for the same folder merges into it by the section 7 rules (newer `updatedAt` wins, never delete). The existing sync file stays unless there is none.
+- A second backup for the same folder merges into it by the section 7 rules (newer `updatedAt` wins, never delete). The existing sync file stays unless there is none. The merged entry keeps the existing `ebookFileSha256` when it has one (else the incoming one), takes the newer backup's `placesChoice` and `backupCreatedAt`, and never replaces a folder it cannot read (an unknown stage, a damaged state): then the restore of that book reports "waiting entry from a newer version kept" and skips it.
 - On every ebook import (any path, including re-import after removing a book), the import finds `waitingForEbook` entries by either hash, applies **every** matching entry oldest `backupCreatedAt` first (state through M1 to M3 and P0 to P3 with the entry's `placesChoice`, then the sync data if the audio is here), shows **"Restored from your library backup: <title>"**, and, if the entry has sync data but no verified audio, turns it into a `waitingForAudio` entry with this book's id.
+- When a restore brings its own sync for a book (same word list) and installs that book's audio, an older `book-<bookId>` entry is not applied first: this backup's sync goes through S1/S3, then the entry is deleted. When the sync read fails permanently (damaged, or no transcript can fix it), the entry is deleted too. A `waitingForAudio` entry whose book no longer exists is moved onto the next import of the same text (matched by either hash).
 - On every audio attach, the entry `book-<bookId>` is looked up; if the sync file verifies against the attached audio (existing routine) it is applied by S1/S3 and the entry is deleted. A non-verifying audio leaves the entry alone.
 - Settings > Backup & Restore lists "Waiting for their files: N books" with the titles and "Forget" (one, or all). Forget deletes entries and nothing else.
 
@@ -240,8 +245,9 @@ Nothing that exists only on this device is removed: no book, annotation, place, 
 
 - **Names:** reject the whole archive ("This is not a valid Echoleaf backup.") if any entry name is absolute, has a `..` component, a backslash, a drive letter, a NUL or control character, or is a symlink (external attributes file type `0xA000`, whatever host made the entry). Readers build destination paths only from fixed names plus a validated `<key>`, never from an entry name.
 - **Duplicates:** detect duplicate names from the raw central directory list (Dart `archive.find` silently merges them). Names compare equal ignoring ASCII case. Refuse the archive.
+- **Stored and non-overlapping media:** a `files/*` entry that is not Stored (method 0), or whose uncompressed size differs from the manifest's `bytes`, or any two entries whose local-header-to-data ranges overlap, refuses the whole archive (Deflate bombs).
 - **Integrity:** check CRC-32 while streaming (Dart's `archive` package does not verify it) and compare the streamed size with the central directory. A mismatch fails that entry (the book, or the whole archive for `manifest.json`).
-- **Limits** (decompressed, enforced while streaming): `manifest.json` 4 MiB, `settings.json` 1 MiB, `state.json` 16 MiB, a sync file 64 MiB, a cover 16 MiB, any ebook 1 GiB, any audio file 16 GiB. At most 5,000 books, at most 20 entries per book, at most 1,000 unknown entries. The declared uncompressed sizes of all non-media entries together must stay under 1 GiB.
+- **Limits** (decompressed, enforced while streaming): `manifest.json` 4 MiB, `settings.json` 1 MiB, `state.json` 16 MiB, a sync file 64 MiB, a cover 16 MiB, any ebook 1 GiB, any audio file 16 GiB. At most 5,000 books, at most 20 entries per book, at most 1,000 unknown entries. The declared uncompressed sizes of `manifest.json`, `settings.json` and all `state.json` entries together must stay under 256 MiB. Sync files and covers are not totalled (each is capped alone and read one at a time), and unknown entries are never read. A writer must refuse to write an archive that its own readers would refuse (it checks the same limits and the same total, and says so before writing). Per-book entry count: every entry whose name starts with `library/<key>/` or `files/<key>/` for a manifest key counts for that book. Every other entry is unknown.
 - **Media is streamed** to its destination in bounded chunks and hashed as it goes.
 - **Malformed file** (not a zip, no manifest, bad JSON, wrong `format`) is one clear error, **"This is not a valid Echoleaf backup."**, never a crash, never a partial restore. The newer-version refusal keeps its own exact text.
 - **Writing a backup:** build the whole file in a staging location, rename or copy it into place only when complete. Where a rename is not possible (Android picker URIs, an iOS export handoff), build in the app's temp folder, copy it, and delete the created document if anything fails. Cancel and failure delete every staging file. The destination never holds a partial file. Each book is read under the existing per-book file-operation guard (Swift `AlignmentCoordinator.beginBookFileOperation`, the Dart equivalent), so an alignment publish, an audio attach or a removal cannot change a book while it is written.
@@ -274,3 +280,15 @@ Nothing that exists only on this device is removed: no book, annotation, place, 
 - **Dart converted-source check:** the Dart restore reads `audio-source.json` beside the audio and accepts a digest match through it, as `ConvertedAudiobookSource.originalDigest` does in Swift, so an iPhone backup of converted audio verifies on Flutter.
 - **Make public (Swift):** `SyncBackup.fileStem` and the wire-date helper `WireDate`.
 - **Kept-settings store** and the live-UI update on restore (section 6).
+
+## 13. Shared user-facing strings (both halves use these exactly, straight apostrophes)
+
+- Malformed or unsafe archive: `This is not a valid Echoleaf backup.`
+- Newer format: `This backup was made by a newer Echoleaf. Update the app to restore it.`
+- Backup too big for the destination file system: `Books and audio are too big to save in one backup here. Back up library data only.`
+- Not enough space (backup or restore): `There is not enough free space for this. It needs about {needed}.`
+- Notice on import: `Restored from your library backup: {title}`
+- Sync kept: `kept this device's sync`
+- Sync waiting for audio: `waiting for the matching audio`
+- Restore end summary lines, in this order, only the ones that apply: `Restored {n} book(s).` then `{m} waiting for their files.` (books whose ebook is not here) then `{k} here waiting for their audio.` (books here whose sync waits) then `Settings and themes restored.` or `Settings and themes not restored: {reason}.` then `{j} notes could not be restored.` then one line per skipped book `{title}: {reason}`. A book here whose sync waits counts as restored and in the `waiting for their audio` line only, never in `waiting for their files`.
+- Backup end summary: `Backed up {n} book(s).` then `{j} notes could not be backed up.` when j is above zero.
