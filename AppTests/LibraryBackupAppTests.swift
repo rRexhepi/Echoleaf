@@ -788,4 +788,56 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(try reader.state(for: entry).annotations.count, 2)
         XCTAssertTrue(alignment.hasBookFileOperation(for: book.id), "the backup left the other task's guard alone")
     }
+
+    // MARK: - Final recheck
+
+    /// Item 7: straight apostrophes, the shared space sentence, singular notes.
+    func testChoiceAndWarningStringsAreTheSharedOnes() {
+        XCTAssertEqual(LibraryBackupModel.useBackupsPlaces, "Use the backup's places")
+        XCTAssertEqual(LibraryBackupModel.keepMyPlaces, "Keep my places here")
+        XCTAssertEqual(LibraryBackupModel.spaceWarning(needed: 3_000_000_000),
+                       "There is not enough free space for this. It needs about 3 GB.")
+        var report = LibraryBackupService.Report()
+        report.restored = 1
+        report.notesNotRestored = 1
+        XCTAssertEqual(report.lines, ["Restored 1 book.", "1 note could not be restored."])
+        let result = LibraryBackupService.BackupResult(stagedURL: directory, fileName: "x", books: 1, notesNotBackedUp: 1, skipped: [])
+        XCTAssertEqual(LibraryBackupModel.summary(of: result), ["Backed up 1 book.", "1 note could not be backed up."])
+    }
+
+    /// Item 8: a library whose states cannot fit is refused before any book
+    /// or audio file is copied.
+    func testATooLargeLibraryIsRefusedBeforeAnyMediaIsCopied() async throws {
+        let context = try library()
+        _ = try demoBook(in: context, name: "big", aligned: true)
+        var backup = service(context)
+        backup.dataTotalLimit = 512
+        var progressed: [String] = []
+        do {
+            _ = try await backup.makeBackup(includeFiles: true) { progressed.append($0.detail) }
+            XCTFail("the backup should be refused")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "This library has too much data for one backup here. Back up fewer books.")
+        }
+        XCTAssertEqual(progressed, [], "refused before the first book was copied")
+    }
+
+    /// Item 11: an older waiting sync stays when this restore did not install
+    /// the book's audio, even though the backup's own sync applied.
+    func testAnOlderWaitingSyncStaysWhenTheRestoreInstalledNoAudio() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        let older = try await SyncBackupExporter.data(for: original)
+        let backup = try await backUp(first, defaults: defaults())
+        let second = try library()
+        let copy = try demoBook(in: second, name: "copy")
+        try pending.save(waitingEntry(bookID: copy.id.uuidString, wordList: try await demoWordList()),
+                         state: nil, syncData: older, cover: nil)
+        let restoring = service(second)
+        let report = try await restoring.restore(try await restoring.preview(backup) { _ in },
+                                                 restoreSettings: false, placesChoice: .keepMine) { _ in }
+        XCTAssertEqual(report.restored, 1)
+        XCTAssertNotNil(copy.resolvedAlignmentMapURL, "the backup's own sync applied")
+        XCTAssertNotNil(pending.waitingForAudio(bookID: copy.id.uuidString), "the older entry stays")
+    }
 }

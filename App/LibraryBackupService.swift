@@ -81,6 +81,8 @@ struct LibraryBackupService {
     var pending: PendingBackupStore = LibraryBackupPending.store
     /// The app's player, so a restored playback rate reaches a loaded book.
     var audio: AudioCoordinator? = nil
+    /// The readers' total for manifest, settings and states (section 9).
+    var dataTotalLimit: Int64 = LibraryBackup.Limits.dataTotal
 
     static let canApplyCustomColors: @Sendable (String) -> Bool = { ReaderCustomTheme(hex: $0) != nil }
 
@@ -147,6 +149,7 @@ struct LibraryBackupService {
                 needed: LibraryBackupBuilder.requiredSpace(for: estimate.dataBytes + estimate.filesBytes, temporaryCopy: true)
             )
         }
+        if includeFiles { try await checkDataTotal(of: all) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let fileName = LibraryBackup.fileName(date: now)
         let builder: BackupHandle<LibraryBackupBuilder>
@@ -251,27 +254,16 @@ struct LibraryBackupService {
         guard book.modelContext != nil, !book.isDeleted else {
             return .failure(.init(title: book.title, reason: "it was removed during the backup"))
         }
-        let shared = Annotation.shared(book.annotations, segments: segments)
-        let edits = Dictionary(book.annotations.map { ($0.exchangeID, $0.updatedAt) }, uniquingKeysWith: { first, _ in first })
         let audioURL = guarded ? book.resolvedAudiobookURL : nil
-        let audioDirectory = audioURL?.deletingLastPathComponent()
         var syncData: Data?
         if guarded, audioURL != nil, book.resolvedAlignmentMapURL != nil {
             syncData = try? await SyncBackupExporter.data(for: book, input: AlignmentInput(segments: segments))
         }
         try Task.checkCancellation()
         let syncAudio = syncData.flatMap { try? SyncBackup.decode($0).audio }
-        let chapters = audioDirectory.flatMap { try? AudiobookChapters.load(from: AudiobookChapters.sidecar(in: $0)) }
-        let converted = audioDirectory.flatMap { directory -> ConvertedAudiobookSource? in
-            (try? Data(contentsOf: ConvertedAudiobookSource.sidecar(in: directory)))
-                .flatMap { try? JSONDecoder().decode(ConvertedAudiobookSource.self, from: $0) }
-        }
-        let originalName = audioURL.map(AudiobookSourceName.read(beside:))
-        let state = LibraryBackupState(
-            annotations: shared.map { BackupAnnotation($0, updatedAt: edits[$0.id] ?? nil) },
-            place: SyncBackupExporter.savedProgress(of: book, segments: segments),
-            chapters: chapters, convertedSource: converted, audioOriginalName: originalName
-        )
+        let state = backupState(for: book, segments: segments, audioURL: audioURL)
+        let originalName = state.audioOriginalName
+        let shared = state.annotations
         var cover = book.coverImageData
         if let data = cover, LibraryBackupImage.format(of: data) == nil {
             let converted = downsampledCoverData(data)
@@ -284,7 +276,7 @@ struct LibraryBackupService {
             audio: audioURL.map {
                 .init(url: $0, sha256: syncAudio?.sha256, durationSeconds: book.totalDurationSeconds,
                       originalFileName: originalName ?? $0.lastPathComponent,
-                      partsSha256: syncAudio?.partsSha256 ?? chapters?.validatedPartsSha256)
+                      partsSha256: syncAudio?.partsSha256 ?? state.chapters?.validatedPartsSha256)
             },
             state: state, syncData: syncData, cover: cover
         )
@@ -293,6 +285,40 @@ struct LibraryBackupService {
             source: source, guarded: guarded, notesLost: book.annotations.count - shared.count,
             note: guarded || book.resolvedAudiobookURL == nil ? nil : .init(title: book.title, reason: Self.busy)
         ))
+    }
+
+    /// Section 9: before any media is copied, the library's states plus
+    /// about 1 KiB per book for its manifest entry must fit the readers'
+    /// total, or the backup is refused at once with the writer-limit text.
+    private func checkDataTotal(of all: [Book]) async throws {
+        guard all.count <= LibraryBackup.Limits.books else { throw LibraryBackupError.libraryTooBig }
+        var total = Int64(all.count) * 1024
+        for book in all {
+            try Task.checkCancellation()
+            guard let segments = try? await SyncBackupExporter.storedSegments(for: book),
+                  book.modelContext != nil, !book.isDeleted else { continue }
+            let size = Int64((try? backupState(for: book, segments: segments, audioURL: nil).encoded().count) ?? 0)
+            // A book over the state limit is left out, so it does not count.
+            if size <= LibraryBackup.Limits.state { total += size }
+            guard total < dataTotalLimit else { throw LibraryBackupError.libraryTooBig }
+        }
+    }
+
+    /// The book's notes, highlights, bookmarks and place as state.json holds them.
+    private func backupState(for book: Book, segments: [TextSegment], audioURL: URL?) -> LibraryBackupState {
+        let shared = Annotation.shared(book.annotations, segments: segments)
+        let edits = Dictionary(book.annotations.map { ($0.exchangeID, $0.updatedAt) }, uniquingKeysWith: { first, _ in first })
+        let audioDirectory = audioURL?.deletingLastPathComponent()
+        let chapters = audioDirectory.flatMap { try? AudiobookChapters.load(from: AudiobookChapters.sidecar(in: $0)) }
+        let converted = audioDirectory.flatMap { directory -> ConvertedAudiobookSource? in
+            (try? Data(contentsOf: ConvertedAudiobookSource.sidecar(in: directory)))
+                .flatMap { try? JSONDecoder().decode(ConvertedAudiobookSource.self, from: $0) }
+        }
+        return LibraryBackupState(
+            annotations: shared.map { BackupAnnotation($0, updatedAt: edits[$0.id] ?? nil) },
+            place: SyncBackupExporter.savedProgress(of: book, segments: segments),
+            chapters: chapters, convertedSource: converted, audioOriginalName: audioURL.map(AudiobookSourceName.read(beside:))
+        )
     }
 
     /// Records the date shown under the buttons.
@@ -564,9 +590,11 @@ struct LibraryBackupService {
         }
 
         // B5: audio from the archive only for a book that has none.
+        var installedAudio = false
         if local.resolvedAudiobookURL == nil, reader.value.hasFiles, book.files?.audio.isEmpty == false, let audio = book.audio {
             do {
                 try await attachFromArchive(book, audio: audio, state: state, reader: reader, to: local, workspace: workspace)
+                installedAudio = true
                 // Like any attach, an older sync waiting for this book applies
                 // now, unless this backup brings its own (section 8).
                 if !(sync != nil && sameWordList) {
@@ -596,7 +624,7 @@ struct LibraryBackupService {
             }
             return .restored(waitingForAudio: true, keptLocal: false, note: syncNote, unplaced: unplaced)
         case .keptLocal:
-            forgetOlderWaitingSync(for: local)
+            if installedAudio { forgetOlderWaitingSync(for: local) }
             return .restored(waitingForAudio: false, keptLocal: true, note: syncNote, unplaced: unplaced)
         case .failed(let reason):
             // Kept so a later attach or restore can still apply it.
@@ -606,19 +634,20 @@ struct LibraryBackupService {
             return .restored(waitingForAudio: true, keptLocal: false,
                              note: .init(title: book.title, reason: "its sync was not restored yet: \(reason)"), unplaced: unplaced)
         case .skipped(let reason):
-            forgetOlderWaitingSync(for: local)
+            if installedAudio { forgetOlderWaitingSync(for: local) }
             return .restored(waitingForAudio: false, keptLocal: false,
                              note: .init(title: book.title, reason: "its sync was not restored: \(reason)"), unplaced: unplaced)
         case .applied:
-            forgetOlderWaitingSync(for: local)
+            if installedAudio { forgetOlderWaitingSync(for: local) }
             return .restored(waitingForAudio: false, keptLocal: false, note: syncNote, unplaced: unplaced)
         case .none:
             return .restored(waitingForAudio: false, keptLocal: false, note: syncNote, unplaced: unplaced)
         }
     }
 
-    /// Section 8: once this backup's own sync for the book was applied,
-    /// kept local or found unusable, an older one waiting for its audio goes.
+    /// Section 8: in a restore that installed this book's audio, once this
+    /// backup's own sync was applied, kept local or found unusable, an older
+    /// one waiting for its audio goes. Without that audio it stays.
     private func forgetOlderWaitingSync(for book: Book) {
         if let older = pending.waitingForAudio(bookID: book.id.uuidString) { pending.remove(older) }
     }
