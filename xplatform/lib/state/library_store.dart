@@ -1635,20 +1635,8 @@ class LibraryStore extends ChangeNotifier {
     }
   }
 
-  /// Whether [book]'s saved place is its start: the first word, the first
-  /// page, and no audio place beyond 0.
-  static bool _savedPlaceIsStart(StoredBook book) {
-    final global =
-        book.currentGlobalWordIndex ??
-        globalWordIndexFor(
-          book.segments,
-          segmentIndex: book.currentSegmentIndex,
-          wordIndex: book.currentWordIndex ?? 0,
-        );
-    return global == 0 &&
-        book.currentPageInChapter == 0 &&
-        (book.currentAudioSeconds ?? 0) == 0;
-  }
+  /// Whether [book]'s saved place is its start ([savedPlaceIsStart]).
+  static bool _savedPlaceIsStart(StoredBook book) => savedPlaceIsStart(book);
 
   /// Returns the existing job for [book] if one is in flight, otherwise
   /// starts a new one. Detached from the caller — survives UI disposal.

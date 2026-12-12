@@ -4,6 +4,7 @@ import '../annotations/annotation_exchange.dart';
 import '../annotations/annotation_types.dart';
 import '../persistence/library_storage.dart';
 import '../persistence/reading_progress.dart';
+import '../state/backup_place.dart' show savedPlaceIsStart;
 import 'backup_format.dart';
 
 /// The M2 pre-pass (FORMAT.md section 7): incoming items whose id is here
@@ -165,13 +166,12 @@ class PlaceDecision {
       outcome == PlaceOutcome.keptMine || outcome == PlaceOutcome.usedBackup;
 }
 
-/// "No local place" (P1): no saved progress, or book-global word 0 with
-/// saved audio 0 (Dart `currentGlobalWordIndex ?? 0`).
+/// "No local place" (P1): no saved progress, or a saved place that is the
+/// book's start by [savedPlaceIsStart] (the stored global index, else the
+/// segment and word; the first page; audio 0), never the global index alone.
 bool hasNoLocalPlace(StoredBook book) {
   final noProgress = book.progressUpdatedAt == null && !book.hasLegacyProgress;
-  final word = book.currentGlobalWordIndex ?? 0;
-  final audio = book.currentAudioSeconds ?? 0;
-  return noProgress || (word == 0 && audio == 0);
+  return noProgress || savedPlaceIsStart(book);
 }
 
 PlaceDecision decidePlace({
