@@ -232,7 +232,10 @@ final class LibraryBackupActivity {
         weak var model: LibraryBackupModel?
     }
 
-    private var models: [Entry] = []
+    /// Not observed: a view's re-init makes a throwaway model, and that
+    /// must not invalidate every view that reads `isBusy`. Each model's own
+    /// state is still tracked when it is read.
+    @ObservationIgnored private var models: [Entry] = []
 
     func register(_ model: LibraryBackupModel) {
         models.removeAll { $0.model == nil }
