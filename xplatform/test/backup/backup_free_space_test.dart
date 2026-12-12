@@ -1,9 +1,11 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/backup/backup_errors.dart';
 import 'package:ink_and_echo/backup/backup_worker.dart';
 import 'package:ink_and_echo/backup/free_space.dart';
+import 'package:ink_and_echo/backup/free_space_windows.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 
 FileSystemException _os(int code) =>
@@ -43,5 +45,47 @@ void main() {
       libraryBackupFailureFor(StateError('x')).message,
       'The backup could not be saved.',
     );
+  });
+
+  group('final 8: free space on every platform', () {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('inkandecho/free_space');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    test('Android asks StatFs for the nearest existing folder', () async {
+      String? asked;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        asked = (call.arguments as Map)['path'] as String;
+        return 123456789;
+      });
+      final missing = Directory('${Directory.systemTemp.path}/not-yet/made');
+      expect(await freeBytesAt(missing, platform: 'android'), 123456789);
+      expect(asked, Directory.systemTemp.absolute.path);
+    });
+
+    test('Android without an answer falls back to no pre-check', () async {
+      messenger.setMockMethodCallHandler(
+        channel,
+        (call) async => throw PlatformException(code: 'x'),
+      );
+      expect(await freeBytesAt(Directory.systemTemp, platform: 'android'), isNull);
+    });
+
+    test('Windows reads GetDiskFreeSpaceExW', () {
+      final free = windowsFreeBytes(Directory.systemTemp.path);
+      if (Platform.isWindows) {
+        expect(free, greaterThan(0));
+      } else {
+        expect(free, isNull);
+      }
+    });
+
+    test('this host reads a number', () async {
+      if (Platform.isMacOS || Platform.isLinux || Platform.isWindows) {
+        expect(await freeBytesAt(Directory.systemTemp), greaterThan(0));
+      }
+    });
   });
 }

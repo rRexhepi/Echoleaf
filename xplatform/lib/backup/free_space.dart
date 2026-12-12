@@ -1,11 +1,45 @@
 import 'dart:io';
 
-/// Free bytes on the volume holding [directory], or null when this platform
-/// cannot say (Dart has no API: Android and Windows report nothing, and the
-/// backup then skips the pre-check and treats running out of space as a
-/// failure with cleanup, FORMAT.md section 9).
-Future<int?> freeBytesAt(Directory directory) async {
-  if (!(Platform.isLinux || Platform.isMacOS)) return null;
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/services.dart';
+
+import 'free_space_windows.dart';
+
+/// Android's StatFs, through `FreeSpacePlugin`.
+const _androidChannel = MethodChannel('inkandecho/free_space');
+
+/// Free bytes on the volume holding [directory] (or its nearest existing
+/// parent): `df` on Linux and macOS, StatFs on Android, GetDiskFreeSpaceExW
+/// on Windows. Null when the platform cannot say; the backup then skips
+/// the pre-check and treats running out of space as a failure with cleanup
+/// (FORMAT.md section 9).
+Future<int?> freeBytesAt(
+  Directory directory, {
+  @visibleForTesting String? platform,
+}) async {
+  var dir = directory.absolute;
+  while (!await dir.exists() && dir.parent.path != dir.path) {
+    dir = dir.parent;
+  }
+  switch (platform ?? Platform.operatingSystem) {
+    case 'android':
+      try {
+        return await _androidChannel.invokeMethod<int>('freeBytes', {
+          'path': dir.path,
+        });
+      } catch (_) {
+        return null;
+      }
+    case 'windows':
+      return windowsFreeBytes(dir.path);
+    case 'linux':
+    case 'macos':
+      return _dfFreeBytes(dir);
+  }
+  return null;
+}
+
+Future<int?> _dfFreeBytes(Directory directory) async {
   try {
     final result = await Process.run('df', ['-Pk', directory.path]);
     if (result.exitCode != 0) return null;

@@ -8,5 +8,6 @@ class MainActivity : AudioServiceActivity() {
         super.configureFlutterEngine(flutterEngine)
         NativeAudioDecoderPlugin.registerWith(flutterEngine)
         AlignmentNotificationPlugin.registerWith(flutterEngine)
+        FreeSpacePlugin.registerWith(flutterEngine)
     }
 }
