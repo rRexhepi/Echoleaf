@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/backup/backup_errors.dart';
 import 'package:ink_and_echo/backup/backup_zip_reader.dart';
 import 'package:ink_and_echo/backup/backup_zip_writer.dart';
+import 'package:ink_and_echo/backup/pending_backup_store.dart';
+import 'package:ink_and_echo/annotations/annotation_exchange.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 
 import 'backup_test_support.dart';
@@ -221,5 +223,23 @@ void main() {
       );
       expect((changed['values'] as Map)['reader.font'], 'atkinson');
     });
+  });
+
+  test('finding 14: waiting entries from one backup list in a fixed order', () async {
+    final store = PendingBackupStore(Directory('${temp.path}/PendingBackup'));
+    for (final (title, hash) in [('Zed', '0' * 64), ('Mid', '9' * 64), ('Alpha', 'f' * 64)]) {
+      await store.put(
+        entry: PendingBackupEntry(
+          receivedAt: DateTime.utc(2026, 12, 12),
+          backupCreatedAt: DateTime.utc(2026, 12, 12, 10),
+          stage: PendingStage.waitingForEbook,
+          title: title,
+          fingerprint: BackupFingerprint(wordListSha256: hash),
+          placesChoice: PlacesChoice.keepMine,
+        ),
+        state: const BackupBookState(annotations: SharedAnnotationList([])),
+      );
+    }
+    expect((await store.list()).map((r) => r.entry.title), ['Alpha', 'Mid', 'Zed']);
   });
 }

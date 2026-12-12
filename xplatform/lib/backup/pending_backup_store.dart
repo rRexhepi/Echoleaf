@@ -71,7 +71,15 @@ class PendingBackupStore {
       final record = await read(name);
       if (record != null) out.add(record);
     }
-    out.sort((a, b) => a.entry.backupCreatedAt.compareTo(b.entry.backupCreatedAt));
+    // Oldest backup first; entries of one backup by title, then folder,
+    // so the order never depends on how the file system lists folders.
+    out.sort((a, b) {
+      final byDate = a.entry.backupCreatedAt.compareTo(b.entry.backupCreatedAt);
+      if (byDate != 0) return byDate;
+      final byTitle = a.entry.title.compareTo(b.entry.title);
+      if (byTitle != 0) return byTitle;
+      return a.entry.folderName.compareTo(b.entry.folderName);
+    });
     return out;
   }
 
