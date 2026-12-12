@@ -723,7 +723,18 @@ class LibraryStore extends ChangeNotifier {
         return null;
       }
       _importing = false;
-      return await importEPUB(tmpEpub);
+      // Library backups match an Apple copy of this file by the file the
+      // person picked, not by the converted EPUB (FORMAT.md section 4).
+      String? sourceSha;
+      try {
+        sourceSha = await _hashFileInIsolate(source.path);
+      } catch (_) {}
+      return await _runImport(
+        tmpEpub,
+        'book.epub',
+        const EPUBImporter(),
+        sourceSha256: sourceSha,
+      );
     } on ProcessException catch (e) {
       _lastError =
           '$label conversion failed: ${e.message}. '
@@ -825,8 +836,9 @@ class LibraryStore extends ChangeNotifier {
   Future<StoredBook?> _runImport(
     File source,
     String storedFilename,
-    EBookImporter importer,
-  ) async {
+    EBookImporter importer, {
+    String? sourceSha256,
+  }) async {
     _importing = true;
     _lastError = null;
     notifyListeners();
@@ -850,6 +862,9 @@ class LibraryStore extends ChangeNotifier {
       final dir = await storage.bookDir(id);
       final dest = File('${dir.path}/$storedFilename');
       await source.copy(dest.path);
+      if (sourceSha256 != null) {
+        await File('${dir.path}/$ebookSourceSidecar').writeAsString(sourceSha256);
+      }
 
       String? coverPath;
       if (imported.coverImageData != null) {

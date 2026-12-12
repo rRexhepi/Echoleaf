@@ -9,6 +9,7 @@ import 'package:ink_and_echo/alignment/aligner.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/alignment/sync_backup.dart';
 import 'package:ink_and_echo/alignment/transcript_cache.dart';
+import 'package:ink_and_echo/annotations/annotation_exchange.dart';
 import 'package:ink_and_echo/annotations/annotation_store.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
 import 'package:ink_and_echo/backup/backup_format.dart';
@@ -16,6 +17,7 @@ import 'package:ink_and_echo/backup/backup_worker.dart';
 import 'package:ink_and_echo/backup/backup_zip_reader.dart';
 import 'package:ink_and_echo/backup/pending_backup_store.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
+import 'package:ink_and_echo/settings/backup_restore_page.dart';
 import 'package:ink_and_echo/state/library_store.dart';
 
 import 'backup_test_support.dart';
@@ -174,7 +176,7 @@ void main() {
       },
     );
     expect(result.books, 1);
-    expect(result.syncNotBackedUp, isEmpty);
+    expect(result.notes, isEmpty);
     expect(out.existsSync(), isTrue);
     expect(out.parent.listSync().length, 1, reason: 'no staging file left');
 
@@ -539,5 +541,99 @@ void main() {
     );
     expect(seen.any((name) => name.startsWith('echoleaf-backup-')), isTrue);
     expect(cache.listSync(), isEmpty, reason: 'cleaned up after the backup');
+  });
+
+  test('final 5a: a sync waiting for a removed book follows its re-import', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final dataOnly = File('${temp.path}/d.echoleaf-backup');
+    await a.store.writeLibraryBackup(dataOnly, withFiles: false, appVersion: '0.9.0');
+    final b = fresh('b');
+    await b.load();
+    final first = (await b.importBook(a.epub, originalFileName: 'round.epub'))!;
+    await b.restoreLibraryBackup(
+      await b.previewLibraryRestore(dataOnly),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    expect((await b.pendingBackupEntries()).single.bookId, first.id);
+    await b.delete(b.bookById(first.id)!);
+    final second = (await b.importBook(a.epub, originalFileName: 'round.epub'))!;
+    expect((await b.pendingBackupEntries()).single.bookId, second.id);
+    final attached = await b.attachAudio(second, a.audio, originalFileName: 'round.wav');
+    expect(attached.alignmentPath, isNotNull);
+    expect(await b.pendingBackupEntries(), isEmpty);
+  });
+
+  test('final 5b: a waiting sync that can never be read is forgotten on attach', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final b = fresh('b');
+    await b.load();
+    final book = (await b.importBook(a.epub, originalFileName: 'round.epub'))!;
+    await PendingBackupStore(Directory('${temp.path}/b/PendingBackup')).put(
+      entry: PendingBackupEntry(
+        receivedAt: DateTime.utc(2026, 12, 12),
+        backupCreatedAt: DateTime.utc(2026, 12, 12),
+        stage: PendingStage.waitingForAudio,
+        bookId: book.id,
+        title: book.title,
+        fingerprint: BackupFingerprint(wordListSha256: bookWordListSha256(book.segments)),
+        placesChoice: PlacesChoice.keepMine,
+      ),
+      state: const BackupBookState(annotations: SharedAnnotationList([])),
+      syncBytes: utf8.encode('{"format": 1, "damaged": true}'),
+    );
+    await b.attachAudio(book, a.audio, originalFileName: 'round.wav');
+    expect(await b.pendingBackupEntries(), isEmpty);
+  });
+
+  test('final 16: a partial file left by a crash is swept before the next write', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final dest = Directory('${temp.path}/dest')..createSync();
+    final crashed = File('${dest.path}/.Echoleaf Library 2026-12-01.echoleaf-backup.partial-123')
+      ..writeAsStringSync('half');
+    final unrelated = File('${dest.path}/.hidden-notes.txt')..writeAsStringSync('mine');
+    await a.store.writeLibraryBackup(
+      File('${dest.path}/Echoleaf Library 2026-12-12.echoleaf-backup'),
+      withFiles: false,
+      appVersion: '0.9.0',
+    );
+    expect(crashed.existsSync(), isFalse);
+    expect(unrelated.existsSync(), isTrue);
+  });
+
+  test('section 13: an oversized cover is left out with its reason, the book is backed up', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final book = a.store.books.single;
+    final cover = File('${temp.path}/a/Books/${book.id}/cover')
+      ..writeAsBytesSync(List<int>.filled(BackupFormat.maxCoverBytes + 1, 0));
+    await a.store.storage.save(
+      StoredBook(
+        id: book.id,
+        title: book.title,
+        author: book.author,
+        segments: book.segments,
+        coverPath: cover.path,
+        audioPath: book.audioPath,
+        audioOriginalFileName: book.audioOriginalFileName,
+        alignmentPath: book.alignmentPath,
+        addedAt: book.addedAt,
+        currentGlobalWordIndex: book.currentGlobalWordIndex,
+        progressUpdatedAt: book.progressUpdatedAt,
+      ),
+    );
+    await a.store.load();
+    final out = File('${temp.path}/c.echoleaf-backup');
+    final result = await a.store.writeLibraryBackup(out, withFiles: false, appVersion: '0.9.0');
+    expect(result.books, 1);
+    expect(backupSummaryLines(result), [
+      'Backed up 1 book.',
+      'Round Trip Book: too large to include',
+    ]);
+    final dir = await BackupZipReader.open(out);
+    expect(dir.entries.any((e) => e.name.contains('cover')), isFalse);
+    expect(dir.entries.any((e) => e.name.endsWith('state.json')), isTrue);
   });
 }

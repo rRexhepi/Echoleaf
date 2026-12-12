@@ -315,17 +315,22 @@ void main() {
           for (final (i, j) in (c['local'] as List).indexed)
             _identity(i, j as Map<String, dynamic>),
         ];
-        final b = c['backup'] as Map<String, dynamic>;
-        final match = matchBackupBooks([
-          (
-            title: b['title'] as String? ?? 'Same',
-            author: b['author'] as String? ?? 'Same',
-            fingerprint: BackupFingerprint(
-              wordListSha256: b['wordList'] as String? ?? 'W1',
-              ebookFileSha256: b['ebookFileSha256'] as String?,
+        final backupBooks = [
+          for (final b in (c['backupBooks'] as List?) ?? [c['backup']])
+            (b as Map<String, dynamic>),
+        ];
+        final matches = matchBackupBooks([
+          for (final b in backupBooks)
+            (
+              title: b['title'] as String? ?? 'Same',
+              author: b['author'] as String? ?? 'Same',
+              fingerprint: BackupFingerprint(
+                wordListSha256: b['wordList'] as String? ?? 'W1',
+                ebookFileSha256: b['ebookFileSha256'] as String?,
+              ),
             ),
-          ),
-        ], locals).single;
+        ], locals);
+        final match = matches.first;
         final want = c['expect'] as String;
         switch (want) {
           case 'match':
@@ -335,6 +340,9 @@ void main() {
           case 'match, place and sync skipped, annotations merged':
             expect(match, isNotNull);
             expect(match!.sameWordList, isFalse);
+          case 'both merge into L1 in manifest order, nothing imported again':
+            expect(matches.length, 2);
+            expect(matches.map((m) => m?.localId), ['L1', 'L1']);
           default:
             expect(match?.localId, want);
         }
@@ -352,6 +360,7 @@ LocalBookIdentity _identity(int index, Map<String, dynamic> j) =>
           ? DateTime.utc(2026)
           : parseBackupDate(j['addedAt'])!,
       ebookFileSha256: j['ebookFileSha256'] as String?,
+      ebookSourceSha256: j['ebookSourceSha256'] as String?,
       lastReadAt: j['lastRead'] == null ? null : parseBackupDate(j['lastRead']),
       wordListSha256: () => j['wordList'] as String? ?? 'W1',
     );

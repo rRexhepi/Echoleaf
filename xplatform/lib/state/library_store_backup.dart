@@ -61,7 +61,7 @@ class LibraryBackupResult {
     required this.books,
     required this.bytes,
     required this.notesNotBackedUp,
-    required this.syncNotBackedUp,
+    required this.notes,
   });
 
   final int books;
@@ -71,8 +71,10 @@ class LibraryBackupResult {
   /// this is 0 unless a book's notes file could not be read).
   final int notesNotBackedUp;
 
-  /// Titles whose read-along data could not be saved.
-  final List<String> syncNotBackedUp;
+  /// One `{title}: {reason}` line per part left out (FORMAT.md section 13):
+  /// a sync file, cover or media file too large to include, or a read-along
+  /// that could not be saved. The book itself is backed up.
+  final List<BackupSkip> notes;
 }
 
 /// One backup book as the restore sees it.
@@ -141,6 +143,10 @@ class LibraryRestoreReport {
   /// Restored books with a note about one part (sync kept, audio missing).
   final List<BackupSkip> notes = [];
   bool settingsRestored = false;
+
+  /// Why settings were not restored (the switch off, settings.json
+  /// unreadable, the save failed), for the summary line.
+  String? settingsNotRestoredReason;
 }
 
 class _ArchivePart {
@@ -172,14 +178,20 @@ class _ArchivePart {
 }
 
 class _PreparedBook {
-  _PreparedBook(this.manifestEntry, this.parts, {this.syncSkipped = false});
+  _PreparedBook(this.manifestEntry, this.parts, {this.notes = const []});
 
   final Map<String, Object?> manifestEntry;
   final List<_ArchivePart> parts;
-  final bool syncSkipped;
+  final List<BackupSkip> notes;
+}
+
+/// The archive would pass a limit its reader enforces (section 9).
+class BackupLimitExceeded implements Exception {
+  const BackupLimitExceeded();
 }
 
 String _backupErrorKind(Object error) {
+  if (error is BackupLimitExceeded) return 'limit';
   if (error is BackupSourceChanged) return 'changed';
   if (isOutOfSpace(error)) return 'nospace';
   if (isFileTooLarge(error)) return 'toobig';
@@ -196,6 +208,7 @@ LibraryBackupFailure libraryBackupFailureFor(Object error) {
     'nospace' => 'The backup could not be saved because the disk is full.',
     // The destination's file system cannot hold one file this big (FAT32).
     'toobig' => BackupMessages.tooBigForOneFile,
+    'limit' => BackupFormat.tooMuchDataMessage,
     _ => 'The backup could not be saved.',
   });
 }
@@ -264,6 +277,18 @@ Future<int> _writeBackupArchive({
     final manifestBytes = utf8.encode(
       const JsonEncoder.withIndent('  ').convert(manifest),
     );
+    final limit = checkBackupWriteLimits(
+      manifestBytes: manifestBytes.length,
+      settingsBytes: parts
+          .where((p) => p.name == BackupFormat.settingsName)
+          .fold<int>(0, (sum, p) => sum + p.weight),
+      stateBytes: [
+        for (final p in parts)
+          if (p.name.endsWith('/state.json')) p.weight,
+      ],
+      books: books.length,
+    );
+    if (limit != null) throw const BackupLimitExceeded();
     await writer.addBytes(BackupFormat.manifestName, manifestBytes);
     await writer.finish();
     return File(stagingPath).length();
@@ -298,7 +323,7 @@ _readBackupForRestore(String path) async {
     throw const BackupArchiveRefused();
   }
   final manifest = BackupManifest.parse(manifestBytes);
-  checkBackupLayout(directory);
+  checkBackupLayout(directory, {for (final b in manifest.books) b.key});
   final states = <String, BackupBookState>{};
   final problems = <String, String>{};
   for (final book in manifest.books) {
@@ -440,6 +465,24 @@ Future<Directory> _backupTempRoot() async {
   }
 }
 
+/// A crash during a backup leaves `.<name>.partial-<n>` in the chosen
+/// folder: delete such files before the next write there (only one backup
+/// runs at a time).
+final _partialBackup = RegExp(r'^\..+\.echoleaf-backup\.partial-\d+$');
+
+Future<void> _sweepPartialBackups(Directory folder) async {
+  try {
+    await for (final entity in folder.list(followLinks: false)) {
+      if (entity is! File) continue;
+      final name = entity.uri.pathSegments.last;
+      if (!_partialBackup.hasMatch(name)) continue;
+      try {
+        await entity.delete();
+      } catch (_) {}
+    }
+  } catch (_) {}
+}
+
 /// Restore staging folders in use in this process.
 final Set<String> _activeRestoreStaging = {};
 
@@ -464,7 +507,23 @@ Future<void> _sweepRestoreLeftovers(Directory base) async {
   } catch (_) {}
 }
 
+/// Beside a book Calibre converted: the SHA-256 of the file picked.
+const ebookSourceSidecar = 'ebook-source.sha256';
+
 extension LibraryStoreBackup on LibraryStore {
+  /// The converted book's source hash (`ebook-source.sha256`), or null.
+  Future<String?> _storedEbookSourceSha(StoredBook book) async {
+    try {
+      final dir = await storage.bookDir(book.id);
+      final file = File('${dir.path}/$ebookSourceSidecar');
+      if (!await file.exists()) return null;
+      final value = (await file.readAsString()).trim();
+      return BackupFormat.sha256Pattern.hasMatch(value) ? value : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<PendingBackupStore> _pendingBackupStore() async {
     final base = await storage.appDataDirectory();
     return PendingBackupStore(Directory('${base.path}/PendingBackup'));
@@ -620,7 +679,8 @@ extension LibraryStoreBackup on LibraryStore {
     Map<String, dynamic>? chapters;
     ConvertedAudioSource? converted;
     var hasSync = false;
-    var syncSkipped = false;
+    final notes = <BackupSkip>[];
+    const tooLarge = 'too large to include';
     File? audioFile;
     var audioSize = 0;
     final audioPath = fresh.audioPath;
@@ -681,18 +741,25 @@ extension LibraryStoreBackup on LibraryStore {
               audioJson['partsSha256'] = info['partsSha256'];
             }
           }
-          hasSync = true;
-          parts.add(
-            _ArchivePart(
-              name: BackupFormat.syncPath(key),
-              path: syncFile.path,
-              deflate: true,
-              size: await syncFile.length(),
-            ),
-          );
+          final syncSize = await syncFile.length();
+          // A reader refuses a sync file over its limit: leave it out, the
+          // book is still backed up.
+          if (syncSize > BackupFormat.maxSyncBytes) {
+            notes.add(BackupSkip(fresh.title, tooLarge));
+          } else {
+            hasSync = true;
+            parts.add(
+              _ArchivePart(
+                name: BackupFormat.syncPath(key),
+                path: syncFile.path,
+                deflate: true,
+                size: syncSize,
+              ),
+            );
+          }
         } catch (error) {
           debugPrint('library backup: sync export failed for ${fresh.id}: $error');
-          syncSkipped = true;
+          notes.add(BackupSkip(fresh.title, 'its read-along could not be saved'));
         }
       }
       if (!hasSync) {
@@ -726,7 +793,10 @@ extension LibraryStoreBackup on LibraryStore {
 
     String? coverEntry;
     final coverPath = fresh.coverPath;
-    if (coverPath != null) {
+    if (coverPath != null &&
+        await _sizeOf(coverPath) > BackupFormat.maxCoverBytes) {
+      notes.add(BackupSkip(fresh.title, tooLarge));
+    } else if (coverPath != null) {
       final cover = await coverForBackup(
         coverPath,
         maxBytes: BackupFormat.maxCoverBytes,
@@ -737,8 +807,26 @@ extension LibraryStoreBackup on LibraryStore {
       }
     }
 
+    if (withFiles && ebook != null && ebookSize > BackupFormat.maxEbookBytes) {
+      notes.add(BackupSkip(fresh.title, tooLarge));
+    } else if (withFiles && audioFile != null && audioSize > BackupFormat.maxAudioBytes) {
+      notes.add(BackupSkip(fresh.title, tooLarge));
+    }
+    final ebookFits = ebookSize <= BackupFormat.maxEbookBytes;
+    final audioFits = audioSize <= BackupFormat.maxAudioBytes;
+    if (withFiles &&
+        audioFile != null &&
+        audioJson != null &&
+        audioJson['sha256'] == null &&
+        !audioFits) {
+      // The audio stays out of the archive: its digest still goes in.
+      final digest = await _hashFileInIsolate(audioFile.path);
+      audioJson['sha256'] = converted?.convertedSha256 == digest
+          ? converted!.sourceSha256
+          : digest;
+    }
     if (withFiles) {
-      if (ebook != null) {
+      if (ebook != null && ebookFits) {
         parts.add(
           _ArchivePart(
             name: BackupFormat.ebookPath(key, ebookExtension),
@@ -749,7 +837,7 @@ extension LibraryStoreBackup on LibraryStore {
           ),
         );
       }
-      if (audioFile != null && audioJson != null) {
+      if (audioFile != null && audioJson != null && audioFits) {
         parts.add(
           _ArchivePart(
             name: BackupFormat.audioPath(key, audioJson['extension'] as String),
@@ -777,13 +865,14 @@ extension LibraryStoreBackup on LibraryStore {
       'fingerprint': {
         'wordListSha256': bookWordListSha256(fresh.segments),
         'ebookFileSha256': ?ebookSha,
+        'ebookSourceSha256': ?(await _storedEbookSourceSha(fresh)),
       },
       'ebook': {'extension': ebookExtension},
       'audio': ?audioJson,
       'hasSync': hasSync,
       if (coverEntry != null) 'cover': {'path': coverEntry},
     };
-    return _PreparedBook(entry, parts, syncSkipped: syncSkipped);
+    return _PreparedBook(entry, parts, notes: notes);
   }
 
   /// Writes a library backup to [destination] (FORMAT.md). It is built in a
@@ -810,6 +899,7 @@ extension LibraryStoreBackup on LibraryStore {
     final staging = File(
       '${destination.parent.path}/.$name.partial-${DateTime.now().microsecondsSinceEpoch}',
     );
+    await _sweepPartialBackups(destination.parent);
     final temp = await (await _backupTempRoot()).createTemp('echoleaf-backup-');
     final releases = <void Function()>[];
     void checkCancel() {
@@ -822,10 +912,7 @@ extension LibraryStoreBackup on LibraryStore {
         final needed = roomNeededFor(estimate.totalBytes) * (tempCopy ? 2 : 1);
         final free = await freeBytesAt(destination.parent);
         if (free != null && free < needed) {
-          throw LibraryBackupFailure(
-            'There is not enough free space to save this backup. '
-            'It needs about ${formatBackupSize(needed)}.',
-          );
+          throw LibraryBackupFailure(notEnoughSpaceMessage(needed));
         }
       }
       final prepared = <_PreparedBook>[];
@@ -884,6 +971,21 @@ extension LibraryStoreBackup on LibraryStore {
         'sizes': {'dataBytes': 0, 'filesBytes': 0},
         'books': [for (final book in prepared) book.manifestEntry],
       };
+      // Never write what this build's reader would refuse (section 9).
+      final limit = checkBackupWriteLimits(
+        manifestBytes:
+            utf8.encode(const JsonEncoder.withIndent('  ').convert(manifest)).length +
+            512 * prepared.length,
+        settingsBytes: parts
+            .where((p) => p.name == BackupFormat.settingsName)
+            .fold<int>(0, (sum, p) => sum + p.weight),
+        stateBytes: [
+          for (final p in parts)
+            if (p.name.endsWith('/state.json')) p.weight,
+        ],
+        books: prepared.length,
+      );
+      if (limit != null) throw LibraryBackupFailure(limit);
       final total = parts.fold<int>(0, (sum, part) => sum + part.weight);
       var done = 0;
       onProgress?.call(
@@ -911,10 +1013,7 @@ extension LibraryStoreBackup on LibraryStore {
         books: prepared.length,
         bytes: bytes,
         notesNotBackedUp: 0,
-        syncNotBackedUp: [
-          for (var i = 0; i < prepared.length; i++)
-            if (prepared[i].syncSkipped) books[i].title,
-        ],
+        notes: [for (final book in prepared) ...book.notes],
       );
     } on BackupCancelled {
       rethrow;
@@ -949,6 +1048,9 @@ extension LibraryStoreBackup on LibraryStore {
       for (final book in local) (await _storedEbookFile(book))?.path,
     ];
     final ebookHashes = await _hashFilesInIsolate(ebookPaths);
+    final sourceHashes = [
+      for (final book in local) await _storedEbookSourceSha(book),
+    ];
     final identities = [
       for (var i = 0; i < local.length; i++)
         LocalBookIdentity(
@@ -957,6 +1059,7 @@ extension LibraryStoreBackup on LibraryStore {
           author: local[i].author,
           addedAt: local[i].addedAt,
           ebookFileSha256: ebookHashes[i],
+          ebookSourceSha256: sourceHashes[i],
           lastReadAt: lastReadOf(local[i]),
           wordListSha256: () => bookWordListSha256(local[i].segments),
         ),
@@ -1035,10 +1138,7 @@ extension LibraryStoreBackup on LibraryStore {
     );
     final free = await freeBytesAt(base);
     if (free != null && free < needed) {
-      throw LibraryBackupFailure(
-        'There is not enough free space to restore this backup. '
-        'It needs about ${formatBackupSize(needed)}.',
-      );
+      throw LibraryBackupFailure(notEnoughSpaceMessage(needed));
     }
     final report = LibraryRestoreReport()..skipped.addAll(manifest.skipped);
     await _sweepRestoreLeftovers(base);
@@ -1056,6 +1156,10 @@ extension LibraryStoreBackup on LibraryStore {
         );
         try {
           await _restoreOneBook(preview, book, placesChoice, staging, report);
+        } on PendingEntryUnreadable {
+          report.skipped.add(
+            BackupSkip(book.entry.title, PendingEntryUnreadable.reason),
+          );
         } catch (error, stack) {
           debugPrint('library restore: ${book.entry.key} failed: $error\n$stack');
           report.skipped.add(
@@ -1388,7 +1492,7 @@ extension LibraryStoreBackup on LibraryStore {
             destAudio: File('${dir.path}/audiobook.${audio.extension}'),
             incomingChapters: state.chapters != null ? chapters : null,
             incomingAudioSource: state.convertedSource != null ? source : null,
-            originalFileName: state.audioOriginalName ?? audio.originalFileName,
+            originalFileName: state.audioOriginalName ?? audio.displayFileName,
           );
           // As any attach, a waiting sync for this book may now apply;
           // unless this backup brings its own sync for the same text, which
@@ -1515,17 +1619,21 @@ extension LibraryStoreBackup on LibraryStore {
     LibraryRestoreReport? report,
   }) async {
     Future<void> wait(String? reason) async {
-      await _putWaitingForAudio(
-        book: book,
-        title: title,
-        fingerprint: fingerprint,
-        state: state,
-        backupCreatedAt: backupCreatedAt,
-        choice: choice,
-        sync: sync,
-        reason: reason,
-      );
-      report?.waitingForAudio++;
+      try {
+        await _putWaitingForAudio(
+          book: book,
+          title: title,
+          fingerprint: fingerprint,
+          state: state,
+          backupCreatedAt: backupCreatedAt,
+          choice: choice,
+          sync: sync,
+          reason: reason,
+        );
+        report?.waitingForAudio++;
+      } on PendingEntryUnreadable {
+        report?.notes.add(BackupSkip(title, PendingEntryUnreadable.reason));
+      }
     }
 
     final audioPath = book.audioPath;
@@ -1637,22 +1745,44 @@ extension LibraryStoreBackup on LibraryStore {
   Future<StoredBook> _applyPendingBackupAfterImport(StoredBook book) async {
     try {
       final store = await _pendingBackupStore();
+      final all = await store.list();
+      if (all.isEmpty) return book;
       final waiting = [
-        for (final record in await store.list())
+        for (final record in all)
           if (record.entry.stage == PendingStage.waitingForEbook) record,
       ];
-      if (waiting.isEmpty) return book;
       final words = bookWordListSha256(book.segments);
       final ebook = await _storedEbookFile(book);
       final fileSha = ebook == null
           ? null
           : await _hashFileInIsolate(ebook.path);
+      // The stored copy's hash, and (Calibre) the picked file's.
+      final localHashes = {?fileSha, ?(await _storedEbookSourceSha(book))};
+      bool sameFile(BackupFingerprint f) =>
+          localHashes.contains(f.ebookFileSha256) ||
+          localHashes.contains(f.ebookSourceSha256);
+      bool sameBook(BackupFingerprint f) =>
+          f.wordListSha256 == words || sameFile(f);
+      // A sync left waiting for a book that was removed follows this copy
+      // of the same text (section 8).
+      for (final record in all) {
+        final id = record.entry.bookId;
+        if (record.entry.stage != PendingStage.waitingForAudio ||
+            id == null ||
+            id == book.id ||
+            bookById(id) != null ||
+            !sameBook(record.entry.fingerprint)) {
+          continue;
+        }
+        try {
+          await store.move(record, record.entry.copyWith(bookId: book.id));
+        } catch (error) {
+          debugPrint('library backup: waiting sync not moved: $error');
+        }
+      }
       final hits = [
         for (final record in waiting)
-          if (record.entry.fingerprint.wordListSha256 == words ||
-              (fileSha != null &&
-                  record.entry.fingerprint.ebookFileSha256 == fileSha))
-            record,
+          if (sameBook(record.entry.fingerprint)) record,
       ];
       if (hits.isEmpty) return book;
       for (final record in hits) {
@@ -1711,8 +1841,12 @@ extension LibraryStoreBackup on LibraryStore {
       final sync = record?.syncFile;
       if (record == null || sync == null) return book;
       final result = await _applyLibrarySync(latestBook(book), sync);
+      // Applied, kept local, or never usable for this text (a damaged sync,
+      // no transcript to fix it): the entry is done. Audio that does not
+      // verify leaves it waiting.
       if (result.kind == LibrarySyncRestoreKind.applied ||
-          result.kind == LibrarySyncRestoreKind.keptLocal) {
+          result.kind == LibrarySyncRestoreKind.keptLocal ||
+          result.kind == LibrarySyncRestoreKind.failed) {
         await store.forget(record.entry.folderName);
       }
       return latestBook(book);

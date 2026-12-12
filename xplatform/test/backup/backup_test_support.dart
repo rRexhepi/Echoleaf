@@ -22,7 +22,11 @@ Map<String, dynamic> fixtureJson(String name) =>
 
 /// A library store over [root] whose audio checks always pass and which
 /// never opens Whisper.
-LibraryStore backupTestStore(Directory root, {DateTime Function()? clock}) {
+LibraryStore backupTestStore(
+  Directory root, {
+  DateTime Function()? clock,
+  String? ebookConvert,
+}) {
   final storage = LibraryStorage(root: Directory('${root.path}/Books'));
   return LibraryStore(
     alignment: AlignmentService(
@@ -37,6 +41,8 @@ LibraryStore backupTestStore(Directory root, {DateTime Function()? clock}) {
     ffprobeDuration: (_) async => null,
     playerDuration: (_) async => null,
     clock: clock,
+    ebookConvertBinOverride: ebookConvert,
+    isAndroidOverride: false,
   );
 }
 
@@ -154,3 +160,23 @@ Future<File> writeTestArchive(
   await writer.finish();
   return file;
 }
+
+/// manifest.json bytes naming [books] minimal books.
+List<int> encodeManifestForTest(int books) => utf8.encode(
+  jsonEncode({
+    'format': 'echoleaf-library-backup',
+    'formatVersion': 1,
+    'createdAt': '2026-12-12T10:00:00.000Z',
+    'contents': 'data',
+    'books': [
+      for (var i = 0; i < books; i++)
+        {
+          'key': 'k$i',
+          'title': 'B$i',
+          'author': '',
+          'fingerprint': {'wordListSha256': 'a' * 64},
+          'ebook': {'extension': 'epub'},
+        },
+    ],
+  }),
+);

@@ -59,6 +59,39 @@ Future<void> _deletePickedCopy(File? picked) async {
   } catch (_) {}
 }
 
+String _books(int n) => n == 1 ? '1 book' : '$n books';
+
+/// The restore end summary (FORMAT.md section 13), in its order: restored,
+/// waiting for files (not here), here waiting for audio, settings, notes,
+/// then one `{title}: {reason}` line per skipped book and per note.
+List<String> restoreSummaryLines(
+  LibraryRestoreReport report, {
+  required bool settingsIncluded,
+}) => [
+  'Restored ${_books(report.restored)}.',
+  if (report.waiting > 0) '${report.waiting} waiting for their files.',
+  if (report.waitingForAudio > 0)
+    '${report.waitingForAudio} here waiting for their audio.',
+  if (settingsIncluded && report.settingsRestored)
+    'Settings and themes restored.'
+  else if (settingsIncluded && report.settingsNotRestoredReason != null)
+    'Settings and themes not restored: ${report.settingsNotRestoredReason}.',
+  if (report.notesNotRestored > 0)
+    '${report.notesNotRestored} notes could not be restored.',
+  for (final skip in report.skipped) '${skip.title}: ${skip.reason}',
+  for (final note in report.notes)
+    if (note.reason.isNotEmpty) '${note.title}: ${note.reason}',
+];
+
+/// The backup end summary (FORMAT.md section 13), then one
+/// `{title}: {reason}` line per part left out.
+List<String> backupSummaryLines(LibraryBackupResult result) => [
+  'Backed up ${_books(result.books)}.',
+  if (result.notesNotBackedUp > 0)
+    '${result.notesNotBackedUp} notes could not be backed up.',
+  for (final note in result.notes) '${note.title}: ${note.reason}',
+];
+
 /// Settings > Backup & Restore (brief 41): Back Up Library…, Restore from
 /// Backup…, the last backup's date, and the books waiting for their files.
 class BackupRestoreFolder extends StatefulWidget {
@@ -227,14 +260,7 @@ class _BackupRestoreFolderState extends State<BackupRestoreFolder> {
       await rememberLibraryBackup(prefs, now);
       await _refresh();
       if (!mounted) return;
-      final lines = <String>[
-        done.books == 1 ? 'Backed up 1 book.' : 'Backed up ${done.books} books.',
-        if (done.notesNotBackedUp > 0)
-          '${done.notesNotBackedUp} notes could not be backed up.',
-        for (final title in done.syncNotBackedUp)
-          'The read-along for $title could not be backed up.',
-      ];
-      await _message('Backup saved', lines.join('\n'));
+      await _message('Backup saved', backupSummaryLines(done).join('\n'));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -357,7 +383,7 @@ class _BackupRestoreFolderState extends State<BackupRestoreFolder> {
         await _message(
           'Restore',
           isOutOfSpace(error)
-              ? 'There is not enough free space to open this backup.'
+              ? 'There is not enough free space for this.'
               : 'The backup file could not be opened.',
         );
       }
@@ -411,12 +437,18 @@ class _BackupRestoreFolderState extends State<BackupRestoreFolder> {
       }
       return;
     }
-    if (choice.settings) {
+    if (!preview.settingsIncluded) {
+      // Nothing to say about settings.
+    } else if (!choice.settings) {
+      // The person left them out: no settings line (section 13).
+    } else {
       // Its own step: a settings failure leaves the books restored and is
       // said in the summary.
       try {
         final settings = await widget.store.readBackupSettings(preview);
-        if (settings != null) {
+        if (settings == null) {
+          report.settingsNotRestoredReason = 'could not be read';
+        } else {
           await (widget.restoreSettings ?? restoreBackupSettings)(
             await SharedPreferences.getInstance(),
             settings,
@@ -427,38 +459,20 @@ class _BackupRestoreFolderState extends State<BackupRestoreFolder> {
       } catch (error) {
         debugPrint('library restore: settings not restored: $error');
         report.settingsRestored = false;
+        report.settingsNotRestoredReason = 'they could not be saved here';
       }
     }
     _closeProgress(dialog);
     progress.dispose();
     await _refresh();
     if (!mounted) return;
-    await _message('Restore finished', _summary(report, preview));
-  }
-
-  static String _books(int n) => n == 1 ? '1 book' : '$n books';
-
-  String _summary(LibraryRestoreReport report, LibraryRestorePreview preview) {
-    final lines = <String>[
-      'Restored ${_books(report.restored)}.',
-      if (report.waiting > 0) '${report.waiting} waiting for their files.',
-      if (report.waitingForAudio > 0)
-        report.waitingForAudio == 1
-            ? '1 waiting for its audio to bring back read-along.'
-            : '${report.waitingForAudio} waiting for their audio to bring back read-along.',
-      if (preview.settingsIncluded)
-        report.settingsRestored
-            ? 'Settings and themes restored.'
-            : 'Settings and themes not restored.',
-      if (report.notesNotRestored > 0)
-        report.notesNotRestored == 1
-            ? '1 note could not be restored.'
-            : '${report.notesNotRestored} notes could not be restored.',
-      for (final skip in report.skipped) 'Skipped ${skip.title}: ${skip.reason}.',
-      for (final note in report.notes)
-        if (note.reason.isNotEmpty) '${note.title}: ${note.reason}.',
-    ];
-    return lines.join('\n');
+    await _message(
+      'Restore finished',
+      restoreSummaryLines(
+        report,
+        settingsIncluded: preview.settingsIncluded,
+      ).join('\n'),
+    );
   }
 
   Future<({bool settings, PlacesChoice places})?> _askRestore(
@@ -556,7 +570,7 @@ class _BackupRestoreFolderState extends State<BackupRestoreFolder> {
                       style: TextStyle(color: colors.ink, fontSize: 14, fontWeight: FontWeight.w500),
                     ),
                     placeOption(PlacesChoice.keepMine, 'Keep my places here'),
-                    placeOption(PlacesChoice.useBackup, 'Use the backup’s places'),
+                    placeOption(PlacesChoice.useBackup, "Use the backup's places"),
                   ],
                 ],
               ),

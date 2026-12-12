@@ -38,6 +38,9 @@ dependencies:
   # Library backups convert a cover that is neither JPEG nor PNG to JPEG.
   # Already in the app through media_kit.
   image: ^4.8.0
+  # Windows free space for library backups (GetDiskFreeSpaceExW). Already in
+  # the app through sherpa_onnx.
+  ffi: ^2.1.0
   xml: ^6.6.1
   file_picker: ^10.2.4
   just_audio: ^0.10.5
