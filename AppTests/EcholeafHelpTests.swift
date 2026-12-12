@@ -42,7 +42,8 @@ final class EcholeafHelpTests: XCTestCase {
         let leaveTouch = EcholeafHelpContent.Block.paragraph(
             "On iOS and iPadOS 26 or later, it can keep going when you leave Echoleaf, with its progress shown by the system. "
                 + "On earlier versions it pauses soon after you leave. "
-                + "If it pauses or is stopped, it continues from its last saved point when you open Echoleaf again."
+                + "If the system pauses or stops it, or Echoleaf is force quit, it continues from its last saved point "
+                + "when you open Echoleaf again, or after you choose Resume alignment in its progress."
         )
         let leaveMac = EcholeafHelpContent.Block.paragraph(
             "Keep Echoleaf open while it runs. If you quit, the sync stops, and Align audio starts it again from the beginning."
