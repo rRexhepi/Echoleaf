@@ -24,24 +24,27 @@ public final class LibraryBackupReader {
         self.manifest = manifest
     }
 
-    /// Entry counts and the declared size of everything that is not media.
-    private static func checkLimits(_ records: [String: ZipCentralRecord], manifest: LibraryBackupManifest) throws {
+    /// Section 9: entry counts by manifest key, the 256 MiB total of the
+    /// manifest, settings and state files, and media Stored at the size the
+    /// manifest gives. Any failure refuses the whole archive.
+    static func checkLimits(_ records: [String: ZipCentralRecord], manifest: LibraryBackupManifest) throws {
         let keys = Set(manifest.books.map(\.key))
         var perBook: [String: Int] = [:]
         var unknown = 0
-        var nonMedia: UInt64 = 0
-        for name in records.keys {
-            let record = records[name]!
+        var dataTotal: UInt64 = 0
+        for (name, record) in records {
             let parts = name.split(separator: "/", maxSplits: 2, omittingEmptySubsequences: false)
-            let isMedia = parts.first == "files"
-                || (parts.count == 3 && parts[0] == "library" && (parts[2] == "cover.jpg" || parts[2] == "cover.png"))
-            if !isMedia {
-                let (sum, overflow) = nonMedia.addingReportingOverflow(record.uncompressedSize)
+            let isState = parts.count == 3 && parts[0] == "library" && parts[2] == "state.json"
+            if name == "manifest.json" || name == "settings.json" || isState {
+                let (sum, overflow) = dataTotal.addingReportingOverflow(record.uncompressedSize)
                 guard !overflow else { throw LibraryBackupError.notValid }
-                nonMedia = sum
+                dataTotal = sum
+            }
+            if parts.first == "files", record.method != 0 || record.compressedSize != record.uncompressedSize {
+                throw LibraryBackupError.notValid
             }
             if name == "manifest.json" || name == "settings.json" { continue }
-            if parts.count == 3, parts[0] == "library" || parts[0] == "files", keys.contains(String(parts[1])) {
+            if parts.count >= 3, parts[0] == "library" || parts[0] == "files", keys.contains(String(parts[1])) {
                 perBook[String(parts[1]), default: 0] += 1
             } else {
                 unknown += 1
@@ -49,8 +52,16 @@ public final class LibraryBackupReader {
         }
         guard unknown <= LibraryBackup.Limits.unknownEntries,
               perBook.values.allSatisfy({ $0 <= LibraryBackup.Limits.entriesPerBook }),
-              nonMedia < UInt64(LibraryBackup.Limits.nonMediaTotal) else {
+              dataTotal < UInt64(LibraryBackup.Limits.dataTotal) else {
             throw LibraryBackupError.notValid
+        }
+        for book in manifest.books {
+            let references = [book.files?.ebook].compactMap { $0 } + (book.files?.audio ?? [])
+            for file in references {
+                if let record = records[file.path], record.uncompressedSize != UInt64(file.bytes) {
+                    throw LibraryBackupError.notValid
+                }
+            }
         }
     }
 

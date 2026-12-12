@@ -23,7 +23,8 @@ public enum LibraryBackup {
         public static let books = 5_000
         public static let entriesPerBook = 20
         public static let unknownEntries = 1_000
-        public static let nonMediaTotal: Int64 = 1 << 30
+        /// manifest.json, settings.json and every state.json together.
+        public static let dataTotal: Int64 = 256 << 20
     }
 
     /// `<Library name or "Echoleaf Library"> <YYYY-MM-DD>.echoleaf-backup`, in
@@ -78,6 +79,8 @@ public enum LibraryBackupError: LocalizedError, Equatable, Sendable {
     case destinationUnavailable
     /// A waiting entry for this book was written by a newer Echoleaf.
     case pendingFromNewerVersion
+    /// More than one backup can hold: its readers would refuse it.
+    case libraryTooBig
 
     public var errorDescription: String? {
         switch self {
@@ -85,6 +88,7 @@ public enum LibraryBackupError: LocalizedError, Equatable, Sendable {
         case .newerVersion: "This backup was made by a newer Echoleaf. Update the app to restore it."
         case .notEnoughSpace: "There isn’t enough free space for this backup. Free up some space, or back up library data only."
         case .destinationUnavailable: "The backup couldn’t be saved there. Choose another place and try again."
+        case .libraryTooBig: "Books and audio are too big to save in one backup here. Back up library data only."
         case .pendingFromNewerVersion: "a newer Echoleaf is already keeping this book’s data. Update the app to restore it"
         }
     }
