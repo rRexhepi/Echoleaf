@@ -1,4 +1,4 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show StreamSubscription, unawaited;
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -114,6 +114,7 @@ class LibraryScreen extends StatefulWidget {
             onAlignmentChoiceChanged: onAlignmentChoiceChanged,
             updateController: updateController,
             urlLauncher: updateUrlLauncher,
+            libraryStore: store,
           ),
         ),
       ),
@@ -125,10 +126,39 @@ class LibraryScreen extends StatefulWidget {
 }
 
 class _LibraryScreenState extends State<LibraryScreen> {
+  StreamSubscription<String>? _backupNotices;
+
   @override
   void initState() {
     super.initState();
     if (!widget.store.isLoaded) widget.store.ensureLoaded();
+    _listenForBackupNotices();
+  }
+
+  /// "Restored from your library backup: <title>" when an import picks up
+  /// a library backup's waiting data (brief 41).
+  void _listenForBackupNotices() {
+    _backupNotices = widget.store.backupNotices.listen((message) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+    });
+  }
+
+  @override
+  void didUpdateWidget(LibraryScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.store, widget.store)) {
+      unawaited(_backupNotices?.cancel());
+      _listenForBackupNotices();
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_backupNotices?.cancel());
+    super.dispose();
   }
 
   Future<void> _pickAndImport() async {

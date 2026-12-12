@@ -360,6 +360,12 @@ Future<void> _extractInIsolate(
   await BackupZipReader.extractTo(directory, entry, destination, limit: limit);
 });
 
+Future<Uint8List> _readEntryInIsolate(
+  BackupZipDirectory directory,
+  BackupZipEntry entry,
+  int limit,
+) => Isolate.run(() => BackupZipReader.readBytes(directory, entry, limit: limit));
+
 BackupWorkerRun<Object?> _startMediaExtract(
   BackupZipDirectory directory,
   BackupZipEntry entry,
@@ -940,6 +946,25 @@ extension LibraryStoreBackup on LibraryStore {
       books: restoreBooks,
       placesDiffer: placesDiffer,
     );
+  }
+
+  /// The backup's settings.json, read only when the person keeps "Also
+  /// restore settings and themes" on (T1). Null when it is missing or
+  /// unreadable.
+  Future<Object?> readBackupSettings(LibraryRestorePreview preview) async {
+    if (!preview.manifest.settingsIncluded) return null;
+    final entry = preview.directory.find(BackupFormat.settingsName);
+    if (entry == null) return null;
+    try {
+      final bytes = await _readEntryInIsolate(
+        preview.directory,
+        entry,
+        BackupFormat.maxSettingsBytes,
+      );
+      return jsonDecode(utf8.decode(bytes));
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Restores [preview]'s books (FORMAT.md sections 7 and 8): merges and
