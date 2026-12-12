@@ -6,7 +6,8 @@ import XCTest
 /// of the exporter (Cancel, a swipe down, Save then Cancel, Cancel after
 /// leaving the app and coming back) leaves the book in place, no alert or
 /// progress behind, and the library usable, so a second removal exports
-/// again and Remove then deletes the book. Not run here: a failed export
+/// again and Remove then deletes the book. An alert that comes while the
+/// exporter is up waits behind it. Not run here: a failed export
 /// (an error alert) and the Mac's save panel.
 @MainActor
 final class LibraryRemovalExportTests: XCTestCase {
@@ -79,6 +80,25 @@ final class LibraryRemovalExportTests: XCTestCase {
         let picker = try waitForExporter()
         picker.buttons["Cancel"].tap()
         try expectUsableLibrary(bookKept: true)
+    }
+
+    func testAnAlertOverTheShownExporterWaitsBehindIt() throws {
+        app.launchEnvironment["ECHOLEAF_TEST_REMOVAL_EXPORT"] = "alertWhileShown"
+        try launchLibrary()
+        for round in 1...2 {
+            let picker = try beginExport()
+            // The test alert comes 2 s after the exporter is asked for.
+            Thread.sleep(forTimeInterval: 4)
+            XCTAssertTrue(picker.buttons["Cancel"].exists, "Round \(round): the exporter should stay up")
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+            picker.buttons["Cancel"].tap()
+            let alert = app.alerts["Import failed"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 10), "Round \(round): the alert should show once the exporter closes")
+            alert.buttons["OK"].tap()
+            try expectUsableLibrary(bookKept: true)
+        }
+        openRemoval().buttons["Remove"].tap()
+        try expectUsableLibrary(bookKept: false)
     }
 
     func testCompletingTheExportOffersRemovalAndKeepsTheBookOnCancel() throws {

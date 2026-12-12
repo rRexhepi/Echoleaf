@@ -149,7 +149,9 @@ struct LibraryView: View {
                 handleImportPicker(result)
             }
             .alert("Import failed", isPresented: Binding(
-                get: { importError != nil },
+                // Waits behind the removal export: SwiftUI drops an alert
+                // asked for over it (an audiobook opened from Files).
+                get: { importError != nil && !showsRemovalPresentation },
                 set: { if !$0 { importError = nil } }
             )) {
                 Button("OK", role: .cancel) { importError = nil }
@@ -248,7 +250,9 @@ struct LibraryView: View {
         #endif
     }
 
-    /// The library's own presentations outside the removal chain.
+    /// The library's own presentations outside the removal chain. The
+    /// app-level sheets (store recovery, the watch's) are left out: they are
+    /// modal and come only at launch or by the user's own action.
     private var showsOtherLibraryPresentation: Bool {
         #if targetEnvironment(macCatalyst)
         if showingAudiobookConfirmation || showHelp { return true }
@@ -890,13 +894,9 @@ struct LibraryView: View {
                     Text("“\(request.title)” will be removed from this device.")
                 }
             }
-            // SwiftUI drops an exporter asked for while another alert or
-            // sheet is up, and then calls neither handler: wait for it.
+            .onChange(of: showsOtherLibraryPresentation) { _, _ in presentRemovalExporterIfReady() }
             .fileExporter(
-                isPresented: Binding(
-                    get: { showRemovalExporter && !showsOtherLibraryPresentation },
-                    set: { showRemovalExporter = $0 }
-                ),
+                isPresented: $showRemovalExporter,
                 document: removalDocument,
                 contentTypes: [.json],
                 defaultFilename: removalDocument?.fileName
@@ -935,18 +935,37 @@ struct LibraryView: View {
                 // Stands in for an alert that comes up while the export is
                 // prepared, such as a file opened from another app.
                 if test == "interrupted" { importError = "A test alert came up during the export." }
+                if test == "alertWhileShown" {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(2))
+                        importError = "A test alert came up over the export."
+                    }
+                }
                 #endif
-                showRemovalExporter = true
+                presentRemovalExporterIfReady()
             } catch {
                 finishRemovalExport(.failure(error))
             }
         }
     }
 
+    private var showsRemovalPresentation: Bool {
+        showRemovalExporter || removalConfirmation != nil || removalExportError != nil
+    }
+
+    /// SwiftUI drops an exporter asked for while another alert or sheet is
+    /// up, and then calls neither handler: ask only once nothing else shows.
+    /// Once up, the exporter stays up; alerts wait behind it.
+    private func presentRemovalExporterIfReady() {
+        guard removalDocument != nil, !showRemovalExporter, !showsOtherLibraryPresentation else { return }
+        showRemovalExporter = true
+    }
+
     private func finishRemovalExport(_ result: Result<URL, any Error>?) {
         let bookID = removalExportBookID
         removalExportBookID = nil
         removalDocument = nil
+        showRemovalExporter = false
         switch result {
         case .success:
             if let bookID, let book = modelContext.book(withID: bookID) {
