@@ -48,7 +48,7 @@ enum ZipCentralDirectory {
                 throw LibraryBackupError.notValid
             }
             let recordOffset = le64(tail, locator + 8)
-            guard recordOffset <= size - 56 else { throw LibraryBackupError.notValid }
+            guard size >= 56, recordOffset <= size - 56 else { throw LibraryBackupError.notValid }
             let record = try read(handle, at: recordOffset, count: 56)
             guard Array(record[0..<4]) == [0x50, 0x4B, 0x06, 0x06] else { throw LibraryBackupError.notValid }
             entries = le64(record, 32)
