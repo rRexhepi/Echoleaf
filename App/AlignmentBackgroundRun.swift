@@ -102,8 +102,8 @@ final class AlignmentBackgroundRun {
     func report(_ stage: AlignmentStage) {
         guard let fraction = Self.overallFraction(of: stage) else { return }
         let units = Int64((min(1, max(0, fraction)) * Double(Self.progressUnits)).rounded(.down))
-        // A newer chunk's snippet can arrive with a smaller fraction.
-        guard units > reportedUnits else { return }
+        // A newer chunk's snippet can arrive with a smaller fraction, but a new stage on the same unit still updates the words.
+        guard units > reportedUnits || (units == reportedUnits && stage.displayText != reportedStatus) else { return }
         reportedUnits = units
         reportedStatus = stage.displayText
         continued?.report(completed: units, of: Self.progressUnits, subtitle: reportedStatus)

@@ -31,6 +31,21 @@ final class AlignmentBackgroundRunTests: XCTestCase {
         XCTAssertEqual(scheduler.cancelled, 0)
     }
 
+    /// A finished download and the model loading sit on the same percent as the first transcription
+    /// snapshot: the words under the bar still have to change.
+    func testSubtitleChangesAtTheSamePercent() {
+        let scheduler = FakeAlignmentScheduler()
+        let run = AlignmentBackgroundRun(title: "Syncing", scheduler: scheduler, holdsAssertion: false) {}
+        let task = FakeAlignmentTask()
+        scheduler.start(task)
+        run.report(.downloadingModel(fraction: 1))
+        run.report(.loadingModel(model: "base"))
+        run.report(.transcribing(snippet: nil, fraction: 0, etaSeconds: nil))
+        XCTAssertEqual(task.reports.map(\.completed), [10, 10, 10])
+        XCTAssertEqual(Set(task.subtitles).count, 3, "subtitles: \(task.subtitles)")
+        run.end(success: true)
+    }
+
     func testProgressCoversTheDownloadTranscriptionAndMatching() {
         func percent(_ stage: AlignmentStage) -> Int? {
             AlignmentBackgroundRun.overallFraction(of: stage).map { Int(($0 * 100).rounded()) }
@@ -192,10 +207,12 @@ final class FakeAlignmentScheduler: AlignmentContinuedScheduling {
 @MainActor
 final class FakeAlignmentTask: AlignmentContinuedTask {
     var reports: [(completed: Int64, total: Int64)] = []
+    var subtitles: [String] = []
     var finished: [Bool] = []
 
     func report(completed: Int64, of total: Int64, subtitle: String) {
         reports.append((completed, total))
+        subtitles.append(subtitle)
     }
 
     func finish(success: Bool) { finished.append(success) }
