@@ -86,7 +86,7 @@ struct LibraryBackupService {
     /// The readers' total for manifest, settings and states (section 9).
     var dataTotalLimit: Int64 = LibraryBackup.Limits.dataTotal
 
-    static let canApplyCustomColors: @Sendable (String) -> Bool = { ReaderCustomTheme(hex: $0) != nil }
+    static let canApplyCustomColors: @Sendable (String) -> Bool = { ReaderCustomTheme.load($0) != nil }
 
     private func books() -> [Book] {
         (try? modelContext.fetch(FetchDescriptor<Book>(sortBy: [SortDescriptor(\.addedAt)]))) ?? []

@@ -965,4 +965,17 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(report.restored, 2, report.lines.joined(separator: "\n"))
         XCTAssertEqual(leftWhenSecondStarted, [], "the first book's extracted files are still staged")
     }
+
+    /// Finding 4: a colour string the reader would refuse (too little
+    /// contrast, so it never loads) is kept, not applied over the device's.
+    func testCustomColorsTheReaderWouldRefuseAreKeptNotApplied() async throws {
+        XCTAssertFalse(LibraryBackupService.canApplyCustomColors("808080:7F7F7F"))
+        XCTAssertTrue(LibraryBackupService.canApplyCustomColors("F4EFE6:1F1A14"))
+        let device = defaults()
+        device.set("F4EFE6:1F1A14", forKey: "inkandecho.reader.customColors")
+        let file = LibraryBackupSettingsFile(values: ["reader.customColors": .string("808080:7F7F7F")])
+        LibraryBackupSettings.apply(file, to: device, canApplyCustomColors: LibraryBackupService.canApplyCustomColors)
+        XCTAssertEqual(device.string(forKey: "inkandecho.reader.customColors"), "F4EFE6:1F1A14")
+    }
+
 }
