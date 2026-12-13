@@ -81,6 +81,8 @@ struct LibraryBackupService {
     var pending: PendingBackupStore = LibraryBackupPending.store
     /// The app's player, so a restored playback rate reaches a loaded book.
     var audio: AudioCoordinator? = nil
+    /// Where a restore stages the media it takes out of the archive.
+    var workspaceRoot: URL = FileManager.default.temporaryDirectory
     /// The readers' total for manifest, settings and states (section 9).
     var dataTotalLimit: Int64 = LibraryBackup.Limits.dataTotal
 
@@ -466,7 +468,7 @@ struct LibraryBackupService {
         var report = Report()
         report.skipped = preview.malformed
         let apply = LibraryBackupApply(modelContext: modelContext, alignment: alignment)
-        let workspace = FileManager.default.temporaryDirectory
+        let workspace = workspaceRoot
             .appendingPathComponent("LibraryRestore-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -475,6 +477,9 @@ struct LibraryBackupService {
             try Task.checkCancellation()
             progress(.init(fraction: Double(index) / Double(max(1, manifest.books.count)),
                            detail: "Restoring \(index + 1) of \(manifest.books.count): \(book.title)"))
+            // The book's extracted media goes as soon as the book is done,
+            // so the staged copies never add up across the library.
+            defer { Self.releaseStaged(book, in: workspace) }
             do {
                 let outcome = try await restoreBook(
                     book, preview: preview, placesChoice: placesChoice, apply: apply, workspace: workspace, now: now
@@ -521,6 +526,12 @@ struct LibraryBackupService {
         }
         progress(.init(fraction: 1, detail: "Done"))
         return report
+    }
+
+    nonisolated static func releaseStaged(_ book: LibraryBackupBook, in workspace: URL) {
+        for name in [book.key, "\(book.key)-audio"] {
+            try? FileManager.default.removeItem(at: workspace.appendingPathComponent(name, isDirectory: true))
+        }
     }
 
     private enum BookOutcome {

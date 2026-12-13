@@ -939,4 +939,30 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertNotNil(copy.resolvedAlignmentMapURL, "the backup's own sync applied")
         XCTAssertNotNil(pending.waitingForAudio(bookID: copy.id.uuidString), "the older entry stays")
     }
+
+    /// Finding 2: the media taken out of the archive for one book is gone
+    /// once that book is done, not kept until the whole restore ends.
+    func testStagedMediaIsReleasedBookByBook() async throws {
+        let first = try library()
+        _ = try demoBook(in: first, name: "one", aligned: true)
+        _ = try demoBook(in: first, name: "two", aligned: true)
+        let backup = try await backUp(first, defaults: defaults(), includeFiles: true)
+        let second = try library()
+        var restoring = service(second)
+        let staging = directory.appendingPathComponent("staging")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        restoring.workspaceRoot = staging
+        let preview = try await restoring.preview(backup) { _ in }
+        var leftWhenSecondStarted: [String]?
+        let report = try await restoring.restore(preview, restoreSettings: false, placesChoice: .keepMine) { step in
+            guard step.detail.hasPrefix("Restoring 2 of 2"), leftWhenSecondStarted == nil else { return }
+            let workspace = (try? FileManager.default.contentsOfDirectory(atPath: staging.path))?.first
+            leftWhenSecondStarted = workspace.flatMap {
+                try? FileManager.default.contentsOfDirectory(atPath: staging.appendingPathComponent($0).path)
+            }
+        }
+        for book in try second.fetch(FetchDescriptor<Book>()) { importedBooks.append((book, second)) }
+        XCTAssertEqual(report.restored, 2, report.lines.joined(separator: "\n"))
+        XCTAssertEqual(leftWhenSecondStarted, [], "the first book's extracted files are still staged")
+    }
 }
