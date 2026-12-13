@@ -113,8 +113,8 @@ void main() {
       tinyEpub('Word Start Book', const [
         // 9 words (global indices 0..8)
         ('chapter-1', 'The quick brown fox jumps over the lazy dog.'),
-        // 8 words (global indices 9..16); word 2 in chapter-2 is global index 11 ('box')
-        ('chapter-2', 'Pack my box with five dozen liquor jugs.'),
+        // 8 words (global indices 9..16); word 2 in chapter-2 is global index 11 ('quickly')
+        ('chapter-2', 'Packed boxes quickly with five dozen liquor jugs.'),
       ]),
     );
 
@@ -613,5 +613,130 @@ void main() {
     await waitForPosition(player, 1200, tester: tester);
 
     expect(player.position.inMilliseconds, 1200);
+  });
+
+  test('unaligned middle chapter between two timed chapters starts at 0:00, not interpolated mid-audio', () async {
+    final epub = File('${temp.path}/three_ch.epub')
+      ..writeAsBytesSync(
+        tinyEpub('Three Chapter Book', const [
+          ('chapter-1', 'Alpha beta gamma delta epsilon.'),
+          ('chapter-2', 'Unaligned middle chapter words here.'),
+          ('chapter-3', 'Omega sigma theta kappa lambda.'),
+        ]),
+      );
+    final audio = writeAudio('three_ch');
+    final store = fresh('three_ch');
+    await store.load();
+    var book = (await store.importBook(epub, originalFileName: 'three.epub'))!;
+    book = await store.attachAudio(book, audio, originalFileName: 'three.wav');
+    // Anchors in chapter-1 and chapter-3 ONLY; chapter-2 has no anchors.
+    final map = AlignmentMap(
+      words: [
+        WordAnchor(segmentId: book.segments[0].id, wordIndex: 0, startSeconds: 0.10, endSeconds: 0.18, audioIndex: 0, confidence: 1),
+        WordAnchor(segmentId: book.segments[0].id, wordIndex: 4, startSeconds: 0.50, endSeconds: 0.58, audioIndex: 1, confidence: 1),
+        WordAnchor(segmentId: book.segments[2].id, wordIndex: 0, startSeconds: 2.00, endSeconds: 2.08, audioIndex: 2, confidence: 1),
+        WordAnchor(segmentId: book.segments[2].id, wordIndex: 4, startSeconds: 2.40, endSeconds: 2.48, audioIndex: 3, confidence: 1),
+      ],
+      sentences: const [],
+      audioWordStarts: const [0.10, 0.50, 2.00, 2.40],
+      createdAt: DateTime.utc(2026, 12, 11),
+      modelIdentifier: _model,
+    );
+    final dir = await store.storage.bookDir(book.id);
+    final alignFile = File('${dir.path}/alignment.json')
+      ..writeAsStringSync(jsonEncode(map.toJson()));
+    final saved = book.copyWith(
+      alignmentPath: alignFile.path,
+      currentSegmentIndex: 1,
+      currentWordIndex: 2,
+      currentGlobalWordIndex: 7,
+      totalWordCount: 15,
+      clearCurrentAudioSeconds: true,
+      progressUpdatedAt: DateTime.utc(2026, 12, 11),
+    );
+    await store.storage.save(saved);
+    await store.load();
+    final loaded = store.bookById(book.id)!;
+
+    // seekTimeForParagraph itself keeps its cross-chapter interpolation for
+    // other callers, while initialAudioSecondsForWord stays same-chapter only.
+    expect(
+      AlignmentService.seekTimeForParagraph(
+        map,
+        segments: loaded.segments,
+        segmentId: loaded.segments[1].id,
+        wordIndex: 2,
+      ),
+      isNotNull,
+    );
+    expect(AlignmentService.initialAudioSecondsForWord(loaded, map), isNull);
+
+    final player = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    final coordinator = makeCoordinator(store, player);
+    await coordinator.presentBook(loaded);
+    expect(player.position, Duration.zero);
+  });
+
+  test('same-chapter nearest earlier anchor is used, but words before first anchor or past partial frontier return 0:00', () async {
+    final epub = writeEpub('same_ch_partial');
+    final audio = writeAudio('same_ch_partial');
+    final store = fresh('same_ch_partial');
+    await store.load();
+    var book = (await store.importBook(epub, originalFileName: 'p.epub'))!;
+    book = await store.attachAudio(book, audio, originalFileName: 'p.wav');
+
+    // Partial map: anchors in chapter-1 (words 0, 8) and chapter-2 (words 2, 5).
+    // Frontier stops at chapter-2 word 5 (global index 14).
+    final partialMap = AlignmentMap(
+      words: [
+        WordAnchor(segmentId: book.segments[0].id, wordIndex: 0, startSeconds: 0.10, endSeconds: 0.18, audioIndex: 0, confidence: 1),
+        WordAnchor(segmentId: book.segments[0].id, wordIndex: 8, startSeconds: 0.90, endSeconds: 0.98, audioIndex: 1, confidence: 1),
+        WordAnchor(segmentId: book.segments[1].id, wordIndex: 2, startSeconds: 1.20, endSeconds: 1.28, audioIndex: 2, confidence: 1),
+        WordAnchor(segmentId: book.segments[1].id, wordIndex: 5, startSeconds: 1.50, endSeconds: 1.58, audioIndex: 3, confidence: 1),
+      ],
+      sentences: const [],
+      audioWordStarts: const [0.10, 0.90, 1.20, 1.50],
+      createdAt: DateTime.utc(2026, 12, 11),
+      modelIdentifier: _model,
+    );
+
+    // 1. Word 4 in chapter-2 (between word 2 and word 5, covered by map):
+    //    must pick nearest earlier aligned word in the same chapter (word 2 -> 1.20s).
+    final covered = book.copyWith(
+      currentSegmentIndex: 1,
+      currentWordIndex: 4,
+      currentGlobalWordIndex: 13,
+      clearCurrentAudioSeconds: true,
+    );
+    expect(
+      AlignmentService.initialAudioSecondsForWord(covered, partialMap),
+      closeTo(1.20, 0.001),
+    );
+
+    // 2. Word 1 in chapter-2 (before first anchor in chapter-2):
+    //    no earlier anchor in the same chapter -> null (0:00), must not use chapter-1.
+    final beforeFirstInCh = book.copyWith(
+      currentSegmentIndex: 1,
+      currentWordIndex: 1,
+      currentGlobalWordIndex: 10,
+      clearCurrentAudioSeconds: true,
+    );
+    expect(
+      AlignmentService.initialAudioSecondsForWord(beforeFirstInCh, partialMap),
+      isNull,
+    );
+
+    // 3. Word 7 in chapter-2 (global 16, past partial map frontier global 14):
+    //    must not clamp to frontier word 5 (1.50s) -> null (0:00).
+    final pastFrontier = book.copyWith(
+      currentSegmentIndex: 1,
+      currentWordIndex: 7,
+      currentGlobalWordIndex: 16,
+      clearCurrentAudioSeconds: true,
+    );
+    expect(
+      AlignmentService.initialAudioSecondsForWord(pastFrontier, partialMap),
+      isNull,
+    );
   });
 }

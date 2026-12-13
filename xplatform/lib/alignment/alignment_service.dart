@@ -975,9 +975,10 @@ class AlignmentService {
 
   /// Audio start time for a book with no saved audio position
   /// (`currentAudioSeconds == null`, not an explicit `0.0`) whose saved text
-  /// place is past the start of the book. Uses [seekTimeForParagraph]; returns
-  /// null when an audio position is already saved, the text place is at the
-  /// start, or [map] yields no positive time.
+  /// place is past the start of the book. Uses the exact word's anchor or the
+  /// nearest earlier aligned word in the SAME chapter, and only when [map]
+  /// covers the target word (never interpolating across chapters or clamping
+  /// past a partial map's aligned frontier). Returns null otherwise (0:00).
   static double? initialAudioSecondsForWord(
     StoredBook book,
     AlignmentMap map,
@@ -1002,13 +1003,42 @@ class AlignmentService {
       wordOffsets: offsets,
     );
     final segmentId = book.segments[pos.segmentIndex].id;
-    final t = seekTimeForParagraph(
-      map,
-      segments: book.segments,
-      segmentId: segmentId,
-      wordIndex: pos.wordIndex,
-    );
-    if (t == null || !t.isFinite || t <= 0) return null;
+    final targetWord = pos.wordIndex;
+    final targetGlobal = offsets[pos.segmentIndex] + targetWord;
+
+    final segStarts = <String, int>{
+      for (var i = 0; i < book.segments.length; i++)
+        book.segments[i].id: offsets[i],
+    };
+
+    int? maxAlignedGlobal;
+    WordAnchor? bestInChapter;
+    for (final anchor in map.words) {
+      final segStart = segStarts[anchor.segmentId];
+      if (segStart == null) continue;
+      final anchorGlobal = segStart + anchor.wordIndex;
+      if (maxAlignedGlobal == null || anchorGlobal > maxAlignedGlobal) {
+        maxAlignedGlobal = anchorGlobal;
+      }
+      if (anchor.segmentId == segmentId &&
+          anchor.wordIndex <= targetWord &&
+          (bestInChapter == null ||
+              anchor.wordIndex > bestInChapter.wordIndex)) {
+        bestInChapter = anchor;
+      }
+    }
+    if (maxAlignedGlobal == null ||
+        targetGlobal > maxAlignedGlobal ||
+        bestInChapter == null) {
+      return null;
+    }
+
+    final t =
+        (bestInChapter.audioIndex >= 0 &&
+            bestInChapter.audioIndex < map.audioWordStarts.length)
+        ? map.audioWordStarts[bestInChapter.audioIndex]
+        : bestInChapter.startSeconds;
+    if (!t.isFinite || t <= 0) return null;
     return t;
   }
 }
