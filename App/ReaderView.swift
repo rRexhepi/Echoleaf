@@ -43,7 +43,7 @@ struct ReaderView: View {
     /// True when the engine is loaded with THIS book's audiobook. Gates
     /// read-along, audio-position saving, and live transport UI — in
     /// background mode the engine may be playing a different book.
-    var audioIsThisBook: Bool { audio.isLoaded(book) }
+    var audioIsThisBook: Bool { book.isInLibrary && audio.isLoaded(book) }
     @State var showAudioImporter = false
     @Binding var libraryAudioRequest: ReaderAudioRequest?
     @State private var offersAudiobookAfterImport = false
@@ -77,7 +77,7 @@ struct ReaderView: View {
     /// running pops this view but the coordinator keeps the job alive.
     let alignment: AlignmentCoordinator
 
-    var alignmentRunning: Bool { alignment.isRunning(for: book.id) }
+    var alignmentRunning: Bool { book.isInLibrary && alignment.isRunning(for: book.id) }
     var alignmentStage: AlignmentStage { alignment.stage ?? .aligning }
     /// Transcription frontier (audio seconds) of a live partial alignment
     /// for THIS book; nil once the job completes or when another book's
@@ -251,6 +251,13 @@ struct ReaderView: View {
     @State private var showSleepTimer = false
     #endif
     var body: some View {
+        // A pushed destination can outlive the library selection through
+        // the pop animation. Removing its content still runs onDisappear.
+        if book.isInLibrary { readerContent }
+    }
+
+    @ViewBuilder
+    private var readerContent: some View {
         let dialog = readerDialog
         let reader = presentPhoneTypography(on: applySyncBackupPanels(to: applySheets(to: readerEventLayer)))
             .allowsHitTesting(dialog == nil && bedsidePresentation == nil)
@@ -264,7 +271,7 @@ struct ReaderView: View {
         #if targetEnvironment(macCatalyst)
         reader
             .focusedSceneValue(\.readerCommands, readerCommands)
-            .sheet(isPresented: $showChapterPicker) { chapterPickerSheet }
+            .sheet(isPresented: $showChapterPicker) { if book.isInLibrary { chapterPickerSheet } }
             .sheet(isPresented: $showSleepTimer) { sleepTimerSheet }
             .modifier(SettingsPresentation(isPresented: $iosShowSettings))
         #else
@@ -364,7 +371,9 @@ struct ReaderView: View {
     /// Alerts, sheets, and the toolbar apply in `applyAlertsAndSheets` —
     /// the full chain in one expression exceeds the type-checker's budget.
     private var readerEventLayer: some View {
-        readerLayout
+        // Cleanup and queued events can run after SwiftData detaches the book.
+        let bookID = book.id
+        return readerLayout
             .navigationTitle(book.title)
         .background {
             // Engine ticks `currentTime` at 30 Hz; isolating the read
@@ -377,6 +386,7 @@ struct ReaderView: View {
             }
         }
         .onAppear {
+            guard book.isInLibrary else { return }
             readerIsVisible = true
             if chromeAutoHide.open(hintAlreadyShown: readerControlsHintShown) {
                 readerControlsHintShown = true
@@ -456,7 +466,7 @@ struct ReaderView: View {
             }
             saveReadingPosition()
         }
-        .onChange(of: alignment.fileChangeRevision(for: book.id)) { _, revision in
+        .onChange(of: alignment.fileChangeRevision(for: bookID)) { _, revision in
             backupFileRevisionChanged(revision)
         }
         .onChange(of: readerConfigurationKey) { _, _ in
@@ -485,12 +495,10 @@ struct ReaderView: View {
             // A partial map landed for the running job. Swap it in (only
             // when the job is THIS book's) so read-along and tap-to-play go
             // live in already-transcribed chapters mid-alignment.
-            guard alignment.isRunning(for: book.id),
-                  let partial = alignment.partialMap else { return }
-            let fileRevision = alignment.fileChangeRevision(for: book.id)
+            guard alignmentRunning, let partial = alignment.partialMap else { return }
+            let fileRevision = alignment.fileChangeRevision(for: bookID)
             Task {
-                guard book.isInLibrary, alignment.isRunning(for: book.id),
-                      fileRevision == alignment.fileChangeRevision(for: book.id) else { return }
+                guard alignmentRunning, fileRevision == alignment.fileChangeRevision(for: bookID) else { return }
                 await applyAlignmentMap(partial, fileRevision: fileRevision)
             }
         }
@@ -504,18 +512,18 @@ struct ReaderView: View {
             syncBackupWorkingMessage = nil
             if audioIsThisBook { audio.checkpointPlayingProgress() }
             #if targetEnvironment(macCatalyst)
-            audiobookHandoff?.setReaderModal(false, for: book.id)
+            audiobookHandoff?.setReaderModal(false, for: bookID)
             #endif
             // The engine is shared and app-owned now: leave playback running
             // so it continues in the library (the mini-player + lock screen
             // drive it). No pause-on-pop.
         }
-        .task(id: book.id) {
+        .task(id: bookID) {
             await loadEverything()
         }
         #if targetEnvironment(macCatalyst)
         .onChange(of: readerHasModal, initial: true) { _, active in
-            audiobookHandoff?.setReaderModal(active, for: book.id)
+            audiobookHandoff?.setReaderModal(active, for: bookID)
         }
         .onChange(of: readyIncomingAudiobook?.id, initial: true) { _, id in
             if let id { receiveIncomingAudiobook(id: id) }
@@ -548,6 +556,7 @@ struct ReaderView: View {
     }
 
     private func handleLibraryAudioRequest(_ request: ReaderAudioRequest) {
+        guard book.isInLibrary else { return }
         libraryAudioRequest = nil
         guard book.audiobookFileURL == nil else { return }
         switch request.action {
@@ -564,6 +573,7 @@ struct ReaderView: View {
     /// The file picker only opens when the attach can start; otherwise the
     /// pick would fail after the user chose a file.
     private func chooseAudiobookFile() {
+        guard book.isInLibrary else { return }
         if alignment.canBeginBookFileOperation(for: book.id) {
             showAudioImporter = true
         } else {
@@ -937,6 +947,7 @@ struct ReaderView: View {
     }
 
     func toggleHighlight(segmentID: String, paragraphIndex: Int, color: AnnotationColor) {
+        guard book.isInLibrary else { return }
         let locator = Annotation.locator(segmentID: segmentID, paragraphIndex: paragraphIndex)
         if let existing = book.annotations.first(where: { $0.cfiStart == locator && $0.kind == .highlight }) {
             if existing.color == color {
@@ -959,6 +970,7 @@ struct ReaderView: View {
     }
 
     func toggleBookmark(segmentID: String, paragraphIndex: Int) {
+        guard book.isInLibrary else { return }
         let locator = Annotation.locator(segmentID: segmentID, paragraphIndex: paragraphIndex)
         Annotation.toggleBookmark(in: book.annotations, at: locator, delete: { modelContext.delete($0) }) {
             insertAnnotation(Annotation(book: book, cfiStart: locator, cfiEnd: locator, kind: .bookmark))
@@ -985,7 +997,7 @@ struct ReaderView: View {
     }
 
     func togglePageBookmark(on page: ReaderBookmarkPage) {
-        guard !followState.isTurningLeaf, let locator = page.firstLocator else { return }
+        guard book.isInLibrary, !followState.isTurningLeaf, let locator = page.firstLocator else { return }
         let removed = page.removeBookmarks(in: book.annotations) { modelContext.delete($0) }
         if !removed {
             insertAnnotation(Annotation(book: book, cfiStart: locator, cfiEnd: locator, kind: .bookmark))
@@ -1026,6 +1038,7 @@ struct ReaderView: View {
     /// Tap → toggle a word-level highlight (amber by default). Drag/paint
     /// goes through `paintWordHighlight`, which only adds.
     func toggleWordHighlight(segmentID: String, paragraphIndex: Int, wordIndex: Int) {
+        guard book.isInLibrary else { return }
         if let existing = Annotation.wordHighlights(
             in: book.annotations, segmentID: segmentID, paragraphIndex: paragraphIndex
         )[wordIndex] {
@@ -1052,6 +1065,7 @@ struct ReaderView: View {
     /// exists. Toggling mid-drag would erase highlights as the finger crossed
     /// them, which reads as a glitch.
     func paintWordHighlight(segmentID: String, paragraphIndex: Int, wordIndex: Int) {
+        guard book.isInLibrary else { return }
         if Annotation.wordHighlights(
             in: book.annotations, segmentID: segmentID, paragraphIndex: paragraphIndex
         )[wordIndex] != nil {
@@ -1083,6 +1097,7 @@ struct ReaderView: View {
             if noteEditingExisting != nil { viewingNote = nil }
             clearNoteEditor()
         }
+        guard book.isInLibrary else { return }
         if let existing = noteEditingExisting {
             if trimmed.isEmpty {
                 modelContext.delete(existing)
@@ -1818,7 +1833,8 @@ struct ReaderView: View {
     }
 
     private var readerCoverImage: Image? {
-        book.coverImageData.flatMap { Image(platformData: $0) }
+        guard book.isInLibrary else { return nil }
+        return book.coverImageData.flatMap { Image(platformData: $0) }
     }
 
     private func fittedReaderCover(_ image: Image) -> some View {
@@ -1867,10 +1883,13 @@ struct ReaderView: View {
         chapter: ReaderChapter, geometry: ReaderGeometry
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            paragraphRow(
-                text: text, segmentID: segment.id, paragraphIndex: index, chunkWordOffset: offset,
-                chapter: chapter, geometry: geometry
-            )
+            // Lazy scroll rows and curl pages can be requested during dismissal.
+            if book.isInLibrary {
+                paragraphRow(
+                    text: text, segmentID: segment.id, paragraphIndex: index, chunkWordOffset: offset,
+                    chapter: chapter, geometry: geometry
+                )
+            }
             if let byline = chapter.byline(after: index, fragment: text) {
                 Text(byline)
                     .font(Font(geometry.typography.font(for: .byline)))
@@ -1932,6 +1951,7 @@ struct ReaderView: View {
     /// Keep the old pages interactive while the replacement is measured.
     /// Layout and the flat page sequence commit together with the latest word.
     func updateReaderGeometry(_ slot: ReaderSlot, force: Bool = false) {
+        guard book.isInLibrary else { return }
         let scroll = readerPreferences.scroll
         let spread = !scroll && slot.leafWidth != nil
         guard let reflow = duoContinuity.observe(slot, spread: spread, didRestoreProgress: didRestoreProgress)
@@ -1986,7 +2006,7 @@ struct ReaderView: View {
             } onCancel: {
                 pagination.cancel()
             }
-            guard !Task.isCancelled, duoContinuity.isCurrent(reflow), let result else { return }
+            guard !Task.isCancelled, book.isInLibrary, duoContinuity.isCurrent(reflow), let result else { return }
             commitReaderPages(
                 result, orderedIDs: orderedIDs, geometry: geometry, spread: spread, display: slot.display, reflow: reflow
             )
@@ -2088,6 +2108,7 @@ struct ReaderView: View {
                 viewingNote = annotation
             },
             onDelete: { annotation in
+                guard book.isInLibrary else { return }
                 modelContext.delete(annotation)
                 saveOrReport()
                 annotationRevision &+= 1
@@ -2503,6 +2524,7 @@ struct ReaderView: View {
 
     var alignmentBanner: some View {
         Button {
+            guard book.isInLibrary else { return }
             alignment.reopenProgress(for: book.id)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
@@ -2842,7 +2864,7 @@ struct ReaderView: View {
     }
 
     private func restoreChangedTextPosition(force: Bool = false) {
-        guard readerIsVisible, didRestoreProgress, let persistedTextPosition,
+        guard readerIsVisible, didRestoreProgress, book.isInLibrary, let persistedTextPosition,
               force || persistedTextPosition != savedTextPosition else { return }
         cancelDuoUnfold()
         scrollSaveTask?.cancel()
@@ -2933,7 +2955,7 @@ struct ReaderView: View {
     /// Background mode, another book playing, user wants THIS book now: switch
     /// the shared engine to it, resume at its saved position, and play.
     func activateThisBookAudio() {
-        guard audio.switchTo(book: book, map: alignmentMap) else { return }
+        guard book.isInLibrary, audio.switchTo(book: book, map: alignmentMap) else { return }
         try? engine.play()
     }
 
@@ -2958,6 +2980,7 @@ struct ReaderView: View {
     /// load (the failed book never became `loadedBookID`, so it won't no-op)
     /// and clears the recorded failure on success.
     func retryAudioLoad() {
+        guard book.isInLibrary else { return }
         audio.switchTo(book: book, map: alignmentMap)
     }
 
@@ -3003,6 +3026,7 @@ struct ReaderView: View {
     }
 
     private func requestAlignment(using choice: AlignmentChoice) {
+        guard book.isInLibrary else { return }
         if let busy = alignment.startBlockedReason(for: book.id) {
             showSeekNotice(busy)
             return
@@ -3018,7 +3042,7 @@ struct ReaderView: View {
                 for: choice, audioURL: audioURL, allowOtherTranscriptModels: !realign
             )
             checkingAlignmentModel = false
-            guard readerIsVisible else { return }
+            guard readerIsVisible, book.isInLibrary else { return }
             if let busy = alignment.startBlockedReason(for: book.id) {
                 showSeekNotice(busy)
             } else if let consent = AlignmentConsent.align(
@@ -3032,6 +3056,7 @@ struct ReaderView: View {
     }
 
     private func startAlignment(using choice: AlignmentChoice, allowOtherTranscriptModels: Bool = true) {
+        guard book.isInLibrary else { return }
         if let message = alignment.start(
             book: book, modelContext: modelContext, choice: choice,
             allowOtherTranscriptModels: allowOtherTranscriptModels
@@ -3065,7 +3090,7 @@ struct ReaderView: View {
 
     #if targetEnvironment(macCatalyst)
     private var readyIncomingAudiobook: IncomingAudiobook? {
-        guard let audiobookHandoff, audiobookHandoff.targetID == book.id,
+        guard book.isInLibrary, let audiobookHandoff, audiobookHandoff.targetID == book.id,
               let request = audiobookHandoff.request, finishedLoadingBookID == book.id,
               !readerPresentationActive, alignment.canBeginBookFileOperation(for: book.id) else { return nil }
         return request
@@ -3107,7 +3132,7 @@ struct ReaderView: View {
     }
 
     func attachAudio(_ urls: [URL], retaining incomingAudiobook: IncomingAudiobook? = nil) {
-        guard !urls.isEmpty else { return }
+        guard !urls.isEmpty, book.isInLibrary else { return }
         let bookID = book.id
         guard alignment.beginBookFileOperation(for: bookID) else {
             attachError = "Wait for this book’s current audio or sync operation to finish."
@@ -3304,6 +3329,7 @@ extension ReaderView {
     }
 
     private func exportSyncBackup() {
+        guard book.isInLibrary else { return }
         let bookID = book.id
         guard alignment.beginBookFileOperation(for: bookID) else {
             syncBackupError = "Wait for this book’s current audio or sync operation to finish."
@@ -3334,6 +3360,7 @@ extension ReaderView {
     }
 
     private func handleSyncBackupPicked(_ result: Result<URL, Error>) {
+        guard book.isInLibrary else { return }
         let source: URL
         switch result {
         case .success(let url):
@@ -3379,7 +3406,7 @@ extension ReaderView {
         BackupRestoreHost(
             book: book, input: AlignmentInput(segments: segments), service: AlignmentService(modelContext: modelContext),
             alignment: alignment, follow: followState,
-            isVisible: { readerIsVisible },
+            isVisible: { readerIsVisible && book.isInLibrary },
             settleGeometry: { await waitForBackupGeometry() },
             savePlace: {
                 saveReadingPosition()
