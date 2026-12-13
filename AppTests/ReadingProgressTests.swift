@@ -587,6 +587,43 @@ final class ReadingProgressTests: XCTestCase {
         }
     }
 
+    func testLegacyChapterStartWaitsForAlignmentBeforeSavingZero() throws {
+        let first = SegmentWordTimes(segmentId: "one", wordIndices: [0], starts: [1])
+        let second = SegmentWordTimes(segmentId: "two", wordIndices: [0], starts: [20])
+        for (chapter, partial) in [("two", false), ("two", true), ("one", true)] {
+            try withWordResumeFixture { book, row, file, player in
+                row.currentCFI = chapter
+                row.firstWordIndex = 0
+                row.bookWordIndex = nil
+                row.bookWordCount = nil
+                func writeMap(_ times: [SegmentWordTimes]) throws {
+                    let map = AlignmentMap(words: [], sentences: [], wordTimes: times,
+                                           createdAt: .now, modelIdentifier: "fixture")
+                    let encoder = JSONEncoder()
+                    encoder.dateEncodingStrategy = .iso8601
+                    try encoder.encode(map).write(to: file)
+                    book.alignmentMapURL = file
+                }
+
+                if partial { try writeMap([first]) }
+                XCTAssertTrue(player.switchTo(book: book))
+                try player.engine.play()
+                XCTAssertEqual(player.engine.currentTime, 0)
+                if chapter == "one" {
+                    XCTAssertEqual(row.savedAudioSeconds, 0, "the map confirms this is the start of the book")
+                    return
+                }
+                XCTAssertNil(row.savedAudioSeconds)
+                player.unload()
+
+                try writeMap([first, second])
+                XCTAssertTrue(player.switchTo(book: book))
+                try player.engine.play()
+                XCTAssertEqual(row.savedAudioSeconds, 20, "resume the first word of the later chapter")
+            }
+        }
+    }
+
     func testAttachedAudioPicksUpALateMapBeforeFirstPlay() throws {
         for reopen in [false, true] {
             try withWordResumeFixture { book, row, map, player in
