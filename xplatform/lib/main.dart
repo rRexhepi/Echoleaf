@@ -165,10 +165,9 @@ AppThemeChoice loadAppThemeChoice(SharedPreferences? prefs) {
 /// launch.
 Future<void> saveAppThemeChoice(
   SharedPreferences prefs,
-  AppThemeChoice choice, {
-  bool captureReaderTheme = true,
-}) async {
-  if (captureReaderTheme && prefs.getString(kReaderThemePref) == null) {
+  AppThemeChoice choice,
+) async {
+  if (prefs.getString(kReaderThemePref) == null) {
     final migratedReaderTheme = loadReaderSettings(prefs).theme;
     await prefs.setString(kReaderThemePref, migratedReaderTheme.name);
   }

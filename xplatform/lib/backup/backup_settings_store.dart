@@ -47,13 +47,10 @@ Future<SettingsRestorePlan> restoreBackupSettings(
     final value = entry.value;
     if (entry.key == BackupSettingsKeys.appTheme && value is String) {
       // saveAppThemeChoice sets the migration flag, else a raw `system`
-      // would read as `reading`. Do not fabricate `inkandecho.reader.theme`
-      // when absent from the backup (FORMAT.md section 6).
-      await saveAppThemeChoice(
-        prefs,
-        AppThemeChoice.values.byName(value),
-        captureReaderTheme: false,
-      );
+      // would read as `reading`. It also stores the reader theme the device
+      // uses now when none was saved, as Apple's launch migration does:
+      // restoring the app's appearance never changes the reader's theme.
+      await saveAppThemeChoice(prefs, AppThemeChoice.values.byName(value));
     } else if (value is String) {
       await prefs.setString(entry.key, value);
     } else if (value is bool) {
