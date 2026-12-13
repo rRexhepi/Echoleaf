@@ -1099,14 +1099,19 @@ final class LibraryBackupAppTests: XCTestCase {
         let context = try library()
         let copy = try demoBook(in: context, name: "copy")
         let entry = waitingEntry(bookID: copy.id.uuidString, wordList: try await demoWordList())
-        for unreadable in [false, true] {
+        // A link to itself fails the read and the existence check alike.
+        for sync in ["missing", "directory", "symlink loop"] {
             let item = try pending.save(entry, state: nil, syncData: nil, cover: nil)
-            if unreadable {
+            if sync == "directory" {
                 try FileManager.default.createDirectory(at: item.syncURL, withIntermediateDirectories: false)
+            } else if sync == "symlink loop" {
+                try FileManager.default.createSymbolicLink(at: item.syncURL, withDestinationURL: item.syncURL)
             }
             let restored = await LibraryBackupPending.afterAudioAttach(to: copy, context: context, alignment: alignment, store: pending)
             XCTAssertNil(restored)
-            XCTAssertEqual(pending.waitingForAudio(bookID: copy.id.uuidString) != nil, unreadable, unreadable ? "unreadable" : "missing")
+            let left = pending.waitingForAudio(bookID: copy.id.uuidString)
+            XCTAssertEqual(left != nil, sync != "missing", sync)
+            if let left { pending.remove(left) }
         }
     }
 
