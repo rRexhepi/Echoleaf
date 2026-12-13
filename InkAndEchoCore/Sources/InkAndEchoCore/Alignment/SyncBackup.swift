@@ -261,21 +261,25 @@ public struct SyncBackup: Codable, Sendable {
     /// The attached file's digest once it is shown to be this backup's
     /// recording: the same file, its conversion, or its stitched parts.
     func verifiedAudioDigest(at url: URL) throws -> String {
+        try Self.verifiedAudioDigest(at: url, audio: audio)
+    }
+
+    static func verifiedAudioDigest(at url: URL, audio: Audio) throws -> String {
         let digest = try sha256(ofFileAt: url)
         if digest != audio.sha256 {
             if audio.partsSha256 == nil,
                ConvertedAudiobookSource.originalDigest(beside: url, matching: digest) == audio.sha256 {
                 // Older backups can lack a measured duration. Both file
                 // digests still have to match the conversion's sidecar.
-                if audio.durationSeconds > 0 { try verifyAudioDuration(at: url) }
+                if audio.durationSeconds > 0 { try verifyAudioDuration(at: url, audio: audio) }
             } else {
-                try verifyMultipartAudio(at: url)
+                try verifyMultipartAudio(at: url, audio: audio)
             }
         }
         return digest
     }
 
-    private func verifyMultipartAudio(at url: URL) throws {
+    private static func verifyMultipartAudio(at url: URL, audio: Audio) throws {
         let chaptersURL = AudiobookChapters.sidecar(in: url.deletingLastPathComponent())
         guard let backupParts = audio.partsSha256, audio.durationSeconds > 0,
               let chapters = try? AudiobookChapters.load(from: chaptersURL),
@@ -288,10 +292,10 @@ public struct SyncBackup: Codable, Sendable {
         guard chapters.validatedPartsSha256 == backupParts else {
             throw SyncBackupError.audioMismatch
         }
-        try verifyAudioDuration(at: url)
+        try verifyAudioDuration(at: url, audio: audio)
     }
 
-    private func verifyAudioDuration(at url: URL) throws {
+    private static func verifyAudioDuration(at url: URL, audio: Audio) throws {
         guard audio.durationSeconds > 0, let file = try? AVAudioFile(forReading: url) else {
             throw SyncBackupError.audioMismatch
         }

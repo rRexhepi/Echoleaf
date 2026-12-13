@@ -257,6 +257,21 @@ public enum LibraryBackupMerge {
     }
 }
 
+extension LibraryBackupBook.Audio {
+    /// A place may have seconds even without a sync file. Check the
+    /// manifest's recording with the same rules as a sync restore.
+    public func matchesRecording(at url: URL) throws -> Bool {
+        let audio = SyncBackup.Audio(sha256: sha256, durationSeconds: durationSeconds,
+                                     originalFileName: originalFileName ?? "", partsSha256: partsSha256)
+        do {
+            _ = try SyncBackup.verifiedAudioDigest(at: url, audio: audio)
+            return true
+        } catch SyncBackupError.audioMismatch, SyncBackupError.legacyMultipartAudio {
+            return false
+        }
+    }
+}
+
 extension SyncBackup {
     /// S3: this device keeps its own alignment. The backup's transcript goes
     /// into the cache only when it has none for this audio and model, and

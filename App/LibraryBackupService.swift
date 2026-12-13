@@ -590,9 +590,11 @@ struct LibraryBackupService {
         }
         let segments = try await importer.importBook(from: ebookURL).segments
         let sameWordList = SyncBackup.wordListSHA256(segments) == book.wordListSha256
+        let attachedAudio = local.resolvedAudiobookURL
         let merged = try apply.applyState(
             state, to: local, segments: segments, sameWordList: sameWordList, placesChoice: placesChoice,
-            lastReadAt: imported ? book.lastReadAt : nil, newerPlaceWins: imported
+            lastReadAt: imported ? book.lastReadAt : nil, newerPlaceWins: imported,
+            verifyRecording: attachedAudio != nil && (sync != nil || book.audio != nil)
         )
         let unplaced = merged.unplaced
         if local.coverImageData == nil, let cover {
@@ -602,7 +604,7 @@ struct LibraryBackupService {
 
         // B5: audio from the archive only for a book that has none.
         var installedAudio = false
-        if local.resolvedAudiobookURL == nil, reader.value.hasFiles, book.files?.audio.isEmpty == false, let audio = book.audio {
+        if attachedAudio == nil, reader.value.hasFiles, book.files?.audio.isEmpty == false, let audio = book.audio {
             // The attach resets every audio offset: the position the merged
             // place left (taken from the backup or kept here) goes back after it.
             let keptAudio = apply.audioPosition(of: local)
@@ -630,6 +632,10 @@ struct LibraryBackupService {
         // A sync that was read goes on even when its audio could not be
         // attached: with no audio here it waits for one (S2).
         guard let sync else {
+            if let position = merged.audioToVerify, let recording = book.audio, let attachedAudio,
+               try await offMain({ try recording.matchesRecording(at: attachedAudio) }) {
+                try apply.restoreAudioPosition(position, to: local)
+            }
             return .restored(waitingForAudio: false, keptLocal: false, note: syncNote, unplaced: unplaced)
         }
         guard sameWordList else {
@@ -637,6 +643,14 @@ struct LibraryBackupService {
                              note: .init(title: book.title, reason: "its text differs here, so its place and sync were kept as they are"), unplaced: unplaced)
         }
         let (outcome, _) = await apply.applySync(sync, to: local, segments: segments)
+        // Reuse the sync's recording check to avoid hashing the audio twice.
+        // A text-level failure also comes after the recording verified.
+        if let position = merged.audioToVerify {
+            switch outcome {
+            case .applied, .keptLocal, .skipped: try apply.restoreAudioPosition(position, to: local)
+            case .waitingForAudio, .failed, .none: break
+            }
+        }
         switch outcome {
         case .waitingForAudio(let reason):
             if let failed = keepWaiting(book, sync: syncData, bookID: local.id, reason: reason, placesChoice: placesChoice, preview: preview) {

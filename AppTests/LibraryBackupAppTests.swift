@@ -303,6 +303,33 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(item.entry.reason, "waiting for the matching audio")
     }
 
+    func testTakingAPlaceDropsSecondsForADifferentRecording() async throws {
+        for aligned in [false, true] {
+            let first = try library()
+            let original = try demoBook(in: first, name: "original-\(aligned)", aligned: aligned)
+            let place = try await annotate(original, in: first, word: 11)
+            original.progress?.currentAudioSeconds = 25
+            try first.save()
+            let backup = try await backUp(first, defaults: defaults())
+
+            let second = try library()
+            let copy = try demoBook(in: second, name: "copy-\(aligned)", audioContents: Data("another recording".utf8))
+            let restoring = service(second)
+            let report = try await restoring.restore(try await restoring.preview(backup) { _ in },
+                                                     restoreSettings: false, placesChoice: .keepMine) { _ in }
+            XCTAssertEqual(report.waitingForAudio, aligned ? 1 : 0)
+            XCTAssertEqual(copy.progress?.bookWordIndex, place.bookWord)
+            XCTAssertNil(copy.progress?.savedAudioSeconds, "aligned = \(aligned)")
+
+            let third = try library()
+            let matching = try demoBook(in: third, name: "matching-\(aligned)")
+            let otherRestore = service(third)
+            _ = try await otherRestore.restore(try await otherRestore.preview(backup) { _ in },
+                                               restoreSettings: false, placesChoice: .keepMine) { _ in }
+            XCTAssertEqual(matching.progress?.savedAudioSeconds, 25, "aligned = \(aligned)")
+        }
+    }
+
     func testWithFilesFixtureImportsTheBookItsAudioAndSidecars() async throws {
         let context = try library()
         let restoring = service(context)
@@ -489,6 +516,36 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(copy.progress?.audioPositionIsImported, true)
     }
 
+    func testTakingAPlaceWithoutAudioDropsTheSavedPosition() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        let place = try await annotate(original, in: first, word: 11)
+        let backup = try await backUp(first, defaults: defaults(), includeFiles: true)
+
+        // P1 includes an explicitly recorded zero. P2 can replace a place
+        // before attaching the archive's audio or with audio already here.
+        for (name, attached, seconds) in [("start", true, 0.0), ("attached", true, 8.5), ("attach", false, 8.5)] {
+            let second = try library()
+            let copy = try demoBook(in: second, name: name, audio: attached)
+            let row = ReadingProgress(book: copy, currentAudioSeconds: seconds)
+            row.bookWordIndex = seconds == 0 ? 0 : 2
+            row.audioPositionRecorded = true
+            row.audioPositionIsImported = true
+            second.insert(row)
+            copy.progress = row
+            try second.save()
+            let restoring = service(second)
+            let report = try await restoring.restore(try await restoring.preview(backup) { _ in },
+                                                     restoreSettings: false, placesChoice: seconds == 0 ? .keepMine : .useBackup) { _ in }
+            XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+            XCTAssertNotNil(copy.resolvedAudiobookURL, name)
+            XCTAssertEqual(copy.progress?.bookWordIndex, place.bookWord, name)
+            XCTAssertNil(copy.progress?.savedAudioSeconds, name)
+            XCTAssertEqual(copy.progress?.currentAudioSeconds, 0, name)
+            XCTAssertNotEqual(copy.progress?.audioPositionIsImported, true, name)
+        }
+    }
+
     /// A data-only restore put the backup's place and audio position here
     /// first, so the later restore with files finds the same place and does
     /// not take it again. The position must still survive the attach,
@@ -629,6 +686,33 @@ final class LibraryBackupAppTests: XCTestCase {
             XCTAssertEqual(copy.progress?.positionUpdatedAt, item.keepsWaiting ? item.waiting : archived, item.name)
             XCTAssertEqual(copy.progress?.savedAudioSeconds, item.keepsWaiting ? nil : 7.5, item.name)
         }
+    }
+
+    func testNewerArchivePlaceDropsTheWaitingAudioPositionOnImport() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        let place = try await annotate(original, in: first, word: 11)
+        let archived = try XCTUnwrap(original.progress?.positionUpdatedAt)
+        let backup = try await backUp(first, defaults: defaults(), includeFiles: true)
+
+        let second = try library()
+        var entry = waitingEntry(bookID: "", wordList: try await demoWordList())
+        entry.stage = .waitingForEbook
+        entry.bookId = nil
+        let waiting = SyncBackup.Progress(wordIndex: place.bookWord, audioSeconds: 8.5, percent: 0,
+                                          updatedAt: archived.addingTimeInterval(-60))
+        try pending.save(entry, state: LibraryBackupState(place: waiting), syncData: nil, cover: nil)
+        let restoring = service(second)
+        let report = try await restoring.restore(try await restoring.preview(backup) { _ in },
+                                                 restoreSettings: false, placesChoice: .keepMine) { _ in }
+        let copy = try XCTUnwrap(try second.fetch(FetchDescriptor<Book>()).first)
+        importedBooks.append((copy, second))
+        XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+        XCTAssertTrue(pending.all().isEmpty)
+        XCTAssertNotNil(copy.resolvedAudiobookURL)
+        XCTAssertEqual(copy.progress?.bookWordIndex, place.bookWord)
+        XCTAssertEqual(copy.progress?.positionUpdatedAt, archived)
+        XCTAssertNil(copy.progress?.savedAudioSeconds)
     }
 
     /// Finding 11: a refused file adds nothing to the library or the waiting list.
