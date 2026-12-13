@@ -537,6 +537,11 @@ void main() {
     );
     expect(c.books.single.audioPath, isNull);
     expect(report.waitingForAudio, 1);
+    expect(
+      (await c.pendingBackupEntries()).single.placesChoice,
+      PlacesChoice.keepMine,
+      reason: 'importing the book does not change what the person chose',
+    );
   });
 
   test('finding 12: extracted ebooks go right after import, crash leftovers are swept', () async {

@@ -1296,7 +1296,6 @@ extension LibraryStoreBackup on LibraryStore {
       if (installedAudio && !(entry.hasSync && sameWordList)) {
         local = await _withAudioOperation(local, _applyPendingBackupAfterAttach);
       }
-      choice = PlacesChoice.useBackup;
       importedHere = true;
     } else if (local.audioPath == null && preview.manifest.withFiles) {
       // B5: a matched book without audio gets the archive's audio.
