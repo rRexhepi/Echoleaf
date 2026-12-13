@@ -592,7 +592,7 @@ struct LibraryBackupService {
         let sameWordList = SyncBackup.wordListSHA256(segments) == book.wordListSha256
         let merged = try apply.applyState(
             state, to: local, segments: segments, sameWordList: sameWordList, placesChoice: placesChoice,
-            lastReadAt: imported ? book.lastReadAt : nil
+            lastReadAt: imported ? book.lastReadAt : nil, newerPlaceWins: imported
         )
         let unplaced = merged.unplaced
         if local.coverImageData == nil, let cover {

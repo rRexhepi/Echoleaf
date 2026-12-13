@@ -586,6 +586,51 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(report.keptLocalSync, [], "the backup's own sync applies, not the older waiting one")
     }
 
+    /// Section 8: a book this restore imports holds only the waiting entry's
+    /// place, so the newer of it and the backup's wins, the backup's on a tie.
+    /// The places choice, picked for other books, does not decide.
+    func testAnImportedBookTakesTheNewerOfTheWaitingAndTheArchivedPlace() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        let place = try await annotate(original, in: first, word: 6)
+        let row = try XCTUnwrap(original.progress)
+        row.currentAudioSeconds = 7.5
+        row.audioPositionRecorded = true
+        try first.save()
+        let backup = try await backUp(first, defaults: defaults(), includeFiles: true)
+        let archived = try XCTUnwrap(row.positionUpdatedAt)
+        let older = archived.addingTimeInterval(-1000)
+        let newer = archived.addingTimeInterval(1000)
+
+        let cases: [(name: String, waiting: Date, words: Int, choice: LibraryBackupMerge.PlacesChoice, keepsWaiting: Bool)] = [
+            ("newer waiting, keep mine", newer, 5, .keepMine, true),
+            ("newer waiting, use backup", newer, 5, .useBackup, true),
+            ("older waiting, keep mine", older, 5, .keepMine, false),
+            ("tie, keep mine", archived, 5, .keepMine, false),
+            ("older waiting on the same word", older, 0, .keepMine, false),
+        ]
+        for item in cases {
+            let second = try library()
+            var entry = waitingEntry(bookID: "", wordList: try await demoWordList())
+            entry.stage = .waitingForEbook
+            entry.bookId = nil
+            let waitingPlace = SyncBackup.Progress(
+                wordIndex: place.bookWord + item.words, audioSeconds: nil, percent: 0, updatedAt: item.waiting
+            )
+            try pending.save(entry, state: LibraryBackupState(place: waitingPlace), syncData: nil, cover: nil)
+            let restoring = service(second)
+            let report = try await restoring.restore(try await restoring.preview(backup) { _ in },
+                                                     restoreSettings: false, placesChoice: item.choice) { _ in }
+            let copy = try XCTUnwrap(try second.fetch(FetchDescriptor<Book>()).first)
+            importedBooks.append((copy, second))
+            XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+            XCTAssertTrue(pending.all().isEmpty, "\(item.name): the import took the waiting entry")
+            XCTAssertEqual(copy.progress?.bookWordIndex, place.bookWord + (item.keepsWaiting ? item.words : 0), item.name)
+            XCTAssertEqual(copy.progress?.positionUpdatedAt, item.keepsWaiting ? item.waiting : archived, item.name)
+            XCTAssertEqual(copy.progress?.savedAudioSeconds, item.keepsWaiting ? nil : 7.5, item.name)
+        }
+    }
+
     /// Finding 11: a refused file adds nothing to the library or the waiting list.
     func testRefusedFixturesLeaveTheLibraryUntouched() async throws {
         let expected = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixture("expected.json"))) as? [String: Any])
