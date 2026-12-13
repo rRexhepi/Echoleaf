@@ -1390,6 +1390,53 @@ void main() {
       }
     });
   }
+
+  // D7: each extracted cover goes once it is used, not at the restore's end.
+  for (final matched in [true, false]) {
+    test('a staged cover is deleted once its ${matched ? 'book has it' : 'waiting entry holds it'}', () async {
+      final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+      stores.add(a.store);
+      final second = File('${temp.path}/a/source/second.epub')
+        ..writeAsBytesSync(
+          tinyEpub('Second Book', const [('one', 'Another short text here.')]),
+        );
+      await a.store.importBook(second, originalFileName: 'second.epub');
+      for (final book in [...a.store.books]) {
+        final dir = await a.store.storage.bookDir(book.id);
+        final cover = File('${dir.path}/cover')
+          ..writeAsBytesSync([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1]);
+        await a.store.storage.save(book.copyWith(coverPath: cover.path));
+      }
+      await a.store.load();
+      final out = File('${temp.path}/c.echoleaf-backup');
+      await a.store.writeLibraryBackup(out, withFiles: false, appVersion: '0.9.0');
+
+      final b = fresh('b');
+      await b.load();
+      if (matched) {
+        await b.importBook(a.epub, originalFileName: 'round.epub');
+        await b.importBook(second, originalFileName: 'second.epub');
+      }
+      List<String>? leftWhenSecondStarted;
+      await b.restoreLibraryBackup(
+        await b.previewLibraryRestore(out),
+        placesChoice: PlacesChoice.keepMine,
+        onProgress: (step) {
+          if (step.done != 1) return;
+          leftWhenSecondStarted = [
+            for (final dir in Directory('${temp.path}/b').listSync())
+              if (dir is Directory && dir.path.contains('.restore-'))
+                for (final file in dir.listSync())
+                  if (file.path.endsWith('.cover')) file.path,
+          ];
+        },
+      );
+      if (matched) {
+        expect(b.books.map((book) => book.coverPath), everyElement(isNotNull));
+      }
+      expect(leftWhenSecondStarted, isEmpty);
+    });
+  }
 }
 
 class _ControlledAlignmentService extends AlignmentService {

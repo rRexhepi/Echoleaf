@@ -1397,6 +1397,14 @@ extension LibraryStoreBackup on LibraryStore {
       coverSource: cover,
       coverExtension: coverPath?.split('.').last,
     );
+    await _dropStaged(cover);
+  }
+
+  /// A cover (up to 16 MiB) is not kept staged for the rest of the restore.
+  Future<void> _dropStaged(File? file) async {
+    try {
+      await file?.delete();
+    } catch (_) {}
   }
 
   Future<void> _putWaitingForAudio({
@@ -1701,6 +1709,7 @@ extension LibraryStoreBackup on LibraryStore {
       );
       if (extracted != null) {
         await _installCoverIfMissing(latestBook(local), extracted);
+        await _dropStaged(extracted);
       }
     }
     // Sync data: S1 to S3, only for the same text (P0).
