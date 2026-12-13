@@ -46,6 +46,47 @@ struct WatchRemovalTests {
         #expect(try !ledger.setRemovalPending(true, for: copy))
     }
 
+    @Test func removalWakeRequiresFreshReplyAndRetriesOnlyOnceUntilReconnect() {
+        var state = WatchRequestState()
+        let old = UUID()
+        #expect(state.begin(.refresh, id: old) == true)
+        state.requestRemovalCheck()
+        #expect(state.acceptRemovalReply(for: old) == false)
+        #expect(state.complete(old, result: .received) == .refresh)
+        for _ in 0..<2 {
+            let attempt = UUID()
+            #expect(state.shouldCheckRemovals)
+            #expect(state.begin(.refresh, id: attempt) == true)
+            #expect(!state.shouldCheckRemovals)
+            #expect(state.complete(attempt, result: .missed(isReachable: true)) == .refresh)
+            #expect(state.acceptRemovalReply(for: attempt) == false)
+        }
+        #expect(!state.shouldCheckRemovals)
+        _ = state.loseReachability()
+        #expect(state.shouldCheckRemovals)
+        let retry = UUID()
+        #expect(state.begin(.refresh, id: retry) == true)
+        #expect(state.acceptRemovalReply(for: retry) == true)
+        #expect(state.complete(retry, result: .received) == .refresh)
+        #expect(!state.shouldCheckRemovals)
+    }
+
+    @Test func ordinaryPollCanSettleWakeAndSupersededPollCannotAuthorizeDeletion() {
+        var state = WatchRequestState()
+        state.requestRemovalCheck()
+        let poll = UUID()
+        #expect(state.begin(.refresh, id: poll) == true)
+        #expect(state.complete(poll, result: .received) == .refresh) // No offline payload.
+        #expect(state.shouldCheckRemovals)
+        let retry = UUID(), command = UUID()
+        #expect(state.begin(.refresh, id: retry) == true)
+        #expect(state.begin(.command, id: command) == true)
+        #expect(state.acceptRemovalReply(for: retry) == false)
+        #expect(state.acceptRemovalReply(for: command) == true)
+        #expect(state.complete(command, result: .received) == .command)
+        #expect(!state.shouldCheckRemovals)
+    }
+
     @Test func resendAndSourceChangeInvalidateOldRemovalEvenWithIdenticalAudio() throws {
         var ledger = WatchTransferLedger()
         try ledger.begin(.init(id: transfer, generation: 1, audio: audio, book: book, phase: .installed))
@@ -92,13 +133,67 @@ struct WatchRemovalTests {
         reopened.open()
         #expect(reopened.books.isEmpty)
         #expect(reopened.pendingPositions.map(\.seconds) == [37])
-        #expect(reopened.deferredEvents == [.removed(audio: audio, transferID: transfer)])
         let pending = try #require(reopened.pendingPositions.first)
+        let receipt = WatchOfflineEvent.removed(audio: audio, transferID: transfer, finalPosition: pending)
+        #expect(reopened.deferredEvents == [receipt])
+        let data = try WatchRemoteProtocol.encode(receipt)
+        #expect(try WatchRemoteProtocol.decode(WatchOfflineEvent.self, from: data) == receipt)
         reopened.acknowledge(.init(pending))
         #expect(reopened.pendingPositions.isEmpty)
-        reopened.confirmDelivery(.removed(audio: audio, transferID: transfer))
+        #expect(reopened.deferredEvents == [.removed(audio: audio, transferID: transfer)])
+        reopened.confirmDelivery(receipt)
+        #expect(reopened.deferredEvents.isEmpty)
         reopened.removeFromPhone(copy)
         #expect(reopened.deferredEvents == [.removed(audio: audio, transferID: transfer)])
+    }
+
+    @MainActor @Test func removalCarriesFinalPositionOutsideBatchUntilExactAcknowledgement() throws {
+        let directory = root
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let downloads = try installed(in: directory)
+        let date = Date(timeIntervalSince1970: 500)
+        let session = UUID()
+        #expect(downloads.record(audio, sessionID: session, startedAt: date, listenedAt: date, seconds: 2))
+        let earlier = try #require(downloads.pendingPositions.first)
+        #expect(downloads.record(audio, sessionID: session, startedAt: date, listenedAt: date, seconds: 20))
+        let final = try #require(downloads.pendingPositions.first)
+        for _ in 0..<12 {
+            let another = WatchAudioIdentity(bookID: UUID(), sourceDigest: audio.sourceDigest)
+            #expect(downloads.record(another, sessionID: UUID(), startedAt: date, listenedAt: .now, seconds: 30))
+        }
+        downloads.willRemove = { _ in true }
+        downloads.removeFromPhone(copy)
+        downloads.acknowledge(.init(earlier))
+        let receipt = try #require(downloads.deferredEvents.first)
+        let request = WatchOfflineRequest(positions: Array(downloads.pendingPositions.prefix(12)), removalReceipt: receipt)
+        #expect(!request.positions.contains(final))
+        #expect(receipt == .removed(audio: audio, transferID: transfer, finalPosition: final))
+        let data = try WatchRemoteProtocol.encode(request)
+        #expect(try WatchRemoteProtocol.decode(WatchOfflineRequest.self, from: data) == request)
+        downloads.confirmDelivery(receipt)
+        #expect(downloads.deferredEvents.isEmpty)
+        #expect(downloads.pendingPositions.contains(final))
+    }
+
+    @MainActor @Test func unreadableListeningLedgerDoesNotSendABareReceipt() throws {
+        let directory = root
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let downloads = try installed(in: directory)
+        let date = Date.now
+        #expect(downloads.record(audio, sessionID: UUID(), startedAt: date, listenedAt: date, seconds: 5))
+        downloads.willRemove = { _ in true }
+        downloads.removeFromPhone(copy)
+        let file = directory.appending(path: "Positions.json")
+        let saved = try Data(contentsOf: file)
+        try Data("unreadable".utf8).write(to: file)
+        let reopened = WatchDownloads(root: directory)
+        reopened.open()
+        #expect(!reopened.storageReady)
+        #expect(reopened.deferredEvents.isEmpty)
+        try saved.write(to: file)
+        reopened.open()
+        #expect(reopened.storageReady)
+        #expect(reopened.deferredEvents == downloads.deferredEvents)
     }
 
     @MainActor @Test func failedPositionWriteKeepsFileEvenAfterRelaunch() throws {
@@ -126,6 +221,29 @@ struct WatchRemovalTests {
         #expect(!reopened.deferredEvents.contains(.removed(audio: audio, transferID: transfer)))
     }
 
+    #if os(iOS) && !SWIFT_PACKAGE
+    @available(iOS 27, *)
+    @MainActor @Test func playerKeepsUnsavedSeekUntilCheckpointedStopSucceeds() throws {
+        let directory = root
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let downloads = try installed(in: directory)
+        let item = try #require(downloads.books.first)
+        let player = WatchOfflinePlayer()
+        player.load(item, at: 5, play: false)
+        player.savePosition = { _, _, _, _, _ in false }
+        player.perform(.skipForward)
+        #expect(player.stop(requiringCheckpoint: true) == false)
+        #expect(player.download == item)
+        #expect(!player.wantsPlayback)
+        player.savePosition = { audio, session, started, listened, seconds in
+            downloads.record(audio, sessionID: session, startedAt: started, listenedAt: listened, seconds: seconds)
+        }
+        #expect(player.stop(requiringCheckpoint: true) == true)
+        #expect(player.download == nil)
+        #expect(downloads.pendingPositions.map(\.seconds) == [20])
+    }
+    #endif
+
     @MainActor @Test func staleRemovalDoesNotStopOrDeleteReplacement() throws {
         let directory = root
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -136,9 +254,63 @@ struct WatchRemovalTests {
         let other = WatchAudioIdentity(bookID: book.id, sourceDigest: String(repeating: "b", count: 64))
         downloads.removeFromPhone(.init(transferID: transfer, audio: other, generation: 1))
         #expect(downloads.books.map(\.manifest.metadata) == [copy])
+        let reopened = WatchDownloads(root: directory)
+        reopened.open()
+        #expect(reopened.books.map(\.manifest.metadata) == [copy])
     }
 
-    @MainActor private func installed(in directory: URL) throws -> WatchDownloads {
+    @MainActor @Test func missingCopyAfterResetIsAcknowledgedAndCannotInstallLater() throws {
+        let directory = root
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let downloads = WatchDownloads(root: directory)
+        let receipt = WatchOfflineEvent.removed(audio: audio, transferID: transfer)
+        downloads.removeFromPhone(copy)
+        #expect(downloads.deferredEvents.isEmpty)
+        downloads.open()
+        downloads.removeFromPhone(copy)
+        downloads.removeFromPhone(copy)
+        #expect(downloads.deferredEvents == [receipt])
+        downloads.confirmDelivery(receipt)
+
+        let reopened = WatchDownloads(root: directory)
+        reopened.open()
+        let late = try WatchDownloads.takeOwnership(of: package(in: directory), metadata: copy, root: directory)
+        reopened.receive(late)
+        #expect(!reopened.hasInboxWork)
+        #expect(reopened.books.isEmpty)
+        #expect(reopened.deferredEvents.isEmpty)
+        reopened.removeFromPhone(copy)
+        #expect(reopened.deferredEvents == [receipt])
+    }
+
+    @MainActor @Test func missingListingAloneCannotConfirmAnUnrecoveredDirectory() throws {
+        let directory = root
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let downloads = WatchDownloads(root: directory)
+        downloads.open()
+        let committed = directory.appending(path: "Installed/\(transfer.uuidString)")
+        try FileManager.default.createDirectory(at: committed, withIntermediateDirectories: false)
+        downloads.removeFromPhone(copy)
+        #expect(downloads.deferredEvents.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: committed.path))
+    }
+
+    @MainActor @Test func authorizedRemovalDuringStagingCannotPublishTheInboxCopy() async throws {
+        let directory = root
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let downloads = WatchDownloads(root: directory)
+        downloads.open()
+        let file = try WatchDownloads.takeOwnership(of: package(in: directory), metadata: copy, root: directory)
+        downloads.receive(file)
+        try #require(downloads.activeInstall == transfer)
+        downloads.removeFromPhone(copy)
+        for _ in 0..<200 where downloads.hasInboxWork { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!downloads.hasInboxWork)
+        #expect(downloads.books.isEmpty)
+        #expect(downloads.deferredEvents == [.removed(audio: audio, transferID: transfer)])
+    }
+
+    private func package(in directory: URL) throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let source = directory.appending(path: "source.m4a")
         let package = directory.appending(path: "fixture.watchbook")
@@ -149,6 +321,11 @@ struct WatchRemovalTests {
             audioByteCount: checked.byteCount, audioSHA256: checked.sha256
         )
         try WatchDownloadPackage.write(manifest: manifest, audioURL: source, to: package)
+        return package
+    }
+
+    @MainActor private func installed(in directory: URL) throws -> WatchDownloads {
+        let package = try package(in: directory)
         let staged = try WatchDownloadPackage.stage(from: package, in: directory.appending(path: "Installed"))
         _ = try WatchDownloadPackage.commit(staged)
         let downloads = WatchDownloads(root: directory)

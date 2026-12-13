@@ -137,7 +137,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
             let reply: WatchRemoteReply
             switch request {
             case .success(let request):
-                reply = respond(to: request)
+                reply = await respond(to: request)
             case .failure(let error):
                 let failure: WatchRemoteFailure = error is WatchRemoteProtocol.ProtocolError
                     ? .incompatibleVersion : .invalidCommand
@@ -147,7 +147,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         }
     }
 
-    private func respond(to request: WatchRemoteRequest) -> WatchRemoteReply {
+    private func respond(to request: WatchRemoteRequest) async -> WatchRemoteReply {
         var failure: WatchRemoteFailure?
         if let command = request.command {
             switch command {
@@ -157,25 +157,42 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
                 failure = startBook(bookID)
             }
         }
-        let playback = playbackState()
         let library = request.includeLibrary ? try? recentLibrary() : nil
         if let library { recentWatchBookIDs = Set(library.map(\.id)) }
         if request.includeLibrary && library == nil && failure == nil {
             failure = .libraryUnavailable
         }
+        var offline: WatchOfflineReply?
+        if let payload = request.offline { offline = await offlineReply(payload) }
+        let playback = playbackState()
         let cover = playback.flatMap { $0.artworkID != request.knownArtworkID ? artwork : nil }
         return WatchRemoteReply(playback: playback, artwork: cover, library: library, failure: failure,
-                                offline: request.offline.map(offlineReply))
+                                offline: offline)
     }
 
-    func offlineReply(_ request: WatchOfflineRequest) -> WatchOfflineReply {
+    func offlineReply(_ request: WatchOfflineRequest) async -> WatchOfflineReply {
         for acknowledgement in request.acknowledgements.prefix(24) { listening.acknowledge(acknowledgement) }
+        let batch = request.positions.prefix(12)
+        var finalPosition: WatchListeningPosition?
+        if case .removed(let audio, _, let bundled) = request.removalReceipt {
+            // Older senders can include the same checkpoint only in the batch.
+            finalPosition = bundled?.audio == audio ? bundled : batch.first { $0.audio == audio }
+        }
+        for position in batch where position != finalPosition { receiveInteractivePosition(position) }
+        var replies: [WatchListeningAcknowledgement] = []
+        if let finalPosition, let ack = await listening.receive(finalPosition) {
+            replies.append(ack)
+            if replyAcknowledgements[finalPosition.audio.bookID] == ack {
+                replyAcknowledgements[finalPosition.audio.bookID] = nil
+            }
+        }
+        // Publish removal only after trying the final merge. If the attachment
+        // is temporarily unreadable, its independent ledger entry stays queued.
         let confirmed = request.removalReceipt.flatMap(transfers.receiveRemoval)
         let failure = request.command.flatMap(transfers.handle)
-        for position in request.positions.prefix(12) { receiveInteractivePosition(position) }
         transfers.readTransferProgress()
-        let replyIDs = Array(replyAcknowledgements.keys.prefix(24))
-        let replies = replyIDs.compactMap { replyAcknowledgements.removeValue(forKey: $0) }
+        let replyIDs = Array(replyAcknowledgements.keys.prefix(24 - replies.count))
+        replies += replyIDs.compactMap { replyAcknowledgements.removeValue(forKey: $0) }
         let allPositions = transferablePositions.sorted { $0.audio.bookID.uuidString < $1.audio.bookID.uuidString }
         if positionBatchOffset >= allPositions.count { positionBatchOffset = 0 }
         let positions = Array(allPositions.dropFirst(positionBatchOffset).prefix(12))
@@ -206,7 +223,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         }
     }
 
-    private func receiveDurableEvent(_ event: WatchOfflineEvent) async {
+    func receiveDurableEvent(_ event: WatchOfflineEvent) async {
         switch event {
         case .checkpoint(let position):
             if let acknowledgement = await listening.receive(position) {
@@ -214,7 +231,13 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
             }
         case .acknowledgement(let acknowledgement):
             listening.acknowledge(acknowledgement)
-        case .installResult, .cancel, .removed:
+        case .removed(let audio, _, let position):
+            if let position, position.audio == audio, let ack = await listening.receive(position) {
+                PhoneWatchTransfers.enqueue(.acknowledgement(ack))
+            }
+            transfers.received(event)
+            flushDurablePositions(force: true)
+        case .installResult, .cancel:
             transfers.received(event)
             flushDurablePositions(force: true)
         case .checkRemovals:

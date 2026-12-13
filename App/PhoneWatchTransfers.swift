@@ -419,7 +419,7 @@ final class PhoneWatchTransfers {
     // An interactive receipt and a background delivery can arrive in either order.
     // Acknowledge duplicates, but leave a failed write in the watch outbox.
     func receiveRemoval(_ event: WatchOfflineEvent) -> UUID? {
-        guard case .removed(let audio, let transferID) = event else { return nil }
+        guard case .removed(let audio, let transferID, _) = event else { return nil }
         do {
             guard let changed = try ledger?.apply(event) else { return nil }
             if changed {

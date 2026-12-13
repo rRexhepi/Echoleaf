@@ -3,6 +3,12 @@ import MediaPlayer
 import Observation
 import UIKit
 
+#if os(iOS)
+// The iOS test bundle also builds this player to exercise checkpointed stops.
+import InkAndEchoCore
+#endif
+
+@available(iOS 27, *)
 @MainActor
 @Observable
 final class WatchOfflinePlayer {

@@ -27,7 +27,9 @@ public enum WatchOfflineEvent: Codable, Equatable, Sendable {
     case installResult(audio: WatchAudioIdentity, transferID: UUID, result: WatchInstallResult)
     // A queued wake-up may outlive a cancellation. Only a live reply can authorize deletion.
     case checkRemovals
-    case removed(audio: WatchAudioIdentity, transferID: UUID)
+    // Either delivery route can overtake a separate checkpoint. Carry an
+    // unacknowledged position with its receipt, including outside a poll's batch.
+    case removed(audio: WatchAudioIdentity, transferID: UUID, finalPosition: WatchListeningPosition? = nil)
     case cancel(bookID: UUID, transferID: UUID, sourceDigest: String? = nil)
     case checkpoint(WatchListeningPosition)
     case acknowledgement(WatchListeningAcknowledgement)

@@ -265,7 +265,7 @@ public struct WatchTransferLedger: Sendable {
             case .cancelled: phase = .cancelled
             }
             return try update(current.updated(phase: phase, progress: current.progress))
-        case .removed(let audio, let id):
+        case .removed(let audio, let id, _):
             if let current = snapshot(for: audio.bookID), current.id == id, current.audio == audio,
                try update(current.updated(phase: .removed, progress: current.progress)) { return true }
             var next = state

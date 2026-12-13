@@ -167,6 +167,11 @@ public struct WatchListeningLedger: Sendable {
         }.sorted { $1.precedes($0) }
     }
 
+    func pendingPosition(for audio: WatchAudioIdentity) -> WatchListeningPosition? {
+        guard let entry = state.entries[audio], entry.pending != nil else { return nil }
+        return entry.local
+    }
+
     @discardableResult
     public mutating func recordLocal(
         audio: WatchAudioIdentity, sessionID: UUID, sessionStartedAt: Date,

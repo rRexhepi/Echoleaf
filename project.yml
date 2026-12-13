@@ -236,6 +236,7 @@ targets:
     sources:
       - AppTests
       - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/WatchRemovalTests.swift
+      - path: WatchApp/WatchOfflinePlayer.swift
       - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/reader-themes.json
         buildPhase: resources
       - path: InkAndEchoCore/Tests/InkAndEchoCoreTests/Resources/sync-backup-progress.inkecho-sync.json
