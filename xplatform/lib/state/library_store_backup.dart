@@ -1711,7 +1711,19 @@ extension LibraryStoreBackup on LibraryStore {
       File('${staging.path}/${entry.key}.sync.json'),
       BackupFormat.maxSyncBytes,
     );
+    // The attach skipped an older waiting sync because this backup was to
+    // bring its own; when that one is unusable the older one applies now.
+    Future<void> olderSyncApplies() async {
+      if (installedAudio) {
+        await _withAudioOperation(
+          latestBook(local),
+          _applyPendingBackupAfterAttach,
+        );
+      }
+    }
+
     if (sync == null) {
+      await olderSyncApplies();
       report.notes.add(
         BackupSkip(local.title, 'its read-along data is missing from the backup'),
       );
@@ -1724,6 +1736,7 @@ extension LibraryStoreBackup on LibraryStore {
             (manifestAudio.sha256 != syncAudio.sha256 ||
                 (manifestAudio.partsSha256?.join(',') ?? '') !=
                     (syncAudio.parts?.join(',') ?? '')))) {
+      await olderSyncApplies();
       report.notes.add(
         BackupSkip(local.title, 'its read-along data does not match its audio'),
       );
