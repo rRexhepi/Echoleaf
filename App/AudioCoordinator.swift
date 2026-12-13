@@ -59,6 +59,13 @@ final class AudioCoordinator {
         launchPlayingBookID = playbackDefaults.string(forKey: Self.playingBookKey).flatMap(UUID.init(uuidString:))
         playbackDefaults.removeObject(forKey: Self.playingBookKey)
         engine.onPlaybackProgress = { [weak self] in self?.savePlaybackProgress() }
+        engine.onFirstPlay = { [weak self] in
+            // A waiting sync or alignment may have finished since load,
+            // including while there was no reader on screen.
+            guard let self, engine.currentTime == 0, let id = loadedBookID,
+                  let book = progressContext?.book(withID: id) else { return }
+            restoreWordPositionIfNeeded(for: book)
+        }
         engine.onPlayingChanged = { [weak self] isPlaying in
             guard let self else { return }
             sleepCountdown.playbackChanged(isPlaying: isPlaying, now: self.sleepNow())
@@ -200,8 +207,8 @@ final class AudioCoordinator {
 
     /// Present a book's audio when its reader appears.
     ///
-    /// - Same book already loaded: no-op, returns true (re-opening keeps the
-    ///   playback position instead of reloading from 0).
+    /// - Same book already loaded: keep live playback. An untouched player
+    ///   can still pick up a restored place or a newly available alignment.
     /// - Different book, has an audiobook: load it in *switch* mode (replacing
     ///   whatever played). In *background* mode, only load if nothing is
     ///   playing — an already-playing book keeps going and this reader shows a
@@ -210,20 +217,20 @@ final class AudioCoordinator {
     ///
     /// Returns whether the engine now reflects `book`.
     @discardableResult
-    func present(book: Book, backgroundMode: Bool) -> Bool {
+    func present(book: Book, backgroundMode: Bool, map: AlignmentMap? = nil) -> Bool {
         guard book.modelContext != nil, !book.isDeleted else { return false }
-        if loadedBookID == book.id { return true }
-        if preservesCurrentBook(backgroundMode: backgroundMode) && hasAudio { return false }
-        return load(book: book, resume: true, smartRewind: true)
+        if !isLoaded(book), preservesCurrentBook(backgroundMode: backgroundMode) && hasAudio { return false }
+        return switchTo(book: book, smartRewind: true, map: map)
     }
 
     /// Explicit user switch: pressed play on a book whose audio isn't the one
     /// currently loaded (background mode). Replaces the current audio.
     @discardableResult
-    func switchTo(book: Book, resume: Bool = true, smartRewind: Bool = false) -> Bool {
+    func switchTo(book: Book, resume: Bool = true, smartRewind: Bool = false, map: AlignmentMap? = nil) -> Bool {
         guard book.modelContext != nil, !book.isDeleted else { return false }
-        if loadedBookID == book.id { return true }
-        return load(book: book, resume: resume, smartRewind: smartRewind)
+        if !isLoaded(book), !load(book: book, resume: resume, smartRewind: smartRewind) { return false }
+        if resume { restoreWordPositionIfNeeded(for: book, map: map) }
+        return true
     }
 
     /// Whether `book` is the one the engine is currently loaded with — the
@@ -311,9 +318,9 @@ final class AudioCoordinator {
                 engine.setRate(Float(storedRate))
             }
             let progress = book.consolidatedProgress()
-            if let progress {
+            if let progress, let saved = progress.savedAudioSeconds {
                 let position = AudioEngine.resumePosition(
-                    saved: progress.currentAudioSeconds, lastReadAt: progress.lastReadAt,
+                    saved: saved, lastReadAt: progress.lastReadAt,
                     resume: resume, smartRewind: smartRewind && progress.audioPositionIsImported != true
                 )
                 if position > 0 { engine.seek(to: position) }
@@ -342,6 +349,41 @@ final class AudioCoordinator {
             loadFailureBookID = book.id
             return false
         }
+    }
+
+    /// Restore the text anchor only on an untouched transport. A recorded
+    /// zero, including a seek before the map arrived, is a real playhead.
+    func restoreWordPositionIfNeeded(for book: Book, map: AlignmentMap? = nil) {
+        guard isLoaded(book), engine.state == .ready,
+              let row = book.progress, row.savedAudioSeconds == nil else { return }
+        // A library restore can clear the saved seconds while this book is
+        // still loaded with the previous place's time.
+        let time = wordPosition(row, in: book, map: map) ?? 0
+        guard time != engine.currentTime else { return }
+        // A resume seek is not listening progress. The first play will
+        // checkpoint the resolved time without replacing the text anchor.
+        let context = progressContext
+        progressContext = nil
+        defer { progressContext = context }
+        engine.seek(to: time)
+    }
+
+    private func wordPosition(_ row: ReadingProgress, in book: Book, map: AlignmentMap?) -> TimeInterval? {
+        let segment = row.currentCFI
+        let word = row.firstWordIndex
+        guard !segment.isEmpty, word >= 0, word > 0 || row.bookWordIndex != 0 else { return nil }
+        // The reader supplies its decoded map. A shortcut, CarPlay or a
+        // first play after a background alignment may have no open reader.
+        guard let map = map ?? book.resolvedAlignmentMapURL.flatMap({ try? AlignmentService.decodeAlignmentMap(at: $0) })
+        else { return nil }
+        // Legacy rows may only have a chapter-local anchor.
+        if word == 0, row.bookWordIndex == nil,
+           (map.wordTimes.first?.segmentId ?? map.words.first?.segmentId) == segment { return nil }
+        let time = map.denseStart(segmentID: segment, wordIndex: word)
+            ?? map.words.lazy.filter { $0.segmentId == segment && $0.wordIndex <= word }
+                .max(by: { $0.wordIndex < $1.wordIndex })?.startSeconds
+        guard let time, time.isFinite, time >= 0, time < engine.duration else { return nil }
+        return time
     }
 
     private func savePlaybackProgress() {

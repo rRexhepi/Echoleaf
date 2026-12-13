@@ -534,6 +534,9 @@ final class LibraryBackupAppTests: XCTestCase {
             second.insert(row)
             copy.progress = row
             try second.save()
+            let player = AudioCoordinator(playbackDefaults: defaults())
+            defer { player.unload() }
+            if attached { XCTAssertTrue(player.switchTo(book: copy)) }
             let restoring = service(second)
             let report = try await restoring.restore(try await restoring.preview(backup) { _ in },
                                                      restoreSettings: false, placesChoice: seconds == 0 ? .keepMine : .useBackup) { _ in }
@@ -543,6 +546,10 @@ final class LibraryBackupAppTests: XCTestCase {
             XCTAssertNil(copy.progress?.savedAudioSeconds, name)
             XCTAssertEqual(copy.progress?.currentAudioSeconds, 0, name)
             XCTAssertNotEqual(copy.progress?.audioPositionIsImported, true, name)
+            let map = try AlignmentService.decodeAlignmentMap(at: XCTUnwrap(copy.resolvedAlignmentMapURL))
+            let start = try XCTUnwrap(map.denseStart(segmentID: place.segmentID, wordIndex: 11))
+            XCTAssertTrue(player.present(book: copy, backgroundMode: false, map: map))
+            XCTAssertEqual(player.engine.currentTime, start, name)
         }
     }
 
