@@ -99,6 +99,42 @@ struct LibraryBackupApply {
         return result
     }
 
+    /// The audio position on the row a book's place is read from.
+    struct AudioPosition {
+        let row: ReadingProgress
+        let seconds: Double
+        let recorded: Bool?
+        let imported: Bool?
+    }
+
+    /// The position in effect after `applyState`, whether the backup's place
+    /// was taken or this device's kept, read before an archive attach.
+    func audioPosition(of book: Book) -> AudioPosition? {
+        guard let row = (try? book.savedProgressRows().first) ?? book.progress,
+              let seconds = row.savedAudioSeconds else { return nil }
+        return AudioPosition(row: row, seconds: seconds, recorded: row.audioPositionRecorded,
+                             imported: row.audioPositionIsImported)
+    }
+
+    /// An attach resets every audio offset (`commitAudiobookAttachment`).
+    /// After the archive's audio is attached, the position read before it
+    /// goes back on its row, clamped to the attached duration. A failed
+    /// save leaves the row as attached.
+    func restoreAudioPosition(_ kept: AudioPosition, to book: Book) throws {
+        let row = kept.row
+        guard !row.isDeleted else { return }
+        let duration = book.totalDurationSeconds
+        let seconds = duration.isFinite && duration > 0 ? min(kept.seconds, duration) : kept.seconds
+        let previous = (row.currentAudioSeconds, row.audioPositionRecorded, row.audioPositionIsImported)
+        (row.currentAudioSeconds, row.audioPositionRecorded, row.audioPositionIsImported) = (seconds, kept.recorded, kept.imported)
+        do {
+            try modelContext.save()
+        } catch {
+            (row.currentAudioSeconds, row.audioPositionRecorded, row.audioPositionIsImported) = previous
+            throw error
+        }
+    }
+
     /// P0 to P3 from stored data. The restore's summary and the restore
     /// itself both decide here, so the places choice shows exactly when it
     /// changes something.

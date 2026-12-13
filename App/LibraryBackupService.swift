@@ -592,9 +592,14 @@ struct LibraryBackupService {
         // B5: audio from the archive only for a book that has none.
         var installedAudio = false
         if local.resolvedAudiobookURL == nil, reader.value.hasFiles, book.files?.audio.isEmpty == false, let audio = book.audio {
+            // The attach resets every audio offset: the position the merged
+            // place left (taken from the backup or kept here) goes back after it.
+            let keptAudio = apply.audioPosition(of: local)
             do {
                 try await attachFromArchive(book, audio: audio, state: state, reader: reader, to: local, workspace: workspace)
                 installedAudio = true
+                // Best effort: on a failed save the row stays as attached.
+                if let keptAudio { try? apply.restoreAudioPosition(keptAudio, to: local) }
                 // Like any attach, an older sync waiting for this book applies
                 // now, unless this backup brings its own (section 8).
                 if !(sync != nil && sameWordList) {
