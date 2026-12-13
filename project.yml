@@ -296,7 +296,7 @@ targets:
         CFBundleVersion: *appleBuild
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.rexhep.InkAndEcho
-        WKBackgroundModes: [audio]
+        UIBackgroundModes: [audio]
         ITSAppUsesNonExemptEncryption: false
     settings:
       base:
