@@ -3532,7 +3532,8 @@ class _ReadAlongParagraphText extends StatefulWidget {
       _ReadAlongParagraphTextState();
 }
 
-class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
+class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText>
+    with WidgetsBindingObserver {
   _ReadAlongRowKey? _subscribedKey;
   ValueListenable<_RowReadAlongState?>? _notifier;
   final _layoutCache = _CachedParagraphLayout();
@@ -3551,6 +3552,7 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.focusNode.addListener(_handleFocusChanged);
     _syncSubscription(null);
   }
@@ -3605,19 +3607,61 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
     widget.onSelectionActiveChanged?.call(_selectionToken, active);
   }
 
-  void _handleFocusChanged() {
-    if (widget.focusNode.hasFocus) return;
-    _setSelectionActive(false);
-    // SelectableText clears its selection on blur only while the lifecycle
-    // is `resumed`, to keep it across a switch to another app. Where the
-    // embedder reports no lifecycle it stayed painted after the paragraph
-    // let it go, and a right-click on it opened the paragraph menu (brief 40
-    // C4).
-    if (WidgetsBinding.instance.lifecycleState != null) return;
+  bool _hasNonCollapsedSelection() {
+    final selection = _editableTextState()?.textEditingValue.selection;
+    return selection != null && selection.isValid && !selection.isCollapsed;
+  }
+
+  void _clearPaintedSelection() {
     final controller = _editableTextState()?.widget.controller;
     if (controller != null && controller.selection.isValid) {
       controller.value = TextEditingValue(text: controller.text);
     }
+  }
+
+  void _handleFocusChanged() {
+    if (widget.focusNode.hasFocus) {
+      final active = _hasNonCollapsedSelection();
+      if (active) {
+        final editable = _editableTextState();
+        if (editable != null && editable.mounted) {
+          // EditableText._handleFocusChanged skips setState on focus regain for
+          // read-only fields with a valid selection, leaving
+          // renderEditable.hasFocus stale after an app switch.
+          editable.renderEditable.hasFocus = true;
+        }
+      }
+      _setSelectionActive(active);
+      return;
+    }
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    // SelectableText clears its selection on blur only while `resumed`, so it
+    // survives an app switch (`FocusManager` suspends primary focus onto
+    // `rootScope`). Keep both the painted selection and `_hasActiveSelection`
+    // across that suspension; on any other blur (including no lifecycle or a
+    // blur while inactive/hidden/paused), clear both so no zombie selection
+    // stays painted (brief 40 C4).
+    final suspendedForAppSwitch = lifecycle != null &&
+        lifecycle != AppLifecycleState.resumed &&
+        FocusManager.instance.primaryFocus == FocusManager.instance.rootScope;
+    if (suspendedForAppSwitch) return;
+    _setSelectionActive(false);
+    if (lifecycle == AppLifecycleState.resumed) return;
+    _clearPaintedSelection();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    if (!_hasActiveSelection && !_hasNonCollapsedSelection()) return;
+    // FocusManager's observer runs first and schedules focus restoration via a
+    // microtask. If focus moved elsewhere while inactive/hidden/paused, this
+    // paragraph will not regain focus on resume; drop any suspended selection.
+    scheduleMicrotask(() {
+      if (!mounted || widget.focusNode.hasFocus) return;
+      _setSelectionActive(false);
+      _clearPaintedSelection();
+    });
   }
 
   SelectionChangedCause? _lastSelectionCause;
@@ -3701,6 +3745,7 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _setSelectionActive(false);
     widget.focusNode.removeListener(_handleFocusChanged);
     _layoutCache.dispose();

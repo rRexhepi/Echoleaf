@@ -524,4 +524,133 @@ void main() {
       variant: TargetPlatformVariant.only(TargetPlatform.linux),
     );
   }
+
+  testWidgets(
+    'a switch to another app keeps the kept selection live for right-click',
+    (tester) async {
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+      final holds = <Object>{};
+      await _pumpRow(tester, holds: holds);
+      await _dragSelect(tester, 0.3);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      final kept = _selection(tester);
+      expect(holds, hasLength(1));
+
+      for (final state in [
+        AppLifecycleState.resumed,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+        await tester.pumpAndSettle();
+        expect(_selection(tester), kept);
+      }
+      expect(holds, hasLength(1));
+
+      await _rightClick(tester, _insideSelection(tester));
+      expect(_rangeMenuShows(), isTrue);
+      expect(_selection(tester), kept);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  for (final path in [
+    (
+      name: 'inactive',
+      enter: const [AppLifecycleState.resumed, AppLifecycleState.inactive],
+      exit: const [AppLifecycleState.resumed],
+    ),
+    (
+      name: 'hidden',
+      enter: const [
+        AppLifecycleState.resumed,
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+      ],
+      exit: const [AppLifecycleState.inactive, AppLifecycleState.resumed],
+    ),
+    (
+      name: 'paused',
+      enter: const [
+        AppLifecycleState.resumed,
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ],
+      exit: const [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ],
+    ),
+  ]) {
+    testWidgets(
+      'blur while ${path.name} clears the painted selection',
+      (tester) async {
+        addTearDown(() {
+          for (final s in path.exit) {
+            tester.binding.handleAppLifecycleStateChanged(s);
+          }
+        });
+        final holds = <Object>{};
+        await _pumpRow(tester, holds: holds);
+        await _dragSelect(tester, 0.3);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(_selection(tester).isCollapsed, isFalse);
+
+        for (final s in path.enter) {
+          tester.binding.handleAppLifecycleStateChanged(s);
+        }
+        await tester.pump();
+        final focusNode = tester
+            .widget<SelectableText>(find.byType(SelectableText))
+            .focusNode!;
+        focusNode.requestFocus();
+        await tester.pump();
+        focusNode.unfocus();
+        await tester.pump();
+
+        expect(_selection(tester).isCollapsed, isTrue);
+        expect(holds, isEmpty);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    );
+  }
+
+  testWidgets(
+    'focus moving to another widget while inactive clears the selection on resume',
+    (tester) async {
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+      final holds = <Object>{};
+      await _pumpRow(tester, holds: holds);
+      await _dragSelect(tester, 0.3);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(_selection(tester).isCollapsed, isFalse);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+
+      // Another widget takes focus while the app is inactive.
+      await tester.tap(find.text('Next'));
+      await tester.pumpAndSettle();
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(_selection(tester).isCollapsed, isTrue);
+      expect(holds, isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
 }
