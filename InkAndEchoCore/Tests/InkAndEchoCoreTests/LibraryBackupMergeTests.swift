@@ -348,6 +348,8 @@ struct LibraryBackupMergeTests {
         (legacy: String?.none, onboarded: true, mode: "dark"),
         (legacy: "light", onboarded: false, mode: "dark"),
         (legacy: "dark", onboarded: false, mode: "light"),
+        (legacy: "light", onboarded: false, mode: "reading"),
+        (legacy: String?.none, onboarded: true, mode: "system"),
     ])
     func restoringTheAppearanceKeepsTheReaderThemeInUse(legacy: String?, onboarded: Bool, mode: String) throws {
         let (expectedDefaults, expectedName) = freshDefaults()
@@ -368,6 +370,7 @@ struct LibraryBackupMergeTests {
             to: defaults, canApplyCustomColors: anyCustomColors
         )
         #expect(defaults.string(forKey: "inkandecho.theme") == mode)
+        #expect(defaults.string(forKey: ReaderSettingsMigration.themeKey) == inUse)
         ReaderSettingsMigration.migrate(in: defaults)
         #expect(defaults.string(forKey: ReaderSettingsMigration.themeKey) == inUse)
     }
