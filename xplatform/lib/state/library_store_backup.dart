@@ -523,7 +523,9 @@ extension LibraryStoreBackup on LibraryStore {
   /// The converted book's source hash (`ebook-source.sha256`), or null.
   Future<String?> _storedEbookSourceSha(StoredBook book) async {
     try {
-      final dir = await storage.bookDir(book.id);
+      // Never bookDir: preview and pending reads hold no lease.
+      final dir = await storage.existingBookDir(book.id);
+      if (dir == null) return null;
       final file = File('${dir.path}/$ebookSourceSidecar');
       if (!await file.exists()) return null;
       final value = (await file.readAsString()).trim();
@@ -557,8 +559,10 @@ extension LibraryStoreBackup on LibraryStore {
     _notifyListenersSafely();
   }
 
-  Future<File?> _storedEbookFile(StoredBook book) async =>
-      _ebookFileIn(await storage.bookDir(book.id));
+  Future<File?> _storedEbookFile(StoredBook book) async {
+    final dir = await storage.existingBookDir(book.id);
+    return dir == null ? null : _ebookFileIn(dir);
+  }
 
   Future<File?> _ebookFileIn(Directory dir) async {
     for (final ext in BackupFormat.ebookExtensions) {
@@ -1707,7 +1711,19 @@ extension LibraryStoreBackup on LibraryStore {
       File('${staging.path}/${entry.key}.sync.json'),
       BackupFormat.maxSyncBytes,
     );
+    // The attach skipped an older waiting sync because this backup was to
+    // bring its own; when that one is unusable the older one applies now.
+    Future<void> olderSyncApplies() async {
+      if (installedAudio) {
+        await _withAudioOperation(
+          latestBook(local),
+          _applyPendingBackupAfterAttach,
+        );
+      }
+    }
+
     if (sync == null) {
+      await olderSyncApplies();
       report.notes.add(
         BackupSkip(local.title, 'its read-along data is missing from the backup'),
       );
@@ -1720,6 +1736,7 @@ extension LibraryStoreBackup on LibraryStore {
             (manifestAudio.sha256 != syncAudio.sha256 ||
                 (manifestAudio.partsSha256?.join(',') ?? '') !=
                     (syncAudio.parts?.join(',') ?? '')))) {
+      await olderSyncApplies();
       report.notes.add(
         BackupSkip(local.title, 'its read-along data does not match its audio'),
       );
