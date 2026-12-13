@@ -85,19 +85,22 @@ class SyncBackupPartialImportException implements FormatException {
 class LibrarySyncRestore {
   const LibrarySyncRestore.applied(this.alignmentPath, {this.cacheWritten = false})
     : kind = LibrarySyncRestoreKind.applied,
-      message = null;
+      message = null,
+      audioVerified = true;
 
   const LibrarySyncRestore.keptLocal({this.cacheWritten = false})
     : kind = LibrarySyncRestoreKind.keptLocal,
       alignmentPath = null,
-      message = "kept this device's sync";
+      message = "kept this device's sync",
+      audioVerified = true;
 
   const LibrarySyncRestore.waiting(this.message)
     : kind = LibrarySyncRestoreKind.waiting,
       alignmentPath = null,
-      cacheWritten = false;
+      cacheWritten = false,
+      audioVerified = false;
 
-  const LibrarySyncRestore.failed(this.message)
+  const LibrarySyncRestore.failed(this.message, {this.audioVerified = false})
     : kind = LibrarySyncRestoreKind.failed,
       alignmentPath = null,
       cacheWritten = false;
@@ -106,6 +109,7 @@ class LibrarySyncRestore {
   final String? alignmentPath;
   final bool cacheWritten;
   final String? message;
+  final bool audioVerified;
 }
 
 enum LibrarySyncRestoreKind { applied, keptLocal, waiting, failed }
@@ -723,6 +727,7 @@ class AlignmentService {
         if (transcript == null || !transcript.isUsable) {
           return const LibrarySyncRestore.failed(
             'its read-along data does not fit this book',
+            audioVerified: true,
           );
         }
         final rebuilt = localAligner.align(
@@ -733,6 +738,7 @@ class AlignmentService {
         if (rebuilt.words.isEmpty) {
           return const LibrarySyncRestore.failed(
             'its read-along data does not fit this book',
+            audioVerified: true,
           );
         }
         json = rebuilt.toJson();
@@ -751,14 +757,32 @@ class AlignmentService {
     SyncBackup backup,
     File audioFile, {
     double? attachedDurationSeconds,
+  }) => verifyRecordingDigest(
+    audioFile,
+    expectedSha256: backup.audio.sha256,
+    backupDurationSeconds: backup.audio.durationSeconds,
+    partsSha256: backup.partsSha256,
+    attachedDurationSeconds: attachedDurationSeconds,
+  );
+
+  /// The digest of [audioFile] after checking that it matches the recording
+  /// named by [expectedSha256] (and optional [partsSha256]): direct SHA-256,
+  /// `audio-source.json` converted-source original digest, or ordered parts.
+  /// Throws [FormatException] when it belongs to other audio.
+  static Future<String> verifyRecordingDigest(
+    File audioFile, {
+    required String expectedSha256,
+    required double backupDurationSeconds,
+    List<String>? partsSha256,
+    double? attachedDurationSeconds,
   }) async {
     final hash = await audioSha256(audioFile);
-    if (hash != backup.audio.sha256 && backup.partsSha256 == null) {
+    if (hash != expectedSha256 && partsSha256 == null) {
       final original = await convertedOriginalDigest(audioFile, hash);
-      if (original == backup.audio.sha256) {
+      if (original == expectedSha256) {
         // Both digests are bound by the sidecar. Older backups can lack a
         // measured duration; a known one must agree with a known local one.
-        final known = backup.audio.durationSeconds;
+        final known = backupDurationSeconds;
         final local = attachedDurationSeconds;
         if (known > 0 &&
             local != null &&
@@ -772,13 +796,12 @@ class AlignmentService {
         return hash;
       }
     }
-    if (hash != backup.audio.sha256) {
+    if (hash != expectedSha256) {
       final chapters = await AudioChaptersMetadata.readNextTo(audioFile);
       final localParts = chapters.partsSha256;
-      final backupParts = backup.partsSha256;
+      final backupParts = partsSha256;
       final backupHasKnownDuration =
-          backup.audio.durationSeconds.isFinite &&
-          backup.audio.durationSeconds > 0;
+          backupDurationSeconds.isFinite && backupDurationSeconds > 0;
       if (chapters.isLegacyMultipart &&
           backupParts != null &&
           backupParts.length == chapters.chapterCount &&
@@ -804,8 +827,7 @@ class AlignmentService {
         throw const AudioDurationUnavailableException();
       }
       if (!backupHasKnownDuration ||
-          (attachedDurationSeconds - backup.audio.durationSeconds).abs() >=
-              1.0) {
+          (attachedDurationSeconds - backupDurationSeconds).abs() >= 1.0) {
         throw const FormatException(
           'This sync backup belongs to a different audiobook file.',
         );
@@ -971,5 +993,74 @@ class AlignmentService {
       }
     }
     return anchorTime(anchor);
+  }
+
+  /// Audio start time for a book with no saved audio position
+  /// (`currentAudioSeconds == null`, not an explicit `0.0`) whose saved text
+  /// place is past the start of the book. Uses the exact word's anchor or the
+  /// nearest earlier aligned word in the SAME chapter, and only when [map]
+  /// covers the target word (never interpolating across chapters or clamping
+  /// past a partial map's aligned frontier). Returns null otherwise (0:00).
+  static double? initialAudioSecondsForWord(
+    StoredBook book,
+    AlignmentMap map,
+  ) {
+    if (book.currentAudioSeconds != null) return null;
+    if (book.segments.isEmpty || map.words.isEmpty) return null;
+    final offsets = bookWordOffsets(book.segments);
+    final total = offsets.last;
+    if (total <= 0) return null;
+    final globalWord =
+        book.currentGlobalWordIndex ??
+        globalWordIndexFor(
+          book.segments,
+          segmentIndex: book.currentSegmentIndex,
+          wordIndex: book.currentWordIndex ?? 0,
+          wordOffsets: offsets,
+        );
+    if (globalWord <= 0) return null;
+    final pos = segmentPositionForGlobalWord(
+      book.segments,
+      globalWord.clamp(0, total),
+      wordOffsets: offsets,
+    );
+    final segmentId = book.segments[pos.segmentIndex].id;
+    final targetWord = pos.wordIndex;
+    final targetGlobal = offsets[pos.segmentIndex] + targetWord;
+
+    final segStarts = <String, int>{
+      for (var i = 0; i < book.segments.length; i++)
+        book.segments[i].id: offsets[i],
+    };
+
+    int? maxAlignedGlobal;
+    WordAnchor? bestInChapter;
+    for (final anchor in map.words) {
+      final segStart = segStarts[anchor.segmentId];
+      if (segStart == null) continue;
+      final anchorGlobal = segStart + anchor.wordIndex;
+      if (maxAlignedGlobal == null || anchorGlobal > maxAlignedGlobal) {
+        maxAlignedGlobal = anchorGlobal;
+      }
+      if (anchor.segmentId == segmentId &&
+          anchor.wordIndex <= targetWord &&
+          (bestInChapter == null ||
+              anchor.wordIndex > bestInChapter.wordIndex)) {
+        bestInChapter = anchor;
+      }
+    }
+    if (maxAlignedGlobal == null ||
+        targetGlobal > maxAlignedGlobal ||
+        bestInChapter == null) {
+      return null;
+    }
+
+    final t =
+        (bestInChapter.audioIndex >= 0 &&
+            bestInChapter.audioIndex < map.audioWordStarts.length)
+        ? map.audioWordStarts[bestInChapter.audioIndex]
+        : bestInChapter.startSeconds;
+    if (!t.isFinite || t <= 0) return null;
+    return t;
   }
 }

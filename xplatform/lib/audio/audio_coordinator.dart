@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../alignment/alignment_service.dart';
+import '../alignment/alignment_types.dart';
 import '../persistence/library_storage.dart';
 import '../state/library_store.dart';
 import 'audio_player.dart';
@@ -43,6 +45,7 @@ class AudioCoordinator extends ChangeNotifier {
   bool _wasPlaying = false;
   bool _justPersistedPlayStart = false;
   bool _suppressNextPausePersist = false;
+  bool _positionIsProvisionalWordSeek = false;
   bool _mediaSessionActive = false;
   bool _disposed = false;
   Future<void>? _pendingPersist;
@@ -193,6 +196,7 @@ class AudioCoordinator extends ChangeNotifier {
           _chaptersLoadedForLoadedBook = false;
           unawaited(_loadChaptersFor(current));
         }
+        await syncInitialWordPositionIfNeeded(current);
         return true;
       }
       return switchToBook(current, autoPlay: false);
@@ -240,6 +244,9 @@ class AudioCoordinator extends ChangeNotifier {
       if (startSeconds != null) {
         await seekSeconds(startSeconds);
         if (_disposed || generation != _loadGeneration) return false;
+      } else {
+        await _seekLoadedToInitialWordIfNeeded(current, generation: generation);
+        if (_disposed || generation != _loadGeneration) return false;
       }
       if (current.alignmentPath != _loadedAlignmentPath) {
         _loadedAlignmentPath = current.alignmentPath;
@@ -272,7 +279,8 @@ class AudioCoordinator extends ChangeNotifier {
       if (_loadedBookId != null &&
           _loadedBookId != current.id &&
           player.isReady &&
-          player.currentPath == _loadedAudioPath) {
+          player.currentPath == _loadedAudioPath &&
+          (!_positionIsProvisionalWordSeek || player.isPlaying)) {
         await _persistBookPositionUnchecked(
           _loadedBookId!,
           touchLastPlayedAt: player.isPlaying,
@@ -311,7 +319,17 @@ class AudioCoordinator extends ChangeNotifier {
         player.setSleepTimer(null);
       }
 
-      final target = startSeconds ?? current.currentAudioSeconds ?? 0.0;
+      final double target;
+      var provisionalWordSeek = false;
+      if (startSeconds != null) {
+        target = startSeconds;
+      } else if (current.currentAudioSeconds != null) {
+        target = current.currentAudioSeconds!;
+      } else {
+        target = (await _initialWordAudioSeconds(current)) ?? 0.0;
+        if (_disposed || generation != _loadGeneration) return false;
+        provisionalWordSeek = target > 0;
+      }
       if (target > 0) {
         await player.seekSeconds(target);
         if (_disposed || generation != _loadGeneration) return false;
@@ -323,6 +341,7 @@ class AudioCoordinator extends ChangeNotifier {
       _loadedAudioProgressEpoch = epochForLoad;
       _applyingAudioProgressEpoch = null;
       _pendingRestoredAudioSeek = null;
+      _positionIsProvisionalWordSeek = provisionalWordSeek;
       _loadedTitle = current.title;
       _loadedAuthor = current.author;
       _mediaSessionActive = fromMediaSession;
@@ -355,13 +374,21 @@ class AudioCoordinator extends ChangeNotifier {
     }
 
     if (autoPlay) {
+      _positionIsProvisionalWordSeek = false;
       await persistLoadedBookPosition(
         touchLastPlayedAt: true,
         notifyStore: true,
+        recordZero: startSeconds != null,
       );
       if (_disposed || generation != _loadGeneration) return false;
       _justPersistedPlayStart = true;
       await player.play();
+    } else if (startSeconds != null && startSeconds < 0.001) {
+      await persistLoadedBookPosition(
+        touchLastPlayedAt: false,
+        recordZero: true,
+      );
+      if (_disposed || generation != _loadGeneration) return false;
     }
     if (!_disposed && generation == _loadGeneration) {
       notifyListeners();
@@ -374,6 +401,7 @@ class AudioCoordinator extends ChangeNotifier {
     _progressTimer = null;
     _wasPlaying = false;
     _justPersistedPlayStart = false;
+    _positionIsProvisionalWordSeek = false;
     _mediaSessionActive = false;
     _activeCarSleepPreset = null;
     _loadedBookId = null;
@@ -479,6 +507,12 @@ class AudioCoordinator extends ChangeNotifier {
     if (!hasAudio || !_matchesCommandOwner(expectedBookId, generation)) return;
     await player.initSession();
     if (!_matchesCommandOwner(expectedBookId, generation)) return;
+    final current = loadedBook;
+    if (current != null) {
+      await _seekLoadedToInitialWordIfNeeded(current, generation: generation);
+      if (!_matchesCommandOwner(expectedBookId, generation)) return;
+    }
+    _positionIsProvisionalWordSeek = false;
     await persistLoadedBookPosition(touchLastPlayedAt: true, notifyStore: true);
     if (!_matchesCommandOwner(expectedBookId, generation)) return;
     _justPersistedPlayStart = true;
@@ -502,21 +536,39 @@ class AudioCoordinator extends ChangeNotifier {
   }
 
   Future<void> seekSeconds(double seconds) async {
-    if (!hasAudio || !player.isReady) return;
-    await player.seekSeconds(seconds);
-    await persistLoadedBookPosition(touchLastPlayedAt: player.isPlaying);
-  }
-
-  Future<void> skip(Duration delta, {String? expectedBookId}) async {
+    final ownerId = _loadedBookId;
     final generation = _loadGeneration;
     if (!hasAudio ||
         !player.isReady ||
-        !_matchesCommandOwner(expectedBookId, generation)) {
+        ownerId == null ||
+        !_matchesCommandOwner(ownerId, generation)) {
       return;
     }
+    _positionIsProvisionalWordSeek = false;
+    await player.seekSeconds(seconds);
+    if (!_matchesCommandOwner(ownerId, generation)) return;
+    await persistLoadedBookPosition(
+      touchLastPlayedAt: player.isPlaying,
+      recordZero: true,
+    );
+  }
+
+  Future<void> skip(Duration delta, {String? expectedBookId}) async {
+    final ownerId = expectedBookId ?? _loadedBookId;
+    final generation = _loadGeneration;
+    if (!hasAudio ||
+        !player.isReady ||
+        ownerId == null ||
+        !_matchesCommandOwner(ownerId, generation)) {
+      return;
+    }
+    _positionIsProvisionalWordSeek = false;
     await player.skip(delta);
-    if (!_matchesCommandOwner(expectedBookId, generation)) return;
-    await persistLoadedBookPosition(touchLastPlayedAt: player.isPlaying);
+    if (!_matchesCommandOwner(ownerId, generation)) return;
+    await persistLoadedBookPosition(
+      touchLastPlayedAt: player.isPlaying,
+      recordZero: true,
+    );
   }
 
   Future<void> setRate(double rate) async {
@@ -612,6 +664,7 @@ class AudioCoordinator extends ChangeNotifier {
       await player.pause();
       if (_disposed || _loadedBookId != book.id) return;
     }
+    _positionIsProvisionalWordSeek = false;
     await player.seekSeconds(target);
     if (!_disposed) notifyListeners();
   }
@@ -633,17 +686,28 @@ class AudioCoordinator extends ChangeNotifier {
             break;
           }
           final target = latest.currentAudioSeconds;
-          if (target == null) {
-            _loadedAudioProgressEpoch = targetEpoch;
-            continue;
-          }
           _applyingAudioProgressEpoch = targetEpoch;
           if (player.isPlaying) {
             _suppressNextPausePersist = true;
             await player.pause();
             if (_disposed || _loadedBookId != bookId) break;
           }
-          await player.seekSeconds(target);
+          if (target != null) {
+            _positionIsProvisionalWordSeek = false;
+            await player.seekSeconds(target);
+          } else {
+            final wordTarget = await _initialWordAudioSeconds(latest);
+            if (_disposed || _loadedBookId != bookId) break;
+            if (wordTarget != null && wordTarget > 0) {
+              _positionIsProvisionalWordSeek = true;
+              await player.seekSeconds(wordTarget);
+            } else if (player.position != Duration.zero) {
+              _positionIsProvisionalWordSeek = false;
+              await player.seekSeconds(0.0);
+            } else {
+              _positionIsProvisionalWordSeek = false;
+            }
+          }
           if (_disposed || _loadedBookId != bookId) break;
           if (store.audioProgressEpochFor(bookId) == targetEpoch) {
             _loadedAudioProgressEpoch = targetEpoch;
@@ -677,6 +741,7 @@ class AudioCoordinator extends ChangeNotifier {
     bool touchLastPlayedAt = false,
     bool notifyStore = false,
     bool onlyIfChanged = false,
+    bool recordZero = false,
   }) async {
     final id = _loadedBookId;
     if (id == null ||
@@ -685,7 +750,13 @@ class AudioCoordinator extends ChangeNotifier {
         player.currentPath != _loadedAudioPath) {
       return;
     }
-    if (onlyIfChanged) {
+    if (_positionIsProvisionalWordSeek &&
+        !touchLastPlayedAt &&
+        !recordZero &&
+        !player.isPlaying) {
+      return;
+    }
+    if (onlyIfChanged && !recordZero) {
       final stored = store.bookById(id);
       final seconds = player.position.inMilliseconds / 1000.0;
       final prev = stored?.currentAudioSeconds;
@@ -698,6 +769,7 @@ class AudioCoordinator extends ChangeNotifier {
       id,
       touchLastPlayedAt: touchLastPlayedAt,
       notifyStore: notifyStore,
+      recordZero: recordZero,
     );
   }
 
@@ -705,6 +777,7 @@ class AudioCoordinator extends ChangeNotifier {
     String bookId, {
     bool touchLastPlayedAt = false,
     bool notifyStore = false,
+    bool recordZero = false,
   }) async {
     if (!player.isReady || _disposed) return;
     final audioEpoch = _loadedBookId == bookId
@@ -718,6 +791,7 @@ class AudioCoordinator extends ChangeNotifier {
       notify: notifyStore,
       now: _clock(),
       expectedAudioProgressEpoch: audioEpoch,
+      recordZero: recordZero,
     );
     _pendingPersist = write;
     try {
@@ -737,6 +811,7 @@ class AudioCoordinator extends ChangeNotifier {
     final playing = player.isPlaying;
     if (playing && !_wasPlaying) {
       _wasPlaying = true;
+      _positionIsProvisionalWordSeek = false;
       _progressTimer?.cancel();
       _progressTimer = Timer.periodic(_progressPersistInterval, (_) {
         unawaited(persistLoadedBookPosition(touchLastPlayedAt: true));
@@ -797,6 +872,15 @@ class AudioCoordinator extends ChangeNotifier {
     if (alignmentChanged) {
       _chaptersLoadedForLoadedBook = false;
       unawaited(_loadChaptersFor(current));
+      if (!_isSwitching &&
+          player.isReady &&
+          player.currentPath == current.audioPath &&
+          !player.isPlaying &&
+          player.position == Duration.zero &&
+          current.currentAudioSeconds == null &&
+          current.alignmentPath != null) {
+        unawaited(syncInitialWordPositionIfNeeded(current));
+      }
     }
     final storeAudioEpoch = store.audioProgressEpochFor(id);
     if (storeAudioEpoch != _loadedAudioProgressEpoch &&
@@ -807,6 +891,78 @@ class AudioCoordinator extends ChangeNotifier {
       _ownershipRevision++;
       notifyListeners();
     }
+  }
+
+  /// If [book] is loaded paused at `0:00` with no saved audio position and an
+  /// alignment map is now available, positions the playhead at the saved text
+  /// word's aligned time without writing `currentAudioSeconds` to disk.
+  Future<void> syncInitialWordPositionIfNeeded(
+    StoredBook book, {
+    AlignmentMap? map,
+  }) => _seekLoadedToInitialWordIfNeeded(book, map: map);
+
+  Future<void> _seekLoadedToInitialWordIfNeeded(
+    StoredBook book, {
+    AlignmentMap? map,
+    int? generation,
+  }) async {
+    final expectedGen = generation ?? _loadGeneration;
+    if (_disposed ||
+        _isSwitching ||
+        _loadedBookId != book.id ||
+        !player.isReady ||
+        player.currentPath != book.audioPath ||
+        player.isPlaying ||
+        player.position != Duration.zero) {
+      return;
+    }
+    final latest = store.latestBook(book);
+    if (latest.currentAudioSeconds != null) return;
+    if (map == null && latest.alignmentPath == null) return;
+    final target = await _initialWordAudioSeconds(latest, preloadedMap: map);
+    if (_disposed ||
+        _isSwitching ||
+        expectedGen != _loadGeneration ||
+        _loadedBookId != book.id ||
+        !player.isReady ||
+        player.currentPath != latest.audioPath ||
+        player.isPlaying ||
+        player.position != Duration.zero) {
+      return;
+    }
+    if (store.latestBook(book).currentAudioSeconds != null) return;
+    if (target != null && target > 0) {
+      _positionIsProvisionalWordSeek = true;
+      await player.seekSeconds(target);
+      if (!_disposed && expectedGen == _loadGeneration) {
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<double?> _initialWordAudioSeconds(
+    StoredBook book, {
+    AlignmentMap? preloadedMap,
+  }) async {
+    if (book.currentAudioSeconds != null) return null;
+    AlignmentMap? map = preloadedMap;
+    if (map == null) {
+      if (book.alignmentPath == null) return null;
+      try {
+        map = await store.loadAlignment(book);
+      } catch (_) {
+        return null;
+      }
+    }
+    if (map == null) return null;
+    final raw = AlignmentService.initialAudioSecondsForWord(book, map);
+    if (raw == null) return null;
+    final d = player.duration;
+    if (d != null && d > Duration.zero) {
+      final maxSeconds = d.inMicroseconds / Duration.microsecondsPerSecond;
+      return raw > maxSeconds ? maxSeconds : raw;
+    }
+    return raw;
   }
 
   @override

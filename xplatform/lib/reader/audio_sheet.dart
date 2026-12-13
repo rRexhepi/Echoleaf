@@ -16,6 +16,8 @@ class AudioSheet extends StatelessWidget {
   final bool isAligning;
   final VoidCallback onAlign;
   final VoidCallback? onBedside;
+  final Future<void> Function(double seconds)? onSeek;
+  final Future<void> Function(Duration delta)? onSkip;
   final ReaderPalette? palette;
 
   const AudioSheet({
@@ -26,6 +28,8 @@ class AudioSheet extends StatelessWidget {
     required this.isAligning,
     required this.onAlign,
     this.onBedside,
+    this.onSeek,
+    this.onSkip,
     this.palette,
   });
 
@@ -124,7 +128,8 @@ class AudioSheet extends StatelessWidget {
                       min: 0,
                       max: maxMs.toDouble(),
                       value: pos.inMilliseconds.clamp(0, maxMs).toDouble(),
-                      onChanged: (v) => player.seekSeconds(v / 1000.0),
+                      onChanged: (v) =>
+                          (onSeek ?? player.seekSeconds)(v / 1000.0),
                     ),
                   ),
                   Padding(
@@ -149,7 +154,9 @@ class AudioSheet extends StatelessWidget {
                         label: 'Back 15 seconds',
                         size: 26,
                         onTap: player.isReady
-                            ? () => player.skip(-kAudiobookSkipInterval)
+                            ? () => (onSkip ?? player.skip)(
+                                -kAudiobookSkipInterval,
+                              )
                             : null,
                         iconColor: inkSoft,
                       ),
@@ -163,7 +170,9 @@ class AudioSheet extends StatelessWidget {
                         label: 'Forward 15 seconds',
                         size: 26,
                         onTap: player.isReady
-                            ? () => player.skip(kAudiobookSkipInterval)
+                            ? () => (onSkip ?? player.skip)(
+                                kAudiobookSkipInterval,
+                              )
                             : null,
                         iconColor: inkSoft,
                       ),
