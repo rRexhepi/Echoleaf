@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ink_and_echo/platform/form_factor.dart';
 import 'package:ink_and_echo/reader/reader_screen.dart';
 
 const _text = 'Every afternoon the children played in the garden.';
@@ -15,11 +16,12 @@ Future<List<_Selection>> _pumpRow(
   WidgetTester tester, {
   Set<Object>? holds,
   bool indent = false,
+  TargetPlatform platform = TargetPlatform.linux,
 }) async {
   final selections = <_Selection>[];
   await tester.pumpWidget(
     MaterialApp(
-      theme: ThemeData(platform: TargetPlatform.linux),
+      theme: ThemeData(platform: platform),
       home: Scaffold(
         body: Align(
           alignment: Alignment.topLeft,
@@ -652,5 +654,33 @@ void main() {
       expect(holds, isEmpty);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  // Review finding 1: the secondary-button branch of the pointer-down handler
+  // ran on every platform, so a mouse right-click on Android or an iPad
+  // dismissed the open range menu and opened the desktop paragraph menu.
+  testWidgets(
+    'right-click outside the selection on a phone opens no paragraph menu',
+    (tester) async {
+      debugFormFactorOverride = FormFactor.mobile;
+      addTearDown(() => debugFormFactorOverride = null);
+      await _pumpRow(tester, platform: TargetPlatform.android);
+      final rect = tester.getRect(find.byType(SelectableText));
+      final word = Offset(rect.left + 10, rect.top + 8);
+      await tester.tapAt(word);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(word);
+      await tester.pumpAndSettle();
+      expect(_selection(tester).isCollapsed, isFalse);
+      expect(_rangeMenuShows(), isTrue);
+
+      await _rightClick(
+        tester,
+        Offset(rect.left + rect.width * 0.75, rect.top + 8),
+      );
+      expect(_paragraphMenuShows(), isFalse);
+      expect(_selection(tester).isCollapsed, isFalse);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
 }
