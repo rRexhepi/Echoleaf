@@ -3,6 +3,26 @@ import SwiftData
 import UniformTypeIdentifiers
 import InkAndEchoCore
 
+extension Book {
+    /// A saved deletion detaches the model and resets isDeleted. SwiftUI
+    /// can still evaluate outgoing cards after the query drops the row.
+    @MainActor var isInLibrary: Bool { modelContext != nil && !isDeleted }
+}
+
+/// The grid can request identity, menus and badges later, after removal.
+/// Leave the external cover on the model until a visible card needs it.
+private struct LibraryItem: Identifiable {
+    let id: UUID
+    let hasAudio: Bool
+    let book: Book
+
+    @MainActor init(_ book: Book) {
+        id = book.id
+        hasAudio = book.audiobookFileURL != nil
+        self.book = book
+    }
+}
+
 /// Library sort orders. In-memory over an unsorted `@Query`:
 /// `SortDescriptor` can't traverse the optional `progress` relationship,
 /// and "recently read" lives on `progress.lastReadAt`.
@@ -42,7 +62,8 @@ struct LibraryView: View {
     @State private var didEnterBackground = false
     #endif
     @State private var didRestoreInitialBook = false
-    @Query private var books: [Book]
+    @Query private var queriedBooks: [Book]
+    private var books: [Book] { queriedBooks.filter { $0.isInLibrary } }
     @AppStorage("inkandecho.librarySort") private var librarySortRaw: String = LibrarySort.lastRead.rawValue
     @State private var selectedBook: Book?
     @State private var readerAudioRequest: ReaderAudioRequest?
@@ -338,10 +359,12 @@ struct LibraryView: View {
                 .appNavigationBar(theme, backgroundVisibility: libraryNavigationBarBackgroundVisibility)
                 .navigationBarTitleDisplayMode(libraryTitleDisplayMode)
                 .navigationDestination(item: $selectedBook) { book in
-                    ReaderView(book: book, audio: audio, libraryAudioRequest: $readerAudioRequest, alignment: alignment)
-                        .environment(audio)
-                        .environment(\.modelContext, modelContext)
-                        .id(book.id)
+                    if book.isInLibrary {
+                        ReaderView(book: book, audio: audio, libraryAudioRequest: $readerAudioRequest, alignment: alignment)
+                            .environment(audio)
+                            .environment(\.modelContext, modelContext)
+                            .id(book.id)
+                    }
                 }
                 .toolbar {
                     libraryToolbar
@@ -530,7 +553,7 @@ struct LibraryView: View {
             engine: audio.engine,
             onOpen: {
                 if let id = audio.loadedBookID {
-                    selectedBook = books.first(where: { $0.id == id })
+                    selectedBook = modelContext.book(withID: id)
                 }
             }
         )
@@ -569,12 +592,13 @@ struct LibraryView: View {
     }
 
     private func continueCard(for book: Book) -> some View {
-        ContinueCard(book: book) {
-            selectedBook = book
+        let item = LibraryItem(book)
+        return ContinueCard(book: book) {
+            selectedBook = modelContext.book(withID: item.id)
         }
         #if targetEnvironment(macCatalyst)
         .modifier(MacLibraryHover(cornerRadius: 10))
-        .contextMenu { bookActions(for: book) }
+        .contextMenu { bookActions(for: item) }
         #endif
         .frame(maxWidth: libraryActionWidth)
     }
@@ -588,7 +612,7 @@ struct LibraryView: View {
                 VStack(spacing: 24) {
                     if showsContinue, let hero = continueBook { continueCard(for: hero) }
                     LazyVGrid(columns: gridColumns, spacing: 28) {
-                        ForEach(sortedBooks) { book in libraryTile(for: book) }
+                        ForEach(sortedBooks.map(LibraryItem.init)) { item in libraryTile(for: item) }
                     }
                 }
                 .padding(.horizontal, 24)
@@ -599,20 +623,20 @@ struct LibraryView: View {
         }
     }
 
-    private func libraryTile(for book: Book) -> some View {
+    private func libraryTile(for item: LibraryItem) -> some View {
         Button {
-            selectedBook = book
+            selectedBook = modelContext.book(withID: item.id)
         } label: {
-            BookCard(book: book)
+            BookCard(book: item.book)
         }
         .buttonStyle(.plain)
         #if targetEnvironment(macCatalyst)
         .modifier(MacLibraryHover(cornerRadius: 6))
         #endif
-        .contextMenu { bookActions(for: book) }
+        .contextMenu { bookActions(for: item) }
         .overlay(alignment: .topLeading) {
-            if alignment.isRunning(for: book.id) {
-                alignmentBadge(for: book.id).padding(6)
+            if alignment.isRunning(for: item.id) {
+                alignmentBadge(for: item.id).padding(6)
             }
         }
     }
@@ -682,28 +706,29 @@ struct LibraryView: View {
     }
 
     @ViewBuilder
-    private func bookActions(for book: Book) -> some View {
+    private func bookActions(for item: LibraryItem) -> some View {
         #if os(iOS) && !targetEnvironment(macCatalyst)
-        PhoneWatchBookAction(book: book)
+        if item.hasAudio { PhoneWatchBookAction(bookID: item.id) }
         #endif
         #if targetEnvironment(macCatalyst)
         Button {
-            selectedBook = book
+            selectedBook = modelContext.book(withID: item.id)
         } label: {
             Label("Open Book", systemImage: "book")
         }
         #endif
         // Hidden while the book's files are busy, like the reader's Attach.
-        if book.audiobookFileURL == nil && alignment.canBeginBookFileOperation(for: book.id) {
+        if !item.hasAudio && alignment.canBeginBookFileOperation(for: item.id) {
             Button {
-                readerAudioRequest = ReaderAudioRequest(bookID: book.id, action: .chooseFile)
+                guard let book = modelContext.book(withID: item.id), book.audiobookFileURL == nil else { return }
+                readerAudioRequest = ReaderAudioRequest(bookID: item.id, action: .chooseFile)
                 selectedBook = book
             } label: {
                 Label("Add Audiobook…", systemImage: "headphones")
             }
         }
         Button(role: .destructive) {
-            guard removalExportBookID == nil else { return }
+            guard removalExportBookID == nil, let book = modelContext.book(withID: item.id) else { return }
             removalConfirmation = LibraryBookRemoval(book: book)
         } label: {
             Label("Remove from Library", systemImage: "trash")
@@ -847,7 +872,7 @@ struct LibraryView: View {
     /// download) — or just open the copy a previous tap installed.
     private func openDemoBook() {
         if let uuid = UUID(uuidString: demoBookID),
-           let existing = books.first(where: { $0.id == uuid }) {
+           let existing = modelContext.book(withID: uuid) {
             selectedBook = existing
             return
         }
@@ -1118,7 +1143,7 @@ struct LibraryView: View {
     @discardableResult
     private func restoreCarPlayBookIfNeeded() -> Bool {
         guard let id = audio.pendingCarPlayBookID,
-              let book = books.first(where: { $0.id == id }) else { return false }
+              let book = modelContext.book(withID: id) else { return false }
         selectedBook = book
         audio.finishCarPlayHandoff()
         return true
@@ -1286,12 +1311,16 @@ private enum BookProgressDisplay {
 /// Resume-first hero: the most recently read book, one tap back into it.
 /// Opening is all it does — NO autoplay, the reader deliberately restores
 /// paused.
-private struct ContinueCard: View {
+struct ContinueCard: View {
     @Environment(\.appTheme) private var theme
     let book: Book
     let onOpen: () -> Void
 
     var body: some View {
+        if book.isInLibrary { content }
+    }
+
+    private var content: some View {
         Button(action: onOpen) {
             HStack(spacing: 14) {
                 cover
@@ -1351,11 +1380,15 @@ private struct ContinueCard: View {
     }
 }
 
-private struct BookCard: View {
+struct BookCard: View {
     @Environment(\.appTheme) private var theme
     let book: Book
 
     var body: some View {
+        if book.isInLibrary { content }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 10) {
             cover
                 .overlay(alignment: .bottom) {
@@ -1415,7 +1448,7 @@ private struct BookCard: View {
             Color(hue: hue / 360, saturation: 0.35, brightness: 0.45),
             Color(hue: hue / 360, saturation: 0.45, brightness: 0.30)
         ]
-        return GeometryReader { geo in
+        return GeometryReader { [title = book.title, author = book.author] geo in
             ZStack(alignment: .topLeading) {
                 LinearGradient(
                     colors: colors,
@@ -1423,13 +1456,13 @@ private struct BookCard: View {
                     endPoint: .bottomTrailing
                 )
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(book.title)
+                    Text(title)
                         .font(.system(size: 14, design: .serif))
                         .fontWeight(.semibold)
                         .foregroundStyle(theme.readerPalette?.ink ?? Color.white.opacity(0.95))
                         .lineLimit(3)
                     Spacer()
-                    Text(book.author)
+                    Text(author)
                         .font(.system(size: 9, design: .serif))
                         .italic()
                         .foregroundStyle(theme.readerPalette?.muted ?? Color.white.opacity(0.75))

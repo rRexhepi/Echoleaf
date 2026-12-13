@@ -1,14 +1,17 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import InkAndEchoCore
+import SwiftData
 import SwiftUI
 
 struct PhoneWatchBookAction: View {
-    let book: Book
+    let bookID: UUID
+    @Environment(\.modelContext) private var modelContext
     @Environment(PhoneWatchTransfers.self) private var transfers: PhoneWatchTransfers?
 
     var body: some View {
-        if let transfers, book.audiobookFileURL != nil {
+        if let transfers {
             Button {
+                guard let book = modelContext.book(withID: bookID), book.audiobookFileURL != nil else { return }
                 transfers.sendFromPhone(book)
             } label: {
                 Label("Send to Watch", systemImage: "applewatch")

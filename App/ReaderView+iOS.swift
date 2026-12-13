@@ -6,17 +6,20 @@ import InkAndEchoCore
 extension ReaderView {
     var iosReaderLayout: some View {
         GeometryReader { geometry in
-            let layout = readerViewport(in: geometry)
-            readerViewportContent(layout)
-                #if targetEnvironment(macCatalyst)
-                .onChange(of: commandLayout(for: layout), initial: true) { _, value in
-                    macReaderCommandLayout = value
-                }
-                .background { macBookmarkCommand(commandLayout(for: layout)) }
-                #endif
-                .background {
-                    ReaderTentObserver(outerLandscape: layout.outerLandscape) { duoTentCandidate = $0 }
-                }
+            // Geometry and the child views below can redraw independently of ReaderView.body.
+            if book.isInLibrary {
+                let layout = readerViewport(in: geometry)
+                readerViewportContent(layout)
+                    #if targetEnvironment(macCatalyst)
+                    .onChange(of: commandLayout(for: layout), initial: true) { _, value in
+                        macReaderCommandLayout = value
+                    }
+                    .background { macBookmarkCommand(commandLayout(for: layout)) }
+                    #endif
+                    .background {
+                        ReaderTentObserver(outerLandscape: layout.outerLandscape) { duoTentCandidate = $0 }
+                    }
+            }
         }
         .background {
             #if targetEnvironment(macCatalyst)
@@ -36,10 +39,12 @@ extension ReaderView {
             }
         }
         .sheet(isPresented: $iosShowChapterSheet) {
-            readerContentsSheet
-                .presentationDetents([.medium, .large])
-                .presentationBackground(readerPalette.paper)
-                .presentationDragIndicator(.visible)
+            if book.isInLibrary {
+                readerContentsSheet
+                    .presentationDetents([.medium, .large])
+                    .presentationBackground(readerPalette.paper)
+                    .presentationDragIndicator(.visible)
+            }
         }
     }
 
@@ -166,7 +171,7 @@ extension ReaderView {
                         leaves: leaves,
                         palette: readerPalette,
                         revealTop: iosChromeHidden ? 0 : max(0, layout.title.maxY - layout.page.minY),
-                        mark: ReaderHingeRibbon.mark(for: page, in: book.annotations)
+                        mark: ReaderHingeRibbon.mark(for: page, in: book.isInLibrary ? book.annotations : [])
                     )
                 }
                 .readerFrame(in: layout.page)
@@ -847,7 +852,7 @@ extension ReaderView {
     /// The page rule: filled when any paragraph that starts on the visible
     /// page or spread is bookmarked.
     func isBookmarked(_ page: ReaderBookmarkPage?) -> Bool {
-        ReaderHingeRibbon.mark(for: page, in: book.annotations).bookmarked
+        book.isInLibrary && ReaderHingeRibbon.mark(for: page, in: book.annotations).bookmarked
     }
 
     private func readerBookmarkButton(_ page: ReaderBookmarkPage?) -> some View {
@@ -883,7 +888,7 @@ extension ReaderView {
                             Button("All annotations", systemImage: "list.bullet.indent") {
                                 closeReaderOptions { showAnnotationsSheet = true }
                             }
-                            if book.audiobookFileURL != nil {
+                            if book.isInLibrary, book.audiobookFileURL != nil {
                                 audioSyncActions
                                 readerPalette.line.frame(height: 1)
                             }
@@ -902,9 +907,11 @@ extension ReaderView {
                     .presentationCompactAdaptation(.popover)
                     .readerAppearance(readerPalette)
                     .onDisappear {
-                        let action = readerOptionAction
+                        guard let action = readerOptionAction else { return }
                         readerOptionAction = nil
-                        if let action { Task { @MainActor in action() } }
+                        Task { @MainActor in
+                            if book.isInLibrary { action() }
+                        }
                     }
                 }
     }
@@ -1004,7 +1011,9 @@ extension ReaderView {
             showSwitch: showSwitch, audioClearance: $readerAudioClearance, capsuleHeight: $readerCapsuleHeight,
             onExpand: toggleReaderChrome, onSwitch: activateThisBookAudio
         ) {
-            if seated {
+            if !book.isInLibrary {
+                EmptyView()
+            } else if seated {
                 ScrollView {
                     VStack(spacing: 0) {
                         readerNotices

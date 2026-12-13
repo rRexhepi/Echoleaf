@@ -705,6 +705,61 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(b.progress?.audioPositionIsImported, false)
     }
 
+    func testRetainedReaderRedrawsAndDisappearsAfterRemoval() async throws {
+        let schema = Schema(versionedSchema: InkAndEchoSchemaV4.self)
+        let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let book = Book(title: "Fixture", author: "Tester")
+        container.mainContext.insert(book)
+        try container.mainContext.save()
+        let id = book.id
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let audio = AudioCoordinator(playbackDefaults: defaults)
+        let alignment = AlignmentCoordinator(store: nil)
+        let reader = ReaderView(book: book, audio: audio, libraryAudioRequest: .constant(nil), alignment: alignment)
+        let host = UIHostingController(rootView: reader.environment(audio).modelContainer(container)
+            .defaultAppStorage(defaults))
+        host.safeAreaRegions = []
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        await nextMainQueueTurn()
+        XCTAssertGreaterThan(host.sizeThatFits(in: window.bounds.size).height, 0)
+
+        // The library posts this revision after saving the deletion. The
+        // outgoing destination can still redraw and run its cleanup.
+        try ImportService(modelContext: container.mainContext).deleteBook(book)
+        alignment.alignmentFileChanged(for: id)
+        await nextMainQueueTurn()
+        window.layoutIfNeeded()
+        XCTAssertEqual(host.sizeThatFits(in: window.bounds.size).height, 0)
+    }
+
+    func testRetainedReaderIgnoresAlignmentAndAudioCallbacksAfterRemoval() throws {
+        try withShortcutAudioFixture { book, defaults in
+            let context = try XCTUnwrap(book.modelContext)
+            let audio = AudioCoordinator(playbackDefaults: defaults)
+            let alignment = AlignmentCoordinator(store: nil)
+            let reader = ReaderView(book: book, audio: audio, libraryAudioRequest: .constant(nil), alignment: alignment)
+            XCTAssertTrue(audio.switchTo(book: book))
+            defer { audio.unload() }
+            // Keep the matching job visible for this synchronous callback,
+            // cancelling before the alignment task gets to run.
+            alignment.start(book: book, modelContext: context, choice: .normal)
+            defer { alignment.cancel() }
+            XCTAssertTrue(reader.alignmentRunning)
+            XCTAssertTrue(reader.audioIsThisBook)
+
+            try ImportService(modelContext: context).deleteBook(book)
+            XCTAssertFalse(reader.alignmentRunning)
+            XCTAssertFalse(reader.audioIsThisBook)
+        }
+    }
+
     func testResumeShortcutContinuesPreviouslyPlayingBookAtSavedPosition() throws {
         for readerLoadsFirst in [false, true] {
             try withShortcutAudioFixture { book, defaults in

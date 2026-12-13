@@ -194,9 +194,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
     }
 
-    private func bookItem(_ row: BookRow) -> CPListItem {
+    private func bookItem(_ row: BookRow) -> CPListItem? {
         let id = row.id
-        let item = CPListItem(text: row.title, detailText: row.detail, image: cover(for: id))
+        // A paging handler can outlive a deletion on the phone.
+        guard let book = books[id], book.isInLibrary else { return nil }
+        let item = CPListItem(text: row.title, detailText: row.detail, image: cover(for: book))
         item.userInfo = id
         item.isPlaying = id == playingBookID
         item.handler = { [weak self] _, complete in
@@ -206,12 +208,12 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         return item
     }
 
-    private func cover(for id: UUID) -> UIImage? {
-        let key = id as NSUUID
+    private func cover(for book: Book) -> UIImage? {
+        let key = book.id as NSUUID
         if let cached = covers.object(forKey: key) { return cached }
         let size = CPListItem.maximumImageSize
         let scale = max(1, interface?.carTraitCollection.displayScale ?? 1)
-        guard let data = books[id]?.coverImageData,
+        guard let data = book.coverImageData,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -223,14 +225,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         return image
     }
 
-    private func book(withID id: UUID) -> Book? {
-        var descriptor = FetchDescriptor<Book>(predicate: #Predicate<Book> { $0.id == id })
-        descriptor.fetchLimit = 1
-        return try? context.fetch(descriptor).first
-    }
-
     private func play(bookID: UUID, chapterStart: TimeInterval? = nil) {
-        guard let book = book(withID: bookID), book.resolvedAudiobookURL != nil else {
+        guard let book = context.book(withID: bookID), book.resolvedAudiobookURL != nil else {
             showPlaybackError("Audiobook file missing")
             refreshBooks()
             return
@@ -250,7 +246,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     private func refreshChapters(force: Bool = false) {
         let source: CarPlayChapters? = audio.loadedBookID.flatMap { id in
-            guard let book = book(withID: id), let url = book.resolvedAudiobookURL else { return nil }
+            guard let book = context.book(withID: id), let url = book.resolvedAudiobookURL else { return nil }
             return CarPlayChapters(bookID: id, audioFileRevision: audio.audioFileRevision,
                                    audioURL: url, ebookURL: book.resolvedEbookURL,
                                    alignmentURL: book.resolvedAlignmentMapURL, duration: audio.engine.duration)
