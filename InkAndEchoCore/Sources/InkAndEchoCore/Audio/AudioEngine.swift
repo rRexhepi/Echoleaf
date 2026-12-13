@@ -545,7 +545,9 @@ public final class AudioEngine {
 
     public func play() throws {
         guard audioFile != nil else { throw AudioEngineError.notLoaded }
-        if state == .ready { onFirstPlay?() }
+        // A library restore can leave a previously playing file paused
+        // at zero while its alignment is still pending.
+        if state == .ready || (state == .paused && currentTime == 0) { onFirstPlay?() }
         Self.activateSessionIfNeeded()
         // Resuming mid-fade (or right after one): kill the ramp and play at
         // full volume.

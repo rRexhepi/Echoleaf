@@ -37,6 +37,7 @@ final class AudioCoordinator {
     private(set) var loadedCoverData: Data?
     @ObservationIgnored private var progressContext: ModelContext?
     @ObservationIgnored private var restoringPlaceFor: UUID?
+    @ObservationIgnored private var startingAtZero = false
     @ObservationIgnored private let playbackDefaults: UserDefaults
     @ObservationIgnored private var launchPlayingBookID: UUID?
     private static let playingBookKey = "inkandecho.playingBookID"
@@ -69,6 +70,7 @@ final class AudioCoordinator {
         }
         engine.onPlayingChanged = { [weak self] isPlaying in
             guard let self else { return }
+            startingAtZero = isPlaying && engine.currentTime == 0
             sleepCountdown.playbackChanged(isPlaying: isPlaying, now: self.sleepNow())
         }
         #if os(iOS) && !targetEnvironment(macCatalyst)
@@ -355,7 +357,7 @@ final class AudioCoordinator {
     /// Restore the text anchor only on an untouched transport. A recorded
     /// zero, including a seek before the map arrived, is a real playhead.
     func restoreWordPositionIfNeeded(for book: Book, map: AlignmentMap? = nil) {
-        guard isLoaded(book), engine.state == .ready,
+        guard isLoaded(book), engine.state == .ready || engine.state == .paused,
               let row = book.progress, row.savedAudioSeconds == nil else { return }
         // A library restore can clear the saved seconds while this book is
         // still loaded with the previous place's time.
@@ -380,6 +382,13 @@ final class AudioCoordinator {
         // Legacy rows may only have a chapter-local anchor.
         if word == 0, row.bookWordIndex == nil,
            (map.wordTimes.first?.segmentId ?? map.words.first?.segmentId) == segment { return nil }
+        // A gap between timed words can use the preceding word. Beyond
+        // the last timed word that would clamp to a partial map's frontier.
+        if let chapter = map.wordTimes.first(where: { $0.segmentId == segment }) {
+            guard let last = chapter.wordIndices.last, word <= last else { return nil }
+        } else {
+            guard map.words.contains(where: { $0.segmentId == segment && $0.wordIndex >= word }) else { return nil }
+        }
         let time = map.denseStart(segmentID: segment, wordIndex: word)
             ?? map.words.lazy.filter { $0.segmentId == segment && $0.wordIndex <= word }
                 .max(by: { $0.wordIndex < $1.wordIndex })?.startSeconds
@@ -388,6 +397,7 @@ final class AudioCoordinator {
     }
 
     private func savePlaybackProgress() {
+        defer { startingAtZero = false }
         guard let id = loadedBookID, id != restoringPlaceFor, let context = progressContext,
               let book = context.book(withID: id) else { return }
         recordPlayingBook(engine.state == .playing ? id : nil)
@@ -401,6 +411,11 @@ final class AudioCoordinator {
             book.progress = progress
         }
         let position = engine.currentTime
+        // Play reports a checkpoint before any audio has advanced. Keep
+        // an unresolved word eligible for the finished map. A real seek
+        // to zero and later playback checkpoints still record normally.
+        if startingAtZero, position == 0, progress.savedAudioSeconds == nil,
+           progress.firstWordIndex > 0 || (progress.bookWordIndex ?? 0) > 0 { return }
         let listenedAt = Date.now
         if progress.savedAudioSeconds != position {
             progress.currentAudioSeconds = position

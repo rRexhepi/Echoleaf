@@ -551,7 +551,12 @@ final class LibraryBackupAppTests: XCTestCase {
             let expected = seconds ?? (aligned ? 25.62 : 0)
             XCTAssertEqual(player.engine.currentTime, expected, accuracy: 0.01, name)
             try player.engine.play()
-            XCTAssertEqual(try XCTUnwrap(copy.progress?.savedAudioSeconds), expected, accuracy: 0.01, name)
+            XCTAssertEqual(player.engine.currentTime, expected, accuracy: 0.01, name)
+            if aligned {
+                XCTAssertEqual(try XCTUnwrap(copy.progress?.savedAudioSeconds), expected, accuracy: 0.01, name)
+            } else {
+                XCTAssertNil(copy.progress?.savedAudioSeconds, "leave the word available for a later sync")
+            }
         }
     }
 

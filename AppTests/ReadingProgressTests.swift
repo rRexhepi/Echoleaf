@@ -556,6 +556,37 @@ final class ReadingProgressTests: XCTestCase {
         }
     }
 
+    func testWordResumeWaitsForCoveragePastTheAlignmentFrontier() throws {
+        for supplied in [true, false] {
+            try withWordResumeFixture { book, row, file, player in
+                let full = try Data(contentsOf: file)
+                let partial = AlignmentMap(words: [
+                    .init(segmentId: "two", wordIndex: 7, startSeconds: 22, endSeconds: 23, confidence: 1)
+                ], sentences: [], wordTimes: [
+                    .init(segmentId: "two", wordIndices: [3, 7], starts: [20, 22])
+                ], createdAt: .now, modelIdentifier: "fixture")
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                try encoder.encode(partial).write(to: file)
+                book.alignmentMapURL = file
+
+                XCTAssertTrue(player.present(book: book, backgroundMode: false, map: supplied ? partial : nil))
+                XCTAssertEqual(player.engine.currentTime, 0, "word 9 is past the last aligned word 7")
+                XCTAssertNil(row.savedAudioSeconds)
+                if supplied {
+                    try player.engine.play()
+                    XCTAssertEqual(player.engine.currentTime, 0)
+                    XCTAssertNil(row.savedAudioSeconds, "the automatic start is not a recorded seek to zero")
+                    player.unload()
+                }
+                try full.write(to: file)
+                if supplied { XCTAssertTrue(player.switchTo(book: book)) }
+                try player.engine.play()
+                XCTAssertEqual(row.savedAudioSeconds, 25, "the finished map now spans word 9")
+            }
+        }
+    }
+
     func testAttachedAudioPicksUpALateMapBeforeFirstPlay() throws {
         for reopen in [false, true] {
             try withWordResumeFixture { book, row, map, player in
