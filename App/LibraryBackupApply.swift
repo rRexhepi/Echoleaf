@@ -18,10 +18,11 @@ struct LibraryBackupApply {
     }
 
     /// M1 to M3 and P0 to P3 in one save. A failed save puts every changed
-    /// row back as it was.
+    /// row back as it was. `newerPlaceWins` is for a book this restore
+    /// imported: see `takesPlace`.
     func applyState(
         _ state: LibraryBackupState, to book: Book, segments: [TextSegment], sameWordList: Bool,
-        placesChoice: LibraryBackupMerge.PlacesChoice, lastReadAt: Date? = nil
+        placesChoice: LibraryBackupMerge.PlacesChoice, lastReadAt: Date? = nil, newerPlaceWins: Bool = false
     ) throws -> StateResult {
         var result = StateResult()
         let local = book.annotations.map {
@@ -72,7 +73,8 @@ struct LibraryBackupApply {
         let existing = try? book.savedProgressRows().first ?? book.progress
         let previousProgress = existing.map(BackupSavedProgress.init)
         let previousRelation = book.progress
-        if decision.takesBackup(placesChoice), let incoming = state.place,
+        if let incoming = state.place,
+           takesPlace(decision, incoming: incoming, over: existing, choice: placesChoice, newerWins: newerPlaceWins),
            let place = SyncBackupPlace(progress: incoming, segments: segments, backupDuration: book.totalDurationSeconds) {
             let outcome = AlignmentService(modelContext: modelContext)
                 .commitBackupPlace(place, to: book, now: incoming.updatedAt, save: {})
@@ -104,6 +106,19 @@ struct LibraryBackupApply {
             throw error
         }
         return result
+    }
+
+    /// The places choice decides between two places that differ. A book this
+    /// restore just imported holds only what waiting entries put there, so
+    /// the newer place wins and the choice is not asked (section 8), with
+    /// its audio position even on the same word. A tie goes to the backup.
+    private func takesPlace(
+        _ decision: LibraryBackupMerge.PlaceDecision, incoming: SyncBackup.Progress, over row: ReadingProgress?,
+        choice: LibraryBackupMerge.PlacesChoice, newerWins: Bool
+    ) -> Bool {
+        guard newerWins, decision == .differ || decision == .same else { return decision.takesBackup(choice) }
+        guard let saved = row?.savedPositionDate else { return true }
+        return WireDate.milliseconds(incoming.updatedAt) >= WireDate.milliseconds(saved)
     }
 
     /// The audio position on the row a book's place is read from.
@@ -324,9 +339,18 @@ enum LibraryBackupPending {
         to book: Book, context: ModelContext, alignment: AlignmentCoordinator?, store: PendingBackupStore? = nil
     ) async -> AlignmentMap? {
         let store = store ?? self.store
-        guard let item = store.waitingForAudio(bookID: book.id.uuidString), let data = item.syncData() else { return nil }
-        // A sync that cannot be read never applies: the entry goes (section 8).
-        guard let backup = try? SyncBackup.decode(data) else {
+        guard let item = store.waitingForAudio(bookID: book.id.uuidString) else { return nil }
+        let data: Data?
+        do {
+            data = try Data(contentsOf: item.syncURL)
+        } catch CocoaError.fileReadNoSuchFile {
+            data = nil
+        } catch {
+            // Not readable right now: that may pass, so it waits.
+            return nil
+        }
+        // A sync that is missing or damaged never applies: the entry goes (section 8).
+        guard let data, let backup = try? SyncBackup.decode(data) else {
             store.remove(item)
             return nil
         }

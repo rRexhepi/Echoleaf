@@ -586,6 +586,51 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(report.keptLocalSync, [], "the backup's own sync applies, not the older waiting one")
     }
 
+    /// Section 8: a book this restore imports holds only the waiting entry's
+    /// place, so the newer of it and the backup's wins, the backup's on a tie.
+    /// The places choice, picked for other books, does not decide.
+    func testAnImportedBookTakesTheNewerOfTheWaitingAndTheArchivedPlace() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        let place = try await annotate(original, in: first, word: 6)
+        let row = try XCTUnwrap(original.progress)
+        row.currentAudioSeconds = 7.5
+        row.audioPositionRecorded = true
+        try first.save()
+        let backup = try await backUp(first, defaults: defaults(), includeFiles: true)
+        let archived = try XCTUnwrap(row.positionUpdatedAt)
+        let older = archived.addingTimeInterval(-1000)
+        let newer = archived.addingTimeInterval(1000)
+
+        let cases: [(name: String, waiting: Date, words: Int, choice: LibraryBackupMerge.PlacesChoice, keepsWaiting: Bool)] = [
+            ("newer waiting, keep mine", newer, 5, .keepMine, true),
+            ("newer waiting, use backup", newer, 5, .useBackup, true),
+            ("older waiting, keep mine", older, 5, .keepMine, false),
+            ("tie, keep mine", archived, 5, .keepMine, false),
+            ("older waiting on the same word", older, 0, .keepMine, false),
+        ]
+        for item in cases {
+            let second = try library()
+            var entry = waitingEntry(bookID: "", wordList: try await demoWordList())
+            entry.stage = .waitingForEbook
+            entry.bookId = nil
+            let waitingPlace = SyncBackup.Progress(
+                wordIndex: place.bookWord + item.words, audioSeconds: nil, percent: 0, updatedAt: item.waiting
+            )
+            try pending.save(entry, state: LibraryBackupState(place: waitingPlace), syncData: nil, cover: nil)
+            let restoring = service(second)
+            let report = try await restoring.restore(try await restoring.preview(backup) { _ in },
+                                                     restoreSettings: false, placesChoice: item.choice) { _ in }
+            let copy = try XCTUnwrap(try second.fetch(FetchDescriptor<Book>()).first)
+            importedBooks.append((copy, second))
+            XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+            XCTAssertTrue(pending.all().isEmpty, "\(item.name): the import took the waiting entry")
+            XCTAssertEqual(copy.progress?.bookWordIndex, place.bookWord + (item.keepsWaiting ? item.words : 0), item.name)
+            XCTAssertEqual(copy.progress?.positionUpdatedAt, item.keepsWaiting ? item.waiting : archived, item.name)
+            XCTAssertEqual(copy.progress?.savedAudioSeconds, item.keepsWaiting ? nil : 7.5, item.name)
+        }
+    }
+
     /// Finding 11: a refused file adds nothing to the library or the waiting list.
     func testRefusedFixturesLeaveTheLibraryUntouched() async throws {
         let expected = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixture("expected.json"))) as? [String: Any])
@@ -976,6 +1021,8 @@ final class LibraryBackupAppTests: XCTestCase {
         let file = LibraryBackupSettingsFile(values: ["reader.customColors": .string("808080:7F7F7F")])
         LibraryBackupSettings.apply(file, to: device, canApplyCustomColors: LibraryBackupService.canApplyCustomColors)
         XCTAssertEqual(device.string(forKey: "inkandecho.reader.customColors"), "F4EFE6:1F1A14")
+        let next = LibraryBackupSettings.export(from: device, canApplyCustomColors: LibraryBackupService.canApplyCustomColors)
+        XCTAssertEqual(next.values["reader.customColors"], .string("808080:7F7F7F"), "kept for the next backup")
     }
 
     /// Finding 6: an imported book takes the manifest's last-read date even
@@ -1046,6 +1093,28 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertNil(pending.waitingForAudio(bookID: copy.id.uuidString))
     }
 
+    /// Section 8 drops the entry only on a permanent failure: a sync file that
+    /// is not there is one, a file that cannot be read right now is not.
+    func testAWaitingEntryIsDroppedOnAttachOnlyWhenItsSyncFileIsMissing() async throws {
+        let context = try library()
+        let copy = try demoBook(in: context, name: "copy")
+        let entry = waitingEntry(bookID: copy.id.uuidString, wordList: try await demoWordList())
+        // A link to itself fails the read and the existence check alike.
+        for sync in ["missing", "directory", "symlink loop"] {
+            let item = try pending.save(entry, state: nil, syncData: nil, cover: nil)
+            if sync == "directory" {
+                try FileManager.default.createDirectory(at: item.syncURL, withIntermediateDirectories: false)
+            } else if sync == "symlink loop" {
+                try FileManager.default.createSymbolicLink(at: item.syncURL, withDestinationURL: item.syncURL)
+            }
+            let restored = await LibraryBackupPending.afterAudioAttach(to: copy, context: context, alignment: alignment, store: pending)
+            XCTAssertNil(restored)
+            let left = pending.waitingForAudio(bookID: copy.id.uuidString)
+            XCTAssertEqual(left != nil, sync != "missing", sync)
+            if let left { pending.remove(left) }
+        }
+    }
+
     /// Section 8: an entry whose state this build cannot read is never
     /// replaced or removed, an import included.
     func testAnImportLeavesAnEntryWithAnUnreadableStateAlone() async throws {
@@ -1099,6 +1168,10 @@ final class LibraryBackupAppTests: XCTestCase {
         }
     }
 
+    @MainActor private final class Handoff {
+        var state: (panelOpen: Bool, busy: Bool)?
+    }
+
     /// The finished backup waits for the save panel for a beat: the model
     /// stays busy through that gap, so nothing else can start.
     func testTheModelStaysBusyBetweenTheBackupAndTheSavePanel() async throws {
@@ -1106,12 +1179,18 @@ final class LibraryBackupAppTests: XCTestCase {
         _ = try demoBook(in: context, name: "original")
         let model = LibraryBackupModel()
         let backing = service(context)
+        defer { model.finishExport(nil, service: backing) }
+        // Read at the handoff itself, not when a poll next wakes: the task
+        // queued here runs as soon as the backup's task first suspends.
+        let handoff = Handoff()
+        withObservationTracking { _ = model.exporting } onChange: {
+            Task { @MainActor in handoff.state = (model.showExporter, model.isBusy) }
+        }
         model.backUp(backing)
-        try await waitUntil("the staged backup") { model.exporting != nil }
-        XCTAssertFalse(model.showExporter, "this is the gap before the panel opens")
-        XCTAssertTrue(model.isBusy, "a second backup or restore could start here")
+        try await waitUntil("the staged backup") { handoff.state != nil }
+        XCTAssertEqual(handoff.state?.panelOpen, false, "this is the gap before the panel opens")
+        XCTAssertEqual(handoff.state?.busy, true, "a second backup or restore could start here")
         try await waitUntil("the save panel") { model.showExporter }
-        model.finishExport(nil, service: backing)
     }
 
     /// Swiping the summary sheet down ends the picked file's access.
