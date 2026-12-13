@@ -16,7 +16,9 @@ Future<List<_Selection>> _pumpRow(
   WidgetTester tester, {
   Set<Object>? holds,
   bool indent = false,
+  bool dropCap = false,
   TargetPlatform platform = TargetPlatform.linux,
+  double width = 600,
 }) async {
   final selections = <_Selection>[];
   await tester.pumpWidget(
@@ -28,7 +30,7 @@ Future<List<_Selection>> _pumpRow(
           child: Padding(
             padding: const EdgeInsets.all(24),
             child: SizedBox(
-              width: 600,
+              width: width,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -37,6 +39,7 @@ Future<List<_Selection>> _pumpRow(
                     text: _text,
                     wordCount: 8,
                     indent: indent,
+                    dropCap: dropCap,
                     onSelectionActiveChanged: (token, active) => active
                         ? holds?.add(token)
                         : holds?.remove(token),
@@ -683,4 +686,42 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
+
+  // Review finding 2: only the glyph boxes counted as the selection, so a
+  // right-click in the gap between two selected lines opened the paragraph
+  // menu and dropped the range menu.
+  testWidgets('right-click between two selected lines keeps the range menu', (
+    tester,
+  ) async {
+    await _pumpRow(tester, width: 160, dropCap: true);
+    final rect = tester.getRect(find.byType(SelectableText));
+    final mouse = await tester.startGesture(
+      Offset(rect.left + 4, rect.top + 8),
+      kind: PointerDeviceKind.mouse,
+    );
+    await mouse.moveTo(Offset(rect.left + 100, rect.bottom - 6));
+    await tester.pump();
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(_rangeMenuShows(), isTrue);
+    final dragged = _selection(tester);
+
+    final editable = tester.state<EditableTextState>(find.byType(EditableText));
+    final boxes = editable.renderEditable.getBoxesForSelection(dragged);
+    expect(boxes.length, greaterThan(2));
+    // The drop cap's tall first line leaves a gap above the second line.
+    final firstLineBottom = boxes.first.bottom;
+    final secondLineTop = boxes
+        .map((b) => b.top)
+        .firstWhere((top) => top > firstLineBottom);
+    final gapY = (firstLineBottom + secondLineTop) / 2;
+    final gap = editable.renderEditable.localToGlobal(
+      Offset(boxes[0].left + 20, gapY),
+    );
+
+    await _rightClick(tester, gap);
+    expect(_rangeMenuShows(), isTrue);
+    expect(_paragraphMenuShows(), isFalse);
+    expect(_selection(tester), dragged);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 }
