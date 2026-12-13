@@ -489,6 +489,81 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(copy.progress?.audioPositionIsImported, true)
     }
 
+    /// A data-only restore put the backup's place and audio position here
+    /// first, so the later restore with files finds the same place and does
+    /// not take it again. The position must still survive the attach,
+    /// clamped to the attached audio.
+    private func restoreDataOnlyThenWithFiles(audioSeconds: Double) async throws -> (Book, bookWord: Int) {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        let place = try await annotate(original, in: first, word: 6)
+        let row = try XCTUnwrap(original.progress)
+        row.currentAudioSeconds = audioSeconds
+        row.audioPositionRecorded = true
+        try first.save()
+        let dataOnly = try await backUp(first, defaults: defaults())
+        let withFiles = try await backUp(first, defaults: defaults(), includeFiles: true)
+
+        let second = try library()
+        let copy = try demoBook(in: second, name: "copy", audio: false)
+        let restoring = service(second)
+        _ = try await restoring.restore(try await restoring.preview(dataOnly) { _ in },
+                                        restoreSettings: false, placesChoice: .keepMine) { _ in }
+        XCTAssertEqual(copy.progress?.savedAudioSeconds, audioSeconds, "the data-only restore took the place")
+        let preview = try await restoring.preview(withFiles) { _ in }
+        XCTAssertEqual(preview.placesDiffer, 0, "the same place, so nothing is taken again")
+        let report = try await restoring.restore(preview, restoreSettings: false, placesChoice: .useBackup) { _ in }
+        XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+        XCTAssertNotNil(copy.resolvedAudiobookURL, "the archive's audio was installed")
+        return (copy, place.bookWord)
+    }
+
+    func testArchiveAudioKeepsAnAudioPositionAlreadyAtTheSamePlace() async throws {
+        let (copy, bookWord) = try await restoreDataOnlyThenWithFiles(audioSeconds: 7.5)
+        XCTAssertEqual(copy.progress?.bookWordIndex, bookWord)
+        XCTAssertEqual(copy.progress?.savedAudioSeconds, 7.5, "the position in effect survives the attach")
+        XCTAssertEqual(copy.progress?.audioPositionIsImported, true)
+    }
+
+    func testArchiveAudioClampsTheKeptAudioPositionToTheAttachedDuration() async throws {
+        let (copy, _) = try await restoreDataOnlyThenWithFiles(audioSeconds: 100_000)
+        XCTAssertGreaterThan(copy.totalDurationSeconds, 0)
+        XCTAssertLessThan(copy.totalDurationSeconds, 100_000)
+        XCTAssertEqual(copy.progress?.savedAudioSeconds, copy.totalDurationSeconds, "clamped to the attached audio")
+    }
+
+    /// Keeping this device's place keeps its audio position too, through
+    /// the attach of the archive's audio.
+    func testArchiveAudioKeepsTheLocalAudioPositionWhenKeepingMyPlace() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        let place = try await annotate(original, in: first, word: 9)
+        let row = try XCTUnwrap(original.progress)
+        row.currentAudioSeconds = 7.5
+        row.audioPositionRecorded = true
+        try first.save()
+        let backup = try await backUp(first, defaults: defaults(), includeFiles: true)
+
+        let second = try library()
+        let copy = try demoBook(in: second, name: "copy", audio: false)
+        let mine = try await annotate(copy, in: second, word: 2)
+        let local = try XCTUnwrap(copy.progress)
+        local.currentAudioSeconds = 3.25
+        local.audioPositionRecorded = true
+        local.audioPositionIsImported = false
+        try second.save()
+        let restoring = service(second)
+        let preview = try await restoring.preview(backup) { _ in }
+        XCTAssertEqual(preview.placesDiffer, 1)
+        let report = try await restoring.restore(preview, restoreSettings: false, placesChoice: .keepMine) { _ in }
+        XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+        XCTAssertNotNil(copy.resolvedAudiobookURL, "the archive's audio was installed")
+        XCTAssertNotEqual(mine.bookWord, place.bookWord)
+        XCTAssertEqual(copy.progress?.bookWordIndex, mine.bookWord)
+        XCTAssertEqual(copy.progress?.savedAudioSeconds, 3.25, "this device's audio position survives the attach")
+        XCTAssertEqual(copy.progress?.audioPositionIsImported, false)
+    }
+
     /// Finding 10: attaching the archive's audio also settles an older waiting sync.
     func testArchiveAudioSettlesAnOlderWaitingSync() async throws {
         let first = try library()

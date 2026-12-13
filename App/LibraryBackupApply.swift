@@ -15,9 +15,6 @@ struct LibraryBackupApply {
         var updated = 0
         var unplaced = 0
         var placeTaken = false
-        /// The backup's place when it was taken, so an audio attach that
-        /// follows can put its audio position back.
-        var takenPlace: SyncBackupPlace?
     }
 
     /// M1 to M3 and P0 to P3 in one save. A failed save puts every changed
@@ -79,10 +76,7 @@ struct LibraryBackupApply {
            let place = SyncBackupPlace(progress: incoming, segments: segments, backupDuration: book.totalDurationSeconds) {
             let outcome = AlignmentService(modelContext: modelContext)
                 .commitBackupPlace(place, to: book, now: incoming.updatedAt, save: {})
-            if case .applied = outcome {
-                result.placeTaken = true
-                result.takenPlace = place
-            }
+            if case .applied = outcome { result.placeTaken = true }
         }
         if let lastReadAt, let progress = book.progress {
             progress.lastReadAt = lastReadAt
@@ -105,21 +99,38 @@ struct LibraryBackupApply {
         return result
     }
 
+    /// The audio position on the row a book's place is read from.
+    struct AudioPosition {
+        let row: ReadingProgress
+        let seconds: Double
+        let recorded: Bool?
+        let imported: Bool?
+    }
+
+    /// The position in effect after `applyState`, whether the backup's place
+    /// was taken or this device's kept, read before an archive attach.
+    func audioPosition(of book: Book) -> AudioPosition? {
+        guard let row = (try? book.savedProgressRows().first) ?? book.progress,
+              let seconds = row.savedAudioSeconds else { return nil }
+        return AudioPosition(row: row, seconds: seconds, recorded: row.audioPositionRecorded,
+                             imported: row.audioPositionIsImported)
+    }
+
     /// An attach resets every audio offset (`commitAudiobookAttachment`).
-    /// After the archive's audio is attached, the taken place's audio
-    /// position goes back on the row it was written to, clamped to the
-    /// attached duration. A failed save puts the row back as it was.
-    func restorePlaceAudio(_ place: SyncBackupPlace, to book: Book) throws {
-        guard let seconds = place.clampedAudioSeconds(attachedDuration: book.totalDurationSeconds),
-              let progress = book.progress ?? (try? book.savedProgressRows().first) else { return }
-        let previous = (progress.currentAudioSeconds, progress.audioPositionRecorded, progress.audioPositionIsImported)
-        progress.currentAudioSeconds = seconds
-        progress.audioPositionRecorded = true
-        progress.audioPositionIsImported = true
+    /// After the archive's audio is attached, the position read before it
+    /// goes back on its row, clamped to the attached duration. A failed
+    /// save leaves the row as attached.
+    func restoreAudioPosition(_ kept: AudioPosition, to book: Book) throws {
+        let row = kept.row
+        guard !row.isDeleted else { return }
+        let duration = book.totalDurationSeconds
+        let seconds = duration.isFinite && duration > 0 ? min(kept.seconds, duration) : kept.seconds
+        let previous = (row.currentAudioSeconds, row.audioPositionRecorded, row.audioPositionIsImported)
+        (row.currentAudioSeconds, row.audioPositionRecorded, row.audioPositionIsImported) = (seconds, kept.recorded, kept.imported)
         do {
             try modelContext.save()
         } catch {
-            (progress.currentAudioSeconds, progress.audioPositionRecorded, progress.audioPositionIsImported) = previous
+            (row.currentAudioSeconds, row.audioPositionRecorded, row.audioPositionIsImported) = previous
             throw error
         }
     }
