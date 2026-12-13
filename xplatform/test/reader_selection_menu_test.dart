@@ -679,6 +679,7 @@ void main() {
         Offset(rect.left + rect.width * 0.75, rect.top + 8),
       );
       expect(_paragraphMenuShows(), isFalse);
+      expect(_rangeMenuShows(), isTrue);
       expect(_selection(tester).isCollapsed, isFalse);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
