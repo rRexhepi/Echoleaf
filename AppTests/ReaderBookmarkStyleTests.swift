@@ -129,3 +129,21 @@ final class ReaderBookmarkStyleTests: XCTestCase {
         XCTAssertEqual(ReaderPalette(theme: .custom, scheme: .dark, custom: theme).bookmark.colorName, "Custom color")
     }
 }
+
+@MainActor
+final class ReaderCustomBookmarkPickerTests: XCTestCase {
+    /// A pale pick on a white page is drawn darker, but the picker keeps showing what was chosen,
+    /// so a live drag does not snap to the repaired color and the adjustment notice stays visible.
+    func testPickerShowsTheChosenColorNotTheRepairedOne() {
+        let chosen: UInt32 = 0xEEEEEE
+        let style = ReaderBookmarkStyle(tip: .forked, color: chosen, colorName: "Custom", finish: .silk, paper: 0xFFFFFF)
+        XCTAssertNotEqual(style.color, chosen, "the test needs a pick that gets repaired")
+        let shown = ReaderCustomThemeSheet.bookmarkPickerColor(chosen: chosen, style: style)
+        XCTAssertEqual(ReaderCustomTheme.rgb(shown), chosen)
+    }
+
+    func testPickerFallsBackToTheDrawnColorWhenNothingIsChosen() {
+        let style = ReaderBookmarkStyle(tip: .forked, color: 0x8E2F2A, colorName: "Accent", finish: .silk, paper: 0xFFFFFF)
+        XCTAssertEqual(ReaderCustomTheme.rgb(ReaderCustomThemeSheet.bookmarkPickerColor(chosen: nil, style: style)), style.color)
+    }
+}

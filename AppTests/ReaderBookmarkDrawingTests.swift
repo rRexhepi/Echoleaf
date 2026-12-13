@@ -40,6 +40,20 @@ final class ReaderBookmarkDrawingTests: XCTestCase {
         XCTAssertFalse(ReaderBookmarkRibbon.drawsFlat(contrast: .standard, reduceTransparency: false))
     }
 
+    /// The booted simulator decides the window's safe area: on a phone with a Dynamic Island the hosted
+    /// view was shifted and squashed and the pixels moved. The hosted view must ignore it.
+    func testHostedDrawingIgnoresTheDevicesSafeArea() throws {
+        let style = ReaderPalette(theme: .paper, scheme: .light).bookmark
+        let ribbon = ReaderBookmarkRibbon(style: style)
+        let size = CGSize(width: 40, height: 100)
+        let island = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+        let bare = try host(ribbon, size: size, contrast: .high)
+        let inset = try host(ribbon, size: size, contrast: .high, safeArea: island)
+        XCTAssertTrue(inset.matches(style.color, x: 16, y: 30), "flat oxblood, got \(inset.hex(x: 16, y: 30))")
+        XCTAssertTrue(inset.matches(style.color, x: 16, y: 70), "the ribbon is not squashed, got \(inset.hex(x: 16, y: 70))")
+        XCTAssertEqual(inset.bytes, bare.bytes, "the safe area moved the drawing")
+    }
+
     func testParagraphMarginMarkIsTheThemesShape() throws {
         // Amber Night's copper differs from its accent, which the system glyph drew in.
         let palette = ReaderPalette(theme: .amberNight, scheme: .dark)
@@ -81,10 +95,14 @@ final class ReaderBookmarkDrawingTests: XCTestCase {
 
     /// Hosts the view in a window so traits and UIKit-backed rows draw as in the app.
     private func host(
-        _ view: some View, size: CGSize, contrast: UIAccessibilityContrast = .unspecified
+        _ view: some View, size: CGSize, contrast: UIAccessibilityContrast = .unspecified,
+        safeArea: UIEdgeInsets = .zero
     ) throws -> Pixels {
         let controller = UIHostingController(rootView: view.frame(width: size.width, height: size.height))
         controller.traitOverrides.accessibilityContrast = contrast
+        controller.additionalSafeAreaInsets = safeArea
+        // Drawn at the size asked for, wherever the device puts its status bar or home indicator.
+        controller.safeAreaRegions = []
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(origin: .zero, size: size)

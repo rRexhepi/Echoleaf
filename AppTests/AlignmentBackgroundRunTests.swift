@@ -31,6 +31,38 @@ final class AlignmentBackgroundRunTests: XCTestCase {
         XCTAssertEqual(scheduler.cancelled, 0)
     }
 
+    /// A finished download and the model loading sit on the same percent as the first transcription
+    /// snapshot: the words under the bar still have to change.
+    func testSubtitleChangesAtTheSamePercent() {
+        let scheduler = FakeAlignmentScheduler()
+        let run = AlignmentBackgroundRun(title: "Syncing", scheduler: scheduler, holdsAssertion: false) {}
+        let task = FakeAlignmentTask()
+        scheduler.start(task)
+        run.report(.downloadingModel(fraction: 1))
+        run.report(.loadingModel(model: "base"))
+        run.report(.transcribing(snippet: nil, fraction: 0, etaSeconds: nil))
+        XCTAssertEqual(task.reports.map(\.completed), [10, 10, 10])
+        XCTAssertEqual(Set(task.subtitles).count, 3, "subtitles: \(task.subtitles)")
+        run.end(success: true)
+    }
+
+    /// Token callbacks arrive unordered and unfiltered: on the same percent the subtitle never goes
+    /// back to an earlier stage and never changes for a repeat of the same stage.
+    func testSameUnitSubtitleOnlyMovesForwardByStage() {
+        let scheduler = FakeAlignmentScheduler()
+        let run = AlignmentBackgroundRun(title: "Syncing", scheduler: scheduler, holdsAssertion: false) {}
+        let task = FakeAlignmentTask()
+        scheduler.start(task)
+        run.report(.transcribing(snippet: "one", fraction: 1, etaSeconds: nil))
+        run.report(.transcribing(snippet: "two", fraction: 1, etaSeconds: 30))
+        run.report(.aligning)
+        run.report(.transcribing(snippet: "late", fraction: 1, etaSeconds: nil))
+        run.report(.transcribing(snippet: "later", fraction: 1, etaSeconds: nil))
+        XCTAssertEqual(task.reports.map(\.completed), [95, 95], "reports: \(task.subtitles)")
+        XCTAssertEqual(task.subtitles.last, AlignmentStage.aligning.displayText)
+        run.end(success: true)
+    }
+
     func testProgressCoversTheDownloadTranscriptionAndMatching() {
         func percent(_ stage: AlignmentStage) -> Int? {
             AlignmentBackgroundRun.overallFraction(of: stage).map { Int(($0 * 100).rounded()) }
@@ -192,10 +224,12 @@ final class FakeAlignmentScheduler: AlignmentContinuedScheduling {
 @MainActor
 final class FakeAlignmentTask: AlignmentContinuedTask {
     var reports: [(completed: Int64, total: Int64)] = []
+    var subtitles: [String] = []
     var finished: [Bool] = []
 
     func report(completed: Int64, of total: Int64, subtitle: String) {
         reports.append((completed, total))
+        subtitles.append(subtitle)
     }
 
     func finish(success: Bool) { finished.append(success) }
@@ -210,5 +244,74 @@ private final class FakeHandle: AlignmentContinuedTaskHandle, @unchecked Sendabl
     init(continued: Bool) { isContinuedProcessing = continued }
     func setTaskCompleted(success: Bool) { completed.append(success) }
     func report(completed: Int64, of total: Int64, subtitle: String) {}
+}
+#endif
+
+#if !targetEnvironment(macCatalyst)
+/// The system scheduler submits off the main thread, so a cancel can land
+/// before, during or after the submit. A request that reaches the system
+/// after the run ended would sit in the queue and start a task nobody ends.
+@MainActor
+final class SystemSchedulingCancelOrderTests: XCTestCase {
+    private final class Events: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [String] = []
+        func add(_ item: String) { lock.lock(); items.append(item); lock.unlock() }
+        var all: [String] { lock.lock(); defer { lock.unlock() }; return items }
+        /// Whether the last word on the request is that it is queued.
+        var leavesRequestQueued: Bool {
+            guard let last = all.last(where: { $0 == "submit" || $0 == "cancel" }) else { return false }
+            return last == "submit"
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private func scheduler(_ events: Events, submitting: @escaping @Sendable () async -> Void = {}) -> SystemAlignmentContinuedScheduling {
+        SystemAlignmentContinuedScheduling(backend: .init(
+            register: { _, _ in true },
+            submit: { _, _, _ in
+                await submitting()
+                events.add("submit")
+            },
+            cancel: { _ in events.add("cancel") }
+        ))
+    }
+
+    func testCancelRightAfterSubmitLeavesNothingQueued() async throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Continued processing needs iOS 26") }
+        let events = Events()
+        let system = scheduler(events)
+        XCTAssertTrue(system.submit(title: "Syncing", subtitle: "Preparing", onStart: { _ in }, onExpire: {}))
+        system.cancelPending()
+        await system.submissionForTesting?.value
+        XCTAssertFalse(events.leavesRequestQueued, "events: \(events.all)")
+    }
+
+    func testCancelWhileTheSubmitIsInFlightCancelsAfterIt() async throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Continued processing needs iOS 26") }
+        let events = Events()
+        let started = expectation(description: "submit in flight")
+        let (release, releaseSignal) = AsyncStream<Void>.makeStream()
+        let system = scheduler(events) {
+            started.fulfill()
+            for await _ in release { break }
+        }
+        XCTAssertTrue(system.submit(title: "Syncing", subtitle: "Preparing", onStart: { _ in }, onExpire: {}))
+        await fulfillment(of: [started], timeout: 5)
+        system.cancelPending()
+        releaseSignal.yield()
+        await system.submissionForTesting?.value
+        XCTAssertFalse(events.leavesRequestQueued, "events: \(events.all)")
+    }
+
+    func testCancelAfterTheSubmitCancelsTheRequest() async throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Continued processing needs iOS 26") }
+        let events = Events()
+        let system = scheduler(events)
+        XCTAssertTrue(system.submit(title: "Syncing", subtitle: "Preparing", onStart: { _ in }, onExpire: {}))
+        await system.submissionForTesting?.value
+        system.cancelPending()
+        XCTAssertEqual(events.all, ["submit", "cancel"])
+    }
 }
 #endif

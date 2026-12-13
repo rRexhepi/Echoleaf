@@ -216,7 +216,7 @@ struct ReaderCustomThemeSheet: View {
             }
             .accessibilityElement(children: .contain)
             ColorPicker(selection: Binding(
-                get: { style.swiftUIColor },
+                get: { Self.bookmarkPickerColor(chosen: draft.bookmarkColor, style: style) },
                 set: { draft.bookmarkColor = ReaderCustomTheme.rgb($0) }
             ), supportsOpacity: false) {
                 HStack {
@@ -280,6 +280,13 @@ struct ReaderCustomThemeSheet: View {
         .accessibilityLabel("\(finish.title) finish")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("reader.custom.bookmark.finish.\(finish.rawValue)")
+    }
+
+    /// What the Custom picker shows: the color chosen, not the one drawn after
+    /// the 3:1 adjustment, so a drag does not snap and the notice below stays.
+    /// Until one is chosen it shows the color the bookmark is drawn in.
+    static func bookmarkPickerColor(chosen: UInt32?, style: ReaderBookmarkStyle) -> Color {
+        chosen.map(ReaderCustomTheme.color) ?? style.swiftUIColor
     }
 
     private var isCustomBookmarkColor: Bool {
