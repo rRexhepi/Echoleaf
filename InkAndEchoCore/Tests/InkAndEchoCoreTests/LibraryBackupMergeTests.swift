@@ -372,6 +372,20 @@ struct LibraryBackupMergeTests {
         #expect(defaults.string(forKey: ReaderSettingsMigration.themeKey) == inUse)
     }
 
+    /// The single exception pins the reader theme only: the old text size
+    /// step is not this restore's to migrate.
+    @Test func restoringTheAppearanceLeavesTheReaderSizeAlone() throws {
+        let (defaults, name) = freshDefaults()
+        defer { UserDefaults().removePersistentDomain(forName: name) }
+        defaults.set(3, forKey: ReaderSettingsMigration.legacySizeStepKey)
+        LibraryBackupSettings.apply(
+            LibraryBackupSettingsFile(values: ["appearance.mode": .string("dark")]),
+            to: defaults, canApplyCustomColors: anyCustomColors
+        )
+        #expect(defaults.object(forKey: ReaderSettingsMigration.sizeKey) == nil)
+        #expect(defaults.string(forKey: ReaderSettingsMigration.themeKey) != nil)
+    }
+
     @Test func aBackupThatCarriesTheReaderThemeStillSetsIt() throws {
         let (defaults, name) = freshDefaults()
         defer { UserDefaults().removePersistentDomain(forName: name) }
