@@ -385,6 +385,27 @@ Future<Map<String, Object?>?> _readSyncAudioJson(String path) =>
           : null;
     });
 
+Future<bool> _matchesRecordingInIsolate(
+  String audioPath, {
+  required String expectedSha256,
+  required double backupDurationSeconds,
+  List<String>? partsSha256,
+  double? attachedDurationSeconds,
+}) => Isolate.run(() async {
+  try {
+    await AlignmentService.verifyRecordingDigest(
+      File(audioPath),
+      expectedSha256: expectedSha256,
+      backupDurationSeconds: backupDurationSeconds,
+      partsSha256: partsSha256,
+      attachedDurationSeconds: attachedDurationSeconds,
+    );
+    return true;
+  } catch (_) {
+    return false;
+  }
+});
+
 Future<({String sha256, List<String>? parts})?> _readSyncAudioInIsolate(
   String path,
 ) => Isolate.run(() async {
@@ -1682,20 +1703,56 @@ extension LibraryStoreBackup on LibraryStore {
         );
       }
     }
-    // Place: P0 to P3.
+    // Place: P0 to P3. When this book already had local audio, hold any
+    // incoming audioSeconds until the local file verifies as the same
+    // recording (otherwise leave the audio position dropped).
+    final localBeforePlace = latestBook(local);
+    final existingAudioPath = installedAudio
+        ? null
+        : localBeforePlace.audioPath;
+    final hasExistingAudio =
+        existingAudioPath != null && await File(existingAudioPath).exists();
+    final verifyRecording =
+        hasExistingAudio && (entry.hasSync || entry.audio != null);
     final decision = decidePlace(
       sameWordList: sameWordList,
       incoming: state.place,
-      local: latestBook(local),
+      local: localBeforePlace,
       choice: choice,
       newerWins: importedHere,
     );
+    ({double seconds, int progressEpoch})? heldAudio;
     if (decision.writes) {
-      await _commitLibraryBackupPlace(
-        latestBook(local),
+      heldAudio = await _commitLibraryBackupPlace(
+        localBeforePlace,
         decision,
         backupDurationSeconds: entry.audio?.durationSeconds,
+        holdAudioSeconds: verifyRecording,
       );
+    }
+    Future<void> verifyEntryAudioAndRestore() async {
+      final held = heldAudio;
+      final recording = entry.audio;
+      if (held == null || recording == null || existingAudioPath == null) {
+        return;
+      }
+      final current = latestBook(local);
+      if (current.audioPath != existingAudioPath) return;
+      final matches = await _matchesRecordingInIsolate(
+        existingAudioPath,
+        expectedSha256: recording.sha256,
+        backupDurationSeconds: recording.durationSeconds,
+        partsSha256: recording.partsSha256,
+        attachedDurationSeconds: await _probeDurationSeconds(current),
+      );
+      if (matches) {
+        await _restoreVerifiedAudioSeconds(
+          latestBook(local),
+          held.seconds,
+          expectedProgressEpoch: held.progressEpoch,
+          expectedAudioPath: existingAudioPath,
+        );
+      }
     }
     // Cover: fill in when the matched local book has none (never replaces one).
     final coverName = entry.coverPath;
@@ -1712,7 +1769,10 @@ extension LibraryStoreBackup on LibraryStore {
       }
     }
     // Sync data: S1 to S3, only for the same text (P0).
-    if (!entry.hasSync) return;
+    if (!entry.hasSync) {
+      await verifyEntryAudioAndRestore();
+      return;
+    }
     if (!sameWordList) {
       report.notes.add(
         BackupSkip(local.title, 'its read-along data was left out because the book text differs'),
@@ -1737,6 +1797,7 @@ extension LibraryStoreBackup on LibraryStore {
       report.notes.add(
         BackupSkip(local.title, 'its read-along data is missing from the backup'),
       );
+      await verifyEntryAudioAndRestore();
       return;
     }
     final syncAudio = await _readSyncAudioInIsolate(sync.path);
@@ -1750,9 +1811,10 @@ extension LibraryStoreBackup on LibraryStore {
       report.notes.add(
         BackupSkip(local.title, 'its read-along data does not match its audio'),
       );
+      await verifyEntryAudioAndRestore();
       return;
     }
-    await _restoreBackupSync(
+    final audioVerified = await _restoreBackupSync(
       latestBook(local),
       sync,
       title: entry.title,
@@ -1763,9 +1825,17 @@ extension LibraryStoreBackup on LibraryStore {
       report: report,
       installedAudio: installedAudio,
     );
+    if (audioVerified && heldAudio != null && existingAudioPath != null) {
+      await _restoreVerifiedAudioSeconds(
+        latestBook(local),
+        heldAudio.seconds,
+        expectedProgressEpoch: heldAudio.progressEpoch,
+        expectedAudioPath: existingAudioPath,
+      );
+    }
   }
 
-  Future<void> _restoreBackupSync(
+  Future<bool> _restoreBackupSync(
     StoredBook book,
     File sync, {
     required String title,
@@ -1803,15 +1873,15 @@ extension LibraryStoreBackup on LibraryStore {
     final audioPath = book.audioPath;
     if (audioPath == null || !await File(audioPath).exists()) {
       await wait(null);
-      return;
+      return false;
     }
     if (isAudioBusy(book.id)) {
       report?.notes.add(
         BackupSkip(title, 'its read-along data was not restored while it syncs'),
       );
-      return;
+      return false;
     }
-    await _withAudioOperation(book, (current) async {
+    return await _withAudioOperation(book, (current) async {
       final result = await _applyLibrarySync(current, sync);
       switch (result.kind) {
         case LibrarySyncRestoreKind.applied:
@@ -1825,6 +1895,7 @@ extension LibraryStoreBackup on LibraryStore {
           await settled();
           report?.notes.add(BackupSkip(title, result.message ?? ''));
       }
+      return result.audioVerified;
     });
   }
 
@@ -1864,10 +1935,14 @@ extension LibraryStoreBackup on LibraryStore {
   /// P1, P2 "use the backup's", and newer-wins on an imported book: the place
   /// is stored with the backup's own `updatedAt`, not now, converted as
   /// `SyncBackupPlace` does, replacing or dropping the saved audio position.
-  Future<void> _commitLibraryBackupPlace(
+  /// When [holdAudioSeconds] is true, any resolved audio position is withheld
+  /// (saved as null) and returned for the caller to restore once the local
+  /// recording is verified.
+  Future<({double seconds, int progressEpoch})?> _commitLibraryBackupPlace(
     StoredBook book,
     PlaceDecision decision, {
     double? backupDurationSeconds,
+    bool holdAudioSeconds = false,
   }) async {
     final progress = decision.progress!;
     final attachedDurationSeconds = progress.audioSeconds == null
@@ -1886,31 +1961,67 @@ extension LibraryStoreBackup on LibraryStore {
       attachedDurationSeconds: attachedDurationSeconds,
       backupDurationSeconds: backupDurationSeconds,
     );
-    if (resolved == null) return;
+    if (resolved == null) return null;
+    final storedAudioSeconds = holdAudioSeconds ? null : resolved.audioSeconds;
     var wrote = false;
     var audioChanged = false;
     await _updateBook(
       book,
       (latest) {
         wrote = true;
-        audioChanged = latest.currentAudioSeconds != resolved.audioSeconds;
+        audioChanged = latest.currentAudioSeconds != storedAudioSeconds;
         return latest.copyWith(
           currentSegmentIndex: resolved.segmentIndex,
           currentPageInChapter: 0,
           currentWordIndex: resolved.wordInSegment,
           currentGlobalWordIndex: resolved.word,
           totalWordCount: resolved.totalWords,
-          currentAudioSeconds: resolved.audioSeconds,
-          clearCurrentAudioSeconds: resolved.audioSeconds == null,
+          currentAudioSeconds: storedAudioSeconds,
+          clearCurrentAudioSeconds: storedAudioSeconds == null,
           progressUpdatedAt: truncateToUtcMillis(progress.updatedAt),
         );
       },
       onCommitted: () {
         if (!wrote) return;
         _bumpProgressEpoch(book.id);
-        if (resolved.audioSeconds != null || audioChanged) {
+        if (storedAudioSeconds != null || audioChanged) {
           _bumpAudioProgressEpoch(book.id);
         }
+      },
+    );
+    if (!wrote || !holdAudioSeconds || resolved.audioSeconds == null) {
+      return null;
+    }
+    return (
+      seconds: resolved.audioSeconds!,
+      progressEpoch: progressEpochFor(book.id),
+    );
+  }
+
+  /// Restores a held backup audio position once the local audio file has been
+  /// verified as the same recording, unless the book's place or audio moved on.
+  Future<void> _restoreVerifiedAudioSeconds(
+    StoredBook book,
+    double seconds, {
+    required int expectedProgressEpoch,
+    required String expectedAudioPath,
+  }) async {
+    var wrote = false;
+    await _updateBook(
+      book,
+      (latest) {
+        if (latest.currentAudioSeconds != null ||
+            latest.audioPath != expectedAudioPath ||
+            progressEpochFor(latest.id) != expectedProgressEpoch) {
+          return latest;
+        }
+        wrote = true;
+        return latest.copyWith(currentAudioSeconds: seconds);
+      },
+      skipSaveIfIdentical: true,
+      onCommitted: () {
+        if (!wrote) return;
+        _bumpAudioProgressEpoch(book.id);
       },
     );
   }

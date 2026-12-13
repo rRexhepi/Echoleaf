@@ -449,4 +449,144 @@ void main() {
     expect(store.bookById(book.id)!.currentGlobalWordIndex, 8);
     expect(store.bookById(book.id)!.currentAudioSeconds, isNull);
   });
+
+  test('restore onto local recording B drops backup audioSeconds from recording A when sync rejects A', () async {
+    final epub = writeEpub('rec_mismatch_sync');
+    final audioA = writeAudio('rec_a_sync');
+    // Different audio bytes (2s wav) -> different sha256 (recording B).
+    final audioB = File('${temp.path}/rec_b_sync.wav')
+      ..writeAsBytesSync(_wav(2));
+
+    final src = fresh('src_rec_sync');
+    await src.load();
+    var srcBook = (await src.importBook(epub, originalFileName: 'book.epub'))!;
+    srcBook = await src.attachAudio(srcBook, audioA, originalFileName: 'a.wav');
+    final syncFile = File('${temp.path}/rec_a.inkecho-sync.json');
+    await _syncFor(srcBook, audioA).writeToFile(syncFile);
+    await src.importSyncBackup(srcBook, syncFile);
+    await src.updateProgress(
+      src.bookById(srcBook.id)!,
+      segmentIndex: 0,
+      pageInChapter: 1,
+      wordIndex: 8,
+      globalWordIndex: 8,
+      audioSeconds: 0.65,
+      now: DateTime.utc(2026, 12, 11),
+    );
+    final backup = File('${temp.path}/rec_a_sync.echoleaf-backup');
+    await src.writeLibraryBackup(backup, withFiles: false, appVersion: '0.9.0');
+
+    // Device B has the same ebook with recording B and an earlier place.
+    final dst = fresh('dst_rec_sync');
+    await dst.load();
+    var local = (await dst.importBook(epub, originalFileName: 'book.epub'))!;
+    local = await dst.attachAudio(local, audioB, originalFileName: 'b.wav');
+    await dst.updateProgress(
+      local,
+      segmentIndex: 0,
+      pageInChapter: 1,
+      wordIndex: 2,
+      globalWordIndex: 2,
+      audioSeconds: 0.25,
+      now: DateTime.utc(2026, 12, 10),
+    );
+
+    final report = await dst.restoreLibraryBackup(
+      await dst.previewLibraryRestore(backup),
+      placesChoice: PlacesChoice.useBackup,
+    );
+    expect(report.waitingForAudio, 1);
+    final after = dst.bookById(local.id)!;
+    expect(after.currentGlobalWordIndex, 8);
+    expect(after.currentAudioSeconds, isNull);
+
+    // Matching recording A with sync verifies and adopts 0.65.
+    final dstA = fresh('dst_rec_sync_match');
+    await dstA.load();
+    var localA = (await dstA.importBook(epub, originalFileName: 'book.epub'))!;
+    localA = await dstA.attachAudio(localA, audioA, originalFileName: 'a.wav');
+    await dstA.updateProgress(
+      localA,
+      segmentIndex: 0,
+      pageInChapter: 1,
+      wordIndex: 2,
+      globalWordIndex: 2,
+      audioSeconds: 0.25,
+      now: DateTime.utc(2026, 12, 10),
+    );
+    final reportA = await dstA.restoreLibraryBackup(
+      await dstA.previewLibraryRestore(backup),
+      placesChoice: PlacesChoice.useBackup,
+    );
+    expect(reportA.waitingForAudio, 0);
+    expect(dstA.bookById(localA.id)!.alignmentPath, isNotNull);
+    expect(dstA.bookById(localA.id)!.currentGlobalWordIndex, 8);
+    expect(dstA.bookById(localA.id)!.currentAudioSeconds, closeTo(0.65, 0.001));
+  });
+
+  test('restore onto local recording B drops backup audioSeconds from recording A even without sync, and accepts matching recording A', () async {
+    final epub = writeEpub('rec_mismatch_nosync');
+    final audioA = writeAudio('rec_a_nosync');
+    final audioB = File('${temp.path}/rec_b_nosync.wav')
+      ..writeAsBytesSync(_wav(2));
+
+    // Source library has recording A with NO sync (hasSync: false), audioSeconds: 0.65.
+    final src = fresh('src_rec_nosync');
+    await src.load();
+    var srcBook = (await src.importBook(epub, originalFileName: 'book.epub'))!;
+    srcBook = await src.attachAudio(srcBook, audioA, originalFileName: 'a.wav');
+    await src.updateProgress(
+      srcBook,
+      segmentIndex: 0,
+      pageInChapter: 1,
+      wordIndex: 8,
+      globalWordIndex: 8,
+      audioSeconds: 0.65,
+      now: DateTime.utc(2026, 12, 11),
+    );
+    final backup = File('${temp.path}/rec_a_nosync.echoleaf-backup');
+    await src.writeLibraryBackup(backup, withFiles: false, appVersion: '0.9.0');
+
+    // Device B has recording B -> audioSeconds must be dropped.
+    final dstB = fresh('dst_rec_b_nosync');
+    await dstB.load();
+    var localB = (await dstB.importBook(epub, originalFileName: 'book.epub'))!;
+    localB = await dstB.attachAudio(localB, audioB, originalFileName: 'b.wav');
+    await dstB.updateProgress(
+      localB,
+      segmentIndex: 0,
+      pageInChapter: 1,
+      wordIndex: 2,
+      globalWordIndex: 2,
+      audioSeconds: 0.25,
+      now: DateTime.utc(2026, 12, 10),
+    );
+    await dstB.restoreLibraryBackup(
+      await dstB.previewLibraryRestore(backup),
+      placesChoice: PlacesChoice.useBackup,
+    );
+    expect(dstB.bookById(localB.id)!.currentGlobalWordIndex, 8);
+    expect(dstB.bookById(localB.id)!.currentAudioSeconds, isNull);
+
+    // Device A2 has the matching recording A -> audioSeconds IS adopted.
+    final dstA = fresh('dst_rec_a_nosync');
+    await dstA.load();
+    var localA = (await dstA.importBook(epub, originalFileName: 'book.epub'))!;
+    localA = await dstA.attachAudio(localA, audioA, originalFileName: 'a.wav');
+    await dstA.updateProgress(
+      localA,
+      segmentIndex: 0,
+      pageInChapter: 1,
+      wordIndex: 2,
+      globalWordIndex: 2,
+      audioSeconds: 0.25,
+      now: DateTime.utc(2026, 12, 10),
+    );
+    await dstA.restoreLibraryBackup(
+      await dstA.previewLibraryRestore(backup),
+      placesChoice: PlacesChoice.useBackup,
+    );
+    expect(dstA.bookById(localA.id)!.currentGlobalWordIndex, 8);
+    expect(dstA.bookById(localA.id)!.currentAudioSeconds, closeTo(0.65, 0.001));
+  });
 }
