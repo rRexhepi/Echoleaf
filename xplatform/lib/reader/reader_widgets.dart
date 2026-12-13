@@ -3958,8 +3958,21 @@ bool _isPointInSelection(EditableTextState? editable, Offset globalPosition) {
   final renderEditable = editable.renderEditable;
   if (!renderEditable.attached || !renderEditable.hasSize) return false;
   final localPos = renderEditable.globalToLocal(globalPosition);
-  for (final box in renderEditable.getBoxesForSelection(selection)) {
-    if (box.toRect().contains(localPos)) return true;
+  final boxes = renderEditable.getBoxesForSelection(selection);
+  for (final box in boxes) {
+    // A box covers its glyphs only: reach down to the next line's top, so the
+    // gap a drop cap or a taller run leaves between two selected lines still
+    // counts as the selection.
+    final rect = box.toRect();
+    double? nextTop;
+    for (final other in boxes) {
+      if (other.top >= rect.bottom && (nextTop == null || other.top < nextTop)) {
+        nextTop = other.top;
+      }
+    }
+    final bottom = nextTop ?? rect.bottom;
+    final reach = Rect.fromLTRB(rect.left, rect.top, rect.right, bottom);
+    if (reach.contains(localPos)) return true;
   }
   return false;
 }
