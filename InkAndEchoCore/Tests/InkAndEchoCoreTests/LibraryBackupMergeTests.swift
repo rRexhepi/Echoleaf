@@ -411,6 +411,24 @@ struct LibraryBackupMergeTests {
         #expect(defaults.object(forKey: ReaderSettingsMigration.themeKey) == nil)
     }
 
+    /// A reader theme kept for a newer build survives a later restore that
+    /// pins the theme in use (section 6).
+    @Test func pinningTheReaderThemeKeepsAnEarlierKeptReaderTheme() throws {
+        let (defaults, name) = freshDefaults()
+        defer { UserDefaults().removePersistentDomain(forName: name) }
+        for values: [String: JSONValue] in [["reader.theme": .string("aurora")], ["appearance.mode": .string("dark")]] {
+            LibraryBackupSettings.apply(LibraryBackupSettingsFile(values: values),
+                                        to: defaults, canApplyCustomColors: anyCustomColors)
+        }
+        #expect(defaults.object(forKey: ReaderSettingsMigration.themeKey) != nil)
+        #expect(LibraryBackupSettings.export(from: defaults, canApplyCustomColors: anyCustomColors)
+            .values["reader.theme"] == .string("aurora"))
+        // ...and the device's own value once the user changes it.
+        defaults.set("sepia", forKey: ReaderSettingsMigration.themeKey)
+        #expect(LibraryBackupSettings.export(from: defaults, canApplyCustomColors: anyCustomColors)
+            .values["reader.theme"] == .string("sepia"))
+    }
+
     /// The player runs 0.5 to 2: a rate outside that is kept, not applied.
     @Test func aPlaybackRateThePlayerCannotRunIsKeptNotApplied() throws {
         let (defaults, name) = freshDefaults()

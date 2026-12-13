@@ -191,6 +191,9 @@ public enum LibraryBackupSettings {
            defaults.object(forKey: ReaderSettingsMigration.themeKey) == nil,
            file.values["reader.theme"].flatMap({ table["reader.theme"]?.write($0) }) == nil {
             ReaderSettingsMigration.migrateTheme(in: defaults)
+            // The pin is not the user's change: an earlier restore's kept reader theme stays kept.
+            kept.values["reader.theme"]?.deviceValueAtRestore =
+                defaults.string(forKey: ReaderSettingsMigration.themeKey).map(JSONValue.string)
         }
         for (key, value) in file.values {
             if let mapping = table[key], let raw = mapping.write(value) {
