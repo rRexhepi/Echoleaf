@@ -281,6 +281,35 @@ void main() {
       throwsA(isA<BackupArchiveRefused>()),
     );
   });
+
+  // Dart reads a uint64 with bit 63 set as a negative int.
+  for (final (field, at) in [
+    ('uncompressed size', 0),
+    ('compressed size', 8),
+    ('local header offset', 16),
+  ]) {
+    test('a zip64 $field with bit 63 set refuses the archive at open', () async {
+      final zip = File('${temp.path}/zip64_negative.zip');
+      final writer = await BackupZipWriter.create(zip, forceZip64: true);
+      await writer.addBytes('files/a/book.epub', List<int>.filled(32, 1), deflate: false);
+      await writer.finish();
+      final bytes = Uint8List.fromList(zip.readAsBytesSync());
+      final data = ByteData.sublistView(bytes);
+      var cd = 0;
+      while (data.getUint32(cd, Endian.little) != 0x02014b50) {
+        cd++;
+      }
+      // forceZip64 writes one extra field: uncompressed, compressed, offset.
+      final extra = cd + 46 + data.getUint16(cd + 28, Endian.little);
+      expect(data.getUint16(extra, Endian.little), 0x0001);
+      data.setUint64(extra + 4 + at, 0x8000000000000000, Endian.little);
+      zip.writeAsBytesSync(bytes);
+      await expectLater(
+        BackupZipReader.open(zip),
+        throwsA(isA<BackupArchiveRefused>()),
+      );
+    });
+  }
 }
 
 Future<Object?> _copyInWorker(
