@@ -1623,12 +1623,13 @@ extension LibraryStoreBackup on LibraryStore {
     final current = latestBook(book);
     if (await _hasUsableCover(current)) return;
     try {
+      // A waiting entry's cover is a file on disk: sized before it is read.
+      if (await source.length() > BackupFormat.maxCoverBytes) return;
       final bytes = await source.readAsBytes();
-      if (bytes.length > BackupFormat.maxCoverBytes ||
-          sniffCoverFormat(bytes) == null) {
-        return;
-      }
-      final dir = await storage.bookDir(current.id);
+      if (sniffCoverFormat(bytes) == null) return;
+      // No lease on the book here: never recreate a folder just deleted.
+      final dir = await storage.existingBookDir(current.id);
+      if (dir == null) return;
       final incoming = File('${dir.path}/cover.incoming');
       try {
         await incoming.writeAsBytes(bytes, flush: true);

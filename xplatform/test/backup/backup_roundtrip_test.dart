@@ -1330,6 +1330,66 @@ void main() {
       }
     });
   }
+
+  // D3: the cover of a waiting entry, read while the book is deleted or when
+  // it is too large.
+  for (final oversized in [false, true]) {
+    test('a waiting cover ${oversized ? 'over the limit is never read' : 'does not recreate a deleted book folder'}', () async {
+      final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+      stores.add(a.store);
+      final source = a.store.books.single;
+      final b = fresh('b');
+      await b.load();
+      final pending = PendingBackupStore(Directory('${temp.path}/b/PendingBackup'));
+      await pending.put(
+        entry: PendingBackupEntry(
+          receivedAt: DateTime.utc(2026, 12, 1),
+          backupCreatedAt: DateTime.utc(2026, 12, 1),
+          stage: PendingStage.waitingForEbook,
+          title: source.title,
+          fingerprint: BackupFingerprint(
+            wordListSha256: bookWordListSha256(source.segments),
+          ),
+          placesChoice: PlacesChoice.keepMine,
+        ),
+        state: const BackupBookState(annotations: SharedAnnotationList([])),
+      );
+      final png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+      final folder = (await pending.list()).single.folder;
+      final cover = File('${folder.path}/cover.png')..writeAsBytesSync(png);
+      if (oversized) {
+        cover.openSync(mode: FileMode.append)
+          ..truncateSync(BackupFormat.maxCoverBytes + 1)
+          ..closeSync();
+      }
+      var reads = 0;
+      String? deletedId;
+      final imported = await IOOverrides.runZoned(
+        () => b.importBook(a.epub, originalFileName: 'round.epub'),
+        createFile: (path) {
+          final real = Zone.root.run(() => File(path));
+          if (!path.endsWith('${Platform.pathSeparator}cover.png') &&
+              !path.endsWith('/cover.png')) {
+            return real;
+          }
+          return _HookedFile(real, () async {
+            reads++;
+            if (oversized) return;
+            deletedId = b.books.single.id;
+            await b.delete(b.books.single);
+          });
+        },
+      );
+      expect(imported, isNotNull);
+      if (oversized) {
+        expect(reads, 0);
+        expect(b.books.single.coverPath, isNull);
+      } else {
+        expect(reads, 1);
+        expect(Directory('${temp.path}/b/Books/$deletedId').existsSync(), isFalse);
+      }
+    });
+  }
 }
 
 class _ControlledAlignmentService extends AlignmentService {
@@ -1365,4 +1425,33 @@ class _ControlledAlignmentService extends AlignmentService {
     );
     onAlignmentCommitted?.call();
   }
+}
+
+class _HookedFile implements File {
+  _HookedFile(this.inner, this.onRead);
+
+  final File inner;
+  final Future<void> Function() onRead;
+
+  @override
+  String get path => inner.path;
+
+  @override
+  Uri get uri => inner.uri;
+
+  @override
+  Future<bool> exists() => inner.exists();
+
+  @override
+  Future<int> length() => inner.length();
+
+  @override
+  Future<Uint8List> readAsBytes() async {
+    final bytes = await inner.readAsBytes();
+    await onRead();
+    return bytes;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
