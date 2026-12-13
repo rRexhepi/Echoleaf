@@ -779,6 +779,9 @@ void main() {
 
       // Gate disk saves so the chapter jump & dispose saves stay in flight.
       final gate = Completer<void>();
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete();
+      });
       delayedStorage.saveGate = gate;
 
       await pickReaderChapter(tester, 2); // Chapter 3
@@ -808,14 +811,9 @@ void main() {
       );
 
       gate.complete();
-      for (var i = 0; i < 16 && response == null; i++) {
-        await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-      }
+      final exitResponse = await _awaitWithRealIO(tester, exitFuture);
       expect(response, ui.AppExitResponse.exit);
-      expect(await exitFuture, ui.AppExitResponse.exit);
+      expect(exitResponse, ui.AppExitResponse.exit);
 
       final onDisk = await tester.runAsync(
         () => LibraryStorage(root: seeded.root).find('book-a'),
@@ -861,6 +859,9 @@ void main() {
 
       // Gate saves before jumping to Chapter 3 and closing ReaderScreen.
       final gate = Completer<void>();
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete();
+      });
       delayedStorage.saveGate = gate;
 
       await pickReaderChapter(tester, 2);
