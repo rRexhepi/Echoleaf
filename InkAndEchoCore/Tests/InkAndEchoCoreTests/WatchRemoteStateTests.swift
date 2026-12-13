@@ -40,6 +40,27 @@ struct WatchRemoteStateTests {
         }
     }
 
+    @Test func stalledActivationStopsLoadingAndAllowsALateRefresh() {
+        let start = ContinuousClock.now
+        var state = WatchRequestState(now: start)
+        let deadline = start + WatchRequestState.Kind.refresh.timeout
+        #expect(state.shouldWaitForActivation(isInactive: false, now: start))
+        #expect(!state.shouldWaitForActivation(isInactive: true, now: start))
+        #expect(state.shouldWaitForActivation(isInactive: false, now: deadline - .milliseconds(1)))
+        if !state.shouldWaitForActivation(isInactive: false, now: deadline) {
+            _ = state.loseReachability()
+        }
+        #expect(state.status == .disconnected)
+        #expect(!state.canSendCommand)
+
+        let refresh = UUID()
+        let started = state.begin(.refresh, id: refresh)
+        #expect(started)
+        #expect(state.complete(refresh, result: .received) == .refresh)
+        #expect(state.status == .connected)
+        #expect(state.canSendCommand)
+    }
+
     @Test func staleRefreshKeepsTheSnapshotUntilAnotherMiss() {
         var state = connectedState()
         let first = UUID()

@@ -176,8 +176,17 @@ public struct WatchRequestState: Sendable {
     public private(set) var activeID: UUID?
     private var activeKind: Kind?
     private var missedRefreshes = 0
+    private let activationDeadline: ContinuousClock.Instant
 
-    public init() {}
+    public init(now: ContinuousClock.Instant = .now) {
+        activationDeadline = now + Kind.refresh.timeout
+    }
+
+    /// Until WCSession activates there is no request to time out. Use the same
+    /// time limit as a refresh, then show the phone as offline while polls continue.
+    public func shouldWaitForActivation(isInactive: Bool, now: ContinuousClock.Instant = .now) -> Bool {
+        !isInactive && status == .connecting && now < activationDeadline
+    }
 
     public var canSendCommand: Bool { status == .connected && activeKind != .command }
 
