@@ -34,6 +34,7 @@ final class PhoneWatchTransfers {
     @ObservationIgnored private var pendingCancels: [UUID: WatchOfflineEvent]
 
     private(set) var snapshots: [WatchTransferSnapshot] = []
+    private(set) var pendingRemovals: [WatchDownloadMetadata] = []
     private(set) var failureMessage: String?
     var presentedBook: WatchBookSummary?
 
@@ -119,6 +120,17 @@ final class PhoneWatchTransfers {
 
     func cancel(_ snapshot: WatchTransferSnapshot) {
         _ = cancel(bookID: snapshot.book.id, transferID: snapshot.id, digest: snapshot.audio?.sourceDigest)
+    }
+
+    func setRemovalPending(_ pending: Bool, for copy: WatchDownloadMetadata) {
+        do {
+            guard try ledger?.setRemovalPending(pending, for: copy) == true else { return }
+            failureMessage = nil
+            reloadSnapshots()
+            if pending { Self.enqueue(.checkRemovals) }
+        } catch {
+            failureMessage = "Echoleaf couldn’t save the change on iPhone. Try again."
+        }
     }
 
     private func send(bookID: UUID, transferID: UUID) -> WatchOfflineFailure? {
@@ -305,7 +317,7 @@ final class PhoneWatchTransfers {
         if current.phase != .preparing {
             pendingCancels[transferID] = event
             persistCancels()
-            flushCancellations()
+            flushPendingRequests()
         }
         #endif
         removeOutgoingIfUnused(transferID)
@@ -358,7 +370,7 @@ final class PhoneWatchTransfers {
         let transferring = snapshots.filter { $0.phase == .transferring }.map(\.id)
         removeOrphanDirectories(keeping: Set(outstanding.keys).union(preparations.keys).union(transferring))
         persistCancels()
-        flushCancellations()
+        flushPendingRequests()
         cancelQueuedCheckpointsWithoutInstalledCopy()
         if !transferring.isEmpty || !outstanding.isEmpty { startMonitoring() }
         #endif
@@ -395,19 +407,31 @@ final class PhoneWatchTransfers {
             } catch {
                 failureMessage = message(for: error)
             }
-        case .removed(_, let transferID):
-            do {
-                guard try ledger?.apply(event) == true else { return }
+        case .removed:
+            _ = receiveRemoval(event)
+        case .cancel(let bookID, let transferID, let digest):
+            _ = cancel(bookID: bookID, transferID: transferID, digest: digest)
+        case .checkRemovals, .checkpoint, .acknowledgement:
+            break
+        }
+    }
+
+    // An interactive receipt and a background delivery can arrive in either order.
+    // Acknowledge duplicates, but leave a failed write in the watch outbox.
+    func receiveRemoval(_ event: WatchOfflineEvent) -> UUID? {
+        guard case .removed(let audio, let transferID, _) = event else { return nil }
+        do {
+            guard let changed = try ledger?.apply(event) else { return nil }
+            if changed {
+                if presentedBook?.id == audio.bookID { failureMessage = nil }
                 reloadSnapshots()
                 cancelQueuedCheckpointsWithoutInstalledCopy()
                 removeOutgoingIfUnused(transferID)
-            } catch {
-                failureMessage = message(for: error)
             }
-        case .cancel(let bookID, let transferID, let digest):
-            _ = cancel(bookID: bookID, transferID: transferID, digest: digest)
-        case .checkpoint, .acknowledgement:
-            break
+            return transferID
+        } catch {
+            failureMessage = message(for: error)
+            return nil
         }
     }
 
@@ -418,8 +442,9 @@ final class PhoneWatchTransfers {
         }
     }
 
-    func flushCancellations() {
+    func flushPendingRequests() {
         for event in pendingCancels.values { Self.enqueue(event) }
+        if !pendingRemovals.isEmpty { Self.enqueue(.checkRemovals) }
     }
 
     static func enqueue(_ event: WatchOfflineEvent) {
@@ -543,7 +568,10 @@ final class PhoneWatchTransfers {
         }
     }
 
-    private func reloadSnapshots() { snapshots = ledger?.snapshots ?? [] }
+    private func reloadSnapshots() {
+        snapshots = ledger?.snapshots ?? []
+        pendingRemovals = ledger?.pendingRemovals ?? []
+    }
 
     private func transferDirectory(_ id: UUID) -> URL { outgoing.appendingPathComponent(id.uuidString, isDirectory: true) }
 

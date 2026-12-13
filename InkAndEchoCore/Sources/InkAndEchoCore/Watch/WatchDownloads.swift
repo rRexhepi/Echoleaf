@@ -20,6 +20,7 @@ final class WatchDownloads {
         var generations: [UUID: UInt64] = [:]
         var removedThrough: [UUID: UInt64] = [:]
         var pendingRemovals: [WatchDownloadMetadata]?
+        var absentRemovals: [UUID: WatchDownloadMetadata]?
     }
 
     struct Incoming: Sendable {
@@ -61,7 +62,7 @@ final class WatchDownloads {
     @ObservationIgnored private var stagingProgress: Progress?
     @ObservationIgnored var eventsReady: (() -> Void)?
     @ObservationIgnored var didInstall: ((WatchInstalledDownload) -> Void)?
-    @ObservationIgnored var willRemove: ((WatchInstalledDownload) -> Void)?
+    @ObservationIgnored var willRemove: ((WatchInstalledDownload) -> Bool)?
     @ObservationIgnored var didFinishInboxWork: (() -> Void)?
 
     init(root: URL = WatchDownloads.defaultRoot) {
@@ -107,7 +108,16 @@ final class WatchDownloads {
     }
 
     var hasInboxWork: Bool { storageReady && (activeInstall != nil || !incoming.isEmpty) }
-    var deferredEvents: [WatchOfflineEvent] { receiver.events }
+    // Keep one durable copy of progress in the listening ledger. Attach it
+    // to receipts at send time, including those queued before an upgrade.
+    var deferredEvents: [WatchOfflineEvent] {
+        receiver.events.compactMap { event in
+            guard case .removed(let audio, let id, _) = event else { return event }
+            // A ledger that failed to open cannot prove there's no checkpoint.
+            guard let listening else { return nil }
+            return .removed(audio: audio, transferID: id, finalPosition: listening.pendingPosition(for: audio))
+        }
+    }
     var pendingPositions: [WatchListeningPosition] { listening?.pendingPositions ?? [] }
 
     func position(for audio: WatchAudioIdentity) -> TimeInterval {
@@ -117,7 +127,7 @@ final class WatchDownloads {
     func record(
         _ audio: WatchAudioIdentity, sessionID: UUID, startedAt: Date, listenedAt: Date, seconds: TimeInterval
     ) -> Bool {
-        guard storageReady else { return false }
+        guard storageReady, listening != nil else { return false }
         do {
             try listening?.recordLocal(
                 audio: audio, sessionID: sessionID, sessionStartedAt: startedAt, listenedAt: listenedAt, seconds: seconds
@@ -206,7 +216,12 @@ final class WatchDownloads {
 
     func confirmDelivery(_ event: WatchOfflineEvent) {
         var next = receiver
-        next.events.removeAll { $0 == event }
+        // The position may already have been acknowledged on the other route.
+        if case .removed(let audio, let id, _) = event {
+            next.events.removeAll { $0 == .removed(audio: audio, transferID: id) }
+        } else {
+            next.events.removeAll { $0 == event }
+        }
         if next.events.count != receiver.events.count { try? save(next) }
     }
 
@@ -248,9 +263,48 @@ final class WatchDownloads {
         }
     }
 
+    func removeFromPhone(_ target: WatchDownloadMetadata) {
+        guard storageReady, target.audio.isValid, target.generation > 0 else { return }
+        if let download = books.first(where: { $0.manifest.metadata == target }) {
+            remove(download)
+            return
+        }
+        // A reset can erase even the install receipt. Distinguish absence
+        // from an unreadable or just committed directory awaiting recovery.
+        let id = target.transferID
+        guard !receiver.events.contains(.removed(audio: target.audio, transferID: id)) else { return }
+        guard receiver.receipts[id]?.matches(target) != false else { return }
+        if let prior = receiver.absentRemovals?[id], prior != target { return }
+        if let snapshot = transferLedger.snapshot(for: target.audio.bookID), snapshot.id == id,
+           snapshot.generation != target.generation || (snapshot.audio != nil && snapshot.audio != target.audio) {
+            return
+        }
+        do {
+            let entries = try FileManager.default.contentsOfDirectory(at: installedRoot, includingPropertiesForKeys: nil)
+            guard !entries.contains(where: { UUID(uuidString: $0.lastPathComponent) == id }) else { return }
+            var next = receiver
+            // Do not advance the generation floor for an unseen transfer.
+            // Check this exact tombstone both before staging and before commit.
+            if target.generation > (next.removedThrough[target.audio.bookID] ?? 0) {
+                if next.absentRemovals == nil { next.absentRemovals = [:] }
+                next.absentRemovals?[id] = target
+            }
+            try recordRemoval(target, in: next)
+            if installing?.metadata == target { staging?.cancel() }
+        } catch {
+            errorMessage = "Echoleaf couldn’t confirm removal of this download. Try again."
+        }
+    }
+
     func remove(_ download: WatchInstalledDownload) {
         let metadata = download.manifest.metadata
         guard storageReady, books.contains(where: { $0.manifest.metadata == metadata }) else { return }
+        // open() replays pendingRemovals without a player. Stop and durably
+        // queue its last checkpoint before making even that intent recoverable.
+        guard willRemove?(download) == true else {
+            errorMessage = "Echoleaf couldn’t save your listening position. The download was kept."
+            return
+        }
         do {
             // Keep the exact removal intent across a restart between deletion and outbox save.
             var next = receiver
@@ -259,7 +313,6 @@ final class WatchDownloads {
                 next.pendingRemovals = pending + [metadata]
                 try save(next)
             }
-            willRemove?(download)
             try finishRemoval(metadata)
         } catch {
             errorMessage = "Echoleaf couldn’t finish removing this download. Reopen the app to retry."
@@ -275,10 +328,21 @@ final class WatchDownloads {
         }
         books.removeAll { $0.manifest.metadata == metadata }
         let bookID = metadata.audio.bookID
-        let event = WatchOfflineEvent.removed(audio: metadata.audio, transferID: metadata.transferID)
         var next = receiver
         next.removedThrough[bookID] = max(next.removedThrough[bookID] ?? 0, metadata.generation)
         next.pendingRemovals?.removeAll { $0 == metadata }
+        try recordRemoval(metadata, in: next)
+        // A superseded copy may remain after an interrupted replacement.
+        if let installed = try? WatchDownloadPackage.installed(in: installedRoot) {
+            for stored in installed where stored.manifest.book.id == bookID && stored.manifest.generation < metadata.generation {
+                try? WatchDownloadPackage.remove(stored)
+            }
+        }
+    }
+
+    private func recordRemoval(_ metadata: WatchDownloadMetadata, in state: ReceiverState) throws {
+        let event = WatchOfflineEvent.removed(audio: metadata.audio, transferID: metadata.transferID)
+        var next = state
         next.events.removeAll {
             if case .installResult(let audio, let id, _) = $0 { return audio == metadata.audio && id == metadata.transferID }
             return false
@@ -287,12 +351,6 @@ final class WatchDownloads {
         try save(next)
         _ = try? transferLedger.apply(event)
         eventsReady?()
-        // A superseded copy may remain after an interrupted replacement.
-        if let installed = try? WatchDownloadPackage.installed(in: installedRoot) {
-            for stored in installed where stored.manifest.book.id == bookID && stored.manifest.generation < metadata.generation {
-                try? WatchDownloadPackage.remove(stored)
-            }
-        }
     }
 
     private func startNextInstall() {
@@ -391,7 +449,7 @@ final class WatchDownloads {
         for download in all.sorted(by: { $0.manifest.generation > $1.manifest.generation }) {
             let manifest = download.manifest
             let bookID = manifest.book.id
-            if isPendingRemoval(manifest.metadata) { continue }
+            if isMarkedForRemoval(manifest.metadata) { continue }
             if books.contains(where: { $0.manifest.book.id == bookID }) ||
                 manifest.generation <= (receiver.removedThrough[bookID] ?? 0) {
                 try? WatchDownloadPackage.remove(download)
@@ -438,7 +496,7 @@ final class WatchDownloads {
         let transferID = metadata.transferID
         if transferLedger.isCancelled(bookID: bookID, transferID: transferID, sourceDigest: metadata.audio.sourceDigest) ||
             metadata.generation < generation(for: bookID) ||
-            metadata.generation <= (receiver.removedThrough[bookID] ?? 0) || isPendingRemoval(metadata) {
+            metadata.generation <= (receiver.removedThrough[bookID] ?? 0) || isMarkedForRemoval(metadata) {
             return .cancelled
         }
         if let snapshot = transferLedger.snapshot(for: bookID), snapshot.id == transferID {
@@ -457,8 +515,8 @@ final class WatchDownloads {
         return nil
     }
 
-    private func isPendingRemoval(_ metadata: WatchDownloadMetadata) -> Bool {
-        receiver.pendingRemovals?.contains {
+    private func isMarkedForRemoval(_ metadata: WatchDownloadMetadata) -> Bool {
+        receiver.absentRemovals?[metadata.transferID] == metadata || receiver.pendingRemovals?.contains {
             $0.audio.bookID == metadata.audio.bookID && metadata.generation <= $0.generation
         } == true
     }
@@ -488,7 +546,7 @@ final class WatchDownloads {
            snapshot.generation != metadata.generation || (snapshot.audio != nil && snapshot.audio != metadata.audio) {
             return
         }
-        if metadata.generation <= (receiver.removedThrough[metadata.audio.bookID] ?? 0) || isPendingRemoval(metadata) {
+        if metadata.generation <= (receiver.removedThrough[metadata.audio.bookID] ?? 0) || isMarkedForRemoval(metadata) {
             return
         }
         if let receipt = receiver.receipts[metadata.transferID], !receipt.matches(metadata) {

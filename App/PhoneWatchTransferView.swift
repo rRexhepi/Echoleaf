@@ -24,6 +24,8 @@ struct PhoneWatchTransferSheet: ViewModifier {
     @Bindable var transfers: PhoneWatchTransfers
     @Environment(\.colorScheme) private var appScheme
     @Environment(\.deviceColorScheme) private var deviceScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var removal: WatchDownloadMetadata?
     private var preferences = ReaderPreferences()
 
     func body(content: Content) -> some View {
@@ -56,7 +58,7 @@ struct PhoneWatchTransferSheet: ViewModifier {
             }
             .readerAppearance(palette)
             .presentationBackground(palette.paper)
-            .presentationDetents([.medium])
+            .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         }
     }
 
@@ -67,9 +69,50 @@ struct PhoneWatchTransferSheet: ViewModifier {
             ProgressView(value: transfer.progress) { Text(label(for: transfer.phase)) }
             Button("Cancel Download", role: .cancel) { transfers.cancel(transfer) }
         case .installed:
-            Label("Available on Apple Watch", systemImage: "checkmark.circle")
+            if let copy = transfer.installedMetadata, transfers.pendingRemovals.contains(copy) {
+                Text("Removing from Apple Watch")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Removing from Apple Watch")
+                Button(role: .cancel) {
+                    transfers.setRemovalPending(false, for: copy)
+                } label: {
+                    Text("Cancel Removal")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(palette.accent)
+                }
+                .accessibilityLabel("Cancel Removal")
+            } else {
+                Label("Available on Apple Watch", systemImage: "checkmark.circle")
+                Button {
+                    transfers.retry(transfer.book.id)
+                } label: {
+                    Text("Send Again")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(palette.accent)
+                }
+                if let copy = transfer.installedMetadata {
+                    Button(role: .destructive) {
+                        removal = copy
+                    } label: {
+                        Text("Remove from Apple Watch")
+                            .fixedSize(horizontal: false, vertical: true)
+                            .foregroundStyle(.red)
+                    }
+                    .accessibilityLabel("Remove from Apple Watch")
+                    .alert("Remove from Apple Watch?", isPresented: Binding(
+                        get: { removal == copy },
+                        set: { if !$0 { removal = nil } }
+                    ), presenting: removal) { target in
+                        Button("Cancel", role: .cancel) {}
+                        Button("Remove Download", role: .destructive) {
+                            transfers.setRemovalPending(true, for: target)
+                        }
+                    } message: { _ in
+                        Text(transfer.book.title)
+                    }
+                }
+            }
             if let message = transfers.failureMessage { Text(message).foregroundStyle(palette.muted) }
-            Button("Send Again") { transfers.retry(transfer.book.id) }
         case .failed, .cancelled, .removed, .sourceChanged:
             Text(transfers.failureMessage ?? message(for: transfer))
                 .foregroundStyle(palette.muted)

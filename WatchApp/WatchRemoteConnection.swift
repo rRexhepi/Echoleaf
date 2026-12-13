@@ -38,6 +38,7 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
     @ObservationIgnored private var outstandingOffline: WatchOfflineCommand?
     @ObservationIgnored private var acknowledgements: [WatchListeningAcknowledgement] = []
     @ObservationIgnored private var positionCursor = 0
+    @ObservationIgnored private var receiptCursor = 0
     @ObservationIgnored private var deferredCheckpoints: [WatchAudioIdentity: (WatchListeningPosition, ContinuousClock.Instant)] = [:]
     @ObservationIgnored private var backgroundTasks: [WKWatchConnectivityRefreshBackgroundTask] = []
     @ObservationIgnored private var pendingObservation: NSKeyValueObservation?
@@ -61,8 +62,11 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
             self.playDownload(download, play: play)
         }
         downloads.willRemove = { [weak self] download in
-            guard let self, self.player.download?.manifest.transferID == download.manifest.transferID else { return }
-            self.usePhone()
+            guard let self else { return false }
+            guard self.player.download?.manifest.metadata == download.manifest.metadata else { return true }
+            guard self.player.stop(requiringCheckpoint: true) else { return false }
+            UserDefaults.standard.removeObject(forKey: Self.selectedBookKey)
+            return true
         }
         downloads.open()
         if let selected = UserDefaults.standard.string(forKey: Self.selectedBookKey),
@@ -157,9 +161,12 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
 
         let positions = nextPositions()
         let sentAcks = Array(acknowledgements.prefix(24))
+        // A cold position hash should never delay a playback command.
+        let removalReceipt = command == nil && offline == nil ? nextRemovalReceipt() : nil
         let request = WatchRemoteRequest(
             command: command, includeLibrary: includeLibrary, knownArtworkID: playback?.artworkID,
-            offline: WatchOfflineRequest(command: offline, positions: positions, acknowledgements: sentAcks)
+            offline: WatchOfflineRequest(command: offline, positions: positions, acknowledgements: sentAcks,
+                                         removalReceipt: removalReceipt)
         )
         guard let data = try? WatchRemoteProtocol.encode(request) else {
             clearPreparing(for: offline)
@@ -208,7 +215,7 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
         }
         if let offline = reply.offline {
             acknowledgements.removeAll { sentAcks.contains($0) }
-            receiveOffline(offline, latest: requests.activeID == id)
+            receiveOffline(offline, for: id)
         }
         guard let kind = requests.complete(id, result: .received) else { return }
         let followUp = commandSucceeded
@@ -242,6 +249,7 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
         timeout = nil
         commandSucceeded = nil
         outstandingOffline = nil
+        completeBackgroundTasksIfReady()
     }
 
     private func requestFailed(_ id: UUID) {
@@ -295,6 +303,7 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
         Task { @MainActor [weak self] in
             self?.checkReachability()
             self?.flushDeferred()
+            self?.completeBackgroundTasksIfReady()
         }
     }
 
@@ -352,16 +361,24 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
     }
 
     private func completeBackgroundTasksIfReady() {
-        guard !backgroundTasks.isEmpty, activationFinished, pendingDeliveries.withLock({ $0 == 0 }),
-              !downloads.hasInboxWork else { return }
+        guard requests.shouldCheckRemovals || !backgroundTasks.isEmpty else { return }
+        // A deferred wake-up might be delivered during activation or a poll.
+        // Keep the background task alive for the fresh reply (or its timeout).
         let session = WCSession.default
+        if requests.shouldCheckRemovals, session.activationState == .activated, session.isReachable {
+            // Never replay a user command just to retry a wake-up.
+            send(command: nil, includeLibrary: false)
+        }
+        guard !backgroundTasks.isEmpty, activationFinished, pendingDeliveries.withLock({ $0 == 0 }),
+              !downloads.hasInboxWork, requests.activeID == nil else { return }
         guard session.activationState != .activated || !session.hasContentPending else { return }
         let tasks = backgroundTasks
         backgroundTasks.removeAll()
         for task in tasks { task.setTaskCompletedWithSnapshot(false) }
     }
 
-    private func receiveOffline(_ reply: WatchOfflineReply, latest: Bool) {
+    private func receiveOffline(_ reply: WatchOfflineReply, for id: UUID) {
+        let latest = requests.activeID == id
         if latest, let sentenceMode = reply.sentenceMode {
             player.sentenceMode = sentenceMode
             UserDefaults.standard.set(sentenceMode, forKey: "inkandecho.watch.sentenceMode")
@@ -371,12 +388,25 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
             preparing[transfer.book.id] = nil
         }
         for acknowledgement in reply.acknowledgements { downloads.acknowledge(acknowledgement) }
+        if let id = reply.confirmedRemoval, let event = downloads.deferredEvents.first(where: {
+            if case .removed(_, let transferID, _) = $0 { return transferID == id }
+            return false
+        }) {
+            downloads.confirmDelivery(event)
+        }
+        // The current reply itself is evidence of contact. A subsequent
+        // reachability sample can already be false by the time it runs.
+        if requests.acceptRemovalReply(for: id) {
+            for target in reply.removals ?? [] { downloads.removeFromPhone(target) }
+        }
         for position in reply.positions { receivePosition(position) }
         flushDeferred()
     }
 
     private func receiveDeferred(_ event: WatchOfflineEvent) {
         switch event {
+        case .checkRemovals:
+            requests.requestRemovalCheck()
         case .checkpoint(let position):
             receivePosition(position)
             flushDeferred()
@@ -395,7 +425,7 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
     }
 
     private func receivePosition(_ position: WatchListeningPosition) {
-        if player.download?.manifest.audio == position.audio { player.checkpoint() }
+        if player.download?.manifest.audio == position.audio, !player.checkpoint() { return }
         if let ack = downloads.merge(position, apply: player.apply), !acknowledgements.contains(ack) {
             acknowledgements.append(ack)
         }
@@ -407,6 +437,14 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
         let start = positionCursor % pending.count
         positionCursor = (start + 12) % pending.count
         return (0..<12).map { pending[(start + $0) % pending.count] }
+    }
+
+    private func nextRemovalReceipt() -> WatchOfflineEvent? {
+        let receipts = downloads.deferredEvents.filter { if case .removed = $0 { true } else { false } }
+        guard !receipts.isEmpty else { return nil }
+        let index = receiptCursor % receipts.count
+        receiptCursor = (index + 1) % receipts.count
+        return receipts[index]
     }
 
     private func flushDeferred() {

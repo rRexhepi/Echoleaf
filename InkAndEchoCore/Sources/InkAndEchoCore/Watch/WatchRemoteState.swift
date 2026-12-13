@@ -176,6 +176,8 @@ public struct WatchRequestState: Sendable {
     public private(set) var activeID: UUID?
     private var activeKind: Kind?
     private var missedRefreshes = 0
+    private var removalAttempts: Int?
+    private var predatesRemovalWake = false
     private let activationDeadline: ContinuousClock.Instant
 
     public init(now: ContinuousClock.Instant = .now) {
@@ -190,10 +192,32 @@ public struct WatchRequestState: Sendable {
 
     public var canSendCommand: Bool { status == .connected && activeKind != .command }
 
+    // A wake is only a hint. Ignore authorizations from an older poll, even
+    // if it happens to finish just after the hint arrives.
+    mutating func requestRemovalCheck() {
+        removalAttempts = 0
+        predatesRemovalWake = activeID != nil
+    }
+
+    // Allow one automatic retry. Later foreground polls can still settle the
+    // hint, and a new connection gets its own bounded opportunity.
+    var shouldCheckRemovals: Bool {
+        guard let removalAttempts else { return false }
+        return activeID == nil && removalAttempts < 2 && status != .incompatible
+    }
+
+    mutating func acceptRemovalReply(for id: UUID) -> Bool {
+        guard activeID == id, !predatesRemovalWake else { return false }
+        removalAttempts = nil
+        return true
+    }
+
     public mutating func begin(_ kind: Kind, id: UUID) -> Bool {
         guard kind == .command ? canSendCommand : activeID == nil else { return false }
         activeID = id
         activeKind = kind
+        predatesRemovalWake = false
+        if let removalAttempts { self.removalAttempts = removalAttempts + 1 }
         return true
     }
 
@@ -209,6 +233,7 @@ public struct WatchRequestState: Sendable {
             status = .incompatible
             missedRefreshes = 0
         case .missed(isReachable: false):
+            if removalAttempts != nil { removalAttempts = 0 }
             status = .disconnected
         case .missed(isReachable: true):
             if kind == .refresh { missedRefreshes += 1 }
@@ -224,6 +249,7 @@ public struct WatchRequestState: Sendable {
     /// Returns whether a previously sent command has an unknown result.
     public mutating func loseReachability() -> Bool {
         if let activeID { return complete(activeID, result: .missed(isReachable: false)) == .command }
+        if removalAttempts != nil { removalAttempts = 0 }
         status = .disconnected
         return false
     }
