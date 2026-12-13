@@ -520,6 +520,8 @@ public struct LibraryBackupBook: Sendable, Equatable {
         if let cover = try? values.decodeIfPresent(PathWire.self, forKey: .cover) {
             coverExtension = ["jpg", "png"].first { cover.path == LibraryBackup.coverPath(key, extension: $0) }
             guard coverExtension != nil else { throw malformed("its cover in the backup is damaged") }
+        } else if (try? values.decodeNil(forKey: .cover)) == false {
+            throw malformed("its cover in the backup is damaged")
         }
         var files: Files?
         if let wire = try? values.decodeIfPresent(FilesWire.self, forKey: .files) {
