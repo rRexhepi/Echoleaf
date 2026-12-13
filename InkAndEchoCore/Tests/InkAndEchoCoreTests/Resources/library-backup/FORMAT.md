@@ -212,6 +212,8 @@ Nothing that exists only on this device is removed: no book, annotation, place, 
 - P0: the place is skipped unless the word-list hashes are equal.
 - P1: "no local place" = no saved progress, or the saved place resolves to the very start of the book with saved audio 0. The place is resolved through the platform's existing fallbacks, never `?? 0` on a missing word index alone: Swift uses `bookWordIndex`, else the chapter anchor (`currentCFI` plus `firstWordIndex`); Dart uses `currentGlobalWordIndex`, else the word index of (segment, word) via `globalWordIndexFor`, and also requires `currentPageInChapter == 0` (the brief 40 `_savedPlaceIsStart` meaning). A legacy book with a real place and no stored global index is therefore never "at the start". Then the backup's place is taken. It is stored with the backup's `updatedAt`, not now. The word index converts to the stored place representation as `SyncBackupPlace` does today.
 - P2: both have a place and they differ (book-global word index after clamping to the local word count): one choice covers the whole restore, "Keep my places here" (default) or "Use the backup's places". Shown only when at least one book differs. Never asked per book.
+- For a book this restore itself imported, P2 does not apply: between the place waiting entries put there and the backup's place, the newer `updatedAt` wins (a tie takes the backup's, with its audio position), and the places choice is not asked.
+- A backup place that is taken (by P1, P2 or the line above) replaces the audio position too: when it has no `audioSeconds`, the saved audio position is dropped, so audio and page cannot disagree and audio starts from the word.
 - P3: equal places: nothing.
 
 **Sync data (alignment, transcript)**
