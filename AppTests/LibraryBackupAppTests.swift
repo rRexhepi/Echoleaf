@@ -1115,6 +1115,10 @@ final class LibraryBackupAppTests: XCTestCase {
         }
     }
 
+    @MainActor private final class Handoff {
+        var state: (panelOpen: Bool, busy: Bool)?
+    }
+
     /// The finished backup waits for the save panel for a beat: the model
     /// stays busy through that gap, so nothing else can start.
     func testTheModelStaysBusyBetweenTheBackupAndTheSavePanel() async throws {
@@ -1122,12 +1126,18 @@ final class LibraryBackupAppTests: XCTestCase {
         _ = try demoBook(in: context, name: "original")
         let model = LibraryBackupModel()
         let backing = service(context)
+        defer { model.finishExport(nil, service: backing) }
+        // Read at the handoff itself, not when a poll next wakes: the task
+        // queued here runs as soon as the backup's task first suspends.
+        let handoff = Handoff()
+        withObservationTracking { _ = model.exporting } onChange: {
+            Task { @MainActor in handoff.state = (model.showExporter, model.isBusy) }
+        }
         model.backUp(backing)
-        try await waitUntil("the staged backup") { model.exporting != nil }
-        XCTAssertFalse(model.showExporter, "this is the gap before the panel opens")
-        XCTAssertTrue(model.isBusy, "a second backup or restore could start here")
+        try await waitUntil("the staged backup") { handoff.state != nil }
+        XCTAssertEqual(handoff.state?.panelOpen, false, "this is the gap before the panel opens")
+        XCTAssertEqual(handoff.state?.busy, true, "a second backup or restore could start here")
         try await waitUntil("the save panel") { model.showExporter }
-        model.finishExport(nil, service: backing)
     }
 
     /// Swiping the summary sheet down ends the picked file's access.
