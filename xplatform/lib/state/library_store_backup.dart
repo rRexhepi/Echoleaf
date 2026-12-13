@@ -523,7 +523,9 @@ extension LibraryStoreBackup on LibraryStore {
   /// The converted book's source hash (`ebook-source.sha256`), or null.
   Future<String?> _storedEbookSourceSha(StoredBook book) async {
     try {
-      final dir = await storage.bookDir(book.id);
+      // Never bookDir: preview and pending reads hold no lease.
+      final dir = await storage.existingBookDir(book.id);
+      if (dir == null) return null;
       final file = File('${dir.path}/$ebookSourceSidecar');
       if (!await file.exists()) return null;
       final value = (await file.readAsString()).trim();
@@ -557,8 +559,10 @@ extension LibraryStoreBackup on LibraryStore {
     _notifyListenersSafely();
   }
 
-  Future<File?> _storedEbookFile(StoredBook book) async =>
-      _ebookFileIn(await storage.bookDir(book.id));
+  Future<File?> _storedEbookFile(StoredBook book) async {
+    final dir = await storage.existingBookDir(book.id);
+    return dir == null ? null : _ebookFileIn(dir);
+  }
 
   Future<File?> _ebookFileIn(Directory dir) async {
     for (final ext in BackupFormat.ebookExtensions) {
