@@ -1,0 +1,617 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ink_and_echo/alignment/aligner.dart';
+import 'package:ink_and_echo/alignment/alignment_service.dart';
+import 'package:ink_and_echo/alignment/alignment_types.dart';
+import 'package:ink_and_echo/alignment/sync_backup.dart';
+import 'package:ink_and_echo/alignment/transcript_cache.dart';
+import 'package:ink_and_echo/annotations/annotation_exchange.dart';
+import 'package:ink_and_echo/audio/audio_coordinator.dart';
+import 'package:ink_and_echo/audio/audiobook_chapters.dart';
+import 'package:ink_and_echo/backup/backup_format.dart';
+import 'package:ink_and_echo/persistence/library_storage.dart';
+import 'package:ink_and_echo/reader/page_turn_mode.dart';
+import 'package:ink_and_echo/reader/read_along_tracker.dart';
+import 'package:ink_and_echo/reader/reader_screen.dart';
+import 'package:ink_and_echo/state/library_store.dart';
+import 'package:ink_and_echo/theme.dart';
+
+import 'backup/backup_test_support.dart';
+import 'support/fake_reader_player.dart';
+
+const _model = 'sherpa-onnx-whisper-base.en-int8';
+
+Uint8List _wav(int seconds) {
+  final n = seconds * 8000;
+  List<int> u32(int v) => [
+    v & 0xFF,
+    (v >> 8) & 0xFF,
+    (v >> 16) & 0xFF,
+    (v >> 24) & 0xFF,
+  ];
+  final header = BytesBuilder()
+    ..add(ascii.encode('RIFF'))
+    ..add(u32(36 + n))
+    ..add(ascii.encode('WAVEfmt '))
+    ..add(u32(16))
+    ..add([1, 0, 1, 0])
+    ..add(u32(8000))
+    ..add(u32(8000))
+    ..add([1, 0, 8, 0])
+    ..add(ascii.encode('data'))
+    ..add(u32(n))
+    ..add(List<int>.filled(n, 0x80));
+  return header.takeBytes();
+}
+
+/// Builds a deterministic AlignmentMap where word `i` starts at `(i + 1) * 0.10`s.
+AlignmentMap _alignmentFor(StoredBook book) {
+  final words = [for (final s in book.segments) ...tokenizeWords(s.text)];
+  final transcript = [
+    for (var i = 0; i < words.length; i++)
+      AudioWord(
+        text: words[i],
+        startSeconds: (i + 1) * 0.10,
+        endSeconds: (i + 1) * 0.10 + 0.08,
+        confidence: 1,
+      ),
+  ];
+  return const Aligner().align(
+    audio: transcript,
+    segments: book.segments,
+    transcriptModelIdentifier: _model,
+  );
+}
+
+SyncBackup _syncFor(StoredBook book, File audio) {
+  final words = [for (final s in book.segments) ...tokenizeWords(s.text)];
+  final transcript = [
+    for (var i = 0; i < words.length; i++)
+      AudioWord(
+        text: words[i],
+        startSeconds: (i + 1) * 0.10,
+        endSeconds: (i + 1) * 0.10 + 0.08,
+        confidence: 1,
+      ),
+  ];
+  return SyncBackup(
+    createdAt: DateTime.utc(2026, 12, 11),
+    app: (platform: 'linux', version: '0.9.0'),
+    audio: (
+      sha256: sha256.convert(audio.readAsBytesSync()).toString(),
+      durationSeconds: 3,
+      originalFileName: 'round.wav',
+    ),
+    transcript: AudioTranscript(modelIdentifier: _model, words: transcript),
+    alignment: _alignmentFor(book).toJson(),
+    book: (
+      title: book.title,
+      author: book.author,
+      wordListSha256: bookWordListSha256(book.segments),
+    ),
+  );
+}
+
+void main() {
+  late Directory temp;
+  final stores = <LibraryStore>[];
+
+  LibraryStore fresh(String name) {
+    final dir = Directory('${temp.path}/$name')..createSync(recursive: true);
+    final store = backupTestStore(dir);
+    stores.add(store);
+    return store;
+  }
+
+  File writeEpub(String name) => File('${temp.path}/$name.epub')
+    ..writeAsBytesSync(
+      tinyEpub('Word Start Book', const [
+        // 9 words (global indices 0..8)
+        ('chapter-1', 'The quick brown fox jumps over the lazy dog.'),
+        // 8 words (global indices 9..16); word 2 in chapter-2 is global index 11 ('box')
+        ('chapter-2', 'Pack my box with five dozen liquor jugs.'),
+      ]),
+    );
+
+  File writeAudio(String name) =>
+      File('${temp.path}/$name.wav')..writeAsBytesSync(_wav(3));
+
+  Future<StoredBook> seedBook(
+    LibraryStore store, {
+    required File epub,
+    required File audio,
+    required bool withAlignment,
+    int segmentIndex = 1,
+    int wordIndex = 2,
+    int globalWordIndex = 11,
+    double? audioSeconds,
+  }) async {
+    var book = (await store.importBook(epub, originalFileName: 'book.epub'))!;
+    book = await store.attachAudio(book, audio, originalFileName: 'book.wav');
+    String? alignmentPath;
+    if (withAlignment) {
+      final dir = await store.storage.bookDir(book.id);
+      final file = File('${dir.path}/alignment.json');
+      await file.writeAsString(jsonEncode(_alignmentFor(book).toJson()));
+      alignmentPath = file.path;
+    }
+    final saved = book.copyWith(
+      alignmentPath: alignmentPath,
+      currentSegmentIndex: segmentIndex,
+      currentPageInChapter: 0,
+      currentWordIndex: wordIndex,
+      currentGlobalWordIndex: globalWordIndex,
+      totalWordCount: 17,
+      currentAudioSeconds: audioSeconds,
+      clearCurrentAudioSeconds: audioSeconds == null,
+      progressUpdatedAt: DateTime.utc(2026, 12, 11),
+    );
+    await store.storage.save(saved);
+    await store.load();
+    return store.bookById(book.id)!;
+  }
+
+  AudioCoordinator makeCoordinator(LibraryStore store, FakeReaderPlayer player) {
+    final coordinator = AudioCoordinator(
+      store: store,
+      player: player,
+      chapterLoader: AudiobookChapterLoader(
+        storage: store.storage,
+        readEmbedded: (_) async => const [],
+      ),
+      progressPersistInterval: const Duration(minutes: 5),
+      fileExists: (_) => true,
+    );
+    addTearDown(coordinator.dispose);
+    return coordinator;
+  }
+
+  Future<void> waitForPosition(
+    FakeReaderPlayer player,
+    int expectedMs, {
+    WidgetTester? tester,
+  }) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 2));
+    while (player.position.inMilliseconds != expectedMs &&
+        DateTime.now().isBefore(deadline)) {
+      if (tester != null) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      } else {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+  }
+
+  setUp(() {
+    temp = Directory.systemTemp.createTempSync('audio_start_word_');
+  });
+
+  tearDown(() {
+    for (final s in stores) {
+      s.dispose();
+    }
+    stores.clear();
+    if (temp.existsSync()) temp.deleteSync(recursive: true);
+  });
+
+  test('AudioCoordinator starts at saved word aligned time when currentAudioSeconds is null', () async {
+    final store = fresh('coord_word');
+    await store.load();
+    final book = await seedBook(
+      store,
+      epub: writeEpub('c1'),
+      audio: writeAudio('c1'),
+      withAlignment: true,
+      segmentIndex: 1,
+      wordIndex: 2,
+      globalWordIndex: 11,
+      audioSeconds: null,
+    );
+    // Global index 11 has startSeconds = (11 + 1) * 0.10 = 1.20s.
+    final expectedTime = AlignmentService.seekTimeForParagraph(
+      (await store.loadAlignment(book))!,
+      segments: book.segments,
+      segmentId: book.segments[1].id,
+      wordIndex: 2,
+    )!;
+    expect(expectedTime, closeTo(1.20, 0.001));
+
+    final player = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    final coordinator = makeCoordinator(store, player);
+
+    final ok = await coordinator.presentBook(book);
+    expect(ok, isTrue);
+    expect(player.position.inMilliseconds, (expectedTime * 1000).round());
+    // Loading paused must not prematurely persist currentAudioSeconds.
+    expect(store.bookById(book.id)!.currentAudioSeconds, isNull);
+
+    await coordinator.play();
+    expect(player.isPlaying, isTrue);
+    expect(player.position.inMilliseconds, (expectedTime * 1000).round());
+    final afterPlay = store.bookById(book.id)!;
+    expect(afterPlay.currentSegmentIndex, 1);
+    expect(afterPlay.currentWordIndex, 2);
+    expect(afterPlay.currentGlobalWordIndex, 11);
+    expect(afterPlay.currentAudioSeconds, closeTo(expectedTime, 0.01));
+  });
+
+  test('AudioCoordinator keeps 0:00 for saved 0.0, book start, or missing alignment', () async {
+    final epub = writeEpub('guards');
+    final audio = writeAudio('guards');
+
+    // Explicit saved 0.0 must stay at 0:00 even when text is at word 11.
+    final storeZero = fresh('guard_zero');
+    await storeZero.load();
+    final bookZero = await seedBook(
+      storeZero,
+      epub: epub,
+      audio: audio,
+      withAlignment: true,
+      segmentIndex: 1,
+      wordIndex: 2,
+      globalWordIndex: 11,
+      audioSeconds: 0.0,
+    );
+    final playerZero = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    final coordZero = makeCoordinator(storeZero, playerZero);
+    await coordZero.presentBook(bookZero);
+    expect(playerZero.position, Duration.zero);
+
+    // Book at start (word 0) with null audioSeconds stays at 0:00.
+    final storeStart = fresh('guard_start');
+    await storeStart.load();
+    final bookStart = await seedBook(
+      storeStart,
+      epub: epub,
+      audio: audio,
+      withAlignment: true,
+      segmentIndex: 0,
+      wordIndex: 0,
+      globalWordIndex: 0,
+      audioSeconds: null,
+    );
+    final playerStart = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    final coordStart = makeCoordinator(storeStart, playerStart);
+    await coordStart.presentBook(bookStart);
+    expect(playerStart.position, Duration.zero);
+
+    // No alignment map stays at 0:00.
+    final storeNoMap = fresh('guard_nomap');
+    await storeNoMap.load();
+    final bookNoMap = await seedBook(
+      storeNoMap,
+      epub: epub,
+      audio: audio,
+      withAlignment: false,
+      segmentIndex: 1,
+      wordIndex: 2,
+      globalWordIndex: 11,
+      audioSeconds: null,
+    );
+    final playerNoMap = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    final coordNoMap = makeCoordinator(storeNoMap, playerNoMap);
+    await coordNoMap.presentBook(bookNoMap);
+    expect(playerNoMap.position, Duration.zero);
+  });
+
+  test('map arriving after audio in AudioCoordinator seeks loaded book and next play starts from word', () async {
+    final epub = writeEpub('late_map');
+    final audio = writeAudio('late_map');
+    final store = fresh('late_map');
+    await store.load();
+    final book = await seedBook(
+      store,
+      epub: epub,
+      audio: audio,
+      withAlignment: false,
+      segmentIndex: 1,
+      wordIndex: 2,
+      globalWordIndex: 11,
+      audioSeconds: null,
+    );
+
+    final player = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    final coordinator = makeCoordinator(store, player);
+    await coordinator.presentBook(book);
+    expect(player.position, Duration.zero);
+    expect(store.bookById(book.id)!.currentAudioSeconds, isNull);
+
+    // Sync arrives after audio was already loaded (as when alignment finishes
+    // or a waiting sync applies).
+    final syncFile = File('${temp.path}/late.inkecho-sync.json');
+    await _syncFor(book, audio).writeToFile(syncFile);
+    await store.importSyncBackup(
+      store.bookById(book.id)!,
+      syncFile,
+      decidePlace: (_) async => BackupPlaceDecision.keep,
+    );
+    await waitForPosition(player, 1200);
+
+    expect(player.position.inMilliseconds, 1200);
+    await coordinator.play();
+    expect(player.isPlaying, isTrue);
+    expect(player.position.inMilliseconds, 1200);
+  });
+
+  test('waiting sync applied on audio attach starts next load from saved word', () async {
+    final placeAt = DateTime.utc(2026, 12, 11, 12);
+    final epub = writeEpub('wait_sync');
+    final audio = writeAudio('wait_sync');
+
+    final src = fresh('src_wait_sync');
+    await src.load();
+    var srcBook = (await src.importBook(epub, originalFileName: 'book.epub'))!;
+    await src.updateProgress(
+      srcBook,
+      segmentIndex: 1,
+      pageInChapter: 0,
+      wordIndex: 2,
+      globalWordIndex: 11,
+      now: placeAt,
+    );
+    srcBook = await src.attachAudio(srcBook, audio, originalFileName: 'book.wav');
+    final syncFile = File('${temp.path}/wait_sync.inkecho-sync.json');
+    await _syncFor(srcBook, audio).writeToFile(syncFile);
+    await src.importSyncBackup(srcBook, syncFile);
+
+    final backup = File('${temp.path}/wait_sync.echoleaf-backup');
+    await src.writeLibraryBackup(backup, withFiles: false, appVersion: '0.9.0');
+
+    final dst = fresh('dst_wait_sync');
+    await dst.load();
+    final report = await dst.restoreLibraryBackup(
+      await dst.previewLibraryRestore(backup),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    expect(report.waiting, 1);
+
+    // Import ebook (applies place word 11 with audioSeconds: null, queues sync
+    // as waitingForAudio), then attach audio (applies waiting sync).
+    var local = (await dst.importBook(epub, originalFileName: 'book.epub'))!;
+    expect(local.currentGlobalWordIndex, 11);
+    expect(local.currentAudioSeconds, isNull);
+    expect(local.alignmentPath, isNull);
+
+    local = await dst.attachAudio(local, audio, originalFileName: 'book.wav');
+    expect(local.alignmentPath, isNotNull);
+    expect(local.currentAudioSeconds, isNull);
+
+    final player = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    final coordinator = makeCoordinator(dst, player);
+    await coordinator.presentBook(local);
+    expect(player.position.inMilliseconds, 1200);
+  });
+
+  test('loaded AudioCoordinator seeks to restored word time when library restore drops audioSeconds on aligned book', () async {
+    final epub = writeEpub('restore_aligned');
+    final audio = writeAudio('restore_aligned');
+    final store = fresh('restore_aligned');
+    await store.load();
+    final book = await seedBook(
+      store,
+      epub: epub,
+      audio: audio,
+      withAlignment: true,
+      segmentIndex: 0,
+      wordIndex: 2,
+      globalWordIndex: 2,
+      audioSeconds: 0.30,
+    );
+
+    final player = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    final coordinator = makeCoordinator(store, player);
+    await coordinator.switchToBook(book, autoPlay: true);
+    expect(player.isPlaying, isTrue);
+    expect(player.position.inMilliseconds, 300);
+
+    final archive = await writeTestArchive(
+      File('${temp.path}/restore_aligned.echoleaf-backup'),
+      books: [
+        TestArchiveBook(
+          key: 'book-1',
+          title: book.title,
+          author: book.author,
+          wordListSha256: bookWordListSha256(book.segments),
+          state: BackupBookState(
+            annotations: const SharedAnnotationList([]),
+            place: SyncBackupProgress(
+              wordIndex: 11,
+              audioSeconds: null,
+              percent: 64,
+              updatedAt: DateTime.utc(2026, 12, 12),
+            ),
+          ),
+        ),
+      ],
+    );
+
+    await store.restoreLibraryBackup(
+      await store.previewLibraryRestore(archive),
+      placesChoice: PlacesChoice.useBackup,
+    );
+    await waitForPosition(player, 1200);
+
+    expect(player.isPlaying, isFalse);
+    expect(player.position.inMilliseconds, 1200);
+    expect(store.bookById(book.id)!.currentGlobalWordIndex, 11);
+    expect(store.bookById(book.id)!.currentAudioSeconds, isNull);
+  });
+
+  testWidgets('desktop ReaderScreen starts audio from saved word, follow stays on chapter, first save keeps text place', (tester) async {
+    final store = fresh('reader_desktop');
+    final book = (await tester.runAsync(() async {
+      await store.load();
+      return seedBook(
+        store,
+        epub: writeEpub('rd'),
+        audio: writeAudio('rd'),
+        withAlignment: true,
+        segmentIndex: 1,
+        wordIndex: 2,
+        globalWordIndex: 11,
+        audioSeconds: null,
+      );
+    }))!;
+    final player = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    addTearDown(player.dispose);
+
+    await tester.binding.setSurfaceSize(const Size(800, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        home: ReaderScreen(
+          book: book,
+          store: store,
+          player: player,
+          pageTurnMode: PageTurnMode.none,
+          readAlongMode: ReadAlongMode.word,
+          openImmersive: true,
+        ),
+      ),
+    );
+    await tester.pump();
+    await waitForPosition(player, 1200, tester: tester);
+
+    expect(player.position.inMilliseconds, 1200);
+
+    // Start playback with read-along follow active: must not pull page to ch 0.
+    await tester.runAsync(() => player.play());
+    player.tick(const Duration(milliseconds: 1200));
+    await tester.pump();
+
+    // Unmount ReaderScreen to trigger the first progress save after load.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    });
+
+    final saved = store.bookById(book.id)!;
+    expect(saved.currentSegmentIndex, 1);
+    expect(saved.currentWordIndex, 2);
+    expect(saved.currentGlobalWordIndex, 11);
+    expect(saved.currentAudioSeconds, closeTo(1.20, 0.01));
+  });
+
+  testWidgets('mobile ReaderScreen with AudioCoordinator starts audio from saved word and first save keeps text place', (tester) async {
+    final store = fresh('reader_mobile');
+    final book = (await tester.runAsync(() async {
+      await store.load();
+      return seedBook(
+        store,
+        epub: writeEpub('rm'),
+        audio: writeAudio('rm'),
+        withAlignment: true,
+        segmentIndex: 1,
+        wordIndex: 2,
+        globalWordIndex: 11,
+        audioSeconds: null,
+      );
+    }))!;
+    final player = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    final coordinator = makeCoordinator(store, player);
+
+    await tester.binding.setSurfaceSize(const Size(412, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        home: ReaderScreen(
+          book: book,
+          store: store,
+          audioCoordinator: coordinator,
+          pageTurnMode: PageTurnMode.none,
+          readAlongMode: ReadAlongMode.word,
+          openImmersive: true,
+        ),
+      ),
+    );
+    await tester.pump();
+    await waitForPosition(player, 1200, tester: tester);
+
+    expect(player.position.inMilliseconds, 1200);
+
+    await tester.runAsync(() => coordinator.play());
+    player.tick(const Duration(milliseconds: 1200));
+    await tester.pump();
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    });
+
+    final saved = store.bookById(book.id)!;
+    expect(saved.currentSegmentIndex, 1);
+    expect(saved.currentWordIndex, 2);
+    expect(saved.currentGlobalWordIndex, 11);
+    expect(saved.currentAudioSeconds, closeTo(1.20, 0.01));
+  });
+
+  testWidgets('desktop ReaderScreen seeks to saved word when alignment arrives after audio load', (tester) async {
+    final epub = writeEpub('rd_late');
+    final audio = writeAudio('rd_late');
+    final store = fresh('reader_desktop_late');
+    final book = (await tester.runAsync(() async {
+      await store.load();
+      return seedBook(
+        store,
+        epub: epub,
+        audio: audio,
+        withAlignment: false,
+        segmentIndex: 1,
+        wordIndex: 2,
+        globalWordIndex: 11,
+        audioSeconds: null,
+      );
+    }))!;
+    final player = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    addTearDown(player.dispose);
+
+    await tester.binding.setSurfaceSize(const Size(800, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        home: ReaderScreen(
+          book: book,
+          store: store,
+          player: player,
+          pageTurnMode: PageTurnMode.none,
+          readAlongMode: ReadAlongMode.word,
+          openImmersive: true,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    });
+    await tester.pump();
+    expect(player.position, Duration.zero);
+
+    await tester.runAsync(() async {
+      final syncFile = File('${temp.path}/rd_late.inkecho-sync.json');
+      await _syncFor(book, audio).writeToFile(syncFile);
+      await store.importSyncBackup(
+        store.bookById(book.id)!,
+        syncFile,
+        decidePlace: (_) async => BackupPlaceDecision.keep,
+      );
+    });
+    await tester.pump();
+    await waitForPosition(player, 1200, tester: tester);
+
+    expect(player.position.inMilliseconds, 1200);
+  });
+}

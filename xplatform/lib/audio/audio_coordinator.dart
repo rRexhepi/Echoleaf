@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../alignment/alignment_service.dart';
+import '../alignment/alignment_types.dart';
 import '../persistence/library_storage.dart';
 import '../state/library_store.dart';
 import 'audio_player.dart';
@@ -193,6 +195,7 @@ class AudioCoordinator extends ChangeNotifier {
           _chaptersLoadedForLoadedBook = false;
           unawaited(_loadChaptersFor(current));
         }
+        await syncInitialWordPositionIfNeeded(current);
         return true;
       }
       return switchToBook(current, autoPlay: false);
@@ -239,6 +242,9 @@ class AudioCoordinator extends ChangeNotifier {
       _mediaSessionActive = fromMediaSession;
       if (startSeconds != null) {
         await seekSeconds(startSeconds);
+        if (_disposed || generation != _loadGeneration) return false;
+      } else {
+        await _seekLoadedToInitialWordIfNeeded(current, generation: generation);
         if (_disposed || generation != _loadGeneration) return false;
       }
       if (current.alignmentPath != _loadedAlignmentPath) {
@@ -311,7 +317,15 @@ class AudioCoordinator extends ChangeNotifier {
         player.setSleepTimer(null);
       }
 
-      final target = startSeconds ?? current.currentAudioSeconds ?? 0.0;
+      final double target;
+      if (startSeconds != null) {
+        target = startSeconds;
+      } else if (current.currentAudioSeconds != null) {
+        target = current.currentAudioSeconds!;
+      } else {
+        target = (await _initialWordAudioSeconds(current)) ?? 0.0;
+        if (_disposed || generation != _loadGeneration) return false;
+      }
       if (target > 0) {
         await player.seekSeconds(target);
         if (_disposed || generation != _loadGeneration) return false;
@@ -479,6 +493,11 @@ class AudioCoordinator extends ChangeNotifier {
     if (!hasAudio || !_matchesCommandOwner(expectedBookId, generation)) return;
     await player.initSession();
     if (!_matchesCommandOwner(expectedBookId, generation)) return;
+    final current = loadedBook;
+    if (current != null) {
+      await _seekLoadedToInitialWordIfNeeded(current, generation: generation);
+      if (!_matchesCommandOwner(expectedBookId, generation)) return;
+    }
     await persistLoadedBookPosition(touchLastPlayedAt: true, notifyStore: true);
     if (!_matchesCommandOwner(expectedBookId, generation)) return;
     _justPersistedPlayStart = true;
@@ -641,8 +660,14 @@ class AudioCoordinator extends ChangeNotifier {
           }
           if (target != null) {
             await player.seekSeconds(target);
-          } else if (player.position != Duration.zero) {
-            await player.seekSeconds(0.0);
+          } else {
+            final wordTarget = await _initialWordAudioSeconds(latest);
+            if (_disposed || _loadedBookId != bookId) break;
+            if (wordTarget != null && wordTarget > 0) {
+              await player.seekSeconds(wordTarget);
+            } else if (player.position != Duration.zero) {
+              await player.seekSeconds(0.0);
+            }
           }
           if (_disposed || _loadedBookId != bookId) break;
           if (store.audioProgressEpochFor(bookId) == targetEpoch) {
@@ -797,6 +822,15 @@ class AudioCoordinator extends ChangeNotifier {
     if (alignmentChanged) {
       _chaptersLoadedForLoadedBook = false;
       unawaited(_loadChaptersFor(current));
+      if (!_isSwitching &&
+          player.isReady &&
+          player.currentPath == current.audioPath &&
+          !player.isPlaying &&
+          player.position == Duration.zero &&
+          current.currentAudioSeconds == null &&
+          current.alignmentPath != null) {
+        unawaited(syncInitialWordPositionIfNeeded(current));
+      }
     }
     final storeAudioEpoch = store.audioProgressEpochFor(id);
     if (storeAudioEpoch != _loadedAudioProgressEpoch &&
@@ -807,6 +841,77 @@ class AudioCoordinator extends ChangeNotifier {
       _ownershipRevision++;
       notifyListeners();
     }
+  }
+
+  /// If [book] is loaded paused at `0:00` with no saved audio position and an
+  /// alignment map is now available, positions the playhead at the saved text
+  /// word's aligned time without writing `currentAudioSeconds` to disk.
+  Future<void> syncInitialWordPositionIfNeeded(
+    StoredBook book, {
+    AlignmentMap? map,
+  }) => _seekLoadedToInitialWordIfNeeded(book, map: map);
+
+  Future<void> _seekLoadedToInitialWordIfNeeded(
+    StoredBook book, {
+    AlignmentMap? map,
+    int? generation,
+  }) async {
+    final expectedGen = generation ?? _loadGeneration;
+    if (_disposed ||
+        _isSwitching ||
+        _loadedBookId != book.id ||
+        !player.isReady ||
+        player.currentPath != book.audioPath ||
+        player.isPlaying ||
+        player.position != Duration.zero) {
+      return;
+    }
+    final latest = store.latestBook(book);
+    if (latest.currentAudioSeconds != null) return;
+    if (map == null && latest.alignmentPath == null) return;
+    final target = await _initialWordAudioSeconds(latest, preloadedMap: map);
+    if (_disposed ||
+        _isSwitching ||
+        expectedGen != _loadGeneration ||
+        _loadedBookId != book.id ||
+        !player.isReady ||
+        player.currentPath != latest.audioPath ||
+        player.isPlaying ||
+        player.position != Duration.zero) {
+      return;
+    }
+    if (store.latestBook(book).currentAudioSeconds != null) return;
+    if (target != null && target > 0) {
+      await player.seekSeconds(target);
+      if (!_disposed && expectedGen == _loadGeneration) {
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<double?> _initialWordAudioSeconds(
+    StoredBook book, {
+    AlignmentMap? preloadedMap,
+  }) async {
+    if (book.currentAudioSeconds != null) return null;
+    AlignmentMap? map = preloadedMap;
+    if (map == null) {
+      if (book.alignmentPath == null) return null;
+      try {
+        map = await store.loadAlignment(book);
+      } catch (_) {
+        return null;
+      }
+    }
+    if (map == null) return null;
+    final raw = AlignmentService.initialAudioSecondsForWord(book, map);
+    if (raw == null) return null;
+    final d = player.duration;
+    if (d != null && d > Duration.zero) {
+      final maxSeconds = d.inMicroseconds / Duration.microsecondsPerSecond;
+      return raw > maxSeconds ? maxSeconds : raw;
+    }
+    return raw;
   }
 
   @override

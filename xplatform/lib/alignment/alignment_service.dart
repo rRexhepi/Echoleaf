@@ -972,4 +972,43 @@ class AlignmentService {
     }
     return anchorTime(anchor);
   }
+
+  /// Audio start time for a book with no saved audio position
+  /// (`currentAudioSeconds == null`, not an explicit `0.0`) whose saved text
+  /// place is past the start of the book. Uses [seekTimeForParagraph]; returns
+  /// null when an audio position is already saved, the text place is at the
+  /// start, or [map] yields no positive time.
+  static double? initialAudioSecondsForWord(
+    StoredBook book,
+    AlignmentMap map,
+  ) {
+    if (book.currentAudioSeconds != null) return null;
+    if (book.segments.isEmpty || map.words.isEmpty) return null;
+    final offsets = bookWordOffsets(book.segments);
+    final total = offsets.last;
+    if (total <= 0) return null;
+    final globalWord =
+        book.currentGlobalWordIndex ??
+        globalWordIndexFor(
+          book.segments,
+          segmentIndex: book.currentSegmentIndex,
+          wordIndex: book.currentWordIndex ?? 0,
+          wordOffsets: offsets,
+        );
+    if (globalWord <= 0) return null;
+    final pos = segmentPositionForGlobalWord(
+      book.segments,
+      globalWord.clamp(0, total),
+      wordOffsets: offsets,
+    );
+    final segmentId = book.segments[pos.segmentIndex].id;
+    final t = seekTimeForParagraph(
+      map,
+      segments: book.segments,
+      segmentId: segmentId,
+      wordIndex: pos.wordIndex,
+    );
+    if (t == null || !t.isFinite || t <= 0) return null;
+    return t;
+  }
 }

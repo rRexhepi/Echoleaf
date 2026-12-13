@@ -611,8 +611,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 author: opened.author,
               )
               .then((_) async {
+                if (!mounted || _book.id != opened.id) return;
                 final latest = widget.store.latestBook(opened);
-                final seconds = latest.currentAudioSeconds;
+                final seconds = await _resolveInitialDesktopAudioSeconds(
+                  latest,
+                );
                 if (mounted && _book.id == opened.id && seconds != null) {
                   await _player.seekSeconds(seconds);
                 }
@@ -797,26 +800,88 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
+  Future<double?> _resolveInitialDesktopAudioSeconds(
+    StoredBook book, {
+    AlignmentMap? map,
+  }) async {
+    final saved = book.currentAudioSeconds;
+    if (saved != null) return saved;
+    AlignmentMap? resolvedMap = map ?? _alignment;
+    if (resolvedMap == null && book.alignmentPath != null) {
+      try {
+        resolvedMap = await widget.store.loadAlignment(book);
+      } catch (_) {}
+    }
+    if (resolvedMap == null) return null;
+    final t = AlignmentService.initialAudioSecondsForWord(book, resolvedMap);
+    if (t == null) return null;
+    final d = _player.duration;
+    if (d != null && d > Duration.zero) {
+      final maxSeconds = d.inMicroseconds / Duration.microsecondsPerSecond;
+      return t > maxSeconds ? maxSeconds : t;
+    }
+    return t;
+  }
+
+  Future<void> _seekDesktopToInitialWordIfNeeded(
+    StoredBook book,
+    AlignmentMap map,
+  ) async {
+    if (_coordinator != null ||
+        _desktopAudioHydrating ||
+        book.audioPath == null ||
+        book.currentAudioSeconds != null ||
+        !_player.isReady ||
+        _player.isPlaying ||
+        _player.position != Duration.zero) {
+      return;
+    }
+    final seconds = await _resolveInitialDesktopAudioSeconds(book, map: map);
+    if (!mounted ||
+        _book.id != book.id ||
+        seconds == null ||
+        seconds <= 0 ||
+        _player.isPlaying ||
+        _player.position != Duration.zero ||
+        widget.store.latestBook(book).currentAudioSeconds != null) {
+      return;
+    }
+    _desktopAudioHydrating = true;
+    try {
+      await _player.seekSeconds(seconds);
+    } finally {
+      if (mounted && _book.id == book.id) {
+        _desktopAudioHydrating = false;
+      }
+    }
+  }
+
   Future<void> _syncRestoredAudioPosition(StoredBook restored) async {
-    if (restored.audioPath == null || restored.currentAudioSeconds == null) {
+    if (restored.audioPath == null) {
       return;
     }
     final coordinator = _coordinator;
     if (coordinator != null) {
-      if (coordinator.isLoaded(restored.id)) {
+      if (restored.currentAudioSeconds != null &&
+          coordinator.isLoaded(restored.id)) {
         await coordinator.syncRestoredPosition(restored);
       }
       return;
     }
     if (!_player.isReady) return;
-    final target = restored.currentAudioSeconds!;
+    final target = (await _resolveInitialDesktopAudioSeconds(restored)) ?? 0.0;
+    if (!mounted || _book.id != restored.id) return;
     _desktopAudioHydrating = true;
     try {
       if (_player.isPlaying) {
         await _player.pause();
       }
       if (!mounted || _book.id != restored.id) return;
-      await _player.seekSeconds(target);
+      if (restored.currentAudioSeconds != null ||
+          target > 0 ||
+          _player.position != Duration.zero) {
+        await _player.seekSeconds(target);
+      }
     } finally {
       if (mounted && _book.id == restored.id) {
         _desktopAudioHydrating = false;
@@ -2224,6 +2289,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
         _book = fresh;
         _alignment = map;
       });
+      if (map != null) {
+        if (_coordinator != null) {
+          await _coordinator!.syncInitialWordPositionIfNeeded(fresh, map: map);
+        } else {
+          await _seekDesktopToInitialWordIfNeeded(fresh, map);
+        }
+        if (!mounted) return;
+      }
       _rebuildTracker(allowFollow: true);
     } catch (_) {}
   }
@@ -2393,6 +2466,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
               title: _book.title,
               author: _book.author,
             );
+            if (mounted && _book.id == updated.id) {
+              final latest = widget.store.latestBook(updated);
+              final seconds = await _resolveInitialDesktopAudioSeconds(latest);
+              if (mounted && _book.id == updated.id && seconds != null) {
+                await _player.seekSeconds(seconds);
+              }
+            }
           } finally {
             if (mounted && _book.id == updated.id) {
               _desktopAudioHydrating = false;
@@ -2899,6 +2979,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
           _aligning = false;
           _alignJob = null;
         });
+        if (map != null) {
+          if (_coordinator != null) {
+            await _coordinator!.syncInitialWordPositionIfNeeded(
+              fresh,
+              map: map,
+            );
+          } else {
+            await _seekDesktopToInitialWordIfNeeded(fresh, map);
+          }
+          if (!mounted) return;
+        }
         _rebuildTracker(allowFollow: true);
       },
     );
