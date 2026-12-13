@@ -739,4 +739,84 @@ void main() {
       isNull,
     );
   });
+
+  test('two text-only library restores on a loaded aligned book re-seek the playhead to each new word', () async {
+    final epub = writeEpub('two_text_restores');
+    final audio = writeAudio('two_text_restores');
+    final store = fresh('two_text_restores');
+    await store.load();
+    final book = await seedBook(
+      store,
+      epub: epub,
+      audio: audio,
+      withAlignment: true,
+      segmentIndex: 0,
+      wordIndex: 4, // 'jumps' -> global 4 -> 0.50s
+      globalWordIndex: 4,
+      audioSeconds: null,
+    );
+
+    final player = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    final coordinator = makeCoordinator(store, player);
+    await coordinator.presentBook(book);
+    expect(player.position.inMilliseconds, 500);
+    expect(store.bookById(book.id)!.currentAudioSeconds, isNull);
+
+    Future<File> textOnlyBackup(String name, int wordIndex, DateTime at) =>
+        writeTestArchive(
+          File('${temp.path}/$name.echoleaf-backup'),
+          books: [
+            TestArchiveBook(
+              key: 'book-1',
+              title: book.title,
+              author: book.author,
+              wordListSha256: bookWordListSha256(book.segments),
+              state: BackupBookState(
+                annotations: const SharedAnnotationList([]),
+                place: SyncBackupProgress(
+                  wordIndex: wordIndex,
+                  audioSeconds: null,
+                  percent: 50,
+                  updatedAt: at,
+                ),
+              ),
+            ),
+          ],
+        );
+
+    // First text-only restore: word 9 (ch2 word 0 'Packed' -> 1.00s).
+    final firstArchive = await textOnlyBackup(
+      'first_text_only',
+      9,
+      DateTime.utc(2026, 12, 12, 1),
+    );
+    await store.restoreLibraryBackup(
+      await store.previewLibraryRestore(firstArchive),
+      placesChoice: PlacesChoice.useBackup,
+    );
+    await waitForPosition(player, 1000);
+    expect(player.position.inMilliseconds, 1000);
+    expect(store.bookById(book.id)!.currentAudioSeconds, isNull);
+
+    // Second text-only restore: word 14 (ch2 word 5 'dozen' -> 1.50s).
+    final secondArchive = await textOnlyBackup(
+      'second_text_only',
+      14,
+      DateTime.utc(2026, 12, 12, 2),
+    );
+    await store.restoreLibraryBackup(
+      await store.previewLibraryRestore(secondArchive),
+      placesChoice: PlacesChoice.useBackup,
+    );
+    await waitForPosition(player, 1500);
+    expect(player.position.inMilliseconds, 1500);
+    expect(store.bookById(book.id)!.currentAudioSeconds, isNull);
+
+    // Play must start at the second restored word (1.50s) and save 1.50s.
+    await coordinator.play();
+    expect(player.isPlaying, isTrue);
+    expect(player.position.inMilliseconds, 1500);
+    expect(store.bookById(book.id)!.currentGlobalWordIndex, 14);
+    expect(store.bookById(book.id)!.currentAudioSeconds, closeTo(1.50, 0.01));
+  });
 }

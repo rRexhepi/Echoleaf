@@ -1964,12 +1964,10 @@ extension LibraryStoreBackup on LibraryStore {
     if (resolved == null) return null;
     final storedAudioSeconds = holdAudioSeconds ? null : resolved.audioSeconds;
     var wrote = false;
-    var audioChanged = false;
     await _updateBook(
       book,
       (latest) {
         wrote = true;
-        audioChanged = latest.currentAudioSeconds != storedAudioSeconds;
         return latest.copyWith(
           currentSegmentIndex: resolved.segmentIndex,
           currentPageInChapter: 0,
@@ -1984,9 +1982,7 @@ extension LibraryStoreBackup on LibraryStore {
       onCommitted: () {
         if (!wrote) return;
         _bumpProgressEpoch(book.id);
-        if (storedAudioSeconds != null || audioChanged) {
-          _bumpAudioProgressEpoch(book.id);
-        }
+        _bumpAudioProgressEpoch(book.id);
       },
     );
     if (!wrote || !holdAudioSeconds || resolved.audioSeconds == null) {
