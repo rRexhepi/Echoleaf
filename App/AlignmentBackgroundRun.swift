@@ -186,7 +186,38 @@ final class AlignmentBackgroundRun {
 @available(iOS 26.0, *)
 @MainActor
 final class SystemAlignmentContinuedScheduling: AlignmentContinuedScheduling {
+    /// The calls into BGTaskScheduler, so a test can stand in for the system.
+    struct Backend: Sendable {
+        var register: @Sendable (String, @escaping @Sendable (any AlignmentContinuedTaskHandle) -> Void) -> Bool
+        var submit: @Sendable (_ identifier: String, _ title: String, _ subtitle: String) async throws -> Void
+        var cancel: @Sendable (String) -> Void
+
+        static let system = Backend(
+            register: { SystemAlignmentContinuedScheduling.register($0, handler: $1) },
+            submit: { identifier, title, subtitle in
+                let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: title, subtitle: subtitle)
+                // Queue rather than fail: the assertion covers the wait.
+                request.strategy = .queue
+                if #available(iOS 27.0, *) {
+                    try await BGTaskScheduler.shared.submitTaskRequest(request)
+                } else {
+                    try BGTaskScheduler.shared.submit(request)
+                }
+            },
+            cancel: { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: $0) }
+        )
+    }
+
+    private let backend: Backend
     private var pendingIdentifier: String?
+    private var pendingSubmission: Task<Void, Never>?
+
+    init(backend: Backend = .system) {
+        self.backend = backend
+    }
+
+    /// The submission in flight, for a test to wait on.
+    var submissionForTesting: Task<Void, Never>? { pendingSubmission }
 
     func submit(
         title: String, subtitle: String,
@@ -196,20 +227,13 @@ final class SystemAlignmentContinuedScheduling: AlignmentContinuedScheduling {
         guard let bundleID = Bundle.main.bundleIdentifier else { return false }
         let identifier = "\(bundleID).alignment.\(UUID().uuidString)"
         let handler = Self.launchHandler(onStart: onStart, onExpire: onExpire)
-        guard Self.register(identifier, handler: handler) else { return false }
-        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: title, subtitle: subtitle)
-        // Queue rather than fail: the assertion covers the wait.
-        request.strategy = .queue
+        guard backend.register(identifier, handler) else { return false }
         pendingIdentifier = identifier
-        nonisolated(unsafe) let submitted = request
-        Task.detached(priority: .utility) {
+        let backend = backend
+        pendingSubmission = Task.detached(priority: .utility) {
             // Apple asks for submission off the main thread.
             do {
-                if #available(iOS 27.0, *) {
-                    try await BGTaskScheduler.shared.submitTaskRequest(submitted)
-                } else {
-                    try BGTaskScheduler.shared.submit(submitted)
-                }
+                try await backend.submit(identifier, title, subtitle)
             } catch {
                 // Not permitted, or unavailable (the simulator): the
                 // background assertion remains the fallback.
@@ -252,7 +276,7 @@ final class SystemAlignmentContinuedScheduling: AlignmentContinuedScheduling {
 
     func cancelPending() {
         guard let pendingIdentifier else { return }
-        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: pendingIdentifier)
+        backend.cancel(pendingIdentifier)
         self.pendingIdentifier = nil
     }
 }

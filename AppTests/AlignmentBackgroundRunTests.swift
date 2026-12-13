@@ -212,3 +212,72 @@ private final class FakeHandle: AlignmentContinuedTaskHandle, @unchecked Sendabl
     func report(completed: Int64, of total: Int64, subtitle: String) {}
 }
 #endif
+
+#if !targetEnvironment(macCatalyst)
+/// The system scheduler submits off the main thread, so a cancel can land
+/// before, during or after the submit. A request that reaches the system
+/// after the run ended would sit in the queue and start a task nobody ends.
+@MainActor
+final class SystemSchedulingCancelOrderTests: XCTestCase {
+    private final class Events: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [String] = []
+        func add(_ item: String) { lock.lock(); items.append(item); lock.unlock() }
+        var all: [String] { lock.lock(); defer { lock.unlock() }; return items }
+        /// Whether the last word on the request is that it is queued.
+        var leavesRequestQueued: Bool {
+            guard let last = all.last(where: { $0 == "submit" || $0 == "cancel" }) else { return false }
+            return last == "submit"
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private func scheduler(_ events: Events, submitting: @escaping @Sendable () async -> Void = {}) -> SystemAlignmentContinuedScheduling {
+        SystemAlignmentContinuedScheduling(backend: .init(
+            register: { _, _ in true },
+            submit: { _, _, _ in
+                await submitting()
+                events.add("submit")
+            },
+            cancel: { _ in events.add("cancel") }
+        ))
+    }
+
+    func testCancelRightAfterSubmitLeavesNothingQueued() async throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Continued processing needs iOS 26") }
+        let events = Events()
+        let system = scheduler(events)
+        XCTAssertTrue(system.submit(title: "Syncing", subtitle: "Preparing", onStart: { _ in }, onExpire: {}))
+        system.cancelPending()
+        await system.submissionForTesting?.value
+        XCTAssertFalse(events.leavesRequestQueued, "events: \(events.all)")
+    }
+
+    func testCancelWhileTheSubmitIsInFlightCancelsAfterIt() async throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Continued processing needs iOS 26") }
+        let events = Events()
+        let started = expectation(description: "submit in flight")
+        let (release, releaseSignal) = AsyncStream<Void>.makeStream()
+        let system = scheduler(events) {
+            started.fulfill()
+            for await _ in release { break }
+        }
+        XCTAssertTrue(system.submit(title: "Syncing", subtitle: "Preparing", onStart: { _ in }, onExpire: {}))
+        await fulfillment(of: [started], timeout: 5)
+        system.cancelPending()
+        releaseSignal.yield()
+        await system.submissionForTesting?.value
+        XCTAssertFalse(events.leavesRequestQueued, "events: \(events.all)")
+    }
+
+    func testCancelAfterTheSubmitCancelsTheRequest() async throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Continued processing needs iOS 26") }
+        let events = Events()
+        let system = scheduler(events)
+        XCTAssertTrue(system.submit(title: "Syncing", subtitle: "Preparing", onStart: { _ in }, onExpire: {}))
+        await system.submissionForTesting?.value
+        system.cancelPending()
+        XCTAssertEqual(events.all, ["submit", "cancel"])
+    }
+}
+#endif
