@@ -146,7 +146,7 @@ Authoritative for annotations and the place. The copies inside `sync.inkecho-syn
   "platform": { "apple": { "inkandecho.librarySort": "lastRead" }, "flutter": { "inkandecho.pageTurnMode": "slide" } } }
 ```
 
-`values` holds canonical keys. `platform.apple` and `platform.flutter` hold raw preference keys exactly as that family stores them (Apple family = iOS, iPadOS, Mac; Flutter family = Android, Windows, Linux). A reader applies only the section of its own family. A writer includes the keys that are **present** in the device's store, and restore never fills a default over an absent key.
+`values` holds canonical keys. `platform.apple` and `platform.flutter` hold raw preference keys exactly as that family stores them (Apple family = iOS, iPadOS, Mac; Flutter family = Android, Windows, Linux). A reader applies only the section of its own family. A writer includes the keys that are **present** in the device's store, and restore never fills a default over an absent key. The one exception: restoring the app appearance while the device's reader theme is unset stores the reader theme currently in use, so the reader looks the same as before the restore.
 
 **Numbers:** a number key accepts any integer-valued JSON number (Swift writes `1.0` as `1`). Flutter stores numbers with `setDouble(value.toDouble())`.
 
