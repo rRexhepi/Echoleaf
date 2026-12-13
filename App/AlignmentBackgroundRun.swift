@@ -208,8 +208,28 @@ final class SystemAlignmentContinuedScheduling: AlignmentContinuedScheduling {
         )
     }
 
+    /// Remembers that a request was cancelled, so a submit that runs later,
+    /// or is still in flight, cannot leave it queued.
+    private final class CancelGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+
+        var isCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            lock.unlock()
+        }
+    }
+
     private let backend: Backend
     private var pendingIdentifier: String?
+    private var pendingGate: CancelGate?
     private var pendingSubmission: Task<Void, Never>?
 
     init(backend: Backend = .system) {
@@ -229,15 +249,21 @@ final class SystemAlignmentContinuedScheduling: AlignmentContinuedScheduling {
         let handler = Self.launchHandler(onStart: onStart, onExpire: onExpire)
         guard backend.register(identifier, handler) else { return false }
         pendingIdentifier = identifier
+        let gate = CancelGate()
+        pendingGate = gate
         let backend = backend
         pendingSubmission = Task.detached(priority: .utility) {
-            // Apple asks for submission off the main thread.
+            // Apple asks for submission off the main thread, so a cancel can
+            // land before it, during it or after it: skip it when already
+            // cancelled, and cancel again when the cancel came while it ran.
+            guard !gate.isCancelled else { return }
             do {
                 try await backend.submit(identifier, title, subtitle)
             } catch {
                 // Not permitted, or unavailable (the simulator): the
                 // background assertion remains the fallback.
             }
+            if gate.isCancelled { backend.cancel(identifier) }
         }
         return true
     }
@@ -276,8 +302,10 @@ final class SystemAlignmentContinuedScheduling: AlignmentContinuedScheduling {
 
     func cancelPending() {
         guard let pendingIdentifier else { return }
+        pendingGate?.cancel()
         backend.cancel(pendingIdentifier)
         self.pendingIdentifier = nil
+        pendingGate = nil
     }
 }
 
