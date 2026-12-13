@@ -976,6 +976,8 @@ final class LibraryBackupAppTests: XCTestCase {
         let file = LibraryBackupSettingsFile(values: ["reader.customColors": .string("808080:7F7F7F")])
         LibraryBackupSettings.apply(file, to: device, canApplyCustomColors: LibraryBackupService.canApplyCustomColors)
         XCTAssertEqual(device.string(forKey: "inkandecho.reader.customColors"), "F4EFE6:1F1A14")
+        let next = LibraryBackupSettings.export(from: device, canApplyCustomColors: LibraryBackupService.canApplyCustomColors)
+        XCTAssertEqual(next.values["reader.customColors"], .string("808080:7F7F7F"), "kept for the next backup")
     }
 
     /// Finding 6: an imported book takes the manifest's last-read date even
