@@ -340,6 +340,77 @@ struct LibraryBackupMergeTests {
         #expect(export.values["reader.lineSpacing"] == .number(2.0))
     }
 
+    /// Restoring the app appearance never changes how the reader looks: on a
+    /// device whose reader theme is still unset, the theme in use is pinned
+    /// first, so a later migration cannot read the restored appearance as it.
+    @Test(arguments: [
+        (legacy: String?.none, onboarded: false, mode: "dark"),
+        (legacy: String?.none, onboarded: true, mode: "dark"),
+        (legacy: "light", onboarded: false, mode: "dark"),
+        (legacy: "dark", onboarded: false, mode: "light"),
+        (legacy: "light", onboarded: false, mode: "reading"),
+        (legacy: String?.none, onboarded: true, mode: "system"),
+    ])
+    func restoringTheAppearanceKeepsTheReaderThemeInUse(legacy: String?, onboarded: Bool, mode: String) throws {
+        let (expectedDefaults, expectedName) = freshDefaults()
+        let (defaults, name) = freshDefaults()
+        defer {
+            UserDefaults().removePersistentDomain(forName: expectedName)
+            UserDefaults().removePersistentDomain(forName: name)
+        }
+        for target in [expectedDefaults, defaults] {
+            if let legacy { target.set(legacy, forKey: "inkandecho.theme") }
+            if onboarded { target.set(true, forKey: "inkandecho.hasCompletedOnboarding") }
+        }
+        ReaderSettingsMigration.migrate(in: expectedDefaults)
+        let inUse = try #require(expectedDefaults.string(forKey: ReaderSettingsMigration.themeKey))
+
+        LibraryBackupSettings.apply(
+            LibraryBackupSettingsFile(values: ["appearance.mode": .string(mode)]),
+            to: defaults, canApplyCustomColors: anyCustomColors
+        )
+        let deviceValue = ["reading": "readingTheme", "system": "matchDevice"][mode] ?? mode
+        #expect(defaults.string(forKey: "inkandecho.theme") == deviceValue)
+        #expect(defaults.string(forKey: ReaderSettingsMigration.themeKey) == inUse)
+        ReaderSettingsMigration.migrate(in: defaults)
+        #expect(defaults.string(forKey: ReaderSettingsMigration.themeKey) == inUse)
+    }
+
+    /// The single exception pins the reader theme only: the old text size
+    /// step is not this restore's to migrate.
+    @Test func restoringTheAppearanceLeavesTheReaderSizeAlone() throws {
+        let (defaults, name) = freshDefaults()
+        defer { UserDefaults().removePersistentDomain(forName: name) }
+        defaults.set(3, forKey: ReaderSettingsMigration.legacySizeStepKey)
+        LibraryBackupSettings.apply(
+            LibraryBackupSettingsFile(values: ["appearance.mode": .string("dark")]),
+            to: defaults, canApplyCustomColors: anyCustomColors
+        )
+        #expect(defaults.object(forKey: ReaderSettingsMigration.sizeKey) == nil)
+        #expect(defaults.string(forKey: ReaderSettingsMigration.themeKey) != nil)
+    }
+
+    @Test func aBackupThatCarriesTheReaderThemeStillSetsIt() throws {
+        let (defaults, name) = freshDefaults()
+        defer { UserDefaults().removePersistentDomain(forName: name) }
+        LibraryBackupSettings.apply(
+            LibraryBackupSettingsFile(values: ["appearance.mode": .string("dark"), "reader.theme": .string("sepia")]),
+            to: defaults, canApplyCustomColors: anyCustomColors
+        )
+        ReaderSettingsMigration.migrate(in: defaults)
+        #expect(defaults.string(forKey: ReaderSettingsMigration.themeKey) == "sepia")
+    }
+
+    @Test func aRestoreWithoutTheAppearanceLeavesTheReaderThemeUnset() throws {
+        let (defaults, name) = freshDefaults()
+        defer { UserDefaults().removePersistentDomain(forName: name) }
+        LibraryBackupSettings.apply(
+            LibraryBackupSettingsFile(values: ["reader.margins": .string("wide")]),
+            to: defaults, canApplyCustomColors: anyCustomColors
+        )
+        #expect(defaults.object(forKey: ReaderSettingsMigration.themeKey) == nil)
+    }
+
     /// The player runs 0.5 to 2: a rate outside that is kept, not applied.
     @Test func aPlaybackRateThePlayerCannotRunIsKeptNotApplied() throws {
         let (defaults, name) = freshDefaults()

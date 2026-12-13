@@ -183,6 +183,15 @@ public enum LibraryBackupSettings {
         let table = Dictionary(
             uniqueKeysWithValues: mappings(canApplyCustomColors: canApplyCustomColors).map { ($0.canonical, $0) }
         )
+        // Restoring the app appearance must not change how the reader looks:
+        // an unset reader theme is derived from the appearance key, so the
+        // theme in use is pinned before that key is written, unless the
+        // backup carries a reader theme of its own.
+        if let mode = file.values["appearance.mode"], table["appearance.mode"]?.write(mode) != nil,
+           defaults.object(forKey: ReaderSettingsMigration.themeKey) == nil,
+           file.values["reader.theme"].flatMap({ table["reader.theme"]?.write($0) }) == nil {
+            ReaderSettingsMigration.migrateTheme(in: defaults)
+        }
         for (key, value) in file.values {
             if let mapping = table[key], let raw = mapping.write(value) {
                 defaults.set(raw, forKey: mapping.deviceKey)
