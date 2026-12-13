@@ -1955,6 +1955,10 @@ class _ParagraphRowState extends State<_ParagraphRow> {
   void _handlePointerDown(PointerDownEvent event) {
     final isSecondary = (event.buttons & kSecondaryMouseButton) != 0;
     if (isSecondary) {
+      // Only Windows and Linux open the paragraph menu on a right-click: a
+      // mouse on Android or an iPad leaves the range menu and the intercept
+      // flag as they are.
+      if (!isDesktop) return;
       _pendingSecondaryTapPos = event.position;
       // Right-click outside the active selection opens the whole-paragraph
       // menu instead of reopening or keeping the range menu.
