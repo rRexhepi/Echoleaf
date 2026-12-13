@@ -1002,4 +1002,89 @@ final class LibraryBackupAppTests: XCTestCase {
 
     private func reader(of url: URL) throws -> LibraryBackupReader { try LibraryBackupReader(url: url) }
 
+    // MARK: - Finding 5: damaged, demo and archive pending entries
+
+    /// Section 8: a backup whose own sync is damaged still counts as bringing
+    /// one. The older entry is not applied first, and goes with the failure.
+    func testADamagedSyncInTheBackupSettlesAnOlderWaitingSyncWithoutApplyingIt() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        let older = try await SyncBackupExporter.data(for: original)
+        let audio = try XCTUnwrap(original.resolvedAudiobookURL)
+        let staged = directory.appendingPathComponent("damaged-sync.echoleaf-backup")
+        let builder = try LibraryBackupBuilder(stagingURL: staged, contents: .dataAndFiles)
+        try builder.add(LibraryBackupBookSource(
+            key: UUID().uuidString.lowercased(), title: original.title, author: original.author, addedAt: nil, lastReadAt: nil,
+            wordListSha256: try await demoWordList(), ebookURL: try XCTUnwrap(original.resolvedEbookURL),
+            audio: .init(url: audio, sha256: try SyncBackup.decode(older).audio.sha256, durationSeconds: 60,
+                         originalFileName: "audiobook.m4b", partsSha256: nil),
+            state: LibraryBackupState(), syncData: Data("{ damaged".utf8), cover: nil
+        ))
+        _ = try builder.finish(settings: nil, createdAt: .now, platform: "apple", appVersion: "test")
+
+        let second = try library()
+        let copy = try demoBook(in: second, name: "copy", audio: false)
+        try pending.save(waitingEntry(bookID: copy.id.uuidString, wordList: try await demoWordList()),
+                         state: nil, syncData: older, cover: nil)
+        let restoring = service(second)
+        let report = try await restoring.restore(try await restoring.preview(staged) { _ in },
+                                                 restoreSettings: false, placesChoice: .keepMine) { _ in }
+        XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+        XCTAssertNotNil(copy.resolvedAudiobookURL, "the archive's audio was installed")
+        XCTAssertNil(copy.resolvedAlignmentMapURL, "the older sync is not applied ahead of this backup's own")
+        XCTAssertNil(pending.waitingForAudio(bookID: copy.id.uuidString), "the failure settled the older entry")
+    }
+
+    /// A waiting sync that cannot be read can never apply: the attach drops it.
+    func testAWaitingSyncThatCannotBeReadIsDroppedOnAttach() async throws {
+        let context = try library()
+        let copy = try demoBook(in: context, name: "copy")
+        try pending.save(waitingEntry(bookID: copy.id.uuidString, wordList: try await demoWordList()),
+                         state: nil, syncData: Data("{ damaged".utf8), cover: nil)
+        let restored = await LibraryBackupPending.afterAudioAttach(to: copy, context: context, alignment: alignment, store: pending)
+        XCTAssertNil(restored)
+        XCTAssertNil(pending.waitingForAudio(bookID: copy.id.uuidString))
+    }
+
+    /// Section 8: an entry whose state this build cannot read is never
+    /// replaced or removed, an import included.
+    func testAnImportLeavesAnEntryWithAnUnreadableStateAlone() async throws {
+        let wordList = try await demoWordList()
+        let entry = PendingBackupEntry(
+            receivedAt: .now, backupCreatedAt: .now, stage: .waitingForEbook, bookId: nil, title: "The Selfish Giant",
+            fingerprint: .init(wordListSha256: wordList, ebookFileSha256: nil), placesChoice: .keepMine, reason: nil
+        )
+        let item = try pending.save(entry, state: LibraryBackupState(), syncData: Data("sync".utf8), cover: nil)
+        let damaged = Data("{ damaged".utf8)
+        try damaged.write(to: item.stateURL)
+        let context = try library()
+        let source = directory.appendingPathComponent("again.epub")
+        try FileManager.default.copyItem(at: demo("demo-book", "epub"), to: source)
+        let imported = try await ImportService(modelContext: context).importBook(from: source)
+        importedBooks.append((imported, context))
+        XCTAssertTrue(notices.isEmpty, "nothing was restored")
+        XCTAssertEqual(pending.all().map(\.entry.stage), [.waitingForEbook])
+        XCTAssertEqual(try Data(contentsOf: item.stateURL), damaged)
+        XCTAssertEqual(try Data(contentsOf: item.syncURL), Data("sync".utf8))
+    }
+
+    /// The demo book comes with its own audio and baked alignment, so an
+    /// entry that found it on import settles there instead of waiting.
+    func testInstallingTheDemoBookSettlesItsWaitingEntry() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        let syncData = try await SyncBackupExporter.data(for: original)
+        let entry = PendingBackupEntry(
+            receivedAt: .now, backupCreatedAt: .now, stage: .waitingForEbook, bookId: nil, title: "The Selfish Giant",
+            fingerprint: .init(wordListSha256: try await demoWordList(), ebookFileSha256: nil), placesChoice: .keepMine, reason: nil
+        )
+        try pending.save(entry, state: LibraryBackupState(), syncData: syncData, cover: nil)
+        let second = try library()
+        let book = try await ImportService(modelContext: second).installDemoBook(
+            epub: demo("demo-book", "epub"), audio: demo("demo-book", "m4b"), alignment: demo("demo-alignment", "json")
+        )
+        importedBooks.append((book, second))
+        XCTAssertNotNil(book.resolvedAlignmentMapURL)
+        XCTAssertEqual(pending.all().map(\.entry.stage), [], "no entry is left waiting for the demo's audio")
+    }
 }

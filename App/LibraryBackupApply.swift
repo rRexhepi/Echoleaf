@@ -289,6 +289,9 @@ enum LibraryBackupPending {
         var applied = 0
         for item in items {
             guard book.modelContext != nil, !book.isDeleted else { break }
+            // An entry this build cannot read is never applied empty and
+            // removed: it waits for a build that can (section 8).
+            guard !item.hasUnreadableState else { continue }
             do {
                 _ = try apply.applyState(
                     item.state(), to: book, segments: segments,
@@ -321,8 +324,13 @@ enum LibraryBackupPending {
         to book: Book, context: ModelContext, alignment: AlignmentCoordinator?, store: PendingBackupStore? = nil
     ) async -> AlignmentMap? {
         let store = store ?? self.store
-        guard let item = store.waitingForAudio(bookID: book.id.uuidString), let data = item.syncData(),
-              let backup = try? SyncBackup.decode(data), let ebookURL = book.resolvedEbookURL,
+        guard let item = store.waitingForAudio(bookID: book.id.uuidString), let data = item.syncData() else { return nil }
+        // A sync that cannot be read never applies: the entry goes (section 8).
+        guard let backup = try? SyncBackup.decode(data) else {
+            store.remove(item)
+            return nil
+        }
+        guard let ebookURL = book.resolvedEbookURL,
               let importer = EBookImporterRegistry.importer(for: ebookURL),
               let segments = try? await importer.importBook(from: ebookURL).segments else { return nil }
         let (outcome, map) = await LibraryBackupApply(modelContext: context, alignment: alignment)

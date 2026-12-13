@@ -141,6 +141,9 @@ struct ImportService {
         try FileManager.default.copyItem(at: alignment, to: mapURL)
         book.alignmentMapURL = mapURL
         try modelContext.save()
+        // The import may have found a library backup's entry for this book. The
+        // demo's own audio and map stay, so the entry settles here.
+        _ = await LibraryBackupPending.afterAudioAttach(to: book, context: modelContext, alignment: nil)
         return book
     }
 

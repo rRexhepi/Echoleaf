@@ -97,7 +97,7 @@ public struct PendingBackupItem: Sendable, Equatable {
     }
 
     /// Whether a `state.json` is there that this build cannot read.
-    var hasUnreadableState: Bool {
+    public var hasUnreadableState: Bool {
         guard let data = try? Data(contentsOf: stateURL) else {
             return FileManager.default.fileExists(atPath: stateURL.path)
         }

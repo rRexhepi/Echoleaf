@@ -612,8 +612,12 @@ struct LibraryBackupService {
                 // Best effort: on a failed save the row stays as attached.
                 if let keptAudio { try? apply.restoreAudioPosition(keptAudio, to: local) }
                 // Like any attach, an older sync waiting for this book applies
-                // now, unless this backup brings its own (section 8).
-                if !(sync != nil && sameWordList) {
+                // now, unless this backup brings its own (section 8). A sync
+                // that cannot be read counts as brought: it failed for good,
+                // so the older one is dropped, not applied ahead of it.
+                if book.hasSync && sameWordList {
+                    if sync == nil { forgetOlderWaitingSync(for: local) }
+                } else {
                     _ = await LibraryBackupPending.afterAudioAttach(to: local, context: modelContext, alignment: alignment, store: pending)
                 }
             } catch is CancellationError {
