@@ -489,7 +489,7 @@ struct ReaderView: View {
                   let partial = alignment.partialMap else { return }
             let fileRevision = alignment.fileChangeRevision(for: book.id)
             Task {
-                guard alignment.isRunning(for: book.id),
+                guard book.isInLibrary, alignment.isRunning(for: book.id),
                       fileRevision == alignment.fileChangeRevision(for: book.id) else { return }
                 await applyAlignmentMap(partial, fileRevision: fileRevision)
             }
@@ -2652,14 +2652,14 @@ struct ReaderView: View {
         finishedLoadingBookID = nil
         #endif
         await loadSegments()
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, book.isInLibrary else { return }
         if let readerSlot { updateReaderGeometry(readerSlot, force: true) }
         if alignment.isRunning(for: book.id), let partial = alignment.partialMap {
             await applyAlignmentMap(partial, fileRevision: alignment.fileChangeRevision(for: book.id))
         } else {
             await loadAlignmentIfPresent()
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, book.isInLibrary else { return }
         audio.present(book: book, backgroundMode: backgroundAudioEnabled, map: alignmentMap)
         refreshActiveWord()
         readerDataLoaded = true
@@ -2770,6 +2770,7 @@ struct ReaderView: View {
     }
 
     func loadSegments() async {
+        guard book.isInLibrary else { return }
         loadingSegments = true
         defer { loadingSegments = false }
         guard let url = book.resolvedEbookURL else {
@@ -2782,6 +2783,8 @@ struct ReaderView: View {
                 return
             }
             let imported = try await importer.importBook(from: url)
+            // The reader can be dismissed and the book removed while parsing.
+            guard !Task.isCancelled, book.isInLibrary else { return }
             var chapters: [String: ReaderChapter] = [:]
             var wordCount = 0
             var chapterNumber = 1
@@ -2894,7 +2897,7 @@ struct ReaderView: View {
 
     private func saveReadingPosition(wordOverride: Int? = nil, opening: Bool = false) {
         guard readerIsVisible, didRestoreProgress, !followState.isNavigatingBackup, let segmentID = selectedSegmentID,
-              let chapter = readerChapters[segmentID], !book.isDeleted,
+              let chapter = readerChapters[segmentID], book.isInLibrary,
               persistedTextPosition == savedTextPosition else { return }
 
         let progress: ReadingProgress
@@ -2959,11 +2962,12 @@ struct ReaderView: View {
     }
 
     func loadAlignmentIfPresent(clearIfMissing: Bool = true) async {
+        guard book.isInLibrary else { return }
         let generation = alignmentApplyGeneration
         let fileRevision = alignment.fileChangeRevision(for: book.id)
         let service = AlignmentService(modelContext: modelContext)
         let map = await service.loadAlignmentMap(for: book)
-        guard !Task.isCancelled, generation == alignmentApplyGeneration,
+        guard !Task.isCancelled, book.isInLibrary, generation == alignmentApplyGeneration,
               fileRevision == alignment.fileChangeRevision(for: book.id),
               map != nil || clearIfMissing else { return }
         await applyAlignmentMap(map, fileRevision: fileRevision)
@@ -2978,7 +2982,7 @@ struct ReaderView: View {
         alignmentApplyGeneration += 1
         let generation = alignmentApplyGeneration
         let indexes = await AlignmentIndexes.build(from: map)
-        guard generation == alignmentApplyGeneration else { return }
+        guard book.isInLibrary, generation == alignmentApplyGeneration else { return }
         if let fileRevision, fileRevision != alignment.fileChangeRevision(for: book.id) { return }
         alignmentMap = map
         anchorsBySegment = indexes.anchorsBySegment
@@ -3502,11 +3506,11 @@ extension ReaderView {
     private func reloadAlignmentUntilCurrent() async {
         // A different file operation can finish while the question is open
         // or after Go There releases its guard.
-        while readerIsVisible && book.modelContext != nil && !book.isDeleted {
+        while readerIsVisible && book.isInLibrary {
             let revision = alignment.fileChangeRevision(for: book.id)
             if revision == displayedAlignmentFileRevision { break }
             await loadAlignmentIfPresent()
-            if revision == alignment.fileChangeRevision(for: book.id) { break }
+            if !book.isInLibrary || revision == alignment.fileChangeRevision(for: book.id) { break }
         }
     }
 }

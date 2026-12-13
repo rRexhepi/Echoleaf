@@ -63,7 +63,7 @@ private struct DuoCoverSceneContent<Content: View>: View {
                             Task { @MainActor in cover.accessoryEnabledChanged(enabled, registration: registration) }
                         }
                     )) {
-                        if let book = cover.book {
+                        if let book = cover.book, book.isInLibrary {
                             DuoBookCover(book: book)
                         }
                     }
@@ -497,7 +497,13 @@ private struct WindowProbe: UIViewRepresentable {
 
 @available(iOS 27.1, *)
 struct DuoBookCover: View {
-    let book: Book
+    // The accessory's timeline may redraw after this book leaves the library.
+    private let book: (title: String, author: String, coverImageData: Data?)
+
+    init(book: Book) {
+        self.book = (book.title, book.author, book.coverImageData)
+    }
+
     private let shifts: [CGSize] = [
         .zero, CGSize(width: 3, height: 2), CGSize(width: -2, height: 3),
         CGSize(width: -3, height: -2), CGSize(width: 2, height: -3)

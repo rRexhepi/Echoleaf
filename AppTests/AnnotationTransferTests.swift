@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import SwiftUI
 import XCTest
 import InkAndEchoCore
 @testable import InkAndEcho
@@ -26,6 +27,30 @@ final class AnnotationTransferTests: XCTestCase {
     override func tearDown() async throws {
         container = nil
         try FileManager.default.removeItem(at: directory)
+    }
+
+    func testLibraryCardsCanRenderAfterRemovingOneOfTwoCopies() throws {
+        let kept = try makeBook("original")
+        let removed = try makeBook("duplicate")
+        removed.progress = ReadingProgress(book: removed, currentAudioSeconds: 42)
+        try context.save()
+
+        // Hold on to the same views across the save, as SwiftUI can do
+        // when the query changes while the removal alert is dismissing.
+        let cards = VStack(spacing: 0) {
+            BookCard(book: removed)
+            ContinueCard(book: removed, onOpen: {})
+            BookCard(book: kept)
+        }.frame(width: 180)
+        let keptOnly = BookCard(book: kept).frame(width: 180)
+        let expected = try XCTUnwrap(ImageRenderer(content: keptOnly).cgImage)
+        let before = try XCTUnwrap(ImageRenderer(content: cards).cgImage)
+        XCTAssertGreaterThan(before.height, expected.height)
+
+        try ImportService(modelContext: context).deleteBook(removed)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Book>()).map(\.id), [kept.id])
+        let after = try XCTUnwrap(ImageRenderer(content: cards).cgImage)
+        XCTAssertEqual(after.height, expected.height)
     }
 
     func testLibraryRemovalOffersOnlyTheMostCompleteAvailableBackup() throws {
