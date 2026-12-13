@@ -1111,6 +1111,24 @@ void main() {
     }
   });
 
+  test('a restore preview does not recreate a book folder that is gone', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/prev')..createSync());
+    stores.add(a.store);
+    final out = File('${temp.path}/prev_out/p.echoleaf-backup')
+      ..parent.createSync();
+    await a.store.writeLibraryBackup(
+      out,
+      withFiles: false,
+      appVersion: '0.9.0',
+      platform: 'linux',
+    );
+    final book = a.store.books.single;
+    final dir = Directory('${temp.path}/prev/Books/${book.id}');
+    dir.deleteSync(recursive: true);
+    await a.store.previewLibraryRestore(out);
+    expect(dir.existsSync(), isFalse);
+  });
+
   test('deleting a book before the backup leases it does not recreate its folder', () async {
     final root = Directory('${temp.path}/delete_race')..createSync();
     final storage = LibraryStorage(root: Directory('${root.path}/Books'));
