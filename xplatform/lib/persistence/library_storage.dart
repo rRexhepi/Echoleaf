@@ -99,6 +99,7 @@ class StoredBook {
   }
 
   StoredBook copyWith({
+    String? coverPath,
     String? audioPath,
     String? alignmentPath,
     int? currentSegmentIndex,
@@ -121,7 +122,7 @@ class StoredBook {
         title: title,
         author: author,
         segments: segments,
-        coverPath: coverPath,
+        coverPath: coverPath ?? this.coverPath,
         audioPath: audioPath ?? this.audioPath,
         audioOriginalFileName: audioOriginalFileName,
         alignmentPath: alignmentPath ?? this.alignmentPath,
@@ -229,6 +230,14 @@ class LibraryStorage {
   /// The app's data folder that holds `Books/` (library backup waiting
   /// entries live beside it, in `PendingBackup/`).
   Future<Directory> appDataDirectory() async => (await _ensureRoot()).parent;
+
+  /// The book's folder when it exists; never creates it (a read that must
+  /// not undo a delete in flight).
+  Future<Directory?> existingBookDir(String id) async {
+    final root = await _ensureRoot();
+    final dir = Directory('${root.path}/$id');
+    return dir.existsSync() ? dir : null;
+  }
 
   Future<Directory> bookDir(String id) async {
     final root = await _ensureRoot();

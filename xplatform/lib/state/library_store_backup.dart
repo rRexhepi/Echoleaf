@@ -557,8 +557,10 @@ extension LibraryStoreBackup on LibraryStore {
     _notifyListenersSafely();
   }
 
-  Future<File?> _storedEbookFile(StoredBook book) async {
-    final dir = await storage.bookDir(book.id);
+  Future<File?> _storedEbookFile(StoredBook book) async =>
+      _ebookFileIn(await storage.bookDir(book.id));
+
+  Future<File?> _ebookFileIn(Directory dir) async {
     for (final ext in BackupFormat.ebookExtensions) {
       final file = File('${dir.path}/book.$ext');
       if (await file.exists()) return file;
@@ -583,37 +585,41 @@ extension LibraryStoreBackup on LibraryStore {
     await ensureLoaded();
     var data = 4096;
     var files = 0;
-    for (final book in _books) {
-      final dir = await storage.bookDir(book.id);
+    final snapshot = List<StoredBook>.of(_books);
+    var count = 0;
+    for (final book in snapshot) {
+      // Never bookDir here: no lease is held, a delete may be removing it.
+      final dir = await storage.existingBookDir(book.id);
+      if (dir == null || bookById(book.id) == null) continue;
+      count++;
       data += 16 * 1024;
       data += 2 * await _sizeOf(book.alignmentPath);
       data += await _sizeOf('${dir.path}/annotations.json');
       data += await _sizeOf(book.coverPath);
-      if (withFiles) {
-        files += await _sizeOf((await _storedEbookFile(book))?.path);
+      if (withFiles && bookById(book.id) != null) {
+        files += await _sizeOf((await _ebookFileIn(dir))?.path);
         files += await _sizeOf(book.audioPath);
       }
     }
     return LibraryBackupEstimate(
-      books: _books.length,
+      books: count,
       dataBytes: data,
       filesBytes: files,
     );
   }
 
   /// Holds a book still while a backup reads it (the per-book file
-  /// operation guard): waits for an attach or sync import to end, then
-  /// blocks new ones. A running alignment cannot change the ebook or audio
-  /// and publishes its alignment atomically, so it is read beside it.
+  /// operation guard): waits for an attach, sync import or removal to end,
+  /// then blocks new ones. A running alignment cannot change the ebook or
+  /// audio and publishes its alignment atomically, so it is read beside it,
+  /// while the lease stays in [_audioOperations] so finishing alignment
+  /// mid-backup never drops the guard.
   Future<void Function()> _acquireBookReadLease(StoredBook book) async {
     while (true) {
       final pending = _audioOperations[book.id];
       if (pending != null) {
         await pending.future;
         continue;
-      }
-      if (isAligning(book.id) || _alignmentCleanups.containsKey(book.id)) {
-        return () {};
       }
       final lease = Completer<void>();
       _audioOperations[book.id] = lease;
@@ -670,9 +676,16 @@ extension LibraryStoreBackup on LibraryStore {
     await AnnotationStore.flushQueueFor(storage, book.id);
     final fresh = latestBook(book);
     final parts = <_ArchivePart>[];
+    final notes = <BackupSkip>[];
 
-    final items = await AnnotationStore.readForBookBestEffort(storage, fresh.id);
-    final shared = SharedAnnotationFile.exportItems(items, fresh.segments);
+    var shared = const <SharedAnnotation>[];
+    try {
+      final items = await AnnotationStore.readForBookStrict(storage, fresh.id);
+      shared = SharedAnnotationFile.exportItems(items, fresh.segments);
+    } catch (error) {
+      debugPrint('library backup: notes read failed for ${fresh.id}: $error');
+      notes.add(BackupSkip(fresh.title, 'its notes could not be read'));
+    }
     final place = AlignmentService.buildSyncBackupProgress(fresh);
 
     final ebook = await _storedEbookFile(fresh);
@@ -688,7 +701,6 @@ extension LibraryStoreBackup on LibraryStore {
     Map<String, dynamic>? chapters;
     ConvertedAudioSource? converted;
     var hasSync = false;
-    final notes = <BackupSkip>[];
     const tooLarge = 'too large to include';
     File? audioFile;
     var audioSize = 0;
@@ -948,11 +960,19 @@ extension LibraryStoreBackup on LibraryStore {
           ),
         );
         final release = await _acquireBookReadLease(books[i]);
+        var keepLease = false;
         try {
+          final live = bookById(books[i].id);
+          if (live == null) {
+            leftOut.add(
+              BackupSkip(books[i].title, 'it was removed during the backup'),
+            );
+            continue;
+          }
           final book = await _prepareBookForBackup(
-            books[i],
+            live,
             prepared.length,
-            key: _keyFor(books[i], i, used),
+            key: _keyFor(live, i, used),
             withFiles: withFiles,
             appVersion: appVersion,
             temp: temp,
@@ -961,9 +981,10 @@ extension LibraryStoreBackup on LibraryStore {
             leftOut.addAll(book.notes);
           } else {
             prepared.add(book);
+            keepLease = withFiles;
           }
         } finally {
-          if (withFiles) {
+          if (keepLease) {
             releases.add(release);
           } else {
             release();
@@ -1261,6 +1282,16 @@ extension LibraryStoreBackup on LibraryStore {
       installedAudio = local.audioPath != null;
       sameWordList =
           bookWordListSha256(local.segments) == entry.fingerprint.wordListSha256;
+      // Section 8 holds on this import path too. The older waiting entries
+      // go in first and quietly, so the merge below lays this backup's
+      // notes and place over them: this book is new here, so the backup's
+      // place is the one to keep whatever "my places" was chosen for the
+      // books this device already had.
+      local = await _applyPendingBackupAfterImport(local, notify: false);
+      if (installedAudio && !(entry.hasSync && sameWordList)) {
+        local = await _withAudioOperation(local, _applyPendingBackupAfterAttach);
+      }
+      choice = PlacesChoice.useBackup;
     } else if (local.audioPath == null && preview.manifest.withFiles) {
       // B5: a matched book without audio gets the archive's audio.
       final attached = await _installBackupAudio(
@@ -1419,9 +1450,10 @@ extension LibraryStoreBackup on LibraryStore {
     } on BackupWorkerError {
       return (book: null, reason: 'its book file in the backup is damaged');
     }
-    final imported = await importBook(
+    final imported = await _importBook(
       file,
       originalFileName: 'book.${entry.ebookExtension}',
+      applyPendingBackup: false,
     );
     // The import copied it into the book's folder: do not keep a second
     // copy (up to 1 GiB) for the rest of the restore.
@@ -1573,6 +1605,40 @@ extension LibraryStoreBackup on LibraryStore {
     }
   }
 
+  Future<bool> _hasUsableCover(StoredBook book) async {
+    final path = book.coverPath;
+    return path != null && await File(path).exists();
+  }
+
+  /// Installs [source] as [book]'s cover when [book] has none (never replaces
+  /// an existing cover), verifying its image signature first.
+  Future<void> _installCoverIfMissing(StoredBook book, File source) async {
+    final current = latestBook(book);
+    if (await _hasUsableCover(current)) return;
+    try {
+      final bytes = await source.readAsBytes();
+      if (bytes.length > BackupFormat.maxCoverBytes ||
+          sniffCoverFormat(bytes) == null) {
+        return;
+      }
+      final dir = await storage.bookDir(current.id);
+      final incoming = File('${dir.path}/cover.incoming');
+      try {
+        await incoming.writeAsBytes(bytes, flush: true);
+        final dest = File('${dir.path}/cover');
+        await renameJsonFileWithRetry(() => incoming.rename(dest.path));
+        await _updateBook(
+          current,
+          (latest) => latest.copyWith(coverPath: dest.path),
+        );
+      } finally {
+        try {
+          if (await incoming.exists()) await incoming.delete();
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
   Future<void> _mergeBackupIntoBook(
     LibraryRestorePreview preview,
     StoredBook local,
@@ -1613,6 +1679,19 @@ extension LibraryStoreBackup on LibraryStore {
         decision,
         backupDurationSeconds: entry.audio?.durationSeconds,
       );
+    }
+    // Cover: fill in when the matched local book has none (never replaces one).
+    final coverName = entry.coverPath;
+    if (coverName != null && !await _hasUsableCover(latestBook(local))) {
+      final extracted = await _extractSmall(
+        preview,
+        coverName,
+        File('${staging.path}/${entry.key}.cover'),
+        BackupFormat.maxCoverBytes,
+      );
+      if (extracted != null) {
+        await _installCoverIfMissing(latestBook(local), extracted);
+      }
     }
     // Sync data: S1 to S3, only for the same text (P0).
     if (!entry.hasSync) return;
@@ -1801,7 +1880,10 @@ extension LibraryStoreBackup on LibraryStore {
 
   /// Section 8, on every ebook import: applies every waiting entry for this
   /// book (either hash), oldest backup first, and says so.
-  Future<StoredBook> _applyPendingBackupAfterImport(StoredBook book) async {
+  Future<StoredBook> _applyPendingBackupAfterImport(
+    StoredBook book, {
+    bool notify = true,
+  }) async {
     try {
       final store = await _pendingBackupStore();
       final all = await store.list();
@@ -1866,6 +1948,10 @@ extension LibraryStoreBackup on LibraryStore {
         if (decision.writes) {
           await _commitLibraryBackupPlace(latestBook(book), decision);
         }
+        final pendingCover = record.coverFile;
+        if (pendingCover != null && await pendingCover.exists()) {
+          await _installCoverIfMissing(latestBook(book), pendingCover);
+        }
         final sync = record.syncFile;
         if (sync != null && same) {
           await store.move(
@@ -1881,7 +1967,7 @@ extension LibraryStoreBackup on LibraryStore {
         }
       }
       final restored = latestBook(book);
-      if (!_backupNotices.isClosed) {
+      if (notify && !_backupNotices.isClosed) {
         _backupNotices.add('Restored from your library backup: ${restored.title}');
       }
       return restored;

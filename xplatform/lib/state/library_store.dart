@@ -682,6 +682,16 @@ class LibraryStore extends ChangeNotifier {
   Future<StoredBook?> importViaCalibre(
     File source, {
     String? originalFileName,
+  }) => _importViaCalibre(
+    source,
+    originalFileName: originalFileName,
+    applyPendingBackup: true,
+  );
+
+  Future<StoredBook?> _importViaCalibre(
+    File source, {
+    String? originalFileName,
+    required bool applyPendingBackup,
   }) async {
     _importing = true;
     _lastError = null;
@@ -734,6 +744,7 @@ class LibraryStore extends ChangeNotifier {
         'book.epub',
         const EPUBImporter(),
         sourceSha256: sourceSha,
+        applyPendingBackup: applyPendingBackup,
       );
     } on ProcessException catch (e) {
       _lastError =
@@ -802,7 +813,18 @@ class LibraryStore extends ChangeNotifier {
     return tail.length > 180 ? '${tail.substring(0, 177)}…' : tail;
   }
 
-  Future<StoredBook?> importBook(File file, {String? originalFileName}) async {
+  Future<StoredBook?> importBook(File file, {String? originalFileName}) =>
+      _importBook(
+        file,
+        originalFileName: originalFileName,
+        applyPendingBackup: true,
+      );
+
+  Future<StoredBook?> _importBook(
+    File file, {
+    String? originalFileName,
+    required bool applyPendingBackup,
+  }) async {
     final ext = SupportedFormats.extensionOf(originalFileName ?? file.path);
     if (!SupportedFormats.isSupportedEbookExtension(
       ext,
@@ -815,12 +837,35 @@ class LibraryStore extends ChangeNotifier {
       notifyListeners();
       return null;
     }
-    if (ext == 'epub') return importEPUB(file);
-    if (ext == 'mobi' || ext == 'prc' || ext == 'azw') {
-      return importMOBI(file);
+    if (ext == 'epub') {
+      return _runImport(
+        file,
+        'book.epub',
+        const EPUBImporter(),
+        applyPendingBackup: applyPendingBackup,
+      );
     }
-    if (ext == 'pdf' && _isAndroid) return importPDF(file);
-    return importViaCalibre(file, originalFileName: originalFileName);
+    if (ext == 'mobi' || ext == 'prc' || ext == 'azw') {
+      return _runImport(
+        file,
+        'book.mobi',
+        const MOBIImporter(),
+        applyPendingBackup: applyPendingBackup,
+      );
+    }
+    if (ext == 'pdf' && _isAndroid) {
+      return _runImport(
+        file,
+        'book.pdf',
+        const PDFImporter(),
+        applyPendingBackup: applyPendingBackup,
+      );
+    }
+    return _importViaCalibre(
+      file,
+      originalFileName: originalFileName,
+      applyPendingBackup: applyPendingBackup,
+    );
   }
 
   Future<StoredBook?> importEPUB(File file) =>
@@ -838,6 +883,7 @@ class LibraryStore extends ChangeNotifier {
     String storedFilename,
     EBookImporter importer, {
     String? sourceSha256,
+    bool applyPendingBackup = true,
   }) async {
     _importing = true;
     _lastError = null;
@@ -885,6 +931,7 @@ class LibraryStore extends ChangeNotifier {
       _books.insert(0, book);
       _catalogRevision++;
       // A library backup may hold this book's notes, place and sync.
+      if (!applyPendingBackup) return book;
       return await _applyPendingBackupAfterImport(book);
     } on FileSystemException catch (e) {
       _lastError = 'Could not save this book to your library (${e.message}).';

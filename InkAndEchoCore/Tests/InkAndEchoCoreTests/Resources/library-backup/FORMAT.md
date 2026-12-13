@@ -87,6 +87,7 @@ Unknown entries are ignored and allowed (never an error). They are never written
 - `hasSync`: whether `library/<key>/sync.inkecho-sync.json` exists. If true and it is missing, the book's sync is skipped with a reason.
 - `cover`: the format is detected from the file's bytes (jpg, png, or other images the app can show), never from the extension. Flutter stores covers with no extension; its writer sniffs the type and names the entry `cover.jpg` or `cover.png`, converting a cover of another type to jpg.
 - `files.audio` in v1: exactly one entry, at the fixed path. A reader that meets more than one entry treats that book as malformed (skipped and reported). Several audio files are reserved for a later format version, which would define their names.
+- An empty `files.audio` list means the book has no audio, the same as leaving the key out; writers never write an empty list.
 - `files.audio[*].sha256` is the digest of the file as stored in the archive. It equals `audio.sha256` except for audio the app converted from OGG, where `audio.sha256` is the original's digest and `state.json` carries the converted-source sidecar.
 - Unknown keys are ignored.
 - A restored (imported) book takes `title`, `author`, `addedAt` and `lastReadAt` from the manifest.
@@ -145,7 +146,7 @@ Authoritative for annotations and the place. The copies inside `sync.inkecho-syn
   "platform": { "apple": { "inkandecho.librarySort": "lastRead" }, "flutter": { "inkandecho.pageTurnMode": "slide" } } }
 ```
 
-`values` holds canonical keys. `platform.apple` and `platform.flutter` hold raw preference keys exactly as that family stores them (Apple family = iOS, iPadOS, Mac; Flutter family = Android, Windows, Linux). A reader applies only the section of its own family. A writer includes the keys that are **present** in the device's store, and restore never fills a default over an absent key.
+`values` holds canonical keys. `platform.apple` and `platform.flutter` hold raw preference keys exactly as that family stores them (Apple family = iOS, iPadOS, Mac; Flutter family = Android, Windows, Linux). A reader applies only the section of its own family. A writer includes the keys that are **present** in the device's store, and restore never fills a default over an absent key. The one exception: restoring the app appearance while the device's reader theme is unset stores the reader theme currently in use, so the reader looks the same as before the restore.
 
 **Numbers:** a number key accepts any integer-valued JSON number (Swift writes `1.0` as `1`). Flutter stores numbers with `setDouble(value.toDouble())`.
 
