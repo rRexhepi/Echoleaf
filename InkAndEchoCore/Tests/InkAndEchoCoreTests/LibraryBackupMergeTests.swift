@@ -369,7 +369,8 @@ struct LibraryBackupMergeTests {
             LibraryBackupSettingsFile(values: ["appearance.mode": .string(mode)]),
             to: defaults, canApplyCustomColors: anyCustomColors
         )
-        #expect(defaults.string(forKey: "inkandecho.theme") == mode)
+        let deviceValue = ["reading": "readingTheme", "system": "matchDevice"][mode] ?? mode
+        #expect(defaults.string(forKey: "inkandecho.theme") == deviceValue)
         #expect(defaults.string(forKey: ReaderSettingsMigration.themeKey) == inUse)
         ReaderSettingsMigration.migrate(in: defaults)
         #expect(defaults.string(forKey: ReaderSettingsMigration.themeKey) == inUse)
