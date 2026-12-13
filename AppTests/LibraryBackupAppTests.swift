@@ -1046,6 +1046,22 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertNil(pending.waitingForAudio(bookID: copy.id.uuidString))
     }
 
+    /// Without a sync file to read there is nothing to apply, ever.
+    func testAWaitingEntryWithNoReadableSyncFileIsDroppedOnAttach() async throws {
+        let context = try library()
+        let copy = try demoBook(in: context, name: "copy")
+        let entry = waitingEntry(bookID: copy.id.uuidString, wordList: try await demoWordList())
+        for unreadable in [false, true] {
+            let item = try pending.save(entry, state: nil, syncData: nil, cover: nil)
+            if unreadable {
+                try FileManager.default.createDirectory(at: item.syncURL, withIntermediateDirectories: false)
+            }
+            let restored = await LibraryBackupPending.afterAudioAttach(to: copy, context: context, alignment: alignment, store: pending)
+            XCTAssertNil(restored)
+            XCTAssertNil(pending.waitingForAudio(bookID: copy.id.uuidString), unreadable ? "unreadable" : "missing")
+        }
+    }
+
     /// Section 8: an entry whose state this build cannot read is never
     /// replaced or removed, an import included.
     func testAnImportLeavesAnEntryWithAnUnreadableStateAlone() async throws {
