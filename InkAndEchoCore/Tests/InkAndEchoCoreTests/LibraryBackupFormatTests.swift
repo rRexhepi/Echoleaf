@@ -511,6 +511,8 @@ struct LibraryBackupFormatTests {
                 try? FileManager.default.removeItem(at: out)
             }
         }
-        #expect(opened >= 0)
+        // A mutation often leaves the archive readable: if none ever opened,
+        // the loop above checked nothing.
+        #expect(opened > 0)
     }
 }
