@@ -1978,6 +1978,19 @@ class _ParagraphRowState extends State<_ParagraphRow> {
     }
   }
 
+  /// A right-click that ends without its toolbar (dragged away, cancelled)
+  /// must not leave the intercept for a later one. The toolbar of a real click
+  /// is built in the frame after the mouse-up, before this runs.
+  void _dropUnusedIntercept(PointerEvent event) {
+    if (!_interceptNextSecondaryContextMenu) return;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        _interceptNextSecondaryContextMenu = false;
+        _pendingSecondaryTapPos = null;
+      })
+      ..ensureVisualUpdate();
+  }
+
   void _handleSecondaryTapUp(TapUpDetails details) {
     if (!isDesktop) return;
     if (!_isPointInActiveSelection(details.globalPosition)) {
@@ -2206,6 +2219,8 @@ class _ParagraphRowState extends State<_ParagraphRow> {
     rowContent = Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: _handlePointerDown,
+      onPointerUp: _dropUnusedIntercept,
+      onPointerCancel: _dropUnusedIntercept,
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
         excludeFromSemantics: true,
