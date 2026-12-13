@@ -976,6 +976,85 @@ void main() {
     await waitForPosition(player, 1200);
     expect(player.position.inMilliseconds, 1200);
   });
+
+  test('lifecycle flush after provisional word seek does not persist it or block verified backup audioSeconds', () async {
+    final epub = writeEpub('prov_flush');
+    final audio = writeAudio('prov_flush');
+
+    // Source library with matching recording and place word 11, audioSeconds 0.85.
+    final src = fresh('src_prov_flush');
+    await src.load();
+    var srcBook = (await src.importBook(epub, originalFileName: 'book.epub'))!;
+    srcBook = await src.attachAudio(srcBook, audio, originalFileName: 'a.wav');
+    await src.updateProgress(
+      srcBook,
+      segmentIndex: 1,
+      pageInChapter: 0,
+      wordIndex: 2,
+      globalWordIndex: 11,
+      audioSeconds: 0.85,
+      now: DateTime.utc(2026, 12, 12),
+    );
+    final backup = File('${temp.path}/prov_flush.echoleaf-backup');
+    await src.writeLibraryBackup(backup, withFiles: false, appVersion: '0.9.0');
+
+    // Local library has the same recording, aligned, loaded paused with null audioSeconds.
+    final dst = fresh('dst_prov_flush');
+    await dst.load();
+    final local = await seedBook(
+      dst,
+      epub: epub,
+      audio: audio,
+      withAlignment: true,
+      segmentIndex: 0,
+      wordIndex: 4, // 'jumps' -> 0.50s
+      globalWordIndex: 4,
+      audioSeconds: null,
+    );
+    final player = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    final coordinator = makeCoordinator(dst, player);
+    await coordinator.presentBook(local);
+    expect(player.position.inMilliseconds, 500);
+
+    // 1. Hiding the app (_flushOnLifecycle) right after a provisional word seek
+    //    must NOT persist 0.50 as listening progress.
+    await coordinator.persistLoadedBookPosition(
+      touchLastPlayedAt: player.isPlaying,
+      onlyIfChanged: true,
+    );
+    await coordinator.flushPendingPersistence();
+    expect(dst.bookById(local.id)!.currentAudioSeconds, isNull);
+
+    // 2. During restore, while the recording is being hashed, the provisional
+    //    word seek moves the player to 1.20s; simulate _flushOnLifecycle firing
+    //    as soon as player seeks to 1.20s.
+    var flushedDuringRestore = false;
+    void onPlayerSeek() {
+      if (!flushedDuringRestore && player.position.inMilliseconds == 1200) {
+        flushedDuringRestore = true;
+        unawaited(
+          coordinator.persistLoadedBookPosition(
+            touchLastPlayedAt: player.isPlaying,
+            onlyIfChanged: true,
+          ),
+        );
+      }
+    }
+
+    player.addListener(onPlayerSeek);
+    addTearDown(() => player.removeListener(onPlayerSeek));
+
+    await dst.restoreLibraryBackup(
+      await dst.previewLibraryRestore(backup),
+      placesChoice: PlacesChoice.useBackup,
+    );
+    await waitForPosition(player, 850);
+    await coordinator.flushPendingPersistence();
+
+    expect(dst.bookById(local.id)!.currentGlobalWordIndex, 11);
+    expect(dst.bookById(local.id)!.currentAudioSeconds, closeTo(0.85, 0.001));
+    expect(player.position.inMilliseconds, 850);
+  });
 }
 
 class _GateablePlayer extends FakeReaderPlayer {

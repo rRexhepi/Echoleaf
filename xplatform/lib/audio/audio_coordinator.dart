@@ -45,6 +45,7 @@ class AudioCoordinator extends ChangeNotifier {
   bool _wasPlaying = false;
   bool _justPersistedPlayStart = false;
   bool _suppressNextPausePersist = false;
+  bool _positionIsProvisionalWordSeek = false;
   bool _mediaSessionActive = false;
   bool _disposed = false;
   Future<void>? _pendingPersist;
@@ -278,7 +279,8 @@ class AudioCoordinator extends ChangeNotifier {
       if (_loadedBookId != null &&
           _loadedBookId != current.id &&
           player.isReady &&
-          player.currentPath == _loadedAudioPath) {
+          player.currentPath == _loadedAudioPath &&
+          (!_positionIsProvisionalWordSeek || player.isPlaying)) {
         await _persistBookPositionUnchecked(
           _loadedBookId!,
           touchLastPlayedAt: player.isPlaying,
@@ -318,6 +320,7 @@ class AudioCoordinator extends ChangeNotifier {
       }
 
       final double target;
+      var provisionalWordSeek = false;
       if (startSeconds != null) {
         target = startSeconds;
       } else if (current.currentAudioSeconds != null) {
@@ -325,6 +328,7 @@ class AudioCoordinator extends ChangeNotifier {
       } else {
         target = (await _initialWordAudioSeconds(current)) ?? 0.0;
         if (_disposed || generation != _loadGeneration) return false;
+        provisionalWordSeek = target > 0;
       }
       if (target > 0) {
         await player.seekSeconds(target);
@@ -337,6 +341,7 @@ class AudioCoordinator extends ChangeNotifier {
       _loadedAudioProgressEpoch = epochForLoad;
       _applyingAudioProgressEpoch = null;
       _pendingRestoredAudioSeek = null;
+      _positionIsProvisionalWordSeek = provisionalWordSeek;
       _loadedTitle = current.title;
       _loadedAuthor = current.author;
       _mediaSessionActive = fromMediaSession;
@@ -369,6 +374,7 @@ class AudioCoordinator extends ChangeNotifier {
     }
 
     if (autoPlay) {
+      _positionIsProvisionalWordSeek = false;
       await persistLoadedBookPosition(
         touchLastPlayedAt: true,
         notifyStore: true,
@@ -395,6 +401,7 @@ class AudioCoordinator extends ChangeNotifier {
     _progressTimer = null;
     _wasPlaying = false;
     _justPersistedPlayStart = false;
+    _positionIsProvisionalWordSeek = false;
     _mediaSessionActive = false;
     _activeCarSleepPreset = null;
     _loadedBookId = null;
@@ -505,6 +512,7 @@ class AudioCoordinator extends ChangeNotifier {
       await _seekLoadedToInitialWordIfNeeded(current, generation: generation);
       if (!_matchesCommandOwner(expectedBookId, generation)) return;
     }
+    _positionIsProvisionalWordSeek = false;
     await persistLoadedBookPosition(touchLastPlayedAt: true, notifyStore: true);
     if (!_matchesCommandOwner(expectedBookId, generation)) return;
     _justPersistedPlayStart = true;
@@ -536,6 +544,7 @@ class AudioCoordinator extends ChangeNotifier {
         !_matchesCommandOwner(ownerId, generation)) {
       return;
     }
+    _positionIsProvisionalWordSeek = false;
     await player.seekSeconds(seconds);
     if (!_matchesCommandOwner(ownerId, generation)) return;
     await persistLoadedBookPosition(
@@ -553,6 +562,7 @@ class AudioCoordinator extends ChangeNotifier {
         !_matchesCommandOwner(ownerId, generation)) {
       return;
     }
+    _positionIsProvisionalWordSeek = false;
     await player.skip(delta);
     if (!_matchesCommandOwner(ownerId, generation)) return;
     await persistLoadedBookPosition(
@@ -654,6 +664,7 @@ class AudioCoordinator extends ChangeNotifier {
       await player.pause();
       if (_disposed || _loadedBookId != book.id) return;
     }
+    _positionIsProvisionalWordSeek = false;
     await player.seekSeconds(target);
     if (!_disposed) notifyListeners();
   }
@@ -682,14 +693,19 @@ class AudioCoordinator extends ChangeNotifier {
             if (_disposed || _loadedBookId != bookId) break;
           }
           if (target != null) {
+            _positionIsProvisionalWordSeek = false;
             await player.seekSeconds(target);
           } else {
             final wordTarget = await _initialWordAudioSeconds(latest);
             if (_disposed || _loadedBookId != bookId) break;
             if (wordTarget != null && wordTarget > 0) {
+              _positionIsProvisionalWordSeek = true;
               await player.seekSeconds(wordTarget);
             } else if (player.position != Duration.zero) {
+              _positionIsProvisionalWordSeek = false;
               await player.seekSeconds(0.0);
+            } else {
+              _positionIsProvisionalWordSeek = false;
             }
           }
           if (_disposed || _loadedBookId != bookId) break;
@@ -732,6 +748,12 @@ class AudioCoordinator extends ChangeNotifier {
         _isSwitching ||
         !player.isReady ||
         player.currentPath != _loadedAudioPath) {
+      return;
+    }
+    if (_positionIsProvisionalWordSeek &&
+        !touchLastPlayedAt &&
+        !recordZero &&
+        !player.isPlaying) {
       return;
     }
     if (onlyIfChanged && !recordZero) {
@@ -789,6 +811,7 @@ class AudioCoordinator extends ChangeNotifier {
     final playing = player.isPlaying;
     if (playing && !_wasPlaying) {
       _wasPlaying = true;
+      _positionIsProvisionalWordSeek = false;
       _progressTimer?.cancel();
       _progressTimer = Timer.periodic(_progressPersistInterval, (_) {
         unawaited(persistLoadedBookPosition(touchLastPlayedAt: true));
@@ -909,6 +932,7 @@ class AudioCoordinator extends ChangeNotifier {
     }
     if (store.latestBook(book).currentAudioSeconds != null) return;
     if (target != null && target > 0) {
+      _positionIsProvisionalWordSeek = true;
       await player.seekSeconds(target);
       if (!_disposed && expectedGen == _loadGeneration) {
         notifyListeners();
