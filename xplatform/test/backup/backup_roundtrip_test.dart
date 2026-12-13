@@ -1275,6 +1275,61 @@ void main() {
       ['Backed up 1 book.', 'Round Trip Book: its notes could not be read'],
     );
   });
+  // D4: a waiting entry newer than the archive keeps its place, and on the
+  // same word the newer of the two gives the audio position.
+  for (final tie in [false, true]) {
+    test('a with-files import ${tie ? 'takes the newer archive audio position on the same word' : 'keeps a newer waiting place'}', () async {
+      final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+      stores.add(a.store);
+      await a.store.updateProgress(
+        a.store.books.single,
+        globalWordIndex: 5,
+        segmentIndex: 0,
+        wordIndex: 5,
+        audioSeconds: 0.5,
+      );
+      final source = a.store.books.single;
+      final withFiles = File('${temp.path}/f.echoleaf-backup');
+      await a.store.writeLibraryBackup(withFiles, withFiles: true, appVersion: '0.9.0');
+
+      final b = fresh('b');
+      await b.load();
+      final when = tie ? DateTime.utc(2026, 1, 1) : DateTime.utc(2030, 1, 1);
+      await PendingBackupStore(Directory('${temp.path}/b/PendingBackup')).put(
+        entry: PendingBackupEntry(
+          receivedAt: when,
+          backupCreatedAt: when,
+          stage: PendingStage.waitingForEbook,
+          title: source.title,
+          fingerprint: BackupFingerprint(
+            wordListSha256: bookWordListSha256(source.segments),
+          ),
+          placesChoice: PlacesChoice.keepMine,
+        ),
+        state: BackupBookState(
+          annotations: const SharedAnnotationList([]),
+          place: SyncBackupProgress(
+            wordIndex: tie ? 5 : 11,
+            audioSeconds: null,
+            percent: 40,
+            updatedAt: when,
+          ),
+        ),
+      );
+      await b.restoreLibraryBackup(
+        await b.previewLibraryRestore(withFiles),
+        placesChoice: PlacesChoice.keepMine,
+      );
+      final restored = b.books.single;
+      if (tie) {
+        expect(restored.currentAudioSeconds, 0.5);
+        expect(restored.progressUpdatedAt!.isAfter(when), isTrue);
+      } else {
+        expect(restored.currentGlobalWordIndex, 11);
+        expect(restored.progressUpdatedAt, when);
+      }
+    });
+  }
 }
 
 class _ControlledAlignmentService extends AlignmentService {
