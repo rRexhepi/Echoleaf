@@ -1279,6 +1279,16 @@ extension LibraryStoreBackup on LibraryStore {
       installedAudio = local.audioPath != null;
       sameWordList =
           bookWordListSha256(local.segments) == entry.fingerprint.wordListSha256;
+      // Section 8 holds on this import path too. The older waiting entries
+      // go in first and quietly, so the merge below lays this backup's
+      // notes and place over them: this book is new here, so the backup's
+      // place is the one to keep whatever "my places" was chosen for the
+      // books this device already had.
+      local = await _applyPendingBackupAfterImport(local, notify: false);
+      if (installedAudio && !(entry.hasSync && sameWordList)) {
+        local = await _withAudioOperation(local, _applyPendingBackupAfterAttach);
+      }
+      choice = PlacesChoice.useBackup;
     } else if (local.audioPath == null && preview.manifest.withFiles) {
       // B5: a matched book without audio gets the archive's audio.
       final attached = await _installBackupAudio(
@@ -1867,7 +1877,10 @@ extension LibraryStoreBackup on LibraryStore {
 
   /// Section 8, on every ebook import: applies every waiting entry for this
   /// book (either hash), oldest backup first, and says so.
-  Future<StoredBook> _applyPendingBackupAfterImport(StoredBook book) async {
+  Future<StoredBook> _applyPendingBackupAfterImport(
+    StoredBook book, {
+    bool notify = true,
+  }) async {
     try {
       final store = await _pendingBackupStore();
       final all = await store.list();
@@ -1951,7 +1964,7 @@ extension LibraryStoreBackup on LibraryStore {
         }
       }
       final restored = latestBook(book);
-      if (!_backupNotices.isClosed) {
+      if (notify && !_backupNotices.isClosed) {
         _backupNotices.add('Restored from your library backup: ${restored.title}');
       }
       return restored;

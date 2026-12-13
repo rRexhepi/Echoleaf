@@ -821,6 +821,71 @@ void main() {
     );
   });
 
+  test('with-files restore applies an older waiting entry, the backup place still wins', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final sourceBook = a.store.books.single;
+    final withFiles = File('${temp.path}/with_files.echoleaf-backup');
+    await a.store.writeLibraryBackup(withFiles, withFiles: true, appVersion: '0.9.0');
+
+    final b = fresh('b');
+    await b.load();
+    final pending = PendingBackupStore(Directory('${temp.path}/b/PendingBackup'));
+    await pending.put(
+      entry: PendingBackupEntry(
+        receivedAt: DateTime.utc(2026, 12, 1),
+        backupCreatedAt: DateTime.utc(2026, 12, 1),
+        stage: PendingStage.waitingForEbook,
+        title: sourceBook.title,
+        fingerprint: BackupFingerprint(
+          wordListSha256: bookWordListSha256(sourceBook.segments),
+        ),
+        placesChoice: PlacesChoice.useBackup,
+      ),
+      state: BackupBookState(
+        annotations: SharedAnnotationList([
+          SharedAnnotation(
+            id: 'stale-note',
+            kind: AnnotationKind.highlight,
+            color: HighlightColor.amber,
+            note: null,
+            quote: 'lazy dog',
+            segmentId: sourceBook.segments.first.id,
+            paragraphIndex: 0,
+            quoteStart: 35,
+            quoteEnd: 43,
+            createdAt: DateTime.utc(2026, 12, 1),
+          ),
+        ]),
+        place: SyncBackupProgress(
+          wordIndex: 11,
+          audioSeconds: null,
+          percent: 65,
+          updatedAt: DateTime.utc(2026, 12, 1),
+        ),
+      ),
+    );
+
+    final notices = <String>[];
+    final sub = b.backupNotices.listen(notices.add);
+    final report = await b.restoreLibraryBackup(
+      await b.previewLibraryRestore(withFiles),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    await Future<void>.delayed(Duration.zero);
+    await sub.cancel();
+
+    expect(report.restored, 1, reason: '${report.notes}');
+    final restored = b.books.single;
+    expect(restored.currentGlobalWordIndex, 5, reason: "the backup's place wins");
+    final ids = (await AnnotationStore.readForBookStrict(b.storage, restored.id))
+        .map((n) => n.id)
+        .toSet();
+    expect(ids, containsAll(['rt-highlight', 'stale-note']));
+    expect(await b.pendingBackupEntries(), isEmpty, reason: 'the stranded entry is settled');
+    expect(notices, isEmpty);
+  });
+
   test('pending entry cover is applied when importing a book without a cover', () async {
     final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
     stores.add(a.store);
