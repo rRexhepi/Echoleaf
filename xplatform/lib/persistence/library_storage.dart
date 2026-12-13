@@ -231,6 +231,14 @@ class LibraryStorage {
   /// entries live beside it, in `PendingBackup/`).
   Future<Directory> appDataDirectory() async => (await _ensureRoot()).parent;
 
+  /// The book's folder when it exists; never creates it (a read that must
+  /// not undo a delete in flight).
+  Future<Directory?> existingBookDir(String id) async {
+    final root = await _ensureRoot();
+    final dir = Directory('${root.path}/$id');
+    return dir.existsSync() ? dir : null;
+  }
+
   Future<Directory> bookDir(String id) async {
     final root = await _ensureRoot();
     final dir = Directory('${root.path}/$id');

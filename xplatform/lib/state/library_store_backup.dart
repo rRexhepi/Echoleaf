@@ -557,8 +557,10 @@ extension LibraryStoreBackup on LibraryStore {
     _notifyListenersSafely();
   }
 
-  Future<File?> _storedEbookFile(StoredBook book) async {
-    final dir = await storage.bookDir(book.id);
+  Future<File?> _storedEbookFile(StoredBook book) async =>
+      _ebookFileIn(await storage.bookDir(book.id));
+
+  Future<File?> _ebookFileIn(Directory dir) async {
     for (final ext in BackupFormat.ebookExtensions) {
       final file = File('${dir.path}/book.$ext');
       if (await file.exists()) return file;
@@ -586,15 +588,16 @@ extension LibraryStoreBackup on LibraryStore {
     final snapshot = List<StoredBook>.of(_books);
     var count = 0;
     for (final book in snapshot) {
-      if (bookById(book.id) == null) continue;
+      // Never bookDir here: no lease is held, a delete may be removing it.
+      final dir = await storage.existingBookDir(book.id);
+      if (dir == null || bookById(book.id) == null) continue;
       count++;
-      final dir = await storage.bookDir(book.id);
       data += 16 * 1024;
       data += 2 * await _sizeOf(book.alignmentPath);
       data += await _sizeOf('${dir.path}/annotations.json');
       data += await _sizeOf(book.coverPath);
       if (withFiles && bookById(book.id) != null) {
-        files += await _sizeOf((await _storedEbookFile(book))?.path);
+        files += await _sizeOf((await _ebookFileIn(dir))?.path);
         files += await _sizeOf(book.audioPath);
       }
     }

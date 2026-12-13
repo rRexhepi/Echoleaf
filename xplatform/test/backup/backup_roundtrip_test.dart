@@ -1092,6 +1092,25 @@ void main() {
     expect(store.isAudioBusy(book1.id), isFalse);
   });
 
+  test('a size estimate beside a delete does not recreate the deleted folder', () async {
+    for (var round = 0; round < 8; round++) {
+      final a = await _seededLibrary(
+        Directory('${temp.path}/est$round')..createSync(),
+      );
+      stores.add(a.store);
+      final book = a.store.books.single;
+      final dir = Directory('${temp.path}/est$round/Books/${book.id}');
+      expect(dir.existsSync(), isTrue);
+      final estimate = a.store.estimateLibraryBackup(withFiles: true);
+      for (var i = 0; i < round; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      await a.store.delete(book);
+      await estimate;
+      expect(dir.existsSync(), isFalse, reason: 'round $round');
+    }
+  });
+
   test('deleting a book before the backup leases it does not recreate its folder', () async {
     final root = Directory('${temp.path}/delete_race')..createSync();
     final storage = LibraryStorage(root: Directory('${root.path}/Books'));
