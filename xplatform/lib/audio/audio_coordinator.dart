@@ -633,17 +633,17 @@ class AudioCoordinator extends ChangeNotifier {
             break;
           }
           final target = latest.currentAudioSeconds;
-          if (target == null) {
-            _loadedAudioProgressEpoch = targetEpoch;
-            continue;
-          }
           _applyingAudioProgressEpoch = targetEpoch;
           if (player.isPlaying) {
             _suppressNextPausePersist = true;
             await player.pause();
             if (_disposed || _loadedBookId != bookId) break;
           }
-          await player.seekSeconds(target);
+          if (target != null) {
+            await player.seekSeconds(target);
+          } else if (player.position != Duration.zero) {
+            await player.seekSeconds(0.0);
+          }
           if (_disposed || _loadedBookId != bookId) break;
           if (store.audioProgressEpochFor(bookId) == targetEpoch) {
             _loadedAudioProgressEpoch = targetEpoch;

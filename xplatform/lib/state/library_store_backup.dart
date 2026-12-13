@@ -1861,14 +1861,18 @@ extension LibraryStoreBackup on LibraryStore {
     return result;
   }
 
-  /// P1 and P2 "use the backup's": the place is stored with the backup's
-  /// own `updatedAt`, not now, converted as `SyncBackupPlace` does.
+  /// P1, P2 "use the backup's", and newer-wins on an imported book: the place
+  /// is stored with the backup's own `updatedAt`, not now, converted as
+  /// `SyncBackupPlace` does, replacing or dropping the saved audio position.
   Future<void> _commitLibraryBackupPlace(
     StoredBook book,
     PlaceDecision decision, {
     double? backupDurationSeconds,
   }) async {
     final progress = decision.progress!;
+    final attachedDurationSeconds = progress.audioSeconds == null
+        ? null
+        : await _probeDurationSeconds(book);
     final resolved = SyncBackupPlace.resolve(
       bookId: book.id,
       segments: book.segments,
@@ -1879,14 +1883,17 @@ extension LibraryStoreBackup on LibraryStore {
         updatedAt: progress.updatedAt,
       ),
       matchesBook: true,
+      attachedDurationSeconds: attachedDurationSeconds,
       backupDurationSeconds: backupDurationSeconds,
     );
     if (resolved == null) return;
     var wrote = false;
+    var audioChanged = false;
     await _updateBook(
       book,
       (latest) {
         wrote = true;
+        audioChanged = latest.currentAudioSeconds != resolved.audioSeconds;
         return latest.copyWith(
           currentSegmentIndex: resolved.segmentIndex,
           currentPageInChapter: 0,
@@ -1894,13 +1901,16 @@ extension LibraryStoreBackup on LibraryStore {
           currentGlobalWordIndex: resolved.word,
           totalWordCount: resolved.totalWords,
           currentAudioSeconds: resolved.audioSeconds,
+          clearCurrentAudioSeconds: resolved.audioSeconds == null,
           progressUpdatedAt: truncateToUtcMillis(progress.updatedAt),
         );
       },
       onCommitted: () {
         if (!wrote) return;
         _bumpProgressEpoch(book.id);
-        if (resolved.audioSeconds != null) _bumpAudioProgressEpoch(book.id);
+        if (resolved.audioSeconds != null || audioChanged) {
+          _bumpAudioProgressEpoch(book.id);
+        }
       },
     );
   }
