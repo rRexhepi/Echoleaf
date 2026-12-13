@@ -16,6 +16,11 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
+// Defined only when the build targets Windows 10 1703 or later.
+#ifndef WM_DPICHANGED_BEFOREPARENT
+#define WM_DPICHANGED_BEFOREPARENT 0x02E2
+#endif
+
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
 /// Registry key for app theme preference.
@@ -477,6 +482,14 @@ void Win32Window::SetChildContent(HWND content) {
 
   MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
              frame.bottom - frame.top, true);
+
+  // The engine starts the view at the primary monitor's scale and reads the
+  // view's own DPI only on this message, which Windows does not send to a window
+  // created directly on another monitor. The size is unchanged, so WM_SIZE is
+  // sent by hand to publish the new scale.
+  SendMessage(content, WM_DPICHANGED_BEFOREPARENT, 0, 0);
+  SendMessage(content, WM_SIZE, SIZE_RESTORED,
+              MAKELPARAM(frame.right - frame.left, frame.bottom - frame.top));
 
   SetFocus(child_content_);
 }
