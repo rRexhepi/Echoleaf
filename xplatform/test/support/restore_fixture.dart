@@ -7,6 +7,7 @@ import 'package:ink_and_echo/alignment/sync_backup.dart';
 import 'package:ink_and_echo/annotations/annotation_exchange.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/whisper/transcription_model.dart';
+import 'package:ink_and_echo/whisper/whisper_config.dart';
 
 /// Words `w<from>` to `w<from + count - 1>`, fifty to a paragraph.
 String bookWords(int from, int count) {
@@ -112,5 +113,39 @@ class RestoreAlignmentService extends AlignmentService {
       annotations: null,
       alignmentError: null,
     );
+  }
+
+  @override
+  Stream<AlignStage> alignBook(
+    StoredBook book, {
+    TranscriptionModel model = TranscriptionModel.standard,
+    TranscriptionPerformance? performance,
+    void Function()? onAlignmentCommitted,
+  }) async* {
+    final map = AlignmentMap(
+      createdAt: DateTime.utc(2026, 12, 10),
+      modelIdentifier: TranscriptionModel.standardModelIdentifier,
+      words: [
+        WordAnchor(
+          segmentId: narratedSegment,
+          wordIndex: narratedWord,
+          startSeconds: 100,
+          endSeconds: 102,
+          confidence: 1,
+        ),
+      ],
+      sentences: [
+        SentenceAnchor(
+          segmentId: narratedSegment,
+          sentenceIndex: 0,
+          startSeconds: 100,
+          endSeconds: 102,
+        ),
+      ],
+    );
+    File('${directory.path}/alignment.json')
+        .writeAsStringSync(map.toJsonString());
+    onAlignmentCommitted?.call();
+    yield const AlignStage('Done', fraction: 1.0);
   }
 }

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_service.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
@@ -269,6 +270,36 @@ void main() {
       expect(find.byType(ReaderScreen), findsNothing);
     });
 
+    testWidgets(
+      'desktop card ⋯ button exposes SemanticsAction.tap and activates via assistive tech',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1100, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final h = await _harness(tester, books: [_book('a')]);
+        final semantics = tester.ensureSemantics();
+        try {
+          await tester.pumpWidget(_library(h));
+          await tester.pump();
+          final node = tester.getSemantics(
+            find.bySemanticsLabel('Actions for Book a'),
+          );
+          expect(
+            node.getSemanticsData().hasAction(SemanticsAction.tap),
+            isTrue,
+            reason: 'assistive tech needs SemanticsAction.tap on the ⋯ button',
+          );
+          tester.semantics.tap(
+            find.semantics.byLabel('Actions for Book a'),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Add Audiobook…'), findsOneWidget);
+          expect(find.text('Remove from library'), findsOneWidget);
+        } finally {
+          semantics.dispose();
+        }
+      },
+    );
+
     testWidgets('Add Audiobook… is hidden while an alignment is running', (
       tester,
     ) async {
@@ -452,6 +483,38 @@ void main() {
       await _settle(tester);
       expect(h.store.books, isEmpty);
     });
+
+    testWidgets(
+      'missing alignment or audio file on disk falls back to annotations or none',
+      (tester) async {
+        final h = await _harness(tester, withSyncService: true);
+        final bookWithNote = (await tester.runAsync(() => syncedBook(h, 'a')))!;
+        await tester.runAsync(
+          () => addNote(h, bookWithNote, segmentId: 'chapter-1'),
+        );
+        final bookWithoutNote = (await tester.runAsync(() => syncedBook(h, 'b')))!;
+
+        // Delete alignment.json for 'a' (still has a note -> annotations).
+        await tester.runAsync(
+          () => File(bookWithNote.alignmentPath!).delete(),
+        );
+        expect(
+          await tester.runAsync(() => removalBackupFor(h.store, bookWithNote)),
+          RemovalBackup.annotations,
+        );
+
+        // Delete audiobook for 'b' (no annotations -> null).
+        await tester.runAsync(
+          () => File(bookWithoutNote.audioPath!).delete(),
+        );
+        expect(
+          await tester.runAsync(
+            () => removalBackupFor(h.store, bookWithoutNote),
+          ),
+          isNull,
+        );
+      },
+    );
 
     testWidgets('a synced book offers Export Backup First; the export imports back', (
       tester,
