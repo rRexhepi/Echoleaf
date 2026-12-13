@@ -36,6 +36,7 @@ final class AudioCoordinator {
     private(set) var loadedAuthor: String = ""
     private(set) var loadedCoverData: Data?
     @ObservationIgnored private var progressContext: ModelContext?
+    @ObservationIgnored private var restoringPlaceFor: UUID?
     @ObservationIgnored private let playbackDefaults: UserDefaults
     @ObservationIgnored private var launchPlayingBookID: UUID?
     private static let playingBookKey = "inkandecho.playingBookID"
@@ -387,7 +388,7 @@ final class AudioCoordinator {
     }
 
     private func savePlaybackProgress() {
-        guard let id = loadedBookID, let context = progressContext,
+        guard let id = loadedBookID, id != restoringPlaceFor, let context = progressContext,
               let book = context.book(withID: id) else { return }
         recordPlayingBook(engine.state == .playing ? id : nil)
         let progress: ReadingProgress
@@ -430,6 +431,23 @@ final class AudioCoordinator {
         if playbackDefaults.string(forKey: Self.playingBookKey) != value {
             playbackDefaults.set(value, forKey: Self.playingBookKey)
         }
+    }
+
+    /// Called in the same main-actor turn as the place commit. Stop the old
+    /// timeline before verification can suspend, and ignore checkpoints for
+    /// just this book until its final position is known.
+    func beginLibraryPlaceRestore(for book: Book) {
+        guard isLoaded(book) else { return }
+        restoringPlaceFor = book.id
+        applyBackupPlayhead(0, for: book)
+    }
+
+    func endLibraryPlaceRestore(for book: Book, map: AlignmentMap?) {
+        guard restoringPlaceFor == book.id else { return }
+        restoringPlaceFor = nil
+        guard isLoaded(book), !book.isDeleted, let row = book.progress else { return }
+        let time = row.savedAudioSeconds ?? wordPosition(row, in: book, map: map) ?? 0
+        applyBackupPlayhead(time, for: book)
     }
 
     /// Move the loaded engine with the database, without treating the restore

@@ -79,7 +79,7 @@ struct LibraryBackupService {
     let alignment: AlignmentCoordinator?
     var defaults: UserDefaults = .standard
     var pending: PendingBackupStore = LibraryBackupPending.store
-    /// The app's player, so a restored playback rate reaches a loaded book.
+    /// The app's player, so a restored place or rate reaches a loaded book.
     var audio: AudioCoordinator? = nil
     /// Where a restore stages the media it takes out of the archive.
     var workspaceRoot: URL = FileManager.default.temporaryDirectory
@@ -596,6 +596,11 @@ struct LibraryBackupService {
             lastReadAt: imported ? book.lastReadAt : nil, newerPlaceWins: imported,
             verifyRecording: attachedAudio != nil && (sync != nil || book.audio != nil)
         )
+        var restoredMap: AlignmentMap?
+        if merged.placeTaken { audio?.beginLibraryPlaceRestore(for: local) }
+        defer {
+            if merged.placeTaken { audio?.endLibraryPlaceRestore(for: local, map: restoredMap) }
+        }
         let unplaced = merged.unplaced
         if local.coverImageData == nil, let cover {
             local.coverImageData = downsampledCoverData(cover)
@@ -642,7 +647,8 @@ struct LibraryBackupService {
             return .restored(waitingForAudio: false, keptLocal: false,
                              note: .init(title: book.title, reason: "its text differs here, so its place and sync were kept as they are"), unplaced: unplaced)
         }
-        let (outcome, _) = await apply.applySync(sync, to: local, segments: segments)
+        let (outcome, map) = await apply.applySync(sync, to: local, segments: segments)
+        restoredMap = map
         // Reuse the sync's recording check to avoid hashing the audio twice.
         // A text-level failure also comes after the recording verified.
         if let position = merged.audioToVerify {

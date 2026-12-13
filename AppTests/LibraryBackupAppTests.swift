@@ -516,6 +516,45 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(copy.progress?.audioPositionIsImported, true)
     }
 
+    func testTakingAPlaceMovesTheLoadedPlayerBeforeDirectPlay() async throws {
+        for (name, state, aligned, seconds) in [
+            ("ready", AudioEngine.State.ready, true, nil as Double?),
+            ("paused", .paused, false, nil),
+            ("playing", .playing, true, 17.5),
+            ("new-map", .playing, true, nil)
+        ] {
+            let first = try library()
+            let original = try demoBook(in: first, name: "original-\(name)", aligned: aligned)
+            let place = try await annotate(original, in: first, word: 11)
+            if let seconds { original.progress?.currentAudioSeconds = seconds }
+            try first.save()
+            let backup = try await backUp(first, defaults: defaults())
+            let second = try library()
+            let copy = try demoBook(in: second, name: name, aligned: name == "ready")
+            _ = try await annotate(copy, in: second, word: 2)
+            let player = AudioCoordinator(playbackDefaults: defaults())
+            defer { player.unload() }
+            XCTAssertTrue(player.switchTo(book: copy))
+            player.engine.seek(to: 8.5)
+            if state != .ready { try player.engine.play() }
+            if state == .paused { player.engine.pause() }
+            XCTAssertEqual(player.engine.state, state)
+
+            var restoring = service(second)
+            restoring.audio = player
+            let report = try await restoring.restore(try await restoring.preview(backup) { _ in },
+                                                     restoreSettings: false, placesChoice: .useBackup) { _ in }
+            XCTAssertEqual(report.restored, 1, name)
+            XCTAssertEqual(copy.progress?.bookWordIndex, place.bookWord, name)
+            XCTAssertNotEqual(player.engine.state, .playing, name)
+            XCTAssertEqual(copy.progress?.savedAudioSeconds, seconds, name)
+            let expected = seconds ?? (aligned ? 25.62 : 0)
+            XCTAssertEqual(player.engine.currentTime, expected, accuracy: 0.01, name)
+            try player.engine.play()
+            XCTAssertEqual(try XCTUnwrap(copy.progress?.savedAudioSeconds), expected, accuracy: 0.01, name)
+        }
+    }
+
     func testTakingAPlaceWithoutAudioDropsTheSavedPosition() async throws {
         let first = try library()
         let original = try demoBook(in: first, name: "original", aligned: true)
