@@ -216,7 +216,7 @@ struct ReaderCustomThemeSheet: View {
             }
             .accessibilityElement(children: .contain)
             ColorPicker(selection: Binding(
-                get: { style.swiftUIColor },
+                get: { Self.bookmarkPickerColor(chosen: draft.bookmarkColor, style: style) },
                 set: { draft.bookmarkColor = ReaderCustomTheme.rgb($0) }
             ), supportsOpacity: false) {
                 HStack {
@@ -280,6 +280,11 @@ struct ReaderCustomThemeSheet: View {
         .accessibilityLabel("\(finish.title) finish")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("reader.custom.bookmark.finish.\(finish.rawValue)")
+    }
+
+    /// What the Custom picker shows. The stub keeps the old behaviour for the failing test.
+    static func bookmarkPickerColor(chosen: UInt32?, style: ReaderBookmarkStyle) -> Color {
+        style.swiftUIColor
     }
 
     private var isCustomBookmarkColor: Bool {
