@@ -143,8 +143,9 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
     ) {
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
-        guard session.activationState == .activated else {
-            if session.activationState == .inactive { disconnected() }
+        let activation = session.activationState
+        guard activation == .activated else {
+            if !requests.shouldWaitForActivation(isInactive: activation == .inactive) { disconnected() }
             clearPreparing(for: offline)
             return
         }
