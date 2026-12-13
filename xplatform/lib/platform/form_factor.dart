@@ -2,12 +2,18 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
 import 'package:flutter/widgets.dart';
 
 enum FormFactor { mobile, desktop }
 
+/// Lets a test run desktop-only code as a phone or tablet, or the reverse.
+@visibleForTesting
+FormFactor? debugFormFactorOverride;
+
 FormFactor get currentFormFactor {
+  final override = debugFormFactorOverride;
+  if (override != null) return override;
   if (Platform.isAndroid || Platform.isIOS) return FormFactor.mobile;
   return FormFactor.desktop;
 }
