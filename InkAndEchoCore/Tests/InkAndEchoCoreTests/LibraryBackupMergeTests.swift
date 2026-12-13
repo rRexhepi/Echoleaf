@@ -492,4 +492,22 @@ struct LibraryBackupMergeTests {
         #expect(try Data(contentsOf: folder.appendingPathComponent("sync.inkecho-sync.json")) == Data("later sync".utf8))
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [folder.lastPathComponent])
     }
+
+    @Test func anEntryWithAnUnreadableStateIsNeverOverwritten() throws {
+        let directory = try LibraryBackupFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingBackupStore(root: directory)
+        let entry = try sample()
+        let first = try store.save(entry, state: .init(place: .init(wordIndex: 4, audioSeconds: nil, percent: 28, updatedAt: .now)),
+                                   syncData: nil, cover: nil)
+        let later = Data("{ damaged".utf8)
+        try later.write(to: first.stateURL)
+        #expect(throws: LibraryBackupError.pendingFromNewerVersion) {
+            try store.save(entry, state: LibraryBackupState(), syncData: nil, cover: nil)
+        }
+        #expect(throws: LibraryBackupError.pendingFromNewerVersion) {
+            try store.save(entry, state: nil, syncData: nil, cover: nil)
+        }
+        #expect(try Data(contentsOf: first.stateURL) == later)
+    }
 }
