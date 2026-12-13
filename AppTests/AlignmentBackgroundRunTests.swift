@@ -46,6 +46,23 @@ final class AlignmentBackgroundRunTests: XCTestCase {
         run.end(success: true)
     }
 
+    /// Token callbacks arrive unordered and unfiltered: on the same percent the subtitle never goes
+    /// back to an earlier stage and never changes for a repeat of the same stage.
+    func testSameUnitSubtitleOnlyMovesForwardByStage() {
+        let scheduler = FakeAlignmentScheduler()
+        let run = AlignmentBackgroundRun(title: "Syncing", scheduler: scheduler, holdsAssertion: false) {}
+        let task = FakeAlignmentTask()
+        scheduler.start(task)
+        run.report(.transcribing(snippet: "one", fraction: 1, etaSeconds: nil))
+        run.report(.transcribing(snippet: "two", fraction: 1, etaSeconds: 30))
+        run.report(.aligning)
+        run.report(.transcribing(snippet: "late", fraction: 1, etaSeconds: nil))
+        run.report(.transcribing(snippet: "later", fraction: 1, etaSeconds: nil))
+        XCTAssertEqual(task.reports.map(\.completed), [95, 95], "reports: \(task.subtitles)")
+        XCTAssertEqual(task.subtitles.last, AlignmentStage.aligning.displayText)
+        run.end(success: true)
+    }
+
     func testProgressCoversTheDownloadTranscriptionAndMatching() {
         func percent(_ stage: AlignmentStage) -> Int? {
             AlignmentBackgroundRun.overallFraction(of: stage).map { Int(($0 * 100).rounded()) }
