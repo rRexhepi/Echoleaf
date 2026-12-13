@@ -607,6 +607,16 @@ struct LibraryBackupService {
             try? modelContext.save()
         }
 
+        // The state is committed. A later playhead failure leaves its word
+        // in effect and must not interrupt sync cleanup or skip this book.
+        func restorePosition(_ position: LibraryBackupApply.AudioPosition) {
+            do {
+                try apply.restoreAudioPosition(position, to: local)
+            } catch {
+                syncNote = syncNote ?? .init(title: book.title, reason: "its audio position could not be saved")
+            }
+        }
+
         // B5: audio from the archive only for a book that has none.
         var installedAudio = false
         if attachedAudio == nil, reader.value.hasFiles, book.files?.audio.isEmpty == false, let audio = book.audio {
@@ -616,8 +626,7 @@ struct LibraryBackupService {
             do {
                 try await attachFromArchive(book, audio: audio, state: state, reader: reader, to: local, workspace: workspace)
                 installedAudio = true
-                // Best effort: on a failed save the row stays as attached.
-                if let keptAudio { try? apply.restoreAudioPosition(keptAudio, to: local) }
+                if let keptAudio { restorePosition(keptAudio) }
                 // Like any attach, an older sync waiting for this book applies
                 // now, unless this backup brings its own (section 8). A sync
                 // that cannot be read counts as brought: it failed for good,
@@ -637,9 +646,16 @@ struct LibraryBackupService {
         // A sync that was read goes on even when its audio could not be
         // attached: with no audio here it waits for one (S2).
         guard let sync else {
-            if let position = merged.audioToVerify, let recording = book.audio, let attachedAudio,
-               try await offMain({ try recording.matchesRecording(at: attachedAudio) }) {
-                try apply.restoreAudioPosition(position, to: local)
+            if let position = merged.audioToVerify, let recording = book.audio, let attachedAudio {
+                do {
+                    if try await offMain({ try recording.matchesRecording(at: attachedAudio) }) {
+                        restorePosition(position)
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    syncNote = syncNote ?? .init(title: book.title, reason: "its audio position could not be verified")
+                }
             }
             return .restored(waitingForAudio: false, keptLocal: false, note: syncNote, unplaced: unplaced)
         }
@@ -653,7 +669,7 @@ struct LibraryBackupService {
         // A text-level failure also comes after the recording verified.
         if let position = merged.audioToVerify {
             switch outcome {
-            case .applied, .keptLocal, .skipped: try apply.restoreAudioPosition(position, to: local)
+            case .applied, .keptLocal, .skipped: restorePosition(position)
             case .waitingForAudio, .failed, .none: break
             }
         }

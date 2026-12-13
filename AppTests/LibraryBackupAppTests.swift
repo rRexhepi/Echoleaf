@@ -667,6 +667,33 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(copy.progress?.audioPositionIsImported, false)
     }
 
+    func testRecordingReadFailureKeepsCommittedStateWithoutUnverifiedSeconds() async throws {
+        for aligned in [false, true] {
+            let first = try library()
+            let original = try demoBook(in: first, name: "original-\(aligned)", aligned: aligned)
+            let place = try await annotate(original, in: first, word: 11)
+            original.progress?.currentAudioSeconds = 25
+            try first.save()
+            let backup = try await backUp(first, defaults: defaults())
+
+            let second = try library()
+            let copy = try demoBook(in: second, name: "copy-\(aligned)", aligned: true)
+            // The audio path resolves but cannot be read as a recording.
+            let url = try XCTUnwrap(copy.resolvedAudiobookURL)
+            try FileManager.default.removeItem(at: url)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+            let restoring = service(second)
+            let report = try await restoring.restore(try await restoring.preview(backup) { _ in },
+                                                     restoreSettings: false, placesChoice: .keepMine) { _ in }
+            XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+            XCTAssertEqual(copy.annotations.count, 2)
+            XCTAssertEqual(copy.progress?.bookWordIndex, place.bookWord)
+            XCTAssertNil(copy.progress?.savedAudioSeconds, "aligned = \(aligned)")
+            XCTAssertNotNil(copy.resolvedAlignmentMapURL)
+            XCTAssertEqual(report.waitingForAudio, aligned ? 1 : 0)
+        }
+    }
+
     /// Finding 10: attaching the archive's audio also settles an older waiting sync.
     func testArchiveAudioSettlesAnOlderWaitingSync() async throws {
         let first = try library()

@@ -254,11 +254,8 @@ struct LibraryBackupApply {
                     try backup.cacheTranscriptIfMissing(forAudioAt: audioURL)
                 }.value
                 return (.keptLocal, nil)
-            } catch let error as SyncBackupError where error == .audioMismatch || error == .legacyMultipartAudio {
-                return (Self.outcome(for: error), nil)
             } catch {
-                // The cache is best effort: this device's alignment stays.
-                return (.keptLocal, nil)
+                return (Self.outcome(for: error), nil)
             }
         }
         do {

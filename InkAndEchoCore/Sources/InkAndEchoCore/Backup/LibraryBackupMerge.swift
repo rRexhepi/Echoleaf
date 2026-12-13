@@ -286,7 +286,13 @@ extension SyncBackup {
         guard let transcript, !transcript.words.isEmpty,
               let key = TranscriptCache.key(audioSHA256: digest, model: transcript.modelIdentifier),
               cache.load(key: key) == nil else { return false }
-        try cache.write(transcript.words.map(\.audioWord), key: key)
-        return true
+        // Only the cache write is best effort. A recording read error
+        // above must reach the caller so the sync can stay waiting.
+        do {
+            try cache.write(transcript.words.map(\.audioWord), key: key)
+            return true
+        } catch {
+            return false
+        }
     }
 }
