@@ -90,8 +90,6 @@ public struct PendingBackupItem: Sendable, Equatable {
     public var stateURL: URL { folder.appendingPathComponent("state.json") }
     public var syncURL: URL { folder.appendingPathComponent("sync.inkecho-sync.json") }
 
-    public var hasSync: Bool { FileManager.default.fileExists(atPath: syncURL.path) }
-
     public func state() -> LibraryBackupState {
         (try? Data(contentsOf: stateURL)).flatMap { try? LibraryBackupState.decode($0) } ?? LibraryBackupState()
     }
@@ -104,7 +102,12 @@ public struct PendingBackupItem: Sendable, Equatable {
         return (try? LibraryBackupState.decode(data)) == nil
     }
 
-    public func syncData() -> Data? { try? Data(contentsOf: syncURL) }
+    /// Only a confirmed absence permits replacing or removing this entry.
+    /// A failed lookup can also make fileExists return false.
+    public func syncData() throws -> Data? {
+        do { return try Data(contentsOf: syncURL) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
+    }
 
     public func cover() -> Data? {
         for ext in ["jpg", "png"] {
@@ -204,6 +207,9 @@ public struct PendingBackupStore: Sendable {
         if existing?.hasUnreadableState == true {
             throw LibraryBackupError.pendingFromNewerVersion
         }
+        let keptSync: Data?
+        do { keptSync = try existing?.syncData() ?? syncData }
+        catch { throw LibraryBackupError.pendingFromNewerVersion }
 
         var entry = entry
         var mergedState = state
@@ -229,8 +235,8 @@ public struct PendingBackupStore: Sendable {
         if let mergedState {
             try mergedState.encoded().write(to: staging.appendingPathComponent("state.json"))
         }
-        if let kept = existing?.syncData() ?? syncData {
-            try kept.write(to: staging.appendingPathComponent("sync.inkecho-sync.json"))
+        if let keptSync {
+            try keptSync.write(to: staging.appendingPathComponent("sync.inkecho-sync.json"))
         }
         if let image = existing?.cover() ?? cover, let ext = LibraryBackupImage.format(of: image) {
             try image.write(to: staging.appendingPathComponent("cover.\(ext)"))
@@ -261,15 +267,30 @@ public struct PendingBackupStore: Sendable {
         for item in all() { remove(item) }
     }
 
-    /// The ebook arrived but its audio has not: keep the sync waiting for
-    /// this book's audio.
+    /// After applying the state, move a matching sync or retire the entry.
+    /// A read failure leaves the original folder intact for a later attempt.
+    public func finishImport(_ item: PendingBackupItem, bookID: String, wordListSha256: String) throws {
+        guard let data = try item.syncData(), item.entry.fingerprint.wordListSha256 == wordListSha256 else {
+            remove(item)
+            return
+        }
+        _ = try waitForAudio(item, bookID: bookID, reason: nil, syncData: data)
+    }
+
+    /// A sync waiting for a removed book follows the next copy.
     @discardableResult
     public func waitForAudio(_ item: PendingBackupItem, bookID: String, reason: String?) throws -> PendingBackupItem {
+        try waitForAudio(item, bookID: bookID, reason: reason, syncData: item.syncData())
+    }
+
+    private func waitForAudio(
+        _ item: PendingBackupItem, bookID: String, reason: String?, syncData: Data?
+    ) throws -> PendingBackupItem {
         var entry = item.entry
         entry.stage = .waitingForAudio
         entry.bookId = bookID.lowercased()
         entry.reason = reason
-        let saved = try save(entry, state: nil, syncData: item.syncData(), cover: nil)
+        let saved = try save(entry, state: nil, syncData: syncData, cover: nil)
         if saved.folder != item.folder { remove(item) }
         return saved
     }

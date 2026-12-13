@@ -15,6 +15,7 @@ struct LibraryBackupApply {
         var updated = 0
         var unplaced = 0
         var placeTaken = false
+        var audioToVerify: AudioPosition?
     }
 
     /// M1 to M3 and P0 to P3 in one save. A failed save puts every changed
@@ -22,7 +23,8 @@ struct LibraryBackupApply {
     /// imported: see `takesPlace`.
     func applyState(
         _ state: LibraryBackupState, to book: Book, segments: [TextSegment], sameWordList: Bool,
-        placesChoice: LibraryBackupMerge.PlacesChoice, lastReadAt: Date? = nil, newerPlaceWins: Bool = false
+        placesChoice: LibraryBackupMerge.PlacesChoice, lastReadAt: Date? = nil, newerPlaceWins: Bool = false,
+        verifyRecording: Bool = false
     ) throws -> StateResult {
         var result = StateResult()
         let local = book.annotations.map {
@@ -78,7 +80,21 @@ struct LibraryBackupApply {
            let place = SyncBackupPlace(progress: incoming, segments: segments, backupDuration: book.totalDurationSeconds) {
             let outcome = AlignmentService(modelContext: modelContext)
                 .commitBackupPlace(place, to: book, now: incoming.updatedAt, save: {})
-            if case .applied = outcome { result.placeTaken = true }
+            if case .applied(_, let seconds) = outcome {
+                result.placeTaken = true
+                // A library place replaces the whole position. Clear the
+                // old playhead before an archive attach can carry it over.
+                // For audio already here, hold the incoming seconds until
+                // we know this is the same recording.
+                if let row = book.progress, seconds == nil || verifyRecording {
+                    if let seconds {
+                        result.audioToVerify = AudioPosition(row: row, seconds: seconds, recorded: true, imported: true)
+                    }
+                    row.currentAudioSeconds = 0
+                    row.audioPositionRecorded = nil
+                    row.audioPositionIsImported = nil
+                }
+            }
         }
         if let lastReadAt {
             if let progress = book.progress {
@@ -138,13 +154,11 @@ struct LibraryBackupApply {
                              imported: row.audioPositionIsImported)
     }
 
-    /// An attach resets every audio offset (`commitAudiobookAttachment`).
-    /// After the archive's audio is attached, the position read before it
-    /// goes back on its row, clamped to the attached duration. A failed
-    /// save leaves the row as attached.
+    /// Put back the position held through an attach or recording check,
+    /// unless playback has recorded a new one in the meantime.
     func restoreAudioPosition(_ kept: AudioPosition, to book: Book) throws {
         let row = kept.row
-        guard !row.isDeleted else { return }
+        guard !row.isDeleted, row.savedAudioSeconds == nil else { return }
         let duration = book.totalDurationSeconds
         let seconds = duration.isFinite && duration > 0 ? min(kept.seconds, duration) : kept.seconds
         let previous = (row.currentAudioSeconds, row.audioPositionRecorded, row.audioPositionIsImported)
@@ -240,11 +254,8 @@ struct LibraryBackupApply {
                     try backup.cacheTranscriptIfMissing(forAudioAt: audioURL)
                 }.value
                 return (.keptLocal, nil)
-            } catch let error as SyncBackupError where error == .audioMismatch || error == .legacyMultipartAudio {
-                return (Self.outcome(for: error), nil)
             } catch {
-                // The cache is best effort: this device's alignment stays.
-                return (.keptLocal, nil)
+                return (Self.outcome(for: error), nil)
             }
         }
         do {
@@ -319,11 +330,7 @@ enum LibraryBackupPending {
                 book.coverImageData = downsampledCoverData(cover)
                 try? context.save()
             }
-            if item.hasSync, item.entry.fingerprint.wordListSha256 == wordList {
-                _ = try? store.waitForAudio(item, bookID: book.id.uuidString, reason: nil)
-            } else {
-                store.remove(item)
-            }
+            try? store.finishImport(item, bookID: book.id.uuidString, wordListSha256: wordList)
             applied += 1
         }
         if applied > 0 { notify?(book.title) }
@@ -342,9 +349,7 @@ enum LibraryBackupPending {
         guard let item = store.waitingForAudio(bookID: book.id.uuidString) else { return nil }
         let data: Data?
         do {
-            data = try Data(contentsOf: item.syncURL)
-        } catch CocoaError.fileReadNoSuchFile {
-            data = nil
+            data = try item.syncData()
         } catch {
             // Not readable right now: that may pass, so it waits.
             return nil

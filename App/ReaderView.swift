@@ -2029,7 +2029,7 @@ struct ReaderView: View {
                 totalPages: flatTotalPages, scrollPosition: paginated ? nil : scrollPosition,
                 engine: audioIsThisBook ? engine : nil,
                 narrationStart: { index in
-                    alignmentMap.flatMap { denseStart(segmentID: segment.id, wordIndex: index, map: $0) }
+                    alignmentMap?.denseStart(segmentID: segment.id, wordIndex: index)
                         ?? narration.last(where: { $0.wordIndex <= index })?.startSeconds
                 },
                 narrationEnd: end
@@ -2154,7 +2154,7 @@ struct ReaderView: View {
         // Dense per-word times (the same data the read-along highlight uses)
         // give the tapped word its own start. Falls through to the sparse
         // nearest-anchor path only for pre-dense maps.
-        if let start = denseStart(segmentID: segmentID, wordIndex: globalIdx, map: map) {
+        if let start = map.denseStart(segmentID: segmentID, wordIndex: globalIdx) {
             engine.seek(to: start)
             do {
                 try engine.play()
@@ -2224,28 +2224,6 @@ struct ReaderView: View {
             try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
             if seekNotice == message { seekNotice = nil }
         }
-    }
-
-    /// Narration start time of a specific book word, from the dense
-    /// per-word table. `wordIndices` is ascending within a chapter, so
-    /// binary-search the largest entry ≤ the requested index (punctuation
-    /// tokens are absent from the table; the preceding word is the right
-    /// listen-from point for them).
-    private func denseStart(segmentID: String, wordIndex: Int, map: AlignmentMap) -> Double? {
-        guard let seg = map.wordTimes.first(where: { $0.segmentId == segmentID }),
-              !seg.wordIndices.isEmpty, seg.wordIndices.count == seg.starts.count,
-              wordIndex >= seg.wordIndices[0] else { return nil }
-        var lo = 0, hi = seg.wordIndices.count - 1, best = 0
-        while lo <= hi {
-            let mid = (lo + hi) / 2
-            if seg.wordIndices[mid] <= wordIndex {
-                best = mid
-                lo = mid + 1
-            } else {
-                hi = mid - 1
-            }
-        }
-        return max(0, seg.starts[best])
     }
 
     func nearestAnchorAcrossSegments(targetSegmentID: String, map: AlignmentMap) -> WordAnchor? {
@@ -2676,13 +2654,14 @@ struct ReaderView: View {
         await loadSegments()
         guard !Task.isCancelled else { return }
         if let readerSlot { updateReaderGeometry(readerSlot, force: true) }
-        audio.present(book: book, backgroundMode: backgroundAudioEnabled)
         if alignment.isRunning(for: book.id), let partial = alignment.partialMap {
             await applyAlignmentMap(partial, fileRevision: alignment.fileChangeRevision(for: book.id))
         } else {
             await loadAlignmentIfPresent()
         }
         guard !Task.isCancelled else { return }
+        audio.present(book: book, backgroundMode: backgroundAudioEnabled, map: alignmentMap)
+        refreshActiveWord()
         readerDataLoaded = true
         restoreProgressIfReady()
         #if targetEnvironment(macCatalyst)
@@ -2951,7 +2930,7 @@ struct ReaderView: View {
     /// Background mode, another book playing, user wants THIS book now: switch
     /// the shared engine to it, resume at its saved position, and play.
     func activateThisBookAudio() {
-        guard audio.switchTo(book: book) else { return }
+        guard audio.switchTo(book: book, map: alignmentMap) else { return }
         try? engine.play()
     }
 
@@ -2976,7 +2955,7 @@ struct ReaderView: View {
     /// load (the failed book never became `loadedBookID`, so it won't no-op)
     /// and clears the recorded failure on success.
     func retryAudioLoad() {
-        audio.switchTo(book: book)
+        audio.switchTo(book: book, map: alignmentMap)
     }
 
     func loadAlignmentIfPresent(clearIfMissing: Bool = true) async {
@@ -3006,6 +2985,9 @@ struct ReaderView: View {
         denseWords = indexes.denseWords
         roughSegments = indexes.roughSegments
         if let fileRevision { displayedAlignmentFileRevision = fileRevision }
+        if readerDataLoaded, let map, partialFrontier == nil, !followState.isRestoringBackup {
+            audio.restoreWordPositionIfNeeded(for: book, map: map)
+        }
         activeWordTracker.current = nil
         refreshActiveWord()
     }
@@ -3167,7 +3149,7 @@ struct ReaderView: View {
                 )
                 if let restored { await applyAlignmentMap(restored, fileRevision: alignment.fileChangeRevision(for: bookID)) }
                 // The commit stopped the old audio before dropping the in-memory map.
-                audio.switchTo(book: book, resume: false)
+                audio.switchTo(book: book, map: restored)
                 if restored == nil { promptAlignAfterAttach() }
             } catch is CancellationError {
                 // Preparation stopped before the new attachment was installed.

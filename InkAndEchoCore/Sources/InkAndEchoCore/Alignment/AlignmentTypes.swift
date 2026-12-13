@@ -163,6 +163,25 @@ public struct SegmentWordTimes: Codable, Sendable, Hashable {
 }
 
 public extension AlignmentMap {
+    /// The last timed word at or before this chapter-local index. Punctuation
+    /// can leave gaps in the ascending indices of the dense table.
+    func denseStart(segmentID: String, wordIndex: Int) -> Double? {
+        guard let seg = wordTimes.first(where: { $0.segmentId == segmentID }),
+              !seg.wordIndices.isEmpty, seg.wordIndices.count == seg.starts.count,
+              wordIndex >= seg.wordIndices[0] else { return nil }
+        var lo = 0, hi = seg.wordIndices.count - 1, best = 0
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if seg.wordIndices[mid] <= wordIndex {
+                best = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return max(0, seg.starts[best])
+    }
+
     /// Below this matched fraction a chapter's word times are more likely to
     /// mislead than help — surface a warning and disable word highlighting.
     static let roughMatchThreshold = 0.5

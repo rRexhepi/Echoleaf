@@ -56,6 +56,9 @@ public final class AudioEngine {
     /// Called on transport changes and periodically during playback, on the
     /// main actor. Persistence can follow the engine with no visible reader.
     @ObservationIgnored public var onPlaybackProgress: (() -> Void)?
+    /// Last chance to position a freshly loaded file before any audio is
+    /// rendered or a first playback checkpoint is written.
+    @ObservationIgnored public var onFirstPlay: (() -> Void)?
     /// Called synchronously on the main actor when entering or leaving `.playing`.
     @ObservationIgnored public var onPlayingChanged: ((Bool) -> Void)?
     private var lastProgressReport: TimeInterval = 0
@@ -542,6 +545,9 @@ public final class AudioEngine {
 
     public func play() throws {
         guard audioFile != nil else { throw AudioEngineError.notLoaded }
+        // A library restore can leave a previously playing file paused
+        // at zero while its alignment is still pending.
+        if state == .ready || (state == .paused && currentTime == 0) { onFirstPlay?() }
         Self.activateSessionIfNeeded()
         // Resuming mid-fade (or right after one): kill the ramp and play at
         // full volume.

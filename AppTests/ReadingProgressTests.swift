@@ -517,6 +517,164 @@ final class ReadingProgressTests: XCTestCase {
         XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<ReadingProgress>()).count, 1)
     }
 
+    func testAudioStartsAtSavedWordAndFirstCheckpointKeepsTheTextPlace() throws {
+        try withWordResumeFixture { book, row, map, player in
+            book.alignmentMapURL = map
+            row.lastReadAt = .distantPast
+            XCTAssertTrue(player.present(book: book, backgroundMode: false))
+            XCTAssertEqual(player.engine.currentTime, 25, "word 9 uses the preceding aligned word 7 without a rewind")
+            XCTAssertNil(row.savedAudioSeconds, "loading alone does not record playback")
+            try player.engine.play()
+            XCTAssertEqual(row.savedAudioSeconds, 25)
+            XCTAssertEqual(row.currentCFI, "two")
+            XCTAssertEqual(row.firstWordIndex, 9)
+            XCTAssertEqual(row.bookWordIndex, 49)
+        }
+    }
+
+    func testWordResumeRequiresNoSavedAudioAndAnEarlierTimeInThisChapter() throws {
+        try withWordResumeFixture { book, row, map, player in
+            book.alignmentMapURL = map
+            @MainActor func check(_ segment: String, _ word: Int, _ global: Int, _ expected: Double) {
+                row.currentCFI = segment
+                row.firstWordIndex = word
+                row.bookWordIndex = global
+                XCTAssertTrue(player.switchTo(book: book))
+                XCTAssertEqual(player.engine.currentTime, expected, "\(segment) word \(word)")
+                player.unload()
+            }
+            check("one", 0, 0, 0)
+            check("two", 1, 41, 0)
+            check("missing", 9, 49, 0)
+            check("two", 7, 47, 25)
+            row.audioPositionRecorded = true
+            check("two", 7, 47, 0)
+            row.currentAudioSeconds = 12
+            check("two", 7, 47, 12)
+            row.audioPositionRecorded = false
+            check("two", 7, 47, 25)
+        }
+    }
+
+    func testWordResumeWaitsForCoveragePastTheAlignmentFrontier() throws {
+        for supplied in [true, false] {
+            try withWordResumeFixture { book, row, file, player in
+                let full = try Data(contentsOf: file)
+                let partial = AlignmentMap(words: [
+                    .init(segmentId: "two", wordIndex: 7, startSeconds: 22, endSeconds: 23, confidence: 1)
+                ], sentences: [], wordTimes: [
+                    .init(segmentId: "two", wordIndices: [3, 7], starts: [20, 22])
+                ], createdAt: .now, modelIdentifier: "fixture")
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                try encoder.encode(partial).write(to: file)
+                book.alignmentMapURL = file
+
+                XCTAssertTrue(player.present(book: book, backgroundMode: false, map: supplied ? partial : nil))
+                XCTAssertEqual(player.engine.currentTime, 0, "word 9 is past the last aligned word 7")
+                XCTAssertNil(row.savedAudioSeconds)
+                if supplied {
+                    try player.engine.play()
+                    XCTAssertEqual(player.engine.currentTime, 0)
+                    XCTAssertNil(row.savedAudioSeconds, "the automatic start is not a recorded seek to zero")
+                    player.unload()
+                }
+                try full.write(to: file)
+                if supplied { XCTAssertTrue(player.switchTo(book: book)) }
+                try player.engine.play()
+                XCTAssertEqual(row.savedAudioSeconds, 25, "the finished map now spans word 9")
+            }
+        }
+    }
+
+    func testLegacyChapterStartWaitsForAlignmentBeforeSavingZero() throws {
+        let first = SegmentWordTimes(segmentId: "one", wordIndices: [0], starts: [1])
+        let second = SegmentWordTimes(segmentId: "two", wordIndices: [0], starts: [20])
+        for (chapter, partial) in [("two", false), ("two", true), ("one", true)] {
+            try withWordResumeFixture { book, row, file, player in
+                row.currentCFI = chapter
+                row.firstWordIndex = 0
+                row.bookWordIndex = nil
+                row.bookWordCount = nil
+                func writeMap(_ times: [SegmentWordTimes]) throws {
+                    let map = AlignmentMap(words: [], sentences: [], wordTimes: times,
+                                           createdAt: .now, modelIdentifier: "fixture")
+                    let encoder = JSONEncoder()
+                    encoder.dateEncodingStrategy = .iso8601
+                    try encoder.encode(map).write(to: file)
+                    book.alignmentMapURL = file
+                }
+
+                if partial { try writeMap([first]) }
+                XCTAssertTrue(player.switchTo(book: book))
+                try player.engine.play()
+                XCTAssertEqual(player.engine.currentTime, 0)
+                if chapter == "one" {
+                    XCTAssertEqual(row.savedAudioSeconds, 0, "the map confirms this is the start of the book")
+                    return
+                }
+                XCTAssertNil(row.savedAudioSeconds)
+                player.unload()
+
+                try writeMap([first, second])
+                XCTAssertTrue(player.switchTo(book: book))
+                try player.engine.play()
+                XCTAssertEqual(row.savedAudioSeconds, 20, "resume the first word of the later chapter")
+            }
+        }
+    }
+
+    func testAttachedAudioPicksUpALateMapBeforeFirstPlay() throws {
+        for reopen in [false, true] {
+            try withWordResumeFixture { book, row, map, player in
+                XCTAssertTrue(player.switchTo(book: book, resume: false))
+                XCTAssertEqual(player.engine.currentTime, 0)
+                XCTAssertNil(row.savedAudioSeconds)
+                book.alignmentMapURL = map
+                if reopen {
+                    XCTAssertTrue(player.present(book: book, backgroundMode: false))
+                    XCTAssertEqual(player.engine.currentTime, 25)
+                }
+                try player.engine.play()
+                XCTAssertEqual(player.engine.currentTime, 25)
+                XCTAssertEqual(row.savedAudioSeconds, 25)
+                XCTAssertEqual(row.bookWordIndex, 49)
+            }
+        }
+        try withWordResumeFixture { book, row, map, player in
+            XCTAssertTrue(player.switchTo(book: book, resume: false))
+            player.engine.seek(to: 0)
+            XCTAssertEqual(row.savedAudioSeconds, 0)
+            book.alignmentMapURL = map
+            try player.engine.play()
+            XCTAssertEqual(player.engine.currentTime, 0, "an explicit seek wins over late alignment")
+        }
+    }
+
+    private func withWordResumeFixture(_ test: (Book, ReadingProgress, URL, AudioCoordinator) throws -> Void) throws {
+        try withShortcutAudioFixture { book, defaults in
+            let context = try XCTUnwrap(book.modelContext)
+            let row = ReadingProgress(book: book, currentCFI: "two", firstWordIndex: 9)
+            row.bookWordIndex = 49
+            row.bookWordCount = 100
+            context.insert(row)
+            book.progress = row
+            try context.save()
+            let map = AlignmentMap(words: [], sentences: [], wordTimes: [
+                .init(segmentId: "one", wordIndices: [0, 8], starts: [1, 10]),
+                .init(segmentId: "two", wordIndices: [3, 7, 12], starts: [20, 25, 31])
+            ], createdAt: .now, modelIdentifier: "fixture")
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).json")
+            defer { try? FileManager.default.removeItem(at: file) }
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            try encoder.encode(map).write(to: file)
+            let player = AudioCoordinator(playbackDefaults: defaults)
+            defer { player.unload() }
+            try test(book, row, file, player)
+        }
+    }
+
     func testDirectAudioSwitchKeepsBothPlayheadsAndLoadsImportedTimeExactly() throws {
         let schema = Schema(versionedSchema: InkAndEchoSchemaV4.self)
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
