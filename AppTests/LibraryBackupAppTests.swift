@@ -1087,4 +1087,47 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertNotNil(book.resolvedAlignmentMapURL)
         XCTAssertEqual(pending.all().map(\.entry.stage), [], "no entry is left waiting for the demo's audio")
     }
+
+    // MARK: - Finding 3: the model's busy state and the picked file's scope
+
+    private func waitUntil(_ what: String, timeout: TimeInterval = 10, _ condition: () -> Bool) async throws {
+        let end = Date().addingTimeInterval(timeout)
+        while !condition() {
+            XCTAssertLessThan(Date(), end, "timed out waiting for \(what)")
+            if Date() >= end { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// The finished backup waits for the save panel for a beat: the model
+    /// stays busy through that gap, so nothing else can start.
+    func testTheModelStaysBusyBetweenTheBackupAndTheSavePanel() async throws {
+        let context = try library()
+        _ = try demoBook(in: context, name: "original")
+        let model = LibraryBackupModel()
+        let backing = service(context)
+        model.backUp(backing)
+        try await waitUntil("the staged backup") { model.exporting != nil }
+        XCTAssertFalse(model.showExporter, "this is the gap before the panel opens")
+        XCTAssertTrue(model.isBusy, "a second backup or restore could start here")
+        try await waitUntil("the save panel") { model.showExporter }
+        model.finishExport(nil, service: backing)
+    }
+
+    /// Swiping the summary sheet down ends the picked file's access.
+    func testSwipingTheRestoreSummaryDownEndsTheFilesScope() async throws {
+        let context = try library()
+        let model = LibraryBackupModel()
+        var started: [URL] = []
+        var stopped: [URL] = []
+        model.startScope = { started.append($0); return true }
+        model.stopScope = { stopped.append($0) }
+        let url = try fixture("data-only.echoleaf-backup")
+        model.picked(.success(url), service: service(context))
+        try await waitUntil("the summary") { if case .preview? = model.sheet { true } else { false } }
+        XCTAssertEqual(started, [url])
+        XCTAssertTrue(stopped.isEmpty, "still needed for the restore")
+        model.sheet = nil
+        XCTAssertEqual(stopped, [url])
+    }
 }
