@@ -206,7 +206,8 @@ PlaceDecision decidePlace({
   final newer =
       newerWins &&
       (saved == null ||
-          !truncateToUtcMillis(incoming.updatedAt).isBefore(saved));
+          !truncateToUtcMillis(incoming.updatedAt)
+              .isBefore(truncateToUtcMillis(saved)));
   if (mine == theirs && !newer) return const PlaceDecision(PlaceOutcome.same);
   return newer || (!newerWins && choice == PlacesChoice.useBackup)
       ? PlaceDecision(
