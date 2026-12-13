@@ -819,4 +819,98 @@ void main() {
     expect(store.bookById(book.id)!.currentGlobalWordIndex, 14);
     expect(store.bookById(book.id)!.currentAudioSeconds, closeTo(1.50, 0.01));
   });
+
+  test('explicit seek to 0:00 before first Play records 0.0 and is not re-seeked to the word', () async {
+    final epub = writeEpub('explicit_zero');
+    final audio = writeAudio('explicit_zero');
+
+    // A. Alignment already present: load seeks to word (1.20s), user seeks to 0:00,
+    //    then Play must start at 0:00 (not jump back to 1.20s).
+    final storeA = fresh('explicit_zero_a');
+    await storeA.load();
+    final bookA = await seedBook(
+      storeA,
+      epub: epub,
+      audio: audio,
+      withAlignment: true,
+      segmentIndex: 1,
+      wordIndex: 2,
+      globalWordIndex: 11,
+      audioSeconds: null,
+    );
+    final playerA = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    final coordA = makeCoordinator(storeA, playerA);
+    await coordA.presentBook(bookA);
+    expect(playerA.position.inMilliseconds, 1200);
+
+    await coordA.seekSeconds(0.0);
+    expect(playerA.position, Duration.zero);
+    expect(storeA.bookById(bookA.id)!.currentAudioSeconds, 0.0);
+
+    await coordA.play();
+    expect(playerA.isPlaying, isTrue);
+    expect(playerA.position, Duration.zero);
+
+    // B. Alignment arrives AFTER explicit seek to 0:00 before first Play:
+    //    must stay at 0:00 when alignment arrives and when Play is pressed.
+    final storeB = fresh('explicit_zero_b');
+    await storeB.load();
+    final bookB = await seedBook(
+      storeB,
+      epub: epub,
+      audio: audio,
+      withAlignment: false,
+      segmentIndex: 1,
+      wordIndex: 2,
+      globalWordIndex: 11,
+      audioSeconds: null,
+    );
+    final playerB = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    final coordB = makeCoordinator(storeB, playerB);
+    await coordB.presentBook(bookB);
+    expect(playerB.position, Duration.zero);
+
+    await coordB.seekSeconds(0.0);
+    expect(storeB.bookById(bookB.id)!.currentAudioSeconds, 0.0);
+
+    final syncFile = File('${temp.path}/explicit_zero_b.inkecho-sync.json');
+    await _syncFor(bookB, audio).writeToFile(syncFile);
+    await storeB.importSyncBackup(
+      storeB.bookById(bookB.id)!,
+      syncFile,
+      decidePlace: (_) async => BackupPlaceDecision.keep,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(playerB.position, Duration.zero);
+
+    await coordB.play();
+    expect(playerB.isPlaying, isTrue);
+    expect(playerB.position, Duration.zero);
+
+    // C. Skip back to 0:00 before first Play also records 0.0.
+    final storeC = fresh('explicit_zero_c');
+    await storeC.load();
+    final bookC = await seedBook(
+      storeC,
+      epub: epub,
+      audio: audio,
+      withAlignment: true,
+      segmentIndex: 1,
+      wordIndex: 2,
+      globalWordIndex: 11,
+      audioSeconds: null,
+    );
+    final playerC = FakeReaderPlayer(duration: const Duration(seconds: 3));
+    final coordC = makeCoordinator(storeC, playerC);
+    await coordC.presentBook(bookC);
+    expect(playerC.position.inMilliseconds, 1200);
+
+    await coordC.skip(const Duration(milliseconds: -1200));
+    expect(playerC.position, Duration.zero);
+    expect(storeC.bookById(bookC.id)!.currentAudioSeconds, 0.0);
+
+    await coordC.play();
+    expect(playerC.isPlaying, isTrue);
+    expect(playerC.position, Duration.zero);
+  });
 }

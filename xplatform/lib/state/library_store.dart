@@ -2488,6 +2488,7 @@ class LibraryStore extends ChangeNotifier {
     DateTime? now,
     int? expectedProgressEpoch,
     int? expectedAudioProgressEpoch,
+    bool recordZero = false,
   }) async {
     final book = bookById(bookId);
     if (book == null) return;
@@ -2498,11 +2499,13 @@ class LibraryStore extends ChangeNotifier {
       (latest) {
         final prevAudio = latest.currentAudioSeconds;
         final audioChanged = prevAudio == null
-            ? audioSeconds >= 0.001
+            ? (recordZero || audioSeconds >= 0.001)
             : (audioSeconds - prevAudio).abs() >= 0.001;
         // Preserve null when audio sits untouched at 0:00 on a book that has
-        // never recorded an audio position.
-        final effectiveAudio = (prevAudio == null && audioSeconds < 0.001)
+        // never recorded an audio position, unless the caller explicitly chose
+        // 0:00 (e.g. a user seek to the start).
+        final effectiveAudio =
+            (!recordZero && prevAudio == null && audioSeconds < 0.001)
             ? null
             : audioSeconds;
         return latest.copyWith(

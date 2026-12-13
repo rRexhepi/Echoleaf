@@ -3183,6 +3183,49 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
+  Future<void> _seekAudioFromUser(double seconds) async {
+    final coordinator = _coordinator;
+    if (coordinator != null && _isActiveAudioBook) {
+      await coordinator.seekSeconds(seconds);
+      return;
+    }
+    await _player.seekSeconds(seconds);
+    if (!mounted) return;
+    if (seconds < 0.001 &&
+        widget.store.latestBook(_book).currentAudioSeconds == null) {
+      await widget.store.updateAudioProgress(
+        _book.id,
+        audioSeconds: 0.0,
+        now: _now(),
+        expectedProgressEpoch: _progressEpoch,
+        expectedAudioProgressEpoch: _audioProgressEpoch,
+        recordZero: true,
+      );
+    }
+  }
+
+  Future<void> _skipAudioFromUser(Duration delta) async {
+    final coordinator = _coordinator;
+    if (coordinator != null && _isActiveAudioBook) {
+      await coordinator.skip(delta);
+      return;
+    }
+    await _player.skip(delta);
+    if (!mounted) return;
+    final posSeconds = _player.position.inMilliseconds / 1000.0;
+    if (posSeconds < 0.001 &&
+        widget.store.latestBook(_book).currentAudioSeconds == null) {
+      await widget.store.updateAudioProgress(
+        _book.id,
+        audioSeconds: 0.0,
+        now: _now(),
+        expectedProgressEpoch: _progressEpoch,
+        expectedAudioProgressEpoch: _audioProgressEpoch,
+        recordZero: true,
+      );
+    }
+  }
+
   void _showAudioSheet([BuildContext? ctx, ReaderPalette? palette]) {
     final modalCtx = ctx ?? context;
     final activePalette = palette ?? resolveCurrentReaderPalette(context);
@@ -3198,6 +3241,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
         hasAlignment: _alignment != null,
         isAligning: _aligning,
         palette: activePalette,
+        onSeek: _seekAudioFromUser,
+        onSkip: _skipAudioFromUser,
         onAlign: () {
           Navigator.of(sheet).pop();
           _runAlign();
@@ -4420,6 +4465,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
         activeBookPlaying: _coordinator?.player.isPlaying ?? false,
         onSwitchToThisBook: () => unawaited(_activateThisBookAudio()),
         onAttach: _attachAudio,
+        onSeek: _seekAudioFromUser,
+        onSkip: _skipAudioFromUser,
         onAlign: _runAlign,
         onChapters: () => _openContents(themedCtx, palette, false),
         onBedside: () => unawaited(_openBedsideFace(themedCtx)),

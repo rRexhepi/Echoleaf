@@ -25,6 +25,8 @@ class ReaderAudioBar extends StatelessWidget {
   final VoidCallback onAlign;
   final VoidCallback onChapters;
   final VoidCallback? onBedside;
+  final Future<void> Function(double seconds)? onSeek;
+  final Future<void> Function(Duration delta)? onSkip;
 
   const ReaderAudioBar({
     super.key,
@@ -44,6 +46,8 @@ class ReaderAudioBar extends StatelessWidget {
     required this.onAlign,
     required this.onChapters,
     this.onBedside,
+    this.onSeek,
+    this.onSkip,
   });
 
   @override
@@ -70,6 +74,8 @@ class ReaderAudioBar extends StatelessWidget {
       onAlign: onAlign,
       onChapters: onChapters,
       onBedside: onBedside,
+      onSeek: onSeek,
+      onSkip: onSkip,
     );
   }
 }
@@ -891,6 +897,8 @@ class _FullAudioPanel extends StatelessWidget {
   final VoidCallback onAlign;
   final VoidCallback onChapters;
   final VoidCallback? onBedside;
+  final Future<void> Function(double seconds)? onSeek;
+  final Future<void> Function(Duration delta)? onSkip;
 
   const _FullAudioPanel({
     required this.player,
@@ -903,6 +911,8 @@ class _FullAudioPanel extends StatelessWidget {
     required this.onAlign,
     required this.onChapters,
     this.onBedside,
+    this.onSeek,
+    this.onSkip,
   });
 
   @override
@@ -1032,7 +1042,7 @@ class _FullAudioPanel extends StatelessWidget {
                 iconSize: 26,
                 color: iconInk,
                 onTap: player.isReady
-                    ? () => player.skip(-kAudiobookSkipInterval)
+                    ? () => (onSkip ?? player.skip)(-kAudiobookSkipInterval)
                     : null,
               ),
               const SizedBox(width: 28),
@@ -1050,7 +1060,7 @@ class _FullAudioPanel extends StatelessWidget {
                 iconSize: 26,
                 color: iconInk,
                 onTap: player.isReady
-                    ? () => player.skip(kAudiobookSkipInterval)
+                    ? () => (onSkip ?? player.skip)(kAudiobookSkipInterval)
                     : null,
               ),
             ],
@@ -1124,7 +1134,7 @@ class _FullAudioPanel extends StatelessWidget {
                 iconSize: 22,
                 color: iconInk,
                 onTap: player.isReady
-                    ? () => player.skip(-kAudiobookSkipInterval)
+                    ? () => (onSkip ?? player.skip)(-kAudiobookSkipInterval)
                     : null,
               ),
               const SizedBox(width: 6),
@@ -1142,7 +1152,7 @@ class _FullAudioPanel extends StatelessWidget {
                 iconSize: 22,
                 color: iconInk,
                 onTap: player.isReady
-                    ? () => player.skip(kAudiobookSkipInterval)
+                    ? () => (onSkip ?? player.skip)(kAudiobookSkipInterval)
                     : null,
               ),
               const SizedBox(width: 10),
@@ -1196,7 +1206,7 @@ class _FullAudioPanel extends StatelessWidget {
             semanticFormatterCallback: (v) =>
                 formatDuration(Duration(milliseconds: v.round())),
             onChanged: player.isReady
-                ? (v) => player.seekSeconds(v / 1000.0)
+                ? (v) => (onSeek ?? player.seekSeconds)(v / 1000.0)
                 : null,
           ),
         ),

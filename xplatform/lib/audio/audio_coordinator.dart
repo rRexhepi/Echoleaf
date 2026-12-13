@@ -372,10 +372,17 @@ class AudioCoordinator extends ChangeNotifier {
       await persistLoadedBookPosition(
         touchLastPlayedAt: true,
         notifyStore: true,
+        recordZero: startSeconds != null,
       );
       if (_disposed || generation != _loadGeneration) return false;
       _justPersistedPlayStart = true;
       await player.play();
+    } else if (startSeconds != null && startSeconds < 0.001) {
+      await persistLoadedBookPosition(
+        touchLastPlayedAt: false,
+        recordZero: true,
+      );
+      if (_disposed || generation != _loadGeneration) return false;
     }
     if (!_disposed && generation == _loadGeneration) {
       notifyListeners();
@@ -523,7 +530,10 @@ class AudioCoordinator extends ChangeNotifier {
   Future<void> seekSeconds(double seconds) async {
     if (!hasAudio || !player.isReady) return;
     await player.seekSeconds(seconds);
-    await persistLoadedBookPosition(touchLastPlayedAt: player.isPlaying);
+    await persistLoadedBookPosition(
+      touchLastPlayedAt: player.isPlaying,
+      recordZero: true,
+    );
   }
 
   Future<void> skip(Duration delta, {String? expectedBookId}) async {
@@ -535,7 +545,10 @@ class AudioCoordinator extends ChangeNotifier {
     }
     await player.skip(delta);
     if (!_matchesCommandOwner(expectedBookId, generation)) return;
-    await persistLoadedBookPosition(touchLastPlayedAt: player.isPlaying);
+    await persistLoadedBookPosition(
+      touchLastPlayedAt: player.isPlaying,
+      recordZero: true,
+    );
   }
 
   Future<void> setRate(double rate) async {
@@ -702,6 +715,7 @@ class AudioCoordinator extends ChangeNotifier {
     bool touchLastPlayedAt = false,
     bool notifyStore = false,
     bool onlyIfChanged = false,
+    bool recordZero = false,
   }) async {
     final id = _loadedBookId;
     if (id == null ||
@@ -710,7 +724,7 @@ class AudioCoordinator extends ChangeNotifier {
         player.currentPath != _loadedAudioPath) {
       return;
     }
-    if (onlyIfChanged) {
+    if (onlyIfChanged && !recordZero) {
       final stored = store.bookById(id);
       final seconds = player.position.inMilliseconds / 1000.0;
       final prev = stored?.currentAudioSeconds;
@@ -723,6 +737,7 @@ class AudioCoordinator extends ChangeNotifier {
       id,
       touchLastPlayedAt: touchLastPlayedAt,
       notifyStore: notifyStore,
+      recordZero: recordZero,
     );
   }
 
@@ -730,6 +745,7 @@ class AudioCoordinator extends ChangeNotifier {
     String bookId, {
     bool touchLastPlayedAt = false,
     bool notifyStore = false,
+    bool recordZero = false,
   }) async {
     if (!player.isReady || _disposed) return;
     final audioEpoch = _loadedBookId == bookId
@@ -743,6 +759,7 @@ class AudioCoordinator extends ChangeNotifier {
       notify: notifyStore,
       now: _clock(),
       expectedAudioProgressEpoch: audioEpoch,
+      recordZero: recordZero,
     );
     _pendingPersist = write;
     try {
