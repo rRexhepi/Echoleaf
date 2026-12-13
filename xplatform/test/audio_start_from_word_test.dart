@@ -15,6 +15,7 @@ import 'package:ink_and_echo/annotations/annotation_exchange.dart';
 import 'package:ink_and_echo/audio/audio_coordinator.dart';
 import 'package:ink_and_echo/audio/audiobook_chapters.dart';
 import 'package:ink_and_echo/backup/backup_format.dart';
+import 'package:ink_and_echo/formats/audio_format_probe.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/page_turn_mode.dart';
 import 'package:ink_and_echo/reader/read_along_tracker.dart';
@@ -998,56 +999,91 @@ void main() {
     final backup = File('${temp.path}/prov_flush.echoleaf-backup');
     await src.writeLibraryBackup(backup, withFiles: false, appVersion: '0.9.0');
 
-    // Local library has the same recording, aligned, loaded paused with null audioSeconds.
-    final dst = fresh('dst_prov_flush');
+    // Local library holds verification on a gate once _commitLibraryBackupPlace
+    // has dropped currentAudioSeconds to null, so the coordinator finishes its
+    // provisional word seek and advances its audio epoch BEFORE we flush.
+    final dstDir = Directory('${temp.path}/dst_prov_flush')..createSync();
+    final dstStorage = LibraryStorage(root: Directory('${dstDir.path}/Books'));
+    final verifyEntered = Completer<void>();
+    final verifyGate = Completer<void>();
+    var holdVerify = false;
+    late final LibraryStore dst;
+    dst = LibraryStore(
+      alignment: AlignmentService(
+        storage: dstStorage,
+        transcriptCache: TranscriptCache(
+          directory: Directory('${dstDir.path}/transcript_cache'),
+        ),
+        transcriberFactory: () => throw StateError('Whisper must not be opened'),
+      ),
+      audioProbe: (_, {fileName}) async {
+        if (holdVerify &&
+            dst.books.isNotEmpty &&
+            dst.books.single.currentAudioSeconds == null &&
+            !verifyEntered.isCompleted) {
+          verifyEntered.complete();
+          await verifyGate.future;
+        }
+        return const AudioProbeResult.playable(durationSeconds: 1.0);
+      },
+      ffprobeDuration: (_) async => null,
+      playerDuration: (_) async => null,
+      isAndroidOverride: false,
+    );
+    stores.add(dst);
     await dst.load();
+
+    // Start from a non-provisional saved audio position (0.40s).
     final local = await seedBook(
       dst,
       epub: epub,
       audio: audio,
       withAlignment: true,
       segmentIndex: 0,
-      wordIndex: 4, // 'jumps' -> 0.50s
+      wordIndex: 4,
       globalWordIndex: 4,
-      audioSeconds: null,
+      audioSeconds: 0.40,
     );
     final player = FakeReaderPlayer(duration: const Duration(seconds: 3));
     final coordinator = makeCoordinator(dst, player);
     await coordinator.presentBook(local);
-    expect(player.position.inMilliseconds, 500);
+    expect(player.position.inMilliseconds, 400);
+    expect(dst.bookById(local.id)!.currentAudioSeconds, closeTo(0.40, 0.001));
 
-    // 1. Hiding the app (_flushOnLifecycle) right after a provisional word seek
-    //    must NOT persist 0.50 as listening progress.
-    await coordinator.persistLoadedBookPosition(
-      touchLastPlayedAt: player.isPlaying,
-      onlyIfChanged: true,
-    );
-    await coordinator.flushPendingPersistence();
-    expect(dst.bookById(local.id)!.currentAudioSeconds, isNull);
-
-    // 2. During restore, while the recording is being hashed, the provisional
-    //    word seek moves the player to 1.20s; simulate _flushOnLifecycle firing
-    //    as soon as player seeks to 1.20s.
-    var flushedDuringRestore = false;
-    void onPlayerSeek() {
-      if (!flushedDuringRestore && player.position.inMilliseconds == 1200) {
-        flushedDuringRestore = true;
-        unawaited(
-          coordinator.persistLoadedBookPosition(
-            touchLastPlayedAt: player.isPlaying,
-            onlyIfChanged: true,
-          ),
-        );
-      }
-    }
-
-    player.addListener(onPlayerSeek);
-    addTearDown(() => player.removeListener(onPlayerSeek));
-
-    await dst.restoreLibraryBackup(
-      await dst.previewLibraryRestore(backup),
+    final preview = await dst.previewLibraryRestore(backup);
+    holdVerify = true;
+    final restoreFuture = dst.restoreLibraryBackup(
+      preview,
       placesChoice: PlacesChoice.useBackup,
     );
+
+    try {
+      await verifyEntered.future;
+      // Wait for the coordinator's provisional word seek AND audio epoch advance
+      // to settle completely before flushing.
+      await waitForPosition(player, 1200);
+      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      while (coordinator.isRestoringPositionFor(local.id) &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(coordinator.isRestoringPositionFor(local.id), isFalse);
+      expect(player.position.inMilliseconds, 1200);
+      expect(dst.bookById(local.id)!.currentAudioSeconds, isNull);
+
+      // Simulate _flushOnLifecycle after the epoch has already settled: only the
+      // provisional-word-seek guard stops 1.20 from being saved over null.
+      await coordinator.persistLoadedBookPosition(
+        touchLastPlayedAt: player.isPlaying,
+        onlyIfChanged: true,
+      );
+      await coordinator.flushPendingPersistence();
+      expect(dst.bookById(local.id)!.currentAudioSeconds, isNull);
+    } finally {
+      if (!verifyGate.isCompleted) verifyGate.complete();
+    }
+
+    await restoreFuture;
     await waitForPosition(player, 850);
     await coordinator.flushPendingPersistence();
 
