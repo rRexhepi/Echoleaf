@@ -304,6 +304,24 @@ final class SystemSchedulingCancelOrderTests: XCTestCase {
         XCTAssertFalse(events.leavesRequestQueued, "events: \(events.all)")
     }
 
+    func testSubmittingAgainLeavesNoEarlierRequestQueued() async throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Continued processing needs iOS 26") }
+        let events = Events()
+        let system = SystemAlignmentContinuedScheduling(backend: .init(
+            register: { _, _ in true },
+            submit: { identifier, _, _ in events.add("submit \(identifier)") },
+            cancel: { events.add("cancel \($0)") }
+        ))
+        for _ in 0..<2 {
+            XCTAssertTrue(system.submit(title: "Syncing", subtitle: "Preparing", onStart: { _ in }, onExpire: {}))
+            await system.submissionForTesting?.value
+        }
+        system.cancelPending()
+        let submitted = events.all.filter { $0.hasPrefix("submit ") }.map { String($0.dropFirst(7)) }
+        XCTAssertEqual(submitted.count, 2)
+        XCTAssertEqual(submitted.filter { !events.all.contains("cancel \($0)") }, [], "events: \(events.all)")
+    }
+
     func testCancelAfterTheSubmitCancelsTheRequest() async throws {
         guard #available(iOS 26.0, *) else { throw XCTSkip("Continued processing needs iOS 26") }
         let events = Events()

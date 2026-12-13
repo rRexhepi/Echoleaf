@@ -263,6 +263,8 @@ final class SystemAlignmentContinuedScheduling: AlignmentContinuedScheduling {
         let identifier = "\(bundleID).alignment.\(UUID().uuidString)"
         let handler = Self.launchHandler(onStart: onStart, onExpire: onExpire)
         guard backend.register(identifier, handler) else { return false }
+        // Only one request is tracked: an earlier one would be left queued.
+        cancelPending()
         pendingIdentifier = identifier
         let gate = CancelGate()
         pendingGate = gate
