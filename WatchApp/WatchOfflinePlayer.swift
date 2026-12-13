@@ -102,8 +102,10 @@ final class WatchOfflinePlayer {
         if play { start() }
     }
 
-    func stop() {
-        pause()
+    @discardableResult
+    func stop(requiringCheckpoint: Bool = false) -> Bool {
+        let saved = pause()
+        guard saved || !requiringCheckpoint else { return false }
         cancelSleep()
         seekID = nil
         itemStatus = nil
@@ -112,6 +114,7 @@ final class WatchOfflinePlayer {
         nowPlayingArtwork = nil
         setRemoteCommandsEnabled(false)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        return true
     }
 
     func perform(_ action: WatchTransport) {
@@ -148,13 +151,15 @@ final class WatchOfflinePlayer {
         seek(to: peer.seconds, userInitiated: false)
     }
 
-    func checkpoint() {
+    @discardableResult
+    func checkpoint() -> Bool {
         samplePosition()
         guard let audio = download?.manifest.audio, let session, let lastListenedAt,
-              position != savedPosition,
-              savePosition?(audio, session.id, session.startedAt, lastListenedAt, position) == true else { return }
+              position != savedPosition else { return true }
+        guard savePosition?(audio, session.id, session.startedAt, lastListenedAt, position) == true else { return false }
         savedPosition = position
         lastCheckpoint = .now
+        return true
     }
 
     private func configureItem(url: URL) {
@@ -227,13 +232,16 @@ final class WatchOfflinePlayer {
         updatePlaybackStatus()
     }
 
-    private func pause(record: Bool = true) {
-        if record { checkpoint() }
+    @discardableResult
+    private func pause(record: Bool = true) -> Bool {
+        if record { samplePosition() }
+        player.pause()
+        let saved = !record || checkpoint()
         wantsPlayback = false
         resumeAfterInterruption = false
-        player.pause()
         deactivateAudio()
         updatePlaybackStatus()
+        return saved
     }
 
     private func deactivateAudio() {

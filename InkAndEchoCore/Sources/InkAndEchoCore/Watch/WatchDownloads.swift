@@ -61,7 +61,7 @@ final class WatchDownloads {
     @ObservationIgnored private var stagingProgress: Progress?
     @ObservationIgnored var eventsReady: (() -> Void)?
     @ObservationIgnored var didInstall: ((WatchInstalledDownload) -> Void)?
-    @ObservationIgnored var willRemove: ((WatchInstalledDownload) -> Void)?
+    @ObservationIgnored var willRemove: ((WatchInstalledDownload) -> Bool)?
     @ObservationIgnored var didFinishInboxWork: (() -> Void)?
 
     init(root: URL = WatchDownloads.defaultRoot) {
@@ -117,7 +117,7 @@ final class WatchDownloads {
     func record(
         _ audio: WatchAudioIdentity, sessionID: UUID, startedAt: Date, listenedAt: Date, seconds: TimeInterval
     ) -> Bool {
-        guard storageReady else { return false }
+        guard storageReady, listening != nil else { return false }
         do {
             try listening?.recordLocal(
                 audio: audio, sessionID: sessionID, sessionStartedAt: startedAt, listenedAt: listenedAt, seconds: seconds
@@ -248,9 +248,27 @@ final class WatchDownloads {
         }
     }
 
+    func removeFromPhone(_ target: WatchDownloadMetadata) {
+        guard storageReady else { return }
+        if let download = books.first(where: { $0.manifest.metadata == target }) {
+            remove(download)
+        } else if target.generation <= (receiver.removedThrough[target.audio.bookID] ?? 0),
+                  receiver.receipts[target.transferID]?.matches(target) == true {
+            // The phone may have failed to persist a previous receipt.
+            try? queue(.removed(audio: target.audio, transferID: target.transferID))
+            eventsReady?()
+        }
+    }
+
     func remove(_ download: WatchInstalledDownload) {
         let metadata = download.manifest.metadata
         guard storageReady, books.contains(where: { $0.manifest.metadata == metadata }) else { return }
+        // open() replays pendingRemovals without a player. Stop and durably
+        // queue its last checkpoint before making even that intent recoverable.
+        guard willRemove?(download) == true else {
+            errorMessage = "Echoleaf couldn’t save your listening position. The download was kept."
+            return
+        }
         do {
             // Keep the exact removal intent across a restart between deletion and outbox save.
             var next = receiver
@@ -259,7 +277,6 @@ final class WatchDownloads {
                 next.pendingRemovals = pending + [metadata]
                 try save(next)
             }
-            willRemove?(download)
             try finishRemoval(metadata)
         } catch {
             errorMessage = "Echoleaf couldn’t finish removing this download. Reopen the app to retry."

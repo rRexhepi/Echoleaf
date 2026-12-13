@@ -57,7 +57,7 @@ public struct WatchTransferSnapshot: Codable, Equatable, Identifiable, Sendable 
         Self(id: id, generation: generation, audio: audio, book: book, phase: phase, progress: progress, problem: problem)
     }
 
-    fileprivate var installedMetadata: WatchDownloadMetadata? {
+    public var installedMetadata: WatchDownloadMetadata? {
         guard phase == .installed, let audio else { return nil }
         return WatchDownloadMetadata(transferID: id, audio: audio, generation: generation)
     }
@@ -101,8 +101,9 @@ public struct WatchTransferLedger: Sendable {
         var seen: Set<UUID> = []
         var cancelled: [UUID: Cancellation] = [:]
         var installed: [UUID: WatchDownloadMetadata] = [:]
+        var removing: Set<UUID> = []
 
-        enum CodingKeys: String, CodingKey { case latest, seen, cancelled, installed }
+        enum CodingKeys: String, CodingKey { case latest, seen, cancelled, installed, removing }
 
         init() {}
 
@@ -113,10 +114,14 @@ public struct WatchTransferLedger: Sendable {
             cancelled = try values.decode([UUID: Cancellation].self, forKey: .cancelled)
             installed = try values.decodeIfPresent([UUID: WatchDownloadMetadata].self, forKey: .installed)
                 ?? latest.compactMapValues(\.installedMetadata)
+            removing = try values.decodeIfPresent(Set<UUID>.self, forKey: .removing) ?? []
         }
 
         mutating func record(_ snapshot: WatchTransferSnapshot) {
             let bookID = snapshot.book.id
+            if let previous = latest[bookID], previous.installedMetadata != snapshot.installedMetadata {
+                removing.remove(previous.id)
+            }
             latest[bookID] = snapshot
             if let metadata = snapshot.installedMetadata {
                 installed[bookID] = metadata
@@ -154,6 +159,29 @@ public struct WatchTransferLedger: Sendable {
 
     public var installedAudio: Set<WatchAudioIdentity> {
         Set(state.installed.values.map(\.audio))
+    }
+
+    // The installed copy stays eligible for listening sync until its removal receipt.
+    // A resend gets a new transfer ID even when its audio digest is unchanged.
+    public var pendingRemovals: [WatchDownloadMetadata] {
+        guard !state.removing.isEmpty else { return [] }
+        return snapshots.compactMap { snapshot in
+            guard state.removing.contains(snapshot.id), let copy = snapshot.installedMetadata,
+                  state.installed[copy.audio.bookID] == copy else { return nil }
+            return copy
+        }
+    }
+
+    @discardableResult
+    public mutating func setRemovalPending(_ pending: Bool, for copy: WatchDownloadMetadata) throws -> Bool {
+        let bookID = copy.audio.bookID
+        guard state.installed[bookID] == copy, snapshot(for: bookID)?.installedMetadata == copy,
+              state.removing.contains(copy.transferID) != pending else { return false }
+        var next = state
+        if pending { next.removing.insert(copy.transferID) }
+        else { next.removing.remove(copy.transferID) }
+        try save(next)
+        return true
     }
 
     public func snapshot(for bookID: UUID) -> WatchTransferSnapshot? {
@@ -246,7 +274,7 @@ public struct WatchTransferLedger: Sendable {
             return true
         case .cancel(let bookID, let id, let digest):
             return try cancel(bookID: bookID, transferID: id, sourceDigest: digest)
-        case .checkpoint, .acknowledgement:
+        case .checkRemovals, .checkpoint, .acknowledgement:
             return false
         }
     }

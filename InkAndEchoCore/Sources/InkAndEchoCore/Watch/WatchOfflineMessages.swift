@@ -25,6 +25,8 @@ public enum WatchOfflineEvent: Codable, Equatable, Sendable {
     public static let userInfoKey = "watchOfflineEvent"
 
     case installResult(audio: WatchAudioIdentity, transferID: UUID, result: WatchInstallResult)
+    // A queued wake-up may outlive a cancellation. Only a live reply can authorize deletion.
+    case checkRemovals
     case removed(audio: WatchAudioIdentity, transferID: UUID)
     case cancel(bookID: UUID, transferID: UUID, sourceDigest: String? = nil)
     case checkpoint(WatchListeningPosition)
@@ -43,14 +45,17 @@ public struct WatchOfflineRequest: Codable, Equatable, Sendable {
     public let command: WatchOfflineCommand?
     public let positions: [WatchListeningPosition]
     public let acknowledgements: [WatchListeningAcknowledgement]
+    public let removalReceipt: WatchOfflineEvent?
 
     public init(
         command: WatchOfflineCommand? = nil,
-        positions: [WatchListeningPosition] = [], acknowledgements: [WatchListeningAcknowledgement] = []
+        positions: [WatchListeningPosition] = [], acknowledgements: [WatchListeningAcknowledgement] = [],
+        removalReceipt: WatchOfflineEvent? = nil
     ) {
         self.command = command
         self.positions = positions
         self.acknowledgements = acknowledgements
+        self.removalReceipt = removalReceipt
     }
 }
 
@@ -60,17 +65,21 @@ public struct WatchOfflineReply: Codable, Equatable, Sendable {
     public let acknowledgements: [WatchListeningAcknowledgement]
     public let failure: WatchOfflineFailure?
     public let sentenceMode: Bool?
+    public let removals: [WatchDownloadMetadata]?
+    public let confirmedRemoval: UUID?
 
     public init(
         transfers: [WatchTransferSnapshot] = [], positions: [WatchListeningPosition] = [],
         acknowledgements: [WatchListeningAcknowledgement] = [], failure: WatchOfflineFailure? = nil,
-        sentenceMode: Bool? = nil
+        sentenceMode: Bool? = nil, removals: [WatchDownloadMetadata]? = nil, confirmedRemoval: UUID? = nil
     ) {
         self.transfers = transfers
         self.positions = positions
         self.acknowledgements = acknowledgements
         self.failure = failure
         self.sentenceMode = sentenceMode
+        self.removals = removals
+        self.confirmedRemoval = confirmedRemoval
     }
 }
 
