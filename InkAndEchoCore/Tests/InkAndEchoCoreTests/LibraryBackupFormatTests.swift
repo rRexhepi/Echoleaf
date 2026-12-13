@@ -307,12 +307,13 @@ struct LibraryBackupFormatTests {
             #"{"key":"badhash","title":"Bad hash","fingerprint":{"wordListSha256":"xyz"},"ebook":{"extension":"epub"}}"#,
             #"{"key":"badext","title":"Bad format","fingerprint":{"wordListSha256":"\#(String(repeating: "b", count: 64))"},"ebook":{"extension":"azw3"}}"#,
             #"{"key":"badcover","title":"Bad cover","fingerprint":{"wordListSha256":"\#(String(repeating: "c", count: 64))"},"ebook":{"extension":"epub"},"cover":{"path":"library/other/cover.jpg"}}"#,
+            #"{"key":"oddcover","title":"Odd cover","author":"A","fingerprint":{"wordListSha256":"\#(String(repeating: "d", count: 64))"},"ebook":{"extension":"epub"},"hasSync":false,"cover":5}"#,
             good,
             "42",
         ]
         let manifest = try LibraryBackupManifest.decode(ZipBytes.manifest(books: "[\(books.joined(separator: ","))]"))
         #expect(manifest.books.map(\.key) == ["good"])
-        #expect(manifest.malformedBooks.map(\.title) == ["Bad key", "Bad hash", "Bad format", "Bad cover", "Good", "A book"])
+        #expect(manifest.malformedBooks.map(\.title) == ["Bad key", "Bad hash", "Bad format", "Bad cover", "Odd cover", "Good", "A book"])
     }
 
     // MARK: - Round trip and cancel
@@ -510,6 +511,8 @@ struct LibraryBackupFormatTests {
                 try? FileManager.default.removeItem(at: out)
             }
         }
-        #expect(opened >= 0)
+        // A mutation often leaves the archive readable: if none ever opened,
+        // the loop above checked nothing.
+        #expect(opened > 0)
     }
 }

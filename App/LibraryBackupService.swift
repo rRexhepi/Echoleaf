@@ -81,10 +81,12 @@ struct LibraryBackupService {
     var pending: PendingBackupStore = LibraryBackupPending.store
     /// The app's player, so a restored playback rate reaches a loaded book.
     var audio: AudioCoordinator? = nil
+    /// Where a restore stages the media it takes out of the archive.
+    var workspaceRoot: URL = FileManager.default.temporaryDirectory
     /// The readers' total for manifest, settings and states (section 9).
     var dataTotalLimit: Int64 = LibraryBackup.Limits.dataTotal
 
-    static let canApplyCustomColors: @Sendable (String) -> Bool = { ReaderCustomTheme(hex: $0) != nil }
+    static let canApplyCustomColors: @Sendable (String) -> Bool = { ReaderCustomTheme.load($0) != nil }
 
     private func books() -> [Book] {
         (try? modelContext.fetch(FetchDescriptor<Book>(sortBy: [SortDescriptor(\.addedAt)]))) ?? []
@@ -466,7 +468,7 @@ struct LibraryBackupService {
         var report = Report()
         report.skipped = preview.malformed
         let apply = LibraryBackupApply(modelContext: modelContext, alignment: alignment)
-        let workspace = FileManager.default.temporaryDirectory
+        let workspace = workspaceRoot
             .appendingPathComponent("LibraryRestore-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -475,6 +477,9 @@ struct LibraryBackupService {
             try Task.checkCancellation()
             progress(.init(fraction: Double(index) / Double(max(1, manifest.books.count)),
                            detail: "Restoring \(index + 1) of \(manifest.books.count): \(book.title)"))
+            // The book's extracted media goes as soon as the book is done,
+            // so the staged copies never add up across the library.
+            defer { Self.releaseStaged(book, in: workspace) }
             do {
                 let outcome = try await restoreBook(
                     book, preview: preview, placesChoice: placesChoice, apply: apply, workspace: workspace, now: now
@@ -521,6 +526,12 @@ struct LibraryBackupService {
         }
         progress(.init(fraction: 1, detail: "Done"))
         return report
+    }
+
+    nonisolated static func releaseStaged(_ book: LibraryBackupBook, in workspace: URL) {
+        for name in [book.key, "\(book.key)-audio"] {
+            try? FileManager.default.removeItem(at: workspace.appendingPathComponent(name, isDirectory: true))
+        }
     }
 
     private enum BookOutcome {
@@ -592,12 +603,21 @@ struct LibraryBackupService {
         // B5: audio from the archive only for a book that has none.
         var installedAudio = false
         if local.resolvedAudiobookURL == nil, reader.value.hasFiles, book.files?.audio.isEmpty == false, let audio = book.audio {
+            // The attach resets every audio offset: the position the merged
+            // place left (taken from the backup or kept here) goes back after it.
+            let keptAudio = apply.audioPosition(of: local)
             do {
                 try await attachFromArchive(book, audio: audio, state: state, reader: reader, to: local, workspace: workspace)
                 installedAudio = true
+                // Best effort: on a failed save the row stays as attached.
+                if let keptAudio { try? apply.restoreAudioPosition(keptAudio, to: local) }
                 // Like any attach, an older sync waiting for this book applies
-                // now, unless this backup brings its own (section 8).
-                if !(sync != nil && sameWordList) {
+                // now, unless this backup brings its own (section 8). A sync
+                // that cannot be read counts as brought: it failed for good,
+                // so the older one is dropped, not applied ahead of it.
+                if book.hasSync && sameWordList {
+                    if sync == nil { forgetOlderWaitingSync(for: local) }
+                } else {
                     _ = await LibraryBackupPending.afterAudioAttach(to: local, context: modelContext, alignment: alignment, store: pending)
                 }
             } catch is CancellationError {

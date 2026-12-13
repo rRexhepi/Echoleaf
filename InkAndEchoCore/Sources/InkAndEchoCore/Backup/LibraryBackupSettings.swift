@@ -83,7 +83,8 @@ public enum LibraryBackupSettings {
             ),
             mapping("readAlong.mode", "inkandecho.readAlongMode", same(["off", "word", "sentence"])),
             mapping("alignment.choice", "inkandecho.alignmentChoice", same(AlignmentChoice.allCases.map(\.rawValue))),
-            mapping("playback.rate", "inkandecho.playbackRate", number { $0 > 0 && $0 <= 4 }),
+            // AudioEngine.minRate...maxRate, which the Flutter half accepts too.
+            mapping("playback.rate", "inkandecho.playbackRate", number { $0 >= 0.5 && $0 <= 2.0 }),
             mapping("annotations.defaultColor", "inkandecho.defaultHighlightColor",
                     same(AnnotationColor.allCases.map(\.rawValue))),
         ]

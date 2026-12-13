@@ -24,7 +24,11 @@ final class LibraryBackupModel {
         }
     }
 
-    var sheet: Sheet?
+    var sheet: Sheet? {
+        // A swipe down clears the sheet without `cancel()`: the picked
+        // file's access ends then too, unless work is still using it.
+        didSet { if sheet == nil, task == nil { endScope() } }
+    }
     var exporting: LibraryBackupService.BackupResult?
     var showExporter = false
     var showImporter = false
@@ -39,6 +43,9 @@ final class LibraryBackupModel {
         didSet { working = task != nil }
     }
     @ObservationIgnored private var scopedURL: URL?
+    /// The picked file's security scope. Replaced in tests only.
+    @ObservationIgnored var startScope: (URL) -> Bool = { $0.startAccessingSecurityScopedResource() }
+    @ObservationIgnored var stopScope: (URL) -> Void = { $0.stopAccessingSecurityScopedResource() }
     private var working = false
 
     init() {
@@ -47,7 +54,7 @@ final class LibraryBackupModel {
 
     /// This model has a backup or restore under way, a step waiting for the
     /// user included.
-    var hasOwnWork: Bool { working || showExporter || showImporter || sheet != nil }
+    var hasOwnWork: Bool { working || exporting != nil || showExporter || showImporter || sheet != nil }
 
     /// Busy here, or anywhere else: the Settings page and the Mac's File
     /// menu never run two at once.
@@ -147,7 +154,7 @@ final class LibraryBackupModel {
             presentFailure(error.localizedDescription)
         case .success(let url):
             endScope()
-            if url.startAccessingSecurityScopedResource() { scopedURL = url }
+            if startScope(url) { scopedURL = url }
             task = Task { [weak self, owner = self] in
                 // The model lives as long as its work, so it stays counted as busy.
                 defer { withExtendedLifetime(owner) {} }
@@ -230,7 +237,7 @@ final class LibraryBackupModel {
     }
 
     private func endScope() {
-        scopedURL?.stopAccessingSecurityScopedResource()
+        if let scopedURL { stopScope(scopedURL) }
         scopedURL = nil
     }
 }

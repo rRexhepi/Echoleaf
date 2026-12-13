@@ -465,6 +465,105 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertTrue(fractions.contains { $0 > 0.01 && $0 < 0.99 }, "\(fractions)")
     }
 
+    /// Attaching the archive's audio resets every audio offset, so the
+    /// backup's place must keep its audio position through it.
+    func testArchiveAudioKeepsTheRestoredAudioPosition() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        let place = try await annotate(original, in: first, word: 6)
+        let row = try XCTUnwrap(original.progress)
+        row.currentAudioSeconds = 7.5
+        row.audioPositionRecorded = true
+        try first.save()
+        let backup = try await backUp(first, defaults: defaults(), includeFiles: true)
+
+        let second = try library()
+        let copy = try demoBook(in: second, name: "copy", audio: false)
+        let restoring = service(second)
+        let report = try await restoring.restore(try await restoring.preview(backup) { _ in },
+                                                 restoreSettings: false, placesChoice: .keepMine) { _ in }
+        XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+        XCTAssertNotNil(copy.resolvedAudiobookURL, "the archive's audio was installed")
+        XCTAssertEqual(copy.progress?.bookWordIndex, place.bookWord)
+        XCTAssertEqual(copy.progress?.savedAudioSeconds, 7.5, "the backup's audio position survives the attach")
+        XCTAssertEqual(copy.progress?.audioPositionIsImported, true)
+    }
+
+    /// A data-only restore put the backup's place and audio position here
+    /// first, so the later restore with files finds the same place and does
+    /// not take it again. The position must still survive the attach,
+    /// clamped to the attached audio.
+    private func restoreDataOnlyThenWithFiles(audioSeconds: Double) async throws -> (Book, bookWord: Int) {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        let place = try await annotate(original, in: first, word: 6)
+        let row = try XCTUnwrap(original.progress)
+        row.currentAudioSeconds = audioSeconds
+        row.audioPositionRecorded = true
+        try first.save()
+        let dataOnly = try await backUp(first, defaults: defaults())
+        let withFiles = try await backUp(first, defaults: defaults(), includeFiles: true)
+
+        let second = try library()
+        let copy = try demoBook(in: second, name: "copy", audio: false)
+        let restoring = service(second)
+        _ = try await restoring.restore(try await restoring.preview(dataOnly) { _ in },
+                                        restoreSettings: false, placesChoice: .keepMine) { _ in }
+        XCTAssertEqual(copy.progress?.savedAudioSeconds, audioSeconds, "the data-only restore took the place")
+        let preview = try await restoring.preview(withFiles) { _ in }
+        XCTAssertEqual(preview.placesDiffer, 0, "the same place, so nothing is taken again")
+        let report = try await restoring.restore(preview, restoreSettings: false, placesChoice: .useBackup) { _ in }
+        XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+        XCTAssertNotNil(copy.resolvedAudiobookURL, "the archive's audio was installed")
+        return (copy, place.bookWord)
+    }
+
+    func testArchiveAudioKeepsAnAudioPositionAlreadyAtTheSamePlace() async throws {
+        let (copy, bookWord) = try await restoreDataOnlyThenWithFiles(audioSeconds: 7.5)
+        XCTAssertEqual(copy.progress?.bookWordIndex, bookWord)
+        XCTAssertEqual(copy.progress?.savedAudioSeconds, 7.5, "the position in effect survives the attach")
+        XCTAssertEqual(copy.progress?.audioPositionIsImported, true)
+    }
+
+    func testArchiveAudioClampsTheKeptAudioPositionToTheAttachedDuration() async throws {
+        let (copy, _) = try await restoreDataOnlyThenWithFiles(audioSeconds: 100_000)
+        XCTAssertGreaterThan(copy.totalDurationSeconds, 0)
+        XCTAssertLessThan(copy.totalDurationSeconds, 100_000)
+        XCTAssertEqual(copy.progress?.savedAudioSeconds, copy.totalDurationSeconds, "clamped to the attached audio")
+    }
+
+    /// Keeping this device's place keeps its audio position too, through
+    /// the attach of the archive's audio.
+    func testArchiveAudioKeepsTheLocalAudioPositionWhenKeepingMyPlace() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        let place = try await annotate(original, in: first, word: 9)
+        let row = try XCTUnwrap(original.progress)
+        row.currentAudioSeconds = 7.5
+        row.audioPositionRecorded = true
+        try first.save()
+        let backup = try await backUp(first, defaults: defaults(), includeFiles: true)
+
+        let second = try library()
+        let copy = try demoBook(in: second, name: "copy", audio: false)
+        let mine = try await annotate(copy, in: second, word: 2)
+        let local = try XCTUnwrap(copy.progress)
+        local.currentAudioSeconds = 3.25
+        local.audioPositionRecorded = true
+        local.audioPositionIsImported = false
+        try second.save()
+        let restoring = service(second)
+        let preview = try await restoring.preview(backup) { _ in }
+        XCTAssertEqual(preview.placesDiffer, 1)
+        let report = try await restoring.restore(preview, restoreSettings: false, placesChoice: .keepMine) { _ in }
+        XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+        XCTAssertNotNil(copy.resolvedAudiobookURL, "the archive's audio was installed")
+        XCTAssertNotEqual(mine.bookWord, place.bookWord)
+        XCTAssertEqual(copy.progress?.bookWordIndex, mine.bookWord)
+        XCTAssertEqual(copy.progress?.savedAudioSeconds, 3.25, "this device's audio position survives the attach")
+        XCTAssertEqual(copy.progress?.audioPositionIsImported, false)
+    }
+
     /// Finding 10: attaching the archive's audio also settles an older waiting sync.
     func testArchiveAudioSettlesAnOlderWaitingSync() async throws {
         let first = try library()
@@ -839,5 +938,196 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(report.restored, 1)
         XCTAssertNotNil(copy.resolvedAlignmentMapURL, "the backup's own sync applied")
         XCTAssertNotNil(pending.waitingForAudio(bookID: copy.id.uuidString), "the older entry stays")
+    }
+
+    /// Finding 2: the media taken out of the archive for one book is gone
+    /// once that book is done, not kept until the whole restore ends.
+    func testStagedMediaIsReleasedBookByBook() async throws {
+        let first = try library()
+        _ = try demoBook(in: first, name: "one", aligned: true)
+        _ = try demoBook(in: first, name: "two", aligned: true)
+        let backup = try await backUp(first, defaults: defaults(), includeFiles: true)
+        let second = try library()
+        var restoring = service(second)
+        let staging = directory.appendingPathComponent("staging")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        restoring.workspaceRoot = staging
+        let preview = try await restoring.preview(backup) { _ in }
+        var leftWhenSecondStarted: [String]?
+        let report = try await restoring.restore(preview, restoreSettings: false, placesChoice: .keepMine) { step in
+            guard step.detail.hasPrefix("Restoring 2 of 2"), leftWhenSecondStarted == nil else { return }
+            let workspace = (try? FileManager.default.contentsOfDirectory(atPath: staging.path))?.first
+            leftWhenSecondStarted = workspace.flatMap {
+                try? FileManager.default.contentsOfDirectory(atPath: staging.appendingPathComponent($0).path)
+            }
+        }
+        for book in try second.fetch(FetchDescriptor<Book>()) { importedBooks.append((book, second)) }
+        XCTAssertEqual(report.restored, 2, report.lines.joined(separator: "\n"))
+        XCTAssertEqual(leftWhenSecondStarted, [], "the first book's extracted files are still staged")
+    }
+
+    /// Finding 4: a colour string the reader would refuse (too little
+    /// contrast, so it never loads) is kept, not applied over the device's.
+    func testCustomColorsTheReaderWouldRefuseAreKeptNotApplied() async throws {
+        XCTAssertFalse(LibraryBackupService.canApplyCustomColors("808080:7F7F7F"))
+        XCTAssertTrue(LibraryBackupService.canApplyCustomColors("F4EFE6:1F1A14"))
+        let device = defaults()
+        device.set("F4EFE6:1F1A14", forKey: "inkandecho.reader.customColors")
+        let file = LibraryBackupSettingsFile(values: ["reader.customColors": .string("808080:7F7F7F")])
+        LibraryBackupSettings.apply(file, to: device, canApplyCustomColors: LibraryBackupService.canApplyCustomColors)
+        XCTAssertEqual(device.string(forKey: "inkandecho.reader.customColors"), "F4EFE6:1F1A14")
+    }
+
+    /// Finding 6: an imported book takes the manifest's last-read date even
+    /// when the backup holds no place for it.
+    func testImportedBookTakesTheManifestsLastReadWithoutAPlace() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original")
+        let when = Date(timeIntervalSince1970: 1_800_000_000)
+        let row = ReadingProgress(book: original, lastReadAt: when)
+        first.insert(row)
+        original.progress = row
+        try first.save()
+        let backup = try await backUp(first, defaults: defaults(), includeFiles: true)
+        let second = try library()
+        let restoring = service(second)
+        let preview = try await restoring.preview(backup) { _ in }
+        let report = try await restoring.restore(preview, restoreSettings: false, placesChoice: .keepMine) { _ in }
+        let copy = try XCTUnwrap(try second.fetch(FetchDescriptor<Book>()).first)
+        importedBooks.append((copy, second))
+        XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+        XCTAssertNil(try reader(of: backup).state(for: preview.reader.value.manifest.books[0]).place)
+        XCTAssertEqual(copy.consolidatedProgress()?.lastReadAt, when)
+    }
+
+    private func reader(of url: URL) throws -> LibraryBackupReader { try LibraryBackupReader(url: url) }
+
+    // MARK: - Finding 5: damaged, demo and archive pending entries
+
+    /// Section 8: a backup whose own sync is damaged still counts as bringing
+    /// one. The older entry is not applied first, and goes with the failure.
+    func testADamagedSyncInTheBackupSettlesAnOlderWaitingSyncWithoutApplyingIt() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        let older = try await SyncBackupExporter.data(for: original)
+        let audio = try XCTUnwrap(original.resolvedAudiobookURL)
+        let staged = directory.appendingPathComponent("damaged-sync.echoleaf-backup")
+        let builder = try LibraryBackupBuilder(stagingURL: staged, contents: .dataAndFiles)
+        try builder.add(LibraryBackupBookSource(
+            key: UUID().uuidString.lowercased(), title: original.title, author: original.author, addedAt: nil, lastReadAt: nil,
+            wordListSha256: try await demoWordList(), ebookURL: try XCTUnwrap(original.resolvedEbookURL),
+            audio: .init(url: audio, sha256: try SyncBackup.decode(older).audio.sha256, durationSeconds: 60,
+                         originalFileName: "audiobook.m4b", partsSha256: nil),
+            state: LibraryBackupState(), syncData: Data("{ damaged".utf8), cover: nil
+        ))
+        _ = try builder.finish(settings: nil, createdAt: .now, platform: "apple", appVersion: "test")
+
+        let second = try library()
+        let copy = try demoBook(in: second, name: "copy", audio: false)
+        try pending.save(waitingEntry(bookID: copy.id.uuidString, wordList: try await demoWordList()),
+                         state: nil, syncData: older, cover: nil)
+        let restoring = service(second)
+        let report = try await restoring.restore(try await restoring.preview(staged) { _ in },
+                                                 restoreSettings: false, placesChoice: .keepMine) { _ in }
+        XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+        XCTAssertNotNil(copy.resolvedAudiobookURL, "the archive's audio was installed")
+        XCTAssertNil(copy.resolvedAlignmentMapURL, "the older sync is not applied ahead of this backup's own")
+        XCTAssertNil(pending.waitingForAudio(bookID: copy.id.uuidString), "the failure settled the older entry")
+    }
+
+    /// A waiting sync that cannot be read can never apply: the attach drops it.
+    func testAWaitingSyncThatCannotBeReadIsDroppedOnAttach() async throws {
+        let context = try library()
+        let copy = try demoBook(in: context, name: "copy")
+        try pending.save(waitingEntry(bookID: copy.id.uuidString, wordList: try await demoWordList()),
+                         state: nil, syncData: Data("{ damaged".utf8), cover: nil)
+        let restored = await LibraryBackupPending.afterAudioAttach(to: copy, context: context, alignment: alignment, store: pending)
+        XCTAssertNil(restored)
+        XCTAssertNil(pending.waitingForAudio(bookID: copy.id.uuidString))
+    }
+
+    /// Section 8: an entry whose state this build cannot read is never
+    /// replaced or removed, an import included.
+    func testAnImportLeavesAnEntryWithAnUnreadableStateAlone() async throws {
+        let wordList = try await demoWordList()
+        let entry = PendingBackupEntry(
+            receivedAt: .now, backupCreatedAt: .now, stage: .waitingForEbook, bookId: nil, title: "The Selfish Giant",
+            fingerprint: .init(wordListSha256: wordList, ebookFileSha256: nil), placesChoice: .keepMine, reason: nil
+        )
+        let item = try pending.save(entry, state: LibraryBackupState(), syncData: Data("sync".utf8), cover: nil)
+        let damaged = Data("{ damaged".utf8)
+        try damaged.write(to: item.stateURL)
+        let context = try library()
+        let source = directory.appendingPathComponent("again.epub")
+        try FileManager.default.copyItem(at: demo("demo-book", "epub"), to: source)
+        let imported = try await ImportService(modelContext: context).importBook(from: source)
+        importedBooks.append((imported, context))
+        XCTAssertTrue(notices.isEmpty, "nothing was restored")
+        XCTAssertEqual(pending.all().map(\.entry.stage), [.waitingForEbook])
+        XCTAssertEqual(try Data(contentsOf: item.stateURL), damaged)
+        XCTAssertEqual(try Data(contentsOf: item.syncURL), Data("sync".utf8))
+    }
+
+    /// The demo book comes with its own audio and baked alignment, so an
+    /// entry that found it on import settles there instead of waiting.
+    func testInstallingTheDemoBookSettlesItsWaitingEntry() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original", aligned: true)
+        let syncData = try await SyncBackupExporter.data(for: original)
+        let entry = PendingBackupEntry(
+            receivedAt: .now, backupCreatedAt: .now, stage: .waitingForEbook, bookId: nil, title: "The Selfish Giant",
+            fingerprint: .init(wordListSha256: try await demoWordList(), ebookFileSha256: nil), placesChoice: .keepMine, reason: nil
+        )
+        try pending.save(entry, state: LibraryBackupState(), syncData: syncData, cover: nil)
+        let second = try library()
+        let book = try await ImportService(modelContext: second).installDemoBook(
+            epub: demo("demo-book", "epub"), audio: demo("demo-book", "m4b"), alignment: demo("demo-alignment", "json")
+        )
+        importedBooks.append((book, second))
+        XCTAssertNotNil(book.resolvedAlignmentMapURL)
+        XCTAssertEqual(pending.all().map(\.entry.stage), [], "no entry is left waiting for the demo's audio")
+    }
+
+    // MARK: - Finding 3: the model's busy state and the picked file's scope
+
+    private func waitUntil(_ what: String, timeout: TimeInterval = 10, _ condition: () -> Bool) async throws {
+        let end = Date().addingTimeInterval(timeout)
+        while !condition() {
+            XCTAssertLessThan(Date(), end, "timed out waiting for \(what)")
+            if Date() >= end { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// The finished backup waits for the save panel for a beat: the model
+    /// stays busy through that gap, so nothing else can start.
+    func testTheModelStaysBusyBetweenTheBackupAndTheSavePanel() async throws {
+        let context = try library()
+        _ = try demoBook(in: context, name: "original")
+        let model = LibraryBackupModel()
+        let backing = service(context)
+        model.backUp(backing)
+        try await waitUntil("the staged backup") { model.exporting != nil }
+        XCTAssertFalse(model.showExporter, "this is the gap before the panel opens")
+        XCTAssertTrue(model.isBusy, "a second backup or restore could start here")
+        try await waitUntil("the save panel") { model.showExporter }
+        model.finishExport(nil, service: backing)
+    }
+
+    /// Swiping the summary sheet down ends the picked file's access.
+    func testSwipingTheRestoreSummaryDownEndsTheFilesScope() async throws {
+        let context = try library()
+        let model = LibraryBackupModel()
+        var started: [URL] = []
+        var stopped: [URL] = []
+        model.startScope = { started.append($0); return true }
+        model.stopScope = { stopped.append($0) }
+        let url = try fixture("data-only.echoleaf-backup")
+        model.picked(.success(url), service: service(context))
+        try await waitUntil("the summary") { if case .preview? = model.sheet { true } else { false } }
+        XCTAssertEqual(started, [url])
+        XCTAssertTrue(stopped.isEmpty, "still needed for the restore")
+        model.sheet = nil
+        XCTAssertEqual(stopped, [url])
     }
 }

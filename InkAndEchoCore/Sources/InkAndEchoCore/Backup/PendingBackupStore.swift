@@ -96,6 +96,14 @@ public struct PendingBackupItem: Sendable, Equatable {
         (try? Data(contentsOf: stateURL)).flatMap { try? LibraryBackupState.decode($0) } ?? LibraryBackupState()
     }
 
+    /// Whether a `state.json` is there that this build cannot read.
+    public var hasUnreadableState: Bool {
+        guard let data = try? Data(contentsOf: stateURL) else {
+            return FileManager.default.fileExists(atPath: stateURL.path)
+        }
+        return (try? LibraryBackupState.decode(data)) == nil
+    }
+
     public func syncData() -> Data? { try? Data(contentsOf: syncURL) }
 
     public func cover() -> Data? {
@@ -189,6 +197,11 @@ public struct PendingBackupStore: Sendable {
         // A folder this build cannot read (a later version's entry) is never
         // replaced: its data would be lost.
         if existing == nil, fileManager.fileExists(atPath: destination.path) {
+            throw LibraryBackupError.pendingFromNewerVersion
+        }
+        // The same for a state this build cannot read: merging into an empty
+        // one would replace what is stored.
+        if existing?.hasUnreadableState == true {
             throw LibraryBackupError.pendingFromNewerVersion
         }
 

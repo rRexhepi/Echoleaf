@@ -78,8 +78,15 @@ struct LibraryBackupApply {
                 .commitBackupPlace(place, to: book, now: incoming.updatedAt, save: {})
             if case .applied = outcome { result.placeTaken = true }
         }
-        if let lastReadAt, let progress = book.progress {
-            progress.lastReadAt = lastReadAt
+        if let lastReadAt {
+            if let progress = book.progress {
+                progress.lastReadAt = lastReadAt
+            } else {
+                // No place, but the book still reads as last read then.
+                let progress = ReadingProgress(book: book, lastReadAt: lastReadAt)
+                modelContext.insert(progress)
+                book.progress = progress
+            }
         }
         undo.append { [modelContext] in
             if let existing, let previousProgress {
@@ -97,6 +104,42 @@ struct LibraryBackupApply {
             throw error
         }
         return result
+    }
+
+    /// The audio position on the row a book's place is read from.
+    struct AudioPosition {
+        let row: ReadingProgress
+        let seconds: Double
+        let recorded: Bool?
+        let imported: Bool?
+    }
+
+    /// The position in effect after `applyState`, whether the backup's place
+    /// was taken or this device's kept, read before an archive attach.
+    func audioPosition(of book: Book) -> AudioPosition? {
+        guard let row = (try? book.savedProgressRows().first) ?? book.progress,
+              let seconds = row.savedAudioSeconds else { return nil }
+        return AudioPosition(row: row, seconds: seconds, recorded: row.audioPositionRecorded,
+                             imported: row.audioPositionIsImported)
+    }
+
+    /// An attach resets every audio offset (`commitAudiobookAttachment`).
+    /// After the archive's audio is attached, the position read before it
+    /// goes back on its row, clamped to the attached duration. A failed
+    /// save leaves the row as attached.
+    func restoreAudioPosition(_ kept: AudioPosition, to book: Book) throws {
+        let row = kept.row
+        guard !row.isDeleted else { return }
+        let duration = book.totalDurationSeconds
+        let seconds = duration.isFinite && duration > 0 ? min(kept.seconds, duration) : kept.seconds
+        let previous = (row.currentAudioSeconds, row.audioPositionRecorded, row.audioPositionIsImported)
+        (row.currentAudioSeconds, row.audioPositionRecorded, row.audioPositionIsImported) = (seconds, kept.recorded, kept.imported)
+        do {
+            try modelContext.save()
+        } catch {
+            (row.currentAudioSeconds, row.audioPositionRecorded, row.audioPositionIsImported) = previous
+            throw error
+        }
     }
 
     /// P0 to P3 from stored data. The restore's summary and the restore
@@ -246,6 +289,9 @@ enum LibraryBackupPending {
         var applied = 0
         for item in items {
             guard book.modelContext != nil, !book.isDeleted else { break }
+            // An entry this build cannot read is never applied empty and
+            // removed: it waits for a build that can (section 8).
+            guard !item.hasUnreadableState else { continue }
             do {
                 _ = try apply.applyState(
                     item.state(), to: book, segments: segments,
@@ -278,8 +324,13 @@ enum LibraryBackupPending {
         to book: Book, context: ModelContext, alignment: AlignmentCoordinator?, store: PendingBackupStore? = nil
     ) async -> AlignmentMap? {
         let store = store ?? self.store
-        guard let item = store.waitingForAudio(bookID: book.id.uuidString), let data = item.syncData(),
-              let backup = try? SyncBackup.decode(data), let ebookURL = book.resolvedEbookURL,
+        guard let item = store.waitingForAudio(bookID: book.id.uuidString), let data = item.syncData() else { return nil }
+        // A sync that cannot be read never applies: the entry goes (section 8).
+        guard let backup = try? SyncBackup.decode(data) else {
+            store.remove(item)
+            return nil
+        }
+        guard let ebookURL = book.resolvedEbookURL,
               let importer = EBookImporterRegistry.importer(for: ebookURL),
               let segments = try? await importer.importBook(from: ebookURL).segments else { return nil }
         let (outcome, map) = await LibraryBackupApply(modelContext: context, alignment: alignment)

@@ -340,6 +340,25 @@ struct LibraryBackupMergeTests {
         #expect(export.values["reader.lineSpacing"] == .number(2.0))
     }
 
+    /// The player runs 0.5 to 2: a rate outside that is kept, not applied.
+    @Test func aPlaybackRateThePlayerCannotRunIsKeptNotApplied() throws {
+        let (defaults, name) = freshDefaults()
+        defer { UserDefaults().removePersistentDomain(forName: name) }
+        defaults.set(1.25, forKey: "inkandecho.playbackRate")
+        for rate in [3.0, 0.25, 4.0] {
+            LibraryBackupSettings.apply(LibraryBackupSettingsFile(values: ["playback.rate": .number(rate)]),
+                                        to: defaults, canApplyCustomColors: anyCustomColors)
+            #expect(defaults.double(forKey: "inkandecho.playbackRate") == 1.25, "\(rate)")
+            #expect(LibraryBackupSettings.export(from: defaults, canApplyCustomColors: anyCustomColors)
+                .values["playback.rate"] == .number(rate))
+        }
+        for rate in [0.5, 2.0] {
+            LibraryBackupSettings.apply(LibraryBackupSettingsFile(values: ["playback.rate": .number(rate)]),
+                                        to: defaults, canApplyCustomColors: anyCustomColors)
+            #expect(defaults.double(forKey: "inkandecho.playbackRate") == rate)
+        }
+    }
+
     @Test func keptSettingsSurviveARestoreThenBackupThenAnotherRestore() throws {
         let (first, firstName) = freshDefaults()
         let (second, secondName) = freshDefaults()
@@ -491,5 +510,23 @@ struct LibraryBackupMergeTests {
         #expect(try Data(contentsOf: folder.appendingPathComponent("pending.json")) == later)
         #expect(try Data(contentsOf: folder.appendingPathComponent("sync.inkecho-sync.json")) == Data("later sync".utf8))
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [folder.lastPathComponent])
+    }
+
+    @Test func anEntryWithAnUnreadableStateIsNeverOverwritten() throws {
+        let directory = try LibraryBackupFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingBackupStore(root: directory)
+        let entry = try sample()
+        let first = try store.save(entry, state: .init(place: .init(wordIndex: 4, audioSeconds: nil, percent: 28, updatedAt: .now)),
+                                   syncData: nil, cover: nil)
+        let later = Data("{ damaged".utf8)
+        try later.write(to: first.stateURL)
+        #expect(throws: LibraryBackupError.pendingFromNewerVersion) {
+            try store.save(entry, state: LibraryBackupState(), syncData: nil, cover: nil)
+        }
+        #expect(throws: LibraryBackupError.pendingFromNewerVersion) {
+            try store.save(entry, state: nil, syncData: nil, cover: nil)
+        }
+        #expect(try Data(contentsOf: first.stateURL) == later)
     }
 }
