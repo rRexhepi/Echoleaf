@@ -539,9 +539,37 @@ struct LibraryBackupMergeTests {
         #expect(state.annotations.map(\.shared.id) == ["a", "b", "c"])
         #expect(state.annotations[0].shared.note == "new")
         #expect(state.place?.wordIndex == 9)
-        #expect(item.syncData() == Data("first".utf8))
+        #expect(try item.syncData() == Data("first".utf8))
         #expect(item.entry.placesChoice == .useBackup)
         #expect(store.all().count == 1)
+    }
+
+    @Test func mergingKeepsAnUnreadableSync() throws {
+        let directory = try LibraryBackupFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingBackupStore(root: directory)
+        let entry = try sample()
+        let item = try store.save(entry, state: .init(), syncData: nil, cover: nil)
+        try FileManager.default.createSymbolicLink(at: item.syncURL, withDestinationURL: item.syncURL)
+
+        #expect(throws: LibraryBackupError.pendingFromNewerVersion) {
+            try store.save(entry, state: .init(), syncData: Data("replacement".utf8), cover: nil)
+        }
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: item.syncURL.path) == item.syncURL.path)
+    }
+
+    @Test func movingToAudioKeepsAnUnreadableSync() throws {
+        let directory = try LibraryBackupFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingBackupStore(root: directory)
+        let item = try store.save(sample(), state: .init(), syncData: nil, cover: nil)
+        try FileManager.default.createSymbolicLink(at: item.syncURL, withDestinationURL: item.syncURL)
+
+        #expect(throws: (any Error).self) {
+            try store.waitForAudio(item, bookID: UUID().uuidString, reason: nil)
+        }
+        #expect(store.all().map(\.entry.stage) == [.waitingForEbook])
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: item.syncURL.path) == item.syncURL.path)
     }
 
     @Test func entriesApplyOldestFirstAndTurnIntoWaitingForAudio() throws {
@@ -561,7 +589,7 @@ struct LibraryBackupMergeTests {
         let bookID = UUID()
         let waiting = try store.waitForAudio(found[0], bookID: bookID.uuidString, reason: nil)
         #expect(waiting.folder.lastPathComponent == "book-\(bookID.uuidString.lowercased())")
-        #expect(store.waitingForAudio(bookID: bookID.uuidString)?.syncData() == Data("sync".utf8))
+        #expect(try store.waitingForAudio(bookID: bookID.uuidString)?.syncData() == Data("sync".utf8))
         #expect(store.all().count == 2)
         store.remove(found[1])
         #expect(store.all().map(\.entry.stage) == [.waitingForAudio])

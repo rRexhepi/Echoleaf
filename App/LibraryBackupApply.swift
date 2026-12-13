@@ -333,11 +333,7 @@ enum LibraryBackupPending {
                 book.coverImageData = downsampledCoverData(cover)
                 try? context.save()
             }
-            if item.hasSync, item.entry.fingerprint.wordListSha256 == wordList {
-                _ = try? store.waitForAudio(item, bookID: book.id.uuidString, reason: nil)
-            } else {
-                store.remove(item)
-            }
+            try? store.finishImport(item, bookID: book.id.uuidString, wordListSha256: wordList)
             applied += 1
         }
         if applied > 0 { notify?(book.title) }
@@ -356,9 +352,7 @@ enum LibraryBackupPending {
         guard let item = store.waitingForAudio(bookID: book.id.uuidString) else { return nil }
         let data: Data?
         do {
-            data = try Data(contentsOf: item.syncURL)
-        } catch CocoaError.fileReadNoSuchFile {
-            data = nil
+            data = try item.syncData()
         } catch {
             // Not readable right now: that may pass, so it waits.
             return nil

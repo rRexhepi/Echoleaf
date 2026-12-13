@@ -439,7 +439,7 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(report.restored, 1)
         XCTAssertNil(copy.resolvedAudiobookURL)
         XCTAssertEqual(report.waitingForAudio, 1, report.lines.joined(separator: "\n"))
-        XCTAssertNotNil(pending.waitingForAudio(bookID: copy.id.uuidString)?.syncData())
+        XCTAssertNotNil(try pending.waitingForAudio(bookID: copy.id.uuidString)?.syncData())
         XCTAssertTrue(report.skipped.contains { $0.reason == "its audiobook could not be restored" })
     }
 
@@ -1197,6 +1197,21 @@ final class LibraryBackupAppTests: XCTestCase {
             XCTAssertEqual(left != nil, sync != "missing", sync)
             if let left { pending.remove(left) }
         }
+    }
+
+    func testImportKeepsAWaitingSyncWhenLookupFails() async throws {
+        let context = try library()
+        let copy = try demoBook(in: context, name: "copy", audio: false)
+        let segments = try await segments(of: copy)
+        var entry = waitingEntry(bookID: "", wordList: SyncBackup.wordListSHA256(segments))
+        entry.stage = .waitingForEbook
+        entry.bookId = nil
+        let item = try pending.save(entry, state: LibraryBackupState(), syncData: nil, cover: nil)
+        try FileManager.default.createSymbolicLink(at: item.syncURL, withDestinationURL: item.syncURL)
+
+        await LibraryBackupPending.afterImport(of: copy, segments: segments, context: context)
+        XCTAssertEqual(pending.all().map(\.entry.stage), [.waitingForEbook])
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: item.syncURL.path), item.syncURL.path)
     }
 
     /// Section 8: an entry whose state this build cannot read is never
