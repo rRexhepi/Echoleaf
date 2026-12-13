@@ -1581,7 +1581,7 @@ extension LibraryStoreBackup on LibraryStore {
           );
           // As any attach, a waiting sync for this book may now apply;
           // unless this backup brings its own sync for the same text, which
-          // the merge applies next (and which then clears the waiting one).
+          // the merge handles next (and which then clears the waiting one).
           final bringsOwnSync =
               entry.hasSync &&
               bookWordListSha256(attached.segments) ==
@@ -1711,19 +1711,15 @@ extension LibraryStoreBackup on LibraryStore {
       File('${staging.path}/${entry.key}.sync.json'),
       BackupFormat.maxSyncBytes,
     );
-    // The attach skipped an older waiting sync because this backup was to
-    // bring its own; when that one is unusable the older one applies now.
-    Future<void> olderSyncApplies() async {
-      if (installedAudio) {
-        await _withAudioOperation(
-          latestBook(local),
-          _applyPendingBackupAfterAttach,
-        );
-      }
+    // The attach left an older waiting sync alone because this backup brings
+    // its own. That one is unusable or goes through S1/S3 below: either way
+    // the older one is dropped, never applied in its place (section 8).
+    Future<void> dropOlderSync() async {
+      if (installedAudio) await _forgetWaitingForAudio(latestBook(local));
     }
 
     if (sync == null) {
-      await olderSyncApplies();
+      await dropOlderSync();
       report.notes.add(
         BackupSkip(local.title, 'its read-along data is missing from the backup'),
       );
@@ -1736,7 +1732,7 @@ extension LibraryStoreBackup on LibraryStore {
             (manifestAudio.sha256 != syncAudio.sha256 ||
                 (manifestAudio.partsSha256?.join(',') ?? '') !=
                     (syncAudio.parts?.join(',') ?? '')))) {
-      await olderSyncApplies();
+      await dropOlderSync();
       report.notes.add(
         BackupSkip(local.title, 'its read-along data does not match its audio'),
       );

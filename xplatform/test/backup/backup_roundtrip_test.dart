@@ -452,8 +452,10 @@ void main() {
     );
   });
 
-  for (final missing in [true, false]) {
-    test('an import that brings audio and ${missing ? 'a missing' : 'a mismatched'} sync still applies the older waiting sync', () async {
+  // Section 8: this backup's own sync counts as brought even when it is
+  // unusable, so the older waiting one is dropped, never applied ahead of it.
+  for (final fault in ['missing', 'mismatched', 'unreadable']) {
+    test('an import that brings audio and a $fault sync drops the older waiting sync', () async {
       final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
       stores.add(a.store);
       final dataOnly = File('${temp.path}/d.echoleaf-backup');
@@ -466,9 +468,13 @@ void main() {
       final source = await BackupZipReader.open(withFiles);
       final writer = await BackupZipWriter.create(broken);
       for (final entry in source.entries) {
-        if (missing && entry.name.endsWith('sync.inkecho-sync.json')) continue;
+        final isSync = entry.name.endsWith('sync.inkecho-sync.json');
+        if (fault == 'missing' && isSync) continue;
         var bytes = await BackupZipReader.readBytes(source, entry, limit: 1 << 26);
-        if (!missing && entry.name == 'manifest.json') {
+        if (fault == 'unreadable' && isSync) {
+          bytes = utf8.encode('{ damaged');
+        }
+        if (fault == 'mismatched' && entry.name == 'manifest.json') {
           final manifest = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
           ((manifest['books'] as List).first as Map)['audio']['sha256'] = 'f' * 64;
           bytes = utf8.encode(jsonEncode(manifest));
@@ -495,13 +501,13 @@ void main() {
       expect(report.restored, 1, reason: '${report.notes}');
       expect(
         report.notes.map((n) => n.reason),
-        contains(missing
+        contains(fault == 'missing'
             ? 'its read-along data is missing from the backup'
             : 'its read-along data does not match its audio'),
       );
       final book = b.books.single;
       expect(book.audioPath, isNotNull);
-      expect(book.alignmentPath, isNotNull, reason: 'the older waiting sync applied');
+      expect(book.alignmentPath, isNull, reason: 'the older sync is not applied');
       expect(await b.pendingBackupEntries(), isEmpty);
     });
   }
