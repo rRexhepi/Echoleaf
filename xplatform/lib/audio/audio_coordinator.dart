@@ -528,8 +528,16 @@ class AudioCoordinator extends ChangeNotifier {
   }
 
   Future<void> seekSeconds(double seconds) async {
-    if (!hasAudio || !player.isReady) return;
+    final ownerId = _loadedBookId;
+    final generation = _loadGeneration;
+    if (!hasAudio ||
+        !player.isReady ||
+        ownerId == null ||
+        !_matchesCommandOwner(ownerId, generation)) {
+      return;
+    }
     await player.seekSeconds(seconds);
+    if (!_matchesCommandOwner(ownerId, generation)) return;
     await persistLoadedBookPosition(
       touchLastPlayedAt: player.isPlaying,
       recordZero: true,
@@ -537,14 +545,16 @@ class AudioCoordinator extends ChangeNotifier {
   }
 
   Future<void> skip(Duration delta, {String? expectedBookId}) async {
+    final ownerId = expectedBookId ?? _loadedBookId;
     final generation = _loadGeneration;
     if (!hasAudio ||
         !player.isReady ||
-        !_matchesCommandOwner(expectedBookId, generation)) {
+        ownerId == null ||
+        !_matchesCommandOwner(ownerId, generation)) {
       return;
     }
     await player.skip(delta);
-    if (!_matchesCommandOwner(expectedBookId, generation)) return;
+    if (!_matchesCommandOwner(ownerId, generation)) return;
     await persistLoadedBookPosition(
       touchLastPlayedAt: player.isPlaying,
       recordZero: true,

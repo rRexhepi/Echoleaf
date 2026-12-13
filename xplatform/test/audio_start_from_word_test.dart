@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -913,4 +914,93 @@ void main() {
     expect(playerC.isPlaying, isTrue);
     expect(playerC.position, Duration.zero);
   });
+
+  test('in-flight seekSeconds on book A finishing after switch to untouched book B does not record 0.0 on B', () async {
+    final epubA = writeEpub('owner_a');
+    final audioA = writeAudio('owner_a');
+    final epubB = writeEpub('owner_b');
+    final audioB = writeAudio('owner_b');
+
+    final store = fresh('seek_owner');
+    await store.load();
+    final bookA = await seedBook(
+      store,
+      epub: epubA,
+      audio: audioA,
+      withAlignment: false,
+      segmentIndex: 0,
+      wordIndex: 2,
+      globalWordIndex: 2,
+      audioSeconds: 0.50,
+    );
+    final bookB = await seedBook(
+      store,
+      epub: epubB,
+      audio: audioB,
+      withAlignment: false,
+      segmentIndex: 1,
+      wordIndex: 2,
+      globalWordIndex: 11,
+      audioSeconds: null,
+    );
+
+    final player = _GateablePlayer(duration: const Duration(seconds: 3));
+    final coordinator = makeCoordinator(store, player);
+    await coordinator.switchToBook(bookA, autoPlay: false);
+    expect(coordinator.loadedBookId, bookA.id);
+
+    // Pause book A's seekSeconds(0.0) in flight, then switch to untouched book B.
+    final gate = Completer<void>();
+    player.nextSeekGate = gate;
+    final seekA = coordinator.seekSeconds(0.0);
+    await Future<void>.delayed(Duration.zero);
+
+    await coordinator.switchToBook(bookB, autoPlay: false);
+    expect(coordinator.loadedBookId, bookB.id);
+    expect(player.position, Duration.zero);
+    expect(store.bookById(bookB.id)!.currentAudioSeconds, isNull);
+
+    // Release book A's stale seek: must NOT persist 0.0 onto book B.
+    gate.complete();
+    await seekA;
+    expect(store.bookById(bookB.id)!.currentAudioSeconds, isNull);
+
+    // When book B's alignment arrives later, it still positions to word 11 (1.20s).
+    final syncFile = File('${temp.path}/owner_b.inkecho-sync.json');
+    await _syncFor(bookB, audioB).writeToFile(syncFile);
+    await store.importSyncBackup(
+      store.bookById(bookB.id)!,
+      syncFile,
+      decidePlace: (_) async => BackupPlaceDecision.keep,
+    );
+    await waitForPosition(player, 1200);
+    expect(player.position.inMilliseconds, 1200);
+  });
+}
+
+class _GateablePlayer extends FakeReaderPlayer {
+  _GateablePlayer({super.duration});
+
+  Completer<void>? nextSeekGate;
+
+  @override
+  Future<void> loadFile(
+    String path, {
+    String? bookId,
+    String? title,
+    String? author,
+  }) async {
+    setPosition(Duration.zero);
+    await super.loadFile(path, bookId: bookId, title: title, author: author);
+  }
+
+  @override
+  Future<void> seekSeconds(double seconds) async {
+    final gate = nextSeekGate;
+    if (gate != null) {
+      nextSeekGate = null;
+      await gate.future;
+    }
+    await super.seekSeconds(seconds);
+  }
 }
