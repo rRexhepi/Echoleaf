@@ -340,6 +340,25 @@ struct LibraryBackupMergeTests {
         #expect(export.values["reader.lineSpacing"] == .number(2.0))
     }
 
+    /// The player runs 0.5 to 2: a rate outside that is kept, not applied.
+    @Test func aPlaybackRateThePlayerCannotRunIsKeptNotApplied() throws {
+        let (defaults, name) = freshDefaults()
+        defer { UserDefaults().removePersistentDomain(forName: name) }
+        defaults.set(1.25, forKey: "inkandecho.playbackRate")
+        for rate in [3.0, 0.25, 4.0] {
+            LibraryBackupSettings.apply(LibraryBackupSettingsFile(values: ["playback.rate": .number(rate)]),
+                                        to: defaults, canApplyCustomColors: anyCustomColors)
+            #expect(defaults.double(forKey: "inkandecho.playbackRate") == 1.25, "\(rate)")
+            #expect(LibraryBackupSettings.export(from: defaults, canApplyCustomColors: anyCustomColors)
+                .values["playback.rate"] == .number(rate))
+        }
+        for rate in [0.5, 2.0] {
+            LibraryBackupSettings.apply(LibraryBackupSettingsFile(values: ["playback.rate": .number(rate)]),
+                                        to: defaults, canApplyCustomColors: anyCustomColors)
+            #expect(defaults.double(forKey: "inkandecho.playbackRate") == rate)
+        }
+    }
+
     @Test func keptSettingsSurviveARestoreThenBackupThenAnotherRestore() throws {
         let (first, firstName) = freshDefaults()
         let (second, secondName) = freshDefaults()
