@@ -1048,8 +1048,9 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertNil(pending.waitingForAudio(bookID: copy.id.uuidString))
     }
 
-    /// Without a sync file to read there is nothing to apply, ever.
-    func testAWaitingEntryWithNoReadableSyncFileIsDroppedOnAttach() async throws {
+    /// Section 8 drops the entry only on a permanent failure: a sync file that
+    /// is not there is one, a file that cannot be read right now is not.
+    func testAWaitingEntryIsDroppedOnAttachOnlyWhenItsSyncFileIsMissing() async throws {
         let context = try library()
         let copy = try demoBook(in: context, name: "copy")
         let entry = waitingEntry(bookID: copy.id.uuidString, wordList: try await demoWordList())
@@ -1060,7 +1061,7 @@ final class LibraryBackupAppTests: XCTestCase {
             }
             let restored = await LibraryBackupPending.afterAudioAttach(to: copy, context: context, alignment: alignment, store: pending)
             XCTAssertNil(restored)
-            XCTAssertNil(pending.waitingForAudio(bookID: copy.id.uuidString), unreadable ? "unreadable" : "missing")
+            XCTAssertEqual(pending.waitingForAudio(bookID: copy.id.uuidString) != nil, unreadable, unreadable ? "unreadable" : "missing")
         }
     }
 

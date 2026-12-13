@@ -325,8 +325,11 @@ enum LibraryBackupPending {
     ) async -> AlignmentMap? {
         let store = store ?? self.store
         guard let item = store.waitingForAudio(bookID: book.id.uuidString) else { return nil }
-        // A sync that is missing or cannot be read never applies: the entry goes (section 8).
-        guard let data = item.syncData(), let backup = try? SyncBackup.decode(data) else {
+        let data = item.syncData()
+        // There but not readable right now: that may pass, so it waits.
+        if data == nil, item.hasSync { return nil }
+        // A sync that is missing or damaged never applies: the entry goes (section 8).
+        guard let data, let backup = try? SyncBackup.decode(data) else {
             store.remove(item)
             return nil
         }
