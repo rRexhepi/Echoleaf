@@ -1825,17 +1825,21 @@ extension LibraryStoreBackup on LibraryStore {
       report: report,
       installedAudio: installedAudio,
     );
-    if (audioVerified && heldAudio != null && existingAudioPath != null) {
+    if (audioVerified == true && heldAudio != null && existingAudioPath != null) {
       await _restoreVerifiedAudioSeconds(
         latestBook(local),
         heldAudio.seconds,
         expectedProgressEpoch: heldAudio.progressEpoch,
         expectedAudioPath: existingAudioPath,
       );
+    } else if (audioVerified == null) {
+      await verifyEntryAudioAndRestore();
     }
   }
 
-  Future<bool> _restoreBackupSync(
+  /// Returns whether the sync verified the attached recording, or `null` when
+  /// the sync did not run because the book was busy aligning.
+  Future<bool?> _restoreBackupSync(
     StoredBook book,
     File sync, {
     required String title,
@@ -1879,7 +1883,7 @@ extension LibraryStoreBackup on LibraryStore {
       report?.notes.add(
         BackupSkip(title, 'its read-along data was not restored while it syncs'),
       );
-      return false;
+      return null;
     }
     return await _withAudioOperation(book, (current) async {
       final result = await _applyLibrarySync(current, sync);

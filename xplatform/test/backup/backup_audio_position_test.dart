@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -5,6 +6,8 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/aligner.dart';
+import 'package:ink_and_echo/alignment/alignment_service.dart';
+import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/alignment/sync_backup.dart';
 import 'package:ink_and_echo/alignment/transcript_cache.dart';
 import 'package:ink_and_echo/annotations/annotation_exchange.dart';
@@ -12,8 +15,11 @@ import 'package:ink_and_echo/audio/audio_coordinator.dart';
 import 'package:ink_and_echo/audio/audiobook_chapters.dart';
 import 'package:ink_and_echo/backup/backup_format.dart';
 import 'package:ink_and_echo/backup/pending_backup_store.dart';
+import 'package:ink_and_echo/formats/audio_format_probe.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/state/library_store.dart';
+import 'package:ink_and_echo/whisper/transcription_model.dart';
+import 'package:ink_and_echo/whisper/whisper_config.dart';
 
 import '../support/fake_reader_player.dart';
 import 'backup_test_support.dart';
@@ -589,4 +595,117 @@ void main() {
     expect(dstA.bookById(localA.id)!.currentGlobalWordIndex, 8);
     expect(dstA.bookById(localA.id)!.currentAudioSeconds, closeTo(0.65, 0.001));
   });
+
+  test('restore while matched book is busy aligning still verifies manifest audio and restores audioSeconds', () async {
+    final epub = writeEpub('busy_align');
+    final audioA = writeAudio('busy_align_a');
+
+    final src = fresh('src_busy_align');
+    await src.load();
+    var srcBook = (await src.importBook(epub, originalFileName: 'book.epub'))!;
+    srcBook = await src.attachAudio(srcBook, audioA, originalFileName: 'a.wav');
+    final syncFile = File('${temp.path}/busy_a.inkecho-sync.json');
+    await _syncFor(srcBook, audioA).writeToFile(syncFile);
+    await src.importSyncBackup(srcBook, syncFile);
+    await src.updateProgress(
+      src.bookById(srcBook.id)!,
+      segmentIndex: 0,
+      pageInChapter: 1,
+      wordIndex: 8,
+      globalWordIndex: 8,
+      audioSeconds: 0.65,
+      now: DateTime.utc(2026, 12, 11),
+    );
+    final backup = File('${temp.path}/busy_a.echoleaf-backup');
+    await src.writeLibraryBackup(backup, withFiles: false, appVersion: '0.9.0');
+
+    final dstDir = Directory('${temp.path}/dst_busy_align')..createSync();
+    final storage = LibraryStorage(root: Directory('${dstDir.path}/Books'));
+    final alignGate = Completer<void>();
+    final dst = LibraryStore(
+      alignment: _BusyAlignmentService(
+        storage: storage,
+        transcriptCache: TranscriptCache(
+          directory: Directory('${dstDir.path}/transcript_cache'),
+        ),
+        alignGate: alignGate,
+      ),
+      audioProbe: (_, {fileName}) async =>
+          const AudioProbeResult.playable(durationSeconds: 1.0),
+      ffprobeDuration: (_) async => null,
+      playerDuration: (_) async => null,
+      isAndroidOverride: false,
+    );
+    stores.add(dst);
+    await dst.load();
+
+    var local = (await dst.importBook(epub, originalFileName: 'book.epub'))!;
+    local = await dst.attachAudio(local, audioA, originalFileName: 'a.wav');
+    await dst.updateProgress(
+      local,
+      segmentIndex: 0,
+      pageInChapter: 1,
+      wordIndex: 2,
+      globalWordIndex: 2,
+      audioSeconds: 0.25,
+      now: DateTime.utc(2026, 12, 10),
+    );
+
+    final job = dst.startAlignment(dst.bookById(local.id)!);
+    expect(dst.isAudioBusy(local.id), isTrue);
+
+    try {
+      final report = await dst.restoreLibraryBackup(
+        await dst.previewLibraryRestore(backup),
+        placesChoice: PlacesChoice.useBackup,
+      );
+      expect(
+        report.notes.any(
+          (n) => n.reason == 'its read-along data was not restored while it syncs',
+        ),
+        isTrue,
+      );
+      final after = dst.bookById(local.id)!;
+      expect(after.currentGlobalWordIndex, 8);
+      expect(after.currentAudioSeconds, closeTo(0.65, 0.001));
+    } finally {
+      if (!alignGate.isCompleted) alignGate.complete();
+      await job.done.catchError((_) {});
+    }
+  });
+}
+
+class _BusyAlignmentService extends AlignmentService {
+  _BusyAlignmentService({
+    required super.storage,
+    required super.transcriptCache,
+    required this.alignGate,
+  }) : super(
+         transcriberFactory: () => throw StateError('Whisper must not be opened'),
+       );
+
+  final Completer<void> alignGate;
+
+  @override
+  Stream<AlignStage> alignBook(
+    StoredBook book, {
+    TranscriptionModel model = TranscriptionModel.standard,
+    TranscriptionPerformance? performance,
+    void Function()? onAlignmentCommitted,
+  }) async* {
+    yield const AlignStage('Aligning…');
+    await alignGate.future;
+    final dir = await storage.bookDir(book.id);
+    await File('${dir.path}/alignment.json').writeAsString(
+      jsonEncode(
+        AlignmentMap(
+          words: const [],
+          sentences: const [],
+          createdAt: DateTime.utc(2026, 12, 12),
+          modelIdentifier: _model,
+        ).toJson(),
+      ),
+    );
+    onAlignmentCommitted?.call();
+  }
 }
