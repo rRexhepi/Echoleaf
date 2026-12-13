@@ -978,4 +978,28 @@ final class LibraryBackupAppTests: XCTestCase {
         XCTAssertEqual(device.string(forKey: "inkandecho.reader.customColors"), "F4EFE6:1F1A14")
     }
 
+    /// Finding 6: an imported book takes the manifest's last-read date even
+    /// when the backup holds no place for it.
+    func testImportedBookTakesTheManifestsLastReadWithoutAPlace() async throws {
+        let first = try library()
+        let original = try demoBook(in: first, name: "original")
+        let when = Date(timeIntervalSince1970: 1_800_000_000)
+        let row = ReadingProgress(book: original, lastReadAt: when)
+        first.insert(row)
+        original.progress = row
+        try first.save()
+        let backup = try await backUp(first, defaults: defaults(), includeFiles: true)
+        let second = try library()
+        let restoring = service(second)
+        let preview = try await restoring.preview(backup) { _ in }
+        let report = try await restoring.restore(preview, restoreSettings: false, placesChoice: .keepMine) { _ in }
+        let copy = try XCTUnwrap(try second.fetch(FetchDescriptor<Book>()).first)
+        importedBooks.append((copy, second))
+        XCTAssertEqual(report.restored, 1, report.lines.joined(separator: "\n"))
+        XCTAssertNil(try reader(of: backup).state(for: preview.reader.value.manifest.books[0]).place)
+        XCTAssertEqual(copy.consolidatedProgress()?.lastReadAt, when)
+    }
+
+    private func reader(of url: URL) throws -> LibraryBackupReader { try LibraryBackupReader(url: url) }
+
 }

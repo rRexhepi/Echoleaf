@@ -78,8 +78,15 @@ struct LibraryBackupApply {
                 .commitBackupPlace(place, to: book, now: incoming.updatedAt, save: {})
             if case .applied = outcome { result.placeTaken = true }
         }
-        if let lastReadAt, let progress = book.progress {
-            progress.lastReadAt = lastReadAt
+        if let lastReadAt {
+            if let progress = book.progress {
+                progress.lastReadAt = lastReadAt
+            } else {
+                // No place, but the book still reads as last read then.
+                let progress = ReadingProgress(book: book, lastReadAt: lastReadAt)
+                modelContext.insert(progress)
+                book.progress = progress
+            }
         }
         undo.append { [modelContext] in
             if let existing, let previousProgress {
