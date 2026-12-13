@@ -1254,6 +1254,7 @@ extension LibraryStoreBackup on LibraryStore {
     // Whether this restore attached audio to the book (section 8: only then
     // may an older waiting sync for it be deleted).
     var installedAudio = false;
+    var importedHere = false;
     if (local == null) {
       final canImport =
           preview.manifest.withFiles && entry.ebookFile != null;
@@ -1288,14 +1289,14 @@ extension LibraryStoreBackup on LibraryStore {
           bookWordListSha256(local.segments) == entry.fingerprint.wordListSha256;
       // Section 8 holds on this import path too. The older waiting entries
       // go in first and quietly, so the merge below lays this backup's
-      // notes and place over them: this book is new here, so the backup's
-      // place is the one to keep whatever "my places" was chosen for the
-      // books this device already had.
+      // notes over them. This book is new here, so "my places", chosen for
+      // the books this device already had, does not decide its place: the
+      // newer of the waiting one and this backup's does.
       local = await _applyPendingBackupAfterImport(local, notify: false);
       if (installedAudio && !(entry.hasSync && sameWordList)) {
         local = await _withAudioOperation(local, _applyPendingBackupAfterAttach);
       }
-      choice = PlacesChoice.useBackup;
+      importedHere = true;
     } else if (local.audioPath == null && preview.manifest.withFiles) {
       // B5: a matched book without audio gets the archive's audio.
       final attached = await _installBackupAudio(
@@ -1320,6 +1321,7 @@ extension LibraryStoreBackup on LibraryStore {
       staging,
       report,
       installedAudio: installedAudio,
+      importedHere: importedHere,
     );
     report.restored++;
   }
@@ -1394,6 +1396,14 @@ extension LibraryStoreBackup on LibraryStore {
       coverSource: cover,
       coverExtension: coverPath?.split('.').last,
     );
+    await _dropStaged(cover);
+  }
+
+  /// A cover (up to 16 MiB) is not kept staged for the rest of the restore.
+  Future<void> _dropStaged(File? file) async {
+    try {
+      await file?.delete();
+    } catch (_) {}
   }
 
   Future<void> _putWaitingForAudio({
@@ -1581,7 +1591,7 @@ extension LibraryStoreBackup on LibraryStore {
           );
           // As any attach, a waiting sync for this book may now apply;
           // unless this backup brings its own sync for the same text, which
-          // the merge applies next (and which then clears the waiting one).
+          // the merge handles next (and which then clears the waiting one).
           final bringsOwnSync =
               entry.hasSync &&
               bookWordListSha256(attached.segments) ==
@@ -1620,12 +1630,13 @@ extension LibraryStoreBackup on LibraryStore {
     final current = latestBook(book);
     if (await _hasUsableCover(current)) return;
     try {
+      // A waiting entry's cover is a file on disk: sized before it is read.
+      if (await source.length() > BackupFormat.maxCoverBytes) return;
       final bytes = await source.readAsBytes();
-      if (bytes.length > BackupFormat.maxCoverBytes ||
-          sniffCoverFormat(bytes) == null) {
-        return;
-      }
-      final dir = await storage.bookDir(current.id);
+      if (sniffCoverFormat(bytes) == null) return;
+      // No lease on the book here: never recreate a folder just deleted.
+      final dir = await storage.existingBookDir(current.id);
+      if (dir == null) return;
       final incoming = File('${dir.path}/cover.incoming');
       try {
         await incoming.writeAsBytes(bytes, flush: true);
@@ -1653,6 +1664,7 @@ extension LibraryStoreBackup on LibraryStore {
     Directory staging,
     LibraryRestoreReport report, {
     required bool installedAudio,
+    required bool importedHere,
   }) async {
     // Annotations: M2 then M1 (section 7).
     if (state.annotations.items.isNotEmpty || state.annotations.malformedCount > 0) {
@@ -1676,6 +1688,7 @@ extension LibraryStoreBackup on LibraryStore {
       incoming: state.place,
       local: latestBook(local),
       choice: choice,
+      newerWins: importedHere,
     );
     if (decision.writes) {
       await _commitLibraryBackupPlace(
@@ -1695,6 +1708,7 @@ extension LibraryStoreBackup on LibraryStore {
       );
       if (extracted != null) {
         await _installCoverIfMissing(latestBook(local), extracted);
+        await _dropStaged(extracted);
       }
     }
     // Sync data: S1 to S3, only for the same text (P0).
@@ -1711,19 +1725,15 @@ extension LibraryStoreBackup on LibraryStore {
       File('${staging.path}/${entry.key}.sync.json'),
       BackupFormat.maxSyncBytes,
     );
-    // The attach skipped an older waiting sync because this backup was to
-    // bring its own; when that one is unusable the older one applies now.
-    Future<void> olderSyncApplies() async {
-      if (installedAudio) {
-        await _withAudioOperation(
-          latestBook(local),
-          _applyPendingBackupAfterAttach,
-        );
-      }
+    // The attach left an older waiting sync alone because this backup brings
+    // its own. That one is unusable or goes through S1/S3 below: either way
+    // the older one is dropped, never applied in its place (section 8).
+    Future<void> dropOlderSync() async {
+      if (installedAudio) await _forgetWaitingForAudio(latestBook(local));
     }
 
     if (sync == null) {
-      await olderSyncApplies();
+      await dropOlderSync();
       report.notes.add(
         BackupSkip(local.title, 'its read-along data is missing from the backup'),
       );
@@ -1736,7 +1746,7 @@ extension LibraryStoreBackup on LibraryStore {
             (manifestAudio.sha256 != syncAudio.sha256 ||
                 (manifestAudio.partsSha256?.join(',') ?? '') !=
                     (syncAudio.parts?.join(',') ?? '')))) {
-      await olderSyncApplies();
+      await dropOlderSync();
       report.notes.add(
         BackupSkip(local.title, 'its read-along data does not match its audio'),
       );

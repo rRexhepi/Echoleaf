@@ -70,4 +70,20 @@ void main() {
     final values = exported['values'] as Map<String, Object?>;
     expect(values['reader.theme'], 'someFutureTheme');
   });
+
+  test('a future reader.theme kept by an earlier restore survives the pin of a later one', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    await restoreBackupSettings(prefs, const {
+      'values': {'reader.theme': 'someFutureTheme'},
+    });
+    expect(prefs.getString(kReaderThemePref), isNull);
+    await restoreBackupSettings(prefs, const {
+      'values': {'appearance.mode': 'dark'},
+    });
+    expect(prefs.getString(kReaderThemePref), 'paper');
+    final values = (await settingsForBackup(prefs))['values'] as Map<String, Object?>;
+    expect(values['reader.theme'], 'someFutureTheme');
+  });
 }

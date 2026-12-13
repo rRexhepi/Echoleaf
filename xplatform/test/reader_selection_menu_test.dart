@@ -679,8 +679,36 @@ void main() {
         Offset(rect.left + rect.width * 0.75, rect.top + 8),
       );
       expect(_paragraphMenuShows(), isFalse);
+      expect(_rangeMenuShows(), isTrue);
       expect(_selection(tester).isCollapsed, isFalse);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+  // A right-click that never becomes a tap must not leave its intercept for
+  // the next toolbar, however that one is asked for.
+  testWidgets(
+    'a right-click dragged away leaves the next toolbar a range menu',
+    (tester) async {
+      await _pumpRow(tester);
+      await _dragSelect(tester, 0.3);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      final click = await tester.startGesture(
+        _outsideSelection(tester),
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await click.moveTo(_blank);
+      await click.up();
+      await tester.pumpAndSettle();
+      expect(_paragraphMenuShows(), isFalse);
+
+      tester.state<EditableTextState>(find.byType(EditableText)).showToolbar();
+      await tester.pumpAndSettle();
+      expect(_paragraphMenuShows(), isFalse);
+      expect(_rangeMenuShows(), isTrue);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
 }

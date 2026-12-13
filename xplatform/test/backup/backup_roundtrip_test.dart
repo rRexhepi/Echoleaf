@@ -452,8 +452,10 @@ void main() {
     );
   });
 
-  for (final missing in [true, false]) {
-    test('an import that brings audio and ${missing ? 'a missing' : 'a mismatched'} sync still applies the older waiting sync', () async {
+  // Section 8: this backup's own sync counts as brought even when it is
+  // unusable, so the older waiting one is dropped, never applied ahead of it.
+  for (final fault in ['missing', 'mismatched', 'unreadable']) {
+    test('an import that brings audio and a $fault sync drops the older waiting sync', () async {
       final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
       stores.add(a.store);
       final dataOnly = File('${temp.path}/d.echoleaf-backup');
@@ -466,9 +468,13 @@ void main() {
       final source = await BackupZipReader.open(withFiles);
       final writer = await BackupZipWriter.create(broken);
       for (final entry in source.entries) {
-        if (missing && entry.name.endsWith('sync.inkecho-sync.json')) continue;
+        final isSync = entry.name.endsWith('sync.inkecho-sync.json');
+        if (fault == 'missing' && isSync) continue;
         var bytes = await BackupZipReader.readBytes(source, entry, limit: 1 << 26);
-        if (!missing && entry.name == 'manifest.json') {
+        if (fault == 'unreadable' && isSync) {
+          bytes = utf8.encode('{ damaged');
+        }
+        if (fault == 'mismatched' && entry.name == 'manifest.json') {
           final manifest = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
           ((manifest['books'] as List).first as Map)['audio']['sha256'] = 'f' * 64;
           bytes = utf8.encode(jsonEncode(manifest));
@@ -495,13 +501,13 @@ void main() {
       expect(report.restored, 1, reason: '${report.notes}');
       expect(
         report.notes.map((n) => n.reason),
-        contains(missing
+        contains(fault == 'missing'
             ? 'its read-along data is missing from the backup'
             : 'its read-along data does not match its audio'),
       );
       final book = b.books.single;
       expect(book.audioPath, isNotNull);
-      expect(book.alignmentPath, isNotNull, reason: 'the older waiting sync applied');
+      expect(book.alignmentPath, isNull, reason: 'the older sync is not applied');
       expect(await b.pendingBackupEntries(), isEmpty);
     });
   }
@@ -531,6 +537,11 @@ void main() {
     );
     expect(c.books.single.audioPath, isNull);
     expect(report.waitingForAudio, 1);
+    expect(
+      (await c.pendingBackupEntries()).single.placesChoice,
+      PlacesChoice.keepMine,
+      reason: 'importing the book does not change what the person chose',
+    );
   });
 
   test('finding 12: extracted ebooks go right after import, crash leftovers are swept', () async {
@@ -1269,6 +1280,168 @@ void main() {
       ['Backed up 1 book.', 'Round Trip Book: its notes could not be read'],
     );
   });
+  // D4: a waiting entry newer than the archive keeps its place, and on the
+  // same word the newer of the two gives the audio position.
+  for (final tie in [false, true]) {
+    test('a with-files import ${tie ? 'takes the newer archive audio position on the same word' : 'keeps a newer waiting place'}', () async {
+      final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+      stores.add(a.store);
+      await a.store.updateProgress(
+        a.store.books.single,
+        globalWordIndex: 5,
+        segmentIndex: 0,
+        wordIndex: 5,
+        audioSeconds: 0.5,
+      );
+      final source = a.store.books.single;
+      final withFiles = File('${temp.path}/f.echoleaf-backup');
+      await a.store.writeLibraryBackup(withFiles, withFiles: true, appVersion: '0.9.0');
+
+      final b = fresh('b');
+      await b.load();
+      final when = tie ? DateTime.utc(2026, 1, 1) : DateTime.utc(2030, 1, 1);
+      await PendingBackupStore(Directory('${temp.path}/b/PendingBackup')).put(
+        entry: PendingBackupEntry(
+          receivedAt: when,
+          backupCreatedAt: when,
+          stage: PendingStage.waitingForEbook,
+          title: source.title,
+          fingerprint: BackupFingerprint(
+            wordListSha256: bookWordListSha256(source.segments),
+          ),
+          placesChoice: PlacesChoice.keepMine,
+        ),
+        state: BackupBookState(
+          annotations: const SharedAnnotationList([]),
+          place: SyncBackupProgress(
+            wordIndex: tie ? 5 : 11,
+            audioSeconds: null,
+            percent: 40,
+            updatedAt: when,
+          ),
+        ),
+      );
+      await b.restoreLibraryBackup(
+        await b.previewLibraryRestore(withFiles),
+        placesChoice: PlacesChoice.keepMine,
+      );
+      final restored = b.books.single;
+      if (tie) {
+        expect(restored.currentAudioSeconds, 0.5);
+        expect(restored.progressUpdatedAt!.isAfter(when), isTrue);
+      } else {
+        expect(restored.currentGlobalWordIndex, 11);
+        expect(restored.progressUpdatedAt, when);
+      }
+    });
+  }
+
+  // D3: the cover of a waiting entry, read while the book is deleted or when
+  // it is too large.
+  for (final oversized in [false, true]) {
+    test('a waiting cover ${oversized ? 'over the limit is never read' : 'does not recreate a deleted book folder'}', () async {
+      final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+      stores.add(a.store);
+      final source = a.store.books.single;
+      final b = fresh('b');
+      await b.load();
+      final pending = PendingBackupStore(Directory('${temp.path}/b/PendingBackup'));
+      await pending.put(
+        entry: PendingBackupEntry(
+          receivedAt: DateTime.utc(2026, 12, 1),
+          backupCreatedAt: DateTime.utc(2026, 12, 1),
+          stage: PendingStage.waitingForEbook,
+          title: source.title,
+          fingerprint: BackupFingerprint(
+            wordListSha256: bookWordListSha256(source.segments),
+          ),
+          placesChoice: PlacesChoice.keepMine,
+        ),
+        state: const BackupBookState(annotations: SharedAnnotationList([])),
+      );
+      final png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4];
+      final folder = (await pending.list()).single.folder;
+      final cover = File('${folder.path}/cover.png')..writeAsBytesSync(png);
+      if (oversized) {
+        cover.openSync(mode: FileMode.append)
+          ..truncateSync(BackupFormat.maxCoverBytes + 1)
+          ..closeSync();
+      }
+      var reads = 0;
+      String? deletedId;
+      final imported = await IOOverrides.runZoned(
+        () => b.importBook(a.epub, originalFileName: 'round.epub'),
+        createFile: (path) {
+          final real = Zone.root.run(() => File(path));
+          if (!path.endsWith('${Platform.pathSeparator}cover.png') &&
+              !path.endsWith('/cover.png')) {
+            return real;
+          }
+          return _HookedFile(real, () async {
+            reads++;
+            if (oversized) return;
+            deletedId = b.books.single.id;
+            await b.delete(b.books.single);
+          });
+        },
+      );
+      expect(imported, isNotNull);
+      if (oversized) {
+        expect(reads, 0);
+        expect(b.books.single.coverPath, isNull);
+      } else {
+        expect(reads, 1);
+        expect(Directory('${temp.path}/b/Books/$deletedId').existsSync(), isFalse);
+      }
+    });
+  }
+
+  // D7: each extracted cover goes once it is used, not at the restore's end.
+  for (final matched in [true, false]) {
+    test('a staged cover is deleted once its ${matched ? 'book has it' : 'waiting entry holds it'}', () async {
+      final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+      stores.add(a.store);
+      final second = File('${temp.path}/a/source/second.epub')
+        ..writeAsBytesSync(
+          tinyEpub('Second Book', const [('one', 'Another short text here.')]),
+        );
+      await a.store.importBook(second, originalFileName: 'second.epub');
+      for (final book in [...a.store.books]) {
+        final dir = await a.store.storage.bookDir(book.id);
+        final cover = File('${dir.path}/cover')
+          ..writeAsBytesSync([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1]);
+        await a.store.storage.save(book.copyWith(coverPath: cover.path));
+      }
+      await a.store.load();
+      final out = File('${temp.path}/c.echoleaf-backup');
+      await a.store.writeLibraryBackup(out, withFiles: false, appVersion: '0.9.0');
+
+      final b = fresh('b');
+      await b.load();
+      if (matched) {
+        await b.importBook(a.epub, originalFileName: 'round.epub');
+        await b.importBook(second, originalFileName: 'second.epub');
+      }
+      List<String>? leftWhenSecondStarted;
+      await b.restoreLibraryBackup(
+        await b.previewLibraryRestore(out),
+        placesChoice: PlacesChoice.keepMine,
+        onProgress: (step) {
+          if (step.done != 1) return;
+          leftWhenSecondStarted = [
+            for (final dir in Directory('${temp.path}/b').listSync())
+              if (dir is Directory && dir.path.contains('.restore-'))
+                for (final file in dir.listSync())
+                  if (file.path.endsWith('.cover')) file.path,
+          ];
+        },
+      );
+      if (matched) {
+        expect(b.books.map((book) => book.coverPath), everyElement(isNotNull));
+      }
+      expect(leftWhenSecondStarted, isEmpty);
+    });
+  }
 }
 
 class _ControlledAlignmentService extends AlignmentService {
@@ -1304,4 +1477,33 @@ class _ControlledAlignmentService extends AlignmentService {
     );
     onAlignmentCommitted?.call();
   }
+}
+
+class _HookedFile implements File {
+  _HookedFile(this.inner, this.onRead);
+
+  final File inner;
+  final Future<void> Function() onRead;
+
+  @override
+  String get path => inner.path;
+
+  @override
+  Uri get uri => inner.uri;
+
+  @override
+  Future<bool> exists() => inner.exists();
+
+  @override
+  Future<int> length() => inner.length();
+
+  @override
+  Future<Uint8List> readAsBytes() async {
+    final bytes = await inner.readAsBytes();
+    await onRead();
+    return bytes;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

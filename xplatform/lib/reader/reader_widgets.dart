@@ -1978,6 +1978,19 @@ class _ParagraphRowState extends State<_ParagraphRow> {
     }
   }
 
+  /// A right-click that ends without its toolbar (dragged away, cancelled)
+  /// must not leave the intercept for a later one. The toolbar of a real click
+  /// is built in the frame after the mouse-up, before this runs.
+  void _dropUnusedIntercept(PointerEvent event) {
+    if (!_interceptNextSecondaryContextMenu) return;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        _interceptNextSecondaryContextMenu = false;
+        _pendingSecondaryTapPos = null;
+      })
+      ..ensureVisualUpdate();
+  }
+
   void _handleSecondaryTapUp(TapUpDetails details) {
     if (!isDesktop) return;
     if (!_isPointInActiveSelection(details.globalPosition)) {
@@ -2206,6 +2219,8 @@ class _ParagraphRowState extends State<_ParagraphRow> {
     rowContent = Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: _handlePointerDown,
+      onPointerUp: _dropUnusedIntercept,
+      onPointerCancel: _dropUnusedIntercept,
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
         excludeFromSemantics: true,
@@ -3745,9 +3760,12 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText>
 
   EditableTextState? _editableTextState() => _findEditableTextState(context);
 
+  // A phone or tablet has no paragraph menu on a right-click, so there the
+  // open range menu stays wherever the mouse clicks.
   bool _shouldSwallowSecondaryPointerDown(Offset globalPosition) =>
       (widget.isMenuOpen?.call() ?? false) &&
-      _isPointInSelection(_editableTextState(), globalPosition);
+      (!isDesktop ||
+          _isPointInSelection(_editableTextState(), globalPosition));
 
   void _handleSelectionChanged(
     TextSelection selection,
@@ -3830,6 +3848,25 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText>
         _lastSelectionCause == SelectionChangedCause.longPress,
       ),
     );
+    // A right-click over the selection while the menu is open keeps it as it
+    // is: Flutter's own right-click would toggle it closed (C4). On desktop a
+    // click outside the selection falls through to open the whole-paragraph
+    // menu.
+    selectable = RawGestureDetector(
+      gestures: <Type, GestureRecognizerFactory>{
+        _SelectionSecondaryKeepMenuRecognizer:
+            GestureRecognizerFactoryWithHandlers<
+                _SelectionSecondaryKeepMenuRecognizer>(
+          () => _SelectionSecondaryKeepMenuRecognizer(
+            shouldSwallow: _shouldSwallowSecondaryPointerDown,
+          ),
+          (instance) {
+            instance.shouldSwallow = _shouldSwallowSecondaryPointerDown;
+          },
+        ),
+      },
+      child: selectable,
+    );
     if (isDesktop) {
       selectable = Actions(
         actions: <Type, Action<Intent>>{
@@ -3843,25 +3880,7 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText>
             },
           ),
         },
-        child: RawGestureDetector(
-          gestures: <Type, GestureRecognizerFactory>{
-            // A right-click over the selection while the menu is open keeps
-            // it as it is: Flutter's own right-click would toggle it closed
-            // (C4). Outside the selection, the click falls through to open the
-            // whole-paragraph menu.
-            _SelectionSecondaryKeepMenuRecognizer:
-                GestureRecognizerFactoryWithHandlers<
-                    _SelectionSecondaryKeepMenuRecognizer>(
-              () => _SelectionSecondaryKeepMenuRecognizer(
-                shouldSwallow: _shouldSwallowSecondaryPointerDown,
-              ),
-              (instance) {
-                instance.shouldSwallow = _shouldSwallowSecondaryPointerDown;
-              },
-            ),
-          },
-          child: selectable,
-        ),
+        child: selectable,
       );
     }
     selectable = Listener(

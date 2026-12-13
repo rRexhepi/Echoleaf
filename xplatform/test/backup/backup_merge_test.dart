@@ -169,6 +169,23 @@ void main() {
   });
 
   group('places (P0 to P3)', () {
+    test('a saved time with microseconds ties a backup of the same millisecond', () {
+      final saved = DateTime.utc(2026, 12, 1, 10, 0, 0, 5, 700);
+      final decision = decidePlace(
+        sameWordList: true,
+        incoming: SyncBackupProgress(
+          wordIndex: 7,
+          audioSeconds: null,
+          percent: 40,
+          updatedAt: DateTime.utc(2026, 12, 1, 10, 0, 0, 5),
+        ),
+        local: _book(word: 3, updatedAt: saved),
+        choice: PlacesChoice.keepMine,
+        newerWins: true,
+      );
+      expect(decision.outcome, PlaceOutcome.usedBackup);
+    });
+
     final hundred = [
       TextSegment(
         id: 'c1',

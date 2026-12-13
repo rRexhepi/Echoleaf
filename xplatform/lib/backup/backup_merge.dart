@@ -176,6 +176,7 @@ PlaceDecision decidePlace({
   required StoredBook local,
   required PlacesChoice choice,
   List<TextSegment>? segments,
+  bool newerWins = false,
 }) {
   if (!sameWordList || incoming == null) {
     return const PlaceDecision(PlaceOutcome.skipped);
@@ -198,8 +199,17 @@ PlaceDecision decidePlace({
           wordIndex: local.currentWordIndex ?? 0,
         ),
   );
-  if (mine == theirs) return const PlaceDecision(PlaceOutcome.same);
-  return choice == PlacesChoice.useBackup
+  // A book this restore just imported holds only what waiting entries put
+  // there: two backups of one book, so the newer place wins (section 8), with
+  // its audio position even on the same word. [choice] is not asked.
+  final saved = local.progressUpdatedAt;
+  final newer =
+      newerWins &&
+      (saved == null ||
+          !truncateToUtcMillis(incoming.updatedAt)
+              .isBefore(truncateToUtcMillis(saved)));
+  if (mine == theirs && !newer) return const PlaceDecision(PlaceOutcome.same);
+  return newer || (!newerWins && choice == PlacesChoice.useBackup)
       ? PlaceDecision(
           PlaceOutcome.usedBackup,
           wordIndex: theirs,
