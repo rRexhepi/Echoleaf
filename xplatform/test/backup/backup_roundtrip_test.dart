@@ -452,58 +452,59 @@ void main() {
     );
   });
 
-  for (final missing in [true, false])
-  test('an import that brings audio and ${missing ? 'a missing' : 'a mismatched'} sync still applies the older waiting sync', () async {
-    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
-    stores.add(a.store);
-    final dataOnly = File('${temp.path}/d.echoleaf-backup');
-    final withFiles = File('${temp.path}/f.echoleaf-backup');
-    await a.store.writeLibraryBackup(dataOnly, withFiles: false, appVersion: '0.9.0');
-    await a.store.writeLibraryBackup(withFiles, withFiles: true, appVersion: '0.9.0');
-    // The same archive with its sync file left out, or the manifest's audio
-    // digest changed (the manifest still says hasSync).
-    final broken = File('${temp.path}/broken.echoleaf-backup');
-    final source = await BackupZipReader.open(withFiles);
-    final writer = await BackupZipWriter.create(broken);
-    for (final entry in source.entries) {
-      if (missing && entry.name.endsWith('sync.inkecho-sync.json')) continue;
-      var bytes = await BackupZipReader.readBytes(source, entry, limit: 1 << 26);
-      if (!missing && entry.name == 'manifest.json') {
-        final manifest = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
-        ((manifest['books'] as List).first as Map)['audio']['sha256'] = 'f' * 64;
-        bytes = utf8.encode(jsonEncode(manifest));
+  for (final missing in [true, false]) {
+    test('an import that brings audio and ${missing ? 'a missing' : 'a mismatched'} sync still applies the older waiting sync', () async {
+      final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+      stores.add(a.store);
+      final dataOnly = File('${temp.path}/d.echoleaf-backup');
+      final withFiles = File('${temp.path}/f.echoleaf-backup');
+      await a.store.writeLibraryBackup(dataOnly, withFiles: false, appVersion: '0.9.0');
+      await a.store.writeLibraryBackup(withFiles, withFiles: true, appVersion: '0.9.0');
+      // The same archive with its sync file left out, or the manifest's audio
+      // digest changed (the manifest still says hasSync).
+      final broken = File('${temp.path}/broken.echoleaf-backup');
+      final source = await BackupZipReader.open(withFiles);
+      final writer = await BackupZipWriter.create(broken);
+      for (final entry in source.entries) {
+        if (missing && entry.name.endsWith('sync.inkecho-sync.json')) continue;
+        var bytes = await BackupZipReader.readBytes(source, entry, limit: 1 << 26);
+        if (!missing && entry.name == 'manifest.json') {
+          final manifest = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+          ((manifest['books'] as List).first as Map)['audio']['sha256'] = 'f' * 64;
+          bytes = utf8.encode(jsonEncode(manifest));
+        }
+        await writer.addBytes(
+          entry.name,
+          bytes,
+          deflate: !entry.name.startsWith('files/'),
+        );
       }
-      await writer.addBytes(
-        entry.name,
-        bytes,
-        deflate: !entry.name.startsWith('files/'),
-      );
-    }
-    await writer.finish();
+      await writer.finish();
 
-    final b = fresh('b');
-    await b.load();
-    await b.restoreLibraryBackup(
-      await b.previewLibraryRestore(dataOnly),
-      placesChoice: PlacesChoice.keepMine,
-    );
-    expect((await b.pendingBackupEntries()).single.stage, PendingStage.waitingForEbook);
-    final report = await b.restoreLibraryBackup(
-      await b.previewLibraryRestore(broken),
-      placesChoice: PlacesChoice.keepMine,
-    );
-    expect(report.restored, 1, reason: '${report.notes}');
-    expect(
-      report.notes.map((n) => n.reason),
-      contains(missing
-          ? 'its read-along data is missing from the backup'
-          : 'its read-along data does not match its audio'),
-    );
-    final book = b.books.single;
-    expect(book.audioPath, isNotNull);
-    expect(book.alignmentPath, isNotNull, reason: 'the older waiting sync applied');
-    expect(await b.pendingBackupEntries(), isEmpty);
-  });
+      final b = fresh('b');
+      await b.load();
+      await b.restoreLibraryBackup(
+        await b.previewLibraryRestore(dataOnly),
+        placesChoice: PlacesChoice.keepMine,
+      );
+      expect((await b.pendingBackupEntries()).single.stage, PendingStage.waitingForEbook);
+      final report = await b.restoreLibraryBackup(
+        await b.previewLibraryRestore(broken),
+        placesChoice: PlacesChoice.keepMine,
+      );
+      expect(report.restored, 1, reason: '${report.notes}');
+      expect(
+        report.notes.map((n) => n.reason),
+        contains(missing
+            ? 'its read-along data is missing from the backup'
+            : 'its read-along data does not match its audio'),
+      );
+      final book = b.books.single;
+      expect(book.audioPath, isNotNull);
+      expect(book.alignmentPath, isNotNull, reason: 'the older waiting sync applied');
+      expect(await b.pendingBackupEntries(), isEmpty);
+    });
+  }
 
   test('finding 6: a damaged audio entry is said in the summary', () async {
     final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
