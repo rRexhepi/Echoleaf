@@ -1945,13 +1945,24 @@ class _ParagraphRowState extends State<_ParagraphRow> {
     unawaited(_openWholeParagraphMenu(_rowCenterGlobalPosition()));
   }
 
+  bool _isPointInActiveSelection(Offset globalPosition) =>
+      _hasActiveSelection &&
+      _isPointInSelection(
+        _findEditableTextState(_rowKey.currentContext),
+        globalPosition,
+      );
+
   void _handlePointerDown(PointerDownEvent event) {
     final isSecondary = (event.buttons & kSecondaryMouseButton) != 0;
     if (isSecondary) {
       _pendingSecondaryTapPos = event.position;
-      // Right-click with no active text selection opens the whole-paragraph
-      // menu instead of a duplicate native text-selection toolbar.
-      _interceptNextSecondaryContextMenu = !_hasActiveSelection;
+      // Right-click outside the active selection opens the whole-paragraph
+      // menu instead of reopening or keeping the range menu.
+      final onSelection = _isPointInActiveSelection(event.position);
+      _interceptNextSecondaryContextMenu = !onSelection;
+      if (!onSelection && _hasMountedSelectionMenu) {
+        _activeOverlayDismiss?.call();
+      }
     } else {
       _pendingSecondaryTapPos = null;
       _interceptNextSecondaryContextMenu = false;
@@ -1965,9 +1976,14 @@ class _ParagraphRowState extends State<_ParagraphRow> {
 
   void _handleSecondaryTapUp(TapUpDetails details) {
     if (!isDesktop) return;
-    if (!_hasActiveSelection) {
+    if (!_isPointInActiveSelection(details.globalPosition)) {
       _interceptNextSecondaryContextMenu = false;
       _pendingSecondaryTapPos = null;
+      if (_hasMountedSelectionMenu) {
+        _activeOverlayDismiss?.call();
+      } else if (_hasActiveSelection) {
+        _textFocusNode.unfocus();
+      }
       unawaited(_openWholeParagraphMenu(details.globalPosition));
     }
   }
@@ -3547,7 +3563,8 @@ class _ReadAlongParagraphText extends StatefulWidget {
       _ReadAlongParagraphTextState();
 }
 
-class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
+class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText>
+    with WidgetsBindingObserver {
   _ReadAlongRowKey? _subscribedKey;
   ValueListenable<_RowReadAlongState?>? _notifier;
   final _layoutCache = _CachedParagraphLayout();
@@ -3566,6 +3583,7 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.focusNode.addListener(_handleFocusChanged);
     _syncSubscription(null);
   }
@@ -3620,19 +3638,61 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
     widget.onSelectionActiveChanged?.call(_selectionToken, active);
   }
 
-  void _handleFocusChanged() {
-    if (widget.focusNode.hasFocus) return;
-    _setSelectionActive(false);
-    // SelectableText clears its selection on blur only while the lifecycle
-    // is `resumed`, to keep it across a switch to another app. Where the
-    // embedder reports no lifecycle it stayed painted after the paragraph
-    // let it go, and a right-click on it opened the paragraph menu (brief 40
-    // C4).
-    if (WidgetsBinding.instance.lifecycleState != null) return;
+  bool _hasNonCollapsedSelection() {
+    final selection = _editableTextState()?.textEditingValue.selection;
+    return selection != null && selection.isValid && !selection.isCollapsed;
+  }
+
+  void _clearPaintedSelection() {
     final controller = _editableTextState()?.widget.controller;
     if (controller != null && controller.selection.isValid) {
       controller.value = TextEditingValue(text: controller.text);
     }
+  }
+
+  void _handleFocusChanged() {
+    if (widget.focusNode.hasFocus) {
+      final active = _hasNonCollapsedSelection();
+      if (active) {
+        final editable = _editableTextState();
+        if (editable != null && editable.mounted) {
+          // EditableText._handleFocusChanged skips setState on focus regain for
+          // read-only fields with a valid selection, leaving
+          // renderEditable.hasFocus stale after an app switch.
+          editable.renderEditable.hasFocus = true;
+        }
+      }
+      _setSelectionActive(active);
+      return;
+    }
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    // SelectableText clears its selection on blur only while `resumed`, so it
+    // survives an app switch (`FocusManager` suspends primary focus onto
+    // `rootScope`). Keep both the painted selection and `_hasActiveSelection`
+    // across that suspension; on any other blur (including no lifecycle or a
+    // blur while inactive/hidden/paused), clear both so no zombie selection
+    // stays painted (brief 40 C4).
+    final suspendedForAppSwitch = lifecycle != null &&
+        lifecycle != AppLifecycleState.resumed &&
+        FocusManager.instance.primaryFocus == FocusManager.instance.rootScope;
+    if (suspendedForAppSwitch) return;
+    _setSelectionActive(false);
+    if (lifecycle == AppLifecycleState.resumed) return;
+    _clearPaintedSelection();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    if (!_hasActiveSelection && !_hasNonCollapsedSelection()) return;
+    // FocusManager's observer runs first and schedules focus restoration via a
+    // microtask. If focus moved elsewhere while inactive/hidden/paused, this
+    // paragraph will not regain focus on resume; drop any suspended selection.
+    scheduleMicrotask(() {
+      if (!mounted || widget.focusNode.hasFocus) return;
+      _setSelectionActive(false);
+      _clearPaintedSelection();
+    });
   }
 
   SelectionChangedCause? _lastSelectionCause;
@@ -3679,20 +3739,11 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  EditableTextState? _editableTextState() {
-    EditableTextState? found;
-    void visit(Element element) {
-      if (found != null) return;
-      if (element is StatefulElement && element.state is EditableTextState) {
-        found = element.state as EditableTextState;
-        return;
-      }
-      element.visitChildElements(visit);
-    }
+  EditableTextState? _editableTextState() => _findEditableTextState(context);
 
-    context.visitChildElements(visit);
-    return found;
-  }
+  bool _shouldSwallowSecondaryPointerDown(Offset globalPosition) =>
+      (widget.isMenuOpen?.call() ?? false) &&
+      _isPointInSelection(_editableTextState(), globalPosition);
 
   void _handleSelectionChanged(
     TextSelection selection,
@@ -3725,6 +3776,7 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _setSelectionActive(false);
     widget.focusNode.removeListener(_handleFocusChanged);
     _layoutCache.dispose();
@@ -3789,17 +3841,19 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
         },
         child: RawGestureDetector(
           gestures: <Type, GestureRecognizerFactory>{
-            // A right-click while the menu is open keeps it as it is:
-            // Flutter's own right-click would toggle it closed (C4).
-            EagerGestureRecognizer:
-                GestureRecognizerFactoryWithHandlers<EagerGestureRecognizer>(
-              () => EagerGestureRecognizer(
-                supportedDevices: const {ui.PointerDeviceKind.mouse},
-                allowedButtonsFilter: (buttons) =>
-                    buttons == kSecondaryMouseButton &&
-                    (widget.isMenuOpen?.call() ?? false),
+            // A right-click over the selection while the menu is open keeps
+            // it as it is: Flutter's own right-click would toggle it closed
+            // (C4). Outside the selection, the click falls through to open the
+            // whole-paragraph menu.
+            _SelectionSecondaryKeepMenuRecognizer:
+                GestureRecognizerFactoryWithHandlers<
+                    _SelectionSecondaryKeepMenuRecognizer>(
+              () => _SelectionSecondaryKeepMenuRecognizer(
+                shouldSwallow: _shouldSwallowSecondaryPointerDown,
               ),
-              (_) {},
+              (instance) {
+                instance.shouldSwallow = _shouldSwallowSecondaryPointerDown;
+              },
             ),
           },
           child: selectable,
@@ -3875,6 +3929,49 @@ class _ReadAlongParagraphTextState extends State<_ReadAlongParagraphText> {
       ),
     );
   }
+}
+
+EditableTextState? _findEditableTextState(BuildContext? context) {
+  if (context == null) return null;
+  EditableTextState? found;
+  void visit(Element element) {
+    if (found != null) return;
+    if (element is StatefulElement && element.state is EditableTextState) {
+      found = element.state as EditableTextState;
+      return;
+    }
+    element.visitChildElements(visit);
+  }
+
+  context.visitChildElements(visit);
+  return found;
+}
+
+bool _isPointInSelection(EditableTextState? editable, Offset globalPosition) {
+  if (editable == null || !editable.mounted) return false;
+  final selection = editable.textEditingValue.selection;
+  if (!selection.isValid || selection.isCollapsed) return false;
+  final renderEditable = editable.renderEditable;
+  if (!renderEditable.attached || !renderEditable.hasSize) return false;
+  final localPos = renderEditable.globalToLocal(globalPosition);
+  for (final box in renderEditable.getBoxesForSelection(selection)) {
+    if (box.toRect().contains(localPos)) return true;
+  }
+  return false;
+}
+
+class _SelectionSecondaryKeepMenuRecognizer extends EagerGestureRecognizer {
+  _SelectionSecondaryKeepMenuRecognizer({required this.shouldSwallow})
+      : super(
+          supportedDevices: const {ui.PointerDeviceKind.mouse},
+          allowedButtonsFilter: (buttons) => buttons == kSecondaryMouseButton,
+        );
+
+  bool Function(Offset globalPosition) shouldSwallow;
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) =>
+      super.isPointerAllowed(event) && shouldSwallow(event.position);
 }
 
 /// Lightweight foreground painter used when a justified paragraph contains

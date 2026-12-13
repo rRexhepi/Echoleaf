@@ -121,6 +121,12 @@ Offset _insideSelection(WidgetTester tester, [int row = 0]) {
   return Offset(rect.left + 20, rect.top + 8);
 }
 
+/// A point on unselected text in the same paragraph after a [_dragSelect] to 0.3.
+Offset _outsideSelection(WidgetTester tester, [int row = 0]) {
+  final rect = tester.getRect(find.byType(SelectableText).at(row));
+  return Offset(rect.left + rect.width * 0.75, rect.top + 8);
+}
+
 /// Picks Highlight > Sage from the open range menu.
 Future<void> _highlightSage(WidgetTester tester) async {
   await tester.tap(find.text('Highlight'));
@@ -489,6 +495,161 @@ void main() {
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       await tester.pumpAndSettle();
       expect(copied, hasLength(2));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  for (final closeFirst in [false, true]) {
+    testWidgets(
+      'right-click on unselected text in the same paragraph clears the '
+      'selection and opens the paragraph menu'
+      '${closeFirst ? ' after Esc' : ' while the range menu is open'}',
+      (tester) async {
+        final holds = <Object>{};
+        await _pumpRow(tester, holds: holds);
+        await _dragSelect(tester, 0.3);
+        expect(_rangeMenuShows(), isTrue);
+        if (closeFirst) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+          expect(find.text('Add Note…'), findsNothing);
+          expect(_selection(tester).isCollapsed, isFalse);
+        }
+
+        await _rightClick(tester, _outsideSelection(tester));
+        expect(_paragraphMenuShows(), isTrue);
+        expect(_selection(tester).isCollapsed, isTrue);
+        expect(holds, isEmpty);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    );
+  }
+
+  testWidgets(
+    'a switch to another app keeps the kept selection live for right-click',
+    (tester) async {
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+      final holds = <Object>{};
+      await _pumpRow(tester, holds: holds);
+      await _dragSelect(tester, 0.3);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      final kept = _selection(tester);
+      expect(holds, hasLength(1));
+
+      for (final state in [
+        AppLifecycleState.resumed,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+        await tester.pumpAndSettle();
+        expect(_selection(tester), kept);
+      }
+      expect(holds, hasLength(1));
+
+      await _rightClick(tester, _insideSelection(tester));
+      expect(_rangeMenuShows(), isTrue);
+      expect(_selection(tester), kept);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  for (final path in [
+    (
+      name: 'inactive',
+      enter: const [AppLifecycleState.resumed, AppLifecycleState.inactive],
+      exit: const [AppLifecycleState.resumed],
+    ),
+    (
+      name: 'hidden',
+      enter: const [
+        AppLifecycleState.resumed,
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+      ],
+      exit: const [AppLifecycleState.inactive, AppLifecycleState.resumed],
+    ),
+    (
+      name: 'paused',
+      enter: const [
+        AppLifecycleState.resumed,
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ],
+      exit: const [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ],
+    ),
+  ]) {
+    testWidgets(
+      'blur while ${path.name} clears the painted selection',
+      (tester) async {
+        addTearDown(() {
+          for (final s in path.exit) {
+            tester.binding.handleAppLifecycleStateChanged(s);
+          }
+        });
+        final holds = <Object>{};
+        await _pumpRow(tester, holds: holds);
+        await _dragSelect(tester, 0.3);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(_selection(tester).isCollapsed, isFalse);
+
+        for (final s in path.enter) {
+          tester.binding.handleAppLifecycleStateChanged(s);
+        }
+        await tester.pump();
+        final focusNode = tester
+            .widget<SelectableText>(find.byType(SelectableText))
+            .focusNode!;
+        focusNode.requestFocus();
+        await tester.pump();
+        focusNode.unfocus();
+        await tester.pump();
+
+        expect(_selection(tester).isCollapsed, isTrue);
+        expect(holds, isEmpty);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    );
+  }
+
+  testWidgets(
+    'focus moving to another widget while inactive clears the selection on resume',
+    (tester) async {
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+      final holds = <Object>{};
+      await _pumpRow(tester, holds: holds);
+      await _dragSelect(tester, 0.3);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(_selection(tester).isCollapsed, isFalse);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+
+      // Another widget takes focus while the app is inactive.
+      await tester.tap(find.text('Next'));
+      await tester.pumpAndSettle();
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(_selection(tester).isCollapsed, isTrue);
+      expect(holds, isEmpty);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
