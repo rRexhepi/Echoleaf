@@ -60,6 +60,7 @@ final class AlignmentBackgroundRun {
     private var continued: AlignmentContinuedTask?
     private var reportedUnits: Int64 = -1
     private var reportedStatus = "Preparing"
+    private var reportedRank = -1
     private var ended = false
     private var expired = false
     /// How the run ended, kept apart from the run so a task the system
@@ -102,11 +103,25 @@ final class AlignmentBackgroundRun {
     func report(_ stage: AlignmentStage) {
         guard let fraction = Self.overallFraction(of: stage) else { return }
         let units = Int64((min(1, max(0, fraction)) * Double(Self.progressUnits)).rounded(.down))
-        // A newer chunk's snippet can arrive with a smaller fraction, but a new stage on the same unit still updates the words.
-        guard units > reportedUnits || (units == reportedUnits && stage.displayText != reportedStatus) else { return }
+        // A newer chunk's snippet can arrive with a smaller fraction. On the same unit only a later stage
+        // updates the words: token callbacks repeat a stage and can arrive after the next one.
+        let rank = Self.rank(of: stage)
+        guard units > reportedUnits || (units == reportedUnits && rank > reportedRank) else { return }
         reportedUnits = units
+        reportedRank = rank
         reportedStatus = stage.displayText
         continued?.report(completed: units, of: Self.progressUnits, subtitle: reportedStatus)
+    }
+
+    private static func rank(of stage: AlignmentStage) -> Int {
+        switch stage {
+        case .downloadingModel: 0
+        case .loadingModel: 1
+        case .transcribing: 2
+        case .aligning: 3
+        case .complete: 4
+        case .lowMatchWarning: -1
+        }
     }
 
     /// The whole job's share done: the model download, then transcription,
