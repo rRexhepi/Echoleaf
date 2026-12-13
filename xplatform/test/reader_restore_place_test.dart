@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/alignment/sync_backup.dart';
 import 'package:ink_and_echo/annotations/annotation_types.dart';
+import 'package:ink_and_echo/formats/audio_format_probe.dart';
 import 'package:ink_and_echo/persistence/reading_progress.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/reader/curl_page_view.dart';
@@ -75,6 +76,9 @@ Future<_Restore> _open(
         storage: storage,
         directory: (storage as HostStorage).directory,
       ),
+      audioProbe: (_, {fileName}) async =>
+          const AudioProbeResult.playable(durationSeconds: 3600),
+      isAndroidOverride: false,
       clock: () => _commitTime,
     ),
     pickFile: ({required dialogTitle, required allowedExtensions}) async =>
@@ -498,27 +502,49 @@ void _questionTests() {
     await tester.runAsync(() => other);
   });
 
-  for (final change in ['re-aligned', 'removed']) {
+  for (final change in ['audio replaced', 're-aligned', 'removed']) {
     testWidgets('row 33: the book is $change while the question shows', (
       tester,
     ) async {
       final restore = await _asked(tester);
       final book = restore.saved;
-      if (change == 're-aligned') {
-        // Another sync rewrites the same alignment.json.
-        restore.service.progress = null;
+      final beforeRevision = restore.store.syncRevisionFor(book.id);
+      if (change == 'audio replaced') {
+        // Row 33(a): replacing the audiobook bumps syncRevision even when the
+        // destination path `audiobook.m4a` is reused.
+        final replacement = File(
+          '${restore.service.directory.path}/replacement.m4a',
+        )..writeAsStringSync('new-audio');
         await tester.runAsync(
-          () => restore.store.importSyncBackup(
-            book,
-            File('/backups/b.inkecho-sync.json'),
-          ),
+          () => restore.store.attachAudio(book, replacement),
         );
+      } else if (change == 're-aligned') {
+        // Row 33(b): re-aligning rewrites the same `alignment.json` and bumps
+        // syncRevision.
+        await tester.runAsync(() async {
+          final job = restore.store.startAlignment(book);
+          await job.done;
+        });
+        // Let the reader's async loadAlignment(fresh) on job completion finish
+        // clearing its aligning spinner before pumpAndSettle().
+        for (var i = 0; i < 25; i++) {
+          await tester.pump();
+          if (find.byType(CircularProgressIndicator).evaluate().isEmpty) break;
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+        }
       } else {
+        // Row 33(c): removing the book bumps syncRevision.
         await tester.runAsync(() => restore.store.delete(book));
       }
+      expect(
+        restore.store.syncRevisionFor(book.id),
+        greaterThan(beforeRevision),
+      );
       await tester.pumpAndSettle();
       expect(_question, findsNothing, reason: 'dismissed as Stay Here');
-      if (change == 're-aligned') expect(_savedWord(restore), 7000);
+      if (change != 'removed') expect(_savedWord(restore), 7000);
     });
   }
 
@@ -1091,6 +1117,9 @@ void _storeTests() {
         storage: storage,
         directory: dir,
       ),
+      audioProbe: (_, {fileName}) async =>
+          const AudioProbeResult.playable(durationSeconds: 3600),
+      isAndroidOverride: false,
       clock: () => _commitTime,
     );
     addTearDown(store.dispose);
@@ -1235,7 +1264,7 @@ void _storeTests() {
     expect(s.store.latestBook(s.book).currentAudioSeconds, 5410);
   });
 
-  test('the sync revision changes on every sync write and on removal', () async {
+  test('the sync revision changes on every sync write, attach, align, and removal', () async {
     final s = await storeWith(null);
     final start = s.store.syncRevisionFor('a');
     s.service.progress = null;
@@ -1243,8 +1272,22 @@ void _storeTests() {
     expect(first.syncRevision, greaterThan(start));
     final second = await s.store.importSyncBackup(s.book, backup);
     expect(second.syncRevision, greaterThan(first.syncRevision));
+
+    // Row 33(a): replacing audio bumps syncRevision even on the same filename.
+    final replacement = File('${s.service.directory.path}/replacement.m4a')
+      ..writeAsStringSync('new-audio');
+    await s.store.attachAudio(s.store.latestBook(s.book), replacement);
+    final afterAttach = s.store.syncRevisionFor('a');
+    expect(afterAttach, greaterThan(second.syncRevision));
+
+    // Row 33(b): completing an alignment job bumps syncRevision.
+    final job = s.store.startAlignment(s.store.latestBook(s.book));
+    await job.done;
+    final afterAlign = s.store.syncRevisionFor('a');
+    expect(afterAlign, greaterThan(afterAttach));
+
     await s.store.delete(s.book);
-    expect(s.store.syncRevisionFor('a'), greaterThan(second.syncRevision));
+    expect(s.store.syncRevisionFor('a'), greaterThan(afterAlign));
   });
 
   test('labels and strings follow section 5', () {
