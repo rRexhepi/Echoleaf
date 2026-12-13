@@ -464,19 +464,27 @@ void checkBackupLayout(BackupZipDirectory directory, Set<String> manifestKeys) {
   final perKey = <String, int>{};
   var unknown = 0;
   var dataTotal = 0;
+  void addDataTotal(int size) {
+    if (size < 0 || size >= BackupFormat.maxDataTotalBytes - dataTotal) {
+      throw const BackupArchiveRefused();
+    }
+    dataTotal += size;
+  }
+
   final stateEntry = RegExp(r'^library/[^/]+/state\.json$');
   for (final entry in directory.entries) {
     final name = entry.name;
-    if (name.startsWith('files/') && entry.method != 0) {
-      // Media and ebooks are Stored: a compressed one could inflate far
-      // past its own size.
+    if (name.startsWith('files/') &&
+        (entry.method != 0 || entry.compressedSize != entry.uncompressedSize)) {
+      // Media and ebooks are Stored: a compressed or size-mismatched one
+      // could inflate far past its own size.
       throw const BackupArchiveRefused();
     }
     if (name == BackupFormat.manifestName || name == BackupFormat.settingsName) {
-      dataTotal += entry.uncompressedSize;
+      addDataTotal(entry.uncompressedSize);
       continue;
     }
-    if (stateEntry.hasMatch(name)) dataTotal += entry.uncompressedSize;
+    if (stateEntry.hasMatch(name)) addDataTotal(entry.uncompressedSize);
     final parts = name.split('/');
     final key = parts.length >= 3 && (parts[0] == 'library' || parts[0] == 'files')
         ? parts[1]

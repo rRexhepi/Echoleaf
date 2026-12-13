@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -6,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ink_and_echo/alignment/aligner.dart';
+import 'package:ink_and_echo/alignment/alignment_service.dart';
 import 'package:ink_and_echo/alignment/alignment_types.dart';
 import 'package:ink_and_echo/alignment/sync_backup.dart';
 import 'package:ink_and_echo/alignment/transcript_cache.dart';
@@ -16,9 +18,12 @@ import 'package:ink_and_echo/backup/backup_format.dart';
 import 'package:ink_and_echo/backup/backup_worker.dart';
 import 'package:ink_and_echo/backup/backup_zip_reader.dart';
 import 'package:ink_and_echo/backup/pending_backup_store.dart';
+import 'package:ink_and_echo/formats/audio_format_probe.dart';
 import 'package:ink_and_echo/persistence/library_storage.dart';
 import 'package:ink_and_echo/settings/backup_restore_page.dart';
 import 'package:ink_and_echo/state/library_store.dart';
+import 'package:ink_and_echo/whisper/transcription_model.dart';
+import 'package:ink_and_echo/whisper/whisper_config.dart';
 
 import 'backup_test_support.dart';
 
@@ -762,4 +767,384 @@ void main() {
     expect(manifest.books.single.audioFiles, isEmpty);
     expect(manifest.books.single.audio!.sha256, isNotEmpty);
   });
+
+  test('with-files restore does not trigger pending import hook mid-restore', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final sourceBook = a.store.books.single;
+    expect(sourceBook.currentGlobalWordIndex, 5);
+    final withFiles = File('${temp.path}/with_files.echoleaf-backup');
+    await a.store.writeLibraryBackup(withFiles, withFiles: true, appVersion: '0.9.0');
+
+    final b = fresh('b');
+    await b.load();
+    // An older waiting entry for the same book with a different place.
+    await PendingBackupStore(Directory('${temp.path}/b/PendingBackup')).put(
+      entry: PendingBackupEntry(
+        receivedAt: DateTime.utc(2026, 12, 1),
+        backupCreatedAt: DateTime.utc(2026, 12, 1),
+        stage: PendingStage.waitingForEbook,
+        title: sourceBook.title,
+        fingerprint: BackupFingerprint(
+          wordListSha256: bookWordListSha256(sourceBook.segments),
+        ),
+        placesChoice: PlacesChoice.useBackup,
+      ),
+      state: BackupBookState(
+        annotations: const SharedAnnotationList([]),
+        place: SyncBackupProgress(
+          wordIndex: 11,
+          audioSeconds: null,
+          percent: 65,
+          updatedAt: DateTime.utc(2026, 12, 1),
+        ),
+      ),
+    );
+
+    final notices = <String>[];
+    final sub = b.backupNotices.listen(notices.add);
+    final preview = await b.previewLibraryRestore(withFiles);
+    expect(preview.placesDiffer, isFalse);
+    final report = await b.restoreLibraryBackup(
+      preview,
+      placesChoice: PlacesChoice.keepMine,
+    );
+    await Future<void>.delayed(Duration.zero);
+    await sub.cancel();
+
+    expect(report.restored, 1);
+    expect(notices, isEmpty, reason: 'restore must not emit a pending-import notice');
+    expect(
+      b.books.single.currentGlobalWordIndex,
+      5,
+      reason: 'restored backup place must not be overwritten by older waiting entry',
+    );
+  });
+
+  test('pending entry cover is applied when importing a book without a cover', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final bookA = a.store.books.single;
+    final dirA = await a.store.storage.bookDir(bookA.id);
+    final coverBytes = Uint8List.fromList([
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4,
+    ]);
+    final coverFileA = File('${dirA.path}/cover')..writeAsBytesSync(coverBytes);
+    await a.store.storage.save(
+      StoredBook(
+        id: bookA.id,
+        title: bookA.title,
+        author: bookA.author,
+        segments: bookA.segments,
+        coverPath: coverFileA.path,
+        audioPath: bookA.audioPath,
+        audioOriginalFileName: bookA.audioOriginalFileName,
+        alignmentPath: bookA.alignmentPath,
+        addedAt: bookA.addedAt,
+        currentSegmentIndex: bookA.currentSegmentIndex,
+        currentPageInChapter: bookA.currentPageInChapter,
+        currentWordIndex: bookA.currentWordIndex,
+        currentGlobalWordIndex: bookA.currentGlobalWordIndex,
+        totalWordCount: bookA.totalWordCount,
+        totalPageCount: bookA.totalPageCount,
+        currentAudioSeconds: bookA.currentAudioSeconds,
+        lastPlayedAt: bookA.lastPlayedAt,
+        lastOpenedAt: bookA.lastOpenedAt,
+        progressUpdatedAt: bookA.progressUpdatedAt,
+      ),
+    );
+    await a.store.load();
+
+    final out = File('${temp.path}/cover_pending.echoleaf-backup');
+    await a.store.writeLibraryBackup(out, withFiles: false, appVersion: '0.9.0');
+
+    final b = fresh('b');
+    await b.load();
+    final report = await b.restoreLibraryBackup(
+      await b.previewLibraryRestore(out),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    expect(report.waiting, 1);
+
+    final imported = (await b.importBook(a.epub, originalFileName: 'round.epub'))!;
+    expect(imported.coverPath, isNotNull);
+    expect(File(imported.coverPath!).existsSync(), isTrue);
+    expect(File(imported.coverPath!).readAsBytesSync(), coverBytes);
+  });
+
+  test('matched book without a cover gets the cover from the backup, existing cover stays', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final bookA = a.store.books.single;
+    final dirA = await a.store.storage.bookDir(bookA.id);
+    final backupCover = Uint8List.fromList([
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 9, 8, 7, 6,
+    ]);
+    final coverFileA = File('${dirA.path}/cover')..writeAsBytesSync(backupCover);
+    await a.store.storage.save(
+      StoredBook(
+        id: bookA.id,
+        title: bookA.title,
+        author: bookA.author,
+        segments: bookA.segments,
+        coverPath: coverFileA.path,
+        audioPath: bookA.audioPath,
+        audioOriginalFileName: bookA.audioOriginalFileName,
+        alignmentPath: bookA.alignmentPath,
+        addedAt: bookA.addedAt,
+        currentSegmentIndex: bookA.currentSegmentIndex,
+        currentPageInChapter: bookA.currentPageInChapter,
+        currentWordIndex: bookA.currentWordIndex,
+        currentGlobalWordIndex: bookA.currentGlobalWordIndex,
+        totalWordCount: bookA.totalWordCount,
+        totalPageCount: bookA.totalPageCount,
+        currentAudioSeconds: bookA.currentAudioSeconds,
+        lastPlayedAt: bookA.lastPlayedAt,
+        lastOpenedAt: bookA.lastOpenedAt,
+        progressUpdatedAt: bookA.progressUpdatedAt,
+      ),
+    );
+    await a.store.load();
+
+    final out = File('${temp.path}/cover_match.echoleaf-backup');
+    await a.store.writeLibraryBackup(out, withFiles: false, appVersion: '0.9.0');
+
+    // Library b has the same book with no cover.
+    final b = fresh('b');
+    await b.load();
+    final localB = (await b.importBook(a.epub, originalFileName: 'round.epub'))!;
+    expect(localB.coverPath, isNull);
+    await b.restoreLibraryBackup(
+      await b.previewLibraryRestore(out),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    final afterB = b.bookById(localB.id)!;
+    expect(afterB.coverPath, isNotNull);
+    expect(File(afterB.coverPath!).existsSync(), isTrue);
+    expect(File(afterB.coverPath!).readAsBytesSync(), backupCover);
+
+    // Library c already has its own cover: restoring keeps the local cover.
+    final c = fresh('c');
+    await c.load();
+    final localC = (await c.importBook(a.epub, originalFileName: 'round.epub'))!;
+    final dirC = await c.storage.bookDir(localC.id);
+    final localCover = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]);
+    final coverFileC = File('${dirC.path}/cover')..writeAsBytesSync(localCover);
+    await c.storage.save(
+      StoredBook(
+        id: localC.id,
+        title: localC.title,
+        author: localC.author,
+        segments: localC.segments,
+        coverPath: coverFileC.path,
+        addedAt: localC.addedAt,
+      ),
+    );
+    await c.load();
+    await c.restoreLibraryBackup(
+      await c.previewLibraryRestore(out),
+      placesChoice: PlacesChoice.keepMine,
+    );
+    expect(File(c.bookById(localC.id)!.coverPath!).readAsBytesSync(), localCover);
+  });
+
+  test('backup keeps the read guard when an alignment finishes mid-backup', () async {
+    final root = Directory('${temp.path}/align_guard')..createSync();
+    final storage = LibraryStorage(root: Directory('${root.path}/Books'));
+    final alignGate = Completer<void>();
+    final probe2Started = Completer<void>();
+    final probe2Release = Completer<void>();
+    var gateBook2Probe = false;
+    final store = LibraryStore(
+      alignment: _ControlledAlignmentService(
+        storage: storage,
+        transcriptCache: TranscriptCache(
+          directory: Directory('${root.path}/transcript_cache'),
+        ),
+        alignGate: alignGate,
+      ),
+      audioProbe: (file, {fileName}) async {
+        if (gateBook2Probe && fileName == 'second.wav') {
+          if (!probe2Started.isCompleted) probe2Started.complete();
+          await probe2Release.future;
+        }
+        return const AudioProbeResult.playable(durationSeconds: 1.0);
+      },
+      ffprobeDuration: (_) async => null,
+      playerDuration: (_) async => null,
+      isAndroidOverride: false,
+    );
+    stores.add(store);
+    await store.load();
+
+    final epub1 = File('${root.path}/b1.epub')
+      ..writeAsBytesSync(tinyEpub('Book One', const [('c1', 'Alpha beta gamma.')]));
+    final epub2 = File('${root.path}/b2.epub')
+      ..writeAsBytesSync(tinyEpub('Book Two', const [('c1', 'Delta epsilon zeta.')]));
+    final audio1 = File('${root.path}/first.wav')..writeAsBytesSync(_wav(1));
+    final audio2 = File('${root.path}/second.wav')..writeAsBytesSync(_wav(1));
+
+    var book2 = (await store.importBook(epub2, originalFileName: 'b2.epub'))!;
+    book2 = await store.attachAudio(book2, audio2, originalFileName: 'second.wav');
+    var book1 = (await store.importBook(epub1, originalFileName: 'b1.epub'))!;
+    book1 = await store.attachAudio(book1, audio1, originalFileName: 'first.wav');
+    // store.books is newest-first: [book1, book2].
+    expect(store.books.first.id, book1.id);
+
+    final job = store.startAlignment(book1);
+    expect(store.isAligning(book1.id), isTrue);
+
+    gateBook2Probe = true;
+    final out = File('${temp.path}/guarded.echoleaf-backup');
+    final backupFuture = store.writeLibraryBackup(
+      out,
+      withFiles: true,
+      appVersion: '0.9.0',
+    );
+    await probe2Started.future;
+
+    // Book 1 has already been leased/prepared; now let its alignment finish
+    // while the backup is still running.
+    alignGate.complete();
+    await job.done;
+    await Future<void>.delayed(Duration.zero);
+    expect(store.isAligning(book1.id), isFalse);
+
+    // The backup's read guard on book 1 must still be held until the backup ends.
+    expect(
+      store.isAudioBusy(book1.id),
+      isTrue,
+      reason: 'read guard must survive alignment finishing during backup',
+    );
+    await expectLater(
+      store.delete(book1),
+      throwsA(isA<FormatException>()),
+    );
+
+    probe2Release.complete();
+    final result = await backupFuture;
+    expect(result.books, 2);
+    expect(store.isAudioBusy(book1.id), isFalse);
+  });
+
+  test('deleting a book before the backup leases it does not recreate its folder', () async {
+    final root = Directory('${temp.path}/delete_race')..createSync();
+    final storage = LibraryStorage(root: Directory('${root.path}/Books'));
+    final probe1Started = Completer<void>();
+    final probe1Release = Completer<void>();
+    var gateBook1Probe = false;
+    final store = LibraryStore(
+      alignment: AlignmentService(
+        storage: storage,
+        transcriptCache: TranscriptCache(
+          directory: Directory('${root.path}/transcript_cache'),
+        ),
+        transcriberFactory: () => throw StateError('Whisper must not be opened'),
+      ),
+      audioProbe: (file, {fileName}) async {
+        if (gateBook1Probe && fileName == 'first.wav') {
+          if (!probe1Started.isCompleted) probe1Started.complete();
+          await probe1Release.future;
+        }
+        return const AudioProbeResult.playable(durationSeconds: 1.0);
+      },
+      ffprobeDuration: (_) async => null,
+      playerDuration: (_) async => null,
+      isAndroidOverride: false,
+    );
+    stores.add(store);
+    await store.load();
+
+    final epub1 = File('${root.path}/b1.epub')
+      ..writeAsBytesSync(tinyEpub('Book One', const [('c1', 'Alpha beta gamma.')]));
+    final epub2 = File('${root.path}/b2.epub')
+      ..writeAsBytesSync(tinyEpub('Book Two', const [('c1', 'Delta epsilon zeta.')]));
+    final audio1 = File('${root.path}/first.wav')..writeAsBytesSync(_wav(1));
+
+    final book2 = (await store.importBook(epub2, originalFileName: 'b2.epub'))!;
+    var book1 = (await store.importBook(epub1, originalFileName: 'b1.epub'))!;
+    book1 = await store.attachAudio(book1, audio1, originalFileName: 'first.wav');
+    // store.books is [book1, book2].
+    expect(store.books.map((b) => b.id).toList(), [book1.id, book2.id]);
+
+    final book2Dir = Directory('${root.path}/Books/${book2.id}');
+    expect(book2Dir.existsSync(), isTrue);
+
+    gateBook1Probe = true;
+    final out = File('${temp.path}/delete_race.echoleaf-backup');
+    final backupFuture = store.writeLibraryBackup(
+      out,
+      withFiles: false,
+      appVersion: '0.9.0',
+    );
+    await probe1Started.future;
+
+    // Delete book 2 while the backup is still preparing book 1.
+    await store.delete(book2);
+    expect(book2Dir.existsSync(), isFalse);
+
+    probe1Release.complete();
+    final result = await backupFuture;
+    expect(
+      book2Dir.existsSync(),
+      isFalse,
+      reason: 'backup must not recreate a deleted book folder',
+    );
+    expect(result.books, 1);
+  });
+
+  test('unreadable annotations.json is reported in backup summary instead of silently dropped', () async {
+    final a = await _seededLibrary(Directory('${temp.path}/a')..createSync());
+    stores.add(a.store);
+    final book = a.store.books.single;
+    final annFile = await AnnotationStore.annotationsFileFor(a.store.storage, book.id);
+    annFile.writeAsStringSync('{corrupt json');
+
+    final out = File('${temp.path}/corrupt_notes.echoleaf-backup');
+    final result = await a.store.writeLibraryBackup(
+      out,
+      withFiles: false,
+      appVersion: '0.9.0',
+    );
+    expect(result.books, 1);
+    expect(
+      backupSummaryLines(result),
+      ['Backed up 1 book.', 'Round Trip Book: its notes could not be read'],
+    );
+  });
+}
+
+class _ControlledAlignmentService extends AlignmentService {
+  _ControlledAlignmentService({
+    required super.storage,
+    required super.transcriptCache,
+    required this.alignGate,
+  }) : super(
+         transcriberFactory: () => throw StateError('Whisper must not be opened'),
+       );
+
+  final Completer<void> alignGate;
+
+  @override
+  Stream<AlignStage> alignBook(
+    StoredBook book, {
+    TranscriptionModel model = TranscriptionModel.standard,
+    TranscriptionPerformance? performance,
+    void Function()? onAlignmentCommitted,
+  }) async* {
+    yield const AlignStage('Aligning…');
+    await alignGate.future;
+    final dir = await storage.bookDir(book.id);
+    await File('${dir.path}/alignment.json').writeAsString(
+      jsonEncode(
+        AlignmentMap(
+          words: const [],
+          sentences: const [],
+          createdAt: DateTime.utc(2026, 12, 12),
+          modelIdentifier: _model,
+        ).toJson(),
+      ),
+    );
+    onAlignmentCommitted?.call();
+  }
 }

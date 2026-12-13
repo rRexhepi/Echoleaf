@@ -149,7 +149,9 @@ abstract final class BackupZipReader {
       final locator = ByteData.sublistView(await _readExactly(raf, 20));
       if (locator.getUint32(0, Endian.little) == _sigZip64Locator) {
         final zip64Offset = locator.getUint64(8, Endian.little);
-        if (zip64Offset < 0 || zip64Offset + 56 > eocdAbsolute - 20) {
+        if (zip64Offset < 0 ||
+            eocdAbsolute < 76 ||
+            zip64Offset > eocdAbsolute - 76) {
           throw const BackupArchiveRefused();
         }
         await raf.setPosition(zip64Offset);
@@ -167,7 +169,8 @@ abstract final class BackupZipReader {
         cdSize < 0 ||
         cdSize > maxCentralDirectoryBytes ||
         cdOffset < 0 ||
-        cdOffset + cdSize > eocdAbsolute) {
+        cdOffset > eocdAbsolute ||
+        cdSize > eocdAbsolute - cdOffset) {
       throw const BackupArchiveRefused();
     }
     await raf.setPosition(cdOffset);
@@ -241,13 +244,15 @@ abstract final class BackupZipReader {
         externalAttributes: external,
       );
       if (entry.isSymlink) throw const BackupArchiveRefused();
-      if (offset + 30 > cdOffset) throw const BackupArchiveRefused();
+      if (cdOffset < 30 || offset > cdOffset - 30) {
+        throw const BackupArchiveRefused();
+      }
       entries.add(entry);
       at = next;
     }
     // No two entries may share bytes: sorted by local header, each one's
-    // header, name and data end at or before the next one starts (the
-    // local extra field is checked when the entry is read).
+    // real local header (signature, name and extra field) and compressed data
+    // must end at or before the next entry (or the central directory) starts.
     final byOffset = List<BackupZipEntry>.of(entries)
       ..sort((a, b) => a.localHeaderOffset.compareTo(b.localHeaderOffset));
     final limits = <BackupZipEntry, int>{};
@@ -256,9 +261,24 @@ abstract final class BackupZipReader {
       final next = i + 1 < byOffset.length
           ? byOffset[i + 1].localHeaderOffset
           : cdOffset;
-      final minimumEnd =
-          e.localHeaderOffset + 30 + utf8.encode(e.name).length + e.compressedSize;
-      if (minimumEnd > next) throw const BackupArchiveRefused();
+      if (e.localHeaderOffset > next || next - e.localHeaderOffset < 30) {
+        throw const BackupArchiveRefused();
+      }
+      await raf.setPosition(e.localHeaderOffset);
+      final localHeader = ByteData.sublistView(await _readExactly(raf, 30));
+      if (localHeader.getUint32(0, Endian.little) != _sigLocal) {
+        throw const BackupArchiveRefused();
+      }
+      final localNameLength = localHeader.getUint16(26, Endian.little);
+      final localExtraLength = localHeader.getUint16(28, Endian.little);
+      final headerBytes = 30 + localNameLength + localExtraLength;
+      if (headerBytes > next - e.localHeaderOffset) {
+        throw const BackupArchiveRefused();
+      }
+      final dataStart = e.localHeaderOffset + headerBytes;
+      if (e.compressedSize > next - dataStart) {
+        throw const BackupArchiveRefused();
+      }
       limits[e] = next;
     }
     return BackupZipDirectory(
@@ -326,11 +346,17 @@ abstract final class BackupZipReader {
     if (name.length != nameLength || utf8.decode(name, allowMalformed: true) != entry.name) {
       throw BackupEntryFailed(entry.name, 'damaged');
     }
-    final start = entry.localHeaderOffset + 30 + nameLength + extraLength;
+    final headerBytes = 30 + nameLength + extraLength;
     final limit = entry.dataLimit > 0
         ? entry.dataLimit
         : directory.centralDirectoryOffset;
-    if (start + entry.compressedSize > limit) {
+    if (entry.localHeaderOffset < 0 ||
+        entry.localHeaderOffset > limit ||
+        headerBytes > limit - entry.localHeaderOffset) {
+      throw BackupEntryFailed(entry.name, 'damaged');
+    }
+    final start = entry.localHeaderOffset + headerBytes;
+    if (entry.compressedSize < 0 || entry.compressedSize > limit - start) {
       throw BackupEntryFailed(entry.name, 'damaged');
     }
     return start;
