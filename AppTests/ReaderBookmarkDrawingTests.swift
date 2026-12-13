@@ -101,6 +101,8 @@ final class ReaderBookmarkDrawingTests: XCTestCase {
         let controller = UIHostingController(rootView: view.frame(width: size.width, height: size.height))
         controller.traitOverrides.accessibilityContrast = contrast
         controller.additionalSafeAreaInsets = safeArea
+        // Drawn at the size asked for, wherever the device puts its status bar or home indicator.
+        controller.safeAreaRegions = []
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(origin: .zero, size: size)
