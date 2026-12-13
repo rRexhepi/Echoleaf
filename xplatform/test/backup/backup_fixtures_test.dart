@@ -320,7 +320,20 @@ void main() {
     final one = {'path': 'files/k1/audio.m4b', 'bytes': 1, 'sha256': 'c' * 64};
     expect(parse([one]).audioFiles.length, 1);
     expect(() => parse([one, one]), throwsFormatException);
-    expect(() => parse([]), throwsFormatException);
+  });
+
+  test('an empty files.audio list reads as no audio, not malformed', () {
+    final entry = BackupBookEntry.parse({
+      'key': 'k1',
+      'title': 'No Audio Files',
+      'author': 'A',
+      'fingerprint': {'wordListSha256': 'a' * 64},
+      'ebook': {'extension': 'epub'},
+      'audio': {'sha256': 'b' * 64, 'extension': 'm4b'},
+      'hasSync': false,
+      'files': {'audio': <Object?>[]},
+    });
+    expect(entry.audioFiles, isEmpty);
   });
 
   test('edge cases: unknown keys ignored, a damaged note skipped, a missing state skipped', () async {

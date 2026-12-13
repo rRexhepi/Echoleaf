@@ -294,13 +294,15 @@ class BackupBookEntry {
       }
       final rawAudioFiles = files['audio'];
       if (rawAudioFiles != null) {
-        // v1 has exactly one audio entry at the fixed path; more makes the
-        // book malformed (never stitched).
-        if (rawAudioFiles is! List || rawAudioFiles.length != 1 || audio == null) {
-          throw bad;
+        // v1 has at most one audio entry at the fixed path: an empty list is
+        // no audio (as leaving the key out), more than one makes the book
+        // malformed (never stitched).
+        if (rawAudioFiles is! List || rawAudioFiles.length > 1) throw bad;
+        if (rawAudioFiles.isNotEmpty) {
+          if (audio == null) throw bad;
+          final expected = BackupFormat.audioPath(key, audio.extension);
+          audioFiles = [_fileRef(rawAudioFiles.single, expected)];
         }
-        final expected = BackupFormat.audioPath(key, audio.extension);
-        audioFiles = [_fileRef(rawAudioFiles.single, expected)];
       }
     }
     return BackupBookEntry(
