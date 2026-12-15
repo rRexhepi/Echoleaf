@@ -8,20 +8,41 @@ struct CloudField<Value: Codable & Equatable & Sendable>: Codable, Equatable, Se
     let value: Value
     let date: Date
     private let nonce: UUID
+    private let initial: Bool?
 
-    init(_ value: Value, at date: Date, previous: Self? = nil) {
+    init(_ value: Value, at date: Date, previous: Self? = nil, initial: Bool? = nil) {
         if let previous, previous.value == value {
             self = previous
         } else {
             self.value = value
             self.date = previous.map { max(date, $0.date.addingTimeInterval(0.001)) } ?? date
             nonce = UUID()
+            self.initial = initial
         }
     }
 
     func merged(_ other: Self) -> Self {
         if date != other.date { return date > other.date ? self : other }
         return nonce.uuidString > other.nonce.uuidString ? self : other
+    }
+
+    /// An initial import is an observation, not an edit. Prefer an actual
+    /// edit to any bootstrap copy, even if the importing clock is ahead.
+    /// Older records used addedAt as their initial timestamp.
+    func mergedImport(_ other: Self, added: Date, otherAdded: Date, rank: (Value) -> Int) -> Self {
+        let first = initial ?? (date == added)
+        let second = other.initial ?? (other.date == otherAdded)
+        if first != second { return first ? other : self }
+        if first && value != other.value {
+            let a = rank(value), b = rank(other.value)
+            if a != b { return a > b ? self : other }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            if let lhs = try? encoder.encode(value), let rhs = try? encoder.encode(other.value), lhs != rhs {
+                return lhs.lexicographicallyPrecedes(rhs) ? other : self
+            }
+        }
+        return merged(other)
     }
 }
 
@@ -111,8 +132,17 @@ struct CloudBook: Codable, Equatable, Sendable {
     }
 
     func merged(_ other: CloudBook) -> CloudBook {
+        let metadata = info.mergedImport(other.info, added: info.value.added, otherAdded: other.info.value.added) {
+            ($0.cover == nil ? 0 : 4) + ($0.pages > 0 ? 1 : 0) +
+                ($0.title.isEmpty ? 0 : 1) + ($0.author.isEmpty ? 0 : 1)
+        }
+        let files = media.mergedImport(other.media, added: info.value.added, otherAdded: other.info.value.added) {
+            // Preserve a complete recording and map as one coherent set.
+            ($0.ebook == nil ? 0 : 32) + ($0.audio == nil ? 0 : 16) +
+                ($0.files["alignment.json"] == nil ? 0 : 8) + $0.files.count
+        }
         return CloudBook(
-            id: id, info: info.merged(other.info), media: media.merged(other.media),
+            id: id, info: metadata, media: files,
             notes: notes.merging(other.notes) { $0.merged($1) },
             page: page.merged(other.page), playheads: playheads.merging(other.playheads) { $0.merged($1) },
             lastRead: [lastRead, other.lastRead].compactMap { $0 }.max(),

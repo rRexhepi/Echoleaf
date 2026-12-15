@@ -101,8 +101,8 @@ struct CloudSnapshot: Equatable, Sendable {
             heads[key] = .init(playhead, at: playhead == nil ? now : position, previous: heads[key])
         }
         let record = CloudBook(
-            id: id, info: .init(metadata, at: date, previous: old?.info),
-            media: .init(media, at: date, previous: old?.media), notes: annotations,
+            id: id, info: .init(metadata, at: date, previous: old?.info, initial: old == nil),
+            media: .init(media, at: date, previous: old?.media, initial: old == nil), notes: annotations,
             page: .init(page, at: page == nil ? .distantPast : position, previous: old?.page), playheads: heads,
             lastRead: lastRead, positionDate: positionDate
         )

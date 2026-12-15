@@ -491,4 +491,39 @@ final class ICloudSyncTests: XCTestCase {
         launch().setEnabled(true)
         XCTAssertTrue(launch().isEnabled)
     }
+
+    func testSharedUUIDBootstrapsPreferRicherCopyInEitherOrderThenRespectEdits() async throws {
+        for richFirst in [true, false] {
+            let a = try device(), b = try device()
+            let rich = try seed(a)
+            let directory = b.engine.books.appendingPathComponent(rich.id.uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let ebook = directory.appendingPathComponent("book.epub")
+            try Data("book.epub".utf8).write(to: ebook)
+            let sparse = Book(id: rich.id, title: "River", author: "", ebookFileURL: ebook, addedAt: rich.addedAt)
+            b.engine.context.insert(sparse)
+            try b.engine.context.save()
+            let left = try CloudSnapshot(rich).observe(previous: nil, now: .now).record
+            let right = try CloudSnapshot(sparse).observe(previous: nil, now: .now).record
+            XCTAssertEqual(left.merged(right), right.merged(left))
+            let order = richFirst ? [a, b, a] : [b, a, b]
+            for device in order { try await device.sync() }
+            XCTAssertEqual(sparse.coverImageData, Data([1, 2, 3]))
+            XCTAssertEqual(sparse.author, "Lee")
+            XCTAssertNotNil(sparse.resolvedAlignmentMapURL)
+            XCTAssertNotNil(sparse.resolvedAudiobookURL)
+            XCTAssertNotNil(rich.resolvedAudiobookURL)
+            sparse.title = "Updated"
+            sparse.coverImageData = nil
+            sparse.alignmentMapURL = nil
+            try b.engine.context.save()
+            try await b.sync()
+            // A third, stale copy has no ledger and still has the cover and map.
+            try FileManager.default.removeItem(at: a.repo.ledger.appendingPathComponent(rich.id.uuidString))
+            try await a.sync()
+            XCTAssertEqual(rich.title, "Updated")
+            XCTAssertNil(rich.coverImageData)
+            XCTAssertNil(rich.resolvedAlignmentMapURL)
+        }
+    }
 }
