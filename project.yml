@@ -51,6 +51,12 @@ targets:
     entitlements:
       path: App/InkAndEcho.entitlements
       properties:
+        com.apple.developer.icloud-services:
+          - CloudDocuments
+        com.apple.developer.icloud-container-identifiers:
+          - iCloud.com.rexhep.InkAndEcho
+        com.apple.developer.ubiquity-container-identifiers:
+          - iCloud.com.rexhep.InkAndEcho
         # App Sandbox is implicit on iOS but explicit on Catalyst — App
         # Store rejects Catalyst uploads without it. Same set the
         # macOS AppKit target needed.
