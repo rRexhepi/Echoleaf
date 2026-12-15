@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 enum CloudIssue: LocalizedError {
-    case accountChanged, unavailable, pending, invalid, changed, conflict, busy
+    case accountChanged, unavailable, pending, invalid, changed, busy
 
     var errorDescription: String? {
         switch self {
@@ -11,7 +11,6 @@ enum CloudIssue: LocalizedError {
         case .pending: "Waiting for iCloud Drive to download files."
         case .invalid: "A library file is missing, damaged, or from an incompatible version of Echoleaf."
         case .changed: "A book changed during sync. Echoleaf will try again."
-        case .conflict: "iCloud reported conflicting versions of a library file."
         case .busy: "Waiting for the book to close or playback or another library task to finish."
         }
     }
@@ -62,10 +61,14 @@ extension CloudAsset {
         var size: Int64 = 0
         while true {
             try Task.checkCancellation()
-            guard let block = try input.read(upToCount: 1024 * 1024), !block.isEmpty else { break }
-            hash.update(data: block)
-            size += Int64(block.count)
-            try output?.write(contentsOf: block)
+            let more = try autoreleasepool {
+                guard let block = try input.read(upToCount: 1024 * 1024), !block.isEmpty else { return false }
+                hash.update(data: block)
+                size += Int64(block.count)
+                try output?.write(contentsOf: block)
+                return true
+            }
+            if !more { break }
         }
         try output?.close()
         return Self(digest: hex(hash.finalize()), size: size)
@@ -157,13 +160,14 @@ struct CloudDrive: Sendable {
                 let values = try? url.resourceValues(forKeys: [
                     .ubiquitousItemDownloadingStatusKey, .ubiquitousItemDownloadingErrorKey
                 ])
-                if let error = values?.ubiquitousItemDownloadingError { throw error }
                 if values?.ubiquitousItemDownloadingStatus == .notDownloaded ||
                     values?.ubiquitousItemDownloadingStatus == .downloaded ||
+                    values?.ubiquitousItemDownloadingError != nil ||
                     !FileManager.default.fileExists(atPath: url.path) {
                     try check()
                     do { try FileManager.default.startDownloadingUbiquitousItem(at: url) }
                     catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
+                    if let error = values?.ubiquitousItemDownloadingError { throw error }
                     pending = true
                 }
             } else if !FileManager.default.fileExists(atPath: url.path) {

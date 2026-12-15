@@ -14,7 +14,7 @@ struct CloudField<Value: Codable & Equatable & Sendable>: Codable, Equatable, Se
             self = previous
         } else {
             self.value = value
-            self.date = max(date, previous?.date.addingTimeInterval(0.001) ?? .distantPast)
+            self.date = previous.map { max(date, $0.date.addingTimeInterval(0.001)) } ?? date
             nonce = UUID()
         }
     }
@@ -94,13 +94,16 @@ struct CloudBook: Codable, Equatable, Sendable {
     var media: CloudField<Media>
     var notes: [String: CloudField<Note?>]
     var page: CloudField<Page?>
-    var playhead: CloudField<Playhead?>
+    // Keep clocks separate by recording. Folding A, B and A in any order
+    // must keep the newest playhead for the winning attachment.
+    var playheads: [String: CloudField<Playhead?>]
+    var playhead: CloudField<Playhead?>? { playheads[media.value.recording?.digest ?? ""] }
     var lastRead, positionDate: Date?
 
     var isValid: Bool {
         guard media.value.isValid, info.value.cover?.isValid != false,
               notes.keys.allSatisfy({ UUID(uuidString: $0)?.uuidString == $0 }),
-              (playhead.value?.seconds ?? 0) >= 0 else { return false }
+              playheads.values.allSatisfy({ ($0.value?.seconds ?? 0) >= 0 }) else { return false }
         if let page = page.value {
             guard (0...Int(Int32.max)).contains(page.page), (-1...Int(Int32.max)).contains(page.word) else { return false }
         }
@@ -108,17 +111,10 @@ struct CloudBook: Codable, Equatable, Sendable {
     }
 
     func merged(_ other: CloudBook) -> CloudBook {
-        let files = media.merged(other.media)
-        let audio: CloudField<Playhead?>
-        if media.value.recording == other.media.value.recording {
-            audio = playhead.merged(other.playhead)
-        } else {
-            audio = files == media ? playhead : other.playhead
-        }
         return CloudBook(
-            id: id, info: info.merged(other.info), media: files,
+            id: id, info: info.merged(other.info), media: media.merged(other.media),
             notes: notes.merging(other.notes) { $0.merged($1) },
-            page: page.merged(other.page), playhead: audio,
+            page: page.merged(other.page), playheads: playheads.merging(other.playheads) { $0.merged($1) },
             lastRead: [lastRead, other.lastRead].compactMap { $0 }.max(),
             positionDate: [positionDate, other.positionDate].compactMap { $0 }.max()
         )
@@ -149,9 +145,13 @@ struct CloudSettings: Codable, Sendable, Equatable {
                 // The first scan can include defaults written at launch by
                 // migrations. Give the existing cloud preferences precedence.
                 if previous == nil, let restored = incoming[key] {
-                    result[key] = restored
+                    // Retain the actual local observation even if a reader
+                    // keeps the incoming value from being applied this pass.
+                    result[key] = value == restored.value ? restored :
+                        CloudField(value, at: restored.date.addingTimeInterval(-1))
                 } else {
-                    result[key] = CloudField(value, at: now, previous: prior[key])
+                    let seeded = previous == nil && key == "reader.theme" && value == .string("paper")
+                    result[key] = CloudField(value, at: seeded ? .distantPast : now, previous: prior[key])
                 }
             }
             return result

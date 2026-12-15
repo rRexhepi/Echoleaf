@@ -76,7 +76,8 @@ final class ICloudEngine {
 
         let ids = try context.fetch(FetchDescriptor<Book>()).filter(\.isInLibrary).map(\.id)
         let removals = pending(repo.writer)
-        let all = Set(ids).union(listing.groups.keys).union(removals).union(listing.removed)
+        let all = Set(ids).union(listing.groups.keys).union(removals)
+            .union(listing.removed.intersection(listing.assets.keys))
         for id in all.sorted(by: { $0.uuidString < $1.uuidString }) {
             try repo.drive.check()
             do {
@@ -118,8 +119,8 @@ final class ICloudEngine {
             alignment.alignmentFileChanged(for: id)
             audioChanged(id)
         }
-        try await offMain { try repo.retire(id, listing: listing) }
-        if requested && listing.removed.contains(id) {
+        let retired = try await offMain { try repo.retire(id, listing: listing) }
+        if requested && retired && listing.removed.contains(id) {
             defaults.set(pending(repo.writer).subtracting([id]).map(\.uuidString), forKey: removalKey(repo.writer))
         }
     }
@@ -170,7 +171,9 @@ final class ICloudEngine {
                 audio.engine.setRate(Float(rate))
             }
         }
-        try await offMain { try repo.save(settings, "settings") }
+        try await offMain {
+            if try repo.previous("settings", as: CloudSettings.self) != settings { try repo.save(settings, "settings") }
+        }
         return sent
     }
 }

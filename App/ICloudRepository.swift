@@ -24,6 +24,7 @@ struct CloudRepository: Sendable {
 
     struct Listing: Sendable {
         var groups: [UUID: Set<String>] = [:]
+        var assets: [UUID: Set<String>] = [:]
         var settings: Set<String> = []
         var removed: Set<UUID> = []
         var cloud: CloudDrive.Index
@@ -35,6 +36,11 @@ struct CloudRepository: Sendable {
                 let base = file.deletingPathExtension
                 if file.pathExtension == "gone", let id = UUID(uuidString: base), id.uuidString == base {
                     removed.insert(id)
+                } else if file.pathExtension == "asset" {
+                    let key = String(base.prefix(36))
+                    if let id = UUID(uuidString: key), base.hasPrefix(id.uuidString + "_") {
+                        assets[id, default: []].insert(name)
+                    }
                 } else if file.pathExtension == "echo" {
                     let pair = base.components(separatedBy: "_")
                     guard pair.count == 2, UUID(uuidString: pair[1])?.uuidString == pair[1] else { continue }
@@ -67,18 +73,18 @@ struct CloudRepository: Sendable {
         return true
     }
 
-    func retire(_ id: UUID, listing: Listing) throws {
+    func retire(_ id: UUID, listing: Listing) throws -> Bool {
         // Never retire content before the tombstone has reached iCloud.
         if drive.ubiquitous {
             let marker = drive.root.appendingPathComponent(id.uuidString + ".gone")
             guard try marker.resourceValues(forKeys: [.ubiquitousItemIsUploadedKey]).ubiquitousItemIsUploaded == true
-            else { return }
+            else { return false }
         }
-        for name in listing.cloud.names where name.hasPrefix(id.uuidString + "_") &&
-            (name.hasSuffix(".asset") || name.hasSuffix(".echo")) {
+        for name in (listing.groups[id] ?? []).union(listing.assets[id] ?? []) {
             try drive.remove(name)
         }
         try? FileManager.default.removeItem(at: ledger.appendingPathComponent(id.uuidString))
+        return true
     }
 
     func settings(_ file: LibraryBackupSettingsFile, names: Set<String>) throws -> (CloudSettings, Bool) {
@@ -90,6 +96,7 @@ struct CloudRepository: Sendable {
         }
         let old = try previous("settings", as: CloudSettings.self)
         let local = CloudSettings.local(file, previous: old, remote: remote, now: now())
+        if old != local { try save(local, "settings") }
         let result = local.merged(remote)
         if result != remote { try drive.publish(result, as: "settings_\(writer.uuidString).echo") }
         return (result, result != remote)

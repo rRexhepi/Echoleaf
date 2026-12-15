@@ -180,10 +180,10 @@ final class ICloudSync {
         if id == nil { changed() }
     }
 
-    func removed(_ id: UUID) {
-        guard isEnabled, let grant else { return }
+    func removed(_ id: UUID, in context: ModelContext) {
+        guard isEnabled, let grant, let engine, engine.context === context else { return }
         guard account?.current == true else { disable(.accountChanged); return }
-        engine?.removed(id, writer: grant.writer)
+        engine.removed(id, writer: grant.writer)
         syncNow()
     }
 
@@ -231,6 +231,13 @@ final class ICloudSync {
                                        ubiquitous: true, authorized: { account.current })
                 try drive.check()
                 if let query, !query.isStarted { query.start() }
+                if query?.isGathering == true {
+                    // Let the provider discover existing records before the
+                    // first export of preferences seeded by migrations.
+                    message = "Checking iCloud Drive for existing books…"
+                    retry = 10
+                    return
+                }
                 let repo = CloudRepository(drive: drive, ledger: storage.appendingPathComponent(grant.writer.uuidString),
                                            writer: grant.writer)
                 let report = try await engine.run(repo, discovered: discoveredFiles())

@@ -1101,7 +1101,6 @@ struct LibraryView: View {
         let service = ImportService(modelContext: modelContext)
         do {
             try service.deleteBook(book)
-            ICloudSync.shared.removed(bookID)
             alignment.alignmentFileChanged(for: bookID)
             #if os(iOS) && !targetEnvironment(macCatalyst)
             watchTransfers?.attachmentChanged(for: bookID)

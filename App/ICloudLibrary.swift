@@ -36,9 +36,15 @@ struct CloudSnapshot: Equatable, Sendable {
                                             quoteStart: row.quoteStart, quoteEnd: row.quoteEnd)
         }
         if let row = try book.savedProgressRows().first ?? book.progress {
-            page = .init(cfi: row.currentCFI, page: row.currentPageIndex, word: row.firstWordIndex,
-                         globalWord: row.bookWordIndex, count: row.bookWordCount)
-            playhead = .init(seconds: row.currentAudioSeconds, recorded: row.audioPositionRecorded)
+            // A row created by playback alone has no text anchor. Likewise,
+            // opening the reader is not an explicit seek to zero.
+            if !row.currentCFI.isEmpty || row.firstWordIndex >= 0 || row.currentPageIndex > 0 || row.bookWordIndex != nil {
+                page = .init(cfi: row.currentCFI, page: row.currentPageIndex, word: row.firstWordIndex,
+                             globalWord: row.bookWordIndex, count: row.bookWordCount)
+            }
+            if let seconds = row.savedAudioSeconds {
+                playhead = .init(seconds: seconds, recorded: row.audioPositionRecorded)
+            }
             lastRead = row.lastReadAt
             positionDate = row.positionUpdatedAt
         }
@@ -89,11 +95,15 @@ struct CloudSnapshot: Equatable, Sendable {
         }
         let date = old == nil ? info.added : now
         let position = positionDate ?? lastRead ?? info.added
+        let key = media.recording?.digest ?? ""
+        var heads = old?.playheads ?? [:]
+        if playhead != nil || heads[key] != nil {
+            heads[key] = .init(playhead, at: playhead == nil ? now : position, previous: heads[key])
+        }
         let record = CloudBook(
             id: id, info: .init(metadata, at: date, previous: old?.info),
             media: .init(media, at: date, previous: old?.media), notes: annotations,
-            page: .init(page, at: position, previous: old?.page),
-            playhead: .init(playhead, at: position, previous: old?.playhead),
+            page: .init(page, at: page == nil ? .distantPast : position, previous: old?.page), playheads: heads,
             lastRead: lastRead, positionDate: positionDate
         )
         guard record.isValid else { throw CloudIssue.invalid }
@@ -150,9 +160,15 @@ struct CloudInstall: Sendable {
             book.totalPages = metadata.pages
             book.coverImageData = cover
             book.totalDurationSeconds = media.duration
-            if local?.record.media != record.media || !replacements.isEmpty {
+            // Legacy imports may use noncanonical filenames. Keep their
+            // existing URLs unless we actually installed a replacement.
+            if media.ebook == nil || replacements.contains(where: { $0.hasPrefix("book.") }) {
                 book.ebookFileURL = media.ebook.map { directory.appendingPathComponent("book." + $0) }
+            }
+            if media.audio == nil || replacements.contains(where: { $0.hasPrefix("audiobook.") }) {
                 book.audiobookFileURL = media.audio.map { directory.appendingPathComponent("audiobook." + $0) }
+            }
+            if media.files["alignment.json"] == nil || replacements.contains("alignment.json") {
                 book.alignmentMapURL = media.files["alignment.json"].map { _ in directory.appendingPathComponent("alignment.json") }
             }
             try applyNotes(to: book, context: context)
@@ -215,9 +231,9 @@ struct CloudInstall: Sendable {
             row.bookWordIndex = page.globalWord
             row.bookWordCount = page.count
         }
-        if let head = record.playhead.value, local?.record.playhead != record.playhead {
-            row.currentAudioSeconds = head.seconds
-            row.audioPositionRecorded = head.recorded
+        if local?.record.playhead != record.playhead {
+            row.currentAudioSeconds = record.playhead?.value?.seconds ?? 0
+            row.audioPositionRecorded = record.playhead?.value?.recorded
             // This flag is local. Protect the restored position from stale
             // Watch checkpoints and smart rewind without echoing a new edit.
             row.audioPositionIsImported = row.savedAudioSeconds == nil ? nil : true

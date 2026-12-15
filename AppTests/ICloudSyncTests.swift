@@ -335,4 +335,125 @@ final class ICloudSyncTests: XCTestCase {
         let local = try XCTUnwrap(copy.resolvedEbookURL).deletingLastPathComponent()
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: local.path).sorted(), ["audiobook.mp3", "book.epub"])
     }
+
+    func testFirstListeningAndReadingOnDifferentDevicesKeepBothPlaces() async throws {
+        let a = try device(), b = try device()
+        let book = try seed(a)
+        let old = try XCTUnwrap(book.progress)
+        book.progress = nil
+        a.engine.context.delete(old)
+        try a.engine.context.save()
+        try await a.sync()
+        try await b.sync()
+        let copy = try XCTUnwrap(b.engine.context.book(withID: book.id))
+        let audio = ReadingProgress(book: book, currentAudioSeconds: 73, lastReadAt: Date().addingTimeInterval(-50))
+        audio.audioPositionRecorded = true
+        a.engine.context.insert(audio)
+        book.progress = audio
+        let text = ReadingProgress(book: copy, currentCFI: "chapter2", firstWordIndex: 36)
+        b.engine.context.insert(text)
+        copy.progress = text
+        try a.engine.context.save()
+        try b.engine.context.save()
+        try await b.sync()
+        try await a.sync()
+        try await b.sync()
+        XCTAssertEqual(copy.progress?.savedAudioSeconds, 73)
+        XCTAssertEqual(book.progress?.firstWordIndex, 36)
+        XCTAssertEqual(book.progress?.currentCFI, "chapter2")
+    }
+
+    func testAlignmentAndFileOperationsHoldIncomingWork() async throws {
+        let a = try device(), b = try device()
+        let book = try seed(a)
+        try await a.sync()
+        try await b.sync()
+        let copy = try XCTUnwrap(b.engine.context.book(withID: book.id))
+        let before = try CloudFingerprint(XCTUnwrap(copy.resolvedAudiobookURL))
+        XCTAssertTrue(b.engine.alignment.beginBookFileOperation(for: book.id))
+        try Data("newmap".utf8).write(to: XCTUnwrap(book.resolvedAlignmentMapURL), options: .atomic)
+        try await a.sync()
+        let report = try await b.engine.run(b.repo)
+        XCTAssertTrue(report.deferred)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(copy.resolvedAlignmentMapURL)), Data("alignment.json".utf8))
+        b.engine.alignment.endBookFileOperation(for: book.id)
+        try await b.sync()
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(copy.resolvedAlignmentMapURL)), Data("newmap".utf8))
+        XCTAssertEqual(try CloudFingerprint(XCTUnwrap(copy.resolvedAudiobookURL)), before)
+    }
+
+    func testEditingSettingsDuringDeferredRestorePreservesTheLaterEdit() async throws {
+        let a = try device(), b = try device()
+        let theme = ReaderSettingsMigration.themeKey
+        let size = ReaderSettingsMigration.sizeKey
+        a.engine.defaults.set("dark", forKey: theme)
+        a.engine.defaults.set(24.0, forKey: size)
+        try await a.sync()
+        b.engine.defaults.set("paper", forKey: theme)
+        let window = UUID()
+        b.engine.readers[window] = UUID()
+        let waiting = try await b.engine.run(b.repo)
+        XCTAssertTrue(waiting.deferred)
+        XCTAssertEqual(b.engine.defaults.string(forKey: theme), "paper")
+        b.engine.defaults.set("sepia", forKey: theme)
+        b.engine.readers[window] = nil
+        try await b.sync()
+        try await a.sync()
+        XCTAssertEqual(a.engine.defaults.string(forKey: theme), "sepia")
+        XCTAssertEqual(b.engine.defaults.double(forKey: size), 24)
+    }
+
+    func testSignOutWhileEnabledPreventsAutomaticResume() throws {
+        let device = try device()
+        let account = Identity()
+        let controller = ICloudSync(defaults: device.engine.defaults, storage: root.appendingPathComponent("Consent"),
+                                    identity: { account.current }, locate: { nil })
+        controller.setEnabled(true)
+        XCTAssertTrue(controller.isEnabled)
+        account.replace(nil)
+        controller.syncNow()
+        XCTAssertFalse(controller.isEnabled)
+        account.replace("other")
+        controller.syncNow()
+        XCTAssertFalse(controller.isEnabled)
+        controller.setEnabled(true)
+        XCTAssertTrue(controller.isEnabled)
+        account.replace("third")
+        controller.syncNow()
+        XCTAssertFalse(controller.isEnabled)
+    }
+
+    private final class Identity: @unchecked Sendable {
+        private let lock = NSLock()
+        private var account: String? = "first"
+        var current: NSObject? { lock.withLock { account as NSString? } }
+        func replace(_ value: String?) { lock.withLock { account = value } }
+    }
+
+    func testSwitchOffDuringContainerLookupDoesNotStartBackup() async throws {
+        let device = try device()
+        let book = try seed(device)
+        let entered = expectation(description: "Container lookup began")
+        let release = DispatchSemaphore(value: 0)
+        let container = root.appendingPathComponent("TestContainer")
+        let controller = ICloudSync(
+            defaults: device.engine.defaults, storage: root.appendingPathComponent("Consent"),
+            identity: { "first" as NSString }, locate: {
+                entered.fulfill()
+                _ = release.wait(timeout: .now() + 5)
+                return container
+            }
+        )
+        controller.connect(context: device.engine.context, alignment: device.engine.alignment, audio: device.engine.audio)
+        controller.setEnabled(true)
+        await fulfillment(of: [entered], timeout: 3)
+        controller.setEnabled(false)
+        release.signal()
+        for _ in 0..<100 where controller.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(controller.isEnabled)
+        XCTAssertFalse(controller.isRunning)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: container.path))
+        XCTAssertNotNil(book.resolvedAudiobookURL)
+        XCTAssertNotNil(device.engine.context.book(withID: book.id))
+    }
 }
