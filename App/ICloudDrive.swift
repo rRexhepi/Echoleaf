@@ -151,10 +151,19 @@ struct CloudDrive: Sendable {
             fm.fileExists(atPath: root.appendingPathComponent(".\(url.lastPathComponent).icloud").path)
     }
 
-    func request(_ names: Set<String>) throws {
+    private static func missing(_ error: Error) -> Bool {
+        let error = error as NSError
+        return (error.domain == NSCocoaErrorDomain && [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(error.code)) ||
+            (error.domain == NSPOSIXErrorDomain && error.code == ENOENT)
+    }
+
+    func request(_ names: Set<String>, start: (URL) throws -> Void = {
+        try FileManager.default.startDownloadingUbiquitousItem(at: $0)
+    }) throws {
         try check()
         var pending = false
-        for name in names {
+        var failure: Error?
+        for name in names.sorted() {
             let url = root.appendingPathComponent(name)
             if ubiquitous {
                 let values = try? url.resourceValues(forKeys: [
@@ -165,16 +174,53 @@ struct CloudDrive: Sendable {
                     values?.ubiquitousItemDownloadingError != nil ||
                     !FileManager.default.fileExists(atPath: url.path) {
                     try check()
-                    do { try FileManager.default.startDownloadingUbiquitousItem(at: url) }
-                    catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
-                    if let error = values?.ubiquitousItemDownloadingError { throw error }
+                    // The resource error predates the new request. Report a
+                    // fresh error only after starting every other download.
+                    do { try start(url) }
+                    catch { if failure == nil && !Self.missing(error) { failure = error } }
                     pending = true
                 }
             } else if !FileManager.default.fileExists(atPath: url.path) {
                 pending = true
             }
         }
+        try check()
+        if let failure { throw failure }
         if pending { throw CloudIssue.pending }
+    }
+
+    /// Only remove the exact versions folded into the committed value. A
+    /// provider may report additional versions during or after this write.
+    private func retire(_ versions: [NSFileVersion]) throws {
+        var failure: Error?
+        for version in versions {
+            try check()
+            version.isResolved = true
+            do { try version.remove() }
+            catch { if failure == nil && !Self.missing(error) { failure = error } }
+        }
+        if let failure { throw failure }
+    }
+
+    /// Corrupt or newer-format conflicts remain available for recovery.
+    /// Check for fields this decoder would silently discard before merging.
+    func fold<T: Codable>(_ target: URL, conflicts: [URL], decode: (URL) throws -> T,
+                          merge: (T, T) throws -> T) throws -> (T, [Int]) {
+        var result = try decode(target)
+        func understood(_ value: T, _ url: URL) throws -> Bool {
+            let original = try JSONSerialization.jsonObject(with: Data(contentsOf: url), options: .fragmentsAllowed)
+            let roundTrip = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value), options: .fragmentsAllowed)
+            return (original as AnyObject).isEqual(roundTrip)
+        }
+        guard !conflicts.isEmpty, try understood(result, target) else { return (result, []) }
+        var used: [Int] = []
+        for (index, url) in conflicts.enumerated() {
+            try check()
+            guard let value = try? decode(url), (try? understood(value, url)) == true else { continue }
+            result = try merge(result, value)
+            used.append(index)
+        }
+        return (result, used)
     }
 
     func read<T: Codable & Sendable>(_ name: String, merge: @Sendable (T, T) throws -> T,
@@ -193,12 +239,14 @@ struct CloudDrive: Sendable {
             return try coordinate(url, decode)
         }
         return try coordinate(url, write: .forMerging) { target in
-            let conflicts = NSFileVersion.unresolvedConflictVersionsOfItem(at: target) ?? []
-            var result = try decode(target)
-            for version in conflicts { result = try merge(result, decode(version.url)) }
+            let conflicts = (NSFileVersion.unresolvedConflictVersionsOfItem(at: target) ?? []).filter(\.hasLocalContents)
+            let (result, used) = try fold(target, conflicts: conflicts.map(\.url), decode: decode, merge: merge)
+            guard !used.isEmpty else { return result }
+            let data = try JSONEncoder().encode(result)
+            guard data.count <= 64 * 1024 * 1024 else { throw CloudIssue.invalid }
             try check()
-            try JSONEncoder().encode(result).write(to: target, options: .atomic)
-            for version in conflicts { version.isResolved = true }
+            try data.write(to: target, options: .atomic)
+            try retire(used.map { conflicts[$0] })
             return result
         }
     }
@@ -214,9 +262,11 @@ struct CloudDrive: Sendable {
     func remove(_ name: String) throws {
         let url = root.appendingPathComponent(name)
         guard exists(url) else { return }
-        try coordinate(url, write: .forDeleting) { target in
-            try FileManager.default.removeItem(at: target)
-        }
+        do {
+            try coordinate(url, write: .forDeleting) { target in
+                try FileManager.default.removeItem(at: target)
+            }
+        } catch where Self.missing(error) {} // Another device already retired it.
     }
 
     static func name(_ asset: CloudAsset, for id: UUID) -> String {
@@ -226,21 +276,36 @@ struct CloudDrive: Sendable {
     /// Stage on the local volume, then move the complete file into the
     /// container. Never move the library's own copy into iCloud.
     func upload(_ asset: CloudAsset, for id: UUID, from source: URL) throws {
+        try upload(asset, for: id) { try CloudAsset.stream(from: source, to: $0) }
+    }
+
+    func upload(_ asset: CloudAsset, for id: UUID, data: Data) throws {
+        try upload(asset, for: id) { target in
+            try data.write(to: target, options: .withoutOverwriting)
+            return CloudAsset(data: data)
+        }
+    }
+
+    private func upload(_ asset: CloudAsset, for id: UUID, stage: (URL) throws -> CloudAsset) throws {
         try check()
         let url = root.appendingPathComponent(Self.name(asset, for: id))
         if exists(url) {
-            if !ubiquitous || (try? url.resourceValues(forKeys: [.ubiquitousItemHasUnresolvedConflictsKey])
-                .ubiquitousItemHasUnresolvedConflicts) != true { return }
+            guard ubiquitous, let state = try? url.resourceValues(forKeys: [
+                .ubiquitousItemHasUnresolvedConflictsKey, .ubiquitousItemDownloadingStatusKey
+            ]), state.ubiquitousItemHasUnresolvedConflicts == true,
+                state.ubiquitousItemDownloadingStatus == .current else { return }
             try coordinate(url, write: .forMerging) { target in
+                let conflicts = (NSFileVersion.unresolvedConflictVersionsOfItem(at: target) ?? []).filter(\.hasLocalContents)
+                guard !conflicts.isEmpty else { return }
                 guard try CloudAsset.stream(from: target) == asset else { throw CloudIssue.invalid }
-                try check()
-                NSFileVersion.unresolvedConflictVersionsOfItem(at: target)?.forEach { $0.isResolved = true }
+                let duplicates = conflicts.filter { (try? CloudAsset.stream(from: $0.url)) == asset }
+                try retire(duplicates)
             }
             return
         }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temp) }
-        guard try CloudAsset.stream(from: source, to: temp) == asset else { throw CloudIssue.changed }
+        guard try stage(temp) == asset else { throw CloudIssue.changed }
         try coordinate(url, write: []) { target in
             if !exists(target) { try FileManager.default.moveItem(at: temp, to: target) }
         }

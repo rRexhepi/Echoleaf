@@ -526,4 +526,51 @@ final class ICloudSyncTests: XCTestCase {
             XCTAssertNil(rich.resolvedAlignmentMapURL)
         }
     }
+
+    func testConflictFoldAcceptsOnlyVersionsUnderstoodByThisBuild() throws {
+        struct Value: Codable { var n: Int }
+        let drive = try device().repo.drive
+        let files = try [#"{"n":1}"#, "bad", #"{"n":2}"#, #"{"n":3,"future":true}"#].map { raw in
+            let url = root.appendingPathComponent(UUID().uuidString)
+            try Data(raw.utf8).write(to: url)
+            return url
+        }
+        func fold(_ conflicts: [URL]) throws -> (Value, [Int]) {
+            try drive.fold(files[0], conflicts: conflicts, decode: {
+                try JSONDecoder().decode(Value.self, from: Data(contentsOf: $0))
+            }, merge: { Value(n: $0.n + $1.n) })
+        }
+        XCTAssertEqual(try fold([]).1, [])
+        let (result, used) = try fold(Array(files.dropFirst()))
+        XCTAssertEqual(used, [1])
+        XCTAssertEqual(result.n, 3)
+    }
+
+    func testDownloadsAreAllRequestedAndMissingDeletesAreIdempotent() throws {
+        let drive = CloudDrive(root: root, ubiquitous: true, authorized: { true })
+        var requested: [String] = []
+        XCTAssertThrowsError(try drive.request(["first", "last"]) {
+            requested.append($0.lastPathComponent)
+            if requested.count == 1 { throw CocoaError(.fileReadNoPermission) }
+        }) { XCTAssertEqual(($0 as? CocoaError)?.code, .fileReadNoPermission) }
+        XCTAssertEqual(requested, ["first", "last"])
+        let local = CloudDrive(root: root, ubiquitous: false, authorized: { true })
+        try Data().write(to: root.appendingPathComponent(".retired.asset.icloud"))
+        try local.remove("retired.asset")
+    }
+
+    func testEvictedCoverDoesNotStageAnotherCopy() async throws {
+        let a = try device()
+        let book = try seed(a)
+        try await a.sync()
+        let name = CloudDrive.name(CloudAsset(data: try XCTUnwrap(book.coverImageData)), for: book.id)
+        let cloud = a.repo.drive.root
+        try FileManager.default.moveItem(at: cloud.appendingPathComponent(name),
+                                         to: cloud.appendingPathComponent(".\(name).icloud"))
+        let sentinel = a.repo.ledger.appendingPathComponent("cover.tmp")
+        try Data([5]).write(to: sentinel)
+        try await a.sync()
+        XCTAssertEqual(try Data(contentsOf: sentinel), Data([5]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cloud.appendingPathComponent(name).path))
+    }
 }

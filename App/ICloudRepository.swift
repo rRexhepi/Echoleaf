@@ -154,13 +154,7 @@ struct CloudRepository: Sendable {
             try drive.upload(asset, for: record.id, from: source)
         }
         if let asset = record.info.value.cover, let data = snapshot.cover {
-            let url = drive.root.appendingPathComponent(CloudDrive.name(asset, for: record.id))
-            if !FileManager.default.fileExists(atPath: url.path) {
-                let source = ledger.appendingPathComponent("cover.tmp")
-                defer { try? FileManager.default.removeItem(at: source) }
-                try data.write(to: source, options: .atomic)
-                try drive.upload(asset, for: record.id, from: source)
-            }
+            try drive.upload(asset, for: record.id, data: data)
         }
     }
 
