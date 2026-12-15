@@ -240,8 +240,12 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
             iCloudSync = reply.iCloudSync
             checkingSettings = false
         }
-        if let requestedICloudSync, reply.iCloudSync?.isEnabled != requestedICloudSync {
-            iCloudSyncError = "The iPhone didn’t apply this change. Check the setting and try again."
+        if let requestedICloudSync {
+            if reply.iCloudSync == nil {
+                showUnconfirmedCommand(nil)
+            } else if reply.iCloudSync?.isEnabled != requestedICloudSync {
+                iCloudSyncError = "The iPhone didn’t apply this change. Check the setting and try again."
+            }
         }
         let followUp = commandSucceeded
         let offlineCommand = outstandingOffline
@@ -307,7 +311,7 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
 
     private func showUnconfirmedCommand(_ offline: WatchOfflineCommand?) {
         if requestedICloudSync != nil {
-            iCloudSyncError = "The iPhone didn’t confirm the change. Check iCloud Sync after reconnecting."
+            iCloudSyncError = "The iPhone didn’t confirm the change. Check iCloud Sync on your iPhone before trying again."
         } else if case .send = offline {
             downloads.errorMessage = "The iPhone didn’t confirm the download. Check its status after reconnecting."
         } else if offline == nil {

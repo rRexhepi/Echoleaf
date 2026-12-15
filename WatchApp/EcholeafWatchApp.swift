@@ -332,7 +332,7 @@ private struct WatchSettingsPage: View {
                         ))
                         .disabled(remote.controlsDisabled || scenePhase != .active)
                     } else {
-                        Text("Update Echoleaf on your iPhone to manage iCloud Sync.")
+                        Text("Can’t check iCloud Sync. Try again or check Echoleaf on your iPhone.")
                     }
                 }
             } header: {
