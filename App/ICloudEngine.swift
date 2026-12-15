@@ -159,21 +159,29 @@ final class ICloudEngine {
 
     private func syncSettings(_ repo: CloudRepository, names: Set<String>) async throws -> Bool {
         let initial = preferences
-        let (settings, sent) = try await offMain { try repo.settings(initial, names: names) }
+        let (local, settings, sent) = try await offMain { try repo.settings(initial, names: names) }
         try repo.drive.check()
-        let file = settings.file
-        let family = LibraryBackupSettings.family
-        if initial.values != file.values || (initial.platform[family] ?? [:]) != (file.platform[family] ?? [:]) {
-            guard !LibraryBackupActivity.shared.hasWork, readers.isEmpty, audio.engine.state != .playing,
-                  preferences == initial else { throw CloudIssue.busy }
-            LibraryBackupSettings.apply(file, to: defaults, canApplyCustomColors: LibraryBackupService.canApplyCustomColors)
-            if file.values["playback.rate"] != nil, let rate = defaults.object(forKey: AppSettings.playbackRateKey) as? Double {
+        guard local != settings else { return sent }
+        let changes = settings.changes(from: local)
+        guard preferences == initial else { throw CloudIssue.changed }
+        if !changes.values.isEmpty || !changes.apple.isEmpty {
+            guard !LibraryBackupActivity.shared.hasWork, readers.isEmpty, audio.engine.state != .playing else {
+                throw CloudIssue.busy
+            }
+            try repo.save(CloudPreferences(local, observed: initial, pending: settings), "preferences")
+            let file = changes.file
+            if !file.values.isEmpty || file.platform.values.contains(where: { !$0.isEmpty }) {
+                LibraryBackupSettings.apply(file, to: defaults, canApplyCustomColors: LibraryBackupService.canApplyCustomColors)
+            }
+            LibraryBackupSettings.resetSynced(Set(changes.values.filter { $0.value.value == nil }.keys),
+                                              apple: Set(changes.apple.filter { $0.value.value == nil }.keys),
+                                              in: defaults)
+            if changes.values["playback.rate"] != nil {
+                let rate = defaults.object(forKey: AppSettings.playbackRateKey) as? Double ?? 1
                 audio.engine.setRate(Float(rate))
             }
         }
-        try await offMain {
-            if try repo.previous("settings", as: CloudSettings.self) != settings { try repo.save(settings, "settings") }
-        }
+        try repo.saveLocal(CloudPreferences(settings, observed: preferences), "preferences")
         return sent
     }
 }

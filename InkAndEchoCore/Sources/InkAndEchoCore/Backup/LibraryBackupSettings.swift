@@ -172,6 +172,23 @@ public enum LibraryBackupSettings {
         return file
     }
 
+    /// Only an explicit sync reset can remove a preference. Use the same
+    /// allowlist as a manual restore, including for platform-specific keys.
+    public static func resetSynced(_ keys: Set<String>, apple: Set<String>, in defaults: UserDefaults) {
+        guard !keys.isEmpty || !apple.isEmpty else { return }
+        var kept = kept(in: defaults)
+        let old = kept
+        for mapping in mappings(canApplyCustomColors: { _ in false }) where keys.contains(mapping.canonical) {
+            defaults.removeObject(forKey: mapping.deviceKey)
+        }
+        for key in keys { kept.values[key] = nil }
+        for key in apple {
+            if platformKeys[key] != nil { defaults.removeObject(forKey: key) }
+            kept.platform[family]?[key] = nil
+        }
+        if kept != old { store(kept, in: defaults) }
+    }
+
     /// Applies what this build knows and keeps the rest. A key absent from
     /// the backup is left as it is. Writing through `UserDefaults` updates
     /// every `@AppStorage` view that reads the key.

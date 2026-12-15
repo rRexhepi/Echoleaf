@@ -591,4 +591,58 @@ final class ICloudSyncTests: XCTestCase {
         access.cancel()
         XCTAssertThrowsError(try access.begin(NSFileCoordinator())) { XCTAssertTrue($0 is CancellationError) }
     }
+
+    func testPreferenceResetsPropagateAndNeverRemoveUnrelatedDefaults() async throws {
+        let a = try device(), b = try device()
+        let size = ReaderSettingsMigration.sizeKey
+        let sort = "inkandecho.librarySort"
+        a.engine.defaults.set(23.0, forKey: size)
+        a.engine.defaults.set("title", forKey: sort)
+        try await a.sync()
+        try await b.sync()
+        a.engine.defaults.removeObject(forKey: size)
+        a.engine.defaults.removeObject(forKey: sort)
+        try await a.sync()
+        try await b.sync()
+        try await a.sync()
+        XCTAssertNil(b.engine.defaults.object(forKey: size))
+        XCTAssertNil(b.engine.defaults.object(forKey: sort))
+        XCTAssertNil(a.engine.defaults.object(forKey: size))
+        b.engine.defaults.set(true, forKey: "inkandecho.iCloud.enabled")
+        LibraryBackupSettings.resetSynced([], apple: ["inkandecho.iCloud.enabled"], in: b.engine.defaults)
+        XCTAssertTrue(b.engine.defaults.bool(forKey: "inkandecho.iCloud.enabled"))
+    }
+
+    func testUnsupportedPreferenceDoesNotWriteBackOrReapplyEveryPass() async throws {
+        let a = try device(), b = try device()
+        let key = "inkandecho.librarySort"
+        b.engine.defaults.set("title", forKey: key)
+        _ = try a.repo.list([])
+        let future = CloudSettings(values: ["future": .init(.string("unknown"), at: .now)],
+                                   apple: [key: .init(.string("futureSort"), at: .now)])
+        try a.repo.drive.publish(future, as: "settings_\(a.repo.writer.uuidString).echo")
+        try await b.sync()
+        XCTAssertEqual(b.engine.defaults.string(forKey: key), "title")
+        let ledger = b.repo.ledger.appendingPathComponent("preferences")
+        let before = try CloudFingerprint(ledger)
+        try await b.sync()
+        XCTAssertEqual(try CloudFingerprint(ledger), before)
+        XCTAssertEqual(try b.repo.drive.index(discovered: []).names.count, 1)
+    }
+
+    func testInterruptedSettingsApplyDoesNotRestampAnOldCloudValue() async throws {
+        let a = try device(), b = try device()
+        let size = ReaderSettingsMigration.sizeKey
+        a.engine.defaults.set(24.0, forKey: size)
+        try await a.sync()
+        let names = try b.repo.list([]).settings
+        let empty = LibraryBackupSettingsFile()
+        let (local, first, _) = try b.repo.settings(empty, names: names)
+        try b.repo.save(CloudPreferences(local, observed: empty, pending: first), "preferences")
+        b.engine.defaults.set(24.0, forKey: size)
+        a.engine.defaults.set(27.0, forKey: size)
+        try await a.sync()
+        try await b.sync()
+        XCTAssertEqual(b.engine.defaults.double(forKey: size), 27)
+    }
 }

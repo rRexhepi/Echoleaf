@@ -154,29 +154,39 @@ struct CloudBook: Codable, Equatable, Sendable {
 /// A distinct field per preference. Never export arbitrary defaults, in
 /// particular account consent, migration flags, file paths or playback state.
 struct CloudSettings: Codable, Sendable, Equatable {
-    var values: [String: CloudField<JSONValue>] = [:]
-    var apple: [String: CloudField<JSONValue>] = [:]
+    // nil is a stamped reset. An absent key has never been observed.
+    typealias Fields = [String: CloudField<JSONValue?>]
+    var values: Fields = [:]
+    var apple: Fields = [:]
 
     func merged(_ other: Self) -> Self {
         CloudSettings(values: values.merging(other.values) { $0.merged($1) },
                       apple: apple.merging(other.apple) { $0.merged($1) })
     }
 
-    var file: LibraryBackupSettingsFile {
-        LibraryBackupSettingsFile(values: values.mapValues(\.value),
-                                  platform: [LibraryBackupSettings.family: apple.mapValues(\.value)])
+    func changes(from local: Self) -> Self {
+        Self(values: values.filter { $0.value.value != local.values[$0.key]?.value },
+             apple: apple.filter { $0.value.value != local.apple[$0.key]?.value })
     }
 
-    static func local(_ file: LibraryBackupSettingsFile, previous: Self?, remote: Self, now: Date) -> Self {
-        func fields(_ current: [String: JSONValue], _ prior: [String: CloudField<JSONValue>],
-                    _ incoming: [String: CloudField<JSONValue>]) -> [String: CloudField<JSONValue>] {
+    var file: LibraryBackupSettingsFile {
+        LibraryBackupSettingsFile(values: values.compactMapValues(\.value),
+                                  platform: [LibraryBackupSettings.family: apple.compactMapValues(\.value)])
+    }
+
+    static func local(_ file: LibraryBackupSettingsFile, previous: CloudPreferences?, remote: Self, now: Date) -> Self {
+        func fields(_ current: [String: JSONValue], _ observed: [String: JSONValue],
+                    _ prior: Fields, _ pending: Fields, _ incoming: Fields) -> Fields {
             var result = prior
-            for (key, value) in current {
-                // The first scan can include defaults written at launch by
-                // migrations. Give the existing cloud preferences precedence.
-                if previous == nil, let restored = incoming[key] {
-                    // Retain the actual local observation even if a reader
-                    // keeps the incoming value from being applied this pass.
+            for key in Set(current.keys).union(observed.keys) {
+                let value = current[key]
+                if let applying = pending[key], applying.value == value {
+                    // A crash between the defaults write and local receipt.
+                    result[key] = applying
+                } else if previous != nil, observed[key] == value {
+                    // A normalized or unsupported value may never round-trip.
+                    continue
+                } else if previous == nil, let restored = incoming[key] {
                     result[key] = value == restored.value ? restored :
                         CloudField(value, at: restored.date.addingTimeInterval(-1))
                 } else {
@@ -186,7 +196,24 @@ struct CloudSettings: Codable, Sendable, Equatable {
             }
             return result
         }
-        return Self(values: fields(file.values, previous?.values ?? [:], remote.values),
-                    apple: fields(file.platform[LibraryBackupSettings.family] ?? [:], previous?.apple ?? [:], remote.apple))
+        return Self(values: fields(file.values, previous?.values ?? [:], previous?.record.values ?? [:],
+                                   previous?.pending?.values ?? [:], remote.values),
+                    apple: fields(file.platform[LibraryBackupSettings.family] ?? [:], previous?.apple ?? [:],
+                                  previous?.record.apple ?? [:], previous?.pending?.apple ?? [:], remote.apple))
+    }
+}
+
+/// Pair the winning cloud clocks with what this installation can actually
+/// represent. A pending receipt is durable before the first defaults write.
+struct CloudPreferences: Codable, Equatable, Sendable {
+    let record: CloudSettings
+    let values, apple: [String: JSONValue]
+    let pending: CloudSettings?
+
+    init(_ record: CloudSettings, observed: LibraryBackupSettingsFile, pending: CloudSettings? = nil) {
+        self.record = record
+        self.values = observed.values
+        self.apple = observed.platform[LibraryBackupSettings.family] ?? [:]
+        self.pending = pending
     }
 }

@@ -19,6 +19,12 @@ struct CloudRepository: Sendable {
 
     func save<T: Encodable>(_ value: T, _ name: String) throws {
         try drive.check()
+        try saveLocal(value, name)
+    }
+
+    // Once the local transaction begins, its receipt must survive even if
+    // sync is switched off. Never touch the cloud in this method.
+    func saveLocal<T: Encodable>(_ value: T, _ name: String) throws {
         try JSONEncoder().encode(value).write(to: ledger.appendingPathComponent(name), options: .atomic)
     }
 
@@ -87,19 +93,20 @@ struct CloudRepository: Sendable {
         return true
     }
 
-    func settings(_ file: LibraryBackupSettingsFile, names: Set<String>) throws -> (CloudSettings, Bool) {
+    func settings(_ file: LibraryBackupSettingsFile, names: Set<String>) throws -> (CloudSettings, CloudSettings, Bool) {
         try drive.request(names)
         var remote = CloudSettings()
         for name in names.sorted() {
             let next: CloudSettings = try drive.read(name, merge: { $0.merged($1) }, validate: { _ in true })
             remote = remote.merged(next)
         }
-        let old = try previous("settings", as: CloudSettings.self)
+        let old = try previous("preferences", as: CloudPreferences.self)
         let local = CloudSettings.local(file, previous: old, remote: remote, now: now())
-        if old != local { try save(local, "settings") }
+        let observation = CloudPreferences(local, observed: file)
+        if old != observation { try save(observation, "preferences") }
         let result = local.merged(remote)
         if result != remote { try drive.publish(result, as: "settings_\(writer.uuidString).echo") }
-        return (result, result != remote)
+        return (local, result, result != remote)
     }
 
     struct Change: Sendable {
