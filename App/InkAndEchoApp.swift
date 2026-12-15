@@ -4,6 +4,7 @@ import InkAndEchoCore
 
 @main
 struct InkAndEchoApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     /// One alignment job per app session. Outlives any single `ReaderView`
     /// so backing out of a book mid-alignment doesn't cancel the work or
     /// hide its progress.
@@ -58,6 +59,11 @@ struct InkAndEchoApp: App {
             }
         }
         .modelContainer(Self.container)
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            // Aggregate all windows. A background iPad window must not
+            // suspend a sync that belongs to another foreground window.
+            if phase != .inactive { ICloudSync.shared.setBackgrounded(phase == .background) }
+        }
         #if targetEnvironment(macCatalyst)
         // .contentMinSize caps the Catalyst window at the default size. Sizing
         // by content takes both limits from the root frame instead.

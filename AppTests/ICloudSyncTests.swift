@@ -573,4 +573,22 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: sentinel), Data([5]))
         XCTAssertFalse(FileManager.default.fileExists(atPath: cloud.appendingPathComponent(name).path))
     }
+
+    func testBackgroundBlocksRestartUntilForegroundAndCancelsCoordination() async throws {
+        let device = try device()
+        let entered = expectation(description: "Foreground request")
+        let sync = ICloudSync(defaults: device.engine.defaults, storage: root.appendingPathComponent("Consent"),
+                              identity: { "account" as NSString }, locate: { entered.fulfill(); return nil })
+        sync.setBackgrounded(true)
+        sync.connect(context: device.engine.context, alignment: device.engine.alignment, audio: device.engine.audio)
+        sync.setEnabled(true)
+        sync.syncNow()
+        XCTAssertFalse(sync.isRunning)
+        sync.setBackgrounded(false)
+        await fulfillment(of: [entered], timeout: 3)
+        sync.setEnabled(false)
+        let access = CloudCoordination()
+        access.cancel()
+        XCTAssertThrowsError(try access.begin(NSFileCoordinator())) { XCTAssertTrue($0 is CancellationError) }
+    }
 }

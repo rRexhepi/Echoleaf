@@ -81,11 +81,37 @@ private final class AccessResult<T>: @unchecked Sendable {
     var result: Result<T, Error>?
 }
 
+/// Task cancellation alone cannot interrupt a synchronous wait for a
+/// presenter to relinquish access. Each run coordinates one file at a time.
+final class CloudCoordination: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: NSFileCoordinator?
+    private var cancelled = false
+
+    func begin(_ coordinator: NSFileCoordinator) throws {
+        try lock.withLock {
+            guard !cancelled else { throw CancellationError() }
+            current = coordinator
+        }
+    }
+
+    func end() { lock.withLock { current = nil } }
+
+    func cancel() {
+        let coordinator = lock.withLock {
+            cancelled = true
+            return current
+        }
+        coordinator?.cancel()
+    }
+}
+
 struct CloudDrive: Sendable {
     static let folder = "Echoleaf-v1"
     let root: URL
     let ubiquitous: Bool
     let authorized: @Sendable () -> Bool
+    var coordination = CloudCoordination()
 
     func check() throws {
         try Task.checkCancellation()
@@ -131,6 +157,8 @@ struct CloudDrive: Sendable {
         let result = AccessResult<T>()
         var error: NSError?
         let coordinator = NSFileCoordinator()
+        try coordination.begin(coordinator)
+        defer { coordination.end() }
         if let write {
             coordinator.coordinate(writingItemAt: url, options: write, error: &error) { @Sendable target in
                 result.result = Result { try check(); return try body(target) }

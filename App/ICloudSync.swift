@@ -70,6 +70,9 @@ final class ICloudSync {
     private var work: Task<Void, Never>?
     private var scheduled: Task<Void, Never>?
     private var requested = false
+    private var backgrounded = false
+    private var coordination: CloudCoordination?
+    private var assertion: UIBackgroundTaskIdentifier = .invalid
     private var grantURL: URL { storage.appendingPathComponent("account.json") }
 
     init(defaults: UserDefaults = .standard,
@@ -147,7 +150,7 @@ final class ICloudSync {
         defaults.removeObject(forKey: Self.enabledKey)
         scheduled?.cancel()
         scheduled = nil
-        work?.cancel()
+        cancelWork()
         requested = false
         query?.stop()
         query = nil
@@ -195,7 +198,7 @@ final class ICloudSync {
     /// A short coalescing window for saves and playback checkpoints, plus
     /// periodic reconciliation for metadata events missed during suspension.
     private func changed() {
-        guard isEnabled, !requested else { return }
+        guard isEnabled, !backgrounded, !requested else { return }
         requested = true
         if work == nil { schedule(after: changeDelay) }
     }
@@ -215,25 +218,63 @@ final class ICloudSync {
         }
     }
 
+    func setBackgrounded(_ value: Bool) {
+        backgrounded = value
+        if value {
+            scheduled?.cancel()
+            if assertion == .invalid { cancelWork() }
+        } else {
+            syncNow()
+        }
+    }
+
+    private func cancelWork() {
+        work?.cancel()
+        coordination?.cancel()
+    }
+
+    private func endAssertion() {
+        if assertion != .invalid {
+            UIApplication.shared.endBackgroundTask(assertion)
+            assertion = .invalid
+        }
+    }
+
     func syncNow() {
         guard isEnabled, let grant, let account else { return }
         guard account.current else { disable(.accountChanged); return }
-        guard let engine else { return }
+        guard let engine, !backgrounded else { return }
+        #if !targetEnvironment(macCatalyst)
+        guard UIApplication.shared.applicationState != .background else { return }
+        #endif
         guard work == nil else { requested = true; return }
         scheduled?.cancel()
         requested = false
         isRunning = true
+        let access = CloudCoordination()
+        coordination = access
+        #if !targetEnvironment(macCatalyst)
+        assertion = UIApplication.shared.beginBackgroundTask(withName: "Echoleaf iCloud Sync") { @Sendable [weak self] in
+            Task { @MainActor in
+                guard let self, self.coordination === access else { return }
+                self.cancelWork()
+                self.endAssertion()
+            }
+        }
+        #endif
         work = Task {
             var retry = 60
             defer {
                 work = nil
                 isRunning = false
-                if isEnabled { schedule(after: requested ? changeDelay : retry) }
+                coordination = nil
+                endAssertion()
+                if isEnabled && !backgrounded { schedule(after: requested ? changeDelay : retry) }
             }
             do {
                 guard let container = try await offMain({ [locate] in locate() }) else { throw CloudIssue.unavailable }
                 let drive = CloudDrive(root: container.appendingPathComponent(CloudDrive.folder, isDirectory: true),
-                                       ubiquitous: true, authorized: { account.current })
+                                       ubiquitous: true, authorized: { account.current }, coordination: access)
                 try drive.check()
                 if let query, !query.isStarted { query.start() }
                 if query?.isGathering == true {
@@ -280,6 +321,17 @@ final class ICloudSync {
             result.insert(CloudDrive.Index.name(url.lastPathComponent))
         }
         return result
+    }
+}
+
+/// Protect the reader even when the presenting view disappears first.
+struct CloudReaderPresence: ViewModifier {
+    let bookID: UUID
+    @State private var token = UUID()
+
+    func body(content: Content) -> some View {
+        content.onAppear { ICloudSync.shared.reading(bookID, window: token) }
+            .onDisappear { ICloudSync.shared.reading(nil, window: token) }
     }
 }
 

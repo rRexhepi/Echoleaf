@@ -133,7 +133,6 @@ struct LibraryView: View {
             .onChange(of: scenePhase, initial: true) { _, phase in
                 if phase != .active { audio.checkpointPlayingProgress() }
                 alignment.setSceneActive(phase == .active, modelContext: modelContext)
-                if phase != .inactive { ICloudSync.shared.syncNow() }
             }
     }
 
@@ -370,6 +369,7 @@ struct LibraryView: View {
                 .navigationDestination(item: $selectedBook) { book in
                     if book.isInLibrary {
                         ReaderView(book: book, audio: audio, libraryAudioRequest: $readerAudioRequest, alignment: alignment)
+                            .modifier(CloudReaderPresence(bookID: book.id))
                             .environment(audio)
                             .environment(\.modelContext, modelContext)
                             .id(book.id)
