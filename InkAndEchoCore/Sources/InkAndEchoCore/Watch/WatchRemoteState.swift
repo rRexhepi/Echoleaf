@@ -38,17 +38,26 @@ public struct WatchICloudSyncSetting: Codable, Equatable, Sendable {
 /// The phone owns both the setting and the clock. Accept the latest snapshot
 /// and its predecessor because a command can overtake one in-flight refresh.
 public struct WatchICloudSyncGate: Sendable {
+    // Allow for reply transit, one overlapping refresh and the command itself.
+    static let snapshotLifetime: Duration = .seconds(30)
+    public let connectionID = UUID()
     private var recent: [(setting: WatchICloudSyncSetting, deadline: ContinuousClock.Instant)] = []
 
     public init() {}
 
-    public mutating func snapshot(
+    /// A reply that was suspended across a reconnect cannot mint a new token.
+    public mutating func snapshot(for connection: UUID?, enabled: Bool) -> WatchICloudSyncSetting? {
+        guard connection == connectionID else { return nil }
+        return snapshot(enabled: enabled)
+    }
+
+    mutating func snapshot(
         enabled: Bool, now: ContinuousClock.Instant = .now
     ) -> WatchICloudSyncSetting {
         if recent.last?.setting.isEnabled != enabled { recent.removeAll() }
         if recent.count == 2 { recent.removeFirst() }
         let setting = WatchICloudSyncSetting(isEnabled: enabled, token: UUID())
-        recent.append((setting, now + WatchRequestState.Kind.command.timeout))
+        recent.append((setting, now + Self.snapshotLifetime))
         return setting
     }
 

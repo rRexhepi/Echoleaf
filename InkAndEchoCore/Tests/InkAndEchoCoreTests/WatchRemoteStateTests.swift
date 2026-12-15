@@ -83,17 +83,33 @@ struct WatchRemoteStateTests {
         #expect(!replay && !late)
     }
 
+    @Test func iCloudSyncAllowsReplyTransitAndOverlappingRefreshBeforeCommand() {
+        var gate = WatchICloudSyncGate()
+        let start = ContinuousClock.now
+        let enable = gate.snapshot(enabled: false, now: start).requesting(true)
+        let refresh = WatchRequestState.Kind.refresh.timeout
+        _ = gate.snapshot(enabled: false, now: start + refresh)
+        let arrival = start + refresh + refresh + WatchRequestState.Kind.command.timeout
+        let accepted = gate.accept(enable, current: false, now: arrival)
+        #expect(accepted)
+    }
+
     @Test func iCloudSyncRejectsExpiredDisconnectedAndSupersededChanges() {
         var gate = WatchICloudSyncGate()
         let start = ContinuousClock.now
         let enable = gate.snapshot(enabled: false, now: start).requesting(true)
-        let expired = gate.accept(enable, current: false, now: start + WatchRequestState.Kind.command.timeout)
+        let expired = gate.accept(enable, current: false, now: start + WatchICloudSyncGate.snapshotLifetime)
         #expect(!expired)
 
+        let previousConnection = gate.connectionID
         let pending = gate.snapshot(enabled: false).requesting(true)
         gate = WatchICloudSyncGate()
         let disconnected = gate.accept(pending, current: false)
         #expect(!disconnected)
+        let delayed = gate.snapshot(for: previousConnection, enabled: false)
+        let unreachable = gate.snapshot(for: nil, enabled: false)
+        let fresh = gate.snapshot(for: gate.connectionID, enabled: false)
+        #expect(delayed == nil && unreachable == nil && fresh != nil)
 
         let superseded = gate.snapshot(enabled: false).requesting(true)
         _ = gate.snapshot(enabled: true)
