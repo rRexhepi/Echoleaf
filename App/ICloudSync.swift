@@ -25,11 +25,16 @@ private final class CloudAccount: @unchecked Sendable {
     func cancel() { lock.withLock { cancelled = true } }
 
     func matches(_ data: Data) -> Bool {
-        // Apple's token contract is NSCoding, not necessarily NSSecureCoding.
+        // A class cluster can archive an inline object and decode another
+        // concrete subclass. Restrict decoding to the public coding class.
+        // Older opaque tokens are only guaranteed to support NSCoding.
         guard let decoder = try? NSKeyedUnarchiver(forReadingFrom: data) else { return false }
-        decoder.requiresSecureCoding = false
+        let codingClass: AnyClass = token.classForKeyedArchiver ?? token.classForCoder
+        guard codingClass != NSObject.self else { return false }
+        decoder.requiresSecureCoding = (codingClass as? NSSecureCoding.Type)?.supportsSecureCoding == true
         defer { decoder.finishDecoding() }
-        guard let prior = decoder.decodeObject(of: [type(of: token)], forKey: NSKeyedArchiveRootObjectKey) else {
+        guard let prior = decoder.decodeObject(of: [codingClass], forKey: NSKeyedArchiveRootObjectKey),
+              decoder.error == nil else {
             return false
         }
         return token.isEqual(prior)

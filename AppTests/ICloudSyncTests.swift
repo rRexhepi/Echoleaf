@@ -456,4 +456,39 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertNotNil(book.resolvedAudiobookURL)
         XCTAssertNotNil(device.engine.context.book(withID: book.id))
     }
+
+    func testDataIdentitySurvivesRelaunchAndReusesWriter() throws {
+        let defaults = try device().engine.defaults
+        let storage = root.appendingPathComponent("Consent")
+        let grant = storage.appendingPathComponent("account.json")
+        func launch(_ byte: UInt8) -> ICloudSync {
+            ICloudSync(defaults: defaults, storage: storage, identity: {
+                NSData(data: Data(repeating: byte, count: 20))
+            }, locate: { nil })
+        }
+        launch(0x41).setEnabled(true)
+        let initial = try Data(contentsOf: grant)
+        let relaunched = launch(0x41)
+        XCTAssertTrue(relaunched.isEnabled)
+        relaunched.setEnabled(false)
+        relaunched.setEnabled(true)
+        XCTAssertTrue(relaunched.isEnabled)
+        XCTAssertEqual(try Data(contentsOf: grant), initial)
+        let switched = launch(0x42)
+        XCTAssertFalse(switched.isEnabled)
+        switched.setEnabled(true)
+        XCTAssertNotEqual(try Data(contentsOf: grant), initial)
+    }
+
+    func testStringClusterIdentitySurvivesRelaunch() throws {
+        let defaults = try device().engine.defaults
+        let storage = root.appendingPathComponent("Consent")
+        func launch() -> ICloudSync {
+            ICloudSync(defaults: defaults, storage: storage, identity: {
+                NSString(string: String(repeating: "apple", count: 20))
+            }, locate: { nil })
+        }
+        launch().setEnabled(true)
+        XCTAssertTrue(launch().isEnabled)
+    }
 }
