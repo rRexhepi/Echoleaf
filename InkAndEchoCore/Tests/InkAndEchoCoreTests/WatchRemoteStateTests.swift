@@ -27,6 +27,84 @@ struct WatchRemoteStateTests {
         #expect(playback.progress == 0.4)
     }
 
+    @Test(arguments: [false, true])
+    func iCloudSyncIsAnOptionalLiveSettingForVersionOnePeers(enabled: Bool) throws {
+        struct LegacyRequest: Codable {
+            let command: WatchRemoteCommand?
+            let includeLibrary: Bool
+            let knownArtworkID: UUID?
+            let offline: WatchOfflineRequest?
+        }
+        struct LegacyReply: Codable {
+            let playback: WatchPlayback?
+            let offline: WatchOfflineReply?
+        }
+
+        var gate = WatchICloudSyncGate()
+        let setting = gate.snapshot(enabled: enabled)
+        let reply = WatchRemoteReply(playback: nil, offline: .init(sentenceMode: true), iCloudSync: setting)
+        let replyData = try WatchRemoteProtocol.encode(reply)
+        #expect(try WatchRemoteProtocol.decode(WatchRemoteReply.self, from: replyData) == reply)
+        let legacyReply = try WatchRemoteProtocol.decode(LegacyReply.self, from: replyData)
+        #expect(legacyReply.offline == reply.offline)
+        let oldData = try WatchRemoteProtocol.encode(legacyReply)
+        #expect(try WatchRemoteProtocol.decode(WatchRemoteReply.self, from: oldData).iCloudSync == nil)
+
+        let request = WatchRemoteRequest(command: nil, includeLibrary: false, knownArtworkID: nil,
+                                         offline: .init(), setICloudSync: setting.requesting(!enabled))
+        let data = try WatchRemoteProtocol.encode(request)
+        let decoded = try WatchRemoteProtocol.decode(WatchRemoteRequest.self, from: data)
+        #expect(decoded == request)
+        let change = try #require(decoded.setICloudSync)
+        #expect(change.isEnabled == !enabled)
+        let accepted = gate.accept(change, current: enabled)
+        #expect(accepted)
+
+        // An older phone sees only a poll. That same poll must never write a setting.
+        let poll = try WatchRemoteProtocol.decode(LegacyRequest.self, from: data)
+        #expect(poll.command == nil && poll.offline == request.offline)
+        let pollData = try WatchRemoteProtocol.encode(poll)
+        #expect(try WatchRemoteProtocol.decode(WatchRemoteRequest.self, from: pollData).setICloudSync == nil)
+    }
+
+    @Test func iCloudSyncChangeCanOvertakeAPollButCannotReplayAfterTurningOff() {
+        var gate = WatchICloudSyncGate()
+        let old = gate.snapshot(enabled: false).requesting(true)
+        let enable = gate.snapshot(enabled: false).requesting(true)
+        let overlapping = gate.snapshot(enabled: false).requesting(true)
+        let tooOld = gate.accept(old, current: false)
+        #expect(!tooOld)
+        let accepted = gate.accept(enable, current: false)
+        #expect(accepted)
+        // Even if iPhone disables sync before the next poll, no earlier
+        // request can re-enable it.
+        let replay = gate.accept(enable, current: false)
+        let late = gate.accept(overlapping, current: false)
+        #expect(!replay && !late)
+    }
+
+    @Test func iCloudSyncRejectsExpiredDisconnectedAndSupersededChanges() {
+        var gate = WatchICloudSyncGate()
+        let start = ContinuousClock.now
+        let enable = gate.snapshot(enabled: false, now: start).requesting(true)
+        let expired = gate.accept(enable, current: false, now: start + WatchRequestState.Kind.command.timeout)
+        #expect(!expired)
+
+        let pending = gate.snapshot(enabled: false).requesting(true)
+        gate = WatchICloudSyncGate()
+        let disconnected = gate.accept(pending, current: false)
+        #expect(!disconnected)
+
+        let superseded = gate.snapshot(enabled: false).requesting(true)
+        _ = gate.snapshot(enabled: true)
+        _ = gate.snapshot(enabled: false)
+        let stale = gate.accept(superseded, current: false)
+        #expect(!stale)
+        let concurrent = gate.snapshot(enabled: false).requesting(true)
+        let alreadyOn = gate.accept(concurrent, current: true)
+        #expect(!alreadyOn)
+    }
+
     @Test func versionIsCheckedBeforeDecodingAnUnknownMessage() throws {
         let legacyReply = try PropertyListEncoder().encode(WatchRemoteReply(playback: nil))
         let futureReply = try PropertyListSerialization.data(

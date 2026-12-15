@@ -19,6 +19,7 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
     private let context: ModelContext
     private let listening: PhoneWatchListeningSync
     let transfers: PhoneWatchTransfers
+    private var iCloudSyncGate = WatchICloudSyncGate()
     private var receivingPositions: Set<UUID> = []
     private var replyAcknowledgements: [UUID: WatchListeningAcknowledgement] = [:]
     private var positionBatchOffset = 0
@@ -86,14 +87,19 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         }
     }
 
-    nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
+    nonisolated func sessionDidBecomeInactive(_ session: WCSession) {
+        Task { @MainActor [weak self] in self?.iCloudSyncGate = WatchICloudSyncGate() }
+    }
 
     nonisolated func sessionDidDeactivate(_ session: WCSession) {
         session.activate()
     }
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
-        guard session.isReachable else { return }
+        guard session.isReachable else {
+            Task { @MainActor [weak self] in self?.iCloudSyncGate = WatchICloudSyncGate() }
+            return
+        }
         Task { @MainActor [weak self] in
             self?.transfers.flushPendingRequests()
             self?.flushDurablePositions(force: true)
@@ -149,6 +155,11 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
 
     private func respond(to request: WatchRemoteRequest) async -> WatchRemoteReply {
         var failure: WatchRemoteFailure?
+        if let change = request.setICloudSync,
+           WCSession.default.activationState == .activated, WCSession.default.isReachable,
+           iCloudSyncGate.accept(change, current: ICloudSync.shared.isEnabled) {
+            ICloudSync.shared.setEnabled(change.isEnabled)
+        }
         if let command = request.command {
             switch command {
             case .transport(let bookID, let action):
@@ -166,8 +177,9 @@ final class PhoneWatchConnectivity: NSObject, WCSessionDelegate {
         if let payload = request.offline { offline = await offlineReply(payload) }
         let playback = playbackState()
         let cover = playback.flatMap { $0.artworkID != request.knownArtworkID ? artwork : nil }
+        let sync = iCloudSyncGate.snapshot(enabled: ICloudSync.shared.isEnabled)
         return WatchRemoteReply(playback: playback, artwork: cover, library: library, failure: failure,
-                                offline: offline)
+                                offline: offline, iCloudSync: sync)
     }
 
     func offlineReply(_ request: WatchOfflineRequest) async -> WatchOfflineReply {

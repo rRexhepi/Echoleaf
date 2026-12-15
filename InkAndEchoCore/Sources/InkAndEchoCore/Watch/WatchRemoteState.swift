@@ -24,20 +24,59 @@ public enum WatchRemoteCommand: Codable, Equatable, Sendable {
     case startBook(UUID)
 }
 
+/// Only exchanged in live messages. A Watch can request a specific value
+/// using the token from a recent reply, never a blind toggle.
+public struct WatchICloudSyncSetting: Codable, Equatable, Sendable {
+    public let isEnabled: Bool
+    fileprivate let token: UUID
+
+    public func requesting(_ enabled: Bool) -> Self {
+        Self(isEnabled: enabled, token: token)
+    }
+}
+
+/// The phone owns both the setting and the clock. Accept the latest snapshot
+/// and its predecessor because a command can overtake one in-flight refresh.
+public struct WatchICloudSyncGate: Sendable {
+    private var recent: [(setting: WatchICloudSyncSetting, deadline: ContinuousClock.Instant)] = []
+
+    public init() {}
+
+    public mutating func snapshot(
+        enabled: Bool, now: ContinuousClock.Instant = .now
+    ) -> WatchICloudSyncSetting {
+        if recent.last?.setting.isEnabled != enabled { recent.removeAll() }
+        if recent.count == 2 { recent.removeFirst() }
+        let setting = WatchICloudSyncSetting(isEnabled: enabled, token: UUID())
+        recent.append((setting, now + WatchRequestState.Kind.command.timeout))
+        return setting
+    }
+
+    public mutating func accept(
+        _ change: WatchICloudSyncSetting, current: Bool, now: ContinuousClock.Instant = .now
+    ) -> Bool {
+        guard let issued = recent.first(where: { $0.setting.token == change.token }) else { return false }
+        recent.removeAll()
+        return now < issued.deadline && issued.setting.isEnabled == current && change.isEnabled != current
+    }
+}
+
 public struct WatchRemoteRequest: Codable, Equatable, Sendable {
     public let command: WatchRemoteCommand?
     public let includeLibrary: Bool
     public let knownArtworkID: UUID?
     public let offline: WatchOfflineRequest?
+    public let setICloudSync: WatchICloudSyncSetting?
 
     public init(
         command: WatchRemoteCommand?, includeLibrary: Bool, knownArtworkID: UUID?,
-        offline: WatchOfflineRequest? = nil
+        offline: WatchOfflineRequest? = nil, setICloudSync: WatchICloudSyncSetting? = nil
     ) {
         self.command = command
         self.includeLibrary = includeLibrary
         self.knownArtworkID = knownArtworkID
         self.offline = offline
+        self.setICloudSync = setICloudSync
     }
 }
 
@@ -261,16 +300,18 @@ public struct WatchRemoteReply: Codable, Equatable, Sendable {
     public let library: [WatchBookSummary]?
     public let failure: WatchRemoteFailure?
     public let offline: WatchOfflineReply?
+    public let iCloudSync: WatchICloudSyncSetting?
 
     public init(
         playback: WatchPlayback?, artwork: Data? = nil,
         library: [WatchBookSummary]? = nil, failure: WatchRemoteFailure? = nil,
-        offline: WatchOfflineReply? = nil
+        offline: WatchOfflineReply? = nil, iCloudSync: WatchICloudSyncSetting? = nil
     ) {
         self.playback = playback
         self.artwork = artwork
         self.library = library
         self.failure = failure
         self.offline = offline
+        self.iCloudSync = iCloudSync
     }
 }

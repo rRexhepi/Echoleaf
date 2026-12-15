@@ -16,7 +16,7 @@ struct EcholeafWatchApp: App {
 private let watchAccent = Color(red: 0.79, green: 0.60, blue: 0.42)
 
 private struct WatchRemoteView: View {
-    private enum Page { case nowPlaying, readAlong, library }
+    private enum Page { case nowPlaying, readAlong, library, settings }
 
     let remote: WatchRemoteConnection
     @Environment(\.scenePhase) private var scenePhase
@@ -31,6 +31,7 @@ private struct WatchRemoteView: View {
                 playback: remote.player.playback ?? visiblePhonePlayback, onWatch: remote.player.download != nil
             ).tag(Page.readAlong)
             watchLibrary.tag(Page.library)
+            WatchSettingsPage(remote: remote).tag(Page.settings)
         }
         .tabViewStyle(.page)
         .tint(watchAccent)
@@ -44,7 +45,10 @@ private struct WatchRemoteView: View {
                 try? await Task.sleep(for: .milliseconds(delay))
             }
         }
-        .onChange(of: scenePhase) { if scenePhase != .active { remote.player.checkpoint() } }
+        .onChange(of: scenePhase) {
+            if scenePhase == .active { remote.requireFreshSettings() }
+            else { remote.player.checkpoint() }
+        }
         .sheet(item: $selectedBook) { book in
             phoneBookActions(book)
         }
@@ -69,16 +73,18 @@ private struct WatchRemoteView: View {
     private var alertTitle: String {
         if remote.player.errorMessage != nil { return "Apple Watch Playback" }
         if remote.downloads.errorMessage != nil { return "Watch Downloads" }
+        if remote.iCloudSyncError != nil { return "iCloud Sync on iPhone" }
         return "iPhone Playback"
     }
 
     private var alertMessage: String? {
-        remote.player.errorMessage ?? remote.downloads.errorMessage ?? remote.commandError
+        remote.player.errorMessage ?? remote.downloads.errorMessage ?? remote.iCloudSyncError ?? remote.commandError
     }
 
     private func dismissAlert() {
         remote.player.errorMessage = nil
         remote.downloads.errorMessage = nil
+        remote.iCloudSyncError = nil
         remote.commandError = nil
     }
 
@@ -293,6 +299,56 @@ private struct WatchRemoteView: View {
         case .removed: "Removed"
         case .sourceChanged: "Audiobook changed"
         }
+    }
+}
+
+private struct WatchSettingsPage: View {
+    let remote: WatchRemoteConnection
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var confirmingEnable = false
+
+    var body: some View {
+        List {
+            Section {
+                switch remote.status {
+                case .connecting, .stale:
+                    ProgressView("Checking iPhone…")
+                case .disconnected:
+                    Text("Reconnect your iPhone to check or change iCloud Sync.")
+                case .incompatible:
+                    Text("Update Echoleaf on your iPhone and Apple Watch.")
+                case .connected:
+                    if remote.requestedICloudSync != nil {
+                        ProgressView("Updating iPhone…")
+                    } else if remote.checkingSettings {
+                        ProgressView("Checking iPhone…")
+                    } else if let setting = remote.iCloudSync {
+                        Toggle("iCloud Sync on iPhone", isOn: Binding(
+                            get: { setting.isEnabled },
+                            set: { enabled in
+                                if enabled { confirmingEnable = true }
+                                else { remote.setICloudSync(false) }
+                            }
+                        ))
+                        .disabled(remote.controlsDisabled || scenePhase != .active)
+                    } else {
+                        Text("Update Echoleaf on your iPhone to manage iCloud Sync.")
+                    }
+                }
+            } header: {
+                Text("Settings")
+            } footer: {
+                Text("Your paired iPhone can back up and sync your Echoleaf library with iCloud, including listening progress from this watch.")
+            }
+        }
+        .confirmationDialog("Turn on iCloud Sync on iPhone?", isPresented: $confirmingEnable, titleVisibility: .visible) {
+            Button("Turn On") { remote.setICloudSync(true) }
+        } message: {
+            Text("Your iPhone will back up and sync your Echoleaf library with iCloud.")
+        }
+        .onChange(of: scenePhase) { confirmingEnable = false }
+        .onChange(of: remote.status) { confirmingEnable = false }
+        .onChange(of: remote.iCloudSync?.isEnabled) { confirmingEnable = false }
     }
 }
 

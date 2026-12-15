@@ -31,8 +31,13 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
     private(set) var libraryFailed = false
     var commandError: String?
     private(set) var preparing: [UUID: UUID] = [:]
+    private(set) var iCloudSync: WatchICloudSyncSetting?
+    private(set) var checkingSettings = true
+    private(set) var requestedICloudSync: Bool?
+    var iCloudSyncError: String?
 
     @ObservationIgnored private var timeout: Task<Void, Never>?
+    @ObservationIgnored private var preActivationRequest: UUID?
     @ObservationIgnored private var commandSucceeded: (() -> Void)?
     @ObservationIgnored private var lastLibraryRefresh: ContinuousClock.Instant?
     @ObservationIgnored private var outstandingOffline: WatchOfflineCommand?
@@ -120,6 +125,17 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
         send(command: command, includeLibrary: false, onSuccess: onSuccess)
     }
 
+    func requireFreshSettings() {
+        preActivationRequest = requests.activeID
+        checkingSettings = true
+        iCloudSync = nil
+    }
+
+    func setICloudSync(_ enabled: Bool) {
+        guard !controlsDisabled, let iCloudSync, enabled != iCloudSync.isEnabled else { return }
+        send(command: nil, includeLibrary: false, setICloudSync: iCloudSync.requesting(enabled))
+    }
+
     func sendToWatch(_ book: WatchBookSummary) {
         guard !controlsDisabled, downloads.storageReady, preparing[book.id] == nil else { return }
         let id = UUID()
@@ -143,7 +159,7 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
 
     private func send(
         command: WatchRemoteCommand?, includeLibrary: Bool, offline: WatchOfflineCommand? = nil,
-        onSuccess: (() -> Void)? = nil
+        setICloudSync: WatchICloudSyncSetting? = nil, onSuccess: (() -> Void)? = nil
     ) {
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
@@ -161,18 +177,19 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
 
         let positions = nextPositions()
         let sentAcks = Array(acknowledgements.prefix(24))
-        // A cold position hash should never delay a playback command.
-        let removalReceipt = command == nil && offline == nil ? nextRemovalReceipt() : nil
+        // A cold position hash should never delay a user command.
+        let kind: WatchRequestState.Kind = command == nil && offline == nil && setICloudSync == nil ? .refresh : .command
+        let removalReceipt = kind == .refresh ? nextRemovalReceipt() : nil
         let request = WatchRemoteRequest(
             command: command, includeLibrary: includeLibrary, knownArtworkID: playback?.artworkID,
             offline: WatchOfflineRequest(command: offline, positions: positions, acknowledgements: sentAcks,
-                                         removalReceipt: removalReceipt)
+                                         removalReceipt: removalReceipt),
+            setICloudSync: setICloudSync
         )
         guard let data = try? WatchRemoteProtocol.encode(request) else {
             clearPreparing(for: offline)
             return
         }
-        let kind: WatchRequestState.Kind = command == nil && offline == nil ? .refresh : .command
         let id = UUID()
         guard requests.begin(kind, id: id) else {
             clearPreparing(for: offline)
@@ -183,6 +200,7 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
         timeout?.cancel()
         commandSucceeded = onSuccess
         outstandingOffline = offline
+        requestedICloudSync = setICloudSync?.isEnabled
         if includeLibrary { lastLibraryRefresh = .now }
         timeout = Task { [weak self] in
             try? await Task.sleep(for: kind.timeout)
@@ -218,6 +236,13 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
             receiveOffline(offline, for: id)
         }
         guard let kind = requests.complete(id, result: .received) else { return }
+        if id != preActivationRequest {
+            iCloudSync = reply.iCloudSync
+            checkingSettings = false
+        }
+        if let requestedICloudSync, reply.iCloudSync?.isEnabled != requestedICloudSync {
+            iCloudSyncError = "The iPhone didn’t apply this change. Check the setting and try again."
+        }
         let followUp = commandSucceeded
         let offlineCommand = outstandingOffline
         clearPendingReply()
@@ -249,6 +274,7 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
         timeout = nil
         commandSucceeded = nil
         outstandingOffline = nil
+        requestedICloudSync = nil
         completeBackgroundTasksIfReady()
     }
 
@@ -258,9 +284,9 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
         guard let kind = requests.complete(id, result: .missed(isReachable: reachable)) else { return }
         let offline = outstandingOffline
         clearPreparing(for: offline)
+        if kind == .command { showUnconfirmedCommand(offline) }
         clearPendingReply()
         lastLibraryRefresh = nil
-        if kind == .command { showUnconfirmedCommand(offline) }
     }
 
     private func incompatible(_ id: UUID) {
@@ -274,13 +300,15 @@ final class WatchRemoteConnection: NSObject, WCSessionDelegate {
         let commandUnconfirmed = requests.loseReachability()
         let offline = outstandingOffline
         clearPreparing(for: offline)
+        if commandUnconfirmed { showUnconfirmedCommand(offline) }
         clearPendingReply()
         lastLibraryRefresh = nil
-        if commandUnconfirmed { showUnconfirmedCommand(offline) }
     }
 
     private func showUnconfirmedCommand(_ offline: WatchOfflineCommand?) {
-        if case .send = offline {
+        if requestedICloudSync != nil {
+            iCloudSyncError = "The iPhone didn’t confirm the change. Check iCloud Sync after reconnecting."
+        } else if case .send = offline {
             downloads.errorMessage = "The iPhone didn’t confirm the download. Check its status after reconnecting."
         } else if offline == nil {
             commandError = "The iPhone didn’t confirm this control. Check playback after it refreshes before trying again."
