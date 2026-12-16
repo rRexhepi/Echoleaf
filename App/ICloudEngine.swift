@@ -95,6 +95,7 @@ final class ICloudEngine {
                     try repo.prepare(id, snapshot: snapshot, names: listing.groups[id] ?? [], deferInstall: deferInstall)
                 }
                 if change.published && repo.drive.ubiquitous { report.uploading = true }
+                if let issue = change.issue { try report.record(issue) }
                 if change.deferred { report.deferred = true }
                 if let install = change.install { try await apply(install, snapshot: snapshot, repo: repo) }
             } catch { try report.record(error) }

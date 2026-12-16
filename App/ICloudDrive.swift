@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 enum CloudIssue: LocalizedError {
-    case accountChanged, unavailable, pending, invalid, changed, busy
+    case accountChanged, unavailable, pending, invalid, changed, busy, assetConflict
 
     var errorDescription: String? {
         switch self {
@@ -12,6 +12,7 @@ enum CloudIssue: LocalizedError {
         case .invalid: "A library file is missing, damaged, or from an incompatible version of Echoleaf."
         case .changed: "A book changed during sync. Echoleaf will try again."
         case .busy: "Waiting for the book to close or playback or another library task to finish."
+        case .assetConflict: "An iCloud file has conflicting copies. Echoleaf will check again when the file is available locally."
         }
     }
 }
@@ -366,41 +367,48 @@ struct CloudDrive: Sendable {
 
     /// Stage on the local volume, then move the complete file into the
     /// container. Never move the library's own copy into iCloud.
-    func upload(_ asset: CloudAsset, for id: UUID, from source: URL) throws {
+    func upload(_ asset: CloudAsset, for id: UUID, from source: URL) throws -> CloudIssue? {
         try upload(asset, for: id) { try CloudAsset.stream(from: source, to: $0) }
     }
 
-    func upload(_ asset: CloudAsset, for id: UUID, data: Data) throws {
+    func upload(_ asset: CloudAsset, for id: UUID, data: Data) throws -> CloudIssue? {
         try upload(asset, for: id) { target in
             try data.write(to: target, options: .withoutOverwriting)
             return CloudAsset(data: data)
         }
     }
 
-    private func upload(_ asset: CloudAsset, for id: UUID, stage: (URL) throws -> CloudAsset) throws {
+    private func upload(_ asset: CloudAsset, for id: UUID, stage: (URL) throws -> CloudAsset) throws -> CloudIssue? {
         try check()
         let url = root.appendingPathComponent(Self.name(asset, for: id))
         if exists(url) {
             guard ubiquitous, let state = try? url.resourceValues(forKeys: [
                 .ubiquitousItemHasUnresolvedConflictsKey, .ubiquitousItemDownloadingStatusKey
-            ]), state.ubiquitousItemHasUnresolvedConflicts == true,
-                state.ubiquitousItemDownloadingStatus == .current else { return }
-            try mergeConflicts(url) { target, conflicts in
-                guard !conflicts.isEmpty else { return }
-                guard try Self.regularFileSize(target) == asset.size,
-                      try CloudAsset.stream(from: target) == asset else { throw CloudIssue.invalid }
-                let duplicates = conflicts.filter {
-                    (try? Self.regularFileSize($0.url)) == asset.size && (try? CloudAsset.stream(from: $0.url)) == asset
-                }
-                try retire(duplicates)
-            }
-            return
+            ]), state.ubiquitousItemHasUnresolvedConflicts == true else { return nil }
+            return try resolveConflict(asset, at: url, status: state.ubiquitousItemDownloadingStatus)
         }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temp) }
         guard try stage(temp) == asset else { throw CloudIssue.changed }
         try coordinate(url, write: []) { target in
             if !exists(target) { try FileManager.default.moveItem(at: temp, to: target) }
+        }
+        return nil
+    }
+
+    func resolveConflict(_ asset: CloudAsset, at url: URL, status: URLUbiquitousItemDownloadingStatus?) throws -> CloudIssue? {
+        // Do not fetch a whole evicted audiobook for housekeeping. Keep
+        // publishing progress and report the conflict until we can verify it.
+        guard status == .current else { return .assetConflict }
+        return try mergeConflicts(url) { target, conflicts in
+            guard !conflicts.isEmpty else { return nil }
+            guard try Self.regularFileSize(target) == asset.size,
+                  try CloudAsset.stream(from: target) == asset else { throw CloudIssue.invalid }
+            let duplicates = conflicts.filter {
+                (try? Self.regularFileSize($0.url)) == asset.size && (try? CloudAsset.stream(from: $0.url)) == asset
+            }
+            try retire(duplicates)
+            return duplicates.count == conflicts.count ? nil : .invalid
         }
     }
 

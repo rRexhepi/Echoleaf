@@ -815,4 +815,18 @@ final class ICloudSyncTests: XCTestCase {
         try Data([8]).write(to: missing)
         try drive.materialize([Version(url: missing)])
     }
+
+    func testConflictWithEvictedPrimaryIsReportedWithoutDownloading() throws {
+        let drive = CloudDrive(root: root, ubiquitous: true, authorized: { true })
+        let asset = CloudAsset(data: Data([1]))
+        let url = root.appendingPathComponent("evicted.asset")
+        for status in [URLUbiquitousItemDownloadingStatus.notDownloaded, .downloaded, nil] {
+            let issue = try XCTUnwrap(drive.resolveConflict(asset, at: url, status: status))
+            XCTAssertEqual(issue, .assetConflict)
+            var report = ICloudEngine.Report()
+            try report.record(issue)
+            XCTAssertEqual(report.error, issue.localizedDescription)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        }
+    }
 }

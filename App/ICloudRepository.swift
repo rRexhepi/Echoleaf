@@ -112,6 +112,7 @@ struct CloudRepository: Sendable {
     struct Change: Sendable {
         var published = false
         var deferred = false
+        var issue: CloudIssue?
         var install: CloudInstall?
     }
 
@@ -137,7 +138,7 @@ struct CloudRepository: Sendable {
             // A local checkpoint is useful even when an open reader prevents
             // installing the incoming edits. Publish only what we have here.
             if result != remote || book == result {
-                try ensureAssets(book, snapshot: snapshot, stats: local.stats)
+                change.issue = try ensureAssets(book, snapshot: snapshot, stats: local.stats)
                 if result != remote {
                     try drive.publish(book, as: "\(key)_\(writer.uuidString).echo")
                     change.published = true
@@ -155,14 +156,16 @@ struct CloudRepository: Sendable {
     }
 
     private func ensureAssets(_ record: CloudBook, snapshot: CloudSnapshot,
-                              stats: [String: CloudFingerprint]) throws {
+                              stats: [String: CloudFingerprint]) throws -> CloudIssue? {
+        var issue: CloudIssue?
         for (name, source) in snapshot.sources where stats[name] != nil {
             guard let asset = record.media.value.files[name] else { throw CloudIssue.changed }
-            try drive.upload(asset, for: record.id, from: source)
+            issue = try drive.upload(asset, for: record.id, from: source) ?? issue
         }
         if let asset = record.info.value.cover, let data = snapshot.cover {
-            try drive.upload(asset, for: record.id, data: data)
+            issue = try drive.upload(asset, for: record.id, data: data) ?? issue
         }
+        return issue
     }
 
     private func stage(_ record: CloudBook, local: CloudObservation?, snapshot: CloudSnapshot?) throws -> CloudInstall {
