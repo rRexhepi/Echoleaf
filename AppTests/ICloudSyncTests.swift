@@ -829,4 +829,54 @@ final class ICloudSyncTests: XCTestCase {
             XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         }
     }
+
+    func testInterruptedAppearancePinIsNotANewThemeEdit() async throws {
+        let a = try device(), untouched = try device(), edited = try device()
+        a.engine.defaults.set("dark", forKey: AppAppearancePreference.storageKey)
+        try await a.sync()
+        for b in [untouched, edited] {
+            let defaults = b.engine.defaults
+            let initial = LibraryBackupSettingsFile()
+            let (local, incoming, _) = try b.repo.settings(initial, names: b.repo.list([]).settings)
+            let file = incoming.changes(from: local).file
+            let pin = LibraryBackupSettings.themePin(for: file, in: defaults)
+            XCTAssertEqual(pin, "paper")
+            try b.repo.save(CloudPreferences(local, observed: initial, pending: incoming, themePin: pin), "preferences")
+            LibraryBackupSettings.apply(file, to: defaults, canApplyCustomColors: { _ in false })
+            XCTAssertEqual(defaults.string(forKey: ReaderSettingsMigration.themeKey), "paper")
+        }
+        a.engine.defaults.set("sepia", forKey: ReaderSettingsMigration.themeKey)
+        try await a.sync()
+        edited.engine.defaults.set("sage", forKey: ReaderSettingsMigration.themeKey)
+        try await untouched.sync()
+        try await edited.sync()
+        XCTAssertEqual(untouched.engine.defaults.string(forKey: ReaderSettingsMigration.themeKey), "sepia")
+        XCTAssertEqual(edited.engine.defaults.string(forKey: ReaderSettingsMigration.themeKey), "sage")
+    }
+
+    func testInterruptedResetRecognizesLaunchMigrationWithoutRestamping() async throws {
+        let a = try device(), b = try device()
+        let defaults = b.engine.defaults
+        let theme = ReaderSettingsMigration.themeKey, size = ReaderSettingsMigration.sizeKey
+        a.engine.defaults.set("black", forKey: theme)
+        a.engine.defaults.set(24.0, forKey: size)
+        try await a.sync()
+        try await b.sync()
+        a.engine.defaults.removeObject(forKey: theme)
+        a.engine.defaults.removeObject(forKey: size)
+        try await a.sync()
+        let initial = LibraryBackupSettings.export(from: defaults, canApplyCustomColors: { _ in false })
+        let (local, incoming, _) = try b.repo.settings(initial, names: b.repo.list([]).settings)
+        try b.repo.save(CloudPreferences(local, observed: initial, pending: incoming), "preferences")
+        LibraryBackupSettings.resetSynced(["reader.theme", "reader.size"], apple: [], in: defaults)
+        defaults.set(3, forKey: ReaderSettingsMigration.legacySizeStepKey)
+        b.engine.launchSettings = ReaderPreferences.migrate(in: defaults)
+        XCTAssertEqual(b.engine.launchSettings, ["reader.theme": .string("system"), "reader.size": .number(17)])
+        a.engine.defaults.set("sepia", forKey: theme)
+        a.engine.defaults.set(29.0, forKey: size)
+        try await a.sync()
+        try await b.sync()
+        XCTAssertEqual(defaults.string(forKey: theme), "sepia")
+        XCTAssertEqual(defaults.double(forKey: size), 29)
+    }
 }

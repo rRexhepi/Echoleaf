@@ -93,7 +93,8 @@ struct CloudRepository: Sendable {
         return true
     }
 
-    func settings(_ file: LibraryBackupSettingsFile, names: Set<String>) throws -> (CloudSettings, CloudSettings, Bool) {
+    func settings(_ file: LibraryBackupSettingsFile, names: Set<String>,
+                  seeded: [String: JSONValue] = [:]) throws -> (CloudSettings, CloudSettings, Bool) {
         try drive.request(names)
         var remote = CloudSettings()
         for name in names.sorted() {
@@ -101,7 +102,7 @@ struct CloudRepository: Sendable {
             remote = remote.merged(next)
         }
         let old = try previous("preferences", as: CloudPreferences.self)
-        let local = CloudSettings.local(file, previous: old, remote: remote, now: now())
+        let local = CloudSettings.local(file, previous: old, remote: remote, now: now(), seeded: seeded)
         let observation = CloudPreferences(local, observed: file)
         if old != observation { try save(observation, "preferences") }
         let result = local.merged(remote)

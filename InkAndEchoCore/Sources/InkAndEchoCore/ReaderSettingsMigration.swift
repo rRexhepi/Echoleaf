@@ -29,6 +29,10 @@ public enum ReaderSettingsMigration {
     /// text size alone.
     public static func migrateTheme(in defaults: UserDefaults) {
         guard defaults.object(forKey: themeKey) == nil else { return }
+        defaults.set(derivedTheme(in: defaults), forKey: themeKey)
+    }
+
+    static func derivedTheme(in defaults: UserDefaults) -> String {
         let theme: String
         switch defaults.string(forKey: legacyThemeKey) {
         case "light": theme = "paper"
@@ -40,6 +44,6 @@ public enum ReaderSettingsMigration {
                 || defaults.object(forKey: paginatedKey) != nil
             theme = existingInstall ? "system" : "paper"
         }
-        defaults.set(theme, forKey: themeKey)
+        return theme
     }
 }

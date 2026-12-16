@@ -11,6 +11,7 @@ final class ICloudEngine {
     let defaults: UserDefaults
     let alignment: AlignmentCoordinator
     let audio: AudioCoordinator
+    var launchSettings: [String: JSONValue]
     var readers: [UUID: UUID] = [:]
     var audioChanged: (UUID) -> Void = { _ in }
 
@@ -21,6 +22,7 @@ final class ICloudEngine {
         self.defaults = defaults
         self.alignment = alignment
         self.audio = audio
+        self.launchSettings = defaults === UserDefaults.standard ? ReaderPreferences.migration : [:]
     }
 
     private func removalKey(_ writer: UUID) -> String { "inkandecho.iCloud.removed." + writer.uuidString }
@@ -159,7 +161,9 @@ final class ICloudEngine {
 
     private func syncSettings(_ repo: CloudRepository, names: Set<String>) async throws -> Bool {
         let initial = preferences
-        let (local, settings, sent) = try await offMain { try repo.settings(initial, names: names) }
+        let seeded = launchSettings
+        let (local, settings, sent) = try await offMain { try repo.settings(initial, names: names, seeded: seeded) }
+        launchSettings = [:]
         try repo.drive.check()
         guard local != settings else { return sent }
         let changes = settings.changes(from: local)
@@ -168,8 +172,9 @@ final class ICloudEngine {
             guard !LibraryBackupActivity.shared.hasWork, readers.isEmpty, audio.engine.state != .playing else {
                 throw CloudIssue.busy
             }
-            try repo.save(CloudPreferences(local, observed: initial, pending: settings), "preferences")
             let file = changes.file
+            let pin = LibraryBackupSettings.themePin(for: file, in: defaults)
+            try repo.save(CloudPreferences(local, observed: initial, pending: settings, themePin: pin), "preferences")
             if !file.values.isEmpty || file.platform.values.contains(where: { !$0.isEmpty }) {
                 LibraryBackupSettings.apply(file, to: defaults, canApplyCustomColors: LibraryBackupService.canApplyCustomColors)
             }

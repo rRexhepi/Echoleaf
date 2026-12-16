@@ -114,7 +114,23 @@ enum ReaderTwoPages: String, CaseIterable {
 struct ReaderPreferences: DynamicProperty {
     static let sizeRange = ReaderSettingsMigration.sizeRange
     static let lineSpacingOptions: [Double] = [1.2, 1.5, 1.7, 2.0]
-    private static let migration: Void = ReaderSettingsMigration.migrate(in: .standard)
+    static let migration = migrate(in: .standard)
+
+    // A launch after an interrupted restore can seed a removed key again.
+    // Report only values this migration actually wrote, never user choices.
+    static func migrate(in defaults: UserDefaults) -> [String: JSONValue] {
+        let theme = defaults.object(forKey: ReaderSettingsMigration.themeKey) == nil
+        let size = defaults.object(forKey: ReaderSettingsMigration.sizeKey) == nil
+        ReaderSettingsMigration.migrate(in: defaults)
+        var seeded: [String: JSONValue] = [:]
+        if theme, let value = defaults.string(forKey: ReaderSettingsMigration.themeKey) {
+            seeded["reader.theme"] = .string(value)
+        }
+        if size, let value = defaults.object(forKey: ReaderSettingsMigration.sizeKey) as? Double {
+            seeded["reader.size"] = .number(value)
+        }
+        return seeded
+    }
 
     @AppStorage(ReaderSettingsMigration.themeKey) var theme: ReaderTheme = .paper
     @AppStorage(ReaderCustomTheme.storageKey) private var storedCustomColors = ""

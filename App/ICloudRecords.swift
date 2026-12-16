@@ -174,15 +174,22 @@ struct CloudSettings: Codable, Sendable, Equatable {
                                   platform: [LibraryBackupSettings.family: apple.compactMapValues(\.value)])
     }
 
-    static func local(_ file: LibraryBackupSettingsFile, previous: CloudPreferences?, remote: Self, now: Date) -> Self {
+    static func local(_ file: LibraryBackupSettingsFile, previous: CloudPreferences?, remote: Self, now: Date,
+                      seeded: [String: JSONValue] = [:]) -> Self {
         func fields(_ current: [String: JSONValue], _ observed: [String: JSONValue],
-                    _ prior: Fields, _ pending: Fields, _ incoming: Fields) -> Fields {
+                    _ prior: Fields, _ pending: Fields, _ incoming: Fields,
+                    derived: [String: JSONValue] = [:]) -> Fields {
             var result = prior
             for key in Set(current.keys).union(observed.keys) {
                 let value = current[key]
-                if let applying = pending[key], applying.value == value {
+                if let applying = pending[key], applying.value == value ||
+                    (applying.value == nil && derived[key] == value) {
                     // A crash between the defaults write and local receipt.
                     result[key] = applying
+                } else if previous != nil, observed[key] == nil || previous?.pending != nil,
+                          let generated = derived[key], generated == value {
+                    // Pinning the theme or migrating on launch is not an edit.
+                    continue
                 } else if previous != nil, observed[key] == value {
                     // A normalized or unsupported value may never round-trip.
                     continue
@@ -196,8 +203,12 @@ struct CloudSettings: Codable, Sendable, Equatable {
             }
             return result
         }
+        var derived = seeded
+        if let pin = previous?.themePin, file.values["reader.theme"] == .string(pin) {
+            derived["reader.theme"] = .string(pin)
+        }
         return Self(values: fields(file.values, previous?.values ?? [:], previous?.record.values ?? [:],
-                                   previous?.pending?.values ?? [:], remote.values),
+                                   previous?.pending?.values ?? [:], remote.values, derived: derived),
                     apple: fields(file.platform[LibraryBackupSettings.family] ?? [:], previous?.apple ?? [:],
                                   previous?.record.apple ?? [:], previous?.pending?.apple ?? [:], remote.apple))
     }
@@ -209,11 +220,14 @@ struct CloudPreferences: Codable, Equatable, Sendable {
     let record: CloudSettings
     let values, apple: [String: JSONValue]
     let pending: CloudSettings?
+    let themePin: String?
 
-    init(_ record: CloudSettings, observed: LibraryBackupSettingsFile, pending: CloudSettings? = nil) {
+    init(_ record: CloudSettings, observed: LibraryBackupSettingsFile, pending: CloudSettings? = nil,
+         themePin: String? = nil) {
         self.record = record
         self.values = observed.values
         self.apple = observed.platform[LibraryBackupSettings.family] ?? [:]
         self.pending = pending
+        self.themePin = themePin
     }
 }
