@@ -344,6 +344,8 @@ struct LibraryBackupSections: View {
                     Label("Restore from Backup…", systemImage: "square.and.arrow.down")
                 }
                 .accessibilityIdentifier("backup.restore")
+            } header: {
+                Text("Manual backups")
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(lastBackupLine)
