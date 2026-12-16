@@ -106,6 +106,15 @@ final class CloudCoordination: @unchecked Sendable {
     }
 }
 
+protocol CloudVersion {
+    var url: URL { get }
+    var hasLocalContents: Bool { get }
+    var isConflict: Bool { get }
+    var isResolved: Bool { get }
+}
+
+extension NSFileVersion: CloudVersion {}
+
 struct CloudDrive: Sendable {
     static let folder = "Echoleaf-v1"
     let root: URL
@@ -185,7 +194,28 @@ struct CloudDrive: Sendable {
             (error.domain == NSPOSIXErrorDomain && error.code == ENOENT)
     }
 
-    func request(_ names: Set<String>, start: (URL) throws -> Void = {
+    struct Download {
+        let pending: Bool
+        let error: Error?
+
+        static func state(_ item: URL) -> Download {
+            // A URL may cache the failure that prompted a retry.
+            var url = item
+            url.removeAllCachedResourceValues()
+            let values = try? url.resourceValues(forKeys: [
+                .ubiquitousItemDownloadingStatusKey, .ubiquitousItemDownloadingErrorKey,
+                .ubiquitousItemIsDownloadingKey
+            ])
+            let missing = !FileManager.default.fileExists(atPath: url.path)
+            let stale = values?.ubiquitousItemDownloadingStatus == .downloaded ||
+                values?.ubiquitousItemDownloadingStatus == .notDownloaded
+            let active = values?.ubiquitousItemIsDownloading == true
+            return Download(pending: missing || stale || active,
+                            error: active ? nil : values?.ubiquitousItemDownloadingError)
+        }
+    }
+
+    func request(_ names: Set<String>, state: (URL) -> Download = Download.state, start: (URL) throws -> Void = {
         try FileManager.default.startDownloadingUbiquitousItem(at: $0)
     }) throws {
         try check()
@@ -194,18 +224,16 @@ struct CloudDrive: Sendable {
         for name in names.sorted() {
             let url = root.appendingPathComponent(name)
             if ubiquitous {
-                let values = try? url.resourceValues(forKeys: [
-                    .ubiquitousItemDownloadingStatusKey, .ubiquitousItemDownloadingErrorKey
-                ])
-                if values?.ubiquitousItemDownloadingStatus == .notDownloaded ||
-                    values?.ubiquitousItemDownloadingStatus == .downloaded ||
-                    values?.ubiquitousItemDownloadingError != nil ||
-                    !FileManager.default.fileExists(atPath: url.path) {
+                let prior = state(url)
+                if prior.pending || prior.error != nil {
                     try check()
-                    // The resource error predates the new request. Report a
-                    // fresh error only after starting every other download.
-                    do { try start(url) }
-                    catch { if failure == nil && !Self.missing(error) { failure = error } }
+                    // Enqueueing can succeed while the provider continues
+                    // reporting an error. Do not rethrow the stale snapshot.
+                    do {
+                        try start(url)
+                        if prior.error != nil, let error = state(url).error,
+                           failure == nil && !Self.missing(error) { failure = error }
+                    } catch { if failure == nil && !Self.missing(error) { failure = error } }
                     pending = true
                 }
             } else if !FileManager.default.fileExists(atPath: url.path) {
@@ -215,6 +243,35 @@ struct CloudDrive: Sendable {
         try check()
         if let failure { throw failure }
         if pending { throw CloudIssue.pending }
+    }
+
+    /// A nonlocal conflict is downloaded by coordinating a read of the
+    /// version *before* acquiring the target's merge write. No history scan.
+    func materialize(_ versions: [any CloudVersion]) throws {
+        var pending = false
+        for version in versions where version.isConflict && !version.isResolved && !version.hasLocalContents {
+            try check()
+            do {
+                try coordinate(version.url) { source in
+                    _ = try Self.regularFileSize(source)
+                    let handle = try FileHandle(forReadingFrom: source)
+                    defer { try? handle.close() }
+                    _ = try handle.read(upToCount: 1)
+                }
+            } catch where Self.missing(error) { pending = true }
+        }
+        if pending { throw CloudIssue.pending }
+    }
+
+    /// Re-query while holding the write. A download may still be pending,
+    /// or another nonlocal conflict may have appeared since the read.
+    private func mergeConflicts<T>(_ url: URL, _ merge: @Sendable (URL, [NSFileVersion]) throws -> T) throws -> T {
+        try materialize(NSFileVersion.unresolvedConflictVersionsOfItem(at: url) ?? [])
+        return try coordinate(url, write: .forMerging) { target in
+            let conflicts = NSFileVersion.unresolvedConflictVersionsOfItem(at: target) ?? []
+            guard conflicts.allSatisfy(\.hasLocalContents) else { throw CloudIssue.pending }
+            return try merge(target, conflicts)
+        }
     }
 
     /// Only remove the exact versions folded into the committed value. A
@@ -273,8 +330,7 @@ struct CloudDrive: Sendable {
             .ubiquitousItemHasUnresolvedConflicts == true else {
             return try coordinate(url, decode)
         }
-        return try coordinate(url, write: .forMerging) { target in
-            let conflicts = (NSFileVersion.unresolvedConflictVersionsOfItem(at: target) ?? []).filter(\.hasLocalContents)
+        return try mergeConflicts(url) { target, conflicts in
             let (result, used) = try fold(target, conflicts: conflicts.map(\.url), decode: decode, merge: merge)
             guard !used.isEmpty else { return result }
             let data = try JSONEncoder().encode(result)
@@ -329,11 +385,13 @@ struct CloudDrive: Sendable {
                 .ubiquitousItemHasUnresolvedConflictsKey, .ubiquitousItemDownloadingStatusKey
             ]), state.ubiquitousItemHasUnresolvedConflicts == true,
                 state.ubiquitousItemDownloadingStatus == .current else { return }
-            try coordinate(url, write: .forMerging) { target in
-                let conflicts = (NSFileVersion.unresolvedConflictVersionsOfItem(at: target) ?? []).filter(\.hasLocalContents)
+            try mergeConflicts(url) { target, conflicts in
                 guard !conflicts.isEmpty else { return }
-                guard try CloudAsset.stream(from: target) == asset else { throw CloudIssue.invalid }
-                let duplicates = conflicts.filter { (try? CloudAsset.stream(from: $0.url)) == asset }
+                guard try Self.regularFileSize(target) == asset.size,
+                      try CloudAsset.stream(from: target) == asset else { throw CloudIssue.invalid }
+                let duplicates = conflicts.filter {
+                    (try? Self.regularFileSize($0.url)) == asset.size && (try? CloudAsset.stream(from: $0.url)) == asset
+                }
                 try retire(duplicates)
             }
             return

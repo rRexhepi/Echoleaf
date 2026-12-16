@@ -549,10 +549,10 @@ final class ICloudSyncTests: XCTestCase {
     func testDownloadsAreAllRequestedAndMissingDeletesAreIdempotent() throws {
         let drive = CloudDrive(root: root, ubiquitous: true, authorized: { true })
         var requested: [String] = []
-        XCTAssertThrowsError(try drive.request(["first", "last"]) {
+        XCTAssertThrowsError(try drive.request(["first", "last"], start: {
             requested.append($0.lastPathComponent)
             if requested.count == 1 { throw CocoaError(.fileReadNoPermission) }
-        }) { XCTAssertEqual(($0 as? CocoaError)?.code, .fileReadNoPermission) }
+        })) { XCTAssertEqual(($0 as? CocoaError)?.code, .fileReadNoPermission) }
         XCTAssertEqual(requested, ["first", "last"])
         let local = CloudDrive(root: root, ubiquitous: false, authorized: { true })
         try Data().write(to: root.appendingPathComponent(".retired.asset.icloud"))
@@ -769,5 +769,50 @@ final class ICloudSyncTests: XCTestCase {
                                                    withDestinationURL: external)
         XCTAssertThrowsError(try drive.download(asset, for: id, to: root.appendingPathComponent("copy")))
         XCTAssertThrowsError(try drive.read(name, merge: { (a: UUID, _) in a }, validate: { $0 == id }))
+    }
+
+    func testRetrySurfacesPersistentErrorsWithoutSkippingOtherDownloads() throws {
+        let drive = CloudDrive(root: root, ubiquitous: true, authorized: { true })
+        var attempted: [String] = []
+        var reads = 0
+        let failure = CocoaError(.fileReadNoPermission)
+        for persists in [false, true] {
+            attempted = []
+            reads = 0
+            XCTAssertThrowsError(try drive.request(["a", "b"], state: { url in
+                if url.lastPathComponent == "a" {
+                    reads += 1
+                    return .init(pending: true, error: persists || reads == 1 ? failure : nil)
+                }
+                return .init(pending: true, error: nil)
+            }, start: { attempted.append($0.lastPathComponent) })) { error in
+                if persists { XCTAssertEqual((error as? CocoaError)?.code, .fileReadNoPermission) }
+                else { XCTAssertEqual(error as? CloudIssue, .pending) }
+            }
+            XCTAssertEqual(attempted, ["a", "b"])
+            XCTAssertEqual(reads, 2)
+        }
+    }
+
+    func testMaterializationReadsOnlyOutstandingNonlocalConflicts() throws {
+        struct Version: CloudVersion {
+            let url: URL
+            var hasLocalContents = false
+            var isConflict = true
+            var isResolved = false
+        }
+        let drive = CloudDrive(root: root, ubiquitous: true, authorized: { true })
+        let missing = root.appendingPathComponent("not-a-download")
+        let conflict = root.appendingPathComponent("version")
+        try Data([7]).write(to: conflict)
+        try drive.materialize([Version(url: missing, isConflict: false),
+                               Version(url: missing, isResolved: true),
+                               Version(url: missing, hasLocalContents: true),
+                               Version(url: conflict)])
+        XCTAssertThrowsError(try drive.materialize([Version(url: missing)])) {
+            XCTAssertEqual($0 as? CloudIssue, .pending)
+        }
+        try Data([8]).write(to: missing)
+        try drive.materialize([Version(url: missing)])
     }
 }
