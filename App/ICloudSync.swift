@@ -1,0 +1,310 @@
+import Foundation
+import SwiftData
+import SwiftUI
+
+/// FileManager's identity is an opaque, copyable NSCoding token. Archive
+/// locally and compare with isEqual, never a hash or a description. The
+/// token is immutable and is only messaged for equality across threads.
+private final class CloudAccount: @unchecked Sendable {
+    typealias Identity = @Sendable () -> NSObject?
+    let token: NSObject
+    let identity: Identity
+    private let lock = NSLock()
+    private var cancelled = false
+
+    init(token: NSObject, identity: @escaping Identity) {
+        self.token = token
+        self.identity = identity
+    }
+
+    var current: Bool {
+        guard !lock.withLock({ cancelled }), let now = identity() else { return false }
+        return token.isEqual(now)
+    }
+
+    func cancel() { lock.withLock { cancelled = true } }
+
+    func matches(_ data: Data) -> Bool {
+        // Apple's token contract is NSCoding, not necessarily NSSecureCoding.
+        guard let decoder = try? NSKeyedUnarchiver(forReadingFrom: data) else { return false }
+        decoder.requiresSecureCoding = false
+        defer { decoder.finishDecoding() }
+        guard let prior = decoder.decodeObject(of: [type(of: token)], forKey: NSKeyedArchiveRootObjectKey) else {
+            return false
+        }
+        return token.isEqual(prior)
+    }
+}
+
+@MainActor
+@Observable
+final class ICloudSync {
+    static let shared = ICloudSync()
+    private static let enabledKey = "inkandecho.iCloud.enabled"
+
+    private(set) var isEnabled = false
+    private(set) var isRunning = false
+    private(set) var message: String?
+    private(set) var lastCheck: Date?
+    var audioChanged: (UUID) -> Void = { _ in }
+
+    private struct Grant: Codable {
+        let writer: UUID
+        let token: Data
+    }
+
+    private let defaults: UserDefaults
+    private let storage: URL
+    private let identity: @Sendable () -> NSObject?
+    private let locate: @Sendable () -> URL?
+    private var grant: Grant?
+    private var account: CloudAccount?
+    private var engine: ICloudEngine?
+    private var query: NSMetadataQuery?
+    private var observers: [NSObjectProtocol] = []
+    private var work: Task<Void, Never>?
+    private var scheduled: Task<Void, Never>?
+    private var requested = false
+    private var grantURL: URL { storage.appendingPathComponent("account.json") }
+
+    init(defaults: UserDefaults = .standard,
+         storage: URL = URL.applicationSupportDirectory.appendingPathComponent("InkAndEcho/Drive", isDirectory: true),
+         identity: @escaping @Sendable () -> NSObject? = { FileManager.default.ubiquityIdentityToken as? NSObject },
+         locate: @escaping @Sendable () -> URL? = {
+             FileManager.default.url(forUbiquityContainerIdentifier: "iCloud.com.rexhep.InkAndEcho")
+         }) {
+        self.defaults = defaults
+        self.storage = storage
+        self.identity = identity
+        self.locate = locate
+        grant = (try? Data(contentsOf: grantURL)).flatMap { try? JSONDecoder().decode(Grant.self, from: $0) }
+        guard defaults.bool(forKey: Self.enabledKey) else { return }
+        if let grant, let token = identity() {
+            let account = CloudAccount(token: token, identity: identity)
+            if account.matches(grant.token) {
+                self.account = account
+                isEnabled = true
+                return
+            }
+        }
+        disable(.accountChanged)
+    }
+
+    func connect(context: ModelContext, alignment: AlignmentCoordinator, audio: AudioCoordinator) {
+        guard engine == nil else { return }
+        let engine = ICloudEngine(context: context, books: storage.deletingLastPathComponent().appendingPathComponent("Books"),
+                                  defaults: defaults, alignment: alignment, audio: audio)
+        engine.audioChanged = { [weak self] id in self?.audioChanged(id) }
+        self.engine = engine
+        start()
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        guard enabled else {
+            disable(nil)
+            return
+        }
+        if isEnabled {
+            syncNow()
+            return
+        }
+        guard let token = identity() else {
+            message = CloudIssue.unavailable.localizedDescription
+            return
+        }
+        do {
+            let account = CloudAccount(token: token, identity: identity)
+            // Never restore consent or a writer ID onto a second device
+            // through an OS-level backup.
+            var root = storage
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try root.setResourceValues(values)
+            if grant.map({ account.matches($0.token) }) != true {
+                let data = try NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: false)
+                let new = Grant(writer: UUID(), token: data)
+                try JSONEncoder().encode(new).write(to: grantURL, options: .atomic)
+                grant = new
+            }
+            guard account.current else { throw CloudIssue.accountChanged }
+            self.account = account
+            defaults.set(true, forKey: Self.enabledKey)
+            isEnabled = true
+            message = nil
+            start()
+        } catch { message = error.localizedDescription }
+    }
+
+    private func disable(_ reason: CloudIssue?) {
+        account?.cancel()
+        isEnabled = false
+        defaults.removeObject(forKey: Self.enabledKey)
+        scheduled?.cancel()
+        scheduled = nil
+        work?.cancel()
+        requested = false
+        query?.stop()
+        query = nil
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = []
+        account = nil
+        message = reason?.localizedDescription
+        lastCheck = nil
+    }
+
+    private func start() {
+        guard isEnabled, engine != nil else { return }
+        guard account?.current == true else { disable(.accountChanged); return }
+        let query = NSMetadataQuery()
+        query.searchScopes = [NSMetadataQueryUbiquitousDataScope]
+        query.predicate = NSPredicate(format: "%K ENDSWITH '.echo' OR %K ENDSWITH '.gone'",
+                                      NSMetadataItemFSNameKey, NSMetadataItemFSNameKey)
+        self.query = query
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: .NSUbiquityIdentityDidChange, object: nil, queue: nil) {
+            @Sendable [weak self] _ in
+            Task { @MainActor in self?.syncNow() }
+        })
+        for name in [ModelContext.didSave, UserDefaults.didChangeNotification,
+                     .NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: nil) { @Sendable [weak self] _ in
+                Task { @MainActor in self?.changed() }
+            })
+        }
+        syncNow()
+    }
+
+    func reading(_ id: UUID?, window: UUID) {
+        engine?.readers[window] = id
+        if id == nil { changed() }
+    }
+
+    func removed(_ id: UUID) {
+        guard isEnabled, let grant else { return }
+        guard account?.current == true else { disable(.accountChanged); return }
+        engine?.removed(id, writer: grant.writer)
+        syncNow()
+    }
+
+    /// A short coalescing window for saves and playback checkpoints, plus
+    /// periodic reconciliation for metadata events missed during suspension.
+    private func changed() {
+        guard isEnabled, !requested else { return }
+        requested = true
+        if work == nil { schedule(after: changeDelay) }
+    }
+
+    private var changeDelay: Int {
+        // Playback saves a checkpoint every two seconds. Batch them while
+        // playing, but flush promptly on pause, scene change or reader exit.
+        engine?.audio.engine.state == .playing ? 30 : 4
+    }
+
+    private func schedule(after seconds: Int) {
+        scheduled?.cancel()
+        scheduled = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) }
+            catch { return }
+            self?.syncNow()
+        }
+    }
+
+    func syncNow() {
+        guard isEnabled, let grant, let account else { return }
+        guard account.current else { disable(.accountChanged); return }
+        guard let engine else { return }
+        guard work == nil else { requested = true; return }
+        scheduled?.cancel()
+        requested = false
+        isRunning = true
+        work = Task {
+            var retry = 60
+            defer {
+                work = nil
+                isRunning = false
+                if isEnabled { schedule(after: requested ? changeDelay : retry) }
+            }
+            do {
+                guard let container = try await offMain({ [locate] in locate() }) else { throw CloudIssue.unavailable }
+                let drive = CloudDrive(root: container.appendingPathComponent(CloudDrive.folder, isDirectory: true),
+                                       ubiquitous: true, authorized: { account.current })
+                try drive.check()
+                if let query, !query.isStarted { query.start() }
+                let repo = CloudRepository(drive: drive, ledger: storage.appendingPathComponent(grant.writer.uuidString),
+                                           writer: grant.writer)
+                let report = try await engine.run(repo, discovered: discoveredFiles())
+                try drive.check()
+                if let error = report.error {
+                    message = error
+                } else if report.waiting {
+                    retry = 12
+                    message = CloudIssue.pending.localizedDescription
+                } else if report.deferred {
+                    message = CloudIssue.busy.localizedDescription
+                } else if report.uploading {
+                    retry = 20
+                    message = "Waiting for iCloud Drive to finish uploading."
+                } else {
+                    message = nil
+                    lastCheck = .now
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                if !account.current { disable(.accountChanged) }
+                else { message = error.localizedDescription }
+            }
+        }
+    }
+
+    private func discoveredFiles() -> Set<String> {
+        guard let query else { return [] }
+        query.disableUpdates()
+        defer { query.enableUpdates() }
+        var result: Set<String> = []
+        for case let item as NSMetadataItem in query.results {
+            guard let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL,
+                  url.deletingLastPathComponent().lastPathComponent == CloudDrive.folder else { continue }
+            result.insert(CloudDrive.Index.name(url.lastPathComponent))
+        }
+        return result
+    }
+}
+
+struct ICloudSyncSection: View {
+    private let sync = ICloudSync.shared
+    @Environment(\.appTheme) private var theme
+
+    var body: some View {
+        Section {
+            Toggle(isOn: Binding(get: { sync.isEnabled }, set: { sync.setEnabled($0) })) {
+                Label("Sync with iCloud Drive", systemImage: "icloud")
+            }
+            .accessibilityIdentifier("icloud.enabled")
+            if sync.isEnabled {
+                HStack {
+                    if sync.isRunning {
+                        ProgressView()
+                        Text("Syncing…")
+                    } else if let date = sync.lastCheck {
+                        Text("Last checked \(date.formatted(date: .abbreviated, time: .shortened))")
+                    }
+                    Spacer()
+                    Button(sync.message == nil ? "Sync Now" : "Retry") { sync.syncNow() }
+                        .disabled(sync.isRunning)
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("icloud.sync")
+                }
+                .font(.callout)
+            }
+            if let message = sync.message {
+                Text(message).foregroundStyle(theme.secondary).font(.callout)
+            }
+        } header: {
+            Text("Automatic backup & sync")
+        } footer: {
+            Text("Keep books, audiobooks, read-along timing, notes, places and settings in the current iCloud account. Other devices that turn this on download the library automatically. Large audiobooks use iCloud and device storage. Removing a book removes it from iCloud and synced devices. Turning sync off keeps both copies.")
+        }
+        .appListRows(theme)
+    }
+}
