@@ -262,6 +262,8 @@ final class LibraryBackupActivity {
         models.append(Entry(model: model))
     }
 
+    var hasWork: Bool { models.contains { $0.model?.hasOwnWork == true } }
+
     func isBusy(except model: LibraryBackupModel) -> Bool {
         models.contains { $0.model.map { $0 !== model && $0.hasOwnWork } ?? false }
     }

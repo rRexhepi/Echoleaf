@@ -1,0 +1,176 @@
+import Foundation
+import SwiftData
+import InkAndEchoCore
+
+/// Runs one reconciliation at a time. Never hold a SwiftData model, the
+/// alignment lock or the main actor across a cloud file transfer.
+@MainActor
+final class ICloudEngine {
+    let context: ModelContext
+    let books: URL
+    let defaults: UserDefaults
+    let alignment: AlignmentCoordinator
+    let audio: AudioCoordinator
+    var readers: [UUID: UUID] = [:]
+    var audioChanged: (UUID) -> Void = { _ in }
+
+    init(context: ModelContext, books: URL, defaults: UserDefaults,
+         alignment: AlignmentCoordinator, audio: AudioCoordinator) {
+        self.context = context
+        self.books = books
+        self.defaults = defaults
+        self.alignment = alignment
+        self.audio = audio
+    }
+
+    private func removalKey(_ writer: UUID) -> String { "inkandecho.iCloud.removed." + writer.uuidString }
+
+    func removed(_ id: UUID, writer: UUID) {
+        let key = removalKey(writer)
+        var pending = defaults.stringArray(forKey: key) ?? []
+        pending.append(id.uuidString)
+        defaults.set(pending, forKey: key)
+    }
+
+    private func pending(_ writer: UUID) -> Set<UUID> {
+        Set((defaults.stringArray(forKey: removalKey(writer)) ?? []).compactMap(UUID.init(uuidString:)))
+    }
+
+    private func active(_ id: UUID) -> Bool {
+        readers.values.contains(id) || (audio.loadedBookID == id && audio.engine.state == .playing)
+    }
+
+    private func blocked(_ id: UUID) -> Bool {
+        !alignment.canBeginBookFileOperation(for: id) || LibraryBackupActivity.shared.hasWork
+    }
+
+    private func book(_ id: UUID) throws -> Book? {
+        let query = FetchDescriptor<Book>(predicate: #Predicate { $0.id == id })
+        return try context.fetch(query).first(where: { $0.isInLibrary })
+    }
+
+    struct Report {
+        var error: String?
+        var waiting = false
+        var uploading = false
+        var deferred = false
+
+        mutating func record(_ failure: Error) throws {
+            switch failure {
+            case is CancellationError, CloudIssue.accountChanged: throw failure
+            case CloudIssue.pending: waiting = true
+            case CloudIssue.busy, CloudIssue.changed: deferred = true
+            default: if error == nil { error = failure.localizedDescription }
+            }
+        }
+    }
+
+    func run(_ repo: CloudRepository, discovered: Set<String> = []) async throws -> Report {
+        if LibraryBackupActivity.shared.hasWork { throw CloudIssue.busy }
+        let listing = try await offMain { try repo.list(discovered) }
+        var report = Report(error: listing.cloud.error, uploading: listing.cloud.uploading)
+        do {
+            let sent = try await syncSettings(repo, names: listing.settings)
+            if sent && repo.drive.ubiquitous { report.uploading = true }
+        } catch { try report.record(error) }
+
+        let ids = try context.fetch(FetchDescriptor<Book>()).filter(\.isInLibrary).map(\.id)
+        let removals = pending(repo.writer)
+        let all = Set(ids).union(listing.groups.keys).union(removals).union(listing.removed)
+        for id in all.sorted(by: { $0.uuidString < $1.uuidString }) {
+            try repo.drive.check()
+            do {
+                guard !blocked(id) else { throw CloudIssue.busy }
+                if removals.contains(id) || listing.removed.contains(id) {
+                    try await delete(id, requested: removals.contains(id), listing: listing, repo: repo)
+                    if !listing.removed.contains(id) && repo.drive.ubiquitous { report.uploading = true }
+                    continue
+                }
+                let snapshot = try book(id).map(CloudSnapshot.init)
+                let deferInstall = active(id)
+                let change = try await offMain {
+                    try repo.prepare(id, snapshot: snapshot, names: listing.groups[id] ?? [], deferInstall: deferInstall)
+                }
+                if change.published && repo.drive.ubiquitous { report.uploading = true }
+                if change.deferred { report.deferred = true }
+                if let install = change.install { try await apply(install, snapshot: snapshot, repo: repo) }
+            } catch { try report.record(error) }
+        }
+        try repo.drive.check()
+        return report
+    }
+
+    private func delete(_ id: UUID, requested: Bool, listing: CloudRepository.Listing,
+                        repo: CloudRepository) async throws {
+        let deleted = try await offMain { try repo.deletion(id, requested: requested, listing: listing) }
+        try repo.drive.check()
+        guard deleted else { return }
+        if let book = try book(id) {
+            guard !blocked(id), !active(id) else { throw CloudIssue.busy }
+            if context.hasChanges { try context.save() }
+            audio.unload(ifBookID: id)
+            context.delete(book)
+            do { try context.save() }
+            catch { context.rollback(); throw error }
+            defaults.removeObject(forKey: ReaderAudioRequest.offeredKey(for: id))
+            let directory = books.appendingPathComponent(id.uuidString)
+            if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
+            alignment.alignmentFileChanged(for: id)
+            audioChanged(id)
+        }
+        try await offMain { try repo.retire(id, listing: listing) }
+        if requested && listing.removed.contains(id) {
+            defaults.set(pending(repo.writer).subtracting([id]).map(\.uuidString), forKey: removalKey(repo.writer))
+        }
+    }
+
+    private func apply(_ install: CloudInstall, snapshot: CloudSnapshot?, repo: CloudRepository) async throws {
+        defer {
+            // Preserve originals even if the filesystem refused a rollback.
+            let previous = install.stage.appendingPathComponent("previous")
+            if (try? FileManager.default.contentsOfDirectory(atPath: previous.path).isEmpty) ?? true {
+                try? FileManager.default.removeItem(at: install.stage)
+            }
+        }
+        let id = install.record.id
+        try repo.drive.check()
+        guard !active(id), !blocked(id), !pending(repo.writer).contains(id) else { throw CloudIssue.busy }
+        let current = try book(id)
+        guard try current.map(CloudSnapshot.init) == snapshot,
+              try snapshot?.fingerprints() == install.local?.stats else { throw CloudIssue.changed }
+        let changedMedia = install.local?.record.media.value != install.record.media.value || !install.replacements.isEmpty
+        let changedAudio = install.local?.record.media.value.recording != install.record.media.value.recording
+        if changedMedia || install.local?.record.playhead != install.record.playhead {
+            audio.unload(ifBookID: id)
+        }
+        try install.commit(in: context, book: current, directory: books.appendingPathComponent(id.uuidString))
+        try? FileManager.default.removeItem(at: install.stage.appendingPathComponent("previous"))
+        if changedMedia { alignment.alignmentFileChanged(for: id) }
+        if changedAudio { audioChanged(id) }
+        guard let saved = try book(id) else { throw CloudIssue.changed }
+        let observation = try CloudObservation(record: install.record, stats: CloudSnapshot(saved).fingerprints())
+        try await offMain { try repo.save(observation, id.uuidString) }
+    }
+
+    private var preferences: LibraryBackupSettingsFile {
+        LibraryBackupSettings.export(from: defaults, canApplyCustomColors: LibraryBackupService.canApplyCustomColors)
+    }
+
+    private func syncSettings(_ repo: CloudRepository, names: Set<String>) async throws -> Bool {
+        let initial = preferences
+        let (settings, sent) = try await offMain { try repo.settings(initial, names: names) }
+        try repo.drive.check()
+        let file = settings.file
+        let family = LibraryBackupSettings.family
+        if initial.values != file.values || (initial.platform[family] ?? [:]) != (file.platform[family] ?? [:]) {
+            guard !LibraryBackupActivity.shared.hasWork, readers.isEmpty, audio.engine.state != .playing,
+                  preferences == initial else { throw CloudIssue.busy }
+            LibraryBackupSettings.apply(file, to: defaults, canApplyCustomColors: LibraryBackupService.canApplyCustomColors)
+            if file.values["playback.rate"] != nil, let rate = defaults.object(forKey: AppSettings.playbackRateKey) as? Double {
+                audio.engine.setRate(Float(rate))
+            }
+        }
+        try await offMain { try repo.save(settings, "settings") }
+        return sent
+    }
+}
