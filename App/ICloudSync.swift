@@ -266,12 +266,10 @@ final class ICloudSync {
         let access = CloudCoordination()
         coordination = access
         #if !targetEnvironment(macCatalyst)
-        assertion = UIApplication.shared.beginBackgroundTask(withName: "Echoleaf iCloud Sync") { @Sendable [weak self] in
-            Task { @MainActor in
-                guard let self, self.coordination === access else { return }
-                self.cancelWork()
-                self.endAssertion()
-            }
+        assertion = UIApplication.shared.beginBackgroundTask(withName: "Echoleaf iCloud Sync") { @MainActor @Sendable [weak self] in
+            guard let self, self.coordination === access else { return }
+            self.cancelWork()
+            self.endAssertion()
         }
         #endif
         work = Task {
